@@ -335,3 +335,47 @@ test("raw angle-bracket placeholders, Markdown images, and linked badges preserv
     expect(rawPreBeforeFence[0]!.codes).toEqual([{ code: "SECOND\n", language: "sh" }]);
   }
 });
+
+test("completed inline tokens inside emphasis or strikethrough clear inherited rejection without clearing unrelated state (#684)", () => {
+  const flatCode = parseGramMessage("ftp://host/`logs`www.after.test");
+  const emphCode = parseGramMessage("ftp://host/**`logs`x**www.after.test");
+  const delRef = parseGramMessage("ftp://host/~~[docs][ref]x~~www.after.test\n\n[ref]: https://docs.example.test");
+  const deepCode = parseGramMessage("ftp://host/**~~_`logs`_x~~**www.after.test");
+  const emphLink = parseGramMessage("ftp://host/**[ok](https://ok.test)x**www.after.test");
+  const delAutolink = parseGramMessage("ftp://host/~~<https://ok.test>x~~www.after.test");
+
+  for (const [label, blocks] of [
+    ["flatCode", flatCode],
+    ["emphCode", emphCode],
+    ["delRef", delRef],
+    ["deepCode", deepCode],
+    ["emphLink", emphLink],
+    ["delAutolink", delAutolink],
+  ] as const) {
+    expect(blocks, label).toHaveLength(1);
+    expect(blocks[0]!.kind, label).toBe("markdown");
+    if (blocks[0]!.kind === "markdown") {
+      expect(blocks[0]!.html, label).toContain('<a href="https://www.after.test">www.after.test</a>');
+    }
+  }
+
+  // Unrelated or still-active rejections remain suppressed.
+  const noClearEmph = parseGramMessage("ftp://host/**x**www.after.test");
+  const unresolvedRef = parseGramMessage("ftp://host/~~[docs][missing]x~~www.after.test");
+  const secondRejection = parseGramMessage("ftp://host/**`logs`x**ftp://second/**y**www.after.test");
+  const innerGlued = parseGramMessage("ftp://host/**`logs`cowww.after.test**");
+
+  for (const [label, blocks] of [
+    ["noClearEmph", noClearEmph],
+    ["unresolvedRef", unresolvedRef],
+    ["secondRejection", secondRejection],
+    ["innerGlued", innerGlued],
+  ] as const) {
+    expect(blocks, label).toHaveLength(1);
+    expect(blocks[0]!.kind, label).toBe("markdown");
+    if (blocks[0]!.kind === "markdown") {
+      expect(blocks[0]!.html, label).not.toContain("<a ");
+      expect(blocks[0]!.html, label).toContain("www.after.test");
+    }
+  }
+});

@@ -1754,3 +1754,83 @@ func TestLegacyRecoveryDoesNotSendAccountRename(t *testing.T) {
 		t.Fatalf("existing share labels changed to %q; want %q", got, before)
 	}
 }
+
+// #593: a legacy guest-relabels.json queue whose timestamp (file mtime from a
+// clock rollback or explicit pre-#594 entry revision) is ahead of the current
+// clock must persist that migrated revision as the saved profile's floor before
+// sending, so invites carry it and the next rename advances above it rather
+// than being ignored by herdr as older.
+func TestMigratedLegacyQueueTimestampPersistsAsProfileFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		writeFile func(t *testing.T, h *relabelHerdr, localID string, ahead time.Time)
+	}{
+		{
+			name: "file_mtime_ahead",
+			writeFile: func(t *testing.T, h *relabelHerdr, localID string, ahead time.Time) {
+				h.writeQueue(t, localID, "Legacy")
+				if err := os.Chtimes(h.d.guestRelabelsPath(), ahead, ahead); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "entry_rev_ahead",
+			writeFile: func(t *testing.T, h *relabelHerdr, localID string, ahead time.Time) {
+				h.d.storeMu.Lock()
+				err := writeFileAtomic(h.d.guestRelabelsPath(), []byte(fmt.Sprintf(`{%q:{"label":"Legacy","rev":%d}}`, localID, ahead.UnixMilli())))
+				h.d.storeMu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newOrderedRelabelHerdr(t, "Old")
+			h.d.Disconnect()
+			h.store(t, func(st *machineStore) { st.Machines[0].Nickname, st.Machines[0].LabelRev = "Legacy", 0 })
+			saved, err := h.d.Machines()
+			if err != nil || len(saved) != 1 || saved[0].LocalID == "" || saved[0].LabelRev != 0 {
+				t.Fatalf("saved %+v, %v", saved, err)
+			}
+			ahead := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+			aheadMs := uint64(ahead.UnixMilli())
+			tc.writeFile(t, h, saved[0].LocalID, ahead)
+
+			// Simulate a host that already accepted Legacy at aheadMs (e.g. sent by pre-fix build).
+			_, apiErr, _ := h.guests.Handle("guest.update", json.RawMessage(fmt.Sprintf(`{"machine_label":"Legacy","machine_label_rev":%d}`, aheadMs)))
+			if apiErr != nil {
+				t.Fatal(apiErr)
+			}
+
+			// Reconnect triggers migration: profile floor must persist >= aheadMs before sending.
+			h.reconnect(t)
+			first := h.answered(t, 1)[0]
+			migratedRev := h.labelRev(t)
+			if migratedRev < aheadMs || first.MachineLabelRev == nil || *first.MachineLabelRev != migratedRev {
+				t.Fatalf("migrated rev %d, sent %+v (rev %v); want persisted floor >= %d", migratedRev, first, first.MachineLabelRev, aheadMs)
+			}
+			if inv := h.invite(t); inv.MachineLabel != "Legacy" || inv.MachineLabelRev == nil || *inv.MachineLabelRev != migratedRev {
+				t.Fatalf("invite after migration %+v (rev %v); want Legacy at %d", inv, inv.MachineLabelRev, migratedRev)
+			}
+
+			// Subsequent rename must advance strictly above the migrated floor so herdr accepts New.
+			h.rename(t, "New")
+			second := h.answered(t, 2)[1]
+			newRev := h.labelRev(t)
+			if newRev <= migratedRev || second.MachineLabelRev == nil || *second.MachineLabelRev != newRev {
+				t.Fatalf("rename rev %d, sent %+v (rev %v); want > %d", newRev, second, second.MachineLabelRev, migratedRev)
+			}
+			labels, revs := h.labels(t)
+			for i, l := range labels {
+				if !strings.HasSuffix(l, " New") || revs[i] != newRev {
+					t.Fatalf("after rename to New: shares %v at %v; want every share/invite at New (%d)", labels, revs, newRev)
+				}
+			}
+			if inv := h.invite(t); inv.MachineLabel != "New" || inv.MachineLabelRev == nil || *inv.MachineLabelRev != newRev {
+				t.Fatalf("invite after rename %+v (rev %v); want New at %d", inv, inv.MachineLabelRev, newRev)
+			}
+		})
+	}
+}

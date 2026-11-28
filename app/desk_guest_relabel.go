@@ -79,12 +79,31 @@ func nextLabelRev(prev uint64) uint64 {
 // into the profiles once (tagProfiles), then deleted.
 func (d *Desk) guestRelabelsPath() string { return filepath.Join(d.dir, "guest-relabels.json") }
 
+// legacyQueueEntryRev extracts any explicit revision stored in a pre-#594
+// guest-relabels.json entry (e.g. #591's object format {"label":...,"rev":...});
+// preview.28 string entries have none (0).
+func legacyQueueEntryRev(raw json.RawMessage) uint64 {
+	var obj struct {
+		Rev           uint64 `json:"rev"`
+		Revision      uint64 `json:"revision"`
+		LabelRev      uint64 `json:"labelRev"`
+		LabelRevSnake uint64 `json:"label_rev"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return 0
+	}
+	return max(obj.Rev, obj.Revision, obj.LabelRev, obj.LabelRevSnake)
+}
+
 // tagProfiles gives every profile in st without a local id one, and folds
 // in an older build's relabel queue: each saved profile it names that has
-// no label revision yet takes now, so its label goes on its next connect.
-// preview.28 kept no revisions, so a profile with one was folded already
-// or renamed since (its label as saved is the newest): folding the queue
-// again, after a store its deletion did not follow, changes nothing.
+// no label revision yet takes at least max(now, queue file mtime, entry rev)
+// so a legacy queue written before a clock rollback persists its migrated
+// revision as the profile's floor before anything is sent, and subsequent
+// renames and invites build above it (#593). preview.28 kept no revisions,
+// so a profile with one was folded already or renamed since (its label as
+// saved is the newest): folding a string-only queue again, after a store
+// its deletion did not follow, changes nothing.
 // changed reports st to store; queued, the queue to delete once st is
 // durable (an entry of no saved profile is dropped with it). A queue that
 // can't be read is left for the next load. d.storeMu must be held.
@@ -94,7 +113,8 @@ func (d *Desk) tagProfiles(st *machineStore) (changed, queued bool) {
 			st.Machines[i].LocalID, changed = newLocalID(), true
 		}
 	}
-	data, err := os.ReadFile(d.guestRelabelsPath())
+	path := d.guestRelabelsPath()
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return changed, false
 	}
@@ -102,15 +122,29 @@ func (d *Desk) tagProfiles(st *machineStore) (changed, queued bool) {
 		log.Printf("guest relabel: reading the older relabel queue: %v", err)
 		return changed, false
 	}
+	var queueModMs uint64
+	if info, statErr := os.Stat(path); statErr == nil {
+		if ms := info.ModTime().UnixMilli(); ms > 0 {
+			queueModMs = uint64(ms)
+		}
+	}
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(data, &entries); err != nil {
 		log.Printf("guest relabel: the older relabel queue is unreadable, dropped: %v", err)
 		return changed, true
 	}
-	now := uint64(time.Now().UnixMilli())
+	fileFloor := max(uint64(time.Now().UnixMilli()), queueModMs)
 	for i := range st.Machines {
-		if m := &st.Machines[i]; entries[m.LocalID] != nil && m.LabelRev == 0 {
-			m.LabelRev, changed = now, true
+		m := &st.Machines[i]
+		raw := entries[m.LocalID]
+		if raw == nil {
+			continue
+		}
+		entryRev := legacyQueueEntryRev(raw)
+		if m.LabelRev == 0 {
+			m.LabelRev, changed = max(fileFloor, entryRev), true
+		} else if entryRev > m.LabelRev {
+			m.LabelRev, changed = entryRev, true
 		}
 	}
 	return changed, true

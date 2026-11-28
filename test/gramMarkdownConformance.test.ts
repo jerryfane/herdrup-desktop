@@ -305,3 +305,48 @@ test("latency smoke: 1,500-line adversarial input parses well under budget (< 2s
   expect(elapsed).toBeLessThan(2000);
   assertSafeHTML(out.html, "adversarial-1500");
 });
+
+test("property/fuzz: 250 seeded nested bare-URL rejection/clear combinations preserve invariants (#684)", () => {
+  const rand = mulberry32(0x6842026);
+  const prefixes = ["ftp://host/", "cohttps://host/", "cowww.host/"];
+  const wrappers: [string, string][] = [
+    ["**", "**"],
+    ["*", "*"],
+    ["~~", "~~"],
+    ["**~~", "~~**"],
+    ["~~**", "**~~"],
+    ["**_", "_**"],
+  ];
+  const clearTokens = [
+    "`logs`",
+    "[ok](https://ok.example.test)",
+    "[ref][r]",
+    "<https://ok.example.test>",
+  ];
+  const nonClearTokens = ["x", "plain", "[bad][missing]"];
+  const trailers = ["www.after.test", "https://after.example.test"];
+  const start = performance.now();
+
+  for (let i = 0; i < 250; i++) {
+    const prefix = prefixes[Math.floor(rand() * prefixes.length)]!;
+    const [open, close] = wrappers[Math.floor(rand() * wrappers.length)]!;
+    const trailer = trailers[Math.floor(rand() * trailers.length)]!;
+    const shouldClear = rand() < 0.5;
+    const inner = shouldClear
+      ? `${clearTokens[Math.floor(rand() * clearTokens.length)]!}x`
+      : nonClearTokens[Math.floor(rand() * nonClearTokens.length)]!;
+    const secondReject = rand() < 0.25 ? "ftp://second/**y**" : "";
+    const doc = `${prefix}${open}${inner}${close}${secondReject}${trailer}\n\n[r]: https://ref.example.test`;
+    const out = combinedOutput(doc);
+    assertSafeHTML(out.html, `nested-clear#${i}`);
+
+    const expectedHref = trailer.startsWith("www.") ? `https://${trailer}` : trailer;
+    const expectLinked = shouldClear && secondReject === "";
+    if (expectLinked) {
+      expect(out.html, `nested-clear#${i}: ${doc}`).toContain(`href="${expectedHref}"`);
+    } else {
+      expect(out.html, `nested-clear#${i}: ${doc}`).not.toContain(`href="${expectedHref}"`);
+    }
+  }
+  expect(performance.now() - start).toBeLessThan(3000);
+});

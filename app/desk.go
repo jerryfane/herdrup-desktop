@@ -1243,8 +1243,13 @@ func (d *Desk) remember(m Machine) (saved Machine, err error) {
 	id := machineID(m)
 	if i := st.find(id); i >= 0 {
 		// The page doesn't hold the sync id: a reconnect keeps the machine's,
-		// its local id and its label revision.
-		m.SyncID, m.LocalID, m.LabelRev = st.Machines[i].SyncID, st.Machines[i].LocalID, st.Machines[i].LabelRev
+		// its local id and its label revision (bumping above the profile floor
+		// if its invite label changed).
+		old := st.Machines[i]
+		m.SyncID, m.LocalID, m.LabelRev = old.SyncID, old.LocalID, old.LabelRev
+		if inviteLabel(old) != inviteLabel(m) {
+			m.LabelRev = nextLabelRev(old.LabelRev)
+		}
 		st.Machines[i] = m
 	} else {
 		m.LocalID, m.LabelRev = newLocalID(), 0

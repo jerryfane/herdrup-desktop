@@ -22,7 +22,7 @@ import { agentName } from "../gramText";
 import { expireSaved, ownerAgents, ownerSavedCopies, type OwnerSavedGram, senderMachine, senderName, withSaved } from "./gramOwner";
 import { ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { SavedStore } from "./gramSaved";
-import { HerdrAPIError } from "../webguest/errors";
+import { GuestError, HerdrAPIError } from "../webguest/errors";
 import { paneAttachmentPrompt } from "../chatAttachments";
 
 /** The owner's Saved list's storage key (one list, every machine); a guest's is per grant. */
@@ -32,6 +32,11 @@ const OWNER_SAVED_KEY = "herdrup.gram.saved";
 export const GRAM_POLL_VISIBLE_MS = 6_000;
 export const GRAM_POLL_FAILING_MS = 30_000;
 export const GRAM_POLL_BADGE_MS = 15_000;
+/** Multi-grant guest hub polling & rediscovery cadence (app/desk_guest_gram_hub.go). */
+export const GUEST_GRAM_POLL_BADGE_MS = 30_000;
+export const GUEST_GRAM_REQUEST_SLOT_MS = 5_000;
+export const GUEST_GRAM_DISCOVERY_RETRY_MS = 30_000;
+export const GUEST_GRAM_REDISCOVER_MS = 120_000;
 const GRAM_ACK_MS = 3_000;
 const WAIT_STEP_MS = 100, WAIT_STEPS = 20;
 
@@ -88,6 +93,8 @@ interface State {
  counted: number;
  visible: boolean;
  wake: (() => void) | null;
+ badgeAbort: AbortController | null;
+ nextRequestAt: number;
  composer: Composer | null;
  lastUpload: Map<string, { state: string; fraction: number }>;
  images: Map<string, Promise<string>>;
@@ -101,7 +108,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, counted: 0, visible, wake: null, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, counted: 0, visible, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -122,8 +129,11 @@ interface HubEntry {
  link: WebLink;
  agentName: string;
  ready: boolean;
- gram: boolean;
+ admitted: boolean;
+ revoked: boolean;
  error: string;
+ wakeDiscovery: (() => void) | null;
+ probeInFlight: Promise<void> | null;
  close: () => void;
 }
 let guestSource: GuestGrantSource | null = null;
@@ -152,6 +162,76 @@ function hubEntryFor(state: State): HubEntry | null {
  return null;
 }
 
+/** Single source of truth for whether a sibling entry currently offers Gram: discovery admitted it
+ *  and its transport's live features still report Gram enabled. */
+function entrySharesGram(entry: HubEntry): boolean {
+ return entry.admitted && entry.link.features().gram;
+}
+
+/** Single source of truth for whether state currently shares Gram (owner always does). */
+function stateSharesGram(state: State): boolean {
+ if (!state.link || !isLive(state)) return false;
+ if (state.owner) return true;
+ if (state === g) return state.link.features().gram;
+ const entry = hubEntryFor(state);
+ return entry !== null && entrySharesGram(entry);
+}
+
+/** Number of live/pending guest grants on hosts without multi_request session reuse, sharing the
+ *  relay's 30-connects-per-minute network budget (~12 connects/min reserved for Gram polls). */
+function singleRequestGrantCount(): number {
+ if (g.owner || !g.link) return 0;
+ const activeID = grantKey(g.link.access);
+ let n = g.link.features().multiRequest ? 0 : 1;
+ for (const entry of guestHub.values()) {
+  if (!entry.link.features().multiRequest) n++;
+ }
+ for (const id of guestOrder) {
+  if (id !== activeID && !guestHub.has(id)) n++;
+ }
+ return n;
+}
+
+/** Spacing between relay requests on a host without multi_request (matching desktop's guestGramPolls):
+ *  active whenever the multi-grant guest hub is running so all single-request grants share the
+ *  relay's 30-connects-per-minute network budget (~12/min for Gram polls). */
+function requestCostMs(state: State, link: WebLink): number {
+ if (state.owner !== null || link.features().multiRequest) return 0;
+ if (guestSource === null && guestHub.size === 0) return 0;
+ return Math.max(singleRequestGrantCount(), 1) * GUEST_GRAM_REQUEST_SLOT_MS;
+}
+
+async function takeRequestTurn(state: State, link: WebLink, wait: boolean, signal?: AbortSignal): Promise<void> {
+ const cost = requestCostMs(state, link);
+ if (cost <= 0) return;
+ const now = Date.now();
+ const next = state.nextRequestAt > now ? state.nextRequestAt : now;
+ const turn = wait ? next : now;
+ state.nextRequestAt = next + cost;
+ if (turn > now) await sleep(turn - now, signal);
+}
+
+function recordSingleRequestTurn(state: State, link: WebLink): void {
+ const cost = requestCostMs(state, link);
+ if (cost <= 0) return;
+ const now = Date.now();
+ const next = state.nextRequestAt > now ? state.nextRequestAt : now;
+ state.nextRequestAt = next + cost;
+}
+
+async function waitWithWake(ms: number, signal: AbortSignal, setWake: (w: () => void) => void, clearWake: () => void): Promise<void> {
+ if (signal.aborted) return;
+ const { promise, resolve } = Promise.withResolvers<void>();
+ const done = () => resolve();
+ setWake(done);
+ const timer = setTimeout(done, Math.max(0, ms));
+ signal.addEventListener("abort", done, { once: true });
+ await promise;
+ clearTimeout(timer);
+ signal.removeEventListener("abort", done);
+ clearWake();
+}
+
 function agentNameFor(state: State, link: WebLink): string {
  if (state === g) return sharedAgentName() || link.access.agentName;
  const entry = hubEntryFor(state);
@@ -159,6 +239,8 @@ function agentNameFor(state: State, link: WebLink): string {
 }
 
 function closeHubEntry(entry: HubEntry) {
+ entry.wakeDiscovery?.();
+ entry.state.badgeAbort?.abort();
  entry.state.life.abort(new Error(NOT_CONNECTED));
  for (const w of entry.state.headWaiters.splice(0)) w();
  for (const p of entry.state.composer?.paths() ?? []) forgetFile(p);
@@ -174,25 +256,85 @@ function clearGuestHub() {
  guestRecipient = "";
 }
 
-async function discoverAndWatch(entry: HubEntry) {
+/** Resets a sibling whose host stopped sharing Gram: attached files and recipient selection drop
+ *  so the composer never posts to a withdrawn grant, and discovery resumes at bounded cadence. */
+function withdrawSibling(entry: HubEntry) {
+ entry.admitted = false;
+ if (guestRecipient === entry.id) guestRecipient = "";
+ const st = entry.state;
+ st.inbox = new Inbox();
+ st.pending = [];
+ st.phase = "idle";
+ st.unavailable = "";
+ st.notes.clear();
+ st.refreshAck = "";
+ st.refreshNote = "";
+ st.olderError = "";
+ st.failures = 0;
+ st.badge = 0;
+ st.counted = 0;
+ for (const p of st.composer?.paths() ?? []) forgetFile(p);
+ st.composer?.close();
+ st.composer = newComposer(st);
+ if (!st.visible) st.composer.pause();
+ publish();
+}
+
+/** One deduplicated agent.list discovery probe for a sibling grant. */
+function discoverSiblingOnce(entry: HubEntry): Promise<void> {
+ if (entry.probeInFlight) return entry.probeInFlight;
  const signal = entry.state.life.signal;
- try {
-  const result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal);
-  if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-  const target = entry.link.access.agentTarget;
-  const agents = Array.isArray(result?.agents) ? result.agents : [];
-  const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
-  if (matched?.name && matched.name.trim() !== "") entry.agentName = matched.name.trim();
-  entry.ready = true;
-  entry.error = "";
-  entry.gram = entry.link.features().gram;
-  publish();
-  if (entry.gram) void watch(entry.state, entry.link);
- } catch (error) {
-  if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-  entry.ready = true;
-  entry.error = error instanceof Error ? error.message : String(error);
-  publish();
+ const run = (async () => {
+  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
+  recordSingleRequestTurn(entry.state, entry.link);
+  try {
+   const result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal);
+   if (guestHub.get(entry.id) !== entry || signal.aborted) return;
+   const target = entry.link.access.agentTarget;
+   const agents = Array.isArray(result?.agents) ? result.agents : [];
+   const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
+   if (matched?.name && matched.name.trim() !== "") entry.agentName = matched.name.trim();
+   entry.ready = true;
+   entry.error = "";
+   if (entry.link.features().gram) {
+    entry.admitted = true;
+    if (entry.state.phase === "idle") entry.state.phase = "loading";
+   } else {
+    entry.admitted = false;
+   }
+   publish();
+  } catch (error) {
+   if (guestHub.get(entry.id) !== entry || signal.aborted) return;
+   entry.ready = true;
+   entry.admitted = false;
+   entry.error = error instanceof Error ? error.message : String(error);
+   if (error instanceof GuestError && error.kind === "revoked") entry.revoked = true;
+   publish();
+  }
+ })().finally(() => {
+  if (entry.probeInFlight === run) entry.probeInFlight = null;
+ });
+ entry.probeInFlight = run;
+ return run;
+}
+
+/** Continuous sibling lifecycle (matching desktop's guestGramHub.run): discovers Gram at a bounded
+ *  cadence on transient failures or when Gram is disabled, watches while Gram is enabled, and
+ *  hands back to bounded rediscovery if Gram sharing is withdrawn. */
+async function runSibling(entry: HubEntry) {
+ const signal = entry.state.life.signal;
+ while (guestHub.get(entry.id) === entry && !signal.aborted && !entry.revoked) {
+  if (!entrySharesGram(entry)) await discoverSiblingOnce(entry);
+  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
+  if (entrySharesGram(entry)) {
+   await watch(entry.state, entry.link);
+   if (guestHub.get(entry.id) !== entry || signal.aborted) return;
+   withdrawSibling(entry);
+  }
+  const baseWait = entry.error ? GUEST_GRAM_DISCOVERY_RETRY_MS : GUEST_GRAM_REDISCOVER_MS;
+  const cost = requestCostMs(entry.state, entry.link);
+  const wait = cost > 0 ? Math.max(baseWait, cost, entry.state.nextRequestAt - Date.now()) : baseWait;
+  await waitWithWake(wait, signal, wake => { entry.wakeDiscovery = wake; }, () => { entry.wakeDiscovery = null; });
  }
 }
 
@@ -237,48 +379,58 @@ async function syncGuestHub() {
   }
   const state = fresh(opened.link, g.visible, null);
   state.composer = newComposer(state);
+  if (!state.visible) state.composer.pause();
   const entry: HubEntry = {
    id, state, link: opened.link, agentName: grant.agentName,
-   ready: false, gram: false, error: "", close: opened.close,
+   ready: false, admitted: false, revoked: false, error: "",
+   wakeDiscovery: null, probeInFlight: null, close: opened.close,
   };
   guestHub.set(id, entry);
   publish();
-  void discoverAndWatch(entry);
+  void runSibling(entry);
  }));
 }
 
 /** The link when state shares Gram (an owner's always does); else rejects as gramEngine does. */
 function gramLinkFor(state: State = g): WebLink {
  const link = state.link;
- if (!link) throw new Error(NOT_CONNECTED);
- if (!state.owner && !link.features().gram) throw new Error(NOT_SHARED);
+ if (!link || !isLive(state)) throw new Error(NOT_CONNECTED);
+ if (!stateSharesGram(state)) throw new Error(NOT_SHARED);
  return link;
 }
 
-/** Resolves which grant's State owns a message/file key ("<grant>\x1f<id>"); falls back to g. */
+/** Resolves which grant's State owns a message/file key ("<grant>\x1f<id>"). Rejects stale
+ *  explicit grant IDs rather than falling back to the active grant. */
 function stateForKey(key: string): State {
  if (!g.owner && key.includes(SEP)) {
   const grantID = key.slice(0, key.indexOf(SEP));
   if (g.link && grantKey(g.link.access) === grantID) return g;
   const entry = guestHub.get(grantID);
   if (entry) return entry.state;
+  throw new Error(NOT_CONNECTED);
  }
  return g;
 }
 
-/** Resolves the State the guest Gram composer currently posts to (guestRecipient, else active/first). */
+/** Resolves the State the composer posts to. In multi-grant guest mode, requires an explicit live
+ *  Gram-sharing recipient (matching Go's gramComposerLink) and never falls back to another grant
+ *  if the routed grant was removed or lost Gram. */
 function recipientState(): State {
- if (g.owner || !g.link) return g;
+ if (g.owner) return g;
+ if (!g.link) throw new Error(NOT_CONNECTED);
  const activeID = grantKey(g.link.access);
- if (guestRecipient === activeID) return g;
  if (guestRecipient !== "") {
+  if (guestRecipient === activeID) {
+   if (!stateSharesGram(g)) throw new Error(NOT_SHARED);
+   return g;
+  }
   const entry = guestHub.get(guestRecipient);
-  if (entry?.gram) return entry.state;
+  if (!entry) throw new Error(NOT_CONNECTED);
+  if (!entrySharesGram(entry)) throw new Error(NOT_SHARED);
+  return entry.state;
  }
- if (g.link.features().gram) return g;
- for (const id of guestOrder) {
-  const entry = guestHub.get(id);
-  if (entry?.gram) return entry.state;
+ if (guestSource !== null || guestHub.size > 0) {
+  throw new Error("Choose who the message goes to");
  }
  return g;
 }
@@ -296,22 +448,21 @@ function guestTargetStates(grants?: readonly string[]): State[] {
   out.push(state);
  };
  for (const id of guestOrder) {
-  if (id === activeID) consider(id, g, g.link.features().gram);
+  if (id === activeID) consider(id, g, stateSharesGram(g));
   else {
    const entry = guestHub.get(id);
-   if (entry) consider(id, entry.state, entry.gram);
+   if (entry) consider(id, entry.state, entrySharesGram(entry));
   }
  }
- consider(activeID, g, g.link.features().gram);
- for (const [id, entry] of guestHub) consider(id, entry.state, entry.gram);
+ consider(activeID, g, stateSharesGram(g));
+ for (const [id, entry] of guestHub) consider(id, entry.state, entrySharesGram(entry));
  return out;
 }
 
 /** gramAnswer: the owner's gram.list as it is (gramstore.FromList), a guest's through its projection
  *  (desk_guest_gram.go). An owner's unread-only list is one call, as Go's; its head list is
  *  conditional on the held digest (gram_list_unchanged keeps every page held). */
-async function gramAnswer(state: State, link: WebLink, limit: number, unreadOnly: boolean, before?: string) {
- const signal = state.life.signal;
+async function gramAnswer(state: State, link: WebLink, limit: number, unreadOnly: boolean, before?: string, signal: AbortSignal = state.life.signal) {
  if (state.owner) {
   const params: Record<string, unknown> = unreadOnly ? { unread_only: true } : { limit };
   if (before) params.before_id = before;
@@ -319,7 +470,12 @@ async function gramAnswer(state: State, link: WebLink, limit: number, unreadOnly
   if (!unreadOnly && !before && digest !== "") params.if_unchanged_digest = digest;
   return { answer: ownerAnswer(await link.call<OwnerGramList>("gram.list", params, signal)), error: undefined };
  }
- const list = (n: number, cursor?: string) => link.call<GuestGramPage>("gram.list", cursor ? { limit: n, before_id: cursor } : { limit: n }, signal);
+ let asked = false;
+ const list = async (n: number, cursor?: string) => {
+  await takeRequestTurn(state, link, asked, signal);
+  asked = true;
+  return link.call<GuestGramPage>("gram.list", cursor ? { limit: n, before_id: cursor } : { limit: n }, signal);
+ };
  const { page, error } = await guestGramPage(list, limit, unreadOnly, before);
  if (error !== undefined && page.messages.length === 0) throw error;
  return { answer: projectGuestPage(page, agentNameFor(state, link), unreadOnly), error };
@@ -417,6 +573,14 @@ function prefixGuestSnap(s: GramSnapshot, id: string): GramSnapshot {
  return { ...s, messages: s.messages.map(m => ({ ...m, id: prefix + m.id })) };
 }
 
+function failedLaneSnapshot(state: State, local: string): GramSnapshot {
+ return {
+  phase: "unavailable", unavailable: NOT_DEPLOYED_OR_LOST, messages: [], unreadCount: 0, hasMore: false,
+  loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [], localMachine: local,
+  attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: state.visible,
+ };
+}
+
 function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapshot {
  const link = g.owner ? null : g.link;
  if (!link) return { active: false, grants: [], recipient: "", saved: activeSnap.saved };
@@ -428,7 +592,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   if (seen.has(activeID)) return;
   seen.add(activeID);
   const access = link.access;
-  const gram = link.features().gram;
+  const gram = stateSharesGram(g);
   grants.push({
    grant: { id: activeID, agent: sharedAgentName() || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true },
    gram: prefixGuestSnap(activeSnap, activeID),
@@ -439,16 +603,22 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   if (seen.has(entry.id)) return;
   seen.add(entry.id);
   const access = entry.link.access;
-  const snap = snapshot(entry.state);
-  grants.push({
-   grant: {
-    id: entry.id, agent: entry.agentName || access.agentName, owner: access.ownerName,
-    machine: access.machineLabel, terminal: access.agentTarget, gram: entry.gram, ready: entry.ready,
-    ...(entry.error ? { error: entry.error } : {}),
-   },
-   gram: prefixGuestSnap(snap, entry.id),
-  });
-  savedAll.push(...snap.saved);
+  const grantMeta = {
+   id: entry.id, agent: entry.agentName || access.agentName, owner: access.ownerName,
+   machine: access.machineLabel, terminal: access.agentTarget, gram: entrySharesGram(entry), ready: entry.ready,
+   ...(entry.error ? { error: entry.error } : {}),
+  };
+  try {
+   const snap = snapshot(entry.state);
+   grants.push({ grant: grantMeta, gram: prefixGuestSnap(snap, entry.id) });
+   savedAll.push(...snap.saved);
+  } catch (error) {
+   const detail = error instanceof Error ? error.message : String(error);
+   grants.push({
+    grant: { ...grantMeta, ready: true, error: entry.error || detail },
+    gram: failedLaneSnapshot(entry.state, access.machineLabel),
+   });
+  }
  };
  for (const id of guestOrder) {
   if (id === activeID) addActive();
@@ -460,12 +630,12 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
  addActive();
  for (const entry of guestHub.values()) addEntry(entry);
  savedAll.sort((a, b) => (b.createdUnixMs ?? 0) - (a.createdUnixMs ?? 0));
- const recipientEntry = grants.find(item => item.grant.id === guestRecipient && item.grant.gram)
-  ?? grants.find(item => item.grant.id === activeID && item.grant.gram)
-  ?? grants.find(item => item.grant.gram);
+ const recipient = guestRecipient !== "" && grants.some(item => item.grant.id === guestRecipient && item.grant.gram)
+  ? guestRecipient
+  : "";
  return {
   active: true,
-  recipient: recipientEntry?.grant.id ?? "",
+  recipient,
   saved: savedAll,
   grants,
  };
@@ -482,32 +652,63 @@ export const guestGramDesk: Partial<DeskFns> = {
   if (!g.link || g.owner) throw new Error(NOT_CONNECTED);
   const activeID = grantKey(g.link.access);
   if (grant === activeID) {
-   if (!g.link.features().gram) throw new Error("This shared agent doesn't share Gram");
-   guestRecipient = grant;
-   publish();
-   return;
+   if (!stateSharesGram(g)) throw new Error("This shared agent doesn't share Gram");
+  } else {
+   const entry = guestHub.get(grant);
+   if (!entry || !entrySharesGram(entry)) throw new Error("This shared agent doesn't share Gram");
   }
-  const entry = guestHub.get(grant);
-  if (!entry || !entry.gram) throw new Error("This shared agent doesn't share Gram");
+  if (guestRecipient !== "" && guestRecipient !== grant) {
+   const current = guestRecipient === activeID ? g : guestHub.get(guestRecipient)?.state;
+   if (current && isLive(current) && (current.composer?.paths().length ?? 0) > 0) {
+    throw new Error("Send or remove the attached files before writing to another agent");
+   }
+  }
   guestRecipient = grant;
   publish();
  },
  async guestGramLoadOlder(grants: string[]) {
+  if (!g.link || g.owner) throw new Error(NOT_CONNECTED);
   const targets = guestTargetStates(grants);
   if (targets.length === 0) return false;
+  const settled = await Promise.allSettled(targets.map(state => loadOlderOn(state)));
   let grew = false;
-  for (const state of targets) {
-   if (await loadOlderOn(state)) grew = true;
+  const errors: unknown[] = [];
+  for (const res of settled) {
+   if (res.status === "fulfilled") { if (res.value) grew = true; }
+   else errors.push(res.reason);
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, OLDER_FAILED);
   return grew;
  },
  async guestGramRefresh(grants?: string[]) {
   const targets = guestTargetStates(grants);
-  await Promise.all(targets.map(state => refresh(state, gramLinkFor(state))));
+  const filter = grants && grants.length > 0 ? new Set(grants) : null;
+  const rediscover: HubEntry[] = [];
+  for (const [id, entry] of guestHub) {
+   if ((!filter || filter.has(id)) && !entrySharesGram(entry) && !entry.revoked) rediscover.push(entry);
+  }
+  const runs: Promise<unknown>[] = targets.map(state => {
+   const link = state.link;
+   if (!link || !stateSharesGram(state)) return Promise.resolve();
+   return refresh(state, link);
+  });
+  for (const entry of rediscover) {
+   runs.push(discoverSiblingOnce(entry).then(() => {
+    if (guestHub.get(entry.id) === entry && entrySharesGram(entry)) {
+     entry.wakeDiscovery?.();
+     return refresh(entry.state, entry.link);
+    }
+   }));
+  }
+  await Promise.allSettled(runs);
  },
  async guestGramMarkAllRead(grants?: string[]) {
   const targets = guestTargetStates(grants);
-  await Promise.all(targets.map(state => markAllReadOn(state)));
+  const settled = await Promise.allSettled(targets.map(state => markAllReadOn(state)));
+  const errors = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected").map(r => r.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "Failed to mark all read");
  },
 };
 
@@ -583,6 +784,8 @@ async function headAnswer(state: State, link: WebLink, limit: number, sent: Writ
  if (discarded) { queueMicrotask(() => recover(state)); publish(); return "discarded"; }
  if (!answer) {
   state.failures++;
+  const entry = hubEntryFor(state);
+  if (entry) entry.error = error instanceof Error ? error.message : String(error);
   const empty = visible(state).length === 0, unavailable = apiCode(error) === "gram_unavailable";
   if (unavailable && empty) { state.phase = "unavailable"; state.unavailable = NOT_DEPLOYED; }
   else if (unavailable) state.refreshNote = UNAVAILABLE_NOW;
@@ -592,6 +795,8 @@ async function headAnswer(state: State, link: WebLink, limit: number, sent: Writ
   return "failed";
  }
  const changed = state.inbox.apply(answer);
+ const entry = hubEntryFor(state);
+ if (entry && entry.error) entry.error = "";
  state.phase = "loaded"; state.unavailable = ""; state.refreshNote = ""; state.failures = 0;
  // Accepted, it was sent with no write in flight and none started since: after every post's
  // acknowledgement. The posts it lists show as listed; one it doesn't was deleted elsewhere.
@@ -628,10 +833,10 @@ async function refresh(state: State, link: WebLink) {
  *  guest's walk counts only once its last page said has_more false: one that stopped short (a page
  *  that failed, an empty page or a cursor that didn't advance while has_more was still true)
  *  publishes nothing and the badge stays as it is. */
-async function badge(state: State, link: WebLink) {
+async function badge(state: State, link: WebLink, signal: AbortSignal = state.life.signal) {
  const sent = { ...state.writes }, counted = state.counted;
  let answer;
- try { ({ answer } = await gramAnswer(state, link, 0, true)); } catch { return; }
+ try { ({ answer } = await gramAnswer(state, link, 0, true, undefined, signal)); } catch { return; }
  if (!state.owner && answer.hasMore) return;
  if (!isLive(state) || !accepted(state, sent, "badge")) return;
  // A head list or page accepted since this was asked set a newer count.
@@ -678,43 +883,52 @@ function recover(state: State) {
  if (state.owed.badge) { state.owed = { ...state.owed, badge: false }; void badge(state, link); }
 }
 
-/** Whether state's link shares Gram: an owner's always, a guest's as its grant says. */
-const shares = (state: State, link: WebLink) => state.owner !== null || link.features().gram;
+/** Whether state's link shares Gram: an owner's always, a guest's as its unified capability says. */
+const shares = (state: State, link: WebLink) => state.link === link && stateSharesGram(state);
 
 /** watchGram: polls while the link shares Gram; stops (checking only the features the link's other
- *  calls refresh) while it does not, so a share-gram switch turned off costs no connects. A change
- *  in sharing publishes on its own (the Gram tab comes and goes with it), whatever the unread count:
- *  an empty inbox's badge read publishes nothing. */
+ *  calls refresh) while it does not, so a share-gram switch turned off costs no connects. For a
+ *  sibling grant, returns to runSibling when sharing turns off so withdrawal and bounded
+ *  rediscovery run. Single-request hosts share a relay connection budget across grants. */
 async function watch(state: State, link: WebLink) {
  let sharing = false;
  while (isLive(state) && !state.life.signal.aborted) {
-  let wait = GRAM_POLL_BADGE_MS;
+  if (state !== g && !shares(state, link)) return;
+  const multiGrant = !state.owner && (guestHub.size > 0 || guestOrder.length > 1);
+  const badgeInterval = multiGrant ? Math.max(GRAM_POLL_BADGE_MS, GUEST_GRAM_POLL_BADGE_MS) : GRAM_POLL_BADGE_MS;
+  let wait = badgeInterval;
   if (shares(state, link)) {
    if (state.visible) {
     await load(state, link);
     wait = state.failures > 0 ? GRAM_POLL_FAILING_MS : GRAM_POLL_VISIBLE_MS;
    } else {
-    await badge(state, link);
+    const badgeLife = new AbortController();
+    const onLifeAbort = () => badgeLife.abort(state.life.signal.reason);
+    state.life.signal.addEventListener("abort", onLifeAbort, { once: true });
+    state.badgeAbort = badgeLife;
+    try { await badge(state, link, badgeLife.signal); }
+    finally {
+     if (state.badgeAbort === badgeLife) state.badgeAbort = null;
+     state.life.signal.removeEventListener("abort", onLifeAbort);
+    }
     // Gram opened while that list was out (its wake wasn't set yet): load it now, not a hidden
     // tab's interval later.
     if (isLive(state) && state.visible) continue;
    }
+   if (state !== g && !shares(state, link)) return;
+   const cost = requestCostMs(state, link);
+   if (cost > 0) wait = Math.max(wait, cost, state.nextRequestAt - Date.now());
   } else if (state.phase !== "idle") {
    state.phase = "idle"; state.unavailable = "";
    state.composer?.pause();
+   if (state === g && guestRecipient === grantKey(link.access)) guestRecipient = "";
    publish();
   }
   if (isLive(state) && shares(state, link) !== sharing) {
    sharing = shares(state, link);
    publish();
   }
-  const { promise, resolve } = Promise.withResolvers<void>();
-  state.wake = resolve;
-  const timer = setTimeout(resolve, wait);
-  state.life.signal.addEventListener("abort", () => resolve(), { once: true });
-  await promise;
-  clearTimeout(timer);
-  state.wake = null;
+  await waitWithWake(wait, state.life.signal, wake => { state.wake = wake; }, () => { state.wake = null; });
  }
 }
 
@@ -1078,6 +1292,7 @@ function savedView(state: State = g): { ids: Set<string>; shown: SavedGram[] } {
  *  context (desk.ts publishes both together). */
 function reset(link: WebLink | null, owner: OwnerLink | null = null) {
  clearGuestHub();
+ g.badgeAbort?.abort();
  g.life.abort(new Error(NOT_CONNECTED));
  // The link's end settles the posts still waiting on an owed head list (none will be sent).
  for (const w of g.headWaiters.splice(0)) w();
@@ -1110,7 +1325,12 @@ async function setVisibleOn(state: State, shown: boolean) {
  if (state.visible === shown) return;
  state.visible = shown;
  publish();
- if (shown) state.composer?.resume(); else state.composer?.pause();
+ if (shown) {
+  state.composer?.resume();
+  state.badgeAbort?.abort();
+ } else {
+  state.composer?.pause();
+ }
  state.wake?.();
 }
 
@@ -1240,6 +1460,7 @@ export const gramDesk: Partial<DeskFns> = {
   const c = gramComposer(state);
   const files = await pickFiles(true);
   if (!files.length) return [];
+  gramLinkFor(state);
   const { staged, note: text } = stage(c, registerFiles(files));
   note(text, state);
   return staged;
@@ -1257,6 +1478,7 @@ export const gramDesk: Partial<DeskFns> = {
   const c = gramComposer(state);
   const files = await clipboardFiles();
   if (!files.length) return false;
+  gramLinkFor(state);
   note(stage(c, registerFiles(files)).note, state);
   return true;
  },

@@ -91,17 +91,53 @@ export function badgeCount(a: GramAnswer): number { return a.unreadCount ?? a.me
 /** guest.Transport.GramList's limit: 100 when unset, at most 500 (internal/guest/gram.go:27-38). */
 export function listLimit(limit?: number): number { return Math.min(limit || 100, 500); }
 
+function normalizeGuestFile(raw: unknown, field: string): WireFile {
+ if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  throw new Error(`Invalid Gram response: malformed ${field}`);
+ }
+ const f = raw as Record<string, unknown>;
+ if (typeof f.name !== "string" || typeof f.size !== "number" || !Number.isFinite(f.size) || f.size < 0) {
+  throw new Error(`Invalid Gram response: malformed ${field}`);
+ }
+ if (f.mime !== undefined && f.mime !== null && typeof f.mime !== "string") {
+  throw new Error(`Invalid Gram response: malformed ${field} mime`);
+ }
+ if (f.sha256 !== undefined && f.sha256 !== null && typeof f.sha256 !== "string") {
+  throw new Error(`Invalid Gram response: malformed ${field} sha256`);
+ }
+ return {
+  name: f.name,
+  mime: typeof f.mime === "string" && f.mime !== "" ? f.mime : "application/octet-stream",
+  size: f.size,
+  sha256: typeof f.sha256 === "string" ? f.sha256 : "",
+ };
+}
+
+function validateGuestPage(raw: unknown): GuestGramPage {
+ if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  throw new Error("Invalid Gram response: expected page object");
+ }
+ const page = raw as Record<string, unknown>;
+ if (page.messages !== undefined && page.messages !== null && !Array.isArray(page.messages)) {
+  throw new Error("Invalid Gram response: messages is not an array");
+ }
+ return {
+  messages: Array.isArray(page.messages) ? [...page.messages as GuestGramMessage[]] : [],
+  has_more: page.has_more === true,
+ };
+}
+
 /** guestGramPage (desk_guest_gram.go:21-42): one page, or with unreadOnly every older page while one
  *  has more. An older page that fails returns the pages read so far, marked hasMore, with the error. */
 export async function guestGramPage(list: (limit: number, before?: string) => Promise<GuestGramPage>, limit: number, unreadOnly: boolean, before?: string): Promise<{ page: GuestGramPage; error?: unknown }> {
- const page = await list(listLimit(limit), before);
- const out: GuestGramPage = { messages: [...(page.messages ?? [])], has_more: !!page.has_more };
+ const out = validateGuestPage(await list(listLimit(limit), before));
  if (!unreadOnly) return { page: out };
  for (let next = out; next.has_more && next.messages.length > 0;) {
-  const cursor = next.messages[next.messages.length - 1]?.id ?? "";
-  try { next = await list(listLimit(limit), cursor); }
+  const last = next.messages[next.messages.length - 1];
+  const cursor = last && typeof last === "object" && typeof last.id === "string" ? last.id : "";
+  if (cursor === "") break;
+  try { next = validateGuestPage(await list(listLimit(limit), cursor)); }
   catch (error) { out.has_more = true; return { page: out, error }; }
-  next = { messages: next.messages ?? [], has_more: !!next.has_more };
   if (next.messages.at(-1)?.id === cursor) break; // a cursor that does not advance would never end
   out.messages.push(...next.messages);
   out.has_more = next.has_more;
@@ -109,19 +145,47 @@ export async function guestGramPage(list: (limit: number, before?: string) => Pr
  return { page: out };
 }
 
-/** gramAnswer's guest projection (desk_guest_gram.go:75-88): the guest's read mark as the owner's,
- *  your posts addressed to the shared agent, and with unreadOnly only unread rows. */
+/** gramAnswer's guest projection (desk_guest_gram.go:75-88): validates and normalizes every wire
+ *  row before accepting it into a lane, projecting the guest's read mark as the owner's, your
+ *  posts addressed to the shared agent, and with unreadOnly only unread rows. */
 export function projectGuestPage(page: GuestGramPage, agent: string, unreadOnly: boolean): GramAnswer {
+ const checked = validateGuestPage(page);
  const messages: GramInfo[] = [];
- for (const m of page.messages) {
-  const item: GramInfo = { id: m.id, direction: m.direction, from: m.from, text: m.text, createdUnixMs: m.created_unix_ms, readByOwner: m.read };
-  const file = (f: GuestWireFile): WireFile => ({ ...f, mime: typeof f.mime === "string" && f.mime !== "" ? f.mime : "application/octet-stream" });
-  if (m.file) item.file = file(m.file);
-  else if (m.expired_file) item.expiredFile = file(m.expired_file);
+ for (const raw of checked.messages) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+   throw new Error("Invalid Gram response: message is not an object");
+  }
+  const m = raw as unknown as Record<string, unknown>;
+  if (typeof m.id !== "string" || m.id === "") {
+   throw new Error("Invalid Gram response: message missing id");
+  }
+  if (typeof m.direction !== "string" || m.direction === "") {
+   throw new Error("Invalid Gram response: message missing direction");
+  }
+  if (typeof m.from !== "string" || (m.direction === AGENT_TO_OWNER && m.from.trim() === "")) {
+   throw new Error("Invalid Gram response: message missing sender");
+  }
+  if (m.text !== undefined && m.text !== null && typeof m.text !== "string") {
+   throw new Error("Invalid Gram response: message text is not a string");
+  }
+  if (typeof m.created_unix_ms !== "number" || !Number.isFinite(m.created_unix_ms)) {
+   throw new Error("Invalid Gram response: message missing created_unix_ms");
+  }
+  const readByOwner = typeof m.read === "boolean" ? m.read : typeof m.read_by_owner === "boolean" ? m.read_by_owner : false;
+  const item: GramInfo = {
+   id: m.id,
+   direction: m.direction,
+   from: m.from,
+   text: typeof m.text === "string" ? m.text : "",
+   createdUnixMs: m.created_unix_ms,
+   readByOwner,
+  };
+  if (m.file !== undefined && m.file !== null) item.file = normalizeGuestFile(m.file, "file");
+  else if (m.expired_file !== undefined && m.expired_file !== null) item.expiredFile = normalizeGuestFile(m.expired_file, "expired_file");
   if (item.direction !== AGENT_TO_OWNER) item.to = agent;
   if (!unreadOnly || isUnread(item)) messages.push(item);
  }
- return { messages, hasMore: page.has_more };
+ return { messages, hasMore: checked.has_more };
 }
 
 function same(a: GramInfo, b: GramInfo): boolean {

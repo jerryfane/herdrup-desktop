@@ -49,26 +49,38 @@ function ensureCaseInsensitiveWwwTextRule(tokenizer: { rules: Tokenizer["rules"]
 /** Lexer subclass that scopes rejected bare-URL suppression (`ftp://...` and word-glued
  *  `cohttps://...` / `cowww....`) to each `inlineTokens` frame in O(1), so suppression never
  *  leaks into later paragraphs/list items/table cells (#676), stays intact across nested
- *  emphasis/formatting (#677), and translates only the actual rejected overlap into nested
- *  frames without disabling links past the rejected URL boundary (#679). */
+ *  emphasis/formatting (#677), translates only the actual rejected overlap into nested
+ *  frames without disabling links past the rejected URL boundary (#679), and carries clears
+ *  from completed inline tokens back to the owning frame of an inherited span (#684). */
+interface SuppressFrame {
+  endRemaining: number;
+  spanId: number;
+}
+
 class GramLexer extends Lexer {
-  private suppressStack: number[] = [];
-  private pendingNestedParent: { src: string; endRemaining: number } | null = null;
+  private suppressStack: SuppressFrame[] = [];
+  private pendingNestedParent: { src: string; endRemaining: number; spanId: number } | null = null;
+  private nextSpanId = 1;
+
+  private currentFrame(): SuppressFrame | undefined {
+    return this.suppressStack.length > 0 ? this.suppressStack[this.suppressStack.length - 1] : undefined;
+  }
 
   override inlineTokens(src: string, tokens: Token[] = []): Token[] {
     const parent = this.pendingNestedParent;
     this.pendingNestedParent = null;
-    let initialEnd = -1;
+    const frame: SuppressFrame = { endRemaining: -1, spanId: 0 };
     if (parent && parent.src.length > parent.endRemaining) {
       const openerLen = parent.src.indexOf(src, 1);
       if (openerLen > 0) {
         const overlap = parent.src.length - openerLen - parent.endRemaining;
         if (overlap > 0) {
-          initialEnd = Math.max(0, src.length - overlap);
+          frame.endRemaining = Math.max(0, src.length - overlap);
+          frame.spanId = parent.spanId;
         }
       }
     }
-    this.suppressStack.push(initialEnd);
+    this.suppressStack.push(frame);
     try {
       return super.inlineTokens(src, tokens);
     } finally {
@@ -78,9 +90,12 @@ class GramLexer extends Lexer {
 
   withNestedSpan<T extends { raw: string } | undefined>(src: string, run: () => T): T {
     this.advanceTo(src.length);
-    const endRemaining = this.suppressedEndRemaining();
+    const current = this.currentFrame();
     const prevPending = this.pendingNestedParent;
-    this.pendingNestedParent = endRemaining >= 0 && src.length > endRemaining ? { src, endRemaining } : null;
+    this.pendingNestedParent =
+      current && current.endRemaining >= 0 && src.length > current.endRemaining
+        ? { src, endRemaining: current.endRemaining, spanId: current.spanId }
+        : null;
     try {
       const tok = run();
       if (tok) this.advanceTo(src.length - tok.raw.length);
@@ -91,39 +106,49 @@ class GramLexer extends Lexer {
   }
 
   suppressBareUrl(src: string): void {
-    if (this.suppressStack.length === 0) return;
-    const idx = this.suppressStack.length - 1;
-    const cur = this.suppressStack[idx]!;
+    const frame = this.currentFrame();
+    if (!frame) return;
     // Reuse the active rejected-span boundary when already inside one (every non-whitespace
     // suffix shares the exact same end boundary, keeping repeated `:cowww.` prefixes O(N)).
-    if (cur >= 0 && src.length > cur) return;
+    if (frame.endRemaining >= 0 && src.length > frame.endRemaining) return;
     const cap = /^[^\s<>"]+/.exec(src);
     if (!cap) return;
-    this.suppressStack[idx] = src.length - cap[0].length;
+    frame.endRemaining = src.length - cap[0].length;
+    frame.spanId = this.nextSpanId++;
   }
 
   suppressedEndRemaining(): number {
-    return this.suppressStack.length > 0 ? this.suppressStack[this.suppressStack.length - 1]! : -1;
+    const frame = this.currentFrame();
+    return frame ? frame.endRemaining : -1;
   }
 
   isBareUrlSuppressed(remaining: number): boolean {
-    const endRemaining = this.suppressedEndRemaining();
-    if (endRemaining < 0) return false;
-    if (remaining > endRemaining) return true;
-    this.suppressStack[this.suppressStack.length - 1] = -1;
+    const frame = this.currentFrame();
+    if (!frame || frame.endRemaining < 0) return false;
+    if (remaining > frame.endRemaining) return true;
+    frame.endRemaining = -1;
+    frame.spanId = 0;
     return false;
   }
 
   advanceTo(remaining: number): void {
-    const endRemaining = this.suppressedEndRemaining();
-    if (endRemaining >= 0 && remaining <= endRemaining) {
-      this.suppressStack[this.suppressStack.length - 1] = -1;
+    const frame = this.currentFrame();
+    if (frame && frame.endRemaining >= 0 && remaining <= frame.endRemaining) {
+      frame.endRemaining = -1;
+      frame.spanId = 0;
     }
   }
 
   clearSuppression(): void {
-    if (this.suppressStack.length > 0) {
-      this.suppressStack[this.suppressStack.length - 1] = -1;
+    const frame = this.currentFrame();
+    if (!frame || frame.endRemaining < 0) return;
+    const spanId = frame.spanId;
+    for (let i = this.suppressStack.length - 1; i >= 0; i--) {
+      const candidate = this.suppressStack[i]!;
+      if (candidate.spanId === spanId) {
+        candidate.endRemaining = -1;
+        candidate.spanId = 0;
+      }
     }
   }
 }
