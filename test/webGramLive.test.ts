@@ -47,7 +47,9 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(() => {
+ setView(null);
  setLink(null);
+ setSharedAgents([]);
  fakeherdr?.kill();
  if (dir !== "") rmSync(dir, { recursive: true, force: true });
 });
