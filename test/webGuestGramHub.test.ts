@@ -13,6 +13,7 @@ import {
 } from "../src/web/gram";
 import { registerFiles } from "../src/web/files";
 import { setLink, type GuestAccess, type WebLink } from "../src/web/link";
+import { setSharedAgents } from "../src/web/view";
 import type { Access as TransportAccess } from "../src/webguest/transport";
 
 const store = new Map<string, string>();
@@ -29,6 +30,7 @@ afterEach(async () => {
  setGuestGramSource(null);
  await guestGramDesk.guestGramSetVisible!(false);
  setLink(null);
+ setSharedAgents([]);
  store.clear();
 });
 
