@@ -1,12 +1,20 @@
 // Package pairing implements herdr's single-use QR pairing exchange. Only a
 // public SSH key is sent; the private key never crosses the pairing connection.
+//
+// Versions 1 and 2 send the token in plaintext and rely on the private network
+// they run on. Version 3 (Deimos Forge pairing over the public internet,
+// deimos-forge docs/pairing-v3.md) never sends the token: the request carries
+// an HMAC proof keyed by it and bound to the key and label sent, and a genuine
+// pair.ok carries the computer's own proof over that key.
 package pairing
 
 import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -28,11 +37,16 @@ const invalidCode = "That code isn't a herdr pairing code. On your computer, run
 
 type Payload struct {
 	Host        string
-	Port        int
+	Port        int // the pairing listener's port
+	SSHPort     int // where SSH listens: ssh_port in versions 2 and 3, 22 in version 1
 	User        string
 	Fingerprint string // canonical lowercase SHA-256 hex, matching bridge.PinStore
+	version     int
 	token       string
 }
+
+// provenVersion redeems with proofs instead of sending the token.
+const provenVersion = 3
 
 // String redacts the bearer token even when a caller logs the parsed payload.
 func (p Payload) String() string {
@@ -107,12 +121,23 @@ func Parse(raw string) (Payload, error) {
 		User        *string `json:"user"`
 		Token       *string `json:"token"`
 		Fingerprint *string `json:"fp"`
+		SSHPort     *int    `json:"ssh_port"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &wire); err != nil || wire.Version == nil || wire.Host == nil || wire.Port == nil || wire.User == nil || wire.Token == nil || wire.Fingerprint == nil {
 		return Payload{}, errors.New(invalidCode)
 	}
-	if *wire.Version != 1 {
+	// Version first: a newer code needs an update, not a rescan.
+	if *wire.Version < 1 || *wire.Version > provenVersion {
 		return Payload{}, errors.New("This pairing code was made by another version of herdr. Update the app, then scan it again.")
+	}
+	// Versions 2 and 3 exist to carry the SSH port; version 1 never carries one.
+	sshPort := 22
+	switch {
+	case *wire.Version == 1 && wire.SSHPort == nil:
+	case *wire.Version >= 2 && wire.SSHPort != nil && *wire.SSHPort >= 1 && *wire.SSHPort <= 65535:
+		sshPort = *wire.SSHPort
+	default:
+		return Payload{}, errors.New(invalidCode)
 	}
 	host, user := strings.TrimSpace(*wire.Host), strings.TrimSpace(*wire.User)
 	if host == "" || user == "" || *wire.Token == "" || *wire.Port < 1 || *wire.Port > 65535 {
@@ -137,7 +162,7 @@ func Parse(raw string) (Payload, error) {
 	if err != nil || len(digest) != 32 {
 		return Payload{}, errors.New("That pairing code has an invalid SSH host-key fingerprint.")
 	}
-	return Payload{Host: address.String(), Port: *wire.Port, User: user, Fingerprint: hex.EncodeToString(digest), token: *wire.Token}, nil
+	return Payload{Host: address.String(), Port: *wire.Port, SSHPort: sshPort, User: user, Fingerprint: hex.EncodeToString(digest), version: *wire.Version, token: *wire.Token}, nil
 }
 
 // Identity holds a newly generated OpenSSH private key and its public half.
@@ -175,14 +200,40 @@ func generateIdentity(device string) (Identity, ed25519.PublicKey, error) {
 	return Identity{PrivatePEM: pem.EncodeToMemory(block), PublicLine: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))}, public, nil
 }
 
+// requestProof is HMAC-SHA256(UTF-8(token), "forge-pair-v3" 0x00 public_key
+// 0x00 device): that this device holds the token, bound to exactly the key
+// and label it sends.
+func requestProof(token, publicKey, device string) []byte {
+	return proof(token, "forge-pair-v3", publicKey, device)
+}
+
+// okProof is HMAC-SHA256(UTF-8(token), "forge-pair-v3-ok" 0x00 public_key):
+// what a genuine pair.ok carries, proving the computer knows the token and
+// accepted this key.
+func okProof(token, publicKey string) []byte {
+	return proof(token, "forge-pair-v3-ok", publicKey)
+}
+
+func proof(token string, parts ...string) []byte {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(strings.Join(parts, "\x00")))
+	return mac.Sum(nil)
+}
+
 // Redeem performs one bounded exchange. It never retries: a lost response can
 // follow a successful authorized_keys write, and this token is single-use.
 func Redeem(ctx context.Context, payload Payload, publicKey, device string) error {
+	proven := payload.version == provenVersion
+	// The proofs cover the strings as the JSON carries them. The encoder would
+	// replace invalid UTF-8, and the spec forbids NUL, so refuse before sending.
+	if proven && (!utf8.ValidString(publicKey) || !utf8.ValidString(device) || strings.ContainsRune(publicKey+device, 0)) {
+		return errors.New("Couldn't pair: this device's name can't be sent. Nothing was sent to the computer.")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(payload.Host, strconv.Itoa(payload.Port)))
 	if err != nil {
-		return errors.New("Couldn't reach that computer. Check the private network connection, then run herdr pair again.")
+		return errors.New("Couldn't reach that computer. Check the network connection, then run herdr pair again.")
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -191,12 +242,22 @@ func Redeem(ctx context.Context, payload Payload, publicKey, device string) erro
 	if err := conn.SetDeadline(deadline); err != nil {
 		return err
 	}
-	request := struct {
+	var request any = struct {
 		Type      string `json:"type"`
 		Token     string `json:"token"`
 		PublicKey string `json:"public_key"`
 		Device    string `json:"device"`
 	}{"pair.redeem", payload.token, publicKey, device}
+	if proven {
+		// No token field: a version-3 request must never carry it.
+		request = struct {
+			Type      string `json:"type"`
+			Version   int    `json:"v"`
+			PublicKey string `json:"public_key"`
+			Device    string `json:"device"`
+			Proof     string `json:"proof"`
+		}{"pair.redeem", provenVersion, publicKey, device, base64.RawURLEncoding.EncodeToString(requestProof(payload.token, publicKey, device))}
+	}
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return errors.New("Couldn't confirm pairing. Check the computer for a herdr-pair key before pairing again.")
 	}
@@ -206,17 +267,33 @@ func Redeem(ctx context.Context, payload Payload, publicKey, device string) erro
 		return errors.New("Couldn't confirm pairing. Check the computer for a herdr-pair key before pairing again.")
 	}
 	var reply struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		Version *int   `json:"v"`
+		Proof   string `json:"proof"`
 	}
 	if err := json.Unmarshal(line, &reply); err != nil {
 		return errors.New("Got an unexpected pairing reply. Check the computer for a herdr-pair key before pairing again.")
 	}
 	switch reply.Type {
 	case "pair.ok":
+		if proven && !okGenuine(reply.Version, reply.Proof, payload.token, publicKey) {
+			// A forged success is exactly what an on-path attacker would send.
+			return errors.New("That computer couldn't prove it made this pairing code, so this device wasn't paired. Get a new pairing code and try again.")
+		}
 		return nil
 	case "pair.error":
 		return errors.New("The computer turned down this code. Pairing codes work once and expire; run herdr pair for a fresh one.")
 	default:
 		return errors.New("Got an unexpected pairing reply. Check the computer for a herdr-pair key before pairing again.")
 	}
+}
+
+// okGenuine reports whether a version-3 pair.ok is genuine: v is 3 and proof
+// is the expected ok proof, compared in constant time.
+func okGenuine(version *int, got, token, publicKey string) bool {
+	if version == nil || *version != provenVersion {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(got)
+	return err == nil && hmac.Equal(decoded, okProof(token, publicKey))
 }
