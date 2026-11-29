@@ -76,7 +76,7 @@ const measure = document.createElement("canvas").getContext("2d") as CanvasRende
 
 /** A tile with the agent's initial. placeInitials positions the letter once
  * the tile is in the document. */
-export function initialTile(r: Row): HTMLElement {
+export function initialTile(r: Pick<Row, "tint" | "initial">): HTMLElement {
   const tile = el("div", `tile tint-${r.tint}`);
   const glyph = el("span", "initial", r.initial);
   tile.append(glyph);

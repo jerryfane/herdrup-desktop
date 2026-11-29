@@ -1,0 +1,53 @@
+/* Prompt history (promptLog.ts): the clock with its count, and "Waiting on agents" as a popover
+   (dialog.topics-about-popover's frame) or a sheet (.subagent-sheet). Neutral throughout: status is
+   the section a prompt sits in and its subtitle's words. */
+.prompt-log-button { position: relative; cursor: pointer; }
+.slot.prompt-log-button[hidden], .agent-detail .pane-header-capsule button.prompt-log-button[hidden] { display: none; }
+.prompt-log-glyph { display: block; width: 16px; height: 16px; background: currentColor; mask: var(--prompt-log-icon) center/contain no-repeat; -webkit-mask: var(--prompt-log-icon) center/contain no-repeat; }
+/* The tab bar's count (.tab-badge), over the clock's top right. */
+.prompt-log-badge { position: absolute; top: 4px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; display: grid; place-items: center; border-radius: 999px; background: var(--system-red); color: var(--color-on-accent); font: var(--text-badge-count-weight) var(--text-badge-count-size)/1 var(--text-badge-count-font); font-variant-numeric: var(--text-badge-count-numeric); pointer-events: none; }
+.prompt-log-badge[hidden] { display: none; }
+
+dialog.prompt-log-popover { position: fixed; inset: auto; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: 1px solid var(--color-hairline); border-radius: 14px; box-shadow: 0 12px 32px color-mix(in srgb, var(--color-ground) 70%, transparent); }
+dialog.prompt-log-popover[open] { display: flex; flex-direction: column; }
+dialog.prompt-log-popover::backdrop { background: transparent; }
+dialog.prompt-log:focus { outline: none; }
+dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 32px); }
+.prompt-log > header { position: static; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; height: auto; padding: 14px 16px 8px; font: 600 15px var(--font-app); }
+.prompt-log-sheet > header { padding: 18px 16px 10px; font-size: 16px; }
+.prompt-log > header button { position: static; }
+.prompt-log-header-actions { display: flex; gap: 12px; }
+/* Plain text, over the sheet header's capsule buttons (buttons.css .subagent-sheet > header button). */
+.prompt-log > header button:is(.prompt-log-mark-all, .prompt-log-done) { min-height: 0; padding: 0; border: 0; background: none; color: var(--color-text-dim); font: 500 13px var(--font-app); white-space: nowrap; cursor: pointer; }
+.prompt-log > header button:is(.prompt-log-mark-all, .prompt-log-done):hover { color: var(--color-text); }
+.prompt-log > header button.prompt-log-done { color: var(--color-text); font-weight: 600; font-size: 15px; }
+.prompt-log-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 0 8px 12px; overflow: auto; }
+.prompt-log-section { display: flex; flex-direction: column; }
+.prompt-log-section-head, .prompt-log-earlier { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font: 600 12px var(--font-app); }
+.prompt-log-section-head { justify-content: space-between; }
+.prompt-log-section-title { color: var(--color-text-dim); }
+.prompt-log-section-count { color: var(--color-text-faint); font-variant-numeric: tabular-nums; }
+.prompt-log-earlier { width: 100%; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
+.prompt-log-earlier:hover { background: var(--color-surface); }
+.prompt-log-spacer { flex: 1; }
+.prompt-log-chev { color: var(--color-text-faint); }
+.prompt-log-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; }
+.prompt-log-row:hover, .prompt-log-row:focus-within { background: var(--color-surface); }
+.avatar.prompt-log-avatar { width: 28px; height: 28px; }
+.avatar.prompt-log-avatar .tile { font-size: 13px; }
+.prompt-log-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.prompt-log-line { display: flex; align-items: baseline; gap: 8px; }
+.prompt-log-prompt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text); font: 500 13px var(--font-app); }
+.prompt-log-age { flex: none; color: var(--color-text-faint); font: 400 12px var(--font-app); font-variant-numeric: tabular-nums; }
+.prompt-log-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: 400 12px var(--font-app); }
+/* Mark read and Open show over the row's end on hover or focus, the row's text fading out under
+   them; a screen without hover (touch) shows them always, after the text. */
+.prompt-log-actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 28px; border-radius: 0 10px 10px 0; background: linear-gradient(to right, transparent, var(--color-surface) 24px); visibility: hidden; }
+.prompt-log-row:hover .prompt-log-actions, .prompt-log-row:focus-within .prompt-log-actions { visibility: visible; }
+@media (hover: none) {
+  .prompt-log-actions { position: static; padding: 0; background: none; visibility: visible; }
+}
+.prompt-log-action { height: 26px; padding: 0 10px; border: 1px solid var(--color-hairline); border-radius: 8px; background: var(--color-surface-raised); color: var(--color-text); font: 500 12px var(--font-app); cursor: pointer; }
+.prompt-log-action:hover { background: var(--color-surface); }
+.prompt-log-empty { margin: 16px 8px; color: var(--color-text-dim); font: 400 13px var(--font-app); text-align: center; }
+.prompt-log-note { margin: 0 8px; color: var(--color-text-dim); font: 400 12px var(--font-app); }

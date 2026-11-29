@@ -3,7 +3,7 @@
 // takes `browser` (platform.ts webGuest, the build's mode) so the desktop's answer stays what it
 // was, which the tests hold.
 
-import { Desk, type BoardUpdate, type ConnState } from "./mygo";
+import { Desk, type BoardUpdate, type ConnState, type PeerSummary, type SavedMachineStatus } from "./mygo";
 import { webGuest } from "./platform";
 import { ACCESS_CHOICES, choiceLabel } from "./webAccessModel";
 import type { BrowserAccess } from "./hostHome";
@@ -105,4 +105,13 @@ export function browserAccessRows(approval: BrowserAccess | null, share: boolean
  *  `guest` true) under a terminal-scope grant once the guests group is registered (herdr#510). */
 export function sharesAgent(guest: boolean, ownerScope: string | undefined, browser = webGuest): boolean {
   return browser ? ownerScope === "terminal" && deskOffers("createGuestInvite") : !guest;
+}
+
+/** The machines an owner reads per machine (Settings → Shared access, prompt history): the
+ *  connected herdr as "" under localLabel, then every saved machine with a federation policy or a
+ *  peer on the board, by label. */
+export function federatedMachines(localLabel: string, saved: Pick<SavedMachineStatus, "profileID" | "displayLabel" | "hasFederationPolicy">[], peers: Pick<PeerSummary, "alias" | "label">[]): { alias: string; label: string }[] {
+  const labels = new Map(peers.map(peer => [peer.alias, peer.label || peer.alias]));
+  for (const machine of saved) if (machine.hasFederationPolicy || labels.has(machine.profileID)) labels.set(machine.profileID, machine.displayLabel.trim() || labels.get(machine.profileID) || machine.profileID);
+  return [{ alias: "", label: localLabel }, ...Array.from(labels, ([alias, label]) => ({ alias, label })).sort((a, b) => a.label.localeCompare(b.label) || a.alias.localeCompare(b.alias))];
 }

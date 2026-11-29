@@ -87,6 +87,10 @@ const (
 	// authorized_keys (herdr #529). Only the owner's own connection's ping
 	// reports it.
 	CapabilityPairAddKey Capability = "pair_add_key"
+	// prompt_log.list, prompt_log.mark_read and the prompt_log.changed
+	// subscription: the owner's prompts and their replies (herdr #574,
+	// 1bc05a52). Owner only: fenced, guest and federation callers are refused.
+	CapabilityPromptLog Capability = "prompt_log"
 )
 
 // Supported reports whether caps advertises c. CapabilityNone is always
@@ -142,6 +146,8 @@ func (c Capability) Supported(caps *ServerCapabilities) bool {
 		return caps.TranscriptRelayEntries
 	case CapabilityPairAddKey:
 		return caps.PairAddKey
+	case CapabilityPromptLog:
+		return caps.PromptLog
 	}
 	return false
 }
@@ -229,6 +235,10 @@ var Methods = []Method{
 	{Name: "guest.remove_device", Params: typeOf[GuestRemoveDeviceParams](), Results: []Result{result[ResponseResultGuestDeviceRemoved]("guest_device_removed")}},
 	// schema.rs:102; guest_owner.rs:164.
 	{Name: "guest.audit", Params: typeOf[GuestAuditParams](), Results: []Result{result[ResponseResultGuestAudit]("guest_audit")}},
+	// herdr #574 (1bc05a52): src/api/schema/prompt_log.rs. An unknown
+	// before_id answers invalid_params; machine routes to a saved machine.
+	{Name: "prompt_log.list", Params: typeOf[PromptLogListParams](), Results: []Result{result[ResponseResultPromptLogList]("prompt_log_list")}, Capability: CapabilityPromptLog},
+	{Name: "prompt_log.mark_read", Params: typeOf[PromptLogMarkReadParams](), Results: []Result{result[ResponseResultPromptLogMarkedRead]("prompt_log_marked_read")}, Capability: CapabilityPromptLog},
 	{Name: "pane.send_text", Params: typeOf[PaneSendTextParams](), Results: []Result{result[ResponseResultOk]("ok")}},
 	// herdr #517 (3ce315f): schema.rs dispatches it to handle_pane_send_text
 	// with bracketed on, which answers ok. Not gated on its capability

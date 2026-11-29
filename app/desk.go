@@ -258,6 +258,9 @@ type Desk struct {
 	// publishTopics sends a Topics update to the page (broadcastTopics); a
 	// test sets its own recorder before a view opens.
 	publishTopics func(TopicsUpdate)
+	// publishPromptLog sends PromptLogChanged to the page, under d.mu; a
+	// test sets its own recorder before connecting.
+	publishPromptLog func(PromptLogChange)
 
 	mu                 sync.Mutex
 	pendingGuestInvite string
@@ -396,6 +399,9 @@ type link struct {
 	// ctx is the current watch's; it ends when the session or connection
 	// is replaced.
 	ctx context.Context
+	// watch is the current watch's client, whose ping it has cached: the
+	// prompt log reads with it (desk_prompt_log.go). nil for a guest link.
+	watch *engine.Client
 	// agents are the latest list the board was built from, and groups the
 	// session's folders and stars.
 	agents []herdrapi.AgentInfo
@@ -531,6 +537,7 @@ func newDesk(dir string) *Desk {
 	d.statements = account.NewStatementCache(d.account)
 	d.openBrowser = mygo.Shell.OpenExternal
 	d.publishTopics = broadcastTopics
+	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
 	d.crash = newCrashReporter(filepath.Join(dir, "crash-reports"), d.usage, mygo.App.Version())
 	d.undurable = true
 	return d
@@ -1410,7 +1417,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		d.mu.Lock()
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.ctx, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, groups, nil, nil, nil, false
+		l.ctx, l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, ec, groups, nil, nil, nil, false
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
@@ -1444,6 +1451,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			if !shown {
 				shown, listed = true, true
 				groups.attach(ec, u.Pong)
+				if herdrapi.CapabilityPromptLog.Supported(u.Pong.Capabilities) {
+					l.work.Go(func() { d.followPromptLog(wctx, l, ec) })
+				}
 				d.setState(wctx, ConnState{
 					Phase: "connected", Machine: label, Live: u.Live,
 					Herdr: fmt.Sprintf("herdr %s · protocol %d", u.Pong.Version, u.Pong.Protocol),

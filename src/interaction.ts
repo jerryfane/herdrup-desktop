@@ -59,6 +59,7 @@ import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
 import { appleSymbols } from "./platform";
 import { sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
+import { promptLogButton, promptLogOffered } from "./promptLog";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
@@ -755,7 +756,8 @@ class Detail {
   const more = button("", () => this.showPaneMenu());
   more.setAttribute("aria-label", this.plainTerminal ? "Terminal actions" : "Agent actions");
   this.more = more; void this.showMuted(false);
-  capsule.append(find, refresh, more);
+  // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
+  capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton("capsule")] : []), more);
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
   this.findInput.onkeydown = event => {

@@ -94,6 +94,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  dictationChanged: event("dictationChanged"),
  agentOpen: event("agentOpen"),
  guestGramChanged: event("guestGramChanged"),
+ // Prompt history is the desktop's (Desk.PromptLog): the page never emits it.
+ promptLogChanged: event("promptLogChanged"),
 };
 
 /** Sends payload to every listener of name, in subscription order, as Broadcast does. A listener

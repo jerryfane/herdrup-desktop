@@ -1213,6 +1213,92 @@ export interface PeerSummary {
 }
 
 /**
+ * Who authored a logged prompt.
+ *
+ * PromptLogAuthor values a newer herdr adds decode as they are; see Known.
+ */
+export type PromptLogAuthor = "owner" | "guest";
+
+/** PromptLogChange is one PromptLogChanged. */
+export interface PromptLogChange {
+  /** MachineID and Session are the board's the change is for. */
+  machineID: string;
+  session: string;
+  /** Revision is the log's, 0 when the stream reopened. */
+  revision: number;
+}
+
+/** Guest attribution on a `guest`-authored prompt log entry. */
+export interface PromptLogGuest {
+  id: string;
+  name: string;
+}
+
+/**
+ * One entry in `prompt_log.list`, adding the live non-persisted `needs_you`
+ * flag (true when the pane is blocked or has input pending and this is the
+ * pane's oldest open entry).
+ */
+export interface PromptLogListEntry {
+  agent?: string;
+  agent_name?: string;
+  author: PromptLogAuthor;
+  created_unix_ms: number;
+  guest?: PromptLogGuest;
+  /** Server-unique id (`pl-<unix_ms hex>-<seq hex>`). */
+  id: string;
+  needs_you: boolean;
+  /** Public pane id at creation. */
+  pane_id: string;
+  /** Owner marked this finished entry read. */
+  read?: boolean;
+  replied_unix_ms?: number;
+  /** Turn message preview (at most 512 bytes) when the agent reports one. */
+  reply?: string;
+  state: PromptLogState;
+  /** Stable terminal identity (survives restore and live handoff). */
+  terminal_id: string;
+  /**
+   * Prompt text (`None` until resolved from transcript for terminal prompts);
+   * truncated to at most 4 KiB.
+   */
+  text?: string;
+  text_truncated?: boolean;
+  via: PromptLogVia;
+}
+
+/** PromptLogPage is one machine's prompt log, newest first. */
+export interface PromptLogPage {
+  /** MachineID and Session are the board's it was read on. */
+  machineID: string;
+  session: string;
+  entries: PromptLogListEntry[];
+  open: number;
+  unread: number;
+  revision: number;
+  /**
+   * Error is why the machine's log could not be read; MissingFeature
+   * says its herdr has no prompt log (or refuses it to this connection).
+   */
+  error?: string;
+  missingFeature?: boolean;
+}
+
+/**
+ * Lifecycle state of a prompt log entry.
+ *
+ * PromptLogState values a newer herdr adds decode as they are; see Known.
+ */
+export type PromptLogState = "queued" | "working" | "replied" | "stopped" | "gone";
+
+/**
+ * How a prompt reached the agent.
+ *
+ * PromptLogVia values a newer herdr adds decode as they are; see Known.
+ */
+export type PromptLogVia = "chat" | "terminal";
+
+/**
  * ResponseResultPaneHistory is the "pane_history" variant of ResponseResult.
  *
  * Rows directly above a `pane.history` cursor's row, oldest first, as
@@ -2534,6 +2620,23 @@ export const Desk = {
   prepareSessionTransfer(paneID: string, to: string, accountID: string): Promise<string> {
     return call("Desk.PrepareSessionTransfer", paneID, to, accountID);
   },
+  /**
+   * PromptLog reads the owner's recent prompts on the connected herdr, or on
+   * its saved machine machine ("" for herdr itself), with guests' prompts
+   * when includeGuests. A machine that can't be read answers Error (and
+   * MissingFeature when its herdr has no prompt log); a session switch during
+   * the read is ErrSessionChanged.
+   */
+  promptLog(machine: string, includeGuests: boolean): Promise<PromptLogPage> {
+    return call("Desk.PromptLog", machine, includeGuests);
+  },
+  /**
+   * PromptLogMarkRead marks the finished prompts ids on machine ("" for
+   * herdr itself) read, or all of them when all.
+   */
+  promptLogMarkRead(machine: string, ids: string[], all: boolean): Promise<void> {
+    return call("Desk.PromptLogMarkRead", machine, ids, all);
+  },
   /** ReadAgentText powers the native pane menu's Copy screen / Copy recent output. */
   readAgentText(token: string, recent: boolean): Promise<string> {
     return call("Desk.ReadAgentText", token, recent);
@@ -3147,6 +3250,13 @@ export const events = {
    * the app; the page takes it with TakePairingLink and asks before pairing.
    */
   pairingLinkOpened: event<boolean>("pairing-link:opened"),
+  /**
+   * PromptLogChanged says the prompt log of the board's herdr changed
+   * (prompt_log.changed), or may have while its stream was down: the page
+   * reads it again. It can come with an unchanged revision, when only an
+   * agent's needs-you changed.
+   */
+  promptLogChanged: event<PromptLogChange>("prompt-log:changed"),
   /**
    * SavedPromptsChanged tells the page the saved prompts changed (a sync
    * brought another device's, or another composer saved one).

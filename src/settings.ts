@@ -50,6 +50,8 @@ import { errorText } from "./errors";
 import { appleSymbols } from "./platform";
 import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts } from "./shellModel";
 import type { BrowserAccess } from "./hostHome";
+import { promptLogOffered } from "./promptLog";
+import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
 
 /** The machine's pages this build's Desk serves (shellModel.ts): all on the desktop; in the
  *  browser, each once its method group is registered. A page not served has no row. */
@@ -165,6 +167,13 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";
+  // Prompt history's guest toggle (herdrup's "Include guest prompts"): off by default, kept on this device.
+  const guestPrompts = new SavedSwitch(glyph("person.2", 18), {
+    title: "Include guest prompts", fallback: false,
+    subtitle: () => "Show prompts sent by guests in prompt history.",
+    load: async () => includeGuestPrompts(), save: async on => changeIncludeGuestPrompts(on),
+  });
+  void guestPrompts.refresh();
   // The app's own update (appUpdates.ts): the About row's status, its page, and a suggestion while one waits.
   const appUpdateValue = el("span", "settings-row-value"), appUpdates = new AppUpdateSettings(report);
   watchAppUpdate(next => { appUpdate = next; appUpdateValue.textContent = appUpdateSummary(next); renderSuggestions(); });
@@ -371,7 +380,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, typingRow, chatPreferenceRow]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
