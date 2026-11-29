@@ -196,10 +196,12 @@ export function listedTopics(u: Pick<TopicsUpdate, "offered" | "topics" | "stale
  return [...seeded];
 }
 
-/** A topic works (its chat shows the working dots, as the Inbox's ChatView.sessionFooter): it
- *  runs or starts, or its page has a working turn (iOS TopicChat: a state that isn't working is no
- *  status, so the page's turn decides). */
+/** A topic works (its chat shows the working dots and live command previews, as the Inbox's
+ *  ChatView.sessionFooter): it runs or starts, or — unless its worker is explicitly dead or
+ *  closed — its page has a working turn (a stopped topic's session file can retain a stale working
+ *  snapshot while its transcript stays readable as history). */
 export function topicWorking(t: Pick<TopicInfo, "state">, page: Pick<TranscriptPage, "working"> | null): boolean {
+ if (t.state === "dead" || t.state === "closed") return false;
  return t.state === "running" || t.state === "starting" || !!page?.working;
 }
 

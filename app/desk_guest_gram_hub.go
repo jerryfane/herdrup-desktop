@@ -194,6 +194,7 @@ func (h *guestGramHub) sync() {
 	for _, l := range dropped {
 		closeLink(l)
 	}
+	d.retireLinks(dropped...)
 	for _, l := range started {
 		// Refused once Disconnect closed it: nothing reads it.
 		if !l.work.Go(func() { h.run(l) }) {

@@ -1572,3 +1572,57 @@ test("loading Earlier messages after a live read failure keeps the live-read not
  await settle();
  expect(notice.textContent).toBe("");
 });
+
+// herdrup #890 + #891: an agy background command followed by a reply keeps its live command
+// preview while active, without promoting historical running steps; once a Topic transitions to
+// dead ("Stopped") or closed ("Closed"), live previews and working footer clear while retaining
+// the transcript as history.
+test("a running command stays visible past a later reply (#890) and clears when a Topic stops or closes (#891)", async () => {
+ const page = topicPage({
+  working: { intent: "Run command", tool: "run_command", since_ms: 1000 },
+  entries: [
+   { kind: "user", id: "u0", ts_ms: 100, text: "Earlier" },
+   { kind: "step", id: "s-old", ts_ms: 200, tool: "run_command", intent: "Run command", detail: "old-stale-cmd", status: "running" },
+   { kind: "reply", id: "r0", ts_ms: 300, text: "Earlier reply" },
+   { kind: "user", id: "u1", ts_ms: 900, text: "Start server" },
+   { kind: "step", id: "s-bg", ts_ms: 1000, tool: "run_command", intent: "Run command", detail: "bun run dev", status: "running" },
+   { kind: "reply", id: "r1", ts_ms: 1200, text: "Started in background." },
+  ],
+ });
+ const { transcript, token } = await openTopic(page);
+ // Live background command preview is shown even though a reply followed it; stale historical step is not.
+ expect(withClass(transcript, "chat-running-cmd").map(n => n.textContent)).toEqual(["bun run dev"]);
+ expect(withClass(transcript, "chat-working")).toHaveLength(1);
+ expect(transcript.text()).toContain("Started in background.");
+
+ // Topic worker transitions to dead ("Stopped") while the transcript file still holds a stale working snapshot.
+ emit("topics:changed", {
+  token,
+  topics: [{ topic_id: TOPIC.topicID, title: TOPIC.title, state: "dead", turns: 1, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1200 }],
+  offered: true,
+  loaded: true,
+  suggestions: [],
+  suggestionsServed: false,
+  requestedMs: Date.now(),
+ });
+ await settle();
+ expect(withClass(transcript, "chat-running-steps")).toHaveLength(0);
+ expect(withClass(transcript, "chat-working")).toHaveLength(0);
+ expect(transcript.text()).toContain("Started in background.");
+ expect(transcript.text()).toContain("bun run dev");
+
+ // Same when closed.
+ emit("topics:changed", {
+  token,
+  topics: [{ topic_id: TOPIC.topicID, title: TOPIC.title, state: "closed", turns: 1, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1200 }],
+  offered: true,
+  loaded: true,
+  suggestions: [],
+  suggestionsServed: false,
+  requestedMs: Date.now(),
+ });
+ await settle();
+ expect(withClass(transcript, "chat-running-steps")).toHaveLength(0);
+ expect(withClass(transcript, "chat-working")).toHaveLength(0);
+ expect(transcript.text()).toContain("Started in background.");
+});

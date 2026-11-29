@@ -891,7 +891,7 @@ class TopicChat {
   for (const node of this.messages.children) if (node instanceof HTMLElement && node.dataset.id) kept.set(node.dataset.id, node);
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
-  const nodes = groupTranscript(this.entries, !!page?.working).map(row => {
+  const nodes = groupTranscript(this.entries, page?.working).map(row => {
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && working;
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive] : rowShown(row, now));
    const old = kept.get(row.id);

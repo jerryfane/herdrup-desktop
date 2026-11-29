@@ -826,6 +826,12 @@ func TestAGuestReconnectTakesTheMachinesNewName(t *testing.T) {
 		}
 		return [3]string{saved[0].MachineLabel, s.Machine, shown}
 	}
+	// Wait for the background guest Gram hub's initial discovery hello so a
+	// late pre-rename hello reply ("studio") cannot arrive after SetMachineLabel.
+	waitFor(t, "the guest gram hub's initial discovery", func() bool {
+		s := d.GuestGramState()
+		return len(s.Grants) == 1 && s.Grants[0].Grant.Ready
+	})
 	reconnect := func(label string) {
 		t.Helper()
 		relay.SetMachineLabel(label)
@@ -833,9 +839,12 @@ func TestAGuestReconnectTakesTheMachinesNewName(t *testing.T) {
 		if err := d.ConnectGuest(id); err != nil {
 			t.Fatal(err)
 		}
+		// ConnectGuest clears d.Board synchronously; a non-nil board is
+		// published only after the new link's hello (and synchronous
+		// guestRelabeled) and first agent list have finished.
 		waitFor(t, "the reconnect listed", func() bool {
 			s := d.State()
-			return len(relay.Hellos()) > hellos && s.Phase == "connected" && s.Guest != nil
+			return len(relay.Hellos()) > hellos && d.Board() != nil && s.Phase == "connected" && s.Guest != nil
 		})
 	}
 	reconnect("Studio Mac")

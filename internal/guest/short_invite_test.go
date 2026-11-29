@@ -343,25 +343,57 @@ func TestShortLinkFetchDeadline(t *testing.T) {
 	relay := newTestRelay(t)
 	fetch := httpSealedInviteFetch(relay.Client().Transport, 300*time.Millisecond)
 	target, _ := url.Parse(relay.URL + "/v1/invite/" + testID)
-	for name, handle := range map[string]func(http.ResponseWriter, *http.Request){
-		"silent": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
-		"trickling": func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			for r.Context().Err() == nil {
-				_, _ = w.Write([]byte{1})
-				w.(http.Flusher).Flush()
-				time.Sleep(50 * time.Millisecond)
-			}
+	// Hold each handler until fetch has returned and abort it with
+	// ErrAbortHandler: returning cleanly on r.Context().Done() lets net/http
+	// synthesize a 200 OK or terminating chunk while the client is tearing down
+	// its timed-out TLS connection, which can race persistConn.roundTrip.
+	cases := []struct {
+		name   string
+		handle func(release <-chan struct{}) func(http.ResponseWriter, *http.Request)
+	}{
+		{
+			name: "silent",
+			handle: func(release <-chan struct{}) func(http.ResponseWriter, *http.Request) {
+				return func(_ http.ResponseWriter, _ *http.Request) {
+					<-release
+					panic(http.ErrAbortHandler)
+				}
+			},
 		},
-	} {
-		relay.serve(handle)
+		{
+			name: "trickling",
+			handle: func(release <-chan struct{}) func(http.ResponseWriter, *http.Request) {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					ticker := time.NewTicker(50 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						if _, err := w.Write([]byte{1}); err != nil {
+							<-release
+							panic(http.ErrAbortHandler)
+						}
+						w.(http.Flusher).Flush()
+						select {
+						case <-release:
+							panic(http.ErrAbortHandler)
+						case <-ticker.C:
+						}
+					}
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		release := make(chan struct{})
+		relay.serve(tc.handle(release))
 		started := time.Now()
 		_, err := fetch(context.Background(), target)
+		close(release)
 		if !errors.Is(err, ErrInviteUnreachable) {
-			t.Errorf("%s: %v", name, err)
+			t.Errorf("%s: %v", tc.name, err)
 		}
 		if elapsed := time.Since(started); elapsed > 3*time.Second {
-			t.Errorf("%s: took %v", name, elapsed)
+			t.Errorf("%s: took %v", tc.name, elapsed)
 		}
 	}
 	if sealedInviteDeadline != 15*time.Second {
