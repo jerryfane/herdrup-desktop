@@ -155,7 +155,7 @@ async function markRead(items: PromptLogItem[] | "all") {
  *  button), hidden until the connected herdr answers; its badge follows every read. */
 export async function promptLogButton(kind: "bar" | "capsule"): Promise<HTMLElement> {
   const b = kind === "bar" ? el("div", "slot action prompt-log-button") : el("button", "prompt-log-button");
-  if (b instanceof HTMLButtonElement) b.type = "button";
+  if (kind === "capsule") b.setAttribute("type", "button");
   else {
     b.tabIndex = 0; b.setAttribute("role", "button");
     b.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDialog(b); } };
