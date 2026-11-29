@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -249,7 +250,7 @@ func (d *Desk) PairMachine(ctx context.Context, qrText string) (PairedMachine, e
 	}
 	// No nickname: the machine list titles it by its host, over its user, and
 	// its shares name it by its host (machineLabel) until the person names it.
-	machine := Machine{Host: payload.Host, Port: 22, User: payload.User}
+	machine := Machine{Host: payload.Host, Port: payload.SSHPort, User: payload.User}
 	id := machineID(machine)
 	d.storeMu.Lock()
 	saved, err := d.load()
@@ -268,13 +269,15 @@ func (d *Desk) PairMachine(ctx context.Context, qrText string) (PairedMachine, e
 	machine.Paired, machine.HostKeyType, machine.HostKeyPin = true, "", ""
 	// QR fingerprints use OpenSSH SHA256:base64; Parse normalizes them to the
 	// same hex digest that the real SSH host-key callback verifies.
-	if err := d.pins.SetPin(net.JoinHostPort(payload.Host, "22"), payload.Fingerprint); err != nil {
+	if err := d.pins.SetPin(net.JoinHostPort(payload.Host, strconv.Itoa(payload.SSHPort)), payload.Fingerprint); err != nil {
 		return PairedMachine{}, errors.New("Couldn't save that computer's identity on this device. Nothing was sent to the computer.")
 	}
 	device := "herdrup desktop"
 	if hostname, err := os.Hostname(); err == nil && hostname != "" {
 		device += " on " + hostname
 	}
+	// Version 3 proofs cover the label as sent, so send one that encodes as is.
+	device = strings.ToValidUTF8(strings.ReplaceAll(device, "\x00", ""), "")
 	identity, err := pairing.GenerateIdentity(device)
 	if err != nil {
 		return PairedMachine{}, errors.New("Couldn't generate a private SSH identity on this device.")
