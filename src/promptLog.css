@@ -35,19 +35,24 @@ dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 
 .prompt-log-row:hover, .prompt-log-row:focus-within { background: var(--color-surface); }
 .avatar.prompt-log-avatar { width: 28px; height: 28px; }
 .avatar.prompt-log-avatar .tile { font-size: 13px; }
+/* An agent gone from the board with no name to tint by: its initial on the row's own neutral. */
+.avatar.prompt-log-avatar .tile.prompt-log-untinted { background: var(--color-surface); color: var(--color-text-dim); box-shadow: inset 0 0 0 1px var(--color-hairline); }
 .prompt-log-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .prompt-log-line { display: flex; align-items: baseline; gap: 8px; }
 .prompt-log-prompt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text); font: 500 13px var(--font-app); }
 .prompt-log-age { flex: none; color: var(--color-text-faint); font: 400 12px var(--font-app); font-variant-numeric: tabular-nums; }
 .prompt-log-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: 400 12px var(--font-app); }
 /* Mark read and Open show over the row's end on hover or focus, the row's text fading out under
-   them; a screen without hover (touch) shows them always, after the text. */
-.prompt-log-actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 28px; border-radius: 0 10px 10px 0; background: linear-gradient(to right, transparent, var(--color-surface) 24px); visibility: hidden; }
-.prompt-log-row:hover .prompt-log-actions, .prompt-log-row:focus-within .prompt-log-actions { visibility: visible; }
+   them; a screen without hover (touch) shows them always, after the text. Hidden by opacity, not
+   visibility, so Tab still reaches them and the row's focus-within shows them. */
+.prompt-log-actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 28px; border-radius: 0 10px 10px 0; background: linear-gradient(to right, transparent, var(--color-surface) 24px); opacity: 0; pointer-events: none; }
+.prompt-log-row:hover .prompt-log-actions, .prompt-log-row:focus-within .prompt-log-actions { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
-  .prompt-log-actions { position: static; padding: 0; background: none; visibility: visible; }
+  .prompt-log-actions { position: static; padding: 0; background: none; opacity: 1; pointer-events: auto; }
 }
 .prompt-log-action { height: 26px; padding: 0 10px; border: 1px solid var(--color-hairline); border-radius: 8px; background: var(--color-surface-raised); color: var(--color-text); font: 500 12px var(--font-app); cursor: pointer; }
 .prompt-log-action:hover { background: var(--color-surface); }
 .prompt-log-empty { margin: 16px 8px; color: var(--color-text-dim); font: 400 13px var(--font-app); text-align: center; }
 .prompt-log-note { margin: 0 8px; color: var(--color-text-dim); font: 400 12px var(--font-app); }
+.prompt-log-older { align-self: center; margin: 2px auto; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--color-text-dim); font: 500 12px var(--font-app); cursor: pointer; }
+.prompt-log-older:hover { background: var(--color-surface); color: var(--color-text); }

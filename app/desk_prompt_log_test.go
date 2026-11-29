@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -42,7 +43,13 @@ func promptLogDesk(t *testing.T) (*Desk, *promptLogFake) {
 				if p.Machine != nil {
 					return nil, &fakeherdr.APIError{Code: "unknown_method", Message: "prompt_log.list"}
 				}
-				return map[string]any{"type": "prompt_log_list", "open": 1, "unread": 1, "revision": 7, "entries": []any{
+				if p.BeforeID != nil {
+					return map[string]any{"type": "prompt_log_list", "open": 1, "unread": 1, "revision": 7, "entries": []any{
+						map[string]any{"id": "p0", "pane_id": "w1:p1", "terminal_id": "t1", "author": "owner", "via": "chat", "state": "replied",
+							"needs_you": false, "read": true, "text": "older", "text_truncated": false, "created_unix_ms": 500},
+					}}, nil
+				}
+				return map[string]any{"type": "prompt_log_list", "open": 1, "unread": 1, "revision": 7, "next_before_id": "p1", "entries": []any{
 					map[string]any{"id": "p2", "pane_id": "w1:p1", "terminal_id": "t1", "author": "owner", "via": "chat", "state": "working",
 						"needs_you": true, "read": false, "text": "fix the tests", "text_truncated": false, "created_unix_ms": 2000},
 					map[string]any{"id": "p1", "pane_id": "w1:p1", "terminal_id": "t1", "author": "owner", "via": "terminal", "state": "replied",
@@ -83,19 +90,20 @@ func promptLogDesk(t *testing.T) (*Desk, *promptLogFake) {
 }
 
 // The connected herdr's log comes back with the board it was read on, its
-// guests asked for as the page says, 200 at most; a saved machine whose
-// herdr doesn't know the method is missing the feature, not failing.
+// guests asked for as the page says, 200 at most, with the cursor of the
+// older page; a saved machine whose herdr doesn't know the method is
+// missing the feature, not failing.
 func TestDeskPromptLogReadsEachMachine(t *testing.T) {
 	d, f := promptLogDesk(t)
 	board := d.Board()
-	page, err := d.PromptLog(context.Background(), "", false)
+	page, err := d.PromptLog(context.Background(), board.MachineID, board.Session, "", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if page.MachineID != board.MachineID || page.Session != board.Session || page.Error != "" || page.MissingFeature {
 		t.Fatalf("page %+v", page)
 	}
-	if page.Open != 1 || page.Unread != 1 || page.Revision != 7 || len(page.Entries) != 2 {
+	if page.Open != 1 || page.Unread != 1 || page.Revision != 7 || len(page.Entries) != 2 || page.NextBeforeID != "p1" {
 		t.Fatalf("page %+v", page)
 	}
 	if e := page.Entries[0]; e.ID != "p2" || e.State != herdrapi.PromptLogStateWorking || !e.NeedsYou || e.Text == nil || *e.Text != "fix the tests" {
@@ -104,7 +112,7 @@ func TestDeskPromptLogReadsEachMachine(t *testing.T) {
 	if e := page.Entries[1]; e.Via != herdrapi.PromptLogViaTerminal || e.Reply == nil || *e.Reply != "done" || e.Text != nil {
 		t.Fatalf("entry %+v", e)
 	}
-	remote, err := d.PromptLog(context.Background(), piID, true)
+	remote, err := d.PromptLog(context.Background(), board.MachineID, board.Session, piID, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +132,32 @@ func TestDeskPromptLogReadsEachMachine(t *testing.T) {
 	}
 }
 
-func TestDeskPromptLogMarkReadRoutesTheMachine(t *testing.T) {
+// An older page is asked for with the cursor the newer one gave, and says
+// when it is the last.
+func TestDeskPromptLogReadsOlderPages(t *testing.T) {
 	d, f := promptLogDesk(t)
-	if err := d.PromptLogMarkRead(context.Background(), "", []string{"p1"}, false); err != nil {
+	board := d.Board()
+	page, err := d.PromptLog(context.Background(), board.MachineID, board.Session, "", false, "p1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PromptLogMarkRead(context.Background(), piID, nil, true); err != nil {
+	if len(page.Entries) != 1 || page.Entries[0].ID != "p0" || page.NextBeforeID != "" {
+		t.Fatalf("page %+v", page)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.lists) != 1 || f.lists[0].BeforeID == nil || *f.lists[0].BeforeID != "p1" {
+		t.Fatalf("lists %+v", f.lists)
+	}
+}
+
+func TestDeskPromptLogMarkReadRoutesTheMachine(t *testing.T) {
+	d, f := promptLogDesk(t)
+	board := d.Board()
+	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, board.Session, "", []string{"p1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, board.Session, piID, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
@@ -140,14 +168,36 @@ func TestDeskPromptLogMarkReadRoutesTheMachine(t *testing.T) {
 	}
 }
 
+// A page still showing another machine's or session's board (Desk moved on
+// before the page heard) is refused before herdr is asked: all must not
+// mark the new board's log read.
+func TestDeskPromptLogRefusesAnotherBoard(t *testing.T) {
+	d, f := promptLogDesk(t)
+	board := d.Board()
+	for _, other := range [][2]string{{board.MachineID, board.Session + "-other"}, {board.MachineID + "-other", board.Session}} {
+		if err := d.PromptLogMarkRead(context.Background(), other[0], other[1], "", nil, true); !errors.Is(err, ErrSessionChanged) {
+			t.Fatalf("mark read for %q: %v", other, err)
+		}
+		if _, err := d.PromptLog(context.Background(), other[0], other[1], "", false, ""); !errors.Is(err, ErrSessionChanged) {
+			t.Fatalf("read for %q: %v", other, err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.marks) != 0 || len(f.lists) != 0 {
+		t.Fatalf("asked herdr: marks %+v, lists %+v", f.marks, f.lists)
+	}
+}
+
 // A herdr without prompt_log is never asked: the page hides the feature.
 func TestDeskPromptLogWithoutTheCapability(t *testing.T) {
 	d, srv := federatedDesk(t, nil)
-	page, err := d.PromptLog(context.Background(), "", false)
+	board := d.Board()
+	page, err := d.PromptLog(context.Background(), board.MachineID, board.Session, "", false, "")
 	if err != nil || !page.MissingFeature || page.MachineID == "" {
 		t.Fatalf("page %+v, %v", page, err)
 	}
-	if err := d.PromptLogMarkRead(context.Background(), "", nil, true); err == nil {
+	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, board.Session, "", nil, true); err == nil {
 		t.Fatal("mark read without prompt_log succeeded")
 	}
 	for _, r := range srv.Requests() {

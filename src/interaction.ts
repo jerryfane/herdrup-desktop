@@ -57,9 +57,9 @@ import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
 import { appleSymbols } from "./platform";
-import { sharesAgent } from "./shellModel";
+import { promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
-import { promptLogButton, promptLogOffered } from "./promptLog";
+import { promptLogButton } from "./promptLog";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
