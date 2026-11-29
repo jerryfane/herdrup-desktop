@@ -399,6 +399,17 @@ func (c *Client) GuestAudit(ctx context.Context, p herdrapi.GuestAuditParams) (h
 	return call[herdrapi.ResponseResultGuestAudit](ctx, c, "guest.audit", p)
 }
 
+// PromptLogList is prompt_log.list: the owner's recent prompts, newest
+// first, with the open and unread counts.
+func (c *Client) PromptLogList(ctx context.Context, p herdrapi.PromptLogListParams) (herdrapi.ResponseResultPromptLogList, error) {
+	return call[herdrapi.ResponseResultPromptLogList](ctx, c, "prompt_log.list", p)
+}
+
+// PromptLogMarkRead is prompt_log.mark_read: ids, or every entry when all.
+func (c *Client) PromptLogMarkRead(ctx context.Context, p herdrapi.PromptLogMarkReadParams) (herdrapi.ResponseResultPromptLogMarkedRead, error) {
+	return call[herdrapi.ResponseResultPromptLogMarkedRead](ctx, c, "prompt_log.mark_read", p)
+}
+
 // AgentTopicsList reads an omp agent's topics (herdr #475). A herdr that
 // serves the list from its cache (#520) says how current it is in Stale and
 // AsOfUnixMs; one that reads the agent live leaves both zero. An agent that

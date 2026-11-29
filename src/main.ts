@@ -33,6 +33,7 @@ import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, shareSho
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
+import { initPromptLog, promptLogButton, promptLogOffered, updatePromptLog } from "./promptLog";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -245,6 +246,8 @@ async function buildTopBar() {
       actionNodes.push(terminal, add);
     }
   }
+  // Prompt history's clock, the owner's only (it shows once the connected herdr answers).
+  if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton("bar"));
   // Symbol loads can overlap another tab change. Commit one complete, current bar.
   if (generation !== topBarGeneration) return;
   // Agents and Gram carry the back to the host list (hidden for a signed-out browser guest who has no host list).
@@ -558,6 +561,7 @@ onTextSizeChanged(() => {
 let renderedOnce = false, pushTimer = 0;
 function render() {
   if (!renderReady) return;
+  updatePromptLog(state, board);
   const showConnect = !(settingsAsked && tab === "settings") && (choosingHost || hostsHold() || (!state.guest && !board && state.phase !== "connecting" && state.phase !== "connected"));
   const guestVisible = shareShown(state) && !showConnect;
   // The guest's Gram is every shared agent's (#697); its tab shows while one shares Gram.
@@ -865,6 +869,7 @@ async function init(rendered: () => void) {
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar
   // yet, and the account avatar still opens the share's Settings (#270).
   settings = initSettings($("sidebar"), $("detail"), symbol, hosts.reconnect, hosts.access, () => { if ((shareShown(state) ? guestTab : tab) === "settings" && compactQuery.matches) { settingsPushed = true; render(); } }, setAccountSignedIn);
+  initPromptLog(openAgent);
   startupStep("gram");
   await initGram(
     {

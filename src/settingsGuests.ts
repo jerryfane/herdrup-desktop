@@ -4,6 +4,7 @@ import { guestOwnerName } from "./guestInviteModel";
 import { errorText } from "./errors";
 import { decodeGuestList } from "./guestList";
 import type { Glyph } from "./herdrupAccount";
+import { federatedMachines } from "./shellModel";
 
 type Machine = { alias: string; label: string };
 type Grant = { terminal_id?: string; agent_name?: string };
@@ -182,9 +183,7 @@ export class GuestSettings {
     if (token) void this.refresh();
   }
   setMachines(localLabel: string, saved: SavedMachineStatus[], peers: PeerSummary[]) {
-    const labels = new Map(peers.map(peer => [peer.alias, peer.label || peer.alias]));
-    for (const machine of saved) if (machine.hasFederationPolicy || labels.has(machine.profileID)) labels.set(machine.profileID, machine.displayLabel.trim() || labels.get(machine.profileID) || machine.profileID);
-    const machines = [{ alias: "", label: localLabel }, ...Array.from(labels, ([alias, label]) => ({ alias, label })).sort((a, b) => a.label.localeCompare(b.label) || a.alias.localeCompare(b.alias))];
+    const machines = federatedMachines(localLabel, saved, peers);
     if (JSON.stringify(machines) === JSON.stringify(this.machines)) return;
     this.machines = machines; if (this.token) void this.refresh();
   }

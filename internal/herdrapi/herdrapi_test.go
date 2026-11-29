@@ -422,7 +422,7 @@ func TestMethodTable(t *testing.T) {
 		"ping", "agent.list", "events.subscribe", "pane.stream", "pane.history", "agent.transcript",
 		"agent.prompt", "agent.answer", "agent.avatar.get", "agent.avatar.set", "agent.groups.get",
 		"agent.groups.set", "machine.status", "guest.invite.create", "guest.list", "guest.revoke",
-		"guest.update", "guest.audit",
+		"guest.update", "guest.audit", "prompt_log.list", "prompt_log.mark_read",
 	} {
 		if !seen[name] {
 			t.Errorf("%s is missing from Methods", name)
@@ -461,7 +461,7 @@ func TestCapabilitySupported(t *testing.T) {
 		CapabilityServerUpdate, CapabilityAgentSessionTransfer, CapabilityAskForm, CapabilityTranscriptMaxBytes,
 		CapabilityAgentTopics, CapabilityAgentTranscriptTopic, CapabilityAgentTopicsSwitch, CapabilityAgentTopicSuggestions,
 		CapabilityTranscriptRelayEntries,
-		CapabilityGuestRelabel, CapabilityGuestRelabelRev, CapabilityPairAddKey,
+		CapabilityGuestRelabel, CapabilityGuestRelabelRev, CapabilityPairAddKey, CapabilityPromptLog,
 	}
 	for _, c := range all {
 		i := capabilityField(c)
