@@ -177,10 +177,13 @@ func TestDeskSetMachineFederationErrors(t *testing.T) {
 }
 
 // delayedStatus makes the fake's next machine.status wait: entered is
-// closed when it arrives, and it is answered once release is closed.
+// closed when it arrives, and it is answered once release is closed. It also
+// lists session "work" as running so watchSessions does not switch the desk
+// back to the default session while the test reads on "work".
 func delayedStatus(entered, release chan struct{}) func(*fakeherdr.Server) {
 	var once sync.Once
 	return func(s *fakeherdr.Server) {
+		s.SessionList = `{"sessions":[{"name":"default","default":true,"running":true},{"name":"work","default":false,"running":true}]}`
 		s.MachineStatusDelay = func() {
 			first := false
 			once.Do(func() { first = true })
@@ -202,7 +205,10 @@ func switchSessionDuring(t *testing.T, d *Desk, entered, release chan struct{}) 
 		close(release)
 		t.Fatal(err)
 	}
-	waitFor(t, "a board from session work", func() bool { return d.Board() != nil })
+	waitFor(t, "a board from session work", func() bool {
+		b := d.Board()
+		return b != nil && b.Session == "work"
+	})
 	close(release)
 }
 

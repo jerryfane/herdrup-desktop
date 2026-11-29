@@ -17,7 +17,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
+import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -1818,7 +1818,7 @@ class Detail {
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(): (ChatRow | SuggestionRow)[] {
-  return inboxRows(groupTranscript(this.entries, !!this.chat?.working), this.listedSuggestions, this.settledSuggestions);
+  return inboxRows(groupTranscript(this.entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -2194,7 +2194,7 @@ class Detail {
     if (older) before = next.before; else page = next;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const subagentLive = !!page?.working && !this.guestPaused;
-    const nodes = groupTranscript(entries, !!page?.working).map(row => {
+    const nodes = groupTranscript(entries, page?.working).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive);
      node.dataset.id = row.id;
      if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
@@ -2248,6 +2248,8 @@ class Detail {
    const duration = chatDuration(work.endMs - work.startMs);
    const summary = this.workSummary(details), label = el("span");
    const live = liveChat && work.live;
+   const running = liveWorkSteps(work, liveChat);
+   const runningIds = new Set(running.map(step => step.id));
    const heading = live ? "Working" : work.live ? "Activity" : `Worked for ${duration}`;
    label.append(el("span", "", heading), el("span", "work-count", ` · ${work.steps.length} step${work.steps.length === 1 ? "" : "s"}`));
    summary.append(label);
@@ -2255,33 +2257,30 @@ class Detail {
    for (const step of work.steps) {
     const detail = el("details", "chat-tool"); detail.dataset.id = step.id;
     const title = el("summary");
-    const marker = step.status === "running" && live ? workingDots(true) : el("span", `tool-dot ${step.status ?? ""}`);
+    const marker = runningIds.has(step.id) ? workingDots(true) : el("span", `tool-dot ${step.status ?? ""}`);
     title.append(marker, el("code", "", step.tool ?? ""), el("span", "", step.intent ?? ""));
     detail.append(title);
     if (step.detail) detail.append(el("pre", "", step.detail));
     list.append(detail);
    }
    details.append(summary, list); group.append(details);
-   if (live) {
-    const running = work.steps.filter(step => step.status === "running");
-    if (running.length) {
-     const active = el("div", "chat-running-steps");
-     for (const step of running) {
-      const item = el("details", "chat-running-step"); item.dataset.id = `r:${step.id}`;
-      const title = el("summary");
-      const head = el("span", "chat-running-step-head");
-      head.append(workingDots(true));
-      if (step.tool) head.append(el("code", "", step.tool));
-      head.append(el("span", "chat-running-step-intent", step.intent ?? ""));
-      title.append(head);
-      const preview = runningCommandPreview(step.detail);
-      if (preview && preview !== step.intent) title.append(el("span", "chat-running-cmd", preview));
-      item.append(title);
-      if (step.detail) item.append(el("pre", "", step.detail));
-      active.append(item);
-     }
-     group.append(active);
+   if (running.length) {
+    const active = el("div", "chat-running-steps");
+    for (const step of running) {
+     const item = el("details", "chat-running-step"); item.dataset.id = `r:${step.id}`;
+     const title = el("summary");
+     const head = el("span", "chat-running-step-head");
+     head.append(workingDots(true));
+     if (step.tool) head.append(el("code", "", step.tool));
+     head.append(el("span", "chat-running-step-intent", step.intent ?? ""));
+     title.append(head);
+     const preview = runningCommandPreview(step.detail);
+     if (preview && preview !== step.intent) title.append(el("span", "chat-running-cmd", preview));
+     item.append(title);
+     if (step.detail) item.append(el("pre", "", step.detail));
+     active.append(item);
     }
+    group.append(active);
    }
   }
   return group;

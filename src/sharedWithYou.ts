@@ -75,6 +75,21 @@ export function openShared(open: ShareOpen): Promise<void> {
  return open.kind === "grant" ? Desk.connectGuest(open.id) : Desk.openSyncedShare(open.id);
 }
 
+/** Opens a machine row's shares in order (held grants first, then synced shares), stopping at the
+ *  first that succeeds so an unavailable first grant does not block later shares on that machine. */
+export async function openMachine(grants: readonly SharedGrant[]): Promise<void> {
+ let lastError: unknown;
+ for (const g of grants) {
+  try {
+   await openShared(g.open);
+   return;
+  } catch (error) {
+   lastError = error;
+  }
+ }
+ throw lastError ?? new Error("No shared agent to open");
+}
+
 /** The account's synced shares while someone is signed in; [] otherwise, or when they can't be read. */
 export function syncedSharesNow(signedIn: boolean): Promise<SyncedShare[]> {
  return signedIn ? Desk.syncedShares().catch(() => []) : Promise.resolve([]);
@@ -90,18 +105,19 @@ export function sharedListStale(previous: Pick<ConnState, "guest">, next: Pick<C
 
 /** The section, drawn again with draw(): the native sharedSection rows (person.2, the machine over
  *  "shared by <owner>", the chevron) and the account's note. Each machine is one clickable row that
- *  opens its first share (held grant first, else synced share), landing in the shell where all
- *  shared agents appear in the Agents sidebar. Picking a row opens it (openShared), then opened();
- *  a failure goes to report. busy keeps the rows disabled while another connect runs. label: the
- *  heading. */
+ *  shows its primary share's pending status (if any) and opens its shares in order (held grants
+ *  first, then synced shares; falling back if the first share fails), landing in the shell where
+ *  all shared agents appear in the Agents sidebar. Picking a row opens it (openMachine), then
+ *  opened(); a failure goes to report only when every share on the machine fails. busy keeps the
+ *  rows disabled while another connect runs. label: the heading. */
 export function sharedSection(symbol: SymbolRenderer, opened: () => void, report: (error: unknown) => void, busy: () => boolean = () => false, label = "SHARED WITH YOU") {
  const { root, rows } = hostSection(label); root.hidden = true;
  const note = element("p", "host-home-note host-shared-note"); note.hidden = true;
  root.append(note);
  let version = 0;
- const openRow = (open: ShareOpen, icon: HTMLElement, lines: HTMLElement, chevron: HTMLElement) => {
+ const openRow = (grants: readonly SharedGrant[], icon: HTMLElement, lines: HTMLElement, chevron: HTMLElement) => {
   const row = element("button", "host-home-row"); row.type = "button"; row.disabled = busy();
-  row.onclick = () => { row.disabled = true; void openShared(open).then(opened).catch(report).finally(() => { row.disabled = busy(); }); };
+  row.onclick = () => { row.disabled = true; void openMachine(grants).then(opened).catch(report).finally(() => { row.disabled = busy(); }); };
   row.append(icon, lines, chevron);
   return row;
  };
@@ -122,9 +138,8 @@ export function sharedSection(symbol: SymbolRenderer, opened: () => void, report
     const primary = m.grants[0];
     if (!primary) continue;
     const icon = hostRowIcon(await hostGlyph(symbol, "person.2", usersIcon));
-    const pending = m.grants.find(g => g.pending !== undefined)?.pending;
     const second = m.owner ? `shared by ${m.owner}` : null;
-    nodes.push(openRow(primary.open, icon, rowLines(m.machine, second, pending), hostRowChevron(await symbol("chevron.right", 13, "semibold"))));
+    nodes.push(openRow([...m.grants], icon, rowLines(m.machine, second, primary.pending), hostRowChevron(await symbol("chevron.right", 13, "semibold"))));
    }
    if (at !== version) return false;
    rows.replaceChildren(...nodes);

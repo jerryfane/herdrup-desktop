@@ -269,6 +269,7 @@ func (d *Desk) ConnectGuest(id string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: "guest:" + id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), ctx: ctx}
 	d.mu.Lock()
+	prev := d.link
 	if d.cancel != nil {
 		d.cancel()
 	}
@@ -282,7 +283,7 @@ func (d *Desk) ConnectGuest(id string) error {
 	x := detached{composer: d.gramSwap(nil, ""), cache: d.gramClaimCache(l.id)}
 	hub := d.installGuestGram()
 	d.mu.Unlock()
-	x.stop()
+	d.retireLinks(append(x.stop(), prev)...)
 	x.remove()
 	hub.sync()
 	if !l.work.Go(func() {
@@ -342,10 +343,15 @@ func (d *Desk) finishGuests(xs []detached) {
 		return
 	}
 	d.syncGuestGram()
+	var retired []*link
 	for _, x := range xs {
-		x.stop()
+		retired = append(retired, x.stop()...)
+		if x.link != nil {
+			retired = append(retired, x.link)
+		}
 		x.remove()
 	}
+	d.retireLinks(retired...)
 }
 
 // guestAvailability is GuestConnection.Availability for a failed listing

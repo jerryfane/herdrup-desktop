@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatDayLabel, chatReceipt, groupTranscript, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence } from "../src/interactionModel";
+import { chatDayLabel, chatReceipt, groupTranscript, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence, type WorkRow } from "../src/interactionModel";
 import { relayLabel } from "../src/chatRelay";
 
 test("the Inbox's receipt is typed at its binding; one in another shape is an unconfirmed send, never a failure", () => {
@@ -119,4 +119,31 @@ test("a handover's label names who sent it: From topic <from> when a topic sent 
  expect(relayLabel(sibling)).toBe("From topic Trip");
  expect(relayLabel({ from: "", topic_id: "" })).toBe("From Inbox");
  expect(relayLabel({ from: "", topic_id: "t1" })).toBe("From topic a topic");
+});
+
+// herdrup #890: agy can reply while a background command is still running. The current working
+// snapshot identifies that active command even after a later reply closed its work group, without
+// reviving historical steps that were left marked running.
+test("a running command matched by the working snapshot stays live past a later reply, without promoting stale running steps (#890)", () => {
+ const entries = [
+  { kind: "user", id: "u1", ts_ms: 100, text: "First turn" },
+  { kind: "step", id: "old-stale", ts_ms: 200, tool: "run_command", intent: "Run command", detail: "old-cmd", status: "running" },
+  { kind: "reply", id: "r1", ts_ms: 300, text: "Old reply" },
+  { kind: "user", id: "u2", ts_ms: 900, text: "Run background job" },
+  { kind: "step", id: "same-group-stale", ts_ms: 950, tool: "bash", intent: "Prep", detail: "prep", status: "running" },
+  { kind: "step", id: "bg-live", ts_ms: 1000, tool: "run_command", intent: "Run command", detail: "sleep 60", status: "running" },
+  { kind: "reply", id: "r2", ts_ms: 1200, text: "Started in the background." },
+ ];
+ const snapshot = { tool: "run_command", intent: "Run command", since_ms: 1000 };
+ const rows = groupTranscript(entries, snapshot);
+ const workRows = rows.filter((r): r is WorkRow => r.kind === "work");
+ expect(workRows).toHaveLength(2);
+ // Earlier turn's orphaned running step is not active.
+ expect(workRows[0]!.live).toBe(false);
+ // Background command's work group stays live past the later reply, naming only the matched step.
+ expect(workRows[1]!.live).toBe(true);
+ expect(workRows[1]!.activeStepIds).toEqual(["bg-live"]);
+ // An unrelated working snapshot never resurrects historical running steps.
+ const unrelated = groupTranscript(entries, { tool: "read_file", intent: "Reading", since_ms: 2000 });
+ expect(unrelated.filter((r): r is WorkRow => r.kind === "work").map(w => w.live)).toEqual([false, false]);
 });

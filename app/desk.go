@@ -269,7 +269,8 @@ type Desk struct {
 	// peers are the federation peers of board's agents.
 	peers       []engine.PeerSummary
 	cancel      context.CancelFunc
-	link        *link // the current connection; nil when disconnected
+	link        *link   // the current connection; nil when disconnected
+	retiring    []*link // links detached outside Disconnect whose work is still draining
 	interaction *interaction
 	settings    *settingsSession
 	creation    *creationSession
@@ -1162,6 +1163,30 @@ func (d *Desk) Connect(m Machine, password string) error {
 	return nil
 }
 
+// retireLinks seals links that were detached outside Disconnect and keeps any
+// whose background work is still running so Disconnect drains them too.
+func (d *Desk) retireLinks(links ...*link) {
+	var active []*link
+	for _, l := range links {
+		if l == nil {
+			continue
+		}
+		l.work.Seal()
+		if !l.work.Wait(0) {
+			active = append(active, l)
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	kept := d.retiring[:0]
+	for _, l := range d.retiring {
+		if !l.work.Wait(0) {
+			kept = append(kept, l)
+		}
+	}
+	d.retiring = append(kept, active...)
+}
+
 // Disconnect closes the connection and forgets its board. It waits for the
 // connection's background work to end, at most 5 s, so none of it writes to
 // this device's files afterwards; work still running then (a stalled
@@ -1170,8 +1195,10 @@ func (d *Desk) Connect(m Machine, password string) error {
 func (d *Desk) Disconnect() {
 	d.mu.Lock()
 	x := d.endLocked()
+	retiring := d.retiring
+	d.retiring = nil
 	d.mu.Unlock()
-	closed := x.stop()
+	closed := append(retiring, x.stop()...)
 	if x.link != nil {
 		closed = append(closed, x.link)
 	}
@@ -1271,6 +1298,7 @@ func (d *Desk) start(m Machine, password string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
 	d.mu.Lock()
+	prev := d.link
 	if d.cancel != nil {
 		d.cancel()
 	}
@@ -1289,7 +1317,7 @@ func (d *Desk) start(m Machine, password string) {
 	} else {
 		d.mu.Unlock()
 	}
-	x.stop()
+	d.retireLinks(append(x.stop(), prev)...)
 	x.remove()
 	l.work.Go(func() { d.run(ctx, l, m, password) })
 }

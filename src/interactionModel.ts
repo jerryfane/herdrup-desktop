@@ -17,6 +17,7 @@ export interface Entry {
  form?: AskForm | null; form_answer?: AskFormAnswer[] | null; form_status?: AskFormStatus | null;
  [key: string]: unknown;
 }
+export interface TranscriptWorking { intent?: string; tool?: string; since_ms?: number; [key: string]: unknown }
 export interface TranscriptPage {
  after: string; before?: string; session_id: string; entries: Entry[];
  /** On an after page from herdr with #452: the ids of the entries re-sent from before the cursor
@@ -26,7 +27,7 @@ export interface TranscriptPage {
  /** `dismissable`: this caller may close the ask as cancelled (agent.dismiss_ask, herdr #484);
   *  absent from an older herdr, which offers no Dismiss. */
  pending_ask?: { id: string; answerable: boolean; questions: Question[]; form?: AskForm | null; form_answerable?: boolean; dismissable?: boolean };
- working?: { intent?: string; [key: string]: unknown };
+ working?: TranscriptWorking | null;
  subagents?: TranscriptSubagent[];
  /** The model omp runs and its effort (herdr TranscriptModel); the newest page's. */
  model?: TranscriptModel | null;
@@ -236,6 +237,10 @@ export function remainingDraft(current: string, sent: string): string {
 export interface WorkRow {
  kind: "work"; id: string; thoughts: string[]; steps: Entry[];
  startMs: number; endMs: number; live: boolean;
+ /** When a closed work group stays live because of an active background command matched by the
+  *  current working snapshot, names only that matched step so historical steps left marked
+  *  running in the same group are not treated as active. */
+ activeStepIds?: string[];
 }
 export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number };
 
@@ -270,10 +275,50 @@ export function rowShown(row: ChatRow, now: Date): unknown {
  return row.kind === "day" ? [row, chatDayLabel(row.ms, now)] : row;
 }
 
+/** Identifies the single running step that matches the current working snapshot, regardless of
+ *  whether a later reply closed its work group (e.g. an agy background command followed by a
+ *  reply). Does not promote historical steps still marked running that do not match the snapshot. */
+export function activeWorkingStepId(entries: readonly Entry[], working?: TranscriptWorking | null): string | null {
+ if (!working) return null;
+ const tool = typeof working.tool === "string" ? working.tool.trim() : "";
+ const intent = typeof working.intent === "string" ? working.intent.trim() : "";
+ const since = typeof working.since_ms === "number" && Number.isFinite(working.since_ms) && working.since_ms > 0 ? working.since_ms : 0;
+ if (!tool && !intent && !since) return null;
+ const matches = (e: Entry) =>
+  e.kind === "step" && e.status === "running"
+  && (!tool || (e.tool ?? "").trim() === tool)
+  && (!intent || (e.intent ?? "").trim() === intent);
+ if (since > 0) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+   const e = entries[i]!;
+   if (matches(e) && e.ts_ms === since) return e.id;
+  }
+  if (tool || intent) {
+   for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (matches(e) && (e.ts_ms === 0 || e.ts_ms >= since)) return e.id;
+   }
+  }
+  return null;
+ }
+ for (let i = entries.length - 1; i >= 0; i--) {
+  const e = entries[i]!;
+  if (matches(e)) return e.id;
+ }
+ return null;
+}
+
+/** The steps in a work group that should display live running state and command previews. */
+export function liveWorkSteps(work: WorkRow, liveChat: boolean): Entry[] {
+ if (!liveChat || !work.live) return [];
+ const active = work.activeStepIds ? new Set(work.activeStepIds) : null;
+ return work.steps.filter(step => step.status === "running" && (!active || active.has(step.id)));
+}
+
 // TranscriptGrouping.turns: consecutive thoughts/steps form one run. A prompt, a handover from
 // the Inbox or a topic (relay) or a compaction starts a new turn; only that turn's newest plan
 // remains visible.
-export function groupTranscript(entries: Entry[], working: boolean): ChatRow[] {
+export function groupTranscript(entries: Entry[], working: boolean | TranscriptWorking | null | undefined): ChatRow[] {
  const rows: (ChatRow | null)[] = [];
  let work: WorkRow | null = null;
  let plan: number | null = null;
@@ -303,8 +348,20 @@ export function groupTranscript(entries: Entry[], working: boolean): ChatRow[] {
   if (entry.kind === "plan") { if (plan !== null) rows[plan] = null; plan = rows.length; }
   rows.push({ kind: "entry", id: entry.id, entry });
  }
- if (work && working) work.live = true;
+ const isWorking = Boolean(working);
+ const snapshot = typeof working === "object" && working !== null ? working : null;
+ if (work && isWorking) work.live = true;
  close();
+ const activeId = snapshot ? activeWorkingStepId(entries, snapshot) : null;
+ if (activeId) {
+  for (const row of rows) {
+   if (row?.kind === "work" && !row.live && row.steps.some(step => step.id === activeId)) {
+    row.live = true;
+    row.activeStepIds = [activeId];
+    break;
+   }
+  }
+ }
  return rows.filter((row): row is ChatRow => row !== null);
 }
 

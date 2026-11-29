@@ -572,3 +572,53 @@ func TestGuestGramIsOfferedOnlyOnceItCanPost(t *testing.T) {
 		}
 	}
 }
+
+// ForgetGuestConnection detaches the active guest link and combined guest Gram
+// without blocking, and retires their links so Disconnect drains every one of
+// them before returning (preventing late store writes racing TempDir cleanup).
+func TestForgetGuestConnectionDrainsDetachedLinksOnDisconnect(t *testing.T) {
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	d, _, connected := guestGramFixtureOf(t, guestGramSpec, func(d *Desk) {
+		d.guestGramSettingUp = func(string) {
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+	})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("guest gram worker did not reach setup")
+	}
+	if err := d.ForgetGuestConnection(connected); err != nil {
+		t.Fatal(err)
+	}
+	if d.GuestGramState().Active {
+		t.Fatal("guest gram still active after forgetting connected share")
+	}
+	disconnected := make(chan struct{})
+	go func() {
+		d.Disconnect()
+		close(disconnected)
+	}()
+	select {
+	case <-disconnected:
+		t.Fatal("Disconnect returned while a retired guest Gram link was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-disconnected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Disconnect did not finish after retired link released")
+	}
+}

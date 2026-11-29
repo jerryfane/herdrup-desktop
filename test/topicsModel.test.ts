@@ -138,7 +138,10 @@ test("the list shows the session file's topics until the agent answers, then the
  expect(listedTopics({ offered: true, topics: [] }, seeds)).toEqual([]);
 });
 
-test("a topic works while it runs or starts, or its page has a working turn", () => {
- expect(["running", "starting", "idle", "closed", "unknown"].map(state => topicWorking({ state } as TopicInfo, null))).toEqual([true, true, false, false, false]);
+test("a topic works while it runs or starts, or its page has a working turn unless dead or closed (#891)", () => {
+ expect(["running", "starting", "idle", "dead", "closed", "unknown"].map(state => topicWorking({ state } as TopicInfo, null))).toEqual([true, true, false, false, false, false]);
  expect(topicWorking({ state: "unknown" } as TopicInfo, { working: { intent: "Reading" } })).toBe(true);
+ expect(topicWorking({ state: "idle" } as TopicInfo, { working: { intent: "Reading" } })).toBe(true);
+ expect(topicWorking({ state: "dead" } as TopicInfo, { working: { intent: "Run command", tool: "run_command", since_ms: 1000 } })).toBe(false);
+ expect(topicWorking({ state: "closed" } as TopicInfo, { working: { intent: "Run command", tool: "run_command", since_ms: 1000 } })).toBe(false);
 });

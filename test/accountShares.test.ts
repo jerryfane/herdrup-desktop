@@ -381,6 +381,62 @@ test("SHARED WITH YOU: a queued or refused account write shows muted on its gran
  expect(shown(root).filter(t => t.startsWith("Added"))).toEqual([]);
 });
 
+// herdrup #937: a collapsed machine row's status belongs to the grant it opens first (never
+// borrowed from a later grant), and a failing first grant falls back to later grants on the same
+// machine instead of stranding them behind an unreachable primary.
+test("collapsed shared-machine row matches status to its primary grant and falls back when the first grant fails (#937)", async () => {
+ let failFirst = true;
+ const reported: unknown[] = [];
+ let opened = 0;
+ const { calls } = bridge({
+  "Desk.ConnectGuest": (id: unknown) => {
+   if (failFirst && id === "H1/g-a") throw new Error("first grant unavailable");
+   return undefined;
+  },
+  "Desk.OpenSyncedShare": undefined,
+ });
+ const symbol = async () => (G.document as FakeDocument).createElement("span") as unknown as HTMLElement;
+ const section = sharedSection(symbol, () => { opened++; }, err => { reported.push(err); });
+ const root = section.root as unknown as FakeElement;
+ // Machine hetzner: confirmed grant-a first, queued grant-b second.
+ // Row opens grant-a first, so its status must match grant-a (no queued label borrowed from grant-b).
+ const machines = sharedMachines(
+  [standing("H1", "a", "hetzner", "confirmed"), standing("H1", "b", "hetzner", "queued")],
+  [share("H1", "g-c", "c", "jerry", "hetzner", false)],
+ );
+ expect(await section.draw(machines)).toBe(true);
+ expect(root.all().filter(n => n.className.includes("host-shared-state"))).toEqual([]);
+ expect(named(root, "hetzner").text()).toBe("hetznershared by jerry");
+
+ // Clicking when grant-a fails falls through to grant-b and succeeds without reporting an error.
+ named(root, "hetzner").click();
+ await settle();
+ expect(calls).toEqual([["Desk.ConnectGuest", "H1/g-a"], ["Desk.ConnectGuest", "H1/g-b"]]);
+ expect(opened).toBe(1);
+ expect(reported).toEqual([]);
+
+ // When grant-a succeeds, later grants are not tried.
+ failFirst = false;
+ calls.length = 0;
+ named(root, "hetzner").click();
+ await settle();
+ expect(calls).toEqual([["Desk.ConnectGuest", "H1/g-a"]]);
+ expect(opened).toBe(2);
+ expect(reported).toEqual([]);
+
+ // When every grant on the machine fails, report receives the error and opened does not fire.
+ const { calls: failCalls } = bridge({
+  "Desk.ConnectGuest": () => { throw new Error("grant gone"); },
+  "Desk.OpenSyncedShare": () => { throw new Error("synced gone"); },
+ });
+ named(root, "hetzner").click();
+ await settle();
+ expect(failCalls).toEqual([["Desk.ConnectGuest", "H1/g-a"], ["Desk.ConnectGuest", "H1/g-b"], ["Desk.OpenSyncedShare", "H1/g-c"]]);
+ expect(opened).toBe(2);
+ expect(reported).toHaveLength(1);
+ expect((reported[0] as Error).message).toBe("synced gone");
+});
+
 test("SHARED WITH YOU reads the grants again on syncedShares:changed, so a share queued at accept shows its later state", async () => {
  let state = "queued";
  const { doc, calls, emit } = bridge({ "Desk.Machines": [], "Desk.SharedConnections": () => [standing("H1", "enyo", "hetzner", state, state === "refused" ? QUOTA : "")],
