@@ -12,8 +12,8 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
-// promptLogLimit is how many prompts a read asks each machine for: the
-// first page only, as herdrup does.
+// promptLogLimit is how many prompts one page asks each machine for; the
+// page reads older pages with the page's NextBeforeID.
 const promptLogLimit = 200
 
 // PromptLogChanged says the prompt log of the board's herdr changed
@@ -31,15 +31,19 @@ type PromptLogChange struct {
 	Revision uint64 `json:"revision"`
 }
 
-// PromptLogPage is one machine's prompt log, newest first.
+// PromptLogPage is one page of one machine's prompt log, newest first.
 type PromptLogPage struct {
 	// MachineID and Session are the board's it was read on.
 	MachineID string                        `json:"machineID"`
 	Session   string                        `json:"session"`
 	Entries   []herdrapi.PromptLogListEntry `json:"entries"`
-	Open      uint32                        `json:"open"`
-	Unread    uint32                        `json:"unread"`
-	Revision  uint64                        `json:"revision"`
+	// Open and Unread count the whole log (as listed: guests' prompts only
+	// when asked for), not only this page.
+	Open     uint32 `json:"open"`
+	Unread   uint32 `json:"unread"`
+	Revision uint64 `json:"revision"`
+	// NextBeforeID reads the next (older) page; "" on the last one.
+	NextBeforeID string `json:"nextBeforeID,omitempty"`
 	// Error is why the machine's log could not be read; MissingFeature
 	// says its herdr has no prompt log (or refuses it to this connection).
 	Error          string `json:"error,omitempty"`
@@ -47,13 +51,17 @@ type PromptLogPage struct {
 }
 
 // promptLogClient is the board watch's client and its session, for one
-// prompt log request.
-func (d *Desk) promptLogClient(ctx context.Context) (*engine.Client, boardSession, context.Context, context.CancelFunc, PromptLogPage, error) {
+// prompt log request made for the board machineID's session: another board
+// is ErrSessionChanged, before herdr is asked.
+func (d *Desk) promptLogClient(ctx context.Context, machineID, session string) (*engine.Client, boardSession, context.Context, context.CancelFunc, PromptLogPage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
 	if l == nil || l.ctx == nil {
 		return nil, boardSession{}, nil, nil, PromptLogPage{}, errors.New("not connected")
+	}
+	if l.id != machineID || l.session != session {
+		return nil, boardSession{}, nil, nil, PromptLogPage{}, ErrSessionChanged
 	}
 	page := PromptLogPage{MachineID: l.id, Session: l.session}
 	if l.guest != nil {
@@ -72,21 +80,25 @@ func (d *Desk) promptLogClient(ctx context.Context) (*engine.Client, boardSessio
 	return l.watch, at, rctx, cancel, page, nil
 }
 
-// PromptLog reads the owner's recent prompts on the connected herdr, or on
-// its saved machine machine ("" for herdr itself), with guests' prompts
-// when includeGuests. A machine that can't be read answers Error (and
-// MissingFeature when its herdr has no prompt log); a session switch during
-// the read is ErrSessionChanged.
-func (d *Desk) PromptLog(ctx context.Context, machine string, includeGuests bool) (PromptLogPage, error) {
-	client, at, ctx, cancel, page, err := d.promptLogClient(ctx)
+// PromptLog reads one page of the owner's recent prompts on the board
+// machineID's session session, from the connected herdr or its saved
+// machine machine ("" for herdr itself), with guests' prompts when
+// includeGuests: the newest when before is "", else those older than it (a
+// page's NextBeforeID). A machine that can't be read answers Error (and
+// MissingFeature when its herdr has no prompt log); another board, or a
+// session switch during the read, is ErrSessionChanged.
+func (d *Desk) PromptLog(ctx context.Context, machineID, session, machine string, includeGuests bool, before string) (PromptLogPage, error) {
+	client, at, ctx, cancel, page, err := d.promptLogClient(ctx, machineID, session)
 	if err != nil || client == nil {
 		return page, err
 	}
 	defer cancel()
 	limit := uint32(promptLogLimit)
-	res, err := client.PromptLogList(ctx, herdrapi.PromptLogListParams{
-		Machine: guestMachineAlias(machine), IncludeGuests: includeGuests, Limit: &limit,
-	})
+	params := herdrapi.PromptLogListParams{Machine: guestMachineAlias(machine), IncludeGuests: includeGuests, Limit: &limit}
+	if before != "" {
+		params.BeforeID = &before
+	}
+	res, err := client.PromptLogList(ctx, params)
 	if ctx.Err() != nil {
 		return PromptLogPage{}, ctx.Err()
 	}
@@ -94,6 +106,9 @@ func (d *Desk) PromptLog(ctx context.Context, machine string, includeGuests bool
 		page.Error, page.MissingFeature = err.Error(), promptLogMissing(err)
 	} else {
 		page.Entries, page.Open, page.Unread, page.Revision = res.Entries, res.Open, res.Unread, res.Revision
+		if res.NextBeforeID != nil {
+			page.NextBeforeID = *res.NextBeforeID
+		}
 		if page.Entries == nil {
 			page.Entries = []herdrapi.PromptLogListEntry{}
 		}
@@ -107,9 +122,11 @@ func (d *Desk) PromptLog(ctx context.Context, machine string, includeGuests bool
 }
 
 // PromptLogMarkRead marks the finished prompts ids on machine ("" for
-// herdr itself) read, or all of them when all.
-func (d *Desk) PromptLogMarkRead(ctx context.Context, machine string, ids []string, all bool) error {
-	client, _, ctx, cancel, _, err := d.promptLogClient(ctx)
+// herdr itself) read, or all of them when all, for the board machineID's
+// session session: a page still showing another board is refused
+// (ErrSessionChanged) before herdr is asked.
+func (d *Desk) PromptLogMarkRead(ctx context.Context, machineID, session, machine string, ids []string, all bool) error {
+	client, _, ctx, cancel, _, err := d.promptLogClient(ctx, machineID, session)
 	if err != nil {
 		return err
 	}

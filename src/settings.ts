@@ -48,9 +48,8 @@ import { agentGuideFooter } from "./copyForAgent";
 import { federationAddCommand, federationAgentPrompt } from "./agentPrompts";
 import { errorText } from "./errors";
 import { appleSymbols } from "./platform";
-import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts } from "./shellModel";
+import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts, promptLogOffered } from "./shellModel";
 import type { BrowserAccess } from "./hostHome";
-import { promptLogOffered } from "./promptLog";
 import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
 
 /** The machine's pages this build's Desk serves (shellModel.ts): all on the desktop; in the

@@ -29,11 +29,11 @@ import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, spinnerSVG } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, placeTitle, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
-import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, shareShown } from "./shellModel";
+import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
-import { initPromptLog, promptLogButton, promptLogOffered, updatePromptLog } from "./promptLog";
+import { initPromptLog, promptLogButton, updatePromptLog } from "./promptLog";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 

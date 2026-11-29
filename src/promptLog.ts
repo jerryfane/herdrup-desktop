@@ -1,19 +1,21 @@
 // Prompt history (D3 "Sections", herdrup's PromptLogView): a clock in the sidebar's bar and the
-// agent toolbar, its badge the open prompts and unread replies of every machine, opening "Waiting
-// on agents" as a popover when the window is wide and a sheet with Done when it is compact (as
-// About topics, topicsView.ts openAbout). Each machine is read through Desk.PromptLog (Go routes
-// a saved machine by its alias); the whole list is read again on prompt_log.changed, every 30 s
-// while connected, and when the popover opens.
+// agent toolbar, its badge the open prompts and unread replies herdr counts on every machine,
+// opening "Waiting on agents" as a popover when the window is wide and a sheet with Done when it
+// is compact (as About topics, topicsView.ts openAbout). Each machine is read through
+// Desk.PromptLog (Go routes a saved machine by its alias), page by page until the entries hold
+// what herdr counts or the owner's Show older is met; the whole list is read again on
+// prompt_log.changed, every 30 s while connected, and when the popover opens.
 import "./promptLog.css";
 import clockIcon from "../third_party/phosphor/web/clock.svg?url";
 import { Desk, events, type AgentTarget, type BoardUpdate, type ConnState, type PeerSummary, type Row, type SavedMachineStatus } from "./mygo";
+import { showAnchoredDialog } from "./anchoredDialog";
 import { avatarFace } from "./avatars";
 import { errorText } from "./errors";
 import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
-import { deskOffers, federatedMachines, shareShown } from "./shellModel";
+import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
-import { badgeCount, badgeText, buildBoard, canMarkRead, displayPrompt, entryAgentName, markAllTargets, markReadLocally, mergeReads, qualifiedPaneID, shortAge, subtitle, type PromptLogBatch, type PromptLogItem, type PromptLogMachine } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, entryAgentName, historicalFace, markAllTargets, mergeReads, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 
 const POLL_MS = 30_000;
@@ -32,8 +34,9 @@ function button(text: string, cls: string, run: () => void): HTMLButtonElement {
 let openAgent: (target: AgentTarget) => void = () => {};
 let state: ConnState | null = null;
 let board: BoardUpdate | null = null;
-/** The owner connection the log is read for (`machineID\nsession`), "" when none is. */
-let scope = "";
+/** The owner board the log is read for, null when none is: reads and marks name it, and Go
+ *  refuses them once Desk shows another. */
+let scope: PromptLogScope | null = null;
 /** Bumped with the scope: reads and marks of an earlier one are dropped. */
 let generation = 0;
 /** Whether the connected herdr answered prompt_log.list: the clocks show from then on. */
@@ -41,7 +44,15 @@ let supported = false;
 let saved: SavedMachineStatus[] = [];
 let peers: PeerSummary[] = [];
 let machines: PromptLogMachine[] = [];
+/** The last reads, with the marks herdr took since. */
 let batches = new Map<string, PromptLogBatch>();
+/** Marks being sent, shown read over the batches until herdr answers (a refused one goes and its
+ *  replies show unread again) and, once taken, until the read after it. */
+let marks: PromptLogMark[] = [];
+/** What the clocks and the dialog show, built by paint. */
+let view: PromptLogView = promptLogView(new Map(), false);
+/** The pages each read asks for at least: one more per Show older. */
+let pages = 1;
 let failures: { label: string; error: string }[] = [];
 let markFailure = "";
 let reading: Promise<void> | null = null;
@@ -49,26 +60,22 @@ let readAgain = false;
 let poll = 0;
 let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
-const clocks = new Set<HTMLElement>();
-
-/** Whether this build's Desk reads prompt history (the browser's does not). */
-export function promptLogOffered(): boolean {
-  return deskOffers("promptLog", "promptLogMarkRead");
-}
+const clocks = new PromptLogClocks<HTMLElement>();
 
 /** Wires the store to its events; open shows an agent's pane (main.ts openAgent). */
 export function initPromptLog(open: (target: AgentTarget) => void) {
   openAgent = open;
   if (!promptLogOffered()) return;
   events.promptLogChanged.on(change => {
-    if (scope && change.machineID === board?.machineID && change.session === board.session) void refresh();
+    if (scope && change.machineID === scope.machineID && change.session === scope.session) void refresh();
   });
   events.machineStatusChanged.on(next => { if (scope) { saved = next; setMachines(); } });
   events.boardChanged.on(() => { if (scope) void readPeers(generation); });
   onIncludeGuestPromptsChanged(() => {
+    // The entries read show filtered at once; herdr's counts are for the filter they were read
+    // with, and on reads the guests' prompts the last reads left out.
     paint();
-    // Off only filters what is shown; on reads the guests' prompts the last reads left out.
-    if (includeGuestPrompts()) void refresh();
+    void refresh();
   });
 }
 
@@ -76,10 +83,10 @@ export function initPromptLog(open: (target: AgentTarget) => void) {
 export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) {
   state = next; board = nextBoard;
   const offered = promptLogOffered() && next.phase === "connected" && !shareShown(next) && !!nextBoard;
-  const key = offered ? `${nextBoard!.machineID}\n${nextBoard!.session}` : "";
-  if (key === scope) { if (dialog) paintDialog(); return; }
-  scope = key; generation++;
-  supported = false; batches = new Map(); failures = []; markFailure = ""; earlierOpen = false;
+  const nextScope = offered ? { machineID: nextBoard!.machineID, session: nextBoard!.session } : null;
+  if (nextScope?.machineID === scope?.machineID && nextScope?.session === scope?.session) { if (dialog) paintDialog(); return; }
+  scope = nextScope; generation++;
+  supported = false; batches = new Map(); marks = []; pages = 1; failures = []; markFailure = ""; earlierOpen = false;
   saved = []; peers = []; machines = []; reading = null; readAgain = false;
   clearInterval(poll); poll = 0;
   dialog?.close();
@@ -111,17 +118,17 @@ function setMachines() {
 function refresh(): Promise<void> {
   if (!scope) return Promise.resolve();
   if (reading) { readAgain = true; return reading; }
-  const at = generation;
+  const at = generation, read = scope;
   const run = (async () => {
     do {
       readAgain = false;
-      const includeGuests = includeGuestPrompts();
-      const reads = await Promise.all(machines.map(async machine => {
-        try { return { machine, page: await Desk.promptLog(machine.alias, includeGuests) }; }
-        catch (error) { return { machine, error: errorText(error) }; }
+      const guests = includeGuestPrompts(), least = pages;
+      const reads = await Promise.all(machines.map(async (machine): Promise<PromptLogRead> => {
+        try { return { machine, guests, ...await readLog(before => Desk.promptLog(read.machineID, read.session, machine.alias, guests, before), least) }; }
+        catch (error) { return { machine, guests, error: errorText(error) }; }
       }));
       if (at !== generation) return;
-      const merged = mergeReads(batches, reads);
+      const merged = mergeReads(batches, reads, read);
       batches = merged.batches; failures = merged.errors;
       if (merged.supported !== undefined) supported = merged.supported;
       paint();
@@ -132,21 +139,33 @@ function refresh(): Promise<void> {
   return run;
 }
 
-/** Marks items read (every unread reply shown, on every machine, when all), first here, then on
- *  each machine; reads the log again either way, as a saved machine's change raises no event here. */
+/** Marks items read (every unread reply shown, on every machine, when all) for the board shown,
+ *  first here, then on each machine; reads the log again either way, as a saved machine's change
+ *  raises no event here. */
 async function markRead(items: PromptLogItem[] | "all") {
-  const at = generation;
-  let byMachine = new Map<string, string[] | null>();
-  if (items === "all") byMachine = markAllTargets(batches, includeGuestPrompts());
-  else for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
-  if (!byMachine.size) return;
-  for (const [alias, ids] of byMachine) batches = markReadLocally(batches, alias, ids);
-  markFailure = ""; paint();
-  const results = await Promise.allSettled(Array.from(byMachine, ([alias, ids]) => Desk.promptLogMarkRead(alias, ids ?? [], ids === null)));
+  if (!scope) return;
+  const at = generation, { machineID, session } = scope;
+  let sent: PromptLogMark[];
+  if (items === "all") sent = Array.from(markAllTargets(withMarks(batches, marks), includeGuestPrompts()), ([alias, ids]) => ({ alias, ids }));
+  else {
+    const byMachine = new Map<string, string[]>();
+    for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
+    sent = Array.from(byMachine, ([alias, ids]) => ({ alias, ids }));
+  }
+  if (!sent.length) return;
+  marks = [...marks, ...sent]; markFailure = ""; paint();
+  const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.ids ?? [], mark.ids === null)));
   if (at !== generation) return;
+  batches = withMarks(batches, sent.filter((_, i) => results[i]!.status === "fulfilled"));
+  const refused = sent.filter((_, i) => results[i]!.status === "rejected");
+  marks = marks.filter(mark => !refused.includes(mark));
   const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failed) markFailure = `Could not mark read: ${errorText(failed.reason)}`;
-  void refresh();
+  paint();
+  await refresh();
+  if (at !== generation) return;
+  marks = marks.filter(mark => !sent.includes(mark));
+  paint();
 }
 
 // ---- The clock ----
@@ -166,24 +185,22 @@ export async function promptLogButton(kind: "bar" | "capsule"): Promise<HTMLElem
   if (appleSymbols()) b.append(await symbol("clock", 15, "medium"));
   else { const mask = el("span", "prompt-log-glyph"); mask.style.setProperty("--prompt-log-icon", `url("${clockIcon}")`); b.append(mask); }
   b.append(el("span", "prompt-log-badge"));
-  clocks.add(b); paintClock(b, badgeCount(buildBoard(batches.values(), includeGuestPrompts())));
+  clocks.add(b); paintClock(b);
   return b;
 }
 
-function paintClock(b: HTMLElement, count: number) {
+function paintClock(b: HTMLElement) {
   b.hidden = !scope || !supported;
-  const text = badgeText(count), badge = b.querySelector<HTMLElement>(".prompt-log-badge")!;
+  const count = view.count, text = badgeText(count), badge = b.querySelector<HTMLElement>(".prompt-log-badge")!;
   badge.textContent = text; badge.hidden = !text;
   b.setAttribute("aria-label", count ? `Prompt history, ${count} waiting` : "Prompt history");
 }
 
+/** Builds what is shown from the last reads and the marks being sent, for the guest filter, and
+ *  paints every clock and the dialog with it. */
 function paint() {
-  const count = badgeCount(buildBoard(batches.values(), includeGuestPrompts()));
-  for (const b of clocks) {
-    // A bar rebuilt drops its clock.
-    if (!b.isConnected) { clocks.delete(b); continue; }
-    paintClock(b, count);
-  }
+  view = promptLogView(withMarks(batches, marks), includeGuestPrompts());
+  for (const b of clocks) paintClock(b);
   if (dialog) paintDialog();
 }
 
@@ -198,20 +215,8 @@ function openDialog(anchor: HTMLElement) {
   d.setAttribute("aria-label", "Prompt history");
   // showModal focuses the dialog, not its first button: a ring on Mark all read at every open.
   d.autofocus = true;
-  // The popover is placed once, under the clock: a resize closes it (iPad drops a popover when
-  // the size changes); the sheet stays.
-  const resized = () => d.close();
-  d.addEventListener("close", () => { removeEventListener("resize", resized); d.remove(); anchor.setAttribute("aria-expanded", "false"); if (dialog === d) dialog = null; }, { once: true });
-  if (popover) {
-    addEventListener("resize", resized);
-    // A click on the transparent backdrop lands on the dialog itself, outside its box.
-    d.addEventListener("click", event => {
-      const r = d.getBoundingClientRect();
-      if (event.target === d && (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)) d.close();
-    });
-  }
   paintDialog();
-  document.body.append(d); d.showModal(); anchor.setAttribute("aria-expanded", "true");
+  showAnchoredDialog(d, anchor, popover, () => { if (dialog === d) dialog = null; });
   if (popover) {
     const a = anchor.getBoundingClientRect(), width = Math.min(380, innerWidth - 16), top = a.bottom + 8;
     d.style.left = `${Math.max(8, Math.min(a.right - width, innerWidth - width - 8))}px`;
@@ -222,12 +227,19 @@ function openDialog(anchor: HTMLElement) {
   void refresh();
 }
 
-/** The dialog's header and sections from the last reads, the focused control kept. */
+/** Show older: each read asks for one more page, and Earlier opens to show it. */
+function showOlder() {
+  pages++; earlierOpen = true;
+  paintDialog();
+  void refresh();
+}
+
+/** The dialog's header and sections from the last build, the focused control kept. */
 function paintDialog() {
   const d = dialog;
   if (!d) return;
   const focused = (document.activeElement as HTMLElement | null)?.dataset.promptLogFocus;
-  const shown = buildBoard(batches.values(), includeGuestPrompts());
+  const shown = view.board;
   const header = el("header");
   header.append(el("strong", "", "Waiting on agents"));
   const actions = el("span", "prompt-log-header-actions");
@@ -236,14 +248,14 @@ function paintDialog() {
   header.append(actions);
   const body = d.querySelector<HTMLElement>(".prompt-log-body") ?? el("div", "prompt-log-body");
   const scroll = body.scrollTop;
-  const rows = boardRows();
+  const agents = boardAgents();
   const now = Date.now(), nodes: HTMLElement[] = [];
   for (const [title, items] of [["Needs you", shown.needsYou], ["Working", shown.working], ["New replies", shown.newReplies]] as const) {
     if (!items.length) continue;
     const section = el("section", "prompt-log-section");
     const head = el("div", "prompt-log-section-head");
     head.append(el("span", "prompt-log-section-title", title), el("span", "prompt-log-section-count", String(items.length)));
-    section.append(head, ...items.map(item => itemRow(item, rows, now)));
+    section.append(head, ...items.map(item => itemRow(item, agents, now)));
     nodes.push(section);
   }
   if (shown.earlier.length) {
@@ -251,10 +263,11 @@ function paintDialog() {
     const earlier = focusable(button("", "prompt-log-earlier", () => { earlierOpen = !earlierOpen; paintDialog(); }), "earlier");
     earlier.setAttribute("aria-expanded", String(earlierOpen));
     earlier.append(el("span", "prompt-log-section-title", "Earlier"), el("span", "prompt-log-spacer"), el("span", "prompt-log-section-count", String(shown.earlier.length)), symbolNow(earlierOpen ? "chevron.down" : "chevron.right", 12, "semibold", "prompt-log-chev"));
-    section.append(earlier, ...(earlierOpen ? shown.earlier.map(item => itemRow(item, rows, now)) : []));
+    section.append(earlier, ...(earlierOpen ? shown.earlier.map(item => itemRow(item, agents, now)) : []));
     nodes.push(section);
   }
   if (!nodes.length) nodes.push(el("p", "prompt-log-empty", reading && !batches.size ? "Loading…" : "No recent prompts"));
+  if (view.older) nodes.push(focusable(button("Show older", "prompt-log-older", showOlder), "older"));
   for (const failure of failures) nodes.push(el("p", "prompt-log-note", `${failure.label}: ${failure.error || "could not be read"}`));
   if (markFailure) nodes.push(el("p", "prompt-log-note", markFailure));
   body.replaceChildren(...nodes);
@@ -268,36 +281,38 @@ function focusable<T extends HTMLElement>(node: T, key: string): T {
   node.dataset.promptLogFocus = key; return node;
 }
 
-/** The connected board's agents by pane id, for their names and faces. */
-function boardRows(): Map<string, Row> {
-  const rows = new Map<string, Row>();
-  if (!board) return rows;
-  for (const section of board.board.sections) for (const row of section.rows) rows.set(row.id, row);
-  for (const row of board.board.archived) rows.set(row.id, row);
-  return rows;
+/** The connected board's agents, to find each prompt's by its terminal or pane. */
+function boardAgents(): PromptLogAgents<Row> {
+  if (!board) return promptLogAgents<Row>([]);
+  return promptLogAgents([...board.board.sections.flatMap(section => section.rows), ...board.board.archived]);
 }
 
-const AGENT_TINTS: Record<string, number> = { claude: 1, codex: 2, gemini: 3 };
-
-function itemRow(item: PromptLogItem, rows: Map<string, Row>, now: number): HTMLElement {
+function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number): HTMLElement {
   const { entry, machine } = item;
-  const paneID = qualifiedPaneID(machine.alias, entry.pane_id);
-  const agent = rows.get(paneID);
+  const agent = promptAgent(agents, machine.alias, entry);
   const name = agent?.title || entryAgentName(entry);
   const row = el("div", "prompt-log-row");
   const face = el("div", "avatar prompt-log-avatar");
-  face.append(avatarFace(agent?.avatar, () => initialTile(agent ?? { initial: name.charAt(0).toUpperCase(), tint: AGENT_TINTS[entry.agent ?? ""] ?? 0 })));
+  face.append(avatarFace(agent?.avatar, () => {
+    if (agent) return initialTile(agent);
+    // Gone from the board: the face the board gave its name, else its initial on no tint.
+    const { initial, tint } = historicalFace(machine, entry);
+    const tile = initialTile({ initial, tint: tint ?? 0 });
+    if (tint === null) tile.className = "tile prompt-log-untinted";
+    return tile;
+  }));
   const lines = el("div", "prompt-log-lines");
   const first = el("div", "prompt-log-line");
   first.append(el("span", "prompt-log-prompt", displayPrompt(entry)), el("span", "prompt-log-age", shortAge(entry, now)));
   lines.append(first, el("div", "prompt-log-subtitle", subtitle(entry, name)));
   const actions = el("div", "prompt-log-actions");
   if (canMarkRead(entry)) actions.append(focusable(button("Mark read", "prompt-log-action", () => void markRead([item])), `read:${item.key}`));
-  // A pane no longer on the board has nothing to open.
+  // A prompt whose agent is no longer on the board has nothing to open; one that moved to another
+  // workspace opens at its pane now.
   if (agent) {
     actions.append(focusable(button("Open", "prompt-log-action", () => {
       dialog?.close();
-      if (board) openAgent({ machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID });
+      if (board) openAgent({ machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id });
     }), `open:${item.key}`));
   }
   row.append(face, lines);

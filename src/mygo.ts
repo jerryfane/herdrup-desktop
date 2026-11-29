@@ -1267,15 +1267,21 @@ export interface PromptLogListEntry {
   via: PromptLogVia;
 }
 
-/** PromptLogPage is one machine's prompt log, newest first. */
+/** PromptLogPage is one page of one machine's prompt log, newest first. */
 export interface PromptLogPage {
   /** MachineID and Session are the board's it was read on. */
   machineID: string;
   session: string;
   entries: PromptLogListEntry[];
+  /**
+   * Open and Unread count the whole log (as listed: guests' prompts only
+   * when asked for), not only this page.
+   */
   open: number;
   unread: number;
   revision: number;
+  /** NextBeforeID reads the next (older) page; "" on the last one. */
+  nextBeforeID?: string;
   /**
    * Error is why the machine's log could not be read; MissingFeature
    * says its herdr has no prompt log (or refuses it to this connection).
@@ -1351,6 +1357,12 @@ export interface Row {
    * "" for an agent that has none (it cannot be starred or filed).
    */
   name: string;
+  /**
+   * TerminalID is the agent's stable terminal identity, which a move to
+   * another workspace keeps while its pane id changes; a federated
+   * agent's carries the machine alias as its pane id does.
+   */
+  terminalID?: string;
   /**
    * Starred draws the star after the name; FolderID is set for an agent
    * shown indented under its open folder (herdrup card()).
@@ -2621,21 +2633,25 @@ export const Desk = {
     return call("Desk.PrepareSessionTransfer", paneID, to, accountID);
   },
   /**
-   * PromptLog reads the owner's recent prompts on the connected herdr, or on
-   * its saved machine machine ("" for herdr itself), with guests' prompts
-   * when includeGuests. A machine that can't be read answers Error (and
-   * MissingFeature when its herdr has no prompt log); a session switch during
-   * the read is ErrSessionChanged.
+   * PromptLog reads one page of the owner's recent prompts on the board
+   * machineID's session session, from the connected herdr or its saved
+   * machine machine ("" for herdr itself), with guests' prompts when
+   * includeGuests: the newest when before is "", else those older than it (a
+   * page's NextBeforeID). A machine that can't be read answers Error (and
+   * MissingFeature when its herdr has no prompt log); another board, or a
+   * session switch during the read, is ErrSessionChanged.
    */
-  promptLog(machine: string, includeGuests: boolean): Promise<PromptLogPage> {
-    return call("Desk.PromptLog", machine, includeGuests);
+  promptLog(machineID: string, session: string, machine: string, includeGuests: boolean, before: string): Promise<PromptLogPage> {
+    return call("Desk.PromptLog", machineID, session, machine, includeGuests, before);
   },
   /**
    * PromptLogMarkRead marks the finished prompts ids on machine ("" for
-   * herdr itself) read, or all of them when all.
+   * herdr itself) read, or all of them when all, for the board machineID's
+   * session session: a page still showing another board is refused
+   * (ErrSessionChanged) before herdr is asked.
    */
-  promptLogMarkRead(machine: string, ids: string[], all: boolean): Promise<void> {
-    return call("Desk.PromptLogMarkRead", machine, ids, all);
+  promptLogMarkRead(machineID: string, session: string, machine: string, ids: string[], all: boolean): Promise<void> {
+    return call("Desk.PromptLogMarkRead", machineID, session, machine, ids, all);
   },
   /** ReadAgentText powers the native pane menu's Copy screen / Copy recent output. */
   readAgentText(token: string, recent: boolean): Promise<string> {

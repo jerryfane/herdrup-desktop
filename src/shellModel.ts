@@ -107,6 +107,12 @@ export function sharesAgent(guest: boolean, ownerScope: string | undefined, brow
   return browser ? ownerScope === "terminal" && deskOffers("createGuestInvite") : !guest;
 }
 
+/** Whether this build's Desk reads prompt history (the browser's does not): the clocks
+ *  (promptLog.ts) and Settings → Include guest prompts. */
+export function promptLogOffered(): boolean {
+  return deskOffers("promptLog", "promptLogMarkRead");
+}
+
 /** The machines an owner reads per machine (Settings → Shared access, prompt history): the
  *  connected herdr as "" under localLabel, then every saved machine with a federation policy or a
  *  peer on the board, by label. */

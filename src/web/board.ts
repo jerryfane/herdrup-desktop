@@ -275,6 +275,7 @@ function rowOf(a: AgentInfo, g: Group): Row {
  for (const s of [str(a.name), str(a.terminal_title_stripped)]) if (s !== "" && s !== title) row.match.push(s);
  if (a.reachability === "unreachable") row.badge = "offline";
  // Go's omitempty: false, "" and a nil pointer are left out.
+ if (str(a.terminal_id) !== "") row.terminalID = str(a.terminal_id);
  if (archivedOf(a) === null && a.reachability === "degraded") row.stale = true;
  if (a.account_unresolved === true) row.noAccount = true;
  if (str(a.account) !== "") row.account = str(a.account);

@@ -97,6 +97,10 @@ type Row struct {
 	// Name is the agent's raw name, which folders and stars are keyed by;
 	// "" for an agent that has none (it cannot be starred or filed).
 	Name string `json:"name"`
+	// TerminalID is the agent's stable terminal identity, which a move to
+	// another workspace keeps while its pane id changes; a federated
+	// agent's carries the machine alias as its pane id does.
+	TerminalID string `json:"terminalID,omitempty"`
 	// Starred draws the star after the name; FolderID is set for an agent
 	// shown indented under its open folder (herdrup card()).
 	Starred  bool   `json:"starred"`
@@ -251,16 +255,17 @@ var badgeOf = [...]string{NeedsYou: "waiting", Stopped: "stopped", Unrecognised:
 func rowOf(a herdrapi.AgentInfo, g Group) Row {
 	title := DisplayName(a)
 	r := Row{
-		ID:      a.PaneID,
-		Title:   title,
-		Agent:   str(a.Agent),
-		Status:  string(a.AgentStatus),
-		Badge:   badgeOf[g],
-		Preview: Preview(a),
-		Initial: Initial(title),
-		Tint:    TintIndex(title),
-		Match:   []string{title},
-		Name:    str(a.Name),
+		ID:         a.PaneID,
+		Title:      title,
+		Agent:      str(a.Agent),
+		Status:     string(a.AgentStatus),
+		Badge:      badgeOf[g],
+		Preview:    Preview(a),
+		Initial:    Initial(title),
+		Tint:       TintIndex(title),
+		Match:      []string{title},
+		Name:       str(a.Name),
+		TerminalID: a.TerminalID,
 	}
 	for _, s := range []string{str(a.Name), str(a.TerminalTitleStripped)} {
 		if s != "" && s != title {

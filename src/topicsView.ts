@@ -14,6 +14,7 @@ import { rowTime } from "./gramDates";
 import { activityMs, canFold, foldShortcutLabel, listedTopics, messageTooLong, searchTopics, seededTopics, statusDot, statusText, topicSections, topicsLayout, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
 import { appleSymbols } from "./platform";
+import { showAnchoredDialog } from "./anchoredDialog";
 import infoIcon from "../third_party/phosphor/web/info.svg?url";
 import tickedIcon from "../third_party/phosphor/web/check-circle-fill.svg?url";
 import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
@@ -537,19 +538,8 @@ export class TopicsPane {
   const body = el("div", "topics-about-body");
   for (const [title, text] of ABOUT_TOPICS) { const part = el("section"); part.append(el("h3", "", title), el("p", "", text)); body.append(part); }
   dialog.append(header, body);
-  // The popover is placed once, under the "i": a resize (which may also switch Topics to the
-  // narrow layout) closes it, as iPad drops a popover when the size changes; the sheet stays.
-  const resized = () => dialog.close();
-  dialog.addEventListener("close", () => { removeEventListener("resize", resized); dialog.remove(); anchor.setAttribute("aria-expanded", "false"); if (this.sheet === dialog) this.sheet = null; }, { once: true });
-  if (popover) {
-   addEventListener("resize", resized);
-   // A click on the transparent backdrop lands on the dialog itself, outside its box.
-   dialog.addEventListener("click", event => {
-    const r = dialog.getBoundingClientRect();
-    if (event.target === dialog && (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)) dialog.close();
-   });
-  }
-  document.body.append(dialog); dialog.showModal(); anchor.setAttribute("aria-expanded", "true");
+  // A resize may also switch Topics to the narrow layout: the popover closes then.
+  showAnchoredDialog(dialog, anchor, popover, () => { if (this.sheet === dialog) this.sheet = null; });
   if (popover) {
    const a = anchor.getBoundingClientRect(), width = Math.min(320, innerWidth - 16);
    const top = a.bottom + 8;
