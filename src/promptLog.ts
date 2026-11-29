@@ -17,7 +17,6 @@ import { badgeCount, badgeText, buildBoard, canMarkRead, displayPrompt, entryAge
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 
 const POLL_MS = 30_000;
-const compactQuery = matchMedia("(max-width: 700px)");
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -193,7 +192,7 @@ function paint() {
 function openDialog(anchor: HTMLElement) {
   dialog?.close();
   if (!scope || !supported) return;
-  const popover = !compactQuery.matches;
+  const popover = !matchMedia("(max-width: 700px)").matches;
   const d = el("dialog", popover ? "prompt-log prompt-log-popover" : "subagent-sheet prompt-log prompt-log-sheet");
   dialog = d;
   d.setAttribute("aria-label", "Prompt history");

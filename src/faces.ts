@@ -72,7 +72,8 @@ export function badge(kind: string): HTMLElement | null {
   return b;
 }
 
-const measure = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+// Made on first use: modules importing faces load before a page (or a test's fake one) has a canvas.
+let measure: CanvasRenderingContext2D | null = null;
 
 /** A tile with the agent's initial. placeInitials positions the letter once
  * the tile is in the document. */
@@ -101,6 +102,7 @@ export async function placeInitials(root: ParentNode) {
   });
   await Promise.all([...new Set(tiles.map((t) => t.font))].map((f) => document.fonts.load(f)));
   for (const { tile, glyph, font } of tiles) {
+    measure ??= document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
     measure.font = font;
     const advance = measure.measureText(glyph.textContent ?? "").width;
     const box = tile.getBoundingClientRect().width;
