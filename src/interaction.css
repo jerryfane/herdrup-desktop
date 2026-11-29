@@ -412,7 +412,7 @@
 .ask-form-bars i { width:16px; height:4px; border-radius:2px; background:var(--color-hairline); }
 .ask-form-bars i.done { background:var(--color-text-dim); }
 .ask-form-bars i.current { background:var(--color-text); }
-.ask-form-intro, .ask-form-answered-intro { margin:0 0 10px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; }
+.ask-form-intro, .ask-form-answered-intro { margin:0 0 10px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .ask-form-answered-intro { margin-bottom:6px; font-weight:500; }
 .ask-form-title { margin:0; color:var(--color-text); font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .ask-form-description { margin:4px 0 0; color:var(--color-text-dim); font:400 calc(13.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; }
@@ -456,8 +456,10 @@ button.ask-form-other-caption { cursor:pointer; }
 .ask-form-review-meta > span { color:var(--color-text); }
 .ask-form-answered-head { display:flex; align-items:center; gap:7px; margin:0; color:var(--color-text-dim); font:400 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .ask-form-answered-row { display:flex; align-items:baseline; gap:10px; margin:6px 0 0; font:500 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.ask-form-answered-number { flex:none; width:8px; color:var(--color-text-faint); font:400 12px var(--font-machine); }
-.ask-form-answered-text { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ask-form-answered-number { flex:none; min-width:8px; color:var(--color-text-faint); font:400 12px var(--font-machine); }
+.ask-form-answered-body { display:flex; flex:1; min-width:0; flex-direction:column; gap:2px; }
+.ask-form-answered-question { color:var(--color-text-dim); font:400 calc(13px * var(--chat-text-scale, 1))/1.35 var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
+.ask-form-answered-text { color:var(--color-text); white-space:pre-wrap; overflow-wrap:anywhere; }
 .agent-detail .chat-note, .subagent-sheet .chat-note { display:flex; align-items:center; gap:10px; padding:10px 12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:14px; background:var(--color-surface); color:var(--color-text); text-align:left; cursor:pointer; }
 .chat-note-icon { display:flex; align-items:center; justify-content:center; flex:none; width:30px; height:30px; border-radius:9px; background:var(--color-surface-raised); color:var(--color-text-dim); }
 .chat-note-glyph { width:14px; height:14px; background:currentColor; mask:var(--note-icon) center/contain no-repeat; -webkit-mask:var(--note-icon) center/contain no-repeat; }

@@ -283,11 +283,14 @@ function formContext(md: string | null | undefined, plain: string | null | undef
  }
  return plain ? el("p", cls, plain) : null;
 }
-/** The answered form: the intro, "You answered 6 of 6" and one line per answer (iPhone B-done).
- *  `sent`: herdr typed the answers but hasn't seen omp's result yet ("Sent"). */
+/** The answered form: the intro, "You answered 6 of 6", and each answered question with its full
+ *  answer (iPhone B-done). `sent`: herdr typed the answers but hasn't seen omp's result yet. */
 export function askFormAnswered(form: AskForm | null, answers: AskFormAnswer[], status: AskFormStatus | null, credit: AnswerCredit, sent = false): HTMLElement[] {
  const nodes: HTMLElement[] = [];
- if (form?.intro) nodes.push(el("p", "ask-form-answered-intro", form.intro));
+ const rawIntro = form?.intro ?? "";
+ const intro = rawIntro.trim();
+ if (intro) nodes.push(el("p", "ask-form-answered-intro", rawIntro));
+ const introKey = intro.replace(/\s+/g, " ");
  const total = form?.fields.length || answers.length;
  const given = answers.filter(answer => answer.answer.trim() !== "");
  const head = el("p", "ask-form-answered-head");
@@ -301,9 +304,15 @@ export function askFormAnswered(form: AskForm | null, answers: AskFormAnswer[], 
  nodes.push(head);
  answers.forEach((answer, index) => {
   if (!answer.answer.trim()) return;
+  const question = (answer.question ?? "").trim();
   const row = el("p", "ask-form-answered-row");
-  row.title = `${answer.question}: ${answer.answer}`;
-  row.append(el("span", "ask-form-answered-number", String(index + 1)), el("span", "ask-form-answered-text", answer.answer));
+  row.title = question ? `${question}: ${answer.answer}` : answer.answer;
+  const body = el("span", "ask-form-answered-body");
+  if (question && question.replace(/\s+/g, " ") !== introKey) {
+   body.append(el("span", "ask-form-answered-question", question));
+  }
+  body.append(el("span", "ask-form-answered-text", answer.answer));
+  row.append(el("span", "ask-form-answered-number", String(index + 1)), body);
   nodes.push(row);
  });
  return nodes;
