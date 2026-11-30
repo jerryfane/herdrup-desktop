@@ -267,7 +267,7 @@ func (d *Desk) ConnectGuest(id string) error {
 	}
 	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) })
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &link{id: "guest:" + id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), ctx: ctx}
+	l := &link{id: "guest:" + id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	d.mu.Lock()
 	prev := d.link
 	if d.cancel != nil {
@@ -466,7 +466,7 @@ func (d *Desk) guestRelabeled(id, label string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.guest == nil || l.access.ID() != id || l.ctx.Err() != nil || l.access.MachineLabel == label {
+	if l == nil || l.guest == nil || l.access.ID() != id || l.guestCtx.Err() != nil || l.access.MachineLabel == label {
 		return
 	}
 	l.access.MachineLabel, l.shareLabel = label, label

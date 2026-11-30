@@ -15,7 +15,7 @@ import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
-import { badgeText, canMarkRead, displayPrompt, historicalAgent, markAllTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { LoggedPrompt } from "./chatJumpMine";
 
@@ -66,7 +66,7 @@ let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
 const clocks = new PromptLogClocks<HTMLElement>();
 
-/** Wires the store to its events; open shows an agent's page at a prompt (main.ts openPrompt). */
+/** Wires the store to its events; open shows an agent's page at a prompt (main.ts openAgent). */
 export function initPromptLog(open: (target: AgentTarget, prompt: LoggedPrompt) => void) {
   openAgent = open;
   if (!promptLogOffered()) return;
@@ -149,13 +149,8 @@ function refresh(): Promise<void> {
 async function markRead(items: PromptLogItem[] | "all") {
   if (!scope) return;
   const at = generation, { machineID, session } = scope;
-  let sent: PromptLogMark[];
-  if (items === "all") sent = markAllTargets(withMarks(batches, marks), includeGuestPrompts());
-  else {
-    const byMachine = new Map<string, string[]>();
-    for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
-    sent = Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all: false }));
-  }
+  // Mark all read: the unread replies shown, as painted.
+  const sent = items === "all" ? markTargets(view.board.newReplies, includeGuestPrompts()) : markTargets(items, false);
   if (!sent.length) return;
   marks = [...marks, ...sent]; markFailure = ""; paint();
   const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.all ? [] : mark.ids, mark.all)));

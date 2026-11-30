@@ -129,7 +129,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	}
 	d.mu.Lock()
 	l := d.link
-	if l == nil || (l.client == nil && l.guest == nil) || l.ctx == nil || l.id != target.MachineID || sessionKey(l.session) != sessionKey(target.Session) {
+	if l == nil || (l.client == nil && l.guest == nil) || l.lifetime() == nil || l.id != target.MachineID || sessionKey(l.session) != sessionKey(target.Session) {
 		d.mu.Unlock()
 		return AgentView{}, errors.New("agent belongs to another connection or session")
 	}
@@ -150,7 +150,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 		d.mu.Unlock()
 		return AgentView{}, err
 	}
-	ctx, cancel := context.WithCancel(l.ctx)
+	ctx, cancel := context.WithCancel(l.lifetime())
 	name := herdr.DisplayName(agent)
 	harness := ""
 	if agent.Agent != nil {

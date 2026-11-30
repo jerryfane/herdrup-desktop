@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markAllTargets, markReadLocally, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
@@ -79,6 +79,29 @@ test("a log is read page by page until it holds what herdr counts, Show older's 
   asked.length = 0;
   got = await readLog(async before => { asked.push(before); return page([entry({ id: "same", state: "working" })], { open: 9, nextBeforeID: "more" }); }, 1);
   expect([asked.length, got.page.entries!.length]).toEqual([AUTO_PAGES, 1]);
+});
+
+test("a log is read at one revision: a page of a later one starts the read over, rows and counts alike", async () => {
+  const x = entry({ id: "x", state: "replied" }), middle = entry({ id: "m", state: "replied", read: true }), y = entry({ id: "y", state: "replied" });
+  let revision = 1;
+  const asked: string[] = [];
+  // Three pages; Mark read on x (shown, sent) lands once the first page is read.
+  const reader = async (before: string) => {
+    asked.push(before);
+    if (before === "") return page([{ ...x, read: revision > 1 }], { revision, unread: revision > 1 ? 1 : 2, nextBeforeID: "x" });
+    revision = 2;
+    return before === "x" ? page([middle], { revision, unread: 1, nextBeforeID: "m" }) : page([y], { revision, unread: 1 });
+  };
+  const got = await readLog(reader, 1);
+  // The mark stays shown until a read started after herdr took it: y's reply stays on the badge.
+  const view = promptLogView(withMarks(mergeReads(new Map(), [{ machine: local, guests: false, ...got }], scope).batches, [{ alias: "", ids: ["x"], all: false, acked: 1 }]), false);
+  expect([view.count, view.board.newReplies.map(i => i.entry.id)]).toEqual([1, ["y"]]);
+  expect([asked, got.page.entries!.map(e => e.id), got.page.revision, got.pages]).toEqual([["", "x", "", "x", "m"], ["x", "m", "y"], 2, 3]);
+  // A log changing under every read: after READ_RESTARTS the newest page's revision alone.
+  asked.length = 0;
+  let changes = 0;
+  const busy = await readLog(async before => { asked.push(before); changes++; return page([entry({ id: `n${changes}`, state: "replied" })], { revision: changes, unread: 5, nextBeforeID: "more" }); }, 1);
+  expect([asked.length, busy.page.entries!.map(e => e.id), busy.page.revision, busy.pages, busy.error]).toEqual([6, ["n5"], 5, 1, undefined]);
 });
 
 test("text: the prompt on one line, the subtitle, the age and the pane on the board", () => {
@@ -167,7 +190,7 @@ test("a read started before a mark was taken, then a failed read, leaves the rep
 test("an acknowledged Mark all read leaves a reply that finished after the write new, through a failed read", () => {
   // Mark all read with guests shown: all goes to herdr, and only the reply shown shows read here.
   const confirmed = new Map([["", batch(local, [entry({ id: "w" }), entry({ id: "r", state: "replied" })], { guests: true })]]);
-  const [mark] = markAllTargets(confirmed, true);
+  const [mark] = markTargets(promptLogView(confirmed, true).board.newReplies, true);
   expect(mark).toEqual({ alias: "", ids: ["r"], all: true });
   // A read starts (1), herdr takes the mark (2), then that read lands with a later snapshot: w
   // finished after the write, unread.
@@ -257,14 +280,16 @@ test("an agent gone from the board is named and drawn as the board would, else n
   expect(historicalAgent("", "", entry({ agent: "codex" }))).toEqual({ name: "codex", initial: "C", tint: null });
 });
 
-test("mark all read sends all only with guests shown, else the shown unread replies' ids", () => {
+test("mark all read sends the unread replies shown by machine, as all only with guests shown", () => {
   const batches = new Map<string, PromptLogBatch>([
     ["", batch(local, [entry({ id: "r", state: "replied" }), entry({ id: "g", author: "guest", state: "replied" }), entry({ id: "w" }), entry({ id: "old", state: "stopped", read: true })])],
     ["pi", batch(pi, [entry({ id: "pg", author: "guest", state: "gone" })])],
     ["nas", batch({ alias: "nas", label: "NAS" }, [entry({ id: "w2" })])],
   ]);
-  expect(markAllTargets(batches, false)).toEqual([{ alias: "", ids: ["r"], all: false }]);
-  expect(markAllTargets(batches, true)).toEqual([{ alias: "", ids: ["r", "g"], all: true }, { alias: "pi", ids: ["pg"], all: true }]);
+  expect(markTargets(promptLogView(batches, false).board.newReplies, false)).toEqual([{ alias: "", ids: ["r"], all: false }]);
+  expect(markTargets(promptLogView(batches, true).board.newReplies, true)).toEqual([{ alias: "", ids: ["r", "g"], all: true }, { alias: "pi", ids: ["pg"], all: true }]);
+  // A row's Mark read: its id alone.
+  expect(markTargets(promptLogView(batches, true).board.newReplies.filter(i => i.entry.id === "pg"), false)).toEqual([{ alias: "pi", ids: ["pg"], all: false }]);
 });
 
 test("the machines read: this one, then federated ones by label", () => {

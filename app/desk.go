@@ -386,8 +386,8 @@ type link struct {
 	// relabelVia is the route a machine-wide relabel takes now: the SSH
 	// connection's view whose list reported its capabilities, and that
 	// connection's lifetime. A session switch keeps it (unlike caps and
-	// ctx, the board watch's); zero while not connected. A relabel takes
-	// it when scheduled (desk_guest_relabel.go).
+	// the board watch); zero while not connected. A relabel takes it when
+	// scheduled (desk_guest_relabel.go).
 	relabelVia relabelRoute
 	// relabels counts the relabels scheduled and not yet ended.
 	relabels atomic.Int32
@@ -406,9 +406,9 @@ type link struct {
 	guestKeyTaken atomic.Bool
 	// restart ends the current watch so the next one addresses session.
 	restart context.CancelFunc
-	// ctx is the current watch's; it ends when the session or connection
-	// is replaced.
-	ctx context.Context
+	// guestCtx is a guest link's lifetime (runGuest); an owner link's is
+	// its watch's (lifetime).
+	guestCtx context.Context
 	// watch is the current board watch: the prompt log reads with its
 	// client (desk_prompt_log.go). nil for a guest link.
 	watch *boardWatch
@@ -433,6 +433,16 @@ type link struct {
 	cancelGram context.CancelFunc
 	// work is the link's background work, which Disconnect waits for.
 	work linkWork
+}
+
+// lifetime is the context the link's current work runs for: an owner
+// link's board watch's, which ends when the session or connection is
+// replaced, else a guest link's; nil before either starts. Desk.mu held.
+func (l *link) lifetime() context.Context {
+	if l.watch != nil {
+		return l.watch.ctx
+	}
+	return l.guestCtx
 }
 
 // disconnectWait bounds how long Disconnect waits for a link's background
@@ -1427,7 +1437,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		d.mu.Lock()
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.ctx, l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false
+		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {

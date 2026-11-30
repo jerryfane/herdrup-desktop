@@ -59,7 +59,7 @@ func (d *Desk) promptLogClient(ctx context.Context, machineID, session string) (
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.ctx == nil {
+	if l == nil || l.lifetime() == nil {
 		return nil, boardSession{}, nil, nil, PromptLogPage{}, errors.New("not connected")
 	}
 	if l.id != machineID || l.session != session {

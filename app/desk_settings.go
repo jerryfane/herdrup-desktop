@@ -56,7 +56,7 @@ func (d *Desk) OpenSettings(machineID, session, token string) error {
 	if !d.currentLocked(at) || at.link.id != machineID || sessionKey(at.link.session) != sessionKey(session) {
 		return ErrSessionChanged
 	}
-	ctx, cancel := context.WithCancel(at.link.ctx)
+	ctx, cancel := context.WithCancel(at.link.lifetime())
 	view := &settingsSession{token: token, at: at, client: client, ctx: ctx, cancel: cancel}
 	if d.settings != nil {
 		d.settings.cancel()
