@@ -149,15 +149,15 @@ async function markRead(items: PromptLogItem[] | "all") {
   if (!scope) return;
   const at = generation, { machineID, session } = scope;
   let sent: PromptLogMark[];
-  if (items === "all") sent = Array.from(markAllTargets(withMarks(batches, marks), includeGuestPrompts()), ([alias, ids]) => ({ alias, ids }));
+  if (items === "all") sent = markAllTargets(withMarks(batches, marks), includeGuestPrompts());
   else {
     const byMachine = new Map<string, string[]>();
     for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
-    sent = Array.from(byMachine, ([alias, ids]) => ({ alias, ids }));
+    sent = Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all: false }));
   }
   if (!sent.length) return;
   marks = [...marks, ...sent]; markFailure = ""; paint();
-  const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.ids ?? [], mark.ids === null)));
+  const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.all ? [] : mark.ids, mark.all)));
   if (at !== generation) return;
   // Taken, a mark stays shown until a read started after this confirms it (refresh).
   const acked = ++sequence;
@@ -294,20 +294,23 @@ function boardAgents(): PromptLogAgents<Row> {
 function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number): HTMLElement {
   const { entry, machine } = item;
   const agent = promptAgent(agents, machine.alias, entry);
-  // Gone from the board: named and drawn as the board would, with the label its machine's agents
-  // report.
-  const gone = historicalAgent(machine.alias, peers.find(peer => peer.alias === machine.alias)?.label ?? "", entry);
-  const name = agent?.title || gone.name;
   const row = el("div", "prompt-log-row");
   const face = el("div", "avatar prompt-log-avatar");
-  face.append(avatarFace(agent?.avatar, () => {
-    if (agent) return initialTile(agent);
-    // Its name's face, else its initial on no tint.
-    const { initial, tint } = gone;
-    const tile = initialTile({ initial, tint: tint ?? 0 });
-    if (tint === null) tile.className = "tile prompt-log-untinted";
-    return tile;
-  }));
+  let name: string;
+  if (agent) {
+    name = agent.title;
+    face.append(avatarFace(agent.avatar, () => initialTile(agent)));
+  } else {
+    // Gone from the board: named and drawn as the board would, with the label its machine's
+    // agents report: its name's face, else its initial on no tint.
+    const gone = historicalAgent(machine.alias, peers.find(peer => peer.alias === machine.alias)?.label ?? "", entry);
+    name = gone.name;
+    face.append(avatarFace(undefined, () => {
+      const tile = initialTile({ initial: gone.initial, tint: gone.tint ?? 0 });
+      if (gone.tint === null) tile.className = "tile prompt-log-untinted";
+      return tile;
+    }));
+  }
   const lines = el("div", "prompt-log-lines");
   const first = el("div", "prompt-log-line");
   first.append(el("span", "prompt-log-prompt", displayPrompt(entry)), el("span", "prompt-log-age", shortAge(entry, now)));

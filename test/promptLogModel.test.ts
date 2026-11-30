@@ -93,42 +93,43 @@ test("text: the prompt on one line, the subtitle, the age and the pane on the bo
 
 test("reads keep a failed machine's last entries and drop one without the feature", () => {
   const previous = new Map<string, PromptLogBatch>([["pi", batch(pi, [entry({ id: "old" })])]]);
-  const merged = mergeReads(previous, [{ machine: local, guests: false, page: page([entry({ id: "new" })], { open: 1, nextBeforeID: "new" }) }, { machine: pi, guests: false, error: "offline" }, { machine: { alias: "nas", label: "NAS" }, guests: false, page: page([], { missingFeature: true }) }], scope);
+  const merged = mergeReads(previous, [{ machine: local, guests: false, pages: 1, page: page([entry({ id: "new" })], { open: 1, nextBeforeID: "new" }) }, { machine: pi, guests: false, error: "offline" }, { machine: { alias: "nas", label: "NAS" }, guests: false, pages: 0, page: page([], { missingFeature: true }) }], scope);
   expect([...merged.batches.keys()]).toEqual(["", "pi"]);
   expect(merged.batches.get("")).toMatchObject({ open: 1, unread: 0, guests: false, older: "new" });
   expect(merged.batches.get("pi")!.entries.map(e => e.id)).toEqual(["old"]);
   expect(merged.errors).toEqual([{ label: "Pi", error: "offline" }]);
   expect(merged.supported).toBe(true);
-  expect(mergeReads(new Map(), [{ machine: local, guests: false, page: page([], { missingFeature: true }) }], scope).supported).toBe(false);
+  expect(mergeReads(new Map(), [{ machine: local, guests: false, pages: 0, page: page([], { missingFeature: true }) }], scope).supported).toBe(false);
   expect(mergeReads(new Map(), [{ machine: local, guests: false, error: "not connected" }], scope).supported).toBeUndefined();
   // Pages read but an older one refused: the pages show, and why the rest did not.
-  const partial = mergeReads(new Map(), [{ machine: pi, guests: false, page: page([entry({ id: "n" })]), error: "busy" }], scope);
+  const partial = mergeReads(new Map(), [{ machine: pi, guests: false, pages: 1, page: page([entry({ id: "n" })]), error: "busy" }], scope);
   expect([partial.batches.get("pi")!.entries.map(e => e.id), partial.errors]).toEqual([["n"], [{ label: "Pi", error: "busy" }]]);
 });
 
 test("a page of another board keeps the last entries: a stale read never shows there", () => {
   const previous = new Map([["", batch(local, [entry({ id: "mine", state: "replied" })])]]);
   const other = page([entry({ id: "theirs", state: "replied" })], { machineID: "other", unread: 1 });
-  const merged = mergeReads(previous, [{ machine: local, guests: false, page: other }], scope);
+  const merged = mergeReads(previous, [{ machine: local, guests: false, pages: 1, page: other }], scope);
   expect(merged.batches.get("")!.entries.map(e => e.id)).toEqual(["mine"]);
   expect(merged.supported).toBeUndefined();
-  const session = mergeReads(previous, [{ machine: local, guests: false, page: page([], { session: "work" }) }], scope);
+  const session = mergeReads(previous, [{ machine: local, guests: false, pages: 1, page: page([], { session: "work" }) }], scope);
   expect(session.batches.get("")!.entries.map(e => e.id)).toEqual(["mine"]);
 });
 
-test("marking read here touches only finished replies and lowers herdr's unread count", () => {
+test("marking read here touches only finished replies and lowers herdr's unread count by those it shows read", () => {
   const batches = new Map<string, PromptLogBatch>([["", batch(local, [entry({ id: "r", state: "replied" }), entry({ id: "w" }), entry({ id: "s", state: "stopped" })], { unread: 4 })]]);
-  const one = markReadLocally(batches, { alias: "", ids: ["r"] }).get("")!;
+  const one = markReadLocally(batches, { alias: "", ids: ["r"], all: false }).get("")!;
   expect([one.entries.map(e => !!e.read), one.unread]).toEqual([[true, false, false], 3]);
-  const all = markReadLocally(batches, { alias: "", ids: null }).get("")!;
-  expect([all.entries.map(e => !!e.read), all.unread]).toEqual([[true, false, true], 0]);
-  expect(markReadLocally(batches, { alias: "pi", ids: null })).toBe(batches);
+  // Sent as all: still only its ids, and herdr's count of those on pages not read stays.
+  const all = markReadLocally(batches, { alias: "", ids: ["r", "w", "s"], all: true }).get("")!;
+  expect([all.entries.map(e => !!e.read), all.unread]).toEqual([[true, false, true], 2]);
+  expect(markReadLocally(batches, { alias: "pi", ids: ["r"], all: true })).toBe(batches);
 });
 
 test("a refused mark then a failed read leaves the reply unread", () => {
   // promptLog.ts keeps the last reads apart from the marks being sent.
   const confirmed = new Map([["", batch(local, [entry({ id: "r", state: "replied" })])]]);
-  const mark = { alias: "", ids: ["r"] };
+  const mark = { alias: "", ids: ["r"], all: false };
   const sending = promptLogView(withMarks(confirmed, [mark]), false);
   expect([sending.board.newReplies.length, sending.count]).toEqual([0, 0]);
   // The mark is refused: it goes from those sent and is not kept.
@@ -145,8 +146,8 @@ test("a refused mark then a failed read leaves the reply unread", () => {
 test("a read started before a mark was taken, then a failed read, leaves the reply read", () => {
   const confirmed = new Map([["", batch(local, [entry({ id: "r", state: "replied" })])]]);
   // promptLog.ts's sequence: a read starts (1), the mark is taken (2), then that read lands.
-  let marks: PromptLogMark[] = [{ alias: "", ids: ["r"], acked: 2 }];
-  let merged = mergeReads(confirmed, [{ machine: local, guests: false, page: page([entry({ id: "r", state: "replied" })], { unread: 1 }) }], scope);
+  let marks: PromptLogMark[] = [{ alias: "", ids: ["r"], all: false, acked: 2 }];
+  let merged = mergeReads(confirmed, [{ machine: local, guests: false, pages: 1, page: page([entry({ id: "r", state: "replied" })], { unread: 1 }) }], scope);
   marks = settleMarks(marks, merged, 1);
   // The next read (3) fails: the stale entries stay, and the mark over them.
   merged = mergeReads(merged.batches, [{ machine: local, guests: false, error: "offline" }], scope);
@@ -154,10 +155,37 @@ test("a read started before a mark was taken, then a failed read, leaves the rep
   const shown = promptLogView(withMarks(merged.batches, marks), false);
   expect([shown.board.newReplies.length, shown.board.earlier.map(i => i.key), shown.count]).toEqual([0, ["|r"], 0]);
   // A read started after the mark was taken (4) confirms it: herdr's answer shows, the mark goes.
-  merged = mergeReads(merged.batches, [{ machine: local, guests: false, page: page([entry({ id: "r", state: "replied", read: true })]) }], scope);
+  merged = mergeReads(merged.batches, [{ machine: local, guests: false, pages: 1, page: page([entry({ id: "r", state: "replied", read: true })]) }], scope);
   expect(settleMarks(marks, merged, 4)).toEqual([]);
   // One still being sent stays, whatever is read.
-  expect(settleMarks([{ alias: "", ids: null }], merged, 4)).toHaveLength(1);
+  expect(settleMarks([{ alias: "", ids: ["r"], all: true }], merged, 4)).toHaveLength(1);
+});
+
+test("an acknowledged Mark all read leaves a reply that finished after the write new, through a failed read", () => {
+  // Mark all read with guests shown: all goes to herdr, and only the reply shown shows read here.
+  const confirmed = new Map([["", batch(local, [entry({ id: "w" }), entry({ id: "r", state: "replied" })], { guests: true })]]);
+  const [mark] = markAllTargets(confirmed, true);
+  expect(mark).toEqual({ alias: "", ids: ["r"], all: true });
+  // A read starts (1), herdr takes the mark (2), then that read lands with a later snapshot: w
+  // finished after the write, unread.
+  let marks: PromptLogMark[] = [{ ...mark!, acked: 2 }];
+  let merged = mergeReads(confirmed, [{ machine: local, guests: true, pages: 1, page: page([entry({ id: "w", state: "replied" }), entry({ id: "r", state: "replied", read: true })], { unread: 1 }) }], scope);
+  marks = settleMarks(marks, merged, 1);
+  // The next read (3) fails: that snapshot stays, and the mark over it.
+  merged = mergeReads(merged.batches, [{ machine: local, guests: true, error: "offline" }], scope);
+  marks = settleMarks(marks, merged, 3);
+  expect(marks).toHaveLength(1);
+  const shown = promptLogView(withMarks(merged.batches, marks), true);
+  expect([shown.board.newReplies.map(i => i.key), shown.board.earlier.map(i => i.key), shown.count]).toEqual([["|w"], ["|r"], 1]);
+  // A snapshot from before the write still shows r unread: the mark shows it read, off herdr's count.
+  const stale = mergeReads(confirmed, [{ machine: local, guests: true, pages: 1, page: page([entry({ id: "w" }), entry({ id: "r", state: "replied" })], { open: 1, unread: 1 }) }], scope);
+  const before = promptLogView(withMarks(stale.batches, marks), true);
+  expect([before.board.working.map(i => i.key), before.board.newReplies, before.count]).toEqual([["|w"], [], 1]);
+  // Pages read across the write: r unread on the older page, w finished on the newer one, whose
+  // count is herdr's. The count is never below the unread replies shown.
+  const mixed = mergeReads(confirmed, [{ machine: local, guests: true, pages: 2, page: page([entry({ id: "r", state: "replied" }), entry({ id: "w", state: "replied" })], { unread: 1 }) }], scope);
+  const across = promptLogView(withMarks(mixed.batches, marks), true);
+  expect([across.board.newReplies.map(i => i.key), across.count]).toEqual([["|w"], 1]);
 });
 
 test("Show older reads past the pages loaded, however many the read followed on its own", async () => {
@@ -232,8 +260,8 @@ test("mark all read sends all only with guests shown, else the shown unread repl
     ["pi", batch(pi, [entry({ id: "pg", author: "guest", state: "gone" })])],
     ["nas", batch({ alias: "nas", label: "NAS" }, [entry({ id: "w2" })])],
   ]);
-  expect([...markAllTargets(batches, false)]).toEqual([["", ["r"]]]);
-  expect([...markAllTargets(batches, true)]).toEqual([["", null], ["pi", null]]);
+  expect(markAllTargets(batches, false)).toEqual([{ alias: "", ids: ["r"], all: false }]);
+  expect(markAllTargets(batches, true)).toEqual([{ alias: "", ids: ["r", "g"], all: true }, { alias: "pi", ids: ["pg"], all: true }]);
 });
 
 test("the machines read: this one, then federated ones by label", () => {

@@ -170,11 +170,15 @@ export function shortAge(entry: Pick<PromptLogListEntry, "replied_unix_ms" | "cr
  *  counts: herdr keeps 500 prompts, a page holds 200 of them or 512 KiB. */
 export const AUTO_PAGES = 5;
 
+/** One machine's log as read: its pages, how many (0 when the first page answered an error or
+ *  missingFeature), and why an older page failed, when one did. */
+export interface PromptLogPages { page: PromptLogPage; pages: number; error?: string }
+
 /** One machine's log read page by page from the newest: at least pages pages, and on (to
  *  AUTO_PAGES) while the entries hold fewer open prompts or unread replies than herdr counts. An
  *  older page herdr refuses, or whose read fails, ends the read with the pages before it (pages:
  *  how many), and why. */
-export async function readLog(read: (before: string) => Promise<PromptLogPage>, pages: number): Promise<{ page: PromptLogPage; pages: number; error?: string }> {
+export async function readLog(read: (before: string) => Promise<PromptLogPage>, pages: number): Promise<PromptLogPages> {
   let page = await read("");
   if (page.error || page.missingFeature) return { page, pages: 0 };
   const entries = [...(page.entries ?? [])], seen = new Set(entries.map(entry => entry.id));
@@ -197,9 +201,9 @@ function holdsCounted(entries: PromptLogListEntry[], counts: Pick<PromptLogPage,
   return open >= counts.open && unread >= counts.unread;
 }
 
-/** One machine's read: its pages (asked for with guests' prompts when guests) and how many,
- *  why an older page or the whole read failed, or both. */
-export interface PromptLogRead { machine: PromptLogMachine; guests: boolean; page?: PromptLogPage; pages?: number; error?: string }
+/** One machine's read, asked for with guests' prompts when guests: its pages, or why none could
+ *  be read. */
+export type PromptLogRead = { machine: PromptLogMachine; guests: boolean } & (PromptLogPages | { page?: undefined; pages?: undefined; error: string });
 
 export interface PromptLogMerge {
   batches: Map<string, PromptLogBatch>;
@@ -222,17 +226,23 @@ export function mergeReads(previous: Map<string, PromptLogBatch>, reads: PromptL
   const batches = new Map<string, PromptLogBatch>(), errors: PromptLogMerge["errors"] = [], fresh = new Set<string>();
   let supported: boolean | undefined;
   const keep = (machine: PromptLogMachine) => { const last = previous.get(machine.alias); if (last) batches.set(machine.alias, { ...last, machine }); };
-  for (const { machine, guests, page, pages, error } of reads) {
-    if (page && (page.machineID !== scope.machineID || page.session !== scope.session)) { keep(machine); continue; }
-    const missing = !!page?.missingFeature;
-    if (machine.alias === "") supported = missing ? false : page && !page.error ? true : supported;
-    if (missing) continue;
-    if (!page || page.error) {
+  for (const read of reads) {
+    const { machine, guests } = read;
+    if (read.page === undefined) {
       keep(machine);
-      errors.push({ label: machine.label, error: error ?? page?.error ?? "" });
+      errors.push({ label: machine.label, error: read.error });
       continue;
     }
-    batches.set(machine.alias, { machine, entries: page.entries ?? [], open: page.open, unread: page.unread, guests, older: page.nextBeforeID ?? "", pages: pages ?? 1 });
+    const { page, pages, error } = read;
+    if (page.machineID !== scope.machineID || page.session !== scope.session) { keep(machine); continue; }
+    if (machine.alias === "") supported = page.missingFeature ? false : page.error ? supported : true;
+    if (page.missingFeature) continue;
+    if (page.error) {
+      keep(machine);
+      errors.push({ label: machine.label, error: error ?? page.error });
+      continue;
+    }
+    batches.set(machine.alias, { machine, entries: page.entries ?? [], open: page.open, unread: page.unread, guests, older: page.nextBeforeID ?? "", pages });
     fresh.add(machine.alias);
     if (error) errors.push({ label: machine.label, error });
   }
@@ -248,9 +258,12 @@ export function olderPages(batches: Map<string, PromptLogBatch>, least: Map<stri
   return next;
 }
 
-/** A Mark read sent to one machine: entries ids, or all its finished ones when null. acked is
- *  when herdr took it, on the sequence reads are started on; undefined while it is being sent. */
-export interface PromptLogMark { alias: string; ids: string[] | null; acked?: number }
+/** A Mark read sent to one machine: the finished replies shown read here, by id, sent as those
+ *  ids or, when all, as `all: true`. herdr's all marks every reply finished when it runs the
+ *  write; only those shown when it was sent show read here, so a reply that finishes after it
+ *  stays new. acked is when herdr took it, on the sequence reads are started on; undefined while
+ *  it is being sent. */
+export interface PromptLogMark { alias: string; ids: string[]; all: boolean; acked?: number }
 
 /** The marks still shown over the reads once a read started at started is merged: those being
  *  sent, and those herdr took until a read of their machine started after confirms them. A read
@@ -259,18 +272,23 @@ export function settleMarks(marks: PromptLogMark[], merge: Pick<PromptLogMerge, 
   return marks.filter(mark => mark.acked === undefined || (merge.batches.has(mark.alias) && !(merge.fresh.has(mark.alias) && started > mark.acked)));
 }
 
-/** The batches with mark's replies read, herdr's unread count lowered to match. */
+/** The batches with mark's replies read. herdr's unread count is lowered by those the batch still
+ *  shows unread (herdr never unmarks a reply: one shown read is off the count already), and never
+ *  below the unread replies still shown, which pages read at different revisions can leave it. */
 export function markReadLocally(batches: Map<string, PromptLogBatch>, { alias, ids }: PromptLogMark): Map<string, PromptLogBatch> {
   const batch = batches.get(alias);
   if (!batch) return batches;
-  let marked = 0;
+  const marking = new Set(ids);
+  let marked = 0, unread = 0;
   const entries = batch.entries.map(entry => {
-    if (!canMarkRead(entry) || (ids !== null && !ids.includes(entry.id))) return entry;
+    if (!canMarkRead(entry)) return entry;
+    if (!marking.has(entry.id)) { unread++; return entry; }
     marked++;
     return { ...entry, read: true };
   });
+  if (!marked) return batches;
   const next = new Map(batches);
-  next.set(alias, { ...batch, entries, unread: ids === null ? 0 : Math.max(0, batch.unread - marked) });
+  next.set(alias, { ...batch, entries, unread: Math.max(batch.unread - marked, unread) });
   return next;
 }
 
@@ -295,14 +313,14 @@ export class PromptLogClocks<T extends object> {
   }
 }
 
-/** What "Mark all read" sends to each machine with an unread reply shown: null (`all: true`)
- *  when guests' prompts are included, else the ids of the shown unread replies, as `all` would
- *  also mark the hidden guests' ones read. */
-export function markAllTargets(batches: Map<string, PromptLogBatch>, includeGuests: boolean): Map<string, string[] | null> {
-  const targets = new Map<string, string[] | null>();
+/** What "Mark all read" sends to each machine with an unread reply shown: the shown unread
+ *  replies' ids, sent as `all: true` when guests' prompts are included (else `all` would also mark
+ *  the hidden guests' ones read). Either way only those show read here. */
+export function markAllTargets(batches: Map<string, PromptLogBatch>, includeGuests: boolean): PromptLogMark[] {
+  const marks: PromptLogMark[] = [];
   for (const [alias, batch] of batches) {
     const ids = batch.entries.filter(entry => canMarkRead(entry) && (includeGuests || entry.author !== "guest")).map(entry => entry.id);
-    if (ids.length) targets.set(alias, includeGuests ? null : ids);
+    if (ids.length) marks.push({ alias, ids, all: includeGuests });
   }
-  return targets;
+  return marks;
 }

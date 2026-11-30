@@ -53,8 +53,8 @@ type PromptLogPage struct {
 // promptLogClient is the board watch's client and its session, for one
 // prompt log request made for the board machineID's session: another board
 // is ErrSessionChanged, before herdr is asked. Only a live watch of that
-// session is handed out: between a session switch and its new watch, the
-// watch still there is the old session's, and ended.
+// session is handed out, its record checked whole: between a session switch
+// and its new watch, the watch still there is the old session's, and ended.
 func (d *Desk) promptLogClient(ctx context.Context, machineID, session string) (*engine.Client, boardSession, context.Context, context.CancelFunc, PromptLogPage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -70,10 +70,11 @@ func (d *Desk) promptLogClient(ctx context.Context, machineID, session string) (
 		page.MissingFeature = true
 		return nil, boardSession{}, nil, nil, page, nil
 	}
-	if l.watch != nil && l.watchSession != session {
+	w := l.watch
+	if w != nil && w.session != session {
 		return nil, boardSession{}, nil, nil, PromptLogPage{}, ErrSessionChanged
 	}
-	if l.watch == nil || l.caps == nil || l.ctx.Err() != nil {
+	if w == nil || l.caps == nil || w.ctx.Err() != nil {
 		return nil, boardSession{}, nil, nil, PromptLogPage{}, errors.New("not connected")
 	}
 	if !herdrapi.CapabilityPromptLog.Supported(l.caps) {
@@ -81,8 +82,8 @@ func (d *Desk) promptLogClient(ctx context.Context, machineID, session string) (
 		return nil, boardSession{}, nil, nil, page, nil
 	}
 	at := boardSession{link: l, client: l.client, gen: l.sessionGen}
-	rctx, cancel := viewRequest(ctx, l.ctx)
-	return l.watch, at, rctx, cancel, page, nil
+	rctx, cancel := viewRequest(ctx, w.ctx)
+	return w.client, at, rctx, cancel, page, nil
 }
 
 // PromptLog reads one page of the owner's recent prompts on the board
