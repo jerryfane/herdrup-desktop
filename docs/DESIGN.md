@@ -766,6 +766,10 @@ The recorded Linux scenarios do not establish Windows physical-device acceptance
 
 ## Design tokens and shared assets
 
+How screens should look, what is banned, how to build components and the screenshot check every UI PR
+runs are in herdrup's [`design/STYLE.md`](https://github.com/themartianapp/herdrup/blob/main/design/STYLE.md).
+It covers this app and the web chat too.
+
 Colours, fonts, the mascots, the app icon and the mermaid renderer are shared with the iOS app. Their
 source of truth is herdrup ([`design/tokens.json`](https://github.com/jerryfane/herdrup/blob/main/design/tokens.json)
 and the files listed in `Assets` in `internal/design/sync.go`); this repo holds copies pinned to one
