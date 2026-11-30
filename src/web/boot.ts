@@ -8,6 +8,7 @@ import "core-js/actual/promise/with-resolvers";
 import "../style.css";
 import "../focus.css";
 import "../components/controls.css";
+import "../components/menus.css";
 import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";

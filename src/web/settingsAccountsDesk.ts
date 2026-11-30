@@ -14,7 +14,7 @@ import { sleep, untilAborted } from "../webguest/abort";
 import { ErrUnsupported } from "./engine";
 import { emit, events } from "./events";
 import { onLinkChanged } from "./link";
-import { showMenu, type MenuEntry } from "./menu";
+import { showMenu, type MenuEntry } from "../menu";
 import { currentOwnerLink, LINK_CHANGED, onLinkClosing, ownerCall, OwnerRefusedError, ownerSplit, settingsCall, settingsLink, settingsScope, type OwnerLink, type SettingsScope } from "./ownerLink";
 
 type DeskFns = typeof GoDesk;

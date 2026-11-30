@@ -7,12 +7,13 @@
 .prompt-log-badge { position: absolute; top: 4px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; display: grid; place-items: center; border-radius: 999px; background: var(--system-red); color: var(--color-on-accent); font: var(--text-badge-count-weight) var(--text-badge-count-size)/1 var(--text-badge-count-font); font-variant-numeric: var(--text-badge-count-numeric); pointer-events: none; }
 .prompt-log-badge[hidden] { display: none; }
 
-dialog.prompt-log-popover { position: fixed; inset: auto; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: 1px solid var(--color-hairline); border-radius: 14px; box-shadow: 0 12px 32px color-mix(in srgb, var(--color-ground) 70%, transparent); }
+/* A floating panel (STYLE.md): raised, one hairline, no shadow; non-modal, so it stacks by z-index
+   rather than the top layer (anchoredDialog.ts). */
+dialog.prompt-log-popover { position: fixed; inset: auto; z-index: 100; box-sizing: border-box; width: min(var(--size-sidebar-min), calc(100vw - 2 * var(--space-stack-medium))); margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); }
 dialog.prompt-log-popover[open] { display: flex; flex-direction: column; }
-dialog.prompt-log-popover::backdrop { background: transparent; }
 dialog.prompt-log:focus { outline: none; }
 dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 32px); }
-.prompt-log > header { position: static; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; height: auto; padding: 14px 16px 8px; font: 600 15px var(--font-app); }
+.prompt-log > header { position: static; display: flex; align-items: center; justify-content: space-between; gap: var(--space-stack-large); flex: none; height: auto; padding: var(--space-row-trail) var(--space-row-trail) var(--space-stack-medium); font: var(--text-pill-name-weight) var(--text-empty-size) var(--font-app); }
 .prompt-log-sheet > header { padding: 18px 16px 10px; font-size: 16px; }
 .prompt-log > header button { position: static; }
 .prompt-log-header-actions { display: flex; gap: 12px; }
@@ -30,8 +31,11 @@ dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 
 .prompt-log-earlier:hover { background: var(--color-surface); }
 .prompt-log-spacer { flex: 1; }
 .prompt-log-chev { color: var(--color-text-faint); }
-.prompt-log-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; }
-.prompt-log-row:hover, .prompt-log-row:focus-within { background: var(--color-surface); }
+/* The prompt opens its agent (button.prompt-log-open); Mark read trails it, always shown. */
+.prompt-log-row { display: flex; align-items: center; gap: var(--space-stack-tight); border-radius: var(--radius-tile); }
+.prompt-log-open { display: flex; flex: 1; align-items: center; gap: var(--space-stack-medium); min-width: 0; margin: 0; padding: var(--space-stack-small) var(--space-stack-medium); border: 0; border-radius: var(--radius-tile); background: none; color: inherit; font: inherit; text-align: left; }
+button.prompt-log-open { cursor: pointer; }
+button.prompt-log-open:hover { background: var(--color-surface); }
 .avatar.prompt-log-avatar { width: 28px; height: 28px; }
 .avatar.prompt-log-avatar .tile { font-size: 13px; }
 /* An agent gone from the board with no name to tint by: its initial on the row's own neutral. */
@@ -41,16 +45,8 @@ dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 
 .prompt-log-prompt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text); font: 500 13px var(--font-app); }
 .prompt-log-age { flex: none; color: var(--color-text-faint); font: 400 12px var(--font-app); font-variant-numeric: tabular-nums; }
 .prompt-log-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: 400 12px var(--font-app); }
-/* Mark read and Open show over the row's end on hover or focus, the row's text fading out under
-   them; a screen without hover (touch) shows them always, after the text. Hidden by opacity, not
-   visibility, so Tab still reaches them and the row's focus-within shows them. */
-.prompt-log-actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 28px; border-radius: 0 10px 10px 0; background: linear-gradient(to right, transparent, var(--color-surface) 24px); opacity: 0; pointer-events: none; }
-.prompt-log-row:hover .prompt-log-actions, .prompt-log-row:focus-within .prompt-log-actions { opacity: 1; pointer-events: auto; }
-@media (hover: none) {
-  .prompt-log-actions { position: static; padding: 0; background: none; opacity: 1; pointer-events: auto; }
-}
-.prompt-log-action { height: 26px; padding: 0 10px; border: 1px solid var(--color-hairline); border-radius: 8px; background: var(--color-surface-raised); color: var(--color-text); font: 500 12px var(--font-app); cursor: pointer; }
-.prompt-log-action:hover { background: var(--color-surface); }
+.prompt-log-action { flex: none; margin: 0; padding: var(--space-stack-small) var(--space-stack-medium); border: 0; border-radius: var(--radius-badge-square); background: none; color: var(--color-text-dim); font: 500 var(--text-card-subtitle-size) var(--font-app); white-space: nowrap; cursor: pointer; }
+.prompt-log-action:hover { background: var(--color-surface); color: var(--color-text); }
 .prompt-log-empty { margin: 16px 8px; color: var(--color-text-dim); font: 400 13px var(--font-app); text-align: center; }
 .prompt-log-note { margin: 0 8px; color: var(--color-text-dim); font: 400 12px var(--font-app); }
 .prompt-log-older { align-self: center; margin: 2px auto; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--color-text-dim); font: 500 12px var(--font-app); cursor: pointer; }

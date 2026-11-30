@@ -23,7 +23,7 @@ import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, t
 import { checkTag, ErrUnsupported, GuestClient, ResultTagError, untagged } from "./engine";
 import { emit, type PanePlainAction, type PaneSheetAction } from "./events";
 import { closeSettings, openSettings, setLink, transportLink, type WebLink } from "./link";
-import { showMenu, type MenuEntry } from "./menu";
+import { showMenu, type MenuEntry } from "../menu";
 import { IndexedDBGrantStore, localOwnerHint, machineLists, type GrantStore, type MachineLists, type OwnerHint } from "./storage";
 import { OwnerGroups } from "./groups";
 import { currentOwnerLink, linkClosing, onBoard, OwnerRefusedError, SESSION_CHANGED, settingsLink, settingsPing, settingsScope, type OwnerLink } from "./ownerLink";
