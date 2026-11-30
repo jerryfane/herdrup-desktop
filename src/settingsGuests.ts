@@ -273,7 +273,7 @@ export class GuestSettings {
     const agents = person.guests.map(guest => this.agentRow(machine, person, guest));
     const devices = person.devices.map(device => this.deviceRow(machine, person, device));
     if (!devices.length) devices.push(note("No device can open these shares now."));
-    const remove = el("button", "button-destructive button-large settings-guest-remove", `Remove ${person.name}`); remove.type = "button";
+    const remove = el("button", "button-secondary button-large settings-guest-remove", `Remove ${person.name}`); remove.type = "button";
     remove.disabled = this.revoking.has(this.key(machine, "person:" + person.id)); remove.onclick = () => this.confirmRemovePerson(machine, person);
     this.content.replaceChildren(head, group("AGENTS", agents), group("DEVICES", devices));
     if (person.accountBound) this.content.append(note(`A device is added when ${person.name} signs in to HerdrUp there and opens a share.`));

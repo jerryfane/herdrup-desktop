@@ -1,86 +1,193 @@
-/* The one button (owner, 2026-11-24): every button is a capsule, in the
-   look of the app before Topics A (1182f1e4). A <button> is the filled
-   regular capsule; the variants below change its fill or its size, never its
-   shape. An icon-only button is a circle: the same capsule with equal width
-   and height. List rows, menu items and the segments of a segmented control
-   draw their own shapes (each rule says so). Colours only from tokens.css. */
-:root {
-  --button-radius: 999px;
-  --button-weight: 600;
-  /* Regular: a toolbar or card action. */
-  --button-height: 34px;
-  --button-font-size: 14px;
-  --button-padding-x: 16px;
-  /* Large: a sheet's or dialog's main actions. */
-  --button-height-large: 44px;
-  --button-font-size-large: 15px;
-  --button-padding-x-large: 22px;
-  /* Compact: an action inside a line of text or a dense bar. */
-  --button-height-compact: 28px;
-  --button-font-size-compact: 13px;
-  --button-padding-x-compact: 12px;
-}
+/* The one button (owner, 2026-11-30: shadcn/ui Button's states in Herdrup's tokens,
+   shadcn-compare/proposed/button.html). A <button> is the primary; a variant changes its fills, a
+   size its height, and every button has the same states: hover, pressed, disabled, loading
+   (aria-busy, spinner.ts setBusy). Keyboard focus is focus.css's one ring. Violet fills only the
+   one primary action of a screen; a destructive confirm is that primary with its verb.
+     primary    a bare <button>, .button-filled
+     secondary  .button-secondary: raised fill and a hairline
+     ghost      .button-plain: no fill until the pointer is over it
+     text       .button-text: a violet label, tinted under the pointer
+   An icon-only button is .icon-button. List rows, menu items and the segments of a segmented
+   control draw their own shapes (each rule says so).
 
-/* No min-height here: icon buttons and rows set their own height. 8 px
-   above and below a 14 px line come to the regular height. */
+   A variant sets only --button-* fills; the state rules below swap in the hover, pressed or
+   disabled one through --button-now (and its ink and edge), so a place that draws its own button
+   keeps its look in every state, and a variant keeps the system's under a place's reset. */
 button {
+  --button-fill: var(--color-brand);
+  --button-fill-hover: color-mix(in srgb, var(--color-brand), var(--color-on-accent) 10%);
+  --button-fill-pressed: var(--color-brand);
+  --button-fill-disabled: var(--color-surface);
+  --button-ink: var(--color-on-accent);
+  --button-ink-hover: var(--color-on-accent);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-edge-disabled: var(--color-hairline-quiet);
+  --button-pressed-opacity: var(--color-on-accent-dim-opacity);
   box-sizing: border-box;
-  font: var(--button-weight) var(--button-font-size) var(--font-app);
-  color: var(--color-ground);
-  background: var(--color-text);
-  border: 0;
-  border-radius: var(--button-radius);
-  padding: 8px var(--button-padding-x);
+  font: var(--text-pill-name-weight) var(--text-pill-detail-size) var(--font-app);
+  color: var(--button-ink-now, var(--button-ink));
+  background: var(--button-now, var(--button-fill));
+  border: var(--size-hairline) solid var(--button-edge-now, var(--button-edge));
+  border-radius: var(--radius-tile);
+  padding: var(--space-stack-medium) var(--space-row-trail);
+  opacity: var(--button-opacity-now, 1);
   cursor: pointer;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease), border-color var(--motion-quick-duration) var(--motion-quick-ease),
+    color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease);
 }
-/* Secondary: raised fill and a hairline, ink text. The agent pane, the
-   hosts list, the host password row, Settings' sheets, the update card and
-   the agent sheets' Done default to it. */
+/* Secondary. The agent pane, the hosts list, the host password row, Settings' sheets, the update
+   card and the agent sheets' Done default to it. */
 button.button-secondary, .agent-detail button, .host-list button, .host-password button,
 .settings-sheet button, .settings-update-card button, .subagent-sheet > header button {
-  color: var(--color-text);
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-hairline);
+  --button-fill: var(--color-surface-raised);
+  --button-fill-hover: var(--color-hairline);
+  --button-fill-pressed: var(--color-surface);
+  --button-ink: var(--color-text);
+  --button-ink-hover: var(--color-text);
+  --button-edge: var(--color-hairline);
+  --button-edge-hover: var(--color-hairline);
+  --button-pressed-opacity: 1;
 }
-/* Filled where the place defaults to secondary: its main action. */
+/* Primary where the place defaults to secondary: its main action. */
 button.button-filled, .save-prompt-sheet button[type="submit"] {
-  color: var(--color-ground);
-  background: var(--color-text);
-  border: 0;
+  --button-fill: var(--color-brand);
+  --button-fill-hover: color-mix(in srgb, var(--color-brand), var(--color-on-accent) 10%);
+  --button-fill-pressed: var(--color-brand);
+  --button-ink: var(--color-on-accent);
+  --button-ink-hover: var(--color-on-accent);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-pressed-opacity: var(--color-on-accent-dim-opacity);
 }
-/* Plain: the quiet capsule, a subtle see-through fill and no border, for
-   text-weight actions (Cancel, Dismiss, Copy…); it shows on the ground and
-   on a card alike. */
+/* Ghost: Cancel, Dismiss, Copy… beside a primary; it shows on the ground and on a card alike. */
 button.button-plain, .save-prompt-sheet header button {
-  color: var(--color-text);
-  background: color-mix(in srgb, var(--color-text) 8%, transparent);
-  border: 0;
+  --button-fill: transparent;
+  --button-fill-hover: var(--color-surface-raised);
+  --button-fill-pressed: var(--color-surface);
+  --button-fill-disabled: transparent;
+  --button-ink: var(--color-text-dim);
+  --button-ink-hover: var(--color-text);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-edge-disabled: transparent;
+  --button-pressed-opacity: 1;
 }
-/* Destructive: no fill, the died ink on the label and a tinted hairline. */
-button.button-destructive {
-  color: var(--status-died);
-  background: none;
-  border: 0;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-died) 45%, transparent);
+/* Text: a tappable violet label (Reconnect now, Copy log). */
+button.button-text {
+  --button-fill: transparent;
+  --button-fill-hover: color-mix(in srgb, var(--color-brand) 12%, transparent);
+  --button-fill-pressed: color-mix(in srgb, var(--color-brand) 12%, transparent);
+  --button-fill-disabled: transparent;
+  --button-ink: var(--color-brand);
+  --button-ink-hover: var(--color-brand);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-edge-disabled: transparent;
+  --button-pressed-opacity: var(--color-on-accent-dim-opacity);
+  padding-inline: var(--space-stack-medium);
 }
-/* Large: a sheet's main action and every dialog's buttons. */
-button.button-large, dialog .buttons > button, .subagent-sheet > header button, .save-prompt-sheet button[type="submit"] {
-  min-height: var(--button-height-large);
-  padding: 0 var(--button-padding-x-large);
-  font-size: var(--button-font-size-large);
+/* A variant keeps the system's look under a place's reset (Gram's .gram button draws its own
+   controls bare), and so do the places that default to secondary. */
+button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact),
+.agent-detail button, .host-list button, .host-password button, .settings-sheet button, .settings-update-card button,
+.subagent-sheet > header button, .save-prompt-sheet button[type="submit"], .save-prompt-sheet header button {
+  color: var(--button-ink-now, var(--button-ink));
+  background: var(--button-now, var(--button-fill));
+  border: var(--size-hairline) solid var(--button-edge-now, var(--button-edge));
 }
-button.button-compact, .save-prompt-sheet header button {
-  min-height: var(--button-height-compact);
-  padding: 0 var(--button-padding-x-compact);
-  font-size: var(--button-font-size-compact);
-}
-/* A button with a variant keeps the capsule and the weight under a place's
-   reset (Gram's .gram button draws its own controls bare). */
-button:is(.button-secondary, .button-filled, .button-plain, .button-destructive, .button-large, .button-compact) {
-  border-radius: var(--button-radius);
+button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact) {
+  border-radius: var(--radius-tile);
   font-family: var(--font-app);
-  font-weight: var(--button-weight);
+  font-weight: var(--text-pill-name-weight);
   cursor: pointer;
 }
-button:disabled { opacity: .5; cursor: default; }
-button:focus-visible { outline: 2px solid var(--color-text-dim); outline-offset: 2px; }
+/* Large: a sheet's main action and every dialog's buttons (44 = control + 8). */
+button.button-large, dialog .buttons > button, .subagent-sheet > header button, .save-prompt-sheet button[type="submit"] {
+  min-height: calc(var(--size-control) + var(--space-stack-medium));
+  padding: 0 var(--space-row-lead);
+  font-size: var(--text-pill-name-size);
+}
+/* Compact: an action inside a line of text or a dense bar (28 = control - 8). */
+button.button-compact, .save-prompt-sheet header button {
+  min-height: calc(var(--size-control) - var(--space-stack-medium));
+  padding: 0 var(--space-stack-large);
+}
+
+/* Icon-only (proposed/icon-button.html): a square control, named by aria-label and its tooltip
+   (tooltip.ts). aria-pressed="true" is a toggle that is on: the glyph turns violet. */
+button.icon-button {
+  --button-fill: transparent;
+  --button-fill-hover: var(--color-surface-raised);
+  --button-fill-pressed: var(--color-surface);
+  --button-fill-disabled: transparent;
+  --button-ink: var(--color-text-dim);
+  --button-ink-hover: var(--color-text);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-edge-disabled: transparent;
+  --button-pressed-opacity: 1;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-control);
+  height: var(--size-control);
+  min-height: 0;
+  padding: 0;
+  color: var(--button-ink-now, var(--button-ink));
+  background: var(--button-now, var(--button-fill));
+  border: var(--size-hairline) solid var(--button-edge-now, var(--button-edge));
+  border-radius: var(--radius-tile);
+}
+button.icon-button[hidden] { display: none; }
+button.icon-button[aria-pressed="true"] { --button-ink: var(--color-brand); --button-ink-hover: var(--color-brand); }
+button.icon-button.icon-button-round { border-radius: 50%; }
+button.icon-button.icon-button-secondary {
+  --button-fill: var(--color-surface-raised);
+  --button-fill-hover: var(--color-hairline);
+  --button-ink: var(--color-text);
+  --button-edge: var(--color-hairline);
+  --button-edge-hover: var(--color-hairline);
+}
+/* In a raised capsule (the sidebar bar's, the pane header's) the hover steps up to the hairline,
+   and the button sits 2 pt inside the capsule's 44 pt with the group radius, so it follows the
+   capsule's curve. */
+.capsule > button.icon-button, .pane-header-capsule > button.icon-button {
+  --button-fill-hover: var(--color-hairline);
+  align-self: center;
+  width: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
+  height: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
+  border-radius: var(--radius-group);
+}
+
+/* States. Hover only where there is a pointer that hovers (no sticky hover after a tap). */
+@media (hover: hover) {
+  button:hover:not(:disabled, [aria-disabled="true"]) {
+    --button-now: var(--button-fill-hover);
+    --button-ink-now: var(--button-ink-hover);
+    --button-edge-now: var(--button-edge-hover);
+  }
+}
+button:active:not(:disabled, [aria-disabled="true"]) {
+  --button-now: var(--button-fill-pressed);
+  --button-opacity-now: var(--button-pressed-opacity);
+}
+button:disabled, button[aria-disabled="true"] {
+  --button-now: var(--button-fill-disabled);
+  --button-ink-now: var(--color-text-faint);
+  --button-edge-now: var(--button-edge-disabled);
+  /* The one disabled opacity, for a button a place draws itself (it keeps its own fills). */
+  --button-opacity-now: 0.5;
+  cursor: not-allowed;
+}
+/* The system's buttons show disabled by their fills alone (proposed/button.html). */
+button:not([class]):is(:disabled, [aria-disabled="true"]),
+button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact, .icon-button):is(:disabled, [aria-disabled="true"]),
+:is(.agent-detail, .host-list, .host-password, .settings-sheet, .settings-update-card) button:is(:disabled, [aria-disabled="true"]),
+:is(.subagent-sheet > header, .save-prompt-sheet header) button:is(:disabled, [aria-disabled="true"]),
+.save-prompt-sheet button[type="submit"]:is(:disabled, [aria-disabled="true"]),
+dialog .buttons > button:is(:disabled, [aria-disabled="true"]) {
+  --button-opacity-now: 1;
+}
+/* Loading (spinner.ts setBusy): disabled, the spinner before its kept label. */
+button[aria-busy="true"] { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-stack-medium); cursor: progress; }

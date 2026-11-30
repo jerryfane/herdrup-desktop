@@ -12,7 +12,6 @@
 .sidebar-rail-count { flex:none; display:flex; align-items:center; flex-direction:column; gap:2px; width:40px; padding:2px 0; color:var(--color-text); font:600 13px var(--font-machine); }
 .sidebar-rail-dot { width:6px; height:6px; border-radius:50%; background:var(--status-waiting); }
 .sidebar-rail-count.working .sidebar-rail-dot { background:var(--status-working); }
-.sidebar-rail button:focus-visible { outline:2px solid var(--color-text); outline-offset:2px; }
 /* The split view's column divider (HerdrApp.swift iPadLayout, navigationSplitViewColumnWidth):
    an invisible strip on the sidebar's edge that drags its width. */
 .sidebar-resizer { position:fixed; z-index:20; top:0; bottom:var(--sidebar-inset); left:calc(var(--sidebar-inset) + var(--sidebar-width) - 3px); width:6px; cursor:col-resize; touch-action:none; }

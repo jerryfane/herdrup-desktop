@@ -386,7 +386,7 @@ function notice(n: UnsupportedNotice, guest: HTMLElement): HTMLElement[] {
   const link = pageLink(location.href);
   const field = el("div", "web-owner-linkfield");
   const input = el("input", ""); input.readOnly = true; input.value = link.shown; input.setAttribute("aria-label", "This page's link");
-  field.append(input, copyButton("web-owner-action web-owner-primary", "Copy link", link.href, () => input.select()));
+  field.append(input, copyButton("web-owner-action button-filled", "Copy link", link.href, () => input.select()));
   out.push(block, field);
  } else if (n.app) {
   const store = el("div", "web-owner-store");

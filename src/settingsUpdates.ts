@@ -1,5 +1,6 @@
 import { Desk } from "./mygo";
 import { installsItself, newerBuildOffered, requirementMet, updateMissing, waitingRestart, type UpdateState } from "./serverUpdatePolicy";
+import { progressBar } from "./spinner";
 
 const baseVersion = (version: string) => version.split(/[- +]/, 1)[0] || version;
 function labels(old: string, next: string): [string, string] {
@@ -173,9 +174,9 @@ export class ServerUpdateSettings {
       const step = !a || a.phase === "downloading" ? 0 : ["verifying", "testing"].includes(a.phase) ? 1 : 2;
       const steps = node("div", "", "settings-update-steps");
       for (const [index, label] of ["Download", "Check", "Switch over"].entries()) {
-        const item = node("div"), progress = node("progress"); progress.max = 1;
-        progress.value = index < step ? 1 : index > step ? 0 : step === 0 ? (a?.bytes_total ? Math.min(1, a.bytes_done / a.bytes_total) : 0) : 1;
-        item.append(progress, node("span", label)); steps.append(item);
+        const fraction = index < step ? 1 : index > step ? 0 : step === 0 ? (a?.bytes_total ? Math.min(1, a.bytes_done / a.bytes_total) : null) : 1;
+        const item = node("div");
+        item.append(progressBar(label, fraction), node("span", label)); steps.append(item);
       }
       this.root.append(steps);
       const mb = (n: number) => Math.round(n / 1048576);

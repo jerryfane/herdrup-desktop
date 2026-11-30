@@ -19,7 +19,7 @@
 .gring .share { stroke: var(--color-text); }
 .gring.spin svg { animation: gspin 1.3s linear infinite; }
 @keyframes gspin { to { transform: rotate(360deg); } }
-/* Gram draws its own controls bare; they keep the capsule shape (buttons.css), so an icon is a circle. */
+/* Gram draws its own controls bare; they keep the button radius (buttons.css). */
 .gram button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
 
 /* ---- Sidebar ---- */
@@ -34,7 +34,6 @@
 }
 /* The needs-you pill belongs to the agent list (sessions.ts); Gram's bar has its own count. */
 .sidebar:has(.gram-side:not([hidden])) .needs-you-pill { display: none; }
-.slot.action { cursor: default; }
 .gram-side { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px)); scrollbar-width: none; }
 .gsearch { height: 40px; margin-top: var(--space-stack-tight); }
 .gsearch input {
@@ -308,7 +307,7 @@
 .gcode-spacer { flex: 1; }
 .gram .gcode-copy { display: flex; align-items: center; gap: 4px; }
 .gram .gcode-copy-glyph { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); flex: none; }
-.gram .gcode-copy.copied, .gram .gcode-copy-glyph.copied { color: var(--status-done); }
+.gram .gcode-copy.copied, .gram .gcode-copy-glyph.copied { color: var(--color-text); }
 
 /* File cards. */
 .gfile { position: relative; }
@@ -352,7 +351,7 @@
 .gsetup-body { font-size: 13px; color: var(--color-text-dim); }
 .gram .gsetup-close { width: 26px; height: 26px; border-radius: 50%; background: var(--color-surface-raised); color: var(--color-text-faint); display: flex; align-items: center; justify-content: center; }
 .gsetup-command { font: 400 11px/var(--leading-machine) var(--font-machine); color: var(--color-text-dim); background: var(--color-ground-machine); border-radius: 8px; padding: 10px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
-.gram .gsetup-copy { min-height: var(--button-height); }
+.gram .gsetup-copy { min-height: var(--size-control); }
 
 /* ---- Composer ---- */
 .gram-composer { position: relative; padding: 0 0 0; background: var(--color-ground); }

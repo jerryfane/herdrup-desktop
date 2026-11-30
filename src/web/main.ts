@@ -80,7 +80,7 @@ async function launchShell(bound?: { agentName: string; added: Parameters<typeof
    if (shellLoadFailedAction() === "reload") { location.reload(); return; }
    const card = el("div", "web-welcome-card");
    card.setAttribute("role", "alert");
-   const reload = el("button", "web-owner-action web-owner-primary", "Reload");
+   const reload = el("button", "web-owner-action button-filled", "Reload");
    reload.type = "button";
    reload.onclick = () => { clearShellReload(); location.reload(); };
    card.append(el("h1", "", "HerdrUp didn't load"), el("p", "", "Part of this page couldn't be downloaded. Check the connection, then reload."), reload);

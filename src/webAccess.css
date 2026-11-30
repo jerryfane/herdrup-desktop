@@ -36,7 +36,7 @@ input.web-access-code::selection { background: transparent; }
 .web-access-rows { margin-top: 16px; overflow: hidden; border-radius: 12px; background: var(--color-surface); }
 .web-access-row + .web-access-row { border-top: 1px solid var(--color-hairline-quiet); }
 button.web-access-row-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 8px 14px; border-radius: 0; background: none; color: var(--color-text); font: 500 14px/1.4 var(--font-app); text-align: left; }
-button.web-access-row-head:focus-visible { outline: 2px solid var(--color-text-faint); outline-offset: -2px; }
+button.web-access-row-head:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
 .web-access-row-key { flex: none; width: 84px; color: var(--color-text-dim); font-weight: 400; }
 .web-access-row-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .web-access-chevron { flex: none; display: flex; margin: 0 2px; color: var(--color-text-faint); transition: transform .2s ease; }

@@ -5,6 +5,7 @@
 // and the composer's parts (App/ComposerView.swift). The data and its rules are Desk's
 // (desk_gram*.go); the decisions are in gramModel.ts, gramMention.ts and gramText.ts.
 import { avatarFace } from "./avatars";
+import { barSlot } from "./bars";
 import { paintShape } from "./continuous";
 import { codeBlock as sharedCodeBlock } from "./codeBlock";
 import { rowTime, separator } from "./gramDates";
@@ -305,23 +306,11 @@ function symbolAvatar(name: string): HTMLElement {
 /** The Gram section bar's actions: hide-sidebar (where there is a sidebar rail to minimise), then
  * Read all while the inbox shows with something unread, then Refresh. */
 export async function barActions(minimize: (() => void) | null): Promise<HTMLElement[]> {
-  const slot = async (name: string, label: string, action?: () => void) => {
-    const s = el("div", "slot");
-    s.title = label;
-    s.append(await deps.symbol(name, 15, "medium"));
-    if (action) {
-      s.classList.add("action");
-      s.tabIndex = 0; s.setAttribute("role", "button"); s.setAttribute("aria-label", label);
-      s.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); action(); } };
-      s.addEventListener("click", action);
-    }
-    return s;
-  };
-  const out = minimize ? [await slot("sidebar.leading", "Minimise sidebar", minimize)] : [];
+  const out = minimize ? [await barSlot("sidebar.leading", "Minimise sidebar", minimize)] : [];
   if (!showingSaved && (snap?.unreadCount ?? 0) > 0) {
-    out.push(await slot("envelope.open", "Read all", () => void markAllRead()));
+    out.push(await barSlot("envelope.open", "Read all", () => void markAllRead()));
   }
-  out.push(await slot("arrow.clockwise", "Refresh", () => void refresh()));
+  out.push(await barSlot("arrow.clockwise", "Refresh", () => void refresh()));
   return out;
 }
 

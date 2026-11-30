@@ -1,5 +1,6 @@
 import type { Board } from "./mygo";
 import { motionSeconds } from "./motion";
+import { tooltip } from "./tooltip";
 import "./sidebar.css";
 
 type Tab = "agents" | "gram" | "settings";
@@ -12,13 +13,13 @@ export async function initSidebarRail(sidebar: HTMLElement, select: (tab: Tab) =
   try { minimized = localStorage.getItem("sidebarMinimized") === "true"; } catch { /* Session-only if storage is unavailable. */ }
   const rail = document.createElement("nav"); rail.className = "sidebar-rail"; rail.setAttribute("aria-label", "Sections");
   const expand = document.createElement("button"); expand.className = "sidebar-expand"; expand.type = "button";
-  expand.setAttribute("aria-label", "Expand sidebar"); expand.title = "Expand sidebar (⌘K / Ctrl+K)";
+  expand.setAttribute("aria-label", "Expand sidebar"); tooltip(expand, "Expand sidebar", navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl+K");
   expand.append(await symbol("sidebar.leading", 16, "medium")); rail.append(expand);
   const tabs = new Map<Tab, HTMLButtonElement>();
   const gramBadge = document.createElement("span"); gramBadge.className = "sidebar-rail-badge"; gramBadge.hidden = true; gramBadge.setAttribute("aria-hidden", "true");
   for (const [tab, icon, label] of [["agents", "square.grid.2x2.fill", "Agents"], ["gram", "bubble.left.and.bubble.right.fill", "Gram"], ["settings", "gearshape.fill", "Settings"]] as const) {
     const button = document.createElement("button"); button.type = "button"; button.className = "sidebar-rail-section";
-    button.setAttribute("aria-label", label); button.title = label;
+    button.setAttribute("aria-label", label); tooltip(button, label);
     button.append(await symbol(icon, 18, "medium"));
     if (tab === "gram") button.append(gramBadge);
     button.onclick = () => { setMinimized(false); select(tab); };

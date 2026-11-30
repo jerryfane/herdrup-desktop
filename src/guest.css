@@ -54,7 +54,7 @@
 .guest-agent-row { cursor: pointer; }
 .guest-agent-row[aria-disabled="true"] { cursor: default; }
 .guest-agent-row.unavailable .avatar { opacity: 0.55; }
-.guest-agent-row:focus-visible { outline: 2px solid var(--color-text); outline-offset: -2px; }
+.guest-agent-row:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
 /* .loading (GuestHomeView.swift 202-203): the ProgressView in textDim, 64 tall, 26 down. */
 .guest-home-loading { display: grid; place-items: center; height: 64px; margin-top: 26px; color: var(--color-text-dim); }
 /* message() (GuestHomeView.swift 284-309): centred on a surface card, radius 20, with the

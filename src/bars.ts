@@ -4,6 +4,7 @@
 
 import { paintShape } from "./continuous";
 import { symbol, symbolNow } from "./symbol";
+import { tooltip } from "./tooltip";
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
@@ -14,12 +15,16 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** A capsule's button: the symbol at 15 pt medium, its label as the tooltip. */
-export async function barSlot(name: string, label: string): Promise<HTMLElement> {
-  const s = el("div", "slot");
-  s.title = label;
-  s.replaceChildren(await symbol(name, 15, "medium"));
-  return s;
+/** A capsule's button: an icon button (buttons.css) with the symbol at 15 pt medium, named by its
+ *  label, which its tooltip shows. Pressing it runs `action`. */
+export async function barSlot(name: string, label: string, action: () => void): Promise<HTMLButtonElement> {
+  const b = el("button", "icon-button");
+  b.type = "button";
+  b.setAttribute("aria-label", label);
+  tooltip(b, label);
+  b.replaceChildren(await symbol(name, 15, "medium"));
+  b.addEventListener("click", action);
+  return b;
 }
 
 /** Puts one complete bar in place. SectionTopBar(title: "Settings") passes no leading slot

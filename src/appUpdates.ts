@@ -2,6 +2,7 @@ import { Desk, events } from "./mygo";
 import type { AppUpdateState } from "./mygo";
 import { version as packageVersion } from "../package.json";
 import { parts } from "./shellModel";
+import { progressBar, setBusy } from "./spinner";
 
 // Herdrup Desktop updating itself (desk_updates_app.go). The herdr server's
 // update is settingsUpdates.ts.
@@ -92,8 +93,10 @@ export class AppUpdateSettings {
     this.render();
   }
   private text(text: string, className = "") { this.root.append(node("p", text, className)); }
-  private button(label: string, action: () => Promise<unknown>, id: string, disabled = false) {
-    const b = node("button", label); b.type = "button"; b.id = id; b.disabled = disabled || this.pending;
+  /** `busy`: what it does is under way (its loading state, spinner.ts setBusy). */
+  private button(label: string, action: () => Promise<unknown>, id: string, busy = false) {
+    const b = node("button", label); b.type = "button"; b.id = id; b.disabled = this.pending;
+    if (busy) setBusy(b, true);
     b.onclick = () => {
       this.pending = true; this.render();
       void action().catch(this.report).finally(() => { this.pending = false; this.render(); });
@@ -143,10 +146,9 @@ export class AppUpdateSettings {
         this.text(`You have ${current}.`);
         if (s.notes.trim()) this.text(s.notes.trim(), "settings-update-notes");
         if (s.phase === "installing") {
-          const steps = node("div", "", "settings-update-steps"), item = node("div"), bar = node("progress");
-          bar.max = 1; const p = appUpdatePercent(s); if (p !== null) bar.value = p / 100; // indeterminate until the size is known
-          bar.setAttribute("aria-label", "Download");
-          item.append(bar, node("span", "Download")); steps.append(item); this.root.append(steps);
+          const steps = node("div", "", "settings-update-steps"), item = node("div");
+          const p = appUpdatePercent(s); // indeterminate until the size is known
+          item.append(progressBar("Download", p === null ? null : p / 100), node("span", "Download")); steps.append(item); this.root.append(steps);
           this.text(appUpdateProgress(s));
         } else if (s.phase === "restarting") {
           this.text(`Restarting into ${s.version}…`);

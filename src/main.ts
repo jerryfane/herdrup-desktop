@@ -212,12 +212,8 @@ let topBarGeneration = 0;
 async function buildTopBar() {
   const generation = ++topBarGeneration, guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   let titleNodes: Node[], actionNodes: HTMLElement[];
-  const slot = barSlot;
-  const back = await slot("chevron.left", guestView ? "Machines" : "Choose host");
-  back.tabIndex = 0; back.setAttribute("role", "button");
   const chooseHost = guestView ? guestActions.hosts : () => { closeWriter(); choosingHost = true; settingsAsked = false; render(); };
-  back.onclick = chooseHost;
-  back.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); chooseHost(); } };
+  const back = await barSlot("chevron.left", guestView ? "Machines" : "Choose host", chooseHost);
   if (selectedTab === "gram") {
     // gramSidebar: "Gram" with the amber unread count, then Read all and Refresh.
     const count = barCount();
@@ -225,32 +221,20 @@ async function buildTopBar() {
     actionNodes = await barActions(() => rail?.minimize());
   } else {
     titleNodes = [document.createTextNode(selectedTab === "settings" ? "Settings" : "Agents")];
-    const minimize = await slot("sidebar.leading", "Minimise sidebar");
-    minimize.tabIndex = 0; minimize.setAttribute("role", "button"); minimize.setAttribute("aria-label", "Minimise sidebar");
-    minimize.onclick = () => rail?.minimize();
-    minimize.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); rail?.minimize(); } };
-    actionNodes = [minimize];
+    actionNodes = [await barSlot("sidebar.leading", "Minimise sidebar", () => rail?.minimize())];
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
-      const add = await slot("plus", "New agent");
       const enabled = !!board && state.phase === "connected";
-      add.tabIndex = enabled ? 0 : -1; add.setAttribute("role", "button"); add.setAttribute("aria-label", "New agent");
-      add.setAttribute("aria-disabled", String(!enabled));
-      const create = () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); };
-      add.onclick = create;
-      add.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); create(); } };
-      const terminal = await slot("terminal", "New terminal");
-      terminal.tabIndex = enabled ? 0 : -1; terminal.setAttribute("role", "button"); terminal.setAttribute("aria-label", "New terminal");
-      terminal.setAttribute("aria-disabled", String(!enabled));
-      const createTerminal = () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); };
-      terminal.onclick = createTerminal;
-      terminal.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); createTerminal(); } };
+      const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); });
+      const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); });
+      // aria-disabled, not disabled: still focusable, so its tooltip says what it would do.
+      if (!enabled) for (const b of [add, terminal]) b.setAttribute("aria-disabled", "true");
       actionNodes.push(terminal, add);
     }
   }
   // Prompt history's clock, the owner's only (it shows once the connected herdr answers).
-  if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton("bar"));
+  if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton());
   // Symbol loads can overlap another tab change. Commit one complete, current bar.
   if (generation !== topBarGeneration) return;
   // Agents and Gram carry the back to the host list (hidden for a signed-out browser guest who has no host list).

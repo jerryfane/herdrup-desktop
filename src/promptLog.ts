@@ -15,6 +15,7 @@ import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
+import { tooltip } from "./tooltip";
 import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { LoggedPrompt } from "./chatJumpMine";
@@ -192,16 +193,12 @@ export function promptLogChatChanged() {
 
 // ---- The clock ----
 
-/** The clock for the sidebar's bar ("bar": a capsule slot) or the agent toolbar ("capsule": a
- *  button), hidden until the connected herdr answers; its badge follows every read. */
-export async function promptLogButton(kind: "bar" | "capsule"): Promise<HTMLElement> {
-  const b = kind === "bar" ? el("div", "slot action prompt-log-button") : el("button", "prompt-log-button");
-  if (kind === "capsule") b.setAttribute("type", "button");
-  else {
-    b.tabIndex = 0; b.setAttribute("role", "button");
-    b.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDialog(b); } };
-  }
-  b.title = "Prompt history";
+/** The clock for the sidebar's bar or the agent toolbar: an icon button (buttons.css), hidden
+ *  until the connected herdr answers; its badge follows every read. */
+export async function promptLogButton(): Promise<HTMLElement> {
+  const b = el("button", "icon-button prompt-log-button");
+  b.setAttribute("type", "button");
+  tooltip(b, "Prompt history");
   b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-expanded", "false");
   b.addEventListener("click", () => openDialog(b));
   if (appleSymbols()) b.append(await symbol("clock", 15, "medium"));

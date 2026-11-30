@@ -19,6 +19,7 @@ import infoIcon from "../third_party/phosphor/web/info.svg?url";
 import tickedIcon from "../third_party/phosphor/web/check-circle-fill.svg?url";
 import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
+import { tooltip } from "./tooltip";
 
 /** iPad's regular width: the list beside the open topic's chat at this page width and above. */
 export const TOPICS_WIDE_PX = 760;
@@ -176,7 +177,7 @@ export class TopicsPane {
   this.seeded = seededTopics(host.topicSessions);
   const head = el("div", "topics-head");
   // The fold: a circle (an icon-only button), shown where there is a column to fold.
-  this.foldButton.setAttribute("aria-label", "Hide topics"); this.foldButton.title = `Hide topics (${FOLD_HINT})`;
+  this.foldButton.setAttribute("aria-label", "Hide topics"); tooltip(this.foldButton, "Hide topics", FOLD_HINT);
   void host.symbol("sidebar.leading", 16, "medium").then(icon => this.foldButton.append(icon));
   const heading = el("span", "topics-heading");
   heading.append(el("strong", "", "Topics"), this.aboutButton());
@@ -616,7 +617,7 @@ export class TopicsPane {
   *  info elsewhere). */
  private aboutButton(): HTMLButtonElement {
   const b = button("", "topics-about-button", () => this.openAbout(b));
-  b.setAttribute("aria-label", "About topics"); b.setAttribute("aria-haspopup", "dialog"); b.title = "About topics";
+  b.setAttribute("aria-label", "About topics"); b.setAttribute("aria-haspopup", "dialog"); tooltip(b, "About topics");
   if (appleSymbols()) void this.host.symbol("info.circle", 17, "regular").then(icon => b.append(icon));
   else { const mask = el("span", "topics-about-glyph"); mask.style.setProperty("--about-icon", `url("${infoIcon}")`); b.append(mask); }
   return b;
@@ -825,7 +826,7 @@ class TopicChat {
   });
   this.jumpLatest.hidden = true;
   this.jumpLatest.setAttribute("aria-label", "Jump to latest message");
-  this.jumpLatest.title = "Jump to latest message";
+  tooltip(this.jumpLatest, "Jump to latest message");
   if (appleSymbols()) void host.symbol("arrow.down", 18, "medium").then(icon => this.jumpLatest.replaceChildren(icon));
   else {
    const icon = el("span", "jump-latest-glyph");

@@ -1,0 +1,68 @@
+/* Spinner, progress bar and tooltip (owner, 2026-11-30: shadcn/ui's behaviour in Herdrup's tokens;
+   shadcn-compare/proposed/progress-spinner.html and tooltip.html). Buttons are buttons.css; the
+   one focus ring is focus.css. */
+
+/* Spinner (spinner.ts): a ring in the current text colour, its arc full strength. Slower, not
+   stopped, when motion is reduced: it is the only sign the app is working. */
+.spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  border: var(--size-focus-ring) solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spinner-turn 0.8s linear infinite;
+}
+@keyframes spinner-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+
+/* Progress bar (spinner.ts progressBar): a raised track with a violet fill; without a value it
+   slides (indeterminate). */
+.progress {
+  position: relative;
+  overflow: hidden;
+  height: var(--space-stack-small);
+  border-radius: var(--radius-badge-square);
+  background: var(--color-surface-raised);
+}
+.progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--color-brand);
+  transition: width var(--motion-quick-duration) var(--motion-quick-ease);
+}
+.progress-indeterminate > .progress-fill { width: 30%; animation: progress-slide 1.4s ease-in-out infinite; }
+@keyframes progress-slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .progress-indeterminate > .progress-fill { animation-duration: 4.2s; } }
+
+/* Tooltip (tooltip.ts): a floating panel, so raised with a hairline and no shadow; it never takes
+   the pointer. */
+.tooltip {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  max-width: var(--size-sidebar-min);
+  margin: 0;
+  padding: var(--space-stack-small) var(--space-stack-medium);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-badge-square);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease);
+}
+.tooltip[hidden] { display: none; }
+.tooltip-shortcut {
+  padding: 0 var(--space-stack-small);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-badge-square);
+  color: var(--color-text-dim);
+  font: var(--text-account-label-weight) var(--text-account-label-size) var(--text-account-label-font);
+}

@@ -76,6 +76,10 @@
    groupedActionRow/actionRow (HerdrApp.swift 9441-9466) and the app-wide .tint(Palette.brand)
    on plain buttons (2548) draw them. Nothing else in Settings changes colour. */
 .settings-plain-row.action:enabled, .settings-federation-row > button:enabled { color:var(--color-brand); }
+/* The text button's feedback (buttons.css .button-text): a violet tint under the pointer, dimmed
+   while pressed. */
+@media (hover: hover) { .settings-plain-row.action:enabled:hover { background: color-mix(in srgb, var(--color-brand) 12%, transparent); } }
+.settings-plain-row.action:enabled:active { background: color-mix(in srgb, var(--color-brand) 12%, transparent); opacity: var(--color-on-accent-dim-opacity); }
 .settings-action-note { font:400 11px/var(--leading-app) var(--font-app); }
 .settings-latency-report { padding:13px 18px; display:flex; flex-direction:column; gap:6px; margin:0; font:400 15px/1.4 var(--font-app); }
 .settings-latency-report p { margin:0; }
@@ -92,7 +96,6 @@
 .settings-terminal-preview { font-family:var(--font-machine); font-weight:400; }
 .settings-size-controls { display:flex; gap:10px; padding:12px 18px; }
 .settings-size-controls button { flex:1; }
-.settings-size-controls button:disabled { color:var(--color-text-faint); opacity:.5; }
 .settings-sheet { box-sizing:border-box; width:min(560px,calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow:auto; padding:0 18px 20px; border:1px solid var(--color-hairline); border-radius:20px; color:var(--color-text); background:var(--color-ground); font:400 15px/1.5 var(--font-app); }
 .settings-sheet::backdrop { background:color-mix(in srgb,var(--color-ground-machine) 70%,transparent); }
 .settings-sheet-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
@@ -159,7 +162,6 @@
 .settings-switch::before { content:""; position:absolute; top:2px; left:2px; width:25px; height:25px; border-radius:50%; background:var(--color-text); }
 .settings-switch:checked { background:var(--color-brand); }
 .settings-switch:checked::before { left:22px; }
-.settings-switch:focus-visible { outline:2px solid var(--color-text); outline-offset:3px; }
 .settings-switch:disabled { opacity:.45; cursor:default; }
 .settings-app-preview { font:400 15px var(--font-app); }
 .settings-preference-status { overflow-wrap:anywhere; }
@@ -188,5 +190,5 @@
 .settings-update-command button { margin:0; }
 .settings-update-steps { display:flex; gap:10px; margin-top:14px; }
 .settings-update-steps > div { flex:1; min-width:0; }
-.settings-update-steps progress { display:block; width:100%; height:4px; margin-bottom:6px; accent-color:var(--color-text-dim); }
+.settings-update-steps .progress { margin-bottom:var(--space-stack-small); }
 .settings-update-steps span { color:var(--color-text-dim); font:400 calc(12px * var(--ui-font-scale, 1)) var(--font-app); }

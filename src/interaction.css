@@ -30,27 +30,23 @@
 .pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
 .pane-find-count { color: var(--color-text-faint); font: 400 11px var(--font-machine); white-space: nowrap; }
-.agent-detail .pane-find button { display: flex; align-items: center; justify-content: center; width: 24px; height: 32px; border: 0; padding: 0; background: none; }
+.agent-detail .pane-find button.icon-button { width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: var(--radius-badge-square); }
 .pane-find-hit { color: inherit; background: color-mix(in srgb, var(--status-waiting) 18%, transparent); text-decoration: underline; text-decoration-color: var(--status-waiting); }
 .pane-find-hit.current { background: color-mix(in srgb, var(--status-waiting) 36%, transparent); }
-/* The pane's buttons are the secondary capsule (buttons.css). */
-.agent-detail button[aria-pressed="true"] { background: var(--color-surface); text-decoration: underline; }
-.agent-detail .pane-back { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 50%; }
-.pane-header-capsule { display: flex; padding: 0 2px; background: var(--color-surface-raised); border-radius: 22px; }
-.agent-detail .pane-header-capsule button { display: flex; align-items: center; justify-content: center; width: 40px; height: 44px; padding: 0; border: 0; background: none; }
+/* The pane's buttons are the secondary (buttons.css); a toggle that is on takes the neutral
+   selection fill. The back and the capsule's are icon buttons. */
+.agent-detail button[aria-pressed="true"]:not(.icon-button) { --button-fill: var(--color-highlight); --button-fill-hover: var(--color-highlight); }
+.agent-detail .pane-back { width: var(--size-top-bar-row); height: var(--size-top-bar-row); }
+.pane-header-capsule { display: flex; align-items: center; height: var(--size-top-bar-row); padding: 0 var(--space-stack-tight); background: var(--color-surface-raised); border-radius: var(--radius-group); }
 /* GramCodeBlock's copy controls and the attachment chip's remove, as gram.css draws them in Gram:
    Copy the compact plain capsule, the glyphs bare circles (buttons.css). */
 .agent-detail .gcode-copy-glyph, .agent-detail .gchip-remove { border: 0; background: none; cursor: default; }
 .agent-detail .gcode-copy { display: flex; align-items: center; gap: 4px; }
 .agent-detail .gcode-copy-glyph { width: 28px; height: 28px; padding: 0; display: flex; align-items: center; justify-content: center; flex: none; color: var(--color-text-dim); }
-.agent-detail .gcode-copy.copied, .agent-detail .gcode-copy-glyph.copied { color: var(--status-done); }
+.agent-detail .gcode-copy.copied, .agent-detail .gcode-copy-glyph.copied { color: var(--color-text); }
 .agent-detail .gchip-remove { width: 36px; height: 44px; padding: 0; display: flex; align-items: center; justify-content: center; flex: none; color: var(--color-text-dim); }
 .agent-detail .gchip-remove:hover:not(:disabled) { color: var(--color-text); }
 .agent-detail .gchip-remove:disabled { opacity: 0.25; }
-.agent-detail .pane-header-capsule .pane-find-toggle { color: var(--color-text-dim); }
-.agent-detail .pane-header-capsule .pane-find-toggle[aria-pressed="true"] { color: var(--color-text); }
-/* PaneActionsMenuLabel (PaneHeaderControls.swift 66-77): the struck bell in waiting while muted. */
-.agent-detail .pane-header-capsule button.muted { color: var(--status-waiting); }
 .pane-muted-glyph { width: 15px; height: 15px; background: currentColor; mask: var(--muted-icon) center/contain no-repeat; -webkit-mask: var(--muted-icon) center/contain no-repeat; }
 /* Topics | Chat | Terminal as Before's outlined pill (owner picks 2026-11-24, item 7; 1182f1e4): a
    hairline capsule track, 26 px capsule segments, the chosen one raised. */
@@ -90,15 +86,15 @@
 .terminal-key-row { position: absolute; left: 0; right: 0; bottom: var(--composer-height, 68px); display: flex; align-items: center; gap: 8px; height: 50px; }
 .interaction-body[data-mode="chat"] .terminal-key-row { display: none; }
 .terminal-key-scroll { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 8px 12px 8px 24px; mask-image: linear-gradient(to right, currentColor calc(100% - 16px), transparent); }
-/* The quick keys are capsules (buttons.css); a group of keys shares one capsule, its keys its segments. */
-.terminal-key-group { display: flex; flex: none; align-items: center; gap: 1px; overflow: hidden; border-radius: var(--button-radius); background: var(--color-surface); }
+/* The quick keys follow the button radius (buttons.css); a group of keys shares one shape, its keys its segments. */
+.terminal-key-group { display: flex; flex: none; align-items: center; gap: 1px; overflow: hidden; border-radius: var(--radius-tile); background: var(--color-surface); }
 .terminal-key-row button { display: flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 34px; padding: 0 10px; border: 0; background: var(--color-surface); color: var(--color-text-dim); font: 400 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .terminal-key-group button { position: relative; border-radius: 0; background: transparent; }
 .terminal-key-group button + button::before { content: ""; position: absolute; left: -1px; top: 8px; height: 18px; width: 1px; background: var(--color-hairline); }
-/* The group clips its keys to the capsule, so a key's focus ring is drawn inside it, following the
-   capsule's ends on the first and last key. */
-.terminal-key-group button:first-child { border-radius: var(--button-radius) 0 0 var(--button-radius); }
-.terminal-key-group button:last-child { border-radius: 0 var(--button-radius) var(--button-radius) 0; }
+/* The group clips its keys to its shape, so a key's focus ring is drawn inside it, following the
+   group's ends on the first and last key. */
+.terminal-key-group button:first-child { border-radius: var(--radius-tile) 0 0 var(--radius-tile); }
+.terminal-key-group button:last-child { border-radius: 0 var(--radius-tile) var(--radius-tile) 0; }
 .terminal-key-group button:focus-visible { outline-offset: -2px; }
 .terminal-key-row button:hover { background: var(--color-surface-raised); }
 .terminal-key-row button[aria-pressed="true"] { background: var(--status-working); color: var(--color-ground-machine); }
@@ -546,4 +542,3 @@ button.ask-form-other-caption { cursor:pointer; }
 .chat-suggestion-continued-row { width:min(100%, calc(var(--gram-column, 720px) - 32px)); margin:0 auto 10px; color:var(--color-text-dim); font:400 13px/16px var(--font-app); text-align:center; }
 /* Underlined: the tint alone is not enough to tell the link from the line (1.11:1). */
 .chat-suggestion-continued[href] { color:var(--status-working); text-decoration:underline; text-underline-offset:2px; }
-.chat-suggestion-continued[href]:focus-visible { outline:2px solid var(--color-text-dim); outline-offset:2px; border-radius:4px; }

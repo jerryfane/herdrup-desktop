@@ -226,7 +226,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     activeContent = await message("wifi.slash", `${access.machineLabel} is offline`, `${access.agentName} will show here again when the machine is back.`);
    } else if (state.phase === "error" && guest.availability === "lost") {
     // person.crop.circle.badge.xmark has no stand-in on Windows and Linux (symbols.go).
-    const remove = node("button", "guest-destructive button-destructive", "Remove share"); remove.type = "button";
+    const remove = node("button", "guest-destructive button-secondary", "Remove share"); remove.type = "button";
     remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} no longer shares ${access.agentName} with you.`, "Remove share", id);
     activeContent = await message("xmark", `${access.agentName}: access removed`, `${access.ownerName} no longer shares ${access.agentName} with you.`, remove);
    } else if (state.phase === "error") {
@@ -320,7 +320,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const device = node("div", "guest-card guest-settings-card guest-device-key");
   const fingerprint = node("span", "", guest.fingerprint || "Unavailable"); fingerprint.dataset.testid = "guest-settings-fingerprint";
   device.append(node("span", "", "Device key"), fingerprint);
-  const leave = node("button", "guest-leave button-destructive button-large", "Leave share"); leave.type = "button"; leave.dataset.testid = "guest-leave";
+  const leave = node("button", "guest-leave button-secondary button-large", "Leave share"); leave.type = "button"; leave.dataset.testid = "guest-leave";
   const words = leaveWords(access);
   leave.onclick = () => confirmLeave(words.title, words.message, "Leave share", id);
   return [node("h3", "guest-settings-section", "Shared with you"), shared, node("h3", "guest-settings-section", "This device"), device,

@@ -60,6 +60,7 @@ import { appleSymbols } from "./platform";
 import { promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { promptLogButton } from "./promptLog";
+import { tooltip } from "./tooltip";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
@@ -82,7 +83,7 @@ function button(text: string, action: () => void) {
 function jumpToLatestButton(className: string, label: string, action: () => void, sf = "arrow.down", glyph = arrowDownIcon) {
  const jump = button("", action);
  jump.className = className; jump.hidden = true;
- jump.setAttribute("aria-label", label); jump.title = label;
+ jump.setAttribute("aria-label", label); tooltip(jump, label);
  if (appleSymbols()) void symbol(sf, 18, "medium").then(icon => jump.replaceChildren(icon));
  else {
   const icon = el("span", "jump-latest-glyph"); icon.style.setProperty("--jump-glyph", `url("${glyph}")`);
@@ -796,34 +797,37 @@ class Detail {
   this.attach.setAttribute("aria-label", "Attach file");
   this.attach.append(await symbol("paperclip", 18, "regular"));
   const bar = el("header", "interaction-toolbar");
-  const back = button("", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; });
-  back.className = "pane-back"; back.setAttribute("aria-label", "Back");
+  // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
+  const iconButton = (label: string, action: () => void, cls = "") => {
+   const b = button("", action);
+   b.className = `icon-button ${cls}`.trim(); b.setAttribute("aria-label", label); tooltip(b, label);
+   return b;
+  };
+  const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round icon-button-secondary");
   back.append(await symbol("chevron.left", 16, "semibold"));
   const capsule = el("div", "pane-header-capsule");
-  const refresh = button("", () => this.refresh());
-  refresh.setAttribute("aria-label", "Refresh");
+  const refresh = iconButton("Refresh", () => this.refresh());
   refresh.append(await symbol("arrow.clockwise", 15, "medium"));
-  // InlineSearchToggle (InlineSearchField.swift): 15 pt semibold, textDim while closed and text
-  // while open (toggleFind sets aria-pressed).
-  const find = button("", () => this.toggleFind());
-  find.className = "pane-find-toggle"; find.setAttribute("aria-label", "Search"); find.setAttribute("aria-pressed", "false");
+  // InlineSearchToggle (InlineSearchField.swift): 15 pt semibold, a toggle (toggleFind sets
+  // aria-pressed).
+  const find = iconButton("Search", () => this.toggleFind());
+  find.setAttribute("aria-pressed", "false");
   find.append(await symbol("magnifyingglass", 15, "semibold"));
   this.findToggle = find;
   // The ••• menu (HerdrApp.swift 6227-6281, PaneHeaderControls.swift 80-119) is Go's native
   // menu (Desk.paneMenu); the item chosen comes back as events.paneActionChosen.
-  const more = button("", () => this.showPaneMenu());
-  more.setAttribute("aria-label", this.plainTerminal ? "Terminal actions" : "Agent actions");
+  const more = iconButton(this.plainTerminal ? "Terminal actions" : "Agent actions", () => this.showPaneMenu());
   this.more = more; void this.showMuted(false);
   // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
-  capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton("capsule")] : []), more);
+  capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton()] : []), more);
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
   this.findInput.onkeydown = event => {
    if (event.key === "Escape") { event.preventDefault(); this.toggleFind(false); }
    if (event.key === "Enter") { event.preventDefault(); this.updateFind(false, event.shiftKey ? -1 : 1); }
   };
-  const previous = button("", () => this.updateFind(false, -1)); previous.setAttribute("aria-label", "Previous match"); previous.append(await symbol("chevron.up", 12, "semibold"));
-  const next = button("", () => this.updateFind(false, 1)); next.setAttribute("aria-label", "Next match"); next.append(await symbol("chevron.down", 12, "semibold"));
+  const previous = iconButton("Previous match", () => this.updateFind(false, -1)); previous.append(await symbol("chevron.up", 12, "semibold"));
+  const next = iconButton("Next match", () => this.updateFind(false, 1)); next.append(await symbol("chevron.down", 12, "semibold"));
   this.findBar.append(this.findInput, this.findCount, previous, next); this.findBar.hidden = true;
   this.titleBlock.append(this.title, this.stateLine);
   bar.append(back, this.titleBlock, this.findBar, capsule);
@@ -964,8 +968,8 @@ class Detail {
    case "close": closeInteraction(true); document.getElementById("select")!.hidden = false; break;
   }
  }
- /** PaneActionsMenuLabel (PaneHeaderControls.swift 66-77): an ellipsis, or a struck bell in
-  *  waiting while this pane's notifications are muted, 15 pt medium in a 40×44 box. */
+ /** PaneActionsMenuLabel (PaneHeaderControls.swift 66-77): an ellipsis, or a struck bell while
+  *  this pane's notifications are muted, 15 pt medium. */
  async showMuted(muted: boolean) {
   const more = this.more;
   if (!more) return;

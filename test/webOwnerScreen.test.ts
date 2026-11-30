@@ -379,7 +379,7 @@ test("noticeCard draws the notice: a WebKit browser gets its heading, words and 
  expect(one(safari, "a").href).toBe(IOS_APP_URL);
  expect(one(safari, "span", "web-owner-qr-code").innerHTML).toContain("<svg");
  expect(one(safari, "input").value).toBe("guest.herdrup.app/web/");
- expect(one(safari, "button", "web-owner-primary").children.map(c => c.textContent)).toEqual(["Copy link"]);
+ expect(one(safari, "button", "button-filled").children.map(c => c.textContent)).toEqual(["Copy link"]);
 });
 
 test("noticeCard draws the notice: any other browser gets the site-data reason and no App Store link", () => {

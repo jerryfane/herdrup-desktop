@@ -165,14 +165,6 @@ html, body {
   padding: 0 var(--space-stack-tight);
   /* Background: a continuous Capsule() in surfaceRaised (paintShape). */
 }
-.slot {
-  width: 40px;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text);
-}
 .bar-title {
   flex: 1;
   min-width: 0;
@@ -949,7 +941,7 @@ dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: v
   .desk body[data-detail="page"] > .notices { bottom: 0; }
   /* The sidebar can't be minimised: it is the screen. Gram's conversation rows give way to
      its page, whose header has the Saved bookmark (GramView.swift headerTrailing). */
-  .desk .topbar [aria-label="Minimise sidebar"], .desk .topbar .slot[title="Minimise sidebar"] { display: none; }
+  .desk .topbar [aria-label="Minimise sidebar"] { display: none; }
   .desk .gram-side { display: none; }
   /* A Settings page's back to the index (main.ts compactBack): iOS's back, top leading. */
   .desk .compact-back-button:not([hidden]) {
@@ -960,6 +952,6 @@ dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: v
   }
   .desk body.compact-back .settings-detail { padding-top: 50px; }
   /* Touch: no target under 44 px (Apple HIG), as the iPhone app's rows and buttons. */
-  .desk .topbar .slot.action, .desk .topbar [role="button"] { min-width: 44px; min-height: 44px; }
+  .desk .topbar button.icon-button { min-width: 44px; min-height: 44px; }
   .desk .gsetup-close, .desk .gcode-copy, .desk .gcode-copy-glyph { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }
