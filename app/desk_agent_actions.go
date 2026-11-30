@@ -26,8 +26,8 @@ import (
 // (PaneActionChosen).
 
 // AgentAction is an agent row menu item. The page shows its dialog for
-// Kind rename, avatar, restart, swap or transfer, then calls the Desk
-// method with the menu's origin. Stop and Archive wait for confirmation.
+// Kind rename, avatar, restart, swap or transfer, then confirms writes
+// through RunAgentAction with the menu's origin. Stop and Archive ask first.
 type AgentAction struct {
 	Kind   string `json:"kind"`
 	PaneID string `json:"paneID"`
@@ -400,8 +400,8 @@ func (d *Desk) PaneMenu(ctx context.Context, o PaneMenuOptions) bool {
 }
 
 // chooseAgentAction carries out a row menu item: every one in the page's
-// dialogs. Stop and archive ask first there (an alert dialog, overlay.ts), then
-// call StopAgent or ArchiveAgent (herdrup run(.stop), run(.archive),
+// dialogs. Stop and archive ask first there (an alert dialog, overlay.ts),
+// then call RunAgentAction (herdrup run(.stop), run(.archive),
 // HerdrApp.swift:2214-2232).
 func (d *Desk) chooseAgentAction(_ *link, a AgentAction) {
 	_ = AgentActionRequested.Broadcast(a)
@@ -419,7 +419,7 @@ func (d *Desk) choosePaneAction(l *link, p PaneAction) {
 		}
 	case "close":
 		go func() {
-			if err := d.StopAgent(l.lifetime(), p.PaneID); err != nil {
+			if err := d.closeAgentPane(l.lifetime(), p.PaneID); err != nil {
 				if l.lifetime().Err() == nil {
 					d.AlertAgentFailure("Couldn't close "+d.agentTitle(l, p.PaneID), err.Error())
 				}
@@ -502,9 +502,9 @@ func (d *Desk) agentLinkLocked(paneID string) (*engine.Client, herdrapi.AgentInf
 	return client, info, l.lifetime(), nil
 }
 
-// StopAgent closes the agent's pane: herdrup's Stop agent and Close agent
-// (pane.close, HerdrApp.swift:2219-2222 and 6262-6269).
-func (d *Desk) StopAgent(ctx context.Context, paneID string) error {
+// closeAgentPane handles the pane menu's direct "Close agent" command;
+// confirmed row-menu writes use RunAgentAction with their origin.
+func (d *Desk) closeAgentPane(ctx context.Context, paneID string) error {
 	client, _, lifetime, err := d.agentLink(paneID)
 	if err != nil {
 		return err
@@ -544,19 +544,6 @@ func (d *Desk) RunAgentAction(ctx context.Context, paneID string, origin *AgentA
 	}
 }
 
-// ArchiveAgent archives the agent, attributed to herdrup
-// (HerdrApp.swift:2223-2232).
-func (d *Desk) ArchiveAgent(ctx context.Context, paneID string) error {
-	client, _, lifetime, err := d.agentLink(paneID)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := viewRequest(ctx, lifetime)
-	defer cancel()
-	_, err = client.AgentArchive(ctx, herdrapi.AgentArchiveParams{Target: paneID, Reason: new(appArchiveReason), By: new(appArchiveActor)})
-	return err
-}
-
 // RenameAgent sets the agent's name, coerced to herdr's grammar
 // (AgentName.normalize), then reloads the folders, which the server moved
 // to the new name (RenameSheet, HerdrApp.swift:3568-3586). It returns the
@@ -590,19 +577,6 @@ func (d *Desk) RenameAgent(ctx context.Context, paneID, name string) (string, er
 		saved = *res.Agent.Name
 	}
 	return saved, nil
-}
-
-// RestartAgent reopens the agent's session with --resume: in place for
-// accountID "", else on that account, herdrup's Swap subscription
-// (HerdrApp.swift:3434-3473).
-func (d *Desk) RestartAgent(ctx context.Context, paneID, accountID string) error {
-	client, _, lifetime, err := d.agentLink(paneID)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := viewRequest(ctx, lifetime)
-	defer cancel()
-	return client.AgentRestart(ctx, paneID, accountID)
 }
 
 // SetAgentAvatar sets or clears the agent's picture (agent.avatar.set,
@@ -681,33 +655,6 @@ func describeAvatarError(err error) error {
 		return errors.New(api.Message)
 	}
 	return err
-}
-
-// PrepareSessionTransfer stages the agent's session for harness to
-// (prepareAgentSessionTransfer, HerdrClient.swift:1347-1362), on accountID
-// or, for "", the harness's default account. It returns the reply,
-// {"agent": AgentInfo}, as JSON.
-func (d *Desk) PrepareSessionTransfer(ctx context.Context, paneID, to, accountID string) (string, error) {
-	return d.transferSession(ctx, paneID, to, accountID, "")
-}
-
-// ConfirmSessionTransfer switches the agent to the prepared transfer
-// transferID (confirmAgentSessionTransfer, HerdrClient.swift:1364-1383).
-func (d *Desk) ConfirmSessionTransfer(ctx context.Context, paneID, to, accountID, transferID string) (string, error) {
-	if transferID == "" {
-		return "", errors.New("no prepared transfer")
-	}
-	return d.transferSession(ctx, paneID, to, accountID, transferID)
-}
-
-func (d *Desk) transferSession(ctx context.Context, paneID, to, accountID, transferID string) (string, error) {
-	client, _, lifetime, err := d.agentLink(paneID)
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := viewRequest(ctx, lifetime)
-	defer cancel()
-	return transferSessionClient(ctx, client, paneID, to, accountID, transferID)
 }
 
 func transferSessionClient(ctx context.Context, client *engine.Client, paneID, to, accountID, transferID string) (string, error) {

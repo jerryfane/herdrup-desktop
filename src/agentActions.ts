@@ -13,7 +13,7 @@ import {
   type TransferAgent, type TransferInfo,
 } from "./agentActionsModel";
 import { switchAction, switchMessage, switchStatusText, switchTitle, type SwitchRequest, type SwitchStatus } from "./topicSuggestionsModel";
-import { openSheet, type SheetRequest } from "./sheetOpening";
+import { endSheetOpenings, openSheet, type SheetRequest } from "./sheetOpening";
 import "./agentActions.css";
 import { errorText } from "./errors";
 import { showToast, type Toast } from "./notices";
@@ -21,8 +21,10 @@ import { askAlert, dialogShell, footerButton, openModal } from "./overlay";
 import { formField } from "./formField";
 
 // Agent actions belong to the menu's connection, not to whichever page an
-// activation selects while a confirmation or sheet is open.
+// activation selects while a confirmation or sheet is open. The openings made so far end (even one
+// still waiting on a lookup, with no dialog mounted yet); the dialogs showing close.
 export function closeAgentActionDialogs(): void {
+  endSheetOpenings();
   for (const dialog of document.body.querySelectorAll<HTMLDialogElement>("dialog")) {
     if (["agent-sheet", "agent-action-dialog", "agent-action-confirm"].some(cls => dialog.classList.contains(cls))) dialog.close();
   }

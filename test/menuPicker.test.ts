@@ -73,6 +73,21 @@ test("End and Home reveal keyboard-highlighted items inside a long menu without 
  } finally { menu.close(); restore(); }
 });
 
+test("typing in a submenu starts a new prefix after opening it from the parent", () => {
+ const { doc, key, restore } = page();
+ const menu = openMenu([
+  { label: "Delete a prompt", sub: [{ label: "Saved prompt 1" }, { label: "Saved prompt 2" }] },
+ ]);
+ try {
+  key("d");
+  key("ArrowRight");
+  const sub = doc.body.children.find(child => child.className === "ui-menu ui-submenu")!;
+  expect(doc.activeElement).toBe(sub.children[0]);
+  key("s");
+  expect(doc.activeElement).toBe(sub.children[1]);
+ } finally { menu.close(); restore(); }
+});
+
 test("a picker reflects its select after a change listener restores a rejected value", () => {
  const { doc, restore } = page();
  try {

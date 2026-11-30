@@ -29,7 +29,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
  sync();
  const choose = (option: HTMLOptionElement) => {
   if (option.disabled || option.selected) return;
-  select.value = option.value; sync();
+  select.value = option.value;
   select.dispatchEvent(new Event("change"));
   sync();
  };

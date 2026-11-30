@@ -16,11 +16,17 @@
 // superseded (which the page keeps quiet about) even once its machine changed too. Only one that
 // still owns its result reports its machine changing (the stale error, which the sheet shows).
 //
-// The desktop's Desk needs none of this (its sheets act on the one machine Go has open): its opening
-// calls the Desk it is given. The browser Desk (web/agentActionsDesk.ts) puts its own in place,
-// bound to the machine its selection was made on.
+// The desktop's Desk needs no machine binding (its sheets act on the one machine Go has open): its
+// opening calls the Desk it is given, and Go's runAgentAction checks the menu's origin. The page's
+// connection can still change under an opening whose lookups have no origin (Switch harness's
+// accounts, then the agent): an opening is therefore also bound to the connection lifetime it was
+// opened in (endSheetOpenings, called when the connection or its session changes): once that ends it
+// asks nothing more of the Desk (SheetStaleError) and show() says no. The browser Desk
+// (web/agentActionsDesk.ts) puts its own openings in place, bound to the machine its selection was
+// made on.
 
-import { Desk, type AgentActionOrigin, type AvatarChoice, type TopicsSwitched } from "./mygo";
+import type { AgentActionOrigin, AvatarChoice, Desk, TopicsSwitched } from "./mygo";
+import { SheetStaleError } from "./agentActionsModel";
 
 /** A menu's choice of a sheet of kind for the agent paneID, made by the browser's menu
  *  (web/agentActionsDesk.ts, its own subclass) and carried in the event it sends. A plain object of
@@ -42,8 +48,8 @@ export interface SheetRequest {
 
 type DeskFns = typeof Desk;
 /** The Desk calls a sheet makes. */
-export type SheetDesk = Pick<DeskFns, "renameAgent" | "restartAgent" | "setAgentAvatar" | "topicsSetEnabled" | "transferAccounts"
-  | "transferAgentInfo" | "prepareSessionTransfer" | "confirmSessionTransfer">;
+export type SheetDesk = Pick<DeskFns, "renameAgent" | "setAgentAvatar" | "topicsSetEnabled" | "transferAccounts"
+  | "transferAgentInfo" | "runAgentAction">;
 
 export interface SheetOpening {
   /** Whether the dialog may show now: no once a newer selection of this sheet replaced it. */
@@ -67,20 +73,33 @@ export interface SheetOpenings {
   open(desk: SheetDesk, kind: string, request: SheetRequest): SheetOpening;
 }
 
-const desktop: SheetOpenings = {
-  open: (desk, _kind, { paneID, origin }) => ({
-    show: () => true, start() {}, release() {},
-    renameAgent: (name) => desk.renameAgent(paneID, name),
-    restartAgent: async (accountID) => { await Desk.runAgentAction(paneID, origin ?? null, { kind: "restart", accountID }); },
-    setAgentAvatar: (c) => desk.setAgentAvatar(paneID, c),
-    topicsSetEnabled: (enabled, whenIdle = false) => desk.topicsSetEnabled(paneID, enabled, whenIdle),
-    transferAccounts: () => desk.transferAccounts(),
-    transferAgentInfo: (terminalID) => desk.transferAgentInfo(paneID, terminalID),
-    prepareSessionTransfer: (to, accountID) => Desk.runAgentAction(paneID, origin ?? null, { kind: "transfer-prepare", to, accountID }),
-    confirmSessionTransfer: (to, accountID, transferID) => Desk.runAgentAction(paneID, origin ?? null, { kind: "transfer-confirm", to, accountID, transferID }),
-  }),
+/** The connection lifetime desktop openings are opened in; a new one replaces it when it ends. */
+let lifetime = {};
+
+/** The page's connection (or its session) changed: every desktop opening made so far is stale. */
+export function endSheetOpenings(): void { lifetime = {}; }
+
+/** The desktop's openings, every call made through the Desk the page passes in. */
+export const desktopOpenings: SheetOpenings = {
+  open: (desk, _kind, { paneID, origin }) => {
+    const mine = lifetime;
+    const live = () => mine === lifetime;
+    const call = <T>(run: () => Promise<T>): Promise<T> => live() ? run() : Promise.reject(new SheetStaleError());
+    const act = (command: Parameters<DeskFns["runAgentAction"]>[2]) => call(() => desk.runAgentAction(paneID, origin ?? null, command));
+    return {
+      show: live, start() {}, release() {},
+      renameAgent: (name) => call(() => desk.renameAgent(paneID, name)),
+      restartAgent: async (accountID) => { await act({ kind: "restart", accountID }); },
+      setAgentAvatar: (c) => call(() => desk.setAgentAvatar(paneID, c)),
+      topicsSetEnabled: (enabled, whenIdle = false) => call(() => desk.topicsSetEnabled(paneID, enabled, whenIdle)),
+      transferAccounts: () => call(() => desk.transferAccounts()),
+      transferAgentInfo: (terminalID) => call(() => desk.transferAgentInfo(paneID, terminalID)),
+      prepareSessionTransfer: (to, accountID) => act({ kind: "transfer-prepare", to, accountID }),
+      confirmSessionTransfer: (to, accountID, transferID) => act({ kind: "transfer-confirm", to, accountID, transferID }),
+    };
+  },
 };
-let openings = desktop;
+let openings = desktopOpenings;
 
 /** For the browser Desk only: its openings, in place of the desktop's. */
 export function setSheetOpenings(o: SheetOpenings): void { openings = o; }
