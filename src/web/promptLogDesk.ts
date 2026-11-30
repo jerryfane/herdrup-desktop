@@ -10,6 +10,7 @@
 
 import type { Desk as GoDesk, PromptLogListEntry, PromptLogPage } from "../mygo";
 import { errorText } from "../errors";
+import { grantKey } from "../grantKey";
 import { HerdrAPIError } from "../webguest/errors";
 import { ErrUnsupported } from "./engine";
 import { currentLink } from "./link";
@@ -22,12 +23,11 @@ export const PROMPT_LOG_LIMIT = 200;
 
 const CAPABILITY = "prompt_log";
 
-/** desk_prompt_log.go promptLogMissing: the herdr has no prompt log (it doesn't advertise it, or
- *  doesn't know the method), or, here, refuses it to the owner's browser (owner_forbidden: a herdr
- *  whose owner gate predates it). */
+/** desk_prompt_log.go promptLogMissing: the herdr has no prompt log (ErrUnsupported: it doesn't
+ *  advertise it, or GuestClient mapped its not knowing the method), says unsupported, or, here,
+ *  refuses it to the owner's browser (owner_forbidden: a herdr whose owner gate predates it). */
 export function promptLogMissing(error: unknown): boolean {
- return error instanceof ErrUnsupported || error instanceof OwnerRefusedError || (error instanceof HerdrAPIError &&
-  (error.code === "unsupported" || error.code === "unknown_method" || (error.code === "invalid_request" && error.apiMessage.includes("unknown variant"))));
+ return error instanceof ErrUnsupported || error instanceof OwnerRefusedError || (error instanceof HerdrAPIError && error.code === "unsupported");
 }
 
 /** Prompt history of another machine (Go's saved SSH machines): the browser has none to reach. */
@@ -46,7 +46,7 @@ function promptLogLink(machineID: string, session: string): { link: OwnerLink | 
  }
  const share = currentLink();
  if (share === null) throw new Error("not connected");
- if (machineID !== `guest:${share.access.endpoint.hostID}/${share.access.guestID}`) throw new Error(SESSION_CHANGED);
+ if (!onBoard("guest:" + grantKey(share.access), machineID, session)) throw new Error(SESSION_CHANGED);
  return { link: null, page: { ...page, missingFeature: true } };
 }
 

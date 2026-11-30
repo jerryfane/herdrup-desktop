@@ -896,6 +896,12 @@ export function createGuestDesk(env: DeskEnv) {
   async machine() { return null; },
   async machines() { return []; },
   async pendingAgent() { return null; },
+  /** activation.go ActivateAgent with the one link the browser has: an agent on its board is on
+   *  the open connection already, and the page selects it once listed (main.ts revealPendingAgent,
+   *  with prompt history's prompt). There are no saved machines to connect another board from. */
+  async activateAgent(target: AgentTarget): Promise<void> {
+   if (!active || !onBoard(active.id, target.machineID, target.session)) throw new Error("agent belongs to another connection or session");
+  },
   // desk_notifications.go PaneMuted / SetPaneMuted: an owner's, per machine on this browser.
   async paneMuted(paneID: string): Promise<boolean> {
    const hostID = active?.owner?.hostID;

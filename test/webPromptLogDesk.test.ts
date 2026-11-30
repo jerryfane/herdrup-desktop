@@ -62,11 +62,12 @@ const local = { alias: "", label: "This machine" };
 /** Whether promptLog.ts shows its clock after reading p (mergeReads' supported for machine ""). */
 const clockShown = (p: PromptLogPage) => mergeReads(new Map(), [{ machine: local, guests: false, page: p, pages: 1 }], { machineID: BOARD, session: "" }).supported;
 
-test("the browser build's Desk offers prompt history (the clock and Settings' row show for an owner)", () => {
+// The subprocess starts Vite on the web config (a few seconds on a loaded machine).
+test("the browser build's Desk offers prompt history (the clock and Settings' row show for an owner) and its Open", () => {
  const run = Bun.spawnSync(["bun", resolve(import.meta.dir, "webBuildDesk.ts")], { cwd: resolve(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" });
  expect(run.stderr.toString()).toBe("");
- expect(JSON.parse(run.stdout.toString())).toEqual({ promptLogOffered: true, savedMachines: false });
-});
+ expect(JSON.parse(run.stdout.toString())).toEqual({ promptLogOffered: true, activateAgent: true, savedMachines: false });
+}, 60_000);
 
 test("a page is herdr's prompt_log.list on the owner link's machine, Go's PromptLogPage shape", async () => {
  const { calls } = ownerLink();
@@ -100,6 +101,10 @@ test("a herdr with no prompt log for this browser answers missingFeature: the cl
   const read = await promptLogDesk.promptLog(BOARD, "", "", false, "");
   expect([error.code, read.missingFeature, clockShown(read)]).toEqual([error.code, true, false]);
  }
+ // An unknown variant that isn't the method asked for is another fault (GuestClient's mapError).
+ ownerLink(() => { throw new HerdrAPIError("invalid_request", "unknown variant `include_everything`", {}); });
+ const other = await promptLogDesk.promptLog(BOARD, "", "", false, "");
+ expect([other.missingFeature, other.error, clockShown(other)]).toEqual([undefined, "herdr: invalid_request: unknown variant `include_everything`", undefined]);
 });
 
 test("a log that can't be read is an error, not a missing feature: the clock keeps what it had", async () => {
@@ -134,6 +139,7 @@ test("a share reads no prompt history: missingFeature without asking herdr, and 
  expect(mergeReads(new Map(), [{ machine: local, guests: false, page: read, pages: 1 }], { machineID: board, session: "" }).supported).toBe(false);
  await expect(promptLogDesk.promptLogMarkRead(board, "", "", ["pl-1"], false)).rejects.toThrow("no prompt history");
  await expect(promptLogDesk.promptLog(BOARD, "", "", false, "")).rejects.toThrow(SESSION_CHANGED);
+ await expect(promptLogDesk.promptLog(board, "work", "", false, "")).rejects.toThrow(SESSION_CHANGED);
  expect(calls).toEqual([]);
 });
 
