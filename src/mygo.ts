@@ -2311,8 +2311,9 @@ export const Desk = {
   },
   /**
    * GramSenderAvatar is the avatar of a Gram sender's routing name: the
-   * roster agent it names (a federated name on its own machine), else the
-   * initial tile of its bare name. A photo is fetched with AvatarImage.
+   * roster agent it names (a federated name on its own machine), with the
+   * roster row's initial and tint (its display name), else the initial tile of
+   * its bare name. A photo is fetched with AvatarImage.
    */
   gramSenderAvatar(name: string): Promise<AvatarFace> {
     return call("Desk.GramSenderAvatar", name);

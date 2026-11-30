@@ -23,10 +23,15 @@ func smokeTyping(win *mygo.Window, capture string) error {
     if (!element) throw new Error("typing smoke: missing " + text);
     element.click();
   };
+  // Instant typing is a combobox (selectPicker.ts): open it and choose the option, as a user does.
   const setMode = mode => {
     const choice = document.getElementById("settings-instant-typing");
     if (!choice) throw new Error("typing smoke: Instant typing missing");
-    choice.value = mode; choice.dispatchEvent(new Event("change", { bubbles:true }));
+    choice.click();
+    const label = {auto:"Auto", always:"Always", off:"Off"}[mode];
+    const option = Array.from(document.querySelectorAll(".ui-listbox [role=option]")).find(node => node.dataset.label === label);
+    if (!option) throw new Error("typing smoke: Instant typing option missing " + label);
+    option.click();
     if (localStorage.getItem("predictiveEcho") !== mode) throw new Error("typing smoke: mode did not persist");
   };
   clickText(".tab", "Settings"); setMode("always");
