@@ -355,7 +355,8 @@ type boardWatch struct {
 // link is the connection to the active machine. Its fields are guarded by
 // Desk.mu, but work, which has its own lock.
 type link struct {
-	id string // machineID of the machine
+	id            string // machineID of the machine
+	agentActionID uint64 // assigned once at the first menu; unique per link
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.
 	session string

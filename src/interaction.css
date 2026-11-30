@@ -168,8 +168,8 @@
 .chat-user-text::after {
   content: ""; position: absolute; right: -6px; bottom: 0; z-index: -1; width: 24px; height: 22px;
   background: inherit; transform: scaleX(-1); pointer-events: none;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M6 0L6 12C6 16.8 3.8 20.3 0 22C7 22.7 14 22.3 24 22L24 0Z'/%3E%3C/svg%3E") no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M6 0L6 12C6 16.8 3.8 20.3 0 22C7 22.7 14 22.3 24 22L24 0Z'/%3E%3C/svg%3E") no-repeat;
+  -webkit-mask: url("./bubbleTail.svg") no-repeat;
+  mask: url("./bubbleTail.svg") no-repeat;
 }
 .chat-user-content { display: block; }
 /* Prompt history's Open: the prompt it found, outlined for a moment in the faint text colour

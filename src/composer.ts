@@ -174,6 +174,15 @@ export class SavedPromptsMenu {
   readonly button = document.createElement("button");
   private menu: MenuHandle<PromptEntry> | null = null;
   private sheet: HTMLDialogElement | null = null;
+  private revision = 0;
+  private disposed = false;
+  private get visible(): boolean {
+    if (this.disposed || !this.button.isConnected) return false;
+    for (let node: HTMLElement | null = this.button; node; node = node.parentElement) {
+      if (node.hidden) return false;
+    }
+    return true;
+  }
   private prompts: SavedPrompt[] = [];
   // A sync (or another composer) changed the list: an open menu shows the new one.
   private readonly offChanged = events.savedPromptsChanged.on(list => {
@@ -188,20 +197,25 @@ export class SavedPromptsMenu {
     // ComposerView.swift 488-489).
     this.button.append(composerGlyph("bookmark", 18));
     this.button.onclick = () => {
-      void this.load().then(() => {
+      if (!this.visible) return;
+      const revision = ++this.revision;
+      this.menu?.close();
+      void migrateSavedPrompts().then(() => Desk.savedPrompts()).then(list => {
+        if (revision !== this.revision || !this.visible) return;
+        this.prompts = list;
         const menu = openMenu(this.entries(), { trigger: this.button });
         this.menu = menu;
         void menu.chosen.then(entry => {
           if (this.menu === menu) this.menu = null;
+          if (revision !== this.revision || !this.visible) return;
           try { entry?.run?.(); } catch (error) { this.onError(error); }
         });
-      }, this.onError);
+      }, error => { if (revision === this.revision && this.visible) this.onError(error); });
     };
     // Now rather than at the first open, so the old list syncs with the account without it.
     migrateSavedPrompts().catch(onError);
   }
   mount(parent: HTMLElement) { parent.append(this.button); }
-  private async load() { await migrateSavedPrompts(); this.prompts = await Desk.savedPrompts(); }
   private entries(): PromptEntry[] {
     const label = (prompt: SavedPrompt) => prompt.nickname.trim() || prompt.text;
     const entries: PromptEntry[] = this.prompts.map(prompt => ({ label: label(prompt), run: () => this.onSelect(prompt.text) }));
@@ -240,9 +254,17 @@ export class SavedPromptsMenu {
     sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; }, { once: true });
     shell.show({ initial: nickname, trigger: this.button });
   }
+  /** The owning composer went away: no pending read or open menu can act on its draft. */
+  hide() {
+    ++this.revision;
+    this.menu?.close(); this.menu = null;
+    this.sheet?.close();
+  }
   dispose() {
+    this.hide();
+    this.disposed = true;
     this.offChanged();
-    this.menu?.close(); this.sheet?.close(); this.button.remove();
+    this.button.remove();
   }
 }
 

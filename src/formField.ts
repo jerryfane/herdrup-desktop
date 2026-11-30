@@ -1,6 +1,5 @@
 // A form field (shadcn Form/Field, components/forms.css): a sentence-case label over the control,
-// an optional description, and an error line the control names in aria-describedby, so a reader
-// hears the label, then the description, then what is wrong.
+// descriptions named by the control, and an error line created only when needed.
 
 let serial = 0;
 
@@ -10,26 +9,44 @@ export interface FormField {
   invalid(message: string | null): void;
 }
 
-export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, hint?: string): FormField {
+export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, hint?: string, descriptions: readonly HTMLElement[] = []): FormField {
   const id = control.id || `form-field-${++serial}`;
   control.id = id;
   control.classList.add("text-input");
   const root = document.createElement("div"); root.className = "form-field";
   const caption = document.createElement("label"); caption.className = "form-field-label"; caption.htmlFor = id; caption.textContent = label;
-  const error = document.createElement("p"); error.className = "form-field-error"; error.id = `${id}-error`; error.hidden = true;
   const described: string[] = [];
   root.append(caption, control);
   if (hint) {
     const note = document.createElement("p"); note.className = "form-field-hint"; note.id = `${id}-hint`; note.textContent = hint;
     root.append(note); described.push(note.id);
   }
-  root.append(error); described.push(error.id);
-  control.setAttribute("aria-describedby", described.join(" "));
+  for (const [index, note] of descriptions.entries()) {
+    note.id ||= `${id}-description-${index + 1}`;
+    root.append(note); described.push(note.id);
+  }
+  let error: HTMLParagraphElement | undefined;
+  const describe = (withError: boolean) => {
+    const ids = withError ? [...described, error!.id] : described;
+    if (ids.length) control.setAttribute("aria-describedby", ids.join(" "));
+    else control.removeAttribute("aria-describedby");
+  };
+  describe(false);
   return {
     root,
     invalid(message) {
-      error.textContent = message ?? ""; error.hidden = message === null;
-      if (message === null) control.removeAttribute("aria-invalid"); else control.setAttribute("aria-invalid", "true");
+      if (message !== null) {
+        if (!error) {
+          error = document.createElement("p"); error.className = "form-field-error"; error.id = `${id}-error`;
+          root.append(error);
+        }
+        error.textContent = message; error.hidden = false;
+        control.setAttribute("aria-invalid", "true");
+      } else {
+        if (error) { error.textContent = ""; error.hidden = true; }
+        control.removeAttribute("aria-invalid");
+      }
+      describe(message !== null);
     },
   };
 }

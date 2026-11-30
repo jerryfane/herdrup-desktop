@@ -1,0 +1,103 @@
+import { expect, test } from "bun:test";
+import { openMenu } from "../src/menu";
+import { selectPicker } from "../src/selectPicker";
+import { FakeDocument, FakeElement } from "./fakeDom";
+
+function page() {
+ const doc = new FakeDocument();
+ const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+ const globals: Record<string, unknown> = {
+  document: doc, HTMLElement: FakeElement, innerWidth: 1000, innerHeight: 800,
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+   if (!listeners.has(type)) listeners.set(type, new Set());
+   listeners.get(type)!.add(listener);
+  },
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject) { listeners.get(type)?.delete(listener); },
+ };
+ const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const));
+ for (const [key, value] of Object.entries(globals)) (globalThis as Record<string, unknown>)[key] = value;
+ const key = (name: string) => {
+  const event = new Event("keydown", { cancelable: true }) as KeyboardEvent;
+  Object.defineProperty(event, "key", { value: name });
+  for (const listener of [...(listeners.get("keydown") ?? [])]) {
+   if (typeof listener === "function") listener(event);
+   else listener.handleEvent(event);
+  }
+  return event;
+ };
+ return {
+  doc, key,
+  restore() {
+   for (const [name, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete (globalThis as Record<string, unknown>)[name];
+   }
+  },
+ };
+}
+
+function picker(doc: FakeDocument, labels: string[], selected = 0) {
+ const options = labels.map((text, i) => ({ text, textContent: text, dataset: {}, value: text.toLowerCase(), disabled: false, selected: i === selected }));
+ const select = doc.createElement("select");
+ Object.defineProperties(select, {
+  options: { value: options },
+  selectedOptions: { get: () => options.filter(option => option.selected) },
+  value: {
+   get: () => options.find(option => option.selected)?.value ?? "",
+   set: (value: string) => { for (const option of options) option.selected = option.value === value; },
+  },
+ });
+ const trigger = selectPicker(select as unknown as HTMLSelectElement, doc.createElement("span") as unknown as Node, "") as unknown as FakeElement;
+ doc.body.append(trigger);
+ return { select, trigger, label: () => trigger.children[0]!.textContent };
+}
+
+test("End and Home reveal keyboard-highlighted items inside a long menu without scrolling the page", () => {
+ const { doc, key, restore } = page();
+ const menu = openMenu(Array.from({ length: 60 }, (_, i) => ({ label: `Saved prompt ${i + 1}` })));
+ try {
+  const element = doc.body.children.find(child => child.className === "ui-menu")!;
+  const items = element.children;
+  doc.body.scrollTop = 42;
+  element.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 200, width: 200, height: 100 });
+  items.forEach((item, index) => {
+   item.getBoundingClientRect = () => ({ top: 100 + index * 20 - element.scrollTop, bottom: 120 + index * 20 - element.scrollTop, left: 0, right: 200, width: 200, height: 20 });
+  });
+  key("End");
+  expect(doc.activeElement).toBe(items[59]);
+  expect(element.scrollTop).toBe(1100);
+  expect(doc.body.scrollTop).toBe(42);
+  key("Home");
+  expect(doc.activeElement).toBe(items[0]);
+  expect(element.scrollTop).toBe(0);
+ } finally { menu.close(); restore(); }
+});
+
+test("a picker reflects its select after a change listener restores a rejected value", () => {
+ const { doc, restore } = page();
+ try {
+  const { select, trigger, label } = picker(doc, ["Always", "Off"]);
+  select.addEventListener("change", () => { select.value = "always"; });
+  trigger.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "o" }));
+  expect(select.value).toBe("always");
+  expect(label()).toBe("Always");
+ } finally { restore(); }
+});
+
+test("typing in a different picker starts a new prefix after the first picker loses focus", () => {
+ const { doc, restore } = page();
+ const originalNow = Date.now;
+ Date.now = () => originalNow() + 2000;
+ try {
+  const mode = picker(doc, ["Always", "Toggle"]);
+  const typing = picker(doc, ["Auto", "Off"]);
+  mode.trigger.focus();
+  mode.trigger.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "t" }));
+  expect(mode.select.value).toBe("toggle");
+  mode.trigger.dispatchEvent(new Event("blur"));
+  typing.trigger.focus();
+  typing.trigger.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "o" }));
+  expect(typing.select.value).toBe("off");
+  expect(typing.label()).toBe("Off");
+ } finally { Date.now = originalNow; restore(); }
+});

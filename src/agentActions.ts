@@ -17,8 +17,21 @@ import { openSheet, type SheetRequest } from "./sheetOpening";
 import "./agentActions.css";
 import { errorText } from "./errors";
 import { showToast, type Toast } from "./notices";
-import { askAlert, confirmAlert, dialogShell, footerButton, openModal } from "./overlay";
+import { askAlert, dialogShell, footerButton, openModal } from "./overlay";
 import { formField } from "./formField";
+
+// Agent actions belong to the menu's connection, not to whichever page an
+// activation selects while a confirmation or sheet is open.
+export function closeAgentActionDialogs(): void {
+  for (const dialog of document.body.querySelectorAll<HTMLDialogElement>("dialog")) {
+    if (["agent-sheet", "agent-action-dialog", "agent-action-confirm"].some(cls => dialog.classList.contains(cls))) dialog.close();
+  }
+}
+
+function confirmActionAlert(title: string, message: string, verb: string): Promise<boolean> {
+  return askAlert({ title, message, cls: "agent-action-confirm", choices: [{ label: verb, value: true }] })
+    .then(answer => answer === true);
+}
 
 /** What the sheets borrow from the Agents list (main.ts). */
 export interface AgentActionDeps {
@@ -75,19 +88,17 @@ function sheet(cls: string) {
 function renameAgent(action: AgentAction) {
   const opening = openSheet(Desk, "rename", action);
   if (!opening.show()) { opening.release(); return; }
-  const shell = dialogShell({ kind: "dialog", title: "Rename agent", description: "Another agent can then read this one by name.", form: true });
+  const shell = dialogShell({ kind: "dialog", title: "Rename agent", description: "Another agent can then read this one by name.", form: true, cls: "agent-action-dialog" });
   const { dialog } = shell, form = shell.form!;
   dialog.addEventListener("close", () => { dialog.remove(); opening.release(); });
   const input = el("input", "text-input--machine");
   input.id = "agent-rename-name";
   input.placeholder = "e.g. planner"; input.value = action.name;
   input.autocapitalize = "off"; input.autocomplete = "off"; input.spellcheck = false;
-  const name = formField("Name", input, "Lowercase letters, digits, - and _.");
-  // "Will be saved as": a second description, read after the hint.
   const preview = el("p", "form-field-hint");
   preview.id = "agent-rename-name-preview";
-  name.root.querySelector(".form-field-error")!.before(preview);
-  input.setAttribute("aria-describedby", `${input.id}-hint ${preview.id} ${input.id}-error`);
+  const name = formField("Name", input, "Lowercase letters, digits, - and _.", [preview]);
+  // "Will be saved as": a second description, read after the hint.
   shell.add(name.root);
   const save = el("button", "button-filled", "Save"); save.type = "submit";
   shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), save);
@@ -114,7 +125,7 @@ function renameAgent(action: AgentAction) {
 async function restartAgent(action: AgentAction) {
   const opening = openSheet(Desk, "restart", action);
   await confirmedStep(opening,
-    () => confirmAlert("Restart agent?", `Interrupts ${action.title}'s current turn. Its session is preserved and reopened with --resume.`, "Restart agent"),
+    () => confirmActionAlert("Restart agent?", `Interrupts ${action.title}'s current turn. Its session is preserved and reopened with --resume.`, "Restart agent"),
     () => opening.restartAgent(""),
     why => void Desk.alertAgentFailure(`Couldn't restart ${action.title}`, why));
 }
@@ -123,11 +134,11 @@ async function restartAgent(action: AgentAction) {
  * brand action, when_idle true) when the server supports when_idle, "Switch now" and Cancel. */
 async function confirmTopicsSwitch(request: SwitchRequest): Promise<"when_idle" | "now" | "cancel"> {
   if (!request.busy) {
-    return await confirmAlert(switchTitle(request), switchMessage(request), switchAction(request)) ? "when_idle" : "cancel";
+    return await confirmActionAlert(switchTitle(request), switchMessage(request), switchAction(request)) ? "when_idle" : "cancel";
   }
   const choices: { label: string; value: "when_idle" | "now"; primary: boolean }[] = [{ label: "Switch now", value: "now", primary: !request.whenIdleSupported }];
   if (request.whenIdleSupported) choices.push({ label: "Switch when it's done", value: "when_idle", primary: true });
-  return await askAlert({ title: switchTitle(request), message: switchMessage(request), choices, cls: "agent-confirm-lines" }) ?? "cancel";
+  return await askAlert({ title: switchTitle(request), message: switchMessage(request), choices, cls: "agent-action-confirm agent-confirm-lines" }) ?? "cancel";
 }
 
 /** Turn on/off topics (herdrup #788, #793 TopicsSwitch.swift): confirmed first, since the switch
@@ -180,7 +191,7 @@ async function swapSubscription(action: AgentAction) {
   const account = action.account;
   if (!account) { opening.release(); return; }
   await confirmedStep(opening,
-    () => confirmAlert("Swap subscription?",
+    () => confirmActionAlert("Swap subscription?",
       `Switches ${action.title} to ${account.label} and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription.`, "Swap subscription"),
     () => opening.restartAgent(account.id),
     why => void Desk.alertAgentFailure(`Couldn't swap ${action.title}`, why));
@@ -735,8 +746,8 @@ async function switchHarness(action: AgentAction) {
  *  alert dialog, then carried out by Go, whose refusal shows as its failure alert. */
 async function stopOrArchive(action: AgentAction, kind: "stop" | "archive") {
   const c = stopArchiveConfirm(kind, action.title);
-  if (!await confirmAlert(c.title, c.message, c.verb)) return;
-  try { await (kind === "stop" ? Desk.stopAgent(action.paneID) : Desk.archiveAgent(action.paneID)); }
+  if (!await confirmActionAlert(c.title, c.message, c.verb)) return;
+  try { await Desk.runAgentAction(action.paneID, action.origin ?? null, { kind }); }
   catch (error) { void Desk.alertAgentFailure(`Couldn't ${kind} ${action.title}`, errorText(error)); }
 }
 

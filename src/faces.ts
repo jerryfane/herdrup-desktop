@@ -19,21 +19,20 @@ const px = (name: string) => parseFloat(getComputedStyle(document.documentElemen
 
 /** The badge's shape as herdrup draws it (AgentAvatar.glyph): a continuous
  * RoundedRectangle (continuous.ts) filled, then stroked in ground colour
- * centred on the same path, half of it outside. Every badge is round (owner,
- * 2026-11-30: one avatar shape app-wide, the square stopped/offline badge
- * gone): herdrup's literal corner radius 11, which on the 22 pt box is a
- * continuous capsule, not a circle.
+ * centred on the same path, half of it outside. Stopped and offline badges
+ * use the square badge radius; all other states use the rounded radius 11.
  *
  * The SVG overhangs the badge box by BADGE_PAD (whole points, more than half
  * the stroke) on every side, so its origin stays on a device pixel: WebKit
  * snaps an SVG's origin to the pixel grid, and an overhang of exactly half the
  * 2.5 pt stroke put it on a half pixel and moved the whole badge 0.5 px. */
 const BADGE_PAD = 2;
-function badgeShape(): HTMLElement {
+function badgeShape(square: boolean): HTMLElement {
   const size = px("--size-status-badge");
   const stroke = px("--size-status-badge-stroke");
+  const radius = square ? px("--radius-badge-square") : 11;
   const box = size + 2 * BADGE_PAD;
-  const d = continuousPath(size, size, size / 2, BADGE_PAD, BADGE_PAD);
+  const d = continuousPath(size, size, radius, BADGE_PAD, BADGE_PAD);
   const shape = el("span", "shape");
   shape.style.inset = `${-BADGE_PAD}px`;
   shape.innerHTML = `<svg width="${box}" height="${box}" viewBox="0 0 ${box} ${box}"><path class="fill" d="${d}"/><path class="edge" d="${d}" stroke-width="${stroke}"/></svg>`;
@@ -50,7 +49,7 @@ export function badge(kind: string): HTMLElement | null {
   const b = el("div", "badge " + kind);
   b.setAttribute("role", "img");
   b.setAttribute("aria-label", rowStatus(kind));
-  b.append(badgeShape());
+  b.append(badgeShape(kind === "stopped" || kind === "offline"));
   if (name) {
     // The glyph's own layer over the shape (style.css .badge-glyph), filled in when it arrives.
     const glyph = el("span", "badge-glyph");

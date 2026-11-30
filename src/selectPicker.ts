@@ -31,11 +31,14 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
   if (option.disabled || option.selected) return;
   select.value = option.value; sync();
   select.dispatchEvent(new Event("change"));
+  sync();
  };
  const enabled = () => [...select.options].filter((option) => !option.disabled);
 
  const id = `ui-listbox-${++listID}`;
  let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null } | null = null;
+ const typing = { typed: "", typedAt: 0 };
+ const resetTyping = () => { typing.typed = ""; typing.typedAt = 0; };
  const highlight = (item: HTMLElement) => {
   if (!list) return;
   list.highlighted?.removeAttribute("data-highlighted");
@@ -80,6 +83,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
  };
  const close = () => {
   if (!list) return;
+  resetTyping();
   removeEventListener("keydown", keys, true); removeEventListener("pointerdown", dismiss, true); removeEventListener("blur", blur);
   const active = document.activeElement;
   const refocus = !active || active === document.body || list.element.contains(active);
@@ -99,7 +103,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
    if (option) choose(option);
    return;
   }
-  const next = roveKey(list.items, list.highlighted, event, false);
+  const next = roveKey(list.items, list.highlighted, event, typing, false);
   if (next) { handled(); highlight(next); }
  };
  // A press on the button (or the row it labels) closes the list, and its click doesn't open it again.
@@ -117,11 +121,12 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
  const blur = () => close();
 
  trigger.addEventListener("click", open);
+ trigger.addEventListener("blur", resetTyping);
  trigger.addEventListener("keydown", (event) => {
   if (list) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); return; }
   if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.metaKey || event.altKey) return;
-  const next = typeahead(enabled(), select.selectedOptions[0] ?? null, event.key);
+  const next = typeahead(enabled(), select.selectedOptions[0] ?? null, event.key, typing);
   if (next) { event.preventDefault(); choose(next); }
  });
  return trigger;

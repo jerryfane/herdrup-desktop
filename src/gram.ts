@@ -6,6 +6,7 @@
 // (desk_gram*.go); the decisions are in gramModel.ts, gramMention.ts and gramText.ts.
 import { avatarFace } from "./avatars";
 import { barSlot } from "./bars";
+import bubbleTail from "./bubbleTail.svg?raw";
 import { paintShape } from "./continuous";
 import { codeBlock as sharedCodeBlock } from "./codeBlock";
 import { rowTime, separator } from "./gramDates";
@@ -1523,8 +1524,7 @@ function savedBadge(): HTMLElement {
 /** BubbleTail in a 24 x 22 box whose x = 6 is the bubble's edge, mirrored for yours. */
 function tail(mine: boolean): HTMLElement {
   const t = el("span", "gtail " + (mine ? "out" : "in"));
-  t.innerHTML =
-    `<svg width="24" height="22" viewBox="0 0 24 22"><path d="M6 0L6 12C6 16.8 3.8 20.3 0 22C7 22.7 14 22.3 24 22L24 0Z"/></svg>`;
+  t.innerHTML = bubbleTail;
   return t;
 }
 
@@ -1739,6 +1739,7 @@ function renderComposer() {
   const key = list ? `${list.start}:${list.query}` : "";
   if (key !== mentionKey) {
     mentionKey = key;
+    mentionDismissed = null;
     mentionIndex = 0;
   }
   // An @ query opens the list, an empty one when nothing matches, until Esc dismisses it.
@@ -2102,6 +2103,7 @@ export function showGram(on: boolean) {
   if (!on) dictation?.stop();
   page.hidden = !on;
   side.hidden = !on;
+  if (!on) prompts?.hide();
   void (guest ? Desk.guestGramSetVisible(on) : Desk.gramSetVisible(on));
   if (on) {
     landed = false;
