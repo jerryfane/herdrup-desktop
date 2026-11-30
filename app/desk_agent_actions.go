@@ -319,7 +319,7 @@ func paneMenu(o PaneMenuOptions, owner, canEditAvatar, muted bool) []menuEntry {
 func (d *Desk) AgentMenu(ctx context.Context, paneID string) bool {
 	d.mu.Lock()
 	l := d.link
-	if l == nil || l.guest != nil || l.ctx == nil {
+	if l == nil || l.guest != nil || l.lifetime() == nil {
 		d.mu.Unlock()
 		return false
 	}
@@ -369,7 +369,7 @@ func (d *Desk) chooseAgentAction(l *link, a AgentAction) {
 		return
 	}
 	go func() {
-		if err := run(l.ctx, a.PaneID); err != nil && l.ctx.Err() == nil {
+		if err := run(l.lifetime(), a.PaneID); err != nil && l.lifetime().Err() == nil {
 			d.AlertAgentFailure("Couldn't "+a.Kind+" "+a.Title, err.Error())
 		}
 	}()
@@ -387,8 +387,8 @@ func (d *Desk) choosePaneAction(l *link, p PaneAction) {
 		}
 	case "close":
 		go func() {
-			if err := d.StopAgent(l.ctx, p.PaneID); err != nil {
-				if l.ctx.Err() == nil {
+			if err := d.StopAgent(l.lifetime(), p.PaneID); err != nil {
+				if l.lifetime().Err() == nil {
 					d.AlertAgentFailure("Couldn't close "+d.agentTitle(l, p.PaneID), err.Error())
 				}
 				return
@@ -431,7 +431,7 @@ func (d *Desk) agentLink(paneID string) (*engine.Client, herdrapi.AgentInfo, con
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.ctx == nil {
+	if l == nil || l.lifetime() == nil {
 		return nil, info, nil, errors.New("not connected")
 	}
 	if l.guest != nil {
@@ -447,7 +447,7 @@ func (d *Desk) agentLink(paneID string) (*engine.Client, herdrapi.AgentInfo, con
 	if i := slices.IndexFunc(l.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID }); i >= 0 {
 		info = l.agents[i]
 	}
-	return client, info, l.ctx, nil
+	return client, info, l.lifetime(), nil
 }
 
 // StopAgent closes the agent's pane: herdrup's Stop agent and Close agent
@@ -494,7 +494,7 @@ func (d *Desk) RenameAgent(ctx context.Context, paneID, name string) (string, er
 	res, err := client.AgentRename(ctx, paneID, saved)
 	d.mu.Lock()
 	var g *groupsStore
-	if d.link != nil && d.link.ctx == lifetime {
+	if d.link != nil && d.link.lifetime() == lifetime {
 		g = d.link.groups
 	}
 	d.mu.Unlock()
@@ -676,7 +676,7 @@ func (d *Desk) TransferAccounts(ctx context.Context) (string, error) {
 		return "", err
 	}
 	d.mu.Lock()
-	lifetime := at.link.ctx
+	lifetime := at.link.lifetime()
 	d.mu.Unlock()
 	if lifetime == nil {
 		return "", errors.New("not connected")

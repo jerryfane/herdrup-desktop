@@ -403,10 +403,10 @@ func (d *Desk) NameFolder(n FolderNaming, text string) {
 	}
 	switch n.Kind {
 	case "new":
-		g.createFolder(l.ctx, text, n.Member)
+		g.createFolder(l.lifetime(), text, n.Member)
 	case "rename":
 		if name := herdr.FolderName(text); name != "" {
-			g.apply(l.ctx, herdr.Edit{Kind: herdr.EditRenameFolder, Folder: n.Folder, Text: name})
+			g.apply(l.lifetime(), herdr.Edit{Kind: herdr.EditRenameFolder, Folder: n.Folder, Text: name})
 		}
 	}
 }
@@ -503,7 +503,7 @@ func folderMenu(g *herdr.Groups, id string) []menuEntry {
 func (d *Desk) choose(l *link, g *groupsStore, e menuEntry) {
 	switch {
 	case e.Edit != nil:
-		g.apply(l.ctx, *e.Edit)
+		g.apply(l.lifetime(), *e.Edit)
 	case e.Naming != nil:
 		_ = FolderNamingRequested.Broadcast(*e.Naming)
 	case e.Action != nil:

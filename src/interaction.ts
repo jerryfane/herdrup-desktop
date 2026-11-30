@@ -46,7 +46,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { isMine, previousMine, promptSpot, type LoggedPrompt } from "./chatJumpMine";
+import { isMine, previousMine, PromptSeeker, type LoggedPrompt } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -259,22 +259,15 @@ export function interactionBoard(board: BoardUpdate | null) {
   }
  }
 }
-/** The prompt Open on a prompt history row asked the agent's page to show (askPrompt), by the
- *  agent's target; taken by the next selectInteraction of that agent, dropped by one of another. */
-let askedPrompt: { key: string; prompt: LoggedPrompt } | null = null;
-/** Prompt history's Open (promptLog.ts, through main.ts openAgent): the agent's page, once it is
- *  selected, shows Chat at `prompt` (Detail.revealPrompt). */
-export function askPrompt(target: AgentTarget, prompt: LoggedPrompt) {
- askedPrompt = { key: JSON.stringify(target), prompt };
-}
-export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false) {
- const key = JSON.stringify(target);
- if (askedPrompt?.key !== key) askedPrompt = null;
- if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === key) {
+/** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
+ *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt). */
+export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: LoggedPrompt) {
+ if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
   root.hidden = false;
-  // Shown already: its chat is not read again, only scrolled to an asked prompt.
+  // Shown already: its chat is not read again, only scrolled to the prompt.
+  const shown = current;
   await opening;
-  revealAskedPrompt();
+  if (prompt) revealPromptOn(shown, prompt);
   return;
  }
  closeInteraction();
@@ -284,14 +277,11 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
  selectionChanged?.(target);
  opening = opening.then(async () => { if (!next.disposed) await next.open(); });
  await opening;
- revealAskedPrompt();
+ if (prompt) revealPromptOn(next, prompt);
 }
-/** The asked prompt, once the page of its agent is open (an agent's, not a plain terminal's). */
-function revealAskedPrompt() {
- const asked = askedPrompt;
- if (!asked || !current || current.disposed || current.plainTerminal || JSON.stringify(current.target) !== asked.key) return;
- askedPrompt = null;
- void current.revealPrompt(asked.prompt);
+/** The selected page shows Chat at prompt, unless another page replaced it meanwhile. */
+function revealPromptOn(page: Detail, prompt: LoggedPrompt) {
+ if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt);
 }
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
@@ -302,12 +292,10 @@ export function savedTerminalChanged(target: AgentTarget, label: string | null) 
 /** How soon after herdr ended a stream another end shows as an error instead of reconnecting. */
 const STREAM_RECONNECT_MS = 30_000;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
- *  and shows the chat's tail. */
+ *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** Chat reads prompt history's Open waits for: the first (a page opened on it reads its chat
- *  only now), and the prompt to arrive in the transcript. */
-const PROMPT_READS = 3;
-/** The longest a wait for a chat read lasts (Detail.chatRead): a paused share reads nothing. */
+/** The longest prompt history's Open waits for a chat read before it looks again (PromptSeeker):
+ *  a paused share reads nothing. */
 const CHAT_READ_WAIT_MS = 15_000;
 class Detail {
  readonly token = crypto.randomUUID();
@@ -995,7 +983,7 @@ class Detail {
  }
  toggleFind(open = !this.findOpen) {
   // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2).
-  if (open !== this.findOpen) this.findGeneration++;
+  if (open !== this.findOpen) { this.findGeneration++; if (open) this.promptSeek.cancel(); }
   this.findOpen = open;
   this.findBar.hidden = !open; this.titleBlock.hidden = open;
   this.findToggle?.setAttribute("aria-pressed", String(open));
@@ -1108,27 +1096,30 @@ class Detail {
    }
   } finally { this.mineBusy = false; this.updateChatJump(); }
  }
+ /** Prompt history's Open: its search for the logged prompt in this page's chat. */
+ private readonly promptSeek = new PromptSeeker(PROMPT_PAGES, CHAT_READ_WAIT_MS);
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
-  *  choose it), glided to the prompt the row logged (promptSpot), loading older pages as the up
-  *  arrow does until the loaded history reaches it or PROMPT_PAGES were read; a prompt the
-  *  transcript does not show (yet) leaves the chat at its tail. A chat already shown is not read
-  *  again for it, only scrolled; an agent without Chat stays on its terminal. */
- async revealPrompt(prompt: LoggedPrompt) {
-  if (this.disposed || !this.chatAvailable) return;
-  if (this.mode !== "chat") await this.chooseMode("chat");
-  if (this.findOpen) this.toggleFind(false);
-  const generation = this.generation;
-  const stale = () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen;
-  let pages = 0, reads = 0;
-  for (;;) {
-   if (stale()) return;
-   const spot = this.chat ? promptSpot(this.entries, prompt, this.paging && pages < PROMPT_PAGES) : { kind: "newer" as const };
-   if (spot.kind === "found") { this.glideToPrompt(spot.id); return; }
-   if (spot.kind === "older") { pages++; if (await this.loadEarlier(generation)) continue; }
-   else if (spot.kind === "newer" && reads < PROMPT_READS) { reads++; await this.chatRead(); continue; }
-   break;
-  }
-  if (!stale()) this.glideChatToLatest();
+  *  choose it), glided to the prompt the row logged (PromptSeeker, promptSpot), loading older
+  *  pages as the up arrow does; a prompt the transcript does not show (yet) leaves the chat at
+  *  its tail, where it is still looked for at each read. A chat already shown is not read again
+  *  for it, only scrolled; an agent without Chat stays on its terminal. */
+ revealPrompt(prompt: LoggedPrompt): Promise<void> {
+  if (this.disposed || !this.chatAvailable) return Promise.resolve();
+  let generation = this.generation;
+  return this.promptSeek.seek({
+   prepare: async () => {
+    if (this.mode !== "chat") await this.chooseMode("chat");
+    if (this.findOpen) this.toggleFind(false);
+    generation = this.generation;
+   },
+   entries: () => this.chat ? this.entries : null,
+   hasOlder: () => !!this.oldestCursor,
+   loadOlder: () => this.loadEarlier(generation),
+   stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
+   following: () => this.chatFollowing,
+   showTail: () => this.glideChatToLatest(),
+   show: id => this.glideToPrompt(id),
+  }, prompt);
  }
  /** Draws the window down to row `id` when it is above it, glides it to the top of the view with
   *  the up arrow's margin, and outlines it for a moment (.found). */
@@ -1139,15 +1130,6 @@ class Detail {
   if (!node) return;
   this.glideChatTo(this.chatTop(node) - 12);
   node.classList.remove("found"); void node.offsetWidth; node.classList.add("found");
- }
- /** Waits for a chat read to settle (chatRead). */
- private chatReads: (() => void)[] = [];
- /** Resolves once the chat's next read settles (it landed, failed or was superseded), or after
-  *  CHAT_READ_WAIT_MS when none does (a paused share, or Chat left meanwhile). */
- private chatRead(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  this.chatReads.push(resolve); setTimeout(resolve, CHAT_READ_WAIT_MS);
-  return promise;
  }
  /** Glides the chat up to `top` like the down arrow's glide (Reduce Motion jumps): from more
   *  than two screens away it first snaps to one screen below the target. */
@@ -1221,7 +1203,7 @@ class Detail {
   this.messageMenu = null;
  }
  stopSurface() {
-  closeWriter(); this.generation++;
+  closeWriter(); this.generation++; this.promptSeek.cancel();
   clearInterval(this.statusTimer);
   this.dismissChatSheets();
   this.editor?.dispose(); this.editor = null;
@@ -1290,6 +1272,7 @@ class Detail {
  async switchMode(mode: ChatMode) {
   const generation = this.generation;
   this.prediction?.reset();
+  if (mode !== "chat") this.promptSeek.cancel();
   this.mode = mode; this.status.textContent = "";
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
@@ -1754,7 +1737,8 @@ class Detail {
   }
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
-   for (const settle of this.chatReads.splice(0)) settle();
+   // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
+   if (!this.disposed && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) this.promptSeek.readSettled();
    if (!this.disposed && !this.guestPaused && this.mode === "chat" && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) {
     const delay = chatPollDelay({ guest: !!this.view?.guest, working: !!this.chat?.working, sendPending: !!this.sendFollow, followUntil: this.sendFollow?.until ?? 0, now: Date.now() });
     this.refreshTimer = window.setTimeout(() => { void this.refreshChat(generation); }, delay);

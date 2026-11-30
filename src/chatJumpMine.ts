@@ -19,35 +19,39 @@ export function previousMine(rows: { id: string; top: number }[], viewTop: numbe
   return null;
 }
 
-/** How far a transcript prompt's stamp may lie before its log entry's creation (herdr logs a
- *  terminal prompt once it detects it; prompt_log.rs TERMINAL_TEXT_MATCH_WINDOW_MS), and, for a
+/** How far a transcript prompt's stamp may lie before its log entry's creation when herdr logged
+ *  it on detecting it in the terminal (prompt_log.rs TERMINAL_TEXT_MATCH_WINDOW_MS), and, for a
  *  logged prompt without text, after it. */
 export const PROMPT_STAMP_SLOP_MS = 60_000;
 
 /** Where a logged prompt is in the chat's loaded transcript: older pages to load first, the
  *  loaded entries not reaching back to where its stamp may lie ("older"); its user entry
- *  ("found"); not yet in it, the loaded tail ending before the prompt was sent ("newer": a read
- *  may bring it); else nowhere ("none"). */
-export type PromptSpot = { kind: "found"; id: string } | { kind: "newer" } | { kind: "older" } | { kind: "none" };
+ *  ("found"); else not in it (yet: a queued prompt enters it when the agent takes it). */
+export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by. */
-export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms">;
+export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
 
 /** The transcript user entry a prompt history entry logged. The transcript carries no prompt log
- *  id, so it goes by text: the same text once whitespace runs are collapsed, or text that starts
- *  with the logged text when herdr truncated it (4 KiB). Of those, the first stamped at or after
- *  the entry's creation (less PROMPT_STAMP_SLOP_MS): a prompt sent while the agent worked lands
- *  when the agent takes it, and an older prompt with the same words is another. So it is chosen
- *  only once the loaded entries reach back that far (or nothing older is left): a later prompt
- *  with the same words is not it either. A logged prompt with no text yet (a terminal prompt
- *  herdr has not resolved) is the user entry stamped nearest its creation, within
- *  PROMPT_STAMP_SLOP_MS either way. Unstamped entries (ts_ms 0) are never it. */
+ *  id, so it goes by author and text: not the other author's (an entry naming the owner is not a
+ *  guest's prompt, one naming a guest not the owner's), the same text once whitespace runs are
+ *  collapsed, or text that starts with the logged text when herdr truncated it (4 KiB). Of those,
+ *  the first stamped at or after the entry's creation: herdr logs a chat prompt as it sends it,
+ *  and a prompt sent while the agent worked lands when the agent takes it; an older prompt with
+ *  the same words is another. Only a terminal prompt, which herdr logs once it detects it, may be
+ *  stamped up to PROMPT_STAMP_SLOP_MS before. So it is chosen only once the loaded entries reach
+ *  back that far (or nothing older is left): a later prompt with the same words is not it either.
+ *  A logged prompt with no text yet (a terminal prompt herdr has not resolved) is the user entry
+ *  stamped nearest its creation, within PROMPT_STAMP_SLOP_MS either way. Unstamped entries
+ *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not. */
 export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): PromptSpot {
   const created = prompt.created_unix_ms, text = (prompt.text ?? "").replace(/\s+/g, " ").trim();
-  let best: Entry | null = null, oldest = Infinity, newest = -Infinity;
+  const from = prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created;
+  const other = prompt.author === "guest" ? "owner" : "guest";
+  let best: Entry | null = null, oldest = Infinity;
   for (const entry of entries) {
     if (entry.ts_ms <= 0) continue;
-    oldest = Math.min(oldest, entry.ts_ms); newest = Math.max(newest, entry.ts_ms);
-    if (entry.kind !== "user" || entry.ts_ms < created - PROMPT_STAMP_SLOP_MS) continue;
+    oldest = Math.min(oldest, entry.ts_ms);
+    if (entry.kind !== "user" || entry.author === other || entry.ts_ms < from) continue;
     if (text) {
       const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
       if (!(prompt.text_truncated ? said.startsWith(text) : said === text)) continue;
@@ -57,8 +61,90 @@ export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasO
       if (off <= PROMPT_STAMP_SLOP_MS && (!best || off < Math.abs(best.ts_ms - created))) best = entry;
     }
   }
-  if (hasOlder && oldest > created - PROMPT_STAMP_SLOP_MS) return { kind: "older" };
-  if (best) return { kind: "found", id: best.id };
-  if (newest < created) return { kind: "newer" };
-  return { kind: "none" };
+  if (hasOlder && oldest > from) return { kind: "older" };
+  return best ? { kind: "found", id: best.id } : { kind: "absent" };
+}
+
+/** The agent page's chat a PromptSeeker searches (interaction.ts Detail). */
+export interface PromptChat {
+  /** Shows the chat to search (Chat, Find closed). */
+  prepare(): Promise<void>;
+  /** The loaded transcript; null before the chat's first read. */
+  entries(): readonly Entry[] | null;
+  /** Whether history older than the loaded entries exists, whether or not it can be read now. */
+  hasOlder(): boolean;
+  /** Loads the next older page; true when it did. */
+  loadOlder(): Promise<boolean>;
+  /** The chat a search began on is gone (closed, another surface, Terminal or Topics, Find). */
+  stale(): boolean;
+  /** The chat still follows its tail. */
+  following(): boolean;
+  /** Glides to the tail; to the prompt's user entry, outlined. */
+  showTail(): void;
+  show(id: string): void;
+}
+
+/** Prompt history's Open on one agent page: one search at a time for the logged prompt in the
+ *  chat. A later search, or cancel (the chat left: closed, Terminal, Find), ends the one before
+ *  wherever it waits, and it then moves nothing. It loads older pages until the loaded history
+ *  reaches back to where the prompt may lie: within `pages` older reads, else it shows the tail,
+ *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
+ *  searched may be a repeat. A prompt not in the transcript yet stays sought at the tail, through
+ *  every chat read, until it enters (a queued prompt, when the agent takes it) or the search ends:
+ *  cancelled, or the reader scrolls away from the tail. */
+export class PromptSeeker {
+  private search = 0;
+  /** The current search's wait for the chat's next read (readSettled), or `readWaitMs`. */
+  private read: { done: () => void; timer: ReturnType<typeof setTimeout> } | null = null;
+  constructor(private readonly pages: number, private readonly readWaitMs: number) {}
+
+  async seek(chat: PromptChat, prompt: LoggedPrompt): Promise<void> {
+    this.cancel();
+    const search = this.search, ended = () => search !== this.search || chat.stale();
+    await chat.prepare();
+    let pages = 0, waiting = false;
+    for (;;) {
+      if (ended() || (waiting && !chat.following())) return;
+      const entries = chat.entries();
+      const spot = entries ? promptSpot(entries, prompt, chat.hasOlder()) : { kind: "absent" as const };
+      if (spot.kind === "found") { chat.show(spot.id); return; }
+      if (spot.kind === "older") {
+        if (pages < this.pages) {
+          pages++;
+          if (await chat.loadOlder()) continue;
+          if (ended()) return;
+        }
+        chat.showTail();
+        return;
+      }
+      if (entries && !waiting) { waiting = true; chat.showTail(); }
+      await this.nextRead();
+    }
+  }
+
+  /** Ends the current search. */
+  cancel() {
+    this.search++;
+    this.settle();
+  }
+
+  /** A chat read that is still the chat's current one settled (landed or failed). */
+  readSettled() {
+    this.settle();
+  }
+
+  private nextRead(): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const read = { done: resolve, timer: setTimeout(() => { if (this.read === read) this.read = null; resolve(); }, this.readWaitMs) };
+    this.read = read;
+    return promise;
+  }
+
+  private settle() {
+    const read = this.read;
+    if (!read) return;
+    this.read = null;
+    clearTimeout(read.timer);
+    read.done();
+  }
 }

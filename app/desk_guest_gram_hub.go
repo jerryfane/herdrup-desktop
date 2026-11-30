@@ -173,7 +173,7 @@ func (h *guestGramHub) sync() {
 		access := access
 		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) })
 		ctx, cancel := context.WithCancel(h.ctx)
-		l := &link{id: "guest-gram:" + id, guest: transport, guestClient: engine.New(transport), access: &access, ctx: ctx, cancelGram: cancel}
+		l := &link{id: "guest-gram:" + id, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
 		h.links[id] = l
 		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget}
@@ -211,7 +211,7 @@ func (h *guestGramHub) sync() {
 // grant is dropped.
 func (h *guestGramHub) run(l *link) {
 	d := h.d
-	ctx := l.ctx
+	ctx := l.guestCtx
 	defer l.guest.Close()
 	stop := context.AfterFunc(ctx, func() { _ = l.guest.Close() })
 	defer stop()

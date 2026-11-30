@@ -10,7 +10,7 @@ import { initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { askPrompt, initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction } from "./interaction";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
@@ -127,7 +127,9 @@ function placeOwnerDetail(showConnect: boolean) {
   else if (tab === "gram") placeDetail("bars");
   else placeDetail(settingsPushed ? "page" : "", settingsPushed);
 }
-let pendingAgent: AgentTarget | null = null;
+/** The agent to open once its board is listed, with the prompt to show it at when prompt
+ *  history's Open asked for one (promptLog.ts; interaction.ts selectInteraction). */
+let pendingAgent: { target: AgentTarget; prompt?: LoggedPrompt } | null = null;
 let selectedAgent: AgentTarget | null = null;
 let activationVersion = 0;
 let activationWork = Promise.resolve();
@@ -713,15 +715,10 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
 }
 events.appUpdateOpen.on(showAppUpdates);
 
-/** Prompt history's Open (promptLog.ts): the agent's page, showing Chat at the row's prompt
- *  once it is selected (interaction.ts askPrompt). */
-function openPrompt(target: AgentTarget, prompt: LoggedPrompt) {
-  askPrompt(target, prompt);
-  openAgent(target);
-}
-
-function openAgent(target: AgentTarget) {
-  pendingAgent = target;
+/** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
+ *  page then shows in Chat (revealPendingAgent). */
+function openAgent(target: AgentTarget, prompt?: LoggedPrompt) {
+  pendingAgent = { target, prompt };
   const version = ++activationVersion;
   if (!pageReady) return;
   tab = "agents";
@@ -758,8 +755,9 @@ function openAgent(target: AgentTarget) {
 }
 
 function revealPendingAgent() {
-  const target = pendingAgent;
-  if (!pageReady || !target || !board?.listedAt || tab !== "agents") return;
+  const pending = pendingAgent;
+  if (!pageReady || !pending || !board?.listedAt || tab !== "agents") return;
+  const target = pending.target;
   const session = board.session === "default" ? "" : board.session;
   if (board.machineID !== target.machineID || session !== target.session) return;
   const row = rowsEl.querySelector<HTMLElement>(`:is(.row, .archived)[data-id="${CSS.escape(target.paneID)}"]`);
@@ -780,7 +778,7 @@ function revealPendingAgent() {
   if (!element) return;
   element.scrollIntoView({ block: "nearest" });
   pendingAgent = null;
-  void selectInteraction(target).then(render);
+  void selectInteraction(target, undefined, false, pending.prompt).then(render);
   void Desk.agentOpened(target).catch(() => undefined);
 }
 
@@ -877,7 +875,7 @@ async function init(rendered: () => void) {
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar
   // yet, and the account avatar still opens the share's Settings (#270).
   settings = initSettings($("sidebar"), $("detail"), symbol, hosts.reconnect, hosts.access, () => { if ((shareShown(state) ? guestTab : tab) === "settings" && compactQuery.matches) { settingsPushed = true; render(); } }, setAccountSignedIn);
-  initPromptLog(openPrompt);
+  initPromptLog(openAgent);
   startupStep("gram");
   await initGram(
     {
@@ -946,9 +944,9 @@ async function init(rendered: () => void) {
   if (parts.appUpdates) void Desk.appUpdatesPending().then((pending) => { if (pending) showAppUpdates(); }).catch(() => {});
   const version = activationVersion;
   const retained = await Desk.pendingAgent();
-  if (version === activationVersion) pendingAgent = retained;
+  if (version === activationVersion) pendingAgent = retained ? { target: retained } : null;
   pageReady = true;
-  if (pendingAgent) openAgent(pendingAgent);
+  if (pendingAgent) openAgent(pendingAgent.target, pendingAgent.prompt);
 }
 
 // Reference mode hook for the parity harness (refshot.go): tells it when

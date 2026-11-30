@@ -177,25 +177,39 @@ export const AUTO_PAGES = 5;
  *  missingFeature), and why an older page failed, when one did. */
 export interface PromptLogPages { page: PromptLogPage; pages: number; error?: string }
 
+/** How many times a read starts over from the newest page when the log changed under it. */
+const READ_RESTARTS = 2;
+
 /** One machine's log read page by page from the newest: at least pages pages, and on (to
- *  AUTO_PAGES) while the entries hold fewer open prompts or unread replies than herdr counts. An
- *  older page herdr refuses, or whose read fails, ends the read with the pages before it (pages:
- *  how many), and why. */
+ *  AUTO_PAGES) while the entries hold fewer open prompts or unread replies than herdr counts. Its
+ *  rows and counts are all of one revision: a page of a later one (the log changed between two
+ *  reads, a Mark read say) starts the read over from the newest page, READ_RESTARTS times, and
+ *  then ends it with the pages before it, as an older page herdr refuses, or whose read fails,
+ *  does (pages: how many), with why. A row of an older revision would count a reply read since as
+ *  unread, or the newer count would take in a reply its rows leave out. */
 export async function readLog(read: (before: string) => Promise<PromptLogPage>, pages: number): Promise<PromptLogPages> {
   let page = await read("");
   if (page.error || page.missingFeature) return { page, pages: 0 };
-  const entries = [...(page.entries ?? [])], seen = new Set(entries.map(entry => entry.id));
-  let count = 1;
-  for (; page.nextBeforeID && (count < pages || (count < AUTO_PAGES && !holdsCounted(entries, page))); count++) {
-    let next: PromptLogPage;
-    try { next = await read(page.nextBeforeID); }
+  for (let restarts = 0; ; restarts++) {
+    const revision = page.revision, entries = [...(page.entries ?? [])], seen = new Set(entries.map(entry => entry.id));
+    let count = 1, changed = false;
+    for (; page.nextBeforeID && (count < pages || (count < AUTO_PAGES && !holdsCounted(entries, page))); count++) {
+      let next: PromptLogPage;
+      try { next = await read(page.nextBeforeID); }
+      catch (error) { return { page: { ...page, entries }, pages: count, error: errorText(error) }; }
+      if (next.error) return { page: { ...page, entries }, pages: count, error: next.error };
+      if (next.revision !== revision) { changed = true; break; }
+      // One revision's pages never repeat a row; a herdr without revisions may.
+      for (const entry of next.entries ?? []) if (!seen.has(entry.id)) { seen.add(entry.id); entries.push(entry); }
+      page = next;
+    }
+    if (!changed || restarts === READ_RESTARTS) return { page: { ...page, entries }, pages: count };
+    let newest: PromptLogPage;
+    try { newest = await read(""); }
     catch (error) { return { page: { ...page, entries }, pages: count, error: errorText(error) }; }
-    if (next.error) return { page: { ...page, entries }, pages: count, error: next.error };
-    // A prompt added between two pages moves the older ones down: one may come twice.
-    for (const entry of next.entries ?? []) if (!seen.has(entry.id)) { seen.add(entry.id); entries.push(entry); }
-    page = next;
+    if (newest.error || newest.missingFeature) return { page: { ...page, entries }, pages: count, error: newest.error };
+    page = newest;
   }
-  return { page: { ...page, entries }, pages: count };
 }
 
 function holdsCounted(entries: PromptLogListEntry[], counts: Pick<PromptLogPage, "open" | "unread">): boolean {
@@ -277,7 +291,7 @@ export function settleMarks(marks: PromptLogMark[], merge: Pick<PromptLogMerge, 
 
 /** The batches with mark's replies read. herdr's unread count is lowered by those the batch still
  *  shows unread (herdr never unmarks a reply: one shown read is off the count already), and never
- *  below the unread replies still shown, which pages read at different revisions can leave it. */
+ *  below the unread replies still shown. */
 export function markReadLocally(batches: Map<string, PromptLogBatch>, { alias, ids }: PromptLogMark): Map<string, PromptLogBatch> {
   const batch = batches.get(alias);
   if (!batch) return batches;
@@ -316,14 +330,11 @@ export class PromptLogClocks<T extends object> {
   }
 }
 
-/** What "Mark all read" sends to each machine with an unread reply shown: the shown unread
- *  replies' ids, sent as `all: true` when guests' prompts are included (else `all` would also mark
- *  the hidden guests' ones read). Either way only those show read here. */
-export function markAllTargets(batches: Map<string, PromptLogBatch>, includeGuests: boolean): PromptLogMark[] {
-  const marks: PromptLogMark[] = [];
-  for (const [alias, batch] of batches) {
-    const ids = batch.entries.filter(entry => canMarkRead(entry) && (includeGuests || entry.author !== "guest")).map(entry => entry.id);
-    if (ids.length) marks.push({ alias, ids, all: includeGuests });
-  }
-  return marks;
+/** What a Mark read sends for items to each of their machines: their ids, and `all: true` when
+ *  all (Mark all read on the replies shown with guests' prompts included; without them, `all`
+ *  would also mark the hidden guests' replies read). Either way only those items show read here. */
+export function markTargets(items: readonly PromptLogItem[], all: boolean): PromptLogMark[] {
+  const byMachine = new Map<string, string[]>();
+  for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
+  return Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all }));
 }
