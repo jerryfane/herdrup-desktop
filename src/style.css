@@ -139,7 +139,8 @@ html, body {
   flex-direction: column;
 }
 
-/* SectionTopBar: a 44 pt row 6 pt down a 50 pt bar, 16 pt sides, 8 below. */
+/* SectionTopBar: a 44 pt row 6 pt down a 50 pt bar, 16 pt sides, 8 below.
+   Laid out as [back][title flex:1, centred in the free space][actions]. */
 .topbar {
   flex: none;
   height: var(--size-top-bar);
@@ -152,17 +153,18 @@ html, body {
   right: 0;
   top: var(--space-stack-small);
   height: var(--size-top-bar-row);
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
 }
 .capsule {
-  position: absolute;
-  top: 0;
+  position: relative;
+  flex: none;
   height: 100%;
   display: flex;
   padding: 0 var(--space-stack-tight);
   /* Background: a continuous Capsule() in surfaceRaised (paintShape). */
 }
-#bar-leading { left: 0; }
-#bar-actions { right: 0; }
 .slot {
   width: 40px;
   height: 100%;
@@ -172,13 +174,21 @@ html, body {
   color: var(--color-text);
 }
 .bar-title {
-  position: absolute;
-  top: 0;
+  flex: 1;
+  min-width: 0;
   height: 100%;
   display: flex;
   align-items: center;
+  justify-content: center;
+  overflow: hidden;
   color: var(--color-text);
   font: var(--text-bar-title-weight) var(--text-bar-title-size) var(--text-bar-title-font);
+  white-space: nowrap;
+}
+.bar-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

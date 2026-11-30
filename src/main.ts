@@ -27,7 +27,7 @@ import { initWebAccess } from "./webAccess";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, spinnerSVG } from "./faces";
-import { barSlot, commitTabBar, commitTopBar, placeTitle, tabNode } from "./bars";
+import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
 import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
@@ -552,7 +552,6 @@ function drawField() {
 }
 
 onTextSizeChanged(() => {
-  placeTitle();
   void placeInitials(document);
   if (!field.hidden) drawField();
 });
@@ -778,7 +777,6 @@ function revealPendingAgent() {
 }
 
 window.addEventListener("resize", () => {
-  placeTitle();
   drawField();
 });
 
@@ -837,7 +835,7 @@ async function init(rendered: () => void) {
     symbol,
   });
   startupStep("sidebar rail");
-  rail = await initSidebarRail($("sidebar"), selectTab, () => { placeTitle(); if (!field.hidden) drawField(); void renderRows(); }, symbol, compactQuery);
+  rail = await initSidebarRail($("sidebar"), selectTab, () => { if (!field.hidden) drawField(); void renderRows(); }, symbol, compactQuery);
   // The back button of a Settings page in the phone layout (placeDetail): to the index.
   compactBack = el("button", "compact-back-button");
   compactBack.type = "button"; compactBack.hidden = true;
@@ -924,7 +922,6 @@ async function init(rendered: () => void) {
   board = b ?? null;
   startupStep("fonts");
   await Promise.all([loadGlyphFieldFonts(cssVar("--font-machine")), document.fonts.ready]);
-  placeTitle();
   drawField();
   showHostScreen();
   rendered();

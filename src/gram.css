@@ -25,6 +25,7 @@
 /* ---- Sidebar ---- */
 .bar-title { gap: var(--space-stack-small); }
 .gcount {
+  flex: none;
   font: 600 11px/var(--leading-machine) var(--font-machine);
   color: var(--color-ground);
   background: var(--status-waiting);
