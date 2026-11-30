@@ -13,7 +13,7 @@ import type { WebAccessLength, WebAccessMachine } from "./mygo";
 import { errorText } from "./errors";
 import { symbolNow } from "./symbol";
 import { webGuest } from "./platform";
-import { showToast } from "./notices";
+import { noticeRegion } from "./notices";
 import { codeField } from "./codeField";
 import { showPairSheet } from "./pairApproval";
 import { pairNotice } from "./pairApprovalModel";
@@ -219,29 +219,36 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
  schedule();
 
  /** A request that came while the user was typing: a modal sheet would take the keys mid-word
-  *  (its code field kept four of them, #464), so a toast among the window's notices (notices.ts)
-  *  says so instead, taking no focus. Review opens the sheet, and so does a pause in typing that
-  *  still holds once the sheet is ready to open (#474). On desktop this notice is how a pair
-  *  request arrives while the app is open (no OS notification). */
+  * (its code field kept four of them, #464), so a notice without Dismiss says so without
+  * taking focus. Review opens the sheet, and so does a pause in typing that still holds once
+  * the sheet is ready to open (#474). */
  function notify(id: string, text: string, sheet: (machines: readonly WebAccessMachine[]) => Promise<void>): void {
   open = id;
-  let reviewed = false, fetching = false;
-  const notice = showToast({ title: text, tone: "waiting", duration: null, className: "web-access-notice",
-   action: { label: "Review", run: () => { reviewed = true; cancel(); show(); } } });
+  const notice = el("div", "toast web-access-notice");
+  notice.setAttribute("role", "status");
+  notice.tabIndex = 0;
+  const mark = el("span", "toast-dot"); mark.setAttribute("aria-hidden", "true"); mark.dataset.tone = "waiting";
+  const body = el("div", "toast-body");
+  body.append(el("span", "toast-title", text));
+  const review = el("button", "button-text", "Review"); review.type = "button";
+  notice.append(mark, body, review);
+  noticeRegion().append(notice);
   let cancel = () => {};
   const pause = () => clock.now() - typedAt;
   // The notice stays until the sheet opens. Typing may resume while the machines come: then,
   // unless Review asked for the sheet, the notice waits for the next pause.
+  let reviewed = false, fetching = false;
   const present = async () => {
    if (fetching) return;
    fetching = true;
    const machines = await machinesNow();
    fetching = false;
    if (!reviewed && pause() < TYPING_PAUSE_MS) { wait(TYPING_PAUSE_MS - pause()); return; }
-   notice.dismiss();
+   notice.remove();
    await sheet(machines);
   };
   const show = () => { present().catch(() => { /* as a look's: the next look tries again */ }); };
+  review.onclick = () => { reviewed = true; cancel(); show(); };
   // The first look comes a full pause after the notice; a later one a full pause after the last key.
   const wait = (ms: number) => {
    cancel = clock.after(ms, () => {

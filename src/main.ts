@@ -7,7 +7,7 @@ import { searchField as wireSearch } from "./searchField";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
-import { initAgentActions } from "./agentActions";
+import { closeAgentActionDialogs, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
@@ -673,7 +673,9 @@ events.stateChanged.on((s) => {
   const writesChanged = ownerWrites(s) !== ownerWrites(state);
   // Another connection (a share, or a web owner's machine switched): its own tab, and the last
   // connection's agents must not show as this one's until its first list (boardAfter).
-  if (connectionChanged(state, s)) guestTab = "agents";
+  const changedConnection = connectionChanged(state, s);
+  if (changedConnection) guestTab = "agents";
+  if (changedConnection || s.machine !== state.machine || s.phase !== "connected") closeAgentActionDialogs();
   const staleShares = sharedListStale(state, s);
   board = boardAfter(state, s, board);
   state = s;
@@ -684,6 +686,7 @@ events.stateChanged.on((s) => {
   render();
 });
 events.boardChanged.on((b) => {
+  if (board && (board.machineID !== b.machineID || board.session !== b.session)) closeAgentActionDialogs();
   boardShown(b.session);
   board = b;
   interactionBoard(b);
@@ -748,6 +751,9 @@ events.appUpdateOpen.on(showAppUpdates);
 /** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
  *  page then shows in Chat (revealPendingAgent). */
 function openAgent(target: AgentTarget, prompt?: LoggedPrompt) {
+  // A notification or prompt-log activation can switch the owner while a
+  // menu's dialog still names an agent from the previous connection.
+  closeAgentActionDialogs();
   pendingAgent = { target, prompt };
   const version = ++activationVersion;
   if (!pageReady) return;

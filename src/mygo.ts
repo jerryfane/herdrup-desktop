@@ -148,11 +148,13 @@ export interface AccountSyncStatus {
 /**
  * AgentAction is an agent row menu item. The page shows its dialog for
  * Kind rename, avatar, restart, swap or transfer, then calls the Desk
- * method; stop and archive are carried out here and never sent.
+ * method with the menu's origin. Stop and Archive wait for confirmation.
  */
 export interface AgentAction {
   kind: string;
   paneID: string;
+  /** Origin is the live connection and session whose menu named this agent. */
+  origin?: AgentActionOrigin;
   /** Title is the row's title as shown. */
   title: string;
   /** Name is the daemon name, "" without one. */
@@ -179,6 +181,25 @@ export interface AgentAction {
 export interface AgentActionAccount {
   id: string;
   label: string;
+}
+
+/** AgentActionCommand is one confirmed write from an agent menu's dialog. */
+export interface AgentActionCommand {
+  kind: string;
+  to?: string;
+  accountID?: string;
+  transferID?: string;
+}
+
+/**
+ * AgentActionOrigin distinguishes even a reconnect to the same machine and a
+ * switch away from a session and back. A pane ID alone is not an identity.
+ */
+export interface AgentActionOrigin {
+  machineID: string;
+  session: string;
+  linkID: number;
+  sessionGen: number;
 }
 
 export interface AgentActionTarget {
@@ -2775,6 +2796,14 @@ export const Desk = {
    */
   revokeGuestPerson(token: string, machine: string, person: string): Promise<void> {
     return call("Desk.RevokeGuestPerson", token, machine, person);
+  },
+  /**
+   * RunAgentAction resolves the originating connection/session under the same
+   * lock that selects its client. Stop, Archive, Restart/Swap and Switch harness
+   * all write only to the agent whose menu opened the confirmation.
+   */
+  runAgentAction(paneID: string, origin: AgentActionOrigin | null, command: AgentActionCommand): Promise<string> {
+    return call("Desk.RunAgentAction", paneID, origin, command);
   },
   /**
    * SaveMachine updates the saved profile without opening a connection. A running

@@ -20,7 +20,7 @@
 // calls the Desk it is given. The browser Desk (web/agentActionsDesk.ts) puts its own in place,
 // bound to the machine its selection was made on.
 
-import type { AvatarChoice, Desk, TopicsSwitched } from "./mygo";
+import { Desk, type AgentActionOrigin, type AvatarChoice, type TopicsSwitched } from "./mygo";
 
 /** A menu's choice of a sheet of kind for the agent paneID, made by the browser's menu
  *  (web/agentActionsDesk.ts, its own subclass) and carried in the event it sends. A plain object of
@@ -36,6 +36,8 @@ export abstract class SheetSelection {
 export interface SheetRequest {
   readonly paneID: string;
   readonly sheet?: SheetSelection | null;
+  /** Desktop menu's connection/session identity. Browser sheet selections bind their own link. */
+  readonly origin?: AgentActionOrigin | null;
 }
 
 type DeskFns = typeof Desk;
@@ -66,16 +68,16 @@ export interface SheetOpenings {
 }
 
 const desktop: SheetOpenings = {
-  open: (desk, _kind, { paneID }) => ({
+  open: (desk, _kind, { paneID, origin }) => ({
     show: () => true, start() {}, release() {},
     renameAgent: (name) => desk.renameAgent(paneID, name),
-    restartAgent: (accountID) => desk.restartAgent(paneID, accountID),
+    restartAgent: async (accountID) => { await Desk.runAgentAction(paneID, origin ?? null, { kind: "restart", accountID }); },
     setAgentAvatar: (c) => desk.setAgentAvatar(paneID, c),
     topicsSetEnabled: (enabled, whenIdle = false) => desk.topicsSetEnabled(paneID, enabled, whenIdle),
     transferAccounts: () => desk.transferAccounts(),
     transferAgentInfo: (terminalID) => desk.transferAgentInfo(paneID, terminalID),
-    prepareSessionTransfer: (to, accountID) => desk.prepareSessionTransfer(paneID, to, accountID),
-    confirmSessionTransfer: (to, accountID, transferID) => desk.confirmSessionTransfer(paneID, to, accountID, transferID),
+    prepareSessionTransfer: (to, accountID) => Desk.runAgentAction(paneID, origin ?? null, { kind: "transfer-prepare", to, accountID }),
+    confirmSessionTransfer: (to, accountID, transferID) => Desk.runAgentAction(paneID, origin ?? null, { kind: "transfer-confirm", to, accountID, transferID }),
   }),
 };
 let openings = desktop;

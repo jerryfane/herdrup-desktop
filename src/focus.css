@@ -1,10 +1,9 @@
-/* Keyboard focus (owner, 2026-11-30; shadcn/Radix behaviour): one ring app-wide, the brand outline
-   on :focus-visible only, so a mouse press never draws it. Not ringed: text fields (their own border
-   steps to the brand while focused), focusable containers (tabindex="-1": dialogs, panes), and
-   menus and listboxes, whose highlighted item is the focus cue. A place never draws its own
-   outline; where its box clips the ring it may only move it inward (outline-offset).
-   Specificity stays at one pseudo-class, so such an offset rule wins. */
-:where(button, a, summary, input, textarea, select, [tabindex], [contenteditable]):focus { outline: none; }
+/* Keyboard focus: a brand ring on :focus-visible for controls that have no focus
+   cue of their own. Text fields with .text-input show a brand edge instead;
+   menus and listboxes highlight their item. Never erase the native keyboard
+   outline on a control that hasn't gained a replacement focus style. */
+:where(button, a, summary, input, textarea, select, [tabindex], [contenteditable]):focus:not(:focus-visible) { outline: none; }
+:where(.text-input, [tabindex="-1"], [role="menu"], [role="listbox"], [role^="menuitem"], [role="option"]):focus-visible { outline: none; }
 :where(button, a[href], summary, [tabindex]:not([tabindex="-1"]), input:is([type="checkbox"], [type="radio"], [type="range"])):where(:not([role="menu"], [role="listbox"], [role^="menuitem"], [role="option"])):focus-visible {
   outline: var(--size-focus-ring) solid var(--color-brand);
   outline-offset: var(--space-stack-tight);

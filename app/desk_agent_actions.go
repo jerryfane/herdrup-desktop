@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
@@ -26,10 +27,12 @@ import (
 
 // AgentAction is an agent row menu item. The page shows its dialog for
 // Kind rename, avatar, restart, swap or transfer, then calls the Desk
-// method; stop and archive are carried out here and never sent.
+// method with the menu's origin. Stop and Archive wait for confirmation.
 type AgentAction struct {
 	Kind   string `json:"kind"`
 	PaneID string `json:"paneID"`
+	// Origin is the live connection and session whose menu named this agent.
+	Origin *AgentActionOrigin `json:"origin,omitempty"`
 	// Title is the row's title as shown.
 	Title string `json:"title"`
 	// Name is the daemon name, "" without one.
@@ -51,6 +54,25 @@ type AgentAction struct {
 	WhenIdleSupported bool `json:"whenIdleSupported,omitempty"`
 	// CancelsPending: "Cancel pending switch" — Enable is the agent's current state.
 	CancelsPending bool `json:"cancelsPending,omitempty"`
+}
+
+// AgentActionOrigin distinguishes even a reconnect to the same machine and a
+// switch away from a session and back. A pane ID alone is not an identity.
+type AgentActionOrigin struct {
+	MachineID  string `json:"machineID"`
+	Session    string `json:"session"`
+	LinkID     uint64 `json:"linkID"`
+	SessionGen uint64 `json:"sessionGen"`
+}
+
+var agentLinkIDs atomic.Uint64
+
+// AgentActionCommand is one confirmed write from an agent menu's dialog.
+type AgentActionCommand struct {
+	Kind       string `json:"kind"`
+	To         string `json:"to,omitempty"`
+	AccountID  string `json:"accountID,omitempty"`
+	TransferID string `json:"transferID,omitempty"`
 }
 
 type AgentActionAccount struct {
@@ -108,7 +130,8 @@ const (
 
 // agentMenuInput is what an agent row's menu is built from.
 type agentMenuInput struct {
-	Info herdrapi.AgentInfo
+	Info   herdrapi.AgentInfo
+	Origin *AgentActionOrigin
 	// Caps are the server's; nil before its ping.
 	Caps *herdrapi.ServerCapabilities
 	// Groups are the folders, nil without agent_groups.
@@ -124,7 +147,7 @@ type agentMenuInput struct {
 func agentRowMenu(in agentMenuInput) []menuEntry {
 	a := in.Info
 	action := func(kind string) *AgentAction {
-		return &AgentAction{Kind: kind, PaneID: a.PaneID, Title: herdr.DisplayName(a), Name: deref(a.Name), Agent: deref(a.Agent), TerminalID: a.TerminalID}
+		return &AgentAction{Kind: kind, PaneID: a.PaneID, Origin: in.Origin, Title: herdr.DisplayName(a), Name: deref(a.Name), Agent: deref(a.Agent), TerminalID: a.TerminalID}
 	}
 	// HerdrApp.swift:4297 (Stop = pane.close) and 4302.
 	out := []menuEntry{
@@ -345,7 +368,12 @@ func (d *Desk) AgentMenu(ctx context.Context, paneID string) bool {
 		d.mu.Unlock()
 		return false
 	}
-	in := agentMenuInput{Info: l.agents[i], Caps: l.caps}
+	if l.agentActionID == 0 {
+		l.agentActionID = agentLinkIDs.Add(1)
+	}
+	in := agentMenuInput{Info: l.agents[i], Caps: l.caps, Origin: &AgentActionOrigin{
+		MachineID: l.id, Session: sessionKey(l.session), LinkID: l.agentActionID, SessionGen: l.sessionGen,
+	}}
 	g := l.groups
 	d.mu.Unlock()
 	if g != nil {
@@ -431,9 +459,29 @@ func alertAgentFailure(title, detail string) {
 // last listed (only its pane id when it is not listed), and the watch the
 // action belongs to.
 func (d *Desk) agentLink(paneID string) (*engine.Client, herdrapi.AgentInfo, context.Context, error) {
-	info := herdrapi.AgentInfo{PaneID: paneID}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.agentLinkLocked(paneID)
+}
+
+// agentLinkFor refuses a stale confirmation before choosing a client. In
+// particular, the same pane ID on a different connection must never be sent.
+func (d *Desk) agentLinkFor(paneID string, origin *AgentActionOrigin) (*engine.Client, herdrapi.AgentInfo, context.Context, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.link
+	if l == nil || origin == nil || l.agentActionID == 0 || origin.LinkID == 0 ||
+		l.agentActionID != origin.LinkID || l.id != origin.MachineID ||
+		sessionKey(l.session) != origin.Session || l.sessionGen != origin.SessionGen {
+		return nil, herdrapi.AgentInfo{PaneID: paneID}, nil, errors.New("agent's connection or session changed; reopen its menu")
+	}
+	return d.agentLinkLocked(paneID)
+}
+
+// agentLinkLocked needs Desk.mu. It returns the lifetime tied to the client
+// selected under that lock, not a later machine's client.
+func (d *Desk) agentLinkLocked(paneID string) (*engine.Client, herdrapi.AgentInfo, context.Context, error) {
+	info := herdrapi.AgentInfo{PaneID: paneID}
 	l := d.link
 	if l == nil || l.lifetime() == nil {
 		return nil, info, nil, errors.New("not connected")
@@ -464,6 +512,36 @@ func (d *Desk) StopAgent(ctx context.Context, paneID string) error {
 	ctx, cancel := viewRequest(ctx, lifetime)
 	defer cancel()
 	return client.PaneClose(ctx, paneID)
+}
+
+// RunAgentAction resolves the originating connection/session under the same
+// lock that selects its client. Stop, Archive, Restart/Swap and Switch harness
+// all write only to the agent whose menu opened the confirmation.
+func (d *Desk) RunAgentAction(ctx context.Context, paneID string, origin *AgentActionOrigin, command AgentActionCommand) (string, error) {
+	client, _, lifetime, err := d.agentLinkFor(paneID, origin)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := viewRequest(ctx, lifetime)
+	defer cancel()
+	switch command.Kind {
+	case "stop":
+		return "", client.PaneClose(ctx, paneID)
+	case "archive":
+		_, err := client.AgentArchive(ctx, herdrapi.AgentArchiveParams{Target: paneID, Reason: new(appArchiveReason), By: new(appArchiveActor)})
+		return "", err
+	case "restart":
+		return "", client.AgentRestart(ctx, paneID, command.AccountID)
+	case "transfer-prepare":
+		return transferSessionClient(ctx, client, paneID, command.To, command.AccountID, "")
+	case "transfer-confirm":
+		if command.TransferID == "" {
+			return "", errors.New("no prepared transfer")
+		}
+		return transferSessionClient(ctx, client, paneID, command.To, command.AccountID, command.TransferID)
+	default:
+		return "", errors.New("unknown agent action")
+	}
 }
 
 // ArchiveAgent archives the agent, attributed to herdrup
@@ -623,15 +701,19 @@ func (d *Desk) ConfirmSessionTransfer(ctx context.Context, paneID, to, accountID
 }
 
 func (d *Desk) transferSession(ctx context.Context, paneID, to, accountID, transferID string) (string, error) {
-	if to == "" {
-		return "", errors.New("no target harness")
-	}
 	client, _, lifetime, err := d.agentLink(paneID)
 	if err != nil {
 		return "", err
 	}
 	ctx, cancel := viewRequest(ctx, lifetime)
 	defer cancel()
+	return transferSessionClient(ctx, client, paneID, to, accountID, transferID)
+}
+
+func transferSessionClient(ctx context.Context, client *engine.Client, paneID, to, accountID, transferID string) (string, error) {
+	if to == "" {
+		return "", errors.New("no target harness")
+	}
 	p := herdrapi.AgentTransferSessionParams{Target: paneID, To: herdrapi.AgentSessionTransferHarness(to)}
 	if accountID != "" {
 		p.Account = &accountID

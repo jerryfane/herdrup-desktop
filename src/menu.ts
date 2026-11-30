@@ -89,7 +89,7 @@ export function placeFloating(content: HTMLElement, anchor: Box, side: "bottom" 
 /** The list keys every floating list shares (Radix RovingFocusGroup + typeahead): ArrowDown/Up
  *  (round), Home/End and a typed prefix move from current over items; the item to highlight, or
  *  undefined when key isn't one of them. */
-export function roveKey<E extends HTMLElement>(items: readonly E[], current: E | null, event: KeyboardEvent, loop = true): E | undefined {
+export function roveKey<E extends HTMLElement>(items: readonly E[], current: E | null, event: KeyboardEvent, typing: TypeaheadState, loop = true): E | undefined {
  if (items.length === 0) return undefined;
  const at = current ? items.indexOf(current) : -1;
  switch (event.key) {
@@ -99,15 +99,15 @@ export function roveKey<E extends HTMLElement>(items: readonly E[], current: E |
   case "End": return items[items.length - 1];
  }
  if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.key === " ") return undefined;
- return typeahead(items, current, event.key);
+ return typeahead(items, current, event.key, typing);
 }
 
-let typed = "", typedAt = 0;
+type TypeaheadState = { typed: string; typedAt: number };
 /** Typing a label's first letters: within a second they add up; a repeated single letter cycles. */
-export function typeahead<E extends HTMLElement>(items: readonly E[], current: E | null, key: string): E | undefined {
+export function typeahead<E extends HTMLElement>(items: readonly E[], current: E | null, key: string, state: TypeaheadState): E | undefined {
  const now = Date.now();
- typed = now - typedAt > 1000 ? key : typed + key; typedAt = now;
- const search = [...typed].every((c) => c === typed[0]) ? typed[0]! : typed;
+ state.typed = now - state.typedAt > 1000 ? key : state.typed + key; state.typedAt = now;
+ const search = [...state.typed].every((c) => c === state.typed[0]) ? state.typed[0]! : state.typed;
  const at = current ? items.indexOf(current) : -1;
  const order = [...items.slice(at + 1), ...items.slice(0, at + 1)];
  const starts = (item: HTMLElement) => (item.dataset.label ?? item.textContent ?? "").trim().toLowerCase().startsWith(search.toLowerCase());
@@ -149,6 +149,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
  const focused = active && active !== document.body ? active : null;
  // What it belongs to: the trigger given, the control pressed, or the focused element.
  const anchor = options.trigger ?? (how.kind === "key" ? focused : upTo(how.target, focusable));
+ const typing = { typed: "", typedAt: 0 };
  const keyboard = how.kind === "key";
  const restore = options.trigger ?? anchor ?? focused;
  const layers: Layer[] = [];
@@ -210,11 +211,16 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    l.element.append(item);
   }
  };
- const highlight = (l: Layer, item: HTMLButtonElement) => {
+ const highlight = (l: Layer, item: HTMLButtonElement, keyboard = false) => {
   l.highlighted?.removeAttribute("data-highlighted");
   l.highlighted = item;
   item.setAttribute("data-highlighted", "");
   item.focus({ preventScroll: true });
+  if (keyboard) {
+   const bounds = item.getBoundingClientRect(), viewport = l.element.getBoundingClientRect();
+   if (bounds.top < viewport.top) l.element.scrollTop += bounds.top - viewport.top;
+   else if (bounds.bottom > viewport.bottom) l.element.scrollTop += bounds.bottom - viewport.bottom;
+  }
  };
  // Closes the submenus opened from l.
  const closeAfter = (l: Layer) => {
@@ -238,12 +244,12 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    placeFloating(sub.element, menu, "right", "start", tokenPx("--space-stack-tight", 2), box.top - inset);
   }
   const sub = layers[layers.indexOf(l) + 1]!;
-  if (fromKeyboard && sub.items[0]) highlight(sub, sub.items[0]);
+  if (fromKeyboard && sub.items[0]) highlight(sub, sub.items[0], true);
  };
  const activate = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean) => {
   const entry = l.entries.get(item);
   if (!entry || item.disabled) return;
-  if (entry.sub) { highlight(l, item); openSub(l, item, fromKeyboard); return; }
+  if (entry.sub) { highlight(l, item, fromKeyboard); openSub(l, item, fromKeyboard); return; }
   close(entry as T);
  };
 
@@ -255,7 +261,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    handled();
    if (!l.parent) { close(null); return; }
    const parent = layers[layers.length - 2]!;
-   closeAfter(parent); highlight(parent, l.parent);
+   closeAfter(parent); highlight(parent, l.parent, true);
    return;
   }
   if (event.key === "Tab") { close(null); return; }
@@ -269,8 +275,8 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    if (l.highlighted) activate(l, l.highlighted, true);
    return;
   }
-  const next = roveKey(l.items, l.highlighted, event);
-  if (next) { handled(); highlight(l, next); closeAfter(l); }
+  const next = roveKey(l.items, l.highlighted, event, typing);
+  if (next) { handled(); highlight(l, next, true); closeAfter(l); }
   else if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") handled();
  };
  // A press on the trigger closes it, and the click that follows doesn't open it again.
@@ -320,7 +326,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
  anchor?.setAttribute("data-menu-open", "");
  if (anchor?.getAttribute("aria-haspopup")) anchor.setAttribute("aria-expanded", "true");
  addEventListener("pointerdown", dismiss, true); addEventListener("keydown", keys, true); addEventListener("blur", blur);
- if (keyboard && root.items[0]) highlight(root, root.items[0]);
+ if (keyboard && root.items[0]) highlight(root, root.items[0], true);
  else root.element.focus({ preventScroll: true });
  return handle;
 }

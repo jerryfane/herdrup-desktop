@@ -366,6 +366,60 @@ func TestChooseStopOrArchiveLeavesItToThePage(t *testing.T) {
 	}
 }
 
+// A confirmation made on one owner link never resolves the same pane ID on
+// another machine, another session, or a reconnect to that machine/session.
+func TestAgentActionConfirmationRejectsChangedOrigin(t *testing.T) {
+	d, fixture := actionsDesk(t, map[string]bool{"agent_groups": true})
+	d.mu.Lock()
+	l := d.link
+	l.agentActionID = agentLinkIDs.Add(1)
+	origin := &AgentActionOrigin{MachineID: l.id, Session: sessionKey(l.session), LinkID: l.agentActionID, SessionGen: l.sessionGen}
+	d.mu.Unlock()
+	if _, err := d.RunAgentAction(context.Background(), "w1:p1", origin, AgentActionCommand{Kind: "restart"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := lastCall(t, fixture, "agent.restart"); p["target"] != "w1:p1" {
+		t.Fatalf("confirmed restart sent %v", p)
+	}
+	unchanged := len(fixture.Calls())
+	check := func(label string) {
+		t.Helper()
+		for _, command := range []AgentActionCommand{
+			{Kind: "stop"}, {Kind: "archive"}, {Kind: "restart"},
+			{Kind: "transfer-prepare", To: "codex"},
+			{Kind: "transfer-confirm", To: "codex", TransferID: "transfer-1"},
+		} {
+			if _, err := d.RunAgentAction(context.Background(), "w1:p1", origin, command); err == nil || !strings.Contains(err.Error(), "connection or session changed") {
+				t.Errorf("%s: %s error = %v", label, command.Kind, err)
+			}
+		}
+		if got := len(fixture.Calls()); got != unchanged {
+			t.Fatalf("%s: sent %d requests after stale confirmation", label, got-unchanged)
+		}
+	}
+	d.mu.Lock()
+	l.id = "machine-b"
+	d.mu.Unlock()
+	check("different machine with same pane ID")
+	d.mu.Lock()
+	l.id = origin.MachineID
+	l.session = "another-session"
+	d.mu.Unlock()
+	check("different session")
+	d.mu.Lock()
+	l.session = origin.Session
+	l.sessionGen++
+	d.mu.Unlock()
+	check("switched away and back to the same session")
+	d.mu.Lock()
+	d.link = &link{id: l.id, session: l.session, agentActionID: agentLinkIDs.Add(1)}
+	d.mu.Unlock()
+	check("reconnected to the same machine and session")
+	d.mu.Lock()
+	d.link = l
+	d.mu.Unlock()
+}
+
 func TestSessionTransferPrepareAndConfirm(t *testing.T) {
 	d, fixture := actionsDesk(t, map[string]bool{"agent_session_transfer": true})
 	ctx := context.Background()
