@@ -168,6 +168,11 @@
 .chat-send-receipt { padding-right: 6px; color: var(--color-text-faint); font: 400 calc(11px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-user-text { max-width: 480px; padding: 8.5px 14px 9.5px; border-radius: 18px 18px 6px 18px; background: var(--color-surface-raised); font: 400 calc(16px * var(--chat-text-scale, 1))/calc(1em * var(--leading-app) + 1px) var(--font-app); white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; overflow: clip; user-select: text; }
 .chat-user-content { display: block; }
+/* Prompt history's Open: the prompt it found, outlined for a moment in the faint text colour
+   (neutral, no tint); still under reduced motion, nothing. */
+.chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: chat-prompt-found 1.6s ease-out; }
+@keyframes chat-prompt-found { from { box-shadow: 0 0 0 2px var(--color-text-faint); } to { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) { .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: none; } }
 /* ChatAttachmentBundle (App/ChatAttachments.swift): a raised 15 pt card, 12 in, at the bubble's
    width; "N attachments" in 14 medium with a paperclip and a chevron; each file a row of its
    20 pt glyph, the name and an open arrow. Neutral: no colour per kind. */
