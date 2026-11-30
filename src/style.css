@@ -321,7 +321,7 @@ html, body {
   color: var(--color-ground);
   --badge-fill: var(--color-ground);
 }
-/* The shape (badgeShape in main.ts, which sets its overhang): fill, then the
+/* The shape (faces.ts badgeShape, round for every state; it sets its overhang): fill, then the
    ground stroke centred on its edge. */
 .badge .shape { position: absolute; }
 .badge .shape svg { display: block; }
@@ -375,14 +375,23 @@ html, body {
 .holds-still .ring-spinner { animation: none; }
 @media (prefers-reduced-motion: reduce) { .ring-spinner { animation: none; } }
 
-/* Group disclosure row ("Idle 2 ›"): 48 pt, 20 lead, 16 trail. */
+/* Group disclosure row ("Idle 2 ›"): 48 pt, 20 lead, 16 trail. A <button> (main.ts disclosure)
+   that draws its own row: no capsule, no fill; hover and the chevron's turn: components/lists.css. */
 .disclosure {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-stack-medium);
+  box-sizing: border-box;
+  width: 100%;
   min-height: var(--size-disclosure-row);
   padding: 0 var(--space-row-trail) 0 var(--space-row-lead);
+  border: 0;
+  border-radius: var(--radius-selection);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: default;
 }
 .disclosure .title { color: var(--color-text); }
@@ -446,22 +455,6 @@ html, body {
   /* A connection's failure can be long (main.ts renderRows): it wraps inside the sidebar. */
   white-space: normal;
   overflow-wrap: anywhere;
-}
-/* While loading, herdrup's sidebar VStack holds only the bar and a centred
-   spinner, above the tab bar's safe-area inset. Both loading references put
-   that inset's top 100 pt above the window's bottom (the spinner centred at
-   404.9 and 510.9 pt under a bar ending at 90): 6 pt above the tab bar's own
-   frame, which ends 94 pt up. */
-.loading {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(var(--size-top-bar) + var(--space-stack-medium));
-  bottom: var(--tabbar-inset);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-dim);
 }
 
 /* The sidebar's foot: the glass tab bar, floating over the bare ground at the sidebar's bottom.

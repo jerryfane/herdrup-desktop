@@ -46,6 +46,8 @@ import {
   type SavedGram,
 } from "./mygo";
 import { errorText } from "./errors";
+import { focusedKey, rovingList, type RovingList } from "./listNav";
+import { gramSkeleton } from "./skeleton";
 
 /** The guest's one Gram (#697): every shared agent's Gram merged (guestGramView.ts), with the
  *  agent its sidebar selects (null: All agents); null while the owner's Gram shows. */
@@ -209,6 +211,7 @@ let side: HTMLElement;
 let sideSearch: HTMLInputElement;
 let sideClear: HTMLElement;
 let conversations: HTMLElement;
+let conversationNav: RovingList;
 let header: HTMLElement;
 let content: HTMLElement;
 let banner: HTMLElement;
@@ -245,12 +248,6 @@ function button(cls: string, label: string, action: () => void): HTMLButtonEleme
     action();
   });
   return b;
-}
-
-function centeredSpinner(): HTMLElement {
-  const s = el("div", "gspinner");
-  s.innerHTML = deps.spinner;
-  return s;
 }
 
 
@@ -360,6 +357,7 @@ function buildSidebar(): HTMLElement {
   field.append(mag, sideSearch, sideClear);
   paintShape(field, { radius: "capsule", fill: "var(--color-surface)", stroke: "var(--color-hairline)", strokeWidth: 1 });
   conversations = el("div", "gconversations");
+  conversationNav = rovingList(conversations, ".gconv");
   side.append(field, conversations);
   return side;
 }
@@ -380,6 +378,8 @@ function setSearch(text: string) {
 }
 
 function conversationRow(o: {
+  /** Finds the row again after a redraw: "gram", "saved", "all" or the grant's id. */
+  key: string;
   title: string;
   avatars: string[];
   symbol: string | null;
@@ -391,6 +391,10 @@ function conversationRow(o: {
 }): HTMLElement {
   const row = el("div", "gconv" + (o.selected ? " selected" : ""));
   row.setAttribute("role", "button");
+  row.setAttribute("aria-current", String(o.selected));
+  row.dataset.key = o.key;
+  // One row is the Tab stop (conversationNav); Enter and Space open it, as a click does.
+  row.tabIndex = -1;
   const pic = el("div", "gconv-pic");
   const names = model.distinctAgentNames(o.avatars, 2);
   if (o.symbol) pic.append(symbolAvatar(o.symbol));
@@ -406,8 +410,18 @@ function conversationRow(o: {
   o.preview.classList.add("gconv-preview");
   text.append(line, o.preview);
   row.append(pic, text);
-  if (o.unread) row.append(el("span", "gconv-dot"));
+  if (o.unread) {
+    const dot = el("span", "gconv-dot");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "Unread");
+    row.append(dot);
+  }
   row.addEventListener("click", o.select);
+  row.addEventListener("keydown", (e) => {
+    if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    o.select();
+  });
   return row;
 }
 
@@ -421,11 +435,21 @@ function previewOf(m: GramMessage | null): HTMLElement {
   return box;
 }
 
+/** Draws the conversation rows, keeping keyboard focus on the row it was on. */
+function drawConversations(nodes: HTMLElement[]) {
+  const focused = focusedKey(conversations, (n) => n.dataset.key);
+  conversations.replaceChildren(...nodes);
+  const refocus = focused === undefined ? null : conversations.querySelector<HTMLElement>(`.gconv[data-key="${CSS.escape(focused)}"]`);
+  conversationNav.settle(refocus);
+  refocus?.focus({ preventScroll: true });
+}
+
 /** The guest's sidebar (3B): All agents, then one row per shared agent under "owner · machine"
  *  when several owners or machines share, each with its count. */
 function renderGuestSidebar(view: GuestGramView) {
   const count = (n: number) => { const c = el("span", "gconv-count", n > 99 ? "99+" : String(n)); c.hidden = n === 0; return c; };
   const all = conversationRow({
+    key: "all",
     title: "All agents",
     avatars: view.all.agents,
     symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
@@ -441,6 +465,7 @@ function renderGuestSidebar(view: GuestGramView) {
     if (view.labelled) nodes.push(el("div", "gconv-group", group.label));
     for (const r of group.rows) {
       const row = conversationRow({
+        key: r.grant.id,
         title: r.grant.label,
         avatars: [r.grant.agent],
         symbol: null,
@@ -454,7 +479,7 @@ function renderGuestSidebar(view: GuestGramView) {
       nodes.push(row);
     }
   }
-  conversations.replaceChildren(...nodes);
+  drawConversations(nodes);
 }
 
 function renderSidebar() {
@@ -482,8 +507,9 @@ function renderSidebar() {
   const savedText = saved
     ? savedPreview({ fromAgent: saved.fromAgent, from: saved.from, text: saved.text, fileName: savedFileName(saved) })
     : "No saved messages yet";
-  conversations.replaceChildren(
+  drawConversations([
     conversationRow({
+      key: "gram",
       title: "Gram",
       avatars: senders,
       symbol: senders.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
@@ -494,6 +520,7 @@ function renderSidebar() {
       select: () => setSaved(false),
     }),
     conversationRow({
+      key: "saved",
       title: "Saved",
       avatars: [],
       symbol: "bookmark.fill",
@@ -503,7 +530,7 @@ function renderSidebar() {
       selected: showingSaved,
       select: () => setSaved(true),
     }),
-  );
+  ]);
 }
 
 /** A saved copy's file in a preview: its name, or "<name> (expired)". */
@@ -660,12 +687,12 @@ function renderContent() {
         icon: "exclamationmark.triangle", title: snap.olderError, titleClass: "gstate-message", spacing: 12,
         extra: capsuleButton("Retry", () => void loadOlder().then(grew => { if (grew && guest) onGuestSnapshot(guest.raw); })),
       }));
-    } else showState(stateView({ extra: centeredSpinner() }));
+    } else showState(loadingState());
     return;
   }
   switch (view.kind) {
     case "loading":
-      showState(stateView({ extra: centeredSpinner() }));
+      showState(loadingState());
       return;
     case "unavailable":
       showState(
@@ -702,6 +729,14 @@ function showState(node: HTMLElement) {
   feedObserver?.disconnect();
   newButton.hidden = true;
   content.replaceChildren(node);
+}
+
+/** The feed while its page loads: message-shaped placeholders in the feed's column, at its foot
+ *  where the newest rows land (skeleton.ts). */
+function loadingState(): HTMLElement {
+  const feed = el("div", "gram-feed gcol gloading");
+  feed.append(gramSkeleton());
+  return feed;
 }
 
 // ---- The inbox feed (WindowedBottomFeed) ----

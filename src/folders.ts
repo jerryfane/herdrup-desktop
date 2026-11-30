@@ -104,6 +104,12 @@ export function agentMenu(row: HTMLElement, r: Row) {
 export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> {
   const row = d.el("div", "row folder" + (f.waiting > 0 ? " waiting" : ""));
   row.dataset.folder = f.id;
+  // A disclosure (Radix Collapsible): a button that says whether its members show; the roster
+  // names them in aria-controls (main.ts renderRows). The members stay the folder's siblings.
+  row.id = `roster-folder-${f.id}`;
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-expanded", String(f.open));
   const pic = d.el("div", "folder-pic");
   for (let i = 0; i < f.picture.length; i += 2) {
     const line = d.el("div", "line");
@@ -113,6 +119,7 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   const text = d.el("div", "text");
   const line1 = d.el("div", "line1");
   const chev = d.el("span", "chev" + (f.open ? " open" : ""));
+  chev.setAttribute("aria-hidden", "true");
   chev.append(await d.symbol("chevron.right", 12, "semibold"));
   line1.append(d.el("span", "name t-row-name", f.name), d.el("span", "count t-row-age", f.count), d.el("span", "spacer"));
   if (f.waiting > 0) line1.append(d.el("span", "count-pill waiting t-count-pill", String(f.waiting)));
@@ -120,9 +127,13 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   line1.append(chev);
   text.append(line1, d.el("div", "preview t-row-preview", f.summary));
   row.append(pic, text);
-  row.addEventListener("click", () => {
+  const toggle = () => {
     d.toggled(f.id, !f.open);
     void Desk.setFolderOpen(f.id, !f.open);
+  };
+  row.addEventListener("click", toggle);
+  row.addEventListener("keydown", (e) => {
+    if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(); }
   });
   if (deskOffers("folderMenu")) {
     row.addEventListener("contextmenu", (e) => {

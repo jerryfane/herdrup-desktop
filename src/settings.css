@@ -14,7 +14,9 @@
 .settings-suggestions { margin-top:20px; }
 .settings-suggestions[hidden] { display:none; }
 .settings-page-body { flex:1; min-height:0; overflow:auto; padding-bottom:calc(16px + var(--home-inset)); }
-.settings-machine-card { display:flex; align-items:center; gap:14px; width:calc(100% - 32px); margin:0 16px; padding:14px 16px; border:1px solid var(--color-hairline); border-radius:18px; background:var(--color-surface); color:var(--color-text); text-align:left; }
+/* The machine card (owner 2026-11-30): a card, surface + hairline, radius.card; hover, pressed and
+   the open page's states are components/lists.css's. */
+.settings-machine-card { display:flex; align-items:center; gap:var(--space-row-trail); width:calc(100% - 32px); margin:0 16px; padding:var(--space-row-trail) var(--space-row-lead); border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); color:var(--color-text); text-align:left; }
 .settings-machine-card[aria-current="page"], .settings-row[aria-current="page"] { background:var(--color-surface-raised); }
 .settings-machine-card-lines, .settings-row-lines { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
 .settings-machine-card-lines { gap:0; }
@@ -31,10 +33,10 @@
 .settings-discord-mark { display:block; width:18px; height:auto; }
 .settings-row > .settings-glyph:last-child { width:10px; color:var(--color-text-faint); }
 .settings-section { margin:0; }
-.settings-section-label { margin:22px 32px 8px; color:var(--color-text-faint); font:600 10.5px var(--font-machine); letter-spacing:1.4px; }
-/* settingsGroup (HerdrApp.swift 9693-9702): surface, radius 18, clipped; Settings
-   (proposal B, #572) draws no outline. */
-.settings-group { margin:0 16px; overflow:hidden; border-radius:18px; background:var(--color-surface); }
+.settings-section-label { margin:22px 32px 8px; color:var(--color-text-faint); font:var(--text-micro-label-weight) var(--text-micro-label-size) var(--text-micro-label-font); letter-spacing:var(--text-micro-label-tracking); text-transform:var(--text-micro-label-transform); }
+/* settingsGroup (HerdrApp.swift 9693-9702): surface, radius 18, clipped, and the hairline every
+   card has (owner 2026-11-30). */
+.settings-group { margin:0 16px; overflow:hidden; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-group); background:var(--color-surface); }
 .settings-row { position:relative; display:flex; align-items:center; gap:12px; width:100%; min-height:48px; padding:12px 18px; border:0; border-radius:0; color:var(--color-text); background:none; text-align:left; font:400 16px var(--font-app); }
 .settings-group > * + * { border-top:1px solid var(--color-hairline); }
 .settings-row-lines strong { font:600 15px var(--font-app); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -64,7 +66,7 @@
 .settings-machine-hero { display:flex; flex-direction:column; align-items:center; padding:6px 16px; text-align:center; }
 .settings-machine-hero-name { margin:12px 0 2px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--color-text); font:var(--text-machine-hero-title-weight) var(--text-machine-hero-title-size)/var(--leading-app) var(--text-machine-hero-title-font); }
 .settings-machine-connection { display:flex; align-items:center; gap:6px; margin:0; color:var(--color-text-dim); font:400 15px/var(--leading-app) var(--font-app); }
-.settings-status-dot { flex:none; display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--color-text-faint); }
+.settings-status-dot { flex:none; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-text-faint); }
 .settings-status-dot[data-state="reachable"] { background:var(--status-done); }
 .settings-status-dot[data-state="degraded"] { background:var(--status-waiting); }
 .settings-status-dot[data-state="offline"] { background:var(--color-text-dim); }
@@ -104,7 +106,8 @@
 .settings-plain-row + .settings-plain-row::before { content:""; position:absolute; top:-1px; left:18px; right:0; height:1px; background:var(--color-hairline-quiet); }
 .settings-sheet > button + button { margin-left:8px; }
 .settings-account-row { display:flex; align-items:center; gap:12px; padding:12px 18px; }
-.settings-account-identity { display:grid; place-items:center; width:40px; height:40px; flex:none; border:1px solid var(--color-hairline); border-radius:10px; font:700 18px var(--font-app); background:var(--color-surface-raised); }
+/* The provider's initial on a disc, the one avatar shape (owner 2026-11-30). */
+.settings-account-identity { display:grid; place-items:center; width:40px; height:40px; flex:none; border:1px solid var(--color-hairline); border-radius:50%; font:700 18px var(--font-app); background:var(--color-surface-raised); }
 .settings-account-email { font:400 11px var(--font-machine); color:var(--color-text-faint); overflow:hidden; text-overflow:ellipsis; }
 .settings-account-trailing { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
 .settings-account-status { display:flex; align-items:center; gap:6px; white-space:nowrap; font:400 12px var(--font-app); color:var(--color-text-dim); }
@@ -174,7 +177,7 @@
 .settings-sheet .settings-agent-caption { margin:0; color:var(--color-text-faint); text-align:center; font:400 calc(12px * var(--ui-font-scale, 1))/1.4 var(--font-app); }
 .settings-sheet .settings-agent-done { width:100%; }
 
-.settings-update-card { margin:10px 16px 0; padding:16px 18px 18px; border:1px solid var(--color-hairline); border-radius:18px; background:var(--color-surface); }
+.settings-update-card { margin:10px 16px 0; padding:16px 18px 18px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
 .settings-update-card[hidden] { display:none; }
 .settings-update-card h2 { margin:0; color:var(--color-text); font:600 calc(15px * var(--ui-font-scale, 1)) var(--font-app); }
 .settings-update-card p { margin:10px 0 0; color:var(--color-text-dim); font:400 calc(13px * var(--ui-font-scale, 1)) var(--font-app); line-height:1.4; }

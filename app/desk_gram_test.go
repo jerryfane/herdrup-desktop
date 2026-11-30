@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -669,6 +670,18 @@ func TestGramSenderAvatarFallsBackToTheInitialTile(t *testing.T) {
 	f := d.GramSenderAvatar("8195/w1:p2/scout")
 	if f.Avatar.Kind != "initial" || f.Initial != "S" {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// A sender that names a roster agent takes that row's initial and tint (its display name), so
+// the agent has one face in the roster and in Gram.
+func TestGramSenderAvatarTakesTheRosterRowsInitialAndTint(t *testing.T) {
+	d := newDesk(t.TempDir())
+	name, id, label := "8195/scout", "8195", "Studio"
+	d.link = &link{agents: []herdrapi.AgentInfo{{PaneID: "p2", Name: &name, MachineID: &id, MachineLabel: &label}}}
+	f := d.GramSenderAvatar("8195/scout")
+	if f.Initial != herdr.Initial("Studio/scout") || f.Tint != herdr.TintIndex("Studio/scout") {
+		t.Fatalf("%+v, want the row's face for Studio/scout", f)
 	}
 }
 

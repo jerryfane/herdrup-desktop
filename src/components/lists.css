@@ -1,0 +1,99 @@
+/* The list components (owner approval 2026-11-30, shadcn-compare proposed pages): shadcn/Radix
+   behaviour in Herdrup's look, tokens only. Focus is the app's one ring (focus.css); full-bleed
+   rows and disclosure triggers draw it inside their edge, where a scroller would clip it. */
+
+/* ---- List row on the ground (roster, folder, guest rows) ----
+   Hover steps to surface, pressed to surfaceRaised, inside the selection inset; the selected
+   row keeps its painted pill (main.ts refreshRowSelection), drawn over this one. */
+.row { isolation: isolate; border-radius: var(--radius-selection); }
+.row::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--size-selection-inset);
+  z-index: -1;
+  border-radius: var(--radius-selection);
+  pointer-events: none;
+}
+.row[role="button"]:not([aria-disabled="true"]):hover::before { background: var(--color-surface); }
+.row[role="button"]:not([aria-disabled="true"]):active::before { background: var(--color-surface-raised); }
+.row:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
+
+/* ---- Collapsible trigger (the roster's Idle and Archived rows, main.ts disclosure) ----
+   The same pill as a row's, inside the selection inset. */
+.disclosure { isolation: isolate; }
+.disclosure::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--size-selection-inset);
+  z-index: -1;
+  border-radius: var(--radius-selection);
+  pointer-events: none;
+}
+.disclosure:hover::before { background: var(--color-surface); }
+.disclosure:active::before { background: var(--color-surface-raised); }
+.disclosure:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
+.disclosure[aria-expanded="true"] .chev { transform: rotate(90deg); }
+
+/* A painted or focused row drops its hairline and the one above it, as the selected row does. */
+:is(.row[role="button"], .disclosure):is(:hover, :focus-visible) .text::after,
+.row:has(+ :is(.row[role="button"], .disclosure):is(:hover, :focus-visible)) .text::after,
+.disclosure:is(:hover, :focus-visible)::after,
+.disclosure:has(+ :is(.row[role="button"], .disclosure):is(:hover, :focus-visible))::after { display: none; }
+
+/* Chat <details>: the summary brightens under the pointer. */
+.chat-transcript summary:hover { color: var(--color-text); }
+.chat-transcript summary:hover .chat-work-chevron { color: var(--color-text-dim); }
+
+/* ---- Rows inside a surface group (Settings, accounts) and the machine card ----
+   One step up from the group: hover raised, pressed highlight. */
+button.settings-row:not(:disabled):hover, button.settings-machine-card:not(:disabled):hover { background: var(--color-surface-raised); }
+button.settings-row:not(:disabled):active, button.settings-machine-card:not(:disabled):active { background: var(--color-highlight); }
+.settings-group :is(.settings-row, .settings-account-row):focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
+
+/* ---- Skeleton (skeleton.ts, proposed/skeleton.html) ---- */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.sk { display: block; background: var(--color-surface-raised); border-radius: var(--radius-badge-square); animation: sk-pulse 1.6s ease-in-out infinite; }
+@keyframes sk-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
+.holds-still .sk { animation: none; }
+.sk-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-avatar-gap);
+  height: var(--size-agent-row);
+  padding: 0 var(--space-row-trail) 0 var(--space-row-lead);
+}
+.sk-lines { flex: 1; display: flex; flex-direction: column; gap: var(--space-stack-small); }
+.sk--avatar { flex: none; width: var(--size-avatar-sidebar); height: var(--size-avatar-sidebar); border-radius: 50%; }
+.sk--name { height: var(--text-row-name-size); width: 40%; }
+.sk--preview { height: var(--text-row-preview-size); width: 80%; }
+.sk-row:nth-child(3n + 2) .sk--name { width: 55%; }
+.sk-row:nth-child(3n + 2) .sk--preview { width: 65%; }
+.sk-row:nth-child(3n) .sk--name { width: 30%; }
+.sk-row:nth-child(3n) .sk--preview { width: 75%; }
+.sk-chat { padding: var(--space-row-lead); }
+.sk-chat .sk-shapes { display: flex; flex-direction: column; gap: var(--space-stack-large); }
+.sk--bubble { align-self: flex-end; width: 45%; height: var(--size-control); border-radius: var(--radius-group); }
+.sk-reply { display: flex; flex-direction: column; gap: var(--space-stack-small); }
+.sk--line { height: var(--text-row-preview-size); width: 90%; }
+.sk--line:nth-child(2) { width: 75%; }
+.sk--line:nth-child(3) { width: 50%; }
+/* Gram's feed (gram.ts loadingState): message bubbles at the feed's foot, the newest last. */
+.gloading { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; }
+.sk-gram .sk-shapes { display: flex; flex-direction: column; gap: var(--space-stack-large); }
+.sk-message { display: flex; align-items: flex-end; gap: var(--space-stack-medium); }
+.sk-message.mine { justify-content: flex-end; }
+.sk--face { flex: none; width: var(--gram-avatar); height: var(--gram-avatar); border-radius: 50%; }
+.sk--message-bubble { width: 45%; height: var(--size-control); border-radius: var(--radius-group); }
+.sk-message:nth-child(2) .sk--message-bubble { width: 30%; }
+.sk-message.mine .sk--message-bubble { width: 35%; }

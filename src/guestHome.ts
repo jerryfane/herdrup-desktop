@@ -9,6 +9,7 @@ import { grantKey } from "./grantKey";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
+import { rosterSkeleton } from "./skeleton";
 // The guest's Settings page reuses the owner's Settings styles (its machine card, page body);
 // the browser guest loads no owner Settings, so it imports them here.
 import "./settings.css";
@@ -70,12 +71,11 @@ export function leaveWords(access: Pick<GuestState["access"], "machineLabel" | "
 }
 
 /** What the guest home borrows from the owner's sidebar (main.ts): its symbols, the roster row's
- * avatar with its status badge (faces.ts rowAvatar), the initial placement and the loading spinner. */
+ * avatar with its status badge (faces.ts rowAvatar) and the initial placement. */
 export interface GuestHomeDeps {
  symbol(name: string, size: number, weight: string): Promise<HTMLElement>;
  rowAvatar(row: Row): HTMLElement;
  placeInitials(root: ParentNode): Promise<void>;
- spinner: string;
 }
 
 /** herdrup's GuestHomeView (App/GuestHomeView.swift, f2df68b) in the sidebar: the owner's
@@ -235,9 +235,8 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     // The relay refuses this network's connects for now (429): Go waits and tries again.
     activeContent = await message("arrow.clockwise", RELAY_RECONNECTING, state.message);
    } else if (state.phase !== "connected" || !board) {
-    // .loading: ProgressView, 64 pt tall, 26 below the header.
-    activeContent = node("div", "guest-home-loading"); activeContent.innerHTML = deps.spinner;
-    activeContent.setAttribute("role", "status"); activeContent.setAttribute("aria-label", "Connecting");
+    // Loading: one agent row's skeleton (skeleton.ts) where the row will show.
+    activeContent = rosterSkeleton("Connecting", 1);
    } else {
     const open = row ? () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: row.id }) : null;
     activeContent = agentRow(access.agentName, row, archivedNote, guest.availability !== "paused", openPane === row?.id, open);
