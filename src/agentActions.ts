@@ -131,14 +131,58 @@ async function restartAgent(action: AgentAction) {
     why => void Desk.alertAgentFailure(`Couldn't restart ${action.title}`, why));
 }
 
-/** Turn on/off topics (herdrup #788 TopicsSwitch.swift): confirmed first, since the switch
- * restarts the agent; then agent.topics.set_enabled, its progress and result in a neutral banner
- * at the foot of the agents list, which clears itself a few seconds after it ends. */
+/** Busy Topics switch confirmation (herdrup #793): offers "Switch when it's done" (default,
+ * when_idle true) when the server supports when_idle, plus destructive "Switch now" and Cancel. */
+function confirmTopicsSwitch(request: SwitchRequest): Promise<"when_idle" | "now" | "cancel"> {
+  if (!request.busy) {
+    return confirmAction(switchTitle(request), switchMessage(request), switchAction(request), false)
+      .then(ok => ok ? "when_idle" : "cancel");
+  }
+  const dialog = el("dialog", "folder-naming agent-confirm");
+  const buttons = el("div", "buttons");
+  let chosen: "when_idle" | "now" | "cancel" = "cancel";
+  buttons.append(
+    button("Cancel", "button-secondary", () => dialog.close()),
+    button("Switch now", "button-destructive", () => { chosen = "now"; dialog.close(); }),
+  );
+  if (request.whenIdleSupported) {
+    const wait = button("Switch when it's done", "", () => { chosen = "when_idle"; dialog.close(); });
+    buttons.append(wait);
+  }
+  const msg = el("p", "", switchMessage(request));
+  msg.style.whiteSpace = "pre-line";
+  dialog.append(el("h2", "", switchTitle(request)), msg, buttons);
+  document.body.append(dialog);
+  const { promise, resolve } = Promise.withResolvers<"when_idle" | "now" | "cancel">();
+  dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); });
+  dialog.showModal();
+  return promise;
+}
+
+/** Turn on/off topics (herdrup #788, #793 TopicsSwitch.swift): confirmed first, since the switch
+ * restarts the agent (unless cancelling a pending switch); then agent.topics.set_enabled, its
+ * progress and result in a neutral banner at the foot of the agents list, which clears itself a
+ * few seconds after it ends. */
 async function switchTopics(action: AgentAction) {
   const opening = openSheet(Desk, "topics", action);
-  const request: SwitchRequest = { paneID: action.paneID, title: action.title, enable: !!action.enable };
-  await topicsSwitch(opening, request, () => confirmAction(switchTitle(request), switchMessage(request), switchAction(request), false),
-    status => switchBanner()(status));
+  const request: SwitchRequest = {
+    paneID: action.paneID, title: action.title, enable: !!action.enable,
+    busy: !!action.busy, whenIdleSupported: !!action.whenIdleSupported, cancelsPending: !!action.cancelsPending,
+  };
+  await topicsSwitch(opening, request, () => confirmTopicsSwitch(request), status => switchBanner()(status));
+}
+
+async function cancelScheduledTopicsSwitch(scheduled: SwitchRequest) {
+  const cancelReq: SwitchRequest = { paneID: scheduled.paneID, title: scheduled.title, enable: !scheduled.enable, cancelsPending: true };
+  const show = switchBanner();
+  show({ kind: "working", request: cancelReq });
+  try {
+    const result = await Desk.topicsCancelPendingSwitch(scheduled.paneID, cancelReq.enable);
+    show({ kind: "done", request: cancelReq, changed: result.changed });
+  } catch (error) {
+    const why = sheetFailure(error);
+    if (why !== null) show({ kind: "failed", request: cancelReq, why });
+  }
 }
 
 let bannerShown: SwitchStatus | null = null;
@@ -157,11 +201,19 @@ function switchBanner() {
   return (status: SwitchStatus) => {
     bannerShown = status;
     node.dataset.kind = status.kind;
-    const mark = el("span", status.kind === "working" ? "ring-spinner" : "topics-switch-dot");
-    mark.setAttribute("aria-hidden", "true");
-    node.replaceChildren(...(status.kind === "done" ? [] : [mark]), el("span", "topics-switch-text", switchStatusText(status)));
+    const parts: HTMLElement[] = [];
+    if (status.kind === "working" || status.kind === "failed") {
+      const mark = el("span", status.kind === "working" ? "ring-spinner" : "topics-switch-dot");
+      mark.setAttribute("aria-hidden", "true");
+      parts.push(mark);
+    }
+    parts.push(el("span", "topics-switch-text", switchStatusText(status)));
+    if (status.kind === "scheduled") {
+      parts.push(button("Cancel", "topics-switch-cancel button-plain button-compact", () => { void cancelScheduledTopicsSwitch(status.request); }));
+    }
+    node.replaceChildren(...parts);
     node.hidden = false;
-    if (status.kind !== "working") setTimeout(() => { if (bannerShown === status) { node.hidden = true; bannerShown = null; } }, 6000);
+    if (status.kind !== "working") setTimeout(() => { if (bannerShown === status) { node.hidden = true; bannerShown = null; } }, status.kind === "scheduled" ? 8000 : 6000);
   };
 }
 

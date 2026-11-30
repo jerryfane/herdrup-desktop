@@ -1013,6 +1013,7 @@ export function createGuestDesk(env: DeskEnv) {
     available: caps?.agent_transcript === true,
     ownerOrigin: !!v.active.owner && caps?.[OWNER_BROWSER_ORIGIN] === true,
     ...(caps?.transcript_agy === true ? { transcriptAgy: true } : {}),
+    ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
    };
   },
 
@@ -1095,7 +1096,7 @@ export function createGuestDesk(env: DeskEnv) {
      reply = await send(prompt);
      if (reply.delivery === "refused") throw new Error(reply.problem ?? "The agent refused.");
      return "";
-    });
+    }, topicID);
     if (withFiles === null) {
      if (text === "") throw new Error("prompt is empty");
      return await send(text);
@@ -1199,7 +1200,7 @@ export function createGuestDesk(env: DeskEnv) {
      try { result = await v.active.client.call("agent.prompt", { target: v.paneID, text: prompt, wait: PROMPT_WAIT }, "agent_prompted", "", within(v)); } catch (error) { failure = error; }
      return promptReceipt(result, failure);
     };
-    const withFiles = panePromptAttachments(token, text, submit);
+    const withFiles = panePromptAttachments(token, text, submit, "");
     if (withFiles !== null) return await withFiles;
     if (text.trim() === "") throw new Error("prompt is empty");
     return await submit(text);

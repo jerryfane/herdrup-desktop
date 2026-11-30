@@ -45,6 +45,12 @@ type AgentAction struct {
 	Target *AgentActionTarget `json:"target,omitempty"`
 	// Enable is the topics switch's request: true turns topics on.
 	Enable bool `json:"enable,omitempty"`
+	// Busy: the agent was working or blocked when the Topics switch was chosen.
+	Busy bool `json:"busy,omitempty"`
+	// WhenIdleSupported: the server honours when_idle (agent_topics_switch_when_idle).
+	WhenIdleSupported bool `json:"whenIdleSupported,omitempty"`
+	// CancelsPending: "Cancel pending switch" — Enable is the agent's current state.
+	CancelsPending bool `json:"cancelsPending,omitempty"`
 }
 
 type AgentActionAccount struct {
@@ -134,15 +140,26 @@ func agentRowMenu(in agentMenuInput) []menuEntry {
 	out = append(out, agentMenu(in.Groups, deref(a.Name))...)
 	// HerdrApp.swift:4325.
 	out = append(out, menuEntry{Label: "Restart agent", Icon: "arrow.clockwise", Action: action("restart")})
-	// The Topics switch (herdrup #788 HerdrApp.swift:4492-4499): an omp agent
+	// The Topics switch (herdrup #788, #793 HerdrApp.swift:4514-4535): an omp agent
 	// on a server with agent_topics_switch that reports topics_enabled.
 	if enabled := a.TopicsEnabled; enabled != nil && herdrapi.CapabilityAgentTopicsSwitch.Supported(in.Caps) && ompHarness(deref(a.Agent)) {
-		act, label := action("topics"), "Turn on topics"
-		act.Enable = !*enabled
-		if *enabled {
-			label = "Turn off topics"
+		whenIdle := herdrapi.CapabilityAgentTopicsSwitchWhenIdle.Supported(in.Caps)
+		if whenIdle && a.TopicsSwitchPending != nil && *a.TopicsSwitchPending {
+			out = append(out, menuEntry{Label: "Topics switch pending", Icon: "clock", Disabled: true})
+			cancel := action("topics")
+			cancel.Enable = *enabled
+			cancel.CancelsPending = true
+			out = append(out, menuEntry{Label: "Cancel pending switch", Icon: "xmark.circle", Action: cancel})
+		} else {
+			act, label := action("topics"), "Turn on topics"
+			act.Enable = !*enabled
+			act.Busy = a.AgentStatus == herdrapi.AgentStatusWorking || a.AgentStatus == herdrapi.AgentStatusBlocked
+			act.WhenIdleSupported = whenIdle
+			if *enabled {
+				label = "Turn off topics"
+			}
+			out = append(out, menuEntry{Label: label, Icon: "rectangle.stack", Action: act})
 		}
-		out = append(out, menuEntry{Label: label, Icon: "rectangle.stack", Action: act})
 	}
 	// HerdrApp.swift:4333-4355: local agents, on a server with
 	// agent_session_transfer or with a transfer under way.

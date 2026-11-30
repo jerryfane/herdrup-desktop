@@ -1645,3 +1645,162 @@ test("a running command stays visible past a later reply (#890) and clears when 
  expect(withClass(transcript, "chat-working")).toHaveLength(0);
  expect(transcript.text()).toContain("Started in background.");
 });
+
+test("staged composer attachments are isolated per topic and Inbox", async () => {
+ const { slot, token } = await openTopic();
+ twoTopics(token);
+ await settle();
+ // Attach a file in Topic A (Board pack, t1).
+ emit("pane:attachments", { token, scope: "t1", files: [file("topic-a.pdf")], note: "" });
+ expect(withClass(slot, "gchip").map(c => c.text())).toEqual(["topic-a.pdf2 KB"]);
+ // Switch to Topic B (Beta, t2): Topic B must have 0 attachments.
+ await openRow("Beta");
+ const betaSlot = doc.body.all().find(n => n.className === "topic-composer-slot")!;
+ expect(withClass(betaSlot, "gchip")).toHaveLength(0);
+ // Late progress event for Topic A while viewing Topic B must NOT leak into Topic B.
+ emit("pane:attachments", { token, scope: "t1", files: [file("topic-a-updated.pdf")], note: "" });
+ expect(withClass(betaSlot, "gchip")).toHaveLength(0);
+ // Switch to Inbox: Inbox must have 0 attachments.
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
+ await settle();
+ expect(withClass(doc.body, "gchip")).toHaveLength(0);
+ // Switch back to Topics -> Topic A: Topic A's attachment is restored.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
+ await settle();
+ await openRow(TOPIC.title);
+ const topicASlot = doc.body.all().find(n => n.className === "topic-composer-slot")!;
+ expect(withClass(topicASlot, "gchip").map(c => c.text())).toEqual(["topic-a-updated.pdf2 KB"]);
+ // Backend scope switches were reported for t1, t2, Inbox (""), t1.
+ const scopes = calls.filter(c => c.method === "Desk.PaneSetComposerScope").map(c => c.args[1]);
+ expect(scopes).toContain("t1");
+ expect(scopes).toContain("t2");
+ expect(scopes).toContain("");
+});
+
+test("Cmd+F and Ctrl+F are ignored in Topics mode and do not hijack the header", async () => {
+ await openTopic();
+ const findBar = doc.body.all().find(n => n.className === "pane-find")!;
+ const titleBlock = doc.body.all().find(n => n.className === "pane-title-block")!;
+ expect(findBar.hidden).toBe(true);
+ expect(titleBlock.hidden).toBe(false);
+ const fireFind = (meta: boolean) => {
+  const ev = Object.assign(new Event("keydown"), { key: "f", metaKey: meta, ctrlKey: !meta, altKey: false, preventDefault() { prevented = true; }, stopPropagation() {} });
+  let prevented = false;
+  doc.defaultView.dispatchEvent(ev);
+  return prevented;
+ };
+ expect(fireFind(true)).toBe(false);
+ expect(fireFind(false)).toBe(false);
+ expect(findBar.hidden).toBe(true);
+ expect(titleBlock.hidden).toBe(false);
+ // In Chat (Inbox) mode, Cmd+F still opens Find as expected.
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
+ await settle();
+ expect(fireFind(true)).toBe(true);
+ expect(findBar.hidden).toBe(false);
+ expect(titleBlock.hidden).toBe(true);
+ // Restore saved mode choice for subsequent tests sharing `target`.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
+ await settle();
+});
+
+test("start_failed and disappearance of a 0-turn starting topic return cleanly to Inbox", async () => {
+ const { token } = await openTopic();
+ const seedMsg = "The earlier messages are too long to copy into a new topic. Try again, or start the topic without them.";
+ // Case 1: start_failed event arrives for the open topic -> returns to Inbox with the problem shown.
+ emit("topics:changed", {
+  token,
+  topics: [{ topic_id: TOPIC.topicID, title: TOPIC.title, state: "starting", turns: 0, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1 }],
+  offered: true, loaded: true, suggestions: [], suggestionsServed: true, requestedMs: Date.now(),
+ });
+ await settle();
+ emit("topics:changed", {
+  token,
+  topics: [],
+  offered: true, loaded: true,
+  startFailed: { topicID: TOPIC.topicID, suggestionID: "sg1", problem: seedMsg },
+  suggestions: [{ suggestion_id: "sg1", title: "Board pack", reason: "Big thread", message_ids: ["u1"], created_unix_ms: 1 }],
+  suggestionsServed: true, requestedMs: Date.now() + 10,
+ });
+ await settle();
+ const body = doc.body.all().find(n => n.className === "interaction-body")!;
+ expect(body.dataset.mode).toBe("chat");
+ const status = doc.body.all().find(n => n.className === "interaction-status" && !n.className.includes("topic-notice"))!;
+ expect(status.textContent).toBe(seedMsg);
+
+ // Switch back to Topics before Case 2 (since openInbox saved "chat" in modeChoices).
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
+ await settle();
+
+ // Case 2: guest / missed event — 0-turn starting topic disappears from a fresh list -> returns to Inbox.
+ page.closeInteraction();
+ calls = [];
+ const second = await openTopic();
+ emit("topics:changed", {
+  token: second.token,
+  topics: [{ topic_id: TOPIC.topicID, title: TOPIC.title, state: "starting", turns: 0, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1 }],
+  offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now(),
+ });
+ await settle();
+ emit("topics:changed", {
+  token: second.token,
+  topics: [],
+  offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 10,
+ });
+ await settle();
+ expect(doc.body.all().find(n => n.className === "interaction-body")!.dataset.mode).toBe("chat");
+ // Restore saved mode choice for subsequent tests sharing `target`.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
+ await settle();
+});
+
+test("TopicChat instances are retained across topic switches with scroll position and Jump-to-latest", async () => {
+ const readsByTopic: Record<string, string[]> = {};
+ await openPage("topics", topicPage());
+ answers["Desk.TopicTranscript"] = (_t: unknown, topicID: unknown, after: unknown) => {
+  const id = String(topicID);
+  (readsByTopic[id] ??= []).push(String(after));
+  return topicPage({
+   session_id: `s-${id}`,
+   after: `a-${id}-1`,
+   entries: [reply(`r-${id}`, `Hello from ${id}`)],
+  });
+ };
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ twoTopics(token);
+ await settle();
+ // Open Topic A (t1)
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-row") && n.text().includes(TOPIC.title))!.click();
+ await settle();
+ const chatA = doc.body.all().find(n => n.className === "topic-chat")!;
+ const transcriptA = withClass(chatA, "topic-transcript")[0]!;
+ expect(transcriptA.text()).toContain("Hello from t1");
+ // Simulate scrolling up in Topic A: Jump-to-latest shows.
+ transcriptA.scrollHeight = 1000; transcriptA.clientHeight = 300; transcriptA.scrollTop = 200;
+ transcriptA.dispatchEvent(new Event("scroll"));
+ const jumpA = withClass(chatA, "topic-jump-latest")[0]!;
+ expect(jumpA.hidden).toBe(false);
+ // Switch to Topic B (t2), then switch back to Topic A (t1).
+ await openRow("Beta");
+ expect(doc.body.all().find(n => n.className === "topic-chat")!).not.toBe(chatA);
+ await openRow(TOPIC.title);
+ const chatAAgain = doc.body.all().find(n => n.className === "topic-chat")!;
+ // Same TopicChat DOM instance retained, scroll position restored, incremental after read used!
+ expect(chatAAgain).toBe(chatA);
+ expect(transcriptA.scrollTop).toBe(200);
+ expect(readsByTopic["t1"]).toEqual(["", "a-t1-1"]);
+ // Clicking Jump-to-latest jumps back to bottom and hides the button.
+ jumpA.click();
+ expect(transcriptA.scrollTop).toBe(1000);
+ expect(jumpA.hidden).toBe(true);
+});
+
+test("topicTranscriptUnsupported pre-check shows clean unavailable state without calling Desk.TopicTranscript", async () => {
+ await openPage("topics", topicPage(), topicPage(), { topicTranscriptUnsupported: true });
+ const row = doc.body.all().find(n => n.tagName === "button" && n.text().includes(TOPIC.title))!;
+ row.click();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicTranscript")).toHaveLength(0);
+ const notice = doc.body.all().find(n => n.className.includes("topic-notice"))!;
+ expect(notice.textContent).toBe("This server can't show a topic's conversation.");
+});

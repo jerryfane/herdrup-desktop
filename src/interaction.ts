@@ -160,8 +160,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.terminalChanged.on(e => { if (current?.view?.token === e.token) current.frame(e); });
  events.paneAttachments.on(event => {
   if (current?.token !== event.token || current.disposed) return;
-  current.attachments = event.files; current.renderAttachments();
-  if (event.note) current.status.textContent = event.note;
+  current.applyAttachments(event.files, event.note, event.scope);
  });
  events.chatMenu.on(event => { void current?.chooseMessageAction(event.id, event.item); });
  events.topicsChanged.on(update => { if (current?.token === update.token && !current.disposed) current.applyTopics(update); });
@@ -203,7 +202,10 @@ events.stateChanged.on(state => {
    current.changeTextSize("terminal", event.key === "0" ? "reset" : event.key === "-" ? -1 : 1);
    return;
   }
-  if (event.key.toLowerCase() === "f" && (event.metaKey || event.ctrlKey) && !event.altKey) { event.preventDefault(); event.stopPropagation(); current.toggleFind(true); }
+  if (event.key.toLowerCase() === "f" && (event.metaKey || event.ctrlKey) && !event.altKey) {
+   if (current.mode === "topics") return;
+   event.preventDefault(); event.stopPropagation(); current.toggleFind(true);
+  }
   // ⌥⌘T (Ctrl+Alt+T off the Mac) folds or unfolds the topics column where there is one to fold;
   // the key held down folds once.
   const topics = current.mode === "topics" ? current.topics : null;
@@ -315,6 +317,7 @@ class Detail {
  /** An omp agent on a server with agent_topics; the page offers Topics once the agent answers
   *  its list (offered) or its session file holds topics (herdrup #745 topicsAvailable). */
  topicsCapable = false;
+ topicTranscriptUnsupported = false;
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -509,6 +512,7 @@ class Detail {
  }, error => { this.composerNote(errorText(error)); });
  sending = false;
  attachments: GramAttachment[] = [];
+ private attachmentsByDraft = new Map<string, GramAttachment[]>();
  attachmentStrip = el("div", "gstrip pane-attachments");
  picking = false;
  attach = button("", () => { void this.pickFiles(); });
@@ -595,24 +599,42 @@ class Detail {
  private composerPlaceholder(): string {
   return this.sendsToTopic()?.placeholder() ?? (this.plainTerminal ? "Write text without running it" : "Type a reply…");
  }
+ private draftKeyFor(topicID: string): string {
+  return JSON.stringify(topicID ? { ...this.target, topic: topicID } : this.target);
+ }
+ /** Updates staged attachments for one composer scope (topic or Inbox), drawing them only if that
+  *  scope is the one on screen. */
+ applyAttachments(files: GramAttachment[], note: string, scope?: string) {
+  const key = scope === undefined ? this.draftKey : this.draftKeyFor(scope);
+  if (files.length) this.attachmentsByDraft.set(key, files); else this.attachmentsByDraft.delete(key);
+  if (key !== this.draftKey) return;
+  this.attachments = files; this.renderAttachments();
+  if (note) this.composerNote(note);
+ }
  /** Puts the one composer where it writes now: under the open topic's conversation while Topics
   *  shows one, else in the page's body (the Inbox's, the terminal's). Each place keeps its own
-  *  draft (the pane's, or the pane's and topic's); attached files stay with the composer. */
+  *  draft and staged attachments (the pane's, or the pane's and topic's). */
  private placeComposer() {
   const card = this.composerCard;
   if (!card) return;
   const topic = this.sendsToTopic();
   const parent = topic?.slot ?? this.body;
   if (card.parentElement !== parent) parent.append(card, this.composerLines);
-  const key = JSON.stringify(topic ? { ...this.target, topic: topic.topicID } : this.target);
+  const scope = topic?.topicID ?? "";
+  const key = this.draftKeyFor(scope);
   if (key !== this.draftKey) {
    // Dictation writes the draft it started in: it stops before the field shows another (#533).
    this.dictation.stop();
    this.stored(this.draft.flush()); this.draft.detach(this.draftView);
+   if (this.attachments.length) this.attachmentsByDraft.set(this.draftKey, this.attachments);
+   else this.attachmentsByDraft.delete(this.draftKey);
    this.draftKey = key; this.draft = composerDrafts.pane(key);
    this.draft.attach(this.draftView);
    this.input.value = this.draft.draft();
+   this.attachments = this.attachmentsByDraft.get(key) ?? [];
+   this.renderAttachments();
    this.drawUnsent(); this.drawOlder();
+   void Desk.paneSetComposerScope(this.token, scope).catch(() => undefined);
   }
   this.input.disabled = this.fieldDisabled();
   this.input.placeholder = this.guestPaused?.placeholder ?? this.composerPlaceholder();
@@ -982,6 +1004,7 @@ class Detail {
   if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || !!this.renderWorking() !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
  }
  toggleFind(open = !this.findOpen) {
+  if (open && this.mode === "topics") return;
   // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2).
   if (open !== this.findOpen) { this.findGeneration++; if (open) this.promptSeek.cancel(); }
   this.findOpen = open;
@@ -1251,6 +1274,7 @@ class Detail {
    token: this.token, guest: view.guest, guestSelf: view.guestSelf ?? "", agentName: view.name,
    harness: view.harness,
    paused: () => !!this.guestPaused,
+   topicTranscriptUnsupported: () => this.topicTranscriptUnsupported,
    topicSessions: view.topicSessions,
    renderRow: (row, unfolded, live) => this.renderRow(row, unfolded, live),
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
@@ -1272,11 +1296,13 @@ class Detail {
   if (!this.topics) return;
   const offered = this.topicsAvailable();
   this.topicsOffer = nextTopicsOffer(this.topicsOffer, update);
+  if (update.startFailed?.suggestionID) this.settledSuggestions.delete(update.startFailed.suggestionID);
   this.topics.apply(update);
   // Every list answer reaches the Inbox: the server's state wins over a local Start / Not now line.
   this.listedSuggestions = update.suggestions ?? []; this.suggestionsServed = update.suggestionsServed;
   this.settledSuggestions = yieldSettled(this.settledSuggestions, this.listedSuggestions, update.requestedMs);
   if (this.mode === "chat" && this.chat) this.drawChat(false);
+  if (update.startFailed?.problem && this.mode === "chat") this.status.textContent = update.startFailed.problem;
   this.topicsButton.hidden = !this.topicsAvailable();
   if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
  }
@@ -1675,6 +1701,7 @@ class Detail {
   const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
   this.chatAvailable = chatAvailable;
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
+  this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);

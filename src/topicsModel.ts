@@ -171,15 +171,17 @@ export function topicsProblem(code: string, message = ""): string {
   case "organise_running": return "The agent is already organising.";
   case "topics_disabled": return "Topics are off for this agent.";
   case "invalid_message_ids": return "The agent's picked messages are no longer in its conversation.";
+  case "seed_too_large": return "The earlier messages are too long to copy into a new topic. Try again, or start the topic without them.";
  }
  return "Couldn't reach the agent.";
 }
 
-/** A refusal that means the agent has no topics (any more): the page goes back to Chat.
- *  agent_not_found is not that answer (an agent herdr briefly can't resolve, as while it starts a
- *  topic): it keeps the list, as every other failure does (desk_topics.go topicsNotOffered). */
+/** A refusal that means the agent has no topics (any more), or topics are disabled (non-retryable):
+ *  the page goes back to Chat. agent_not_found is not that answer (an agent herdr briefly can't
+ *  resolve, as while it starts a topic): it keeps the list, as every other failure does
+ *  (desk_topics.go topicsNotOffered). */
 export function topicsNotOffered(code: string): boolean {
- return code === "topics_unsupported" || code === "unsupported";
+ return code === "topics_unsupported" || code === "topics_disabled" || code === "unsupported";
 }
 
 /** The topics the agent's session file holds (AgentView.topicSessions) as the list shows them
@@ -211,7 +213,7 @@ export function topicWorking(t: Pick<TopicInfo, "state">, page: Pick<TranscriptP
 export function topicSendDelivery(code: string): "refused" | "unconfirmed" {
  switch (code) {
   case "topics_unreachable": case "topic_rejected": case "topic_not_found": case "agent_not_found":
-  case "topics_unsupported": case "invalid_params": case "unsupported":
+  case "topics_unsupported": case "topics_disabled": case "invalid_params": case "unsupported":
    return "refused";
  }
  return "unconfirmed";

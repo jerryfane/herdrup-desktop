@@ -48,8 +48,13 @@ type Topics struct {
 	// retries both). It runs under the fixture's lock.
 	ListFail func() string
 	// off: agents whose topics are switched off; plain: omp agents without
-	// suggestions (their omp answers the suggestion methods topics_unsupported).
-	off, plain map[string]bool
+	// suggestions (their omp answers the suggestion methods topics_unsupported);
+	// busy: agents currently mid-turn so when_idle schedules a pending switch;
+	// pending: agents holding a scheduled when_idle switch (target enabled state);
+	// NoWhenIdle disables advertising agent_topics_switch_when_idle.
+	off, plain, busy map[string]bool
+	pending          map[string]bool
+	NoWhenIdle       bool
 }
 
 type topicAgent struct {
@@ -70,13 +75,17 @@ type fakeTopic struct {
 
 func NewTopics() *Topics {
 	return &Topics{agents: map[string]*topicAgent{}, subs: map[chan []byte]bool{}, Turn: 2 * time.Second, SwitchDelay: 1500 * time.Millisecond, now: time.Now,
-		off: map[string]bool{}, plain: map[string]bool{}}
+		off: map[string]bool{}, plain: map[string]bool{}, busy: map[string]bool{}, pending: map[string]bool{}}
 }
 
 // Capabilities are what a herdr with topics advertises on ping.
 func (t *Topics) Capabilities() []string {
 	if t.Suggestions {
-		return []string{"agent_topics", "agent_transcript_topic", "agent_topics_switch", "agent_topic_suggestions"}
+		caps := []string{"agent_topics", "agent_transcript_topic", "agent_topics_switch", "agent_topic_suggestions"}
+		if !t.NoWhenIdle {
+			caps = append(caps, "agent_topics_switch_when_idle")
+		}
+		return caps
 	}
 	return []string{"agent_topics", "agent_transcript_topic"}
 }

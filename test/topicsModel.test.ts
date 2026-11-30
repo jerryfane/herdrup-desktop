@@ -145,3 +145,9 @@ test("a topic works while it runs or starts, or its page has a working turn unle
  expect(topicWorking({ state: "dead" } as TopicInfo, { working: { intent: "Run command", tool: "run_command", since_ms: 1000 } })).toBe(false);
  expect(topicWorking({ state: "closed" } as TopicInfo, { working: { intent: "Run command", tool: "run_command", since_ms: 1000 } })).toBe(false);
 });
+
+test("seed_too_large copy matches iOS and topics_disabled is non-retryable and refused on send", () => {
+ expect(topicsProblem("seed_too_large")).toBe("The earlier messages are too long to copy into a new topic. Try again, or start the topic without them.");
+ expect(topicsNotOffered("topics_disabled")).toBe(true);
+ expect(topicSendDelivery("topics_disabled")).toBe("refused");
+});

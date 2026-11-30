@@ -47,6 +47,9 @@ type AgentView struct {
 	// TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
 	// (capabilities.agent_transcript && capabilities.transcript_agy).
 	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
+	// TopicTranscriptUnsupported: the host's capabilities are known and do
+	// not advertise agent_transcript_topic, so topic conversations are unavailable.
+	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -95,6 +98,9 @@ type interaction struct {
 	terminalID     string
 	terminalCtx    context.Context
 	composer       *gramstore.Composer
+	topicComposers map[string]*gramstore.Composer
+	composerScope  string
+	composerScoped bool
 	recipient      string
 	sendMu         sync.Mutex
 	guestShare     guestShareRoute
@@ -178,7 +184,8 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptAgy: l.guest == nil &&
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
-			TopicSessions: topicSessions(agent.TopicSessions),
+			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
+			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,
 		// The machine as its guests see it (link.shareLabel), not the
@@ -475,17 +482,17 @@ func (d *Desk) ChatPrompt(ctx context.Context, token, text string) (string, erro
 		}
 		return submitPanePrompt(ctx, v, text)
 	}
-	return d.sendAttached(ctx, v, text, func(prompt string) (string, error) { return submitPanePrompt(ctx, v, prompt) })
+	return d.sendAttachedWith(ctx, v, v.composer, text, func(prompt string) (string, error) { return submitPanePrompt(ctx, v, prompt) })
 }
 
-// sendAttached is a send with the pane composer's files, to the Inbox
+// sendAttachedWith is a send with one scoped composer's files, to the Inbox
 // (ChatPrompt) or one of its topics (TopicsSend): each file is posted to the
 // agent as a Gram, then submit sends text with the files named in it
 // (paneAttachmentPrompt). The files leave once submit reports the message
 // reached (or may have reached) the agent; a rejection keeps them for a retry
 // without posting their Grams twice. v.sendMu is held.
-func (d *Desk) sendAttached(ctx context.Context, v *interaction, text string, submit func(prompt string) (string, error)) (string, error) {
-	chips := v.composer.Snapshot().Chips
+func (d *Desk) sendAttachedWith(ctx context.Context, v *interaction, composer *gramstore.Composer, text string, submit func(prompt string) (string, error)) (string, error) {
+	chips := composer.Snapshot().Chips
 	if _, err := d.paneRecipient(v); err != nil {
 		return "", err
 	}
@@ -514,7 +521,7 @@ func (d *Desk) sendAttached(ctx context.Context, v *interaction, text string, su
 		return result.Message.ID, nil
 	}
 	var receipt string
-	err := v.composer.SendPrompt(ctx, paths, post, func(files []gramstore.Attachment) (bool, error) {
+	err := composer.SendPrompt(ctx, paths, post, func(files []gramstore.Attachment) (bool, error) {
 		var submitErr error
 		receipt, submitErr = submit(paneAttachmentPrompt(text, files))
 		return submitErr == nil, submitErr

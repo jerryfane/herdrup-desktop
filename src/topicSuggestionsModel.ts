@@ -167,18 +167,29 @@ export function messagesText(count: number): string | null {
  return count <= 0 ? null : count === 1 ? "1 msg" : `${count} msgs`;
 }
 
-// ---- The owner's Topics switch (TopicsSwitch.swift) ----
+// ---- The owner's Topics switch (TopicsSwitch.swift, herdrup #788, #793) ----
 
 /** One switch request: the agent as its row shows it, and whether topics go on. */
-export interface SwitchRequest { paneID: string; title: string; enable: boolean }
+export interface SwitchRequest {
+ paneID: string;
+ title: string;
+ enable: boolean;
+ /** The agent was working or blocked when the menu opened: confirmation offers to wait for it. */
+ busy?: boolean;
+ /** The server honours when_idle (agent_topics_switch_when_idle). */
+ whenIdleSupported?: boolean;
+ /** "Cancel pending switch": enable is the agent's current state, dropping the held switch. */
+ cancelsPending?: boolean;
+}
 
 export function switchTitle(r: SwitchRequest): string {
  return r.enable ? `Turn on topics for ${r.title}?` : `Turn off topics for ${r.title}?`;
 }
 export function switchMessage(r: SwitchRequest): string {
- return r.enable
+ const restart = r.enable
   ? "herdr restarts it on the omp build with topics. Its conversation and name stay."
   : "herdr restarts it on the standard omp build. Its conversation and name stay; its topics stay saved.";
+ return r.busy ? `${r.title} is working. ${restart}\n\nSwitch now: Stops what it's doing` : restart;
 }
 export function switchAction(r: SwitchRequest): string {
  return r.enable ? "Restart with topics" : "Restart without topics";
@@ -188,16 +199,24 @@ export function switchAction(r: SwitchRequest): string {
 export type SwitchStatus =
  | { kind: "working"; request: SwitchRequest }
  | { kind: "done"; request: SwitchRequest; changed: boolean }
+ | { kind: "scheduled"; request: SwitchRequest }
  | { kind: "failed"; request: SwitchRequest; why: string };
 
 /** The banner's words. */
 export function switchStatusText(s: SwitchStatus): string {
- const { enable, title } = s.request;
+ const { enable, title, cancelsPending } = s.request;
  switch (s.kind) {
-  case "working": return enable ? `Restarting ${title} with topics…` : `Restarting ${title} without topics…`;
+  case "working":
+   if (cancelsPending) return `Cancelling the pending topics switch for ${title}…`;
+   return enable ? `Restarting ${title} with topics…` : `Restarting ${title} without topics…`;
   case "done":
+   if (cancelsPending) return `Pending topics switch cancelled for ${title}.`;
    if (!s.changed) return enable ? `Topics were already on for ${title}.` : `Topics were already off for ${title}.`;
    return enable ? `Topics are on for ${title}.` : `Topics are off for ${title}.`;
-  case "failed": return (enable ? "Couldn't turn on topics: " : "Couldn't turn off topics: ") + s.why;
+  case "scheduled":
+   return `Topics will turn ${enable ? "on" : "off"} when ${title} finishes`;
+  case "failed":
+   if (cancelsPending) return "Couldn't cancel the pending switch: " + s.why;
+   return (enable ? "Couldn't turn on topics: " : "Couldn't turn off topics: ") + s.why;
  }
 }

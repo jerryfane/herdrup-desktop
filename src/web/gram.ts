@@ -1026,44 +1026,69 @@ function paneRecipient(v: GuestView): { link: WebLink; recipient: string } {
  return { link, recipient: agent.name };
 }
 
-const panes = new Map<string, Composer>();
+interface ScopedPanes {
+ scope: string;
+ scoped: boolean;
+ composers: Map<string, Composer>;
+}
 
-/** newPaneComposer: the view's composer, closed with the view. */
-function paneComposer(v: GuestView): Composer {
- let c = panes.get(v.token);
+const panes = new Map<string, ScopedPanes>();
+
+function paneEntry(v: GuestView): ScopedPanes {
+ let entry = panes.get(v.token);
+ if (!entry) {
+  const token = v.token;
+  entry = { scope: "", scoped: false, composers: new Map() };
+  panes.set(token, entry);
+  v.signal.addEventListener("abort", () => closePaneComposer(token), { once: true });
+ }
+ return entry;
+}
+
+/** newPaneComposer: the view's composer for scope ("" for Inbox, topicID for a topic), closed with the view. */
+function paneComposer(v: GuestView, scope?: string): Composer {
+ const entry = paneEntry(v);
+ const key = scope ?? entry.scope;
+ let c = entry.composers.get(key);
  if (!c) {
   const token = v.token;
   c = new Composer((a, progress, signal) => {
    const { link } = paneRecipient(v);
    progress(0, a.size);
    return uploadBlob((method, params, s) => link.call(method, params, s), a.blob, signal, sent => progress(sent, a.size));
-  }, id => { void currentLink()?.call("gram.upload.discard", { upload_id: id }).catch(() => undefined); }, () => publishPane(token, ""));
-  panes.set(token, c);
-  v.signal.addEventListener("abort", () => closePaneComposer(token), { once: true });
+  }, id => { void currentLink()?.call("gram.upload.discard", { upload_id: id }).catch(() => undefined); }, () => publishPane(token, key, ""));
+  entry.composers.set(key, c);
  }
  return c;
 }
 
-function publishPane(token: string, note: string) {
- const c = panes.get(token);
- if (c) emit("paneAttachments", { token, files: c.snapshot().chips, note });
+function publishPane(token: string, scope: string, note: string) {
+ const entry = panes.get(token);
+ const c = entry?.composers.get(scope);
+ emit("paneAttachments", { token, scope, files: c ? c.snapshot().chips : [], note });
 }
 
 function closePaneComposer(token: string) {
- const c = panes.get(token);
- if (!c) return;
+ const entry = panes.get(token);
+ if (!entry) return;
  panes.delete(token);
- for (const p of c.paths()) forgetFile(p);
- c.close();
+ for (const c of entry.composers.values()) {
+  for (const p of c.paths()) forgetFile(p);
+  c.close();
+ }
 }
 
 /** ChatPrompt's attachments branch (desk_interaction.go:356-396): null when token's composer holds
  *  nothing. Otherwise each staged file is posted to the pane's agent as "Attachment from <guest>.",
  *  then submit sends paneAttachmentPrompt; the files leave once submit resolves, and its result is
- *  the receipt. */
-export function panePromptAttachments(token: string, text: string, submit: (prompt: string) => Promise<string>): Promise<string> | null {
+ *  the receipt. When scope is provided and the view has been scoped, only that scope's composer
+ *  is used so files staged in one topic never leak into another or Inbox. */
+export function panePromptAttachments(token: string, text: string, submit: (prompt: string) => Promise<string>, scope?: string): Promise<string> | null {
  const v = agentView(token);
- const c = panes.get(token);
+ const entry = panes.get(token);
+ if (!entry) return null;
+ const key = scope !== undefined && entry.scoped ? scope : "";
+ const c = entry.composers.get(key);
  if (!c || c.paths().length === 0) return null;
  return (async () => {
   paneRecipient(v);
@@ -1084,7 +1109,7 @@ export function panePromptAttachments(token: string, text: string, submit: (prom
    // The files the send consumed leave the composer; their Files go with them.
    const held = c.paths();
    for (const p of paths) if (!held.includes(p)) forgetFile(p);
-   publishPane(token, "");
+   publishPane(token, key, "");
   }
   return receipt;
  })();
@@ -1665,33 +1690,44 @@ export const gramDesk: Partial<DeskFns> = {
   if (failed) throw failed;
  },
 
+ async paneSetComposerScope(token: string, scope: string) {
+  const v = agentView(token);
+  const entry = paneEntry(v);
+  entry.scope = scope;
+  entry.scoped = true;
+  publishPane(token, scope, "");
+ },
+
  async panePickFiles(token: string) {
   const v = agentView(token);
   paneRecipient(v);
-  const c = paneComposer(v);
+  const scope = paneEntry(v).scope;
+  const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
   const files = await pickFiles(true);
   agentView(token);
   if (!files.length) return;
-  publishPane(token, stage(c, registerFiles(files)).note);
+  publishPane(token, scope, stage(c, registerFiles(files)).note);
  },
 
  async paneAttachFiles(token: string, paths: string[]) {
   const v = agentView(token);
   paneRecipient(v);
-  const c = paneComposer(v);
+  const scope = paneEntry(v).scope;
+  const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
-  publishPane(token, stage(c, paths).note);
+  publishPane(token, scope, stage(c, paths).note);
  },
 
  async panePasteClipboard(token: string) {
   const v = agentView(token);
   paneRecipient(v);
-  const c = paneComposer(v);
+  const scope = paneEntry(v).scope;
+  const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
   const files = await clipboardFiles();
   if (!files.length) return false;
-  publishPane(token, stage(c, registerFiles(files)).note);
+  publishPane(token, scope, stage(c, registerFiles(files)).note);
   return true;
  },
 

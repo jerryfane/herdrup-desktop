@@ -484,9 +484,10 @@ func (d *Desk) guestRelabeled(id, label string) {
 // the same pong says herdr records the browser's prompts as the owner's
 // (src/web/desk.ts guestChatAvailable); a desktop guest's never has it.
 type GuestChat struct {
-	Available     bool `json:"available"`
-	OwnerOrigin   bool `json:"ownerOrigin"`
-	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
+	Available                  bool `json:"available"`
+	OwnerOrigin                bool `json:"ownerOrigin"`
+	TranscriptAgy              bool `json:"transcriptAgy,omitempty"`
+	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
@@ -503,8 +504,9 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 	pong, err := v.client.Ping(ctx)
 	caps := pong.Capabilities
 	return GuestChat{
-		Available:     err == nil && caps != nil && caps.AgentTranscript,
-		TranscriptAgy: err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptAgy(),
+		Available:                  err == nil && caps != nil && caps.AgentTranscript,
+		TranscriptAgy:              err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptAgy(),
+		TopicTranscriptUnsupported: err == nil && caps != nil && caps.AgentTopics && !caps.AgentTranscriptTopic,
 	}, err
 }
 

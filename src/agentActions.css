@@ -104,3 +104,4 @@ dialog.folder-naming.agent-confirm p { margin:0 0 var(--space-stack-medium); max
 .topics-switch-text { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .topics-switch-banner .ring-spinner { --ring-size: 12px; }
 .topics-switch-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--status-died); }
+.topics-switch-cancel { flex:none; font-size:12px; font-weight:600; color:var(--color-text); }

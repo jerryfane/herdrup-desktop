@@ -317,7 +317,7 @@ func TestTopicsSetEnabled(t *testing.T) {
 	if _, err := d.TopicsOrganise(ctx, "view"); err == nil || err.Error() != "Topics are off for this agent." {
 		t.Fatalf("organise with topics off: %v", err)
 	}
-	got, err := d.TopicsSetEnabled(ctx, "w1:p1", true)
+	got, err := d.TopicsSetEnabled(ctx, "w1:p1", true, false)
 	if err != nil || got != (TopicsSwitched{Changed: true, TopicsEnabled: true}) {
 		t.Fatalf("turn on: %+v, %v", got, err)
 	}
@@ -326,7 +326,7 @@ func TestTopicsSetEnabled(t *testing.T) {
 	default:
 		t.Fatal("the switch did not restart the agent")
 	}
-	if got, err := d.TopicsSetEnabled(ctx, "w1:p1", true); err != nil || got != (TopicsSwitched{Changed: false, TopicsEnabled: true}) {
+	if got, err := d.TopicsSetEnabled(ctx, "w1:p1", true, false); err != nil || got != (TopicsSwitched{Changed: false, TopicsEnabled: true}) {
 		t.Fatalf("turn on again: %+v, %v; want unchanged", got, err)
 	}
 	if _, err := d.TopicsOrganise(ctx, "view"); err != nil {
@@ -336,7 +336,7 @@ func TestTopicsSetEnabled(t *testing.T) {
 
 func TestTopicsSetEnabledRefusals(t *testing.T) {
 	plain, _, _ := suggestionsDesk(t, func(f *fakeherdr.Topics) { f.Suggestions = false }, nil)
-	if _, err := plain.TopicsSetEnabled(context.Background(), "w1:p1", true); err == nil || err.Error() != "this server has no Topics switch." {
+	if _, err := plain.TopicsSetEnabled(context.Background(), "w1:p1", true, false); err == nil || err.Error() != "this server has no Topics switch." {
 		t.Fatalf("a server without agent_topics_switch: %v", err)
 	}
 	for _, c := range []struct {
@@ -482,4 +482,97 @@ func TestTopicsClosingTheViewDropsTheInboxRetry(t *testing.T) {
 	waitFor(t, "the retry armed", retrying)
 	d.CloseAgentView("view")
 	waitFor(t, "the retry dropped", func() bool { return !retrying() })
+}
+
+// herdrup #793: when_idle schedules a switch on a busy agent instead of
+// interrupting its turn; TopicsCancelPendingSwitch drops the pending switch;
+// servers without agent_topics_switch_when_idle never receive when_idle.
+func TestTopicsSetEnabledWhenIdleAndCancelPending(t *testing.T) {
+	ctx := context.Background()
+	switched := make(chan struct{}, 4)
+	d, _, _ := suggestionsDesk(t, func(f *fakeherdr.Topics) {
+		f.TurnOff("w1:p1")
+		f.SetBusy("w1:p1", true)
+		f.OnSwitch = func() { switched <- struct{}{} }
+	}, nil)
+	got, err := d.TopicsSetEnabled(ctx, "w1:p1", true, true)
+	if err != nil || got != (TopicsSwitched{Changed: false, TopicsEnabled: false, Scheduled: true}) {
+		t.Fatalf("when_idle on busy agent: %+v, %v; want scheduled without restart", got, err)
+	}
+	select {
+	case <-switched:
+		t.Fatal("when_idle on a busy agent must not restart immediately")
+	default:
+	}
+	// Cancel pending switch sends current state (false) and clears pending without restart.
+	cancelled, err := d.TopicsCancelPendingSwitch(ctx, "w1:p1", false)
+	if err != nil || cancelled != (TopicsSwitched{Changed: false, TopicsEnabled: false, Scheduled: false}) {
+		t.Fatalf("cancel pending switch: %+v, %v", cancelled, err)
+	}
+	// Switch now (whenIdle=false) restarts immediately even while busy.
+	now, err := d.TopicsSetEnabled(ctx, "w1:p1", true, false)
+	if err != nil || now != (TopicsSwitched{Changed: true, TopicsEnabled: true, Scheduled: false}) {
+		t.Fatalf("switch now on busy agent: %+v, %v", now, err)
+	}
+	select {
+	case <-switched:
+	default:
+		t.Fatal("switch now did not restart the agent")
+	}
+
+	// Older server without agent_topics_switch_when_idle: menu shows no pending UI,
+	// and when_idle is omitted so switch happens immediately.
+	oldDesk, _, _ := suggestionsDesk(t, func(f *fakeherdr.Topics) {
+		f.TurnOff("w1:p1")
+		f.SetBusy("w1:p1", true)
+		f.NoWhenIdle = true
+	}, nil)
+	oldGot, err := oldDesk.TopicsSetEnabled(ctx, "w1:p1", true, true)
+	if err != nil || oldGot != (TopicsSwitched{Changed: true, TopicsEnabled: true, Scheduled: false}) {
+		t.Fatalf("server without when_idle capability: %+v, %v", oldGot, err)
+	}
+}
+
+// herdrup #793: row menu marks busy agents for when_idle confirmation and
+// replaces Turn on/off topics with pending status + Cancel pending switch
+// when topics_switch_pending is set on a server supporting when_idle.
+func TestAgentRowMenuTopicsWhenIdleAndPending(t *testing.T) {
+	caps := &herdrapi.ServerCapabilities{AgentTopicsSwitch: true, AgentTopicsSwitchWhenIdle: true}
+	off := false
+	busy := herdrapi.AgentInfo{PaneID: "w1:p1", Name: new("docs"), Agent: new("omp"), AgentStatus: herdrapi.AgentStatusWorking, TopicsEnabled: &off}
+	entries := agentRowMenu(agentMenuInput{Info: busy, Caps: caps})
+	var topicEntry *menuEntry
+	for i := range entries {
+		if entries[i].Action != nil && entries[i].Action.Kind == "topics" {
+			topicEntry = &entries[i]
+		}
+	}
+	if topicEntry == nil || !topicEntry.Action.Busy || !topicEntry.Action.WhenIdleSupported || !topicEntry.Action.Enable {
+		t.Fatalf("busy agent menu entry: %+v", topicEntry)
+	}
+
+	// Pending switch on a server with when_idle: disabled label + Cancel pending switch.
+	pending := busy
+	pending.TopicsSwitchPending = new(true)
+	pendingEntries := agentRowMenu(agentMenuInput{Info: pending, Caps: caps})
+	labels := menuLabels(pendingEntries)
+	if !slices.Contains(labels, "[Topics switch pending]") || !slices.Contains(labels, "Cancel pending switch") {
+		t.Fatalf("pending menu labels %q; want [Topics switch pending] and Cancel pending switch", labels)
+	}
+	var cancelEntry *menuEntry
+	for i := range pendingEntries {
+		if pendingEntries[i].Label == "Cancel pending switch" {
+			cancelEntry = &pendingEntries[i]
+		}
+	}
+	if cancelEntry == nil || cancelEntry.Action == nil || !cancelEntry.Action.CancelsPending || cancelEntry.Action.Enable != false {
+		t.Fatalf("cancel pending entry: %+v", cancelEntry)
+	}
+
+	// Without agent_topics_switch_when_idle, pending UI never shows.
+	oldCaps := &herdrapi.ServerCapabilities{AgentTopicsSwitch: true}
+	oldLabels := menuLabels(agentRowMenu(agentMenuInput{Info: pending, Caps: oldCaps}))
+	if slices.Contains(oldLabels, "[Topics switch pending]") || !slices.Contains(oldLabels, "Turn on topics") {
+		t.Fatalf("old server pending labels %q; want Turn on topics without pending UI", oldLabels)
+	}
 }

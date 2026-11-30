@@ -1329,3 +1329,55 @@ test("the row menu's Swap lists the accounts its link reads as the menu opens", 
   expect(p.labels()).toContain("Swap subscription");
  } finally { desk.disconnectOwner(); relay.stop(); }
 });
+
+test("herdrup #793: web owner row menu, when_idle scheduling, and cancelPendingSwitch", async () => {
+ const capsWhenIdle = { ...allCaps, agent_topics_switch_when_idle: true };
+ // Busy agent gets busy + whenIdleSupported flags on Turn on topics.
+ const busyMenu = agentRowMenu({ info: agent({ topics_enabled: false, agent_status: "working" }), caps: capsWhenIdle, groups: null, accounts: [] }, true);
+ const busyTopics = busyMenu.find((e) => e.action?.kind === "topics")!.action!;
+ expect([busyTopics.enable, busyTopics.busy, busyTopics.whenIdleSupported]).toEqual([true, true, true]);
+ // Pending switch shows disabled "Topics switch pending" + "Cancel pending switch" in both terminal and chat scope.
+ const pendingMenu = agentRowMenu({ info: agent({ topics_enabled: false, agent_status: "working", topics_switch_pending: true }), caps: capsWhenIdle, groups: null, accounts: [] }, true);
+ expect(shape(pendingMenu)).toContain("Topics switch pending");
+ expect(pendingMenu.find((e) => e.label === "Topics switch pending")?.disabled).toBe(true);
+ const cancelAction = pendingMenu.find((e) => e.label === "Cancel pending switch")?.action;
+ expect(cancelAction).toMatchObject({ kind: "topics", enable: false, cancelsPending: true });
+ const chatPending = agentRowMenu({ info: agent({ topics_enabled: false, topics_switch_pending: true }), caps: capsWhenIdle, groups: null, accounts: [] }, false);
+ expect(shape(chatPending)).toEqual(["Topics switch pending", "Cancel pending switch"]);
+ // Older server without agent_topics_switch_when_idle shows no pending UI.
+ const oldPending = agentRowMenu({ info: agent({ topics_enabled: false, topics_switch_pending: true }), caps: allCaps, groups: null, accounts: [] }, true);
+ expect(shape(oldPending)).not.toContain("Topics switch pending");
+ expect(shape(oldPending)).toContain("Turn on topics");
+
+ // End-to-end when_idle + cancelPendingSwitch over owner link.
+ const sentParams: Record<string, unknown>[] = [];
+ const relay = host("terminal", {
+  caps: { ...servedCaps, agent_topics_switch_when_idle: true },
+  other: (r) => {
+   if (r.method !== "agent.topics.set_enabled") return undefined;
+   sentParams.push(r.params);
+   if (r.params.when_idle === true) return { result: { type: "agent_topics_switched", agent: listed[0], changed: false, scheduled: true, topics_enabled: false } };
+   return { result: { type: "agent_topics_switched", agent: listed[0], changed: false, topics_enabled: r.params.enabled } };
+  },
+ });
+ const desk = await linked(relay);
+ try {
+  const shown: string[] = [];
+  await topicsSwitch(chosen("topics", "p1"), { paneID: "p1", title: "herdr-app", enable: true, busy: true, whenIdleSupported: true }, async () => "when_idle", (s) => shown.push(s.kind));
+  expect(shown).toEqual(["working", "scheduled"]);
+  expect(sentParams.at(-1)).toEqual({ target: "p1", enabled: true, when_idle: true });
+
+  // CancelsPending skips confirmation and sends current state without when_idle.
+  shown.length = 0;
+  let askedConfirm = false;
+  await topicsSwitch(chosen("topics", "p1"), { paneID: "p1", title: "herdr-app", enable: false, cancelsPending: true }, async () => { askedConfirm = true; return true; }, (s) => shown.push(s.kind));
+  expect(askedConfirm).toBe(false);
+  expect(shown).toEqual(["working", "done"]);
+  expect(sentParams.at(-1)).toEqual({ target: "p1", enabled: false });
+
+  // Banner cancel path via agentActionsDesk.topicsCancelPendingSwitch.
+  const cancelled = await agentActionsDesk.topicsCancelPendingSwitch("p1", false);
+  expect(cancelled).toEqual({ changed: false, topicsEnabled: false });
+  expect(sentParams.at(-1)).toEqual({ target: "p1", enabled: false });
+ } finally { desk.disconnectOwner(); relay.stop(); }
+}, 30_000);

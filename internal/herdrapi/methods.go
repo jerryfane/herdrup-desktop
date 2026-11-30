@@ -67,6 +67,9 @@ const (
 	// agent.topics.set_enabled and topics_enabled on agent.list/agent.get
 	// (herdr #489): the owner's per-agent Topics switch.
 	CapabilityAgentTopicsSwitch Capability = "agent_topics_switch"
+	// agent.topics.set_enabled honours when_idle and agent.list/agent.get
+	// report topics_switch_pending (herdr #493).
+	CapabilityAgentTopicsSwitchWhenIdle Capability = "agent_topics_switch_when_idle"
 	// agent.topics.accept_suggestion, dismiss_suggestion and organise,
 	// suggestions on agent.topics.list and topic_suggestion transcript
 	// entries (herdr #490).
@@ -140,6 +143,8 @@ func (c Capability) Supported(caps *ServerCapabilities) bool {
 		return caps.AgentTranscriptTopic
 	case CapabilityAgentTopicsSwitch:
 		return caps.AgentTopicsSwitch
+	case CapabilityAgentTopicsSwitchWhenIdle:
+		return caps.AgentTopicsSwitchWhenIdle
 	case CapabilityAgentTopicSuggestions:
 		return caps.AgentTopicSuggestions
 	case CapabilityTranscriptRelayEntries:
