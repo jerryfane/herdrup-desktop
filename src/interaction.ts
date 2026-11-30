@@ -215,6 +215,14 @@ events.stateChanged.on(state => {
  }, true);
 }
 export function interactionVisible() { return current !== null; }
+/** The agent whose Chat the page shows: an agent's page (not a plain terminal's) on Chat, the
+ *  page not hidden; null otherwise. Prompt history marks its replies read (promptLog.ts). */
+export function shownChat(): AgentTarget | null {
+ return current && !current.disposed && !current.plainTerminal && current.mode === "chat" && !root.hidden ? current.target : null;
+}
+let shownChatListener = () => {};
+/** listener runs whenever what shownChat answers may have changed. */
+export function onShownChatChanged(listener: () => void) { shownChatListener = listener; }
 /** ⌘R (Ctrl+R off the Mac) on the desktop, from the page's keydown (main.ts) or the macOS menu
  *  bar's View > Refresh (events.refreshChosen): the shown agent page's Refresh. False without one. */
 export function refreshInteraction(): boolean {
@@ -223,7 +231,11 @@ export function refreshInteraction(): boolean {
  return true;
 }
 // A page still leaving (closing) stays drawn until its animation ends.
-export function showInteraction(show: boolean) { if (root) root.hidden = !show || (!current && !closing); if (!show) { current?.dictation.stop(); current?.dismissChatSheets(); } }
+export function showInteraction(show: boolean) {
+ if (root) root.hidden = !show || (!current && !closing);
+ if (!show) { current?.dictation.stop(); current?.dismissChatSheets(); }
+ shownChatListener();
+}
 let closing: Animation | null = null;
 /** Closes the agent page. `animated` (the back button) fades it out sliding 40 pt right, as
  *  herdrup does when frontID goes nil (HerdrApp.swift 3160-3179, .easeOut(duration: 0.26));
@@ -241,6 +253,7 @@ export function closeInteraction(animated = false) {
   leaving.onfinish = () => { if (closing !== leaving) return; closing = null; leaving.cancel(); root.inert = false; root.replaceChildren(); root.hidden = true; };
  } else if (root) { root.inert = false; root.replaceChildren(); root.hidden = true; }
  selectionChanged?.(null);
+ shownChatListener();
 }
 /** The newest board, for what a page reads from it when it opens (the Inbox row's line). */
 let lastBoard: BoardUpdate | null = null;
@@ -265,7 +278,7 @@ export function interactionBoard(board: BoardUpdate | null) {
  *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt). */
 export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: LoggedPrompt) {
  if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
-  root.hidden = false;
+  root.hidden = false; shownChatListener();
   // Shown already: its chat is not read again, only scrolled to the prompt.
   const shown = current;
   await opening;
@@ -273,7 +286,7 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
   return;
  }
  closeInteraction();
- const next = new Detail(target, initialDraft, plainTerminal); current = next; root.hidden = false;
+ const next = new Detail(target, initialDraft, plainTerminal); current = next; root.hidden = false; shownChatListener();
  // HerdrApp.swift 3160-3179: opening an agent fades its page in from 40 pt to the right.
  root.classList.remove("opening"); void root.offsetWidth; root.classList.add("opening");
  selectionChanged?.(target);
@@ -1316,6 +1329,7 @@ class Detail {
   this.prediction?.reset();
   if (mode !== "chat") this.promptSeek.cancel();
   this.mode = mode; this.status.textContent = "";
+  if (this === current) shownChatListener();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
   // The Topics list has its own search (#745: no Find over Topics).
