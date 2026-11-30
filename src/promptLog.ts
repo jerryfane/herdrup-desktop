@@ -1,5 +1,5 @@
 // Prompt history (D3 "Sections", herdrup's PromptLogView): a clock in the sidebar's bar and the
-// agent toolbar, its badge the open prompts and unread replies herdr counts on every machine,
+// agent toolbar, its badge the unread replies herdr counts and the prompts needing the owner,
 // opening "Waiting on agents" as a popover when the window is wide and a sheet with Done when it
 // is compact (as About topics, topicsView.ts openAbout). Each machine is read through
 // Desk.PromptLog (Go routes a saved machine by its alias), page by page until the entries hold
