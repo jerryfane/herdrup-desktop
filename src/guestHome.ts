@@ -8,7 +8,7 @@ import { guestRowLine, rowStatus } from "./rowStatus";
 import { grantKey } from "./grantKey";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
-import { initial as avatarInitial, tintIndex as nameTintIndex } from "./web/board";
+import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
 // The guest's Settings page reuses the owner's Settings styles (its machine card, page body);
 // the browser guest loads no owner Settings, so it imports them here.
 import "./settings.css";

@@ -15,7 +15,7 @@ import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
-import { badgeText, canMarkRead, displayPrompt, entryAgentName, historicalFace, markAllTargets, mergeReads, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, historicalAgent, markAllTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 
 const POLL_MS = 30_000;
@@ -44,15 +44,18 @@ let supported = false;
 let saved: SavedMachineStatus[] = [];
 let peers: PeerSummary[] = [];
 let machines: PromptLogMachine[] = [];
-/** The last reads, with the marks herdr took since. */
+/** The last reads, as herdr answered them; marks are shown over them. */
 let batches = new Map<string, PromptLogBatch>();
-/** Marks being sent, shown read over the batches until herdr answers (a refused one goes and its
- *  replies show unread again) and, once taken, until the read after it. */
+/** Marks shown read over the batches: while being sent (a refused one goes and its replies show
+ *  unread again) and, once taken, until a read of their machine started after confirms them. */
 let marks: PromptLogMark[] = [];
+/** Orders reads' starts and marks' acks: a read started before a mark was taken confirms nothing. */
+let sequence = 0;
 /** What the clocks and the dialog show, built by paint. */
 let view: PromptLogView = promptLogView(new Map(), false);
-/** The pages each read asks for at least: one more per Show older. */
-let pages = 1;
+/** The pages each machine's read asks for at least, by alias (1 when absent): past those loaded
+ *  once Show older asks for more. */
+let leastPages = new Map<string, number>();
 let failures: { label: string; error: string }[] = [];
 let markFailure = "";
 let reading: Promise<void> | null = null;
@@ -86,7 +89,7 @@ export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) 
   const nextScope = offered ? { machineID: nextBoard!.machineID, session: nextBoard!.session } : null;
   if (nextScope?.machineID === scope?.machineID && nextScope?.session === scope?.session) { if (dialog) paintDialog(); return; }
   scope = nextScope; generation++;
-  supported = false; batches = new Map(); marks = []; pages = 1; failures = []; markFailure = ""; earlierOpen = false;
+  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; markFailure = ""; earlierOpen = false;
   saved = []; peers = []; machines = []; reading = null; readAgain = false;
   clearInterval(poll); poll = 0;
   dialog?.close();
@@ -122,14 +125,14 @@ function refresh(): Promise<void> {
   const run = (async () => {
     do {
       readAgain = false;
-      const guests = includeGuestPrompts(), least = pages;
+      const guests = includeGuestPrompts(), least = leastPages, started = ++sequence;
       const reads = await Promise.all(machines.map(async (machine): Promise<PromptLogRead> => {
-        try { return { machine, guests, ...await readLog(before => Desk.promptLog(read.machineID, read.session, machine.alias, guests, before), least) }; }
+        try { return { machine, guests, ...await readLog(before => Desk.promptLog(read.machineID, read.session, machine.alias, guests, before), least.get(machine.alias) ?? 1) }; }
         catch (error) { return { machine, guests, error: errorText(error) }; }
       }));
       if (at !== generation) return;
       const merged = mergeReads(batches, reads, read);
-      batches = merged.batches; failures = merged.errors;
+      batches = merged.batches; failures = merged.errors; marks = settleMarks(marks, merged, started);
       if (merged.supported !== undefined) supported = merged.supported;
       paint();
     } while (readAgain && at === generation);
@@ -156,16 +159,16 @@ async function markRead(items: PromptLogItem[] | "all") {
   marks = [...marks, ...sent]; markFailure = ""; paint();
   const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.ids ?? [], mark.ids === null)));
   if (at !== generation) return;
-  batches = withMarks(batches, sent.filter((_, i) => results[i]!.status === "fulfilled"));
-  const refused = sent.filter((_, i) => results[i]!.status === "rejected");
-  marks = marks.filter(mark => !refused.includes(mark));
+  // Taken, a mark stays shown until a read started after this confirms it (refresh).
+  const acked = ++sequence;
+  marks = marks.flatMap(mark => {
+    const i = sent.indexOf(mark);
+    return i < 0 ? [mark] : results[i]!.status === "fulfilled" ? [{ ...mark, acked }] : [];
+  });
   const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failed) markFailure = `Could not mark read: ${errorText(failed.reason)}`;
   paint();
   await refresh();
-  if (at !== generation) return;
-  marks = marks.filter(mark => !sent.includes(mark));
-  paint();
 }
 
 // ---- The clock ----
@@ -227,9 +230,10 @@ function openDialog(anchor: HTMLElement) {
   void refresh();
 }
 
-/** Show older: each read asks for one more page, and Earlier opens to show it. */
+/** Show older: each machine's read asks for one more page than it has loaded, and Earlier opens
+ *  to show them. */
 function showOlder() {
-  pages++; earlierOpen = true;
+  leastPages = olderPages(batches, leastPages); earlierOpen = true;
   paintDialog();
   void refresh();
 }
@@ -290,13 +294,16 @@ function boardAgents(): PromptLogAgents<Row> {
 function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number): HTMLElement {
   const { entry, machine } = item;
   const agent = promptAgent(agents, machine.alias, entry);
-  const name = agent?.title || entryAgentName(entry);
+  // Gone from the board: named and drawn as the board would, with the label its machine's agents
+  // report.
+  const gone = historicalAgent(machine.alias, peers.find(peer => peer.alias === machine.alias)?.label ?? "", entry);
+  const name = agent?.title || gone.name;
   const row = el("div", "prompt-log-row");
   const face = el("div", "avatar prompt-log-avatar");
   face.append(avatarFace(agent?.avatar, () => {
     if (agent) return initialTile(agent);
-    // Gone from the board: the face the board gave its name, else its initial on no tint.
-    const { initial, tint } = historicalFace(machine, entry);
+    // Its name's face, else its initial on no tint.
+    const { initial, tint } = gone;
     const tile = initialTile({ initial, tint: tint ?? 0 });
     if (tint === null) tile.className = "tile prompt-log-untinted";
     return tile;

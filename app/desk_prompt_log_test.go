@@ -27,6 +27,7 @@ func promptLogDesk(t *testing.T) (*Desk, *promptLogFake) {
 	t.Helper()
 	f := &promptLogFake{fire: make(chan struct{})}
 	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.SessionList = `{"sessions":[{"name":"default","default":true,"running":true},{"name":"review-work","running":true}]}`
 		base := s.Handle
 		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
 			switch method {
@@ -186,6 +187,49 @@ func TestDeskPromptLogRefusesAnotherBoard(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.marks) != 0 || len(f.lists) != 0 {
 		t.Fatalf("asked herdr: marks %+v, lists %+v", f.marks, f.lists)
+	}
+}
+
+// Between a session switch and the new session's watch, the watch still
+// there is the old session's: a request for the new session is refused
+// before herdr is asked, not sent to the old session's log; once the new
+// watch is up it goes through.
+func TestDeskPromptLogRefusesTheOldWatchAfterASwitch(t *testing.T) {
+	d, f := promptLogDesk(t)
+	board := d.Board()
+	// Hold the old watch: the switch moves the session on, and the watch
+	// is replaced only when restart lets it go.
+	d.mu.Lock()
+	restart := d.link.restart
+	d.link.restart = func() {}
+	d.mu.Unlock()
+	if err := d.SelectSession("review-work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, "review-work", "", nil, true); !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("mark read in the gap: %v", err)
+	}
+	if _, err := d.PromptLog(context.Background(), board.MachineID, "review-work", "", false, ""); !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("read in the gap: %v", err)
+	}
+	f.mu.Lock()
+	if len(f.marks) != 0 || len(f.lists) != 0 {
+		t.Fatalf("asked the old session's herdr: marks %+v, lists %+v", f.marks, f.lists)
+	}
+	f.mu.Unlock()
+	restart()
+	waitFor(t, "the new session's watch", func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.link.watchSession == "review-work" && d.link.ctx.Err() == nil && d.link.caps != nil
+	})
+	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, "review-work", "", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.marks) != 1 || !f.marks[0].All {
+		t.Fatalf("marks %+v", f.marks)
 	}
 }
 
