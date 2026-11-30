@@ -3308,4 +3308,10 @@ export const events = {
    * Desk.PendingAgent retains it across window and board startup.
    */
   agentOpen: event<AgentTarget>("agent:open"),
+  /**
+   * RefreshChosen asks the page for the shown agent page's Refresh, as its
+   * header's button and ⌘R do (refreshInteraction): View > Refresh, ⌘R, chosen
+   * in the macOS menu bar.
+   */
+  refreshChosen: event<boolean>("refresh:chosen"),
 } as const;

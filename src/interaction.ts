@@ -166,6 +166,8 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.chatMenu.on(event => { void current?.chooseMessageAction(event.id, event.item); });
  events.topicsChanged.on(update => { if (current?.token === update.token && !current.disposed) current.applyTopics(update); });
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
+ // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
+ events.refreshChosen.on(() => { refreshInteraction(); });
 events.stateChanged.on(state => {
  // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
@@ -211,7 +213,8 @@ events.stateChanged.on(state => {
  }, true);
 }
 export function interactionVisible() { return current !== null; }
-/** ⌘R (Ctrl+R off the Mac) on the desktop: the shown agent page's Refresh. False without one. */
+/** ⌘R (Ctrl+R off the Mac) on the desktop, from the page's keydown (main.ts) or the macOS menu
+ *  bar's View > Refresh (events.refreshChosen): the shown agent page's Refresh. False without one. */
 export function refreshInteraction(): boolean {
  if (!current || root.hidden) return false;
  current.refresh();

@@ -36,16 +36,39 @@ var AgentOpen = mygo.NewEvent[AgentTarget]("agent:open")
 // A notification replaces only a prior notification for the same scoped pane.
 const notificationPrefix = "needs-you/"
 
+// RefreshChosen asks the page for the shown agent page's Refresh, as its
+// header's button and ⌘R do (refreshInteraction): View > Refresh, ⌘R, chosen
+// in the macOS menu bar.
+var RefreshChosen = mygo.NewEvent[bool]("refresh:chosen")
+
 // installMenuBar sets the application menu: the standard App, File, Edit
-// and Window menus, with their shortcuts. App is macOS's own; elsewhere
-// File holds Quit. Call it before App.Run.
+// and Window menus, with their shortcuts, and on macOS View with Refresh.
+// App is macOS's own; elsewhere File holds Quit. Call it before App.Run.
 func installMenuBar() {
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+	mygo.App.SetMenu(mygo.NewMenu(menuBar(runtime.GOOS)))
+}
+
+// menuBar is the application menu for goos. On macOS it has a View menu
+// whose Refresh holds ⌘R: WKWebView hands a ⌘ key to the page only while it
+// is the window's first responder, and otherwise AppKit looks for the key in
+// the menu bar, where nothing held it, so ⌘R did nothing. The page keeps the
+// key it takes (main.ts), which then never reaches the menu. Linux and
+// Windows give a menu bar's shortcuts the key before the page, which would
+// keep Ctrl+R from the page's own handler and from the terminal's shell.
+func menuBar(goos string) []*mygo.MenuItem {
+	items := []*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Role: mygo.RoleFileMenu},
 		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleWindowMenu},
-	}))
+	}
+	if goos == "darwin" {
+		items = append(items, &mygo.MenuItem{Label: "View", Submenu: []*mygo.MenuItem{{
+			Label:       "Refresh",
+			Accelerator: "CmdOrCtrl+R",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { _ = RefreshChosen.Broadcast(true) },
+		}}})
+	}
+	return append(items, &mygo.MenuItem{Role: mygo.RoleWindowMenu})
 }
 
 // onNotificationClick opens the agent of a clicked notification. It is
