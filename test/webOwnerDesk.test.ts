@@ -115,6 +115,28 @@ test("an owner link sends the owner hello and lists every agent on the machine, 
  } finally { desk.disconnectOwner(); relay.stop(); }
 });
 
+// Prompt history's Open (main.ts openAgent) asks Desk.activateAgent for the agent's connection, and
+// a refusal sends the page to the machine chooser. The browser's one link: an agent on its board is
+// active as it is, and the page selects it there (revealPendingAgent: its agent view, at the prompt).
+test("activating an agent on the owner link's board keeps the link, and its view opens; another board's is refused", async () => {
+ const relay = host();
+ const desk = await deskWithKey();
+ const listed = boardOf(relay);
+ try {
+  await expect(desk.activateAgent({ machineID: `owner:${relay.hostID}`, session: "", paneID: "p2" })).rejects.toThrow("another connection");
+  await desk.connectOwner(machineOn(relay), statements, "x", new AbortController().signal);
+  const board = await listed;
+  const target = { machineID: board.machineID, session: "", paneID: "p2" };
+  await desk.activateAgent(target);
+  await desk.activateAgent({ ...target, session: "default" });
+  expect((await desk.openAgentView(target, "view-1")).name).toBe("web-owner");
+  expect(currentOwnerLink()?.board).toBe(board.machineID);
+  for (const other of [{ ...target, machineID: "owner:another-host" }, { ...target, session: "work" }, { ...target, machineID: `guest:${relay.hostID}/g1` }]) {
+   await expect(desk.activateAgent(other)).rejects.toThrow("agent belongs to another connection or session");
+  }
+ } finally { desk.disconnectOwner(); relay.stop(); }
+});
+
 // desk_guest_invite.go shareRoute in the browser: an invite to the link's own agent names the
 // machine by the label sealed in the browser's approval. A federated peer's agent can't be shared
 // from the browser (#522), and the browser sends it nothing. The host here answers as herdr's owner
