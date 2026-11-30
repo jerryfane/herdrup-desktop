@@ -17,6 +17,7 @@ import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
 import { badgeText, canMarkRead, displayPrompt, historicalAgent, markAllTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
+import type { LoggedPrompt } from "./chatJumpMine";
 
 const POLL_MS = 30_000;
 
@@ -31,7 +32,7 @@ function button(text: string, cls: string, run: () => void): HTMLButtonElement {
   const b = el("button", cls, text); b.type = "button"; b.onclick = run; return b;
 }
 
-let openAgent: (target: AgentTarget) => void = () => {};
+let openAgent: (target: AgentTarget, prompt: LoggedPrompt) => void = () => {};
 let state: ConnState | null = null;
 let board: BoardUpdate | null = null;
 /** The owner board the log is read for, null when none is: reads and marks name it, and Go
@@ -65,8 +66,8 @@ let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
 const clocks = new PromptLogClocks<HTMLElement>();
 
-/** Wires the store to its events; open shows an agent's pane (main.ts openAgent). */
-export function initPromptLog(open: (target: AgentTarget) => void) {
+/** Wires the store to its events; open shows an agent's page at a prompt (main.ts openPrompt). */
+export function initPromptLog(open: (target: AgentTarget, prompt: LoggedPrompt) => void) {
   openAgent = open;
   if (!promptLogOffered()) return;
   events.promptLogChanged.on(change => {
@@ -318,11 +319,11 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   const actions = el("div", "prompt-log-actions");
   if (canMarkRead(entry)) actions.append(focusable(button("Mark read", "prompt-log-action", () => void markRead([item])), `read:${item.key}`));
   // A prompt whose agent is no longer on the board has nothing to open; one that moved to another
-  // workspace opens at its pane now.
+  // workspace opens at its pane now. Its page shows Chat at the prompt where the agent has Chat.
   if (agent) {
     actions.append(focusable(button("Open", "prompt-log-action", () => {
       dialog?.close();
-      if (board) openAgent({ machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id });
+      if (board) openAgent({ machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id }, entry);
     }), `open:${item.key}`));
   }
   row.append(face, lines);

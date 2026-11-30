@@ -10,7 +10,7 @@ import { initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction } from "./interaction";
+import { askPrompt, initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction } from "./interaction";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
@@ -34,6 +34,7 @@ import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type Shar
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
 import { initPromptLog, promptLogButton, updatePromptLog } from "./promptLog";
+import type { LoggedPrompt } from "./chatJumpMine";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -712,6 +713,13 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
 }
 events.appUpdateOpen.on(showAppUpdates);
 
+/** Prompt history's Open (promptLog.ts): the agent's page, showing Chat at the row's prompt
+ *  once it is selected (interaction.ts askPrompt). */
+function openPrompt(target: AgentTarget, prompt: LoggedPrompt) {
+  askPrompt(target, prompt);
+  openAgent(target);
+}
+
 function openAgent(target: AgentTarget) {
   pendingAgent = target;
   const version = ++activationVersion;
@@ -867,7 +875,7 @@ async function init(rendered: () => void) {
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar
   // yet, and the account avatar still opens the share's Settings (#270).
   settings = initSettings($("sidebar"), $("detail"), symbol, hosts.reconnect, hosts.access, () => { if ((shareShown(state) ? guestTab : tab) === "settings" && compactQuery.matches) { settingsPushed = true; render(); } }, setAccountSignedIn);
-  initPromptLog(openAgent);
+  initPromptLog(openPrompt);
   startupStep("gram");
   await initGram(
     {
