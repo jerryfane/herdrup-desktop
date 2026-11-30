@@ -33,7 +33,7 @@ import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, slidWindow, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
-import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, SPEC } from "./motion";
+import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
@@ -1064,7 +1064,7 @@ class Detail {
   for (const entry of this.entries) {
    if (nodes.length >= limit) break;
    if (!isMine(entry)) continue;
-   const node = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(entry.id)}"]`);
+   const node = this.chatRow(entry.id);
    if (node) nodes.push(node);
   }
   return nodes;
@@ -1072,6 +1072,10 @@ class Detail {
  /** A row's top in the chat scroller's content coordinates. */
  private chatTop(node: HTMLElement) {
   return node.getBoundingClientRect().top - this.chatScroll.getBoundingClientRect().top + this.chatScroll.scrollTop;
+ }
+ /** The drawn row `id`, if it is drawn. */
+ private chatRow(id: string) {
+  return this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
  }
  /** The up arrow's tap: glide to the owner's prompt closest above the view, loading older pages
   *  (as Earlier messages does) until one is found or the retained history ends. Opening or
@@ -1086,8 +1090,7 @@ class Detail {
     if (stale()) return;
     const target = previousMine(this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) })), this.chatScroll.scrollTop);
     if (target !== null) {
-     const node = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(target)}"]`);
-     if (node) this.glideChatTo(this.chatTop(node) - 12);
+     this.glideChatToRow(target);
      return;
     }
     if (!this.hasEarlier()) return;
@@ -1126,25 +1129,38 @@ class Detail {
  private glideToPrompt(id: string) {
   const rows = this.chatRows(), index = rows.findIndex(row => row.id === id);
   if (index >= 0 && index < drawnStart(rows, this.drawFrom)) { this.chatFollowing = false; this.drawFrom = windowStarting(rows, index); this.drawChat(false); }
-  const node = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+  const node = this.chatRow(id);
   if (!node) return;
-  this.glideChatTo(this.chatTop(node) - 12);
+  this.glideChatToRow(id);
   node.classList.remove("found"); void node.offsetWidth; node.classList.add("found");
  }
- /** Glides the chat up to `top` like the down arrow's glide (Reduce Motion jumps): from more
-  *  than two screens away it first snaps to one screen below the target. */
- glideChatTo(top: number) {
+ /** Glides the chat to row `id`'s top less the up arrow's margin, like the down arrow's glide
+  *  (Reduce Motion jumps): from more than two screens away it first snaps to one screen below
+  *  it. The row's place is read every frame (motion.ts glide): a glide to a row near the top of
+  *  the drawn window reaches the top on its way, where checkTop reveals the earlier rows and
+  *  moves scrollTop by their height to keep the reader's place; the glide moves with the row
+  *  rather than ending at the row's old offset, the top of the chat. */
+ glideChatToRow(id: string) {
   const scroll = this.chatScroll, seconds = motionSeconds("glide");
+  if (!this.chatRow(id)) return;
   this.stopChatGlide(); this.chatFollowing = false;
-  const to = Math.max(0, Math.min(top, scroll.scrollHeight - scroll.clientHeight));
+  // A row a redraw dropped mid-glide keeps the place it last had.
+  let to = 0;
+  const target = () => {
+   const node = this.chatRow(id);
+   if (node) to = Math.max(0, Math.min(this.chatTop(node) - 12, scroll.scrollHeight - scroll.clientHeight));
+   return to;
+  };
   const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); };
+  // Read before the Reduce Motion check: it short-circuits, and its jump needs the row's place.
+  target();
   if (!seconds || Math.abs(to - scroll.scrollTop) <= 0.5) { scroll.scrollTop = to; land(); return; }
   if (scroll.scrollTop - to > 2 * scroll.clientHeight) scroll.scrollTop = to + scroll.clientHeight;
-  const from = scroll.scrollTop, start = performance.now();
+  const at = glide(scroll.scrollTop, target), start = performance.now();
   const step = (now: number) => {
    if (this.findOpen || this.mode !== "chat") { this.stopChatGlide(); return; }
    const progress = Math.min(1, (now - start) / (seconds * 1000));
-   scroll.scrollTop = from + (to - from) * easeOut(progress);
+   scroll.scrollTop = at(progress);
    if (progress < 1) this.chatGlide = requestAnimationFrame(step);
    else land();
   };
