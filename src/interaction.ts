@@ -1152,7 +1152,9 @@ class Detail {
    return to;
   };
   const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); };
-  if (!seconds || Math.abs(target() - scroll.scrollTop) <= 0.5) { scroll.scrollTop = to; land(); return; }
+  // Read before the Reduce Motion check: it short-circuits, and its jump needs the row's place.
+  target();
+  if (!seconds || Math.abs(to - scroll.scrollTop) <= 0.5) { scroll.scrollTop = to; land(); return; }
   if (scroll.scrollTop - to > 2 * scroll.clientHeight) scroll.scrollTop = to + scroll.clientHeight;
   const at = glide(scroll.scrollTop, target), start = performance.now();
   const step = (now: number) => {
