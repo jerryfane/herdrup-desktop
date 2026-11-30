@@ -1254,8 +1254,9 @@ func (d *Desk) republishSaved(id string) {
 func (d *Desk) GramSaved() []gramstore.SavedGram { return d.savedGrams().List() }
 
 // GramSenderAvatar is the avatar of a Gram sender's routing name: the
-// roster agent it names (a federated name on its own machine), else the
-// initial tile of its bare name. A photo is fetched with AvatarImage.
+// roster agent it names (a federated name on its own machine), with the
+// roster row's initial and tint (its display name), else the initial tile of
+// its bare name. A photo is fetched with AvatarImage.
 func (d *Desk) GramSenderAvatar(name string) AvatarFace {
 	bare := gramstore.AgentName(name)
 	face := AvatarFace{Avatar: herdr.Avatar{Kind: "initial"}, Initial: herdr.Initial(bare), Tint: herdr.TintIndex(bare)}
@@ -1266,7 +1267,8 @@ func (d *Desk) GramSenderAvatar(name string) AvatarFace {
 	}
 	d.mu.Unlock()
 	if a, ok := gramstore.AgentForSender(name, agents); ok {
-		face.Avatar = herdr.AvatarOf(a)
+		title := herdr.DisplayName(a)
+		face = AvatarFace{Avatar: herdr.AvatarOf(a), Initial: herdr.Initial(title), Tint: herdr.TintIndex(title)}
 	}
 	return face
 }

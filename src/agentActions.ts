@@ -9,14 +9,16 @@ import { Desk, events, type AgentAction, type AvatarChoice, type Row } from "./m
 import { avatarFace, MASCOTS, mascotName, mascotURL } from "./avatars";
 import {
   agentFrom, AVATAR_PIXEL_SIZE, clampZoom, CROP_VIEWPORT, dragOffset, encodeWithinLimit, existingTransfer, harnessDisplayName,
-  confirmedStep, integralCropRect, renameField, sheetFailure, SheetStaleError, topicsSwitch, transferPhaseIsConclusive, transferPhaseIsTerminal, transferSheetOpening, workingSize,
+  confirmedStep, integralCropRect, renameField, sheetFailure, SheetStaleError, stopArchiveConfirm, topicsSwitch, transferPhaseIsConclusive, transferPhaseIsTerminal, transferSheetOpening, workingSize,
   type TransferAgent, type TransferInfo,
 } from "./agentActionsModel";
 import { switchAction, switchMessage, switchStatusText, switchTitle, type SwitchRequest, type SwitchStatus } from "./topicSuggestionsModel";
 import { openSheet, type SheetRequest } from "./sheetOpening";
 import "./agentActions.css";
 import { errorText } from "./errors";
-import { noticeRegion } from "./notices";
+import { showToast, type Toast } from "./notices";
+import { askAlert, confirmAlert, dialogShell, footerButton, openModal } from "./overlay";
+import { formField } from "./formField";
 
 /** What the sheets borrow from the Agents list (main.ts). */
 export interface AgentActionDeps {
@@ -66,42 +68,29 @@ function sheet(cls: string) {
   return { dialog, leading, title, trailing };
 }
 
-/** The row menu's confirmation (SwiftUI confirmationDialog): the title,
- * its message, Cancel and the action, destructive unless said otherwise.
- * Resolves true when the action was chosen. */
-function confirmAction(title: string, message: string, action: string, destructive = true): Promise<boolean> {
-  const dialog = el("dialog", "folder-naming agent-confirm");
-  const buttons = el("div", "buttons");
-  let chosen = false;
-  buttons.append(button("Cancel", "button-secondary", () => dialog.close()), button(action, destructive ? "button-destructive" : "", () => { chosen = true; dialog.close(); }));
-  dialog.append(el("h2", "", title), el("p", "", message), buttons);
-  document.body.append(dialog);
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); });
-  dialog.showModal();
-  return promise;
-}
-
-/** RenameSheet for an agent (HerdrApp.swift 3566-3586, 9585-9655): AGENT
- * NAME, normalised to herdr's grammar with "Will be saved as" when that
- * changes it, Save and Cancel. Saving renames, then Go refreshes the folder
- * and star membership the server moved to the new name. */
+/** RenameSheet for an agent (HerdrApp.swift 3566-3586, 9585-9655) as a dialog (overlay.ts): the
+ * Name field, normalised to herdr's grammar with "Will be saved as" when that changes it, Cancel
+ * and Save. Saving renames, then Go refreshes the folder and star membership the server moved to
+ * the new name. */
 function renameAgent(action: AgentAction) {
   const opening = openSheet(Desk, "rename", action);
   if (!opening.show()) { opening.release(); return; }
-  const { dialog, leading, title } = sheet("agent-rename-sheet");
-  dialog.addEventListener("close", () => opening.release());
-  title.textContent = "Rename agent";
-  leading.append(button("Cancel", "button-plain button-compact", () => dialog.close()));
-  const form = el("form", "agent-sheet-body agent-rename");
-  const input = el("input");
+  const shell = dialogShell({ kind: "dialog", title: "Rename agent", description: "Another agent can then read this one by name.", form: true });
+  const { dialog } = shell, form = shell.form!;
+  dialog.addEventListener("close", () => { dialog.remove(); opening.release(); });
+  const input = el("input", "text-input--machine");
+  input.id = "agent-rename-name";
   input.placeholder = "e.g. planner"; input.value = action.name;
   input.autocapitalize = "off"; input.autocomplete = "off"; input.spellcheck = false;
-  input.setAttribute("aria-label", "Agent name");
-  const preview = el("p", "agent-rename-preview");
-  const save = el("button", "agent-rename-save button-large", "Save"); save.type = "submit";
-  form.append(el("label", "agent-micro-label", "AGENT NAME"), input, preview,
-    el("p", "agent-rename-footnote", "Lowercase letters, digits, - and _. Another agent can then read this one by name."), save);
+  const name = formField("Name", input, "Lowercase letters, digits, - and _.");
+  // "Will be saved as": a second description, read after the hint.
+  const preview = el("p", "form-field-hint");
+  preview.id = "agent-rename-name-preview";
+  name.root.querySelector(".form-field-error")!.before(preview);
+  input.setAttribute("aria-describedby", `${input.id}-hint ${preview.id} ${input.id}-error`);
+  shell.add(name.root);
+  const save = el("button", "button-filled", "Save"); save.type = "submit";
+  shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), save);
   const update = () => {
     const field = renameField(input.value);
     preview.textContent = `Will be saved as ${field.effective}`; preview.hidden = !field.showPreview;
@@ -116,8 +105,7 @@ function renameAgent(action: AgentAction) {
     void perform("rename", action.title, () => opening.renameAgent(field.effective));
     dialog.close();
   });
-  dialog.append(form);
-  dialog.showModal();
+  shell.show({ initial: input });
   input.select();
 }
 
@@ -126,37 +114,20 @@ function renameAgent(action: AgentAction) {
 async function restartAgent(action: AgentAction) {
   const opening = openSheet(Desk, "restart", action);
   await confirmedStep(opening,
-    () => confirmAction("Restart agent?", `Interrupts ${action.title}'s current turn. Its session is preserved and reopened with --resume.`, "Restart"),
+    () => confirmAlert("Restart agent?", `Interrupts ${action.title}'s current turn. Its session is preserved and reopened with --resume.`, "Restart agent"),
     () => opening.restartAgent(""),
     why => void Desk.alertAgentFailure(`Couldn't restart ${action.title}`, why));
 }
 
-/** Busy Topics switch confirmation (herdrup #793): offers "Switch when it's done" (default,
- * when_idle true) when the server supports when_idle, plus destructive "Switch now" and Cancel. */
-function confirmTopicsSwitch(request: SwitchRequest): Promise<"when_idle" | "now" | "cancel"> {
+/** Busy Topics switch confirmation (herdrup #793), an alert dialog: "Switch when it's done" (the
+ * brand action, when_idle true) when the server supports when_idle, "Switch now" and Cancel. */
+async function confirmTopicsSwitch(request: SwitchRequest): Promise<"when_idle" | "now" | "cancel"> {
   if (!request.busy) {
-    return confirmAction(switchTitle(request), switchMessage(request), switchAction(request), false)
-      .then(ok => ok ? "when_idle" : "cancel");
+    return await confirmAlert(switchTitle(request), switchMessage(request), switchAction(request)) ? "when_idle" : "cancel";
   }
-  const dialog = el("dialog", "folder-naming agent-confirm");
-  const buttons = el("div", "buttons");
-  let chosen: "when_idle" | "now" | "cancel" = "cancel";
-  buttons.append(
-    button("Cancel", "button-secondary", () => dialog.close()),
-    button("Switch now", "button-destructive", () => { chosen = "now"; dialog.close(); }),
-  );
-  if (request.whenIdleSupported) {
-    const wait = button("Switch when it's done", "", () => { chosen = "when_idle"; dialog.close(); });
-    buttons.append(wait);
-  }
-  const msg = el("p", "", switchMessage(request));
-  msg.style.whiteSpace = "pre-line";
-  dialog.append(el("h2", "", switchTitle(request)), msg, buttons);
-  document.body.append(dialog);
-  const { promise, resolve } = Promise.withResolvers<"when_idle" | "now" | "cancel">();
-  dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); });
-  dialog.showModal();
-  return promise;
+  const choices: { label: string; value: "when_idle" | "now"; primary: boolean }[] = [{ label: "Switch now", value: "now", primary: !request.whenIdleSupported }];
+  if (request.whenIdleSupported) choices.push({ label: "Switch when it's done", value: "when_idle", primary: true });
+  return await askAlert({ title: switchTitle(request), message: switchMessage(request), choices, cls: "agent-confirm-lines" }) ?? "cancel";
 }
 
 /** Turn on/off topics (herdrup #788, #793 TopicsSwitch.swift): confirmed first, since the switch
@@ -169,52 +140,37 @@ async function switchTopics(action: AgentAction) {
     paneID: action.paneID, title: action.title, enable: !!action.enable,
     busy: !!action.busy, whenIdleSupported: !!action.whenIdleSupported, cancelsPending: !!action.cancelsPending,
   };
-  await topicsSwitch(opening, request, () => confirmTopicsSwitch(request), status => switchBanner()(status));
+  await topicsSwitch(opening, request, () => confirmTopicsSwitch(request), showSwitchStatus);
 }
 
 async function cancelScheduledTopicsSwitch(scheduled: SwitchRequest) {
   const cancelReq: SwitchRequest = { paneID: scheduled.paneID, title: scheduled.title, enable: !scheduled.enable, cancelsPending: true };
-  const show = switchBanner();
-  show({ kind: "working", request: cancelReq });
+  showSwitchStatus({ kind: "working", request: cancelReq });
   try {
     const result = await Desk.topicsCancelPendingSwitch(scheduled.paneID, cancelReq.enable);
-    show({ kind: "done", request: cancelReq, changed: result.changed });
+    showSwitchStatus({ kind: "done", request: cancelReq, changed: result.changed });
   } catch (error) {
     const why = sheetFailure(error);
-    if (why !== null) show({ kind: "failed", request: cancelReq, why });
+    if (why !== null) showSwitchStatus({ kind: "failed", request: cancelReq, why });
   }
 }
 
-let bannerShown: SwitchStatus | null = null;
-/** TopicsSwitchBanner: one status at a time; a result clears itself after 6 s unless replaced.
- * It sits among the window's notices (notices.ts), over the glass tab bar while the sidebar shows;
- * the sidebar's lists end above it (notices.ts measures the region). */
-function switchBanner() {
-  const region = noticeRegion();
-  let banner = region.querySelector<HTMLElement>(":scope > .topics-switch-banner");
-  if (!banner) {
-    banner = el("div", "topics-switch-banner");
-    banner.setAttribute("role", "status");
-    region.prepend(banner);
-  }
-  const node = banner;
-  return (status: SwitchStatus) => {
-    bannerShown = status;
-    node.dataset.kind = status.kind;
-    const parts: HTMLElement[] = [];
-    if (status.kind === "working" || status.kind === "failed") {
-      const mark = el("span", status.kind === "working" ? "ring-spinner" : "topics-switch-dot");
-      mark.setAttribute("aria-hidden", "true");
-      parts.push(mark);
-    }
-    parts.push(el("span", "topics-switch-text", switchStatusText(status)));
-    if (status.kind === "scheduled") {
-      parts.push(button("Cancel", "topics-switch-cancel button-plain button-compact", () => { void cancelScheduledTopicsSwitch(status.request); }));
-    }
-    node.replaceChildren(...parts);
-    node.hidden = false;
-    if (status.kind !== "working") setTimeout(() => { if (bannerShown === status) { node.hidden = true; bannerShown = null; } }, status.kind === "scheduled" ? 8000 : 6000);
-  };
+let bannerShown: Toast | null = null;
+/** TopicsSwitchBanner as a toast (notices.ts showToast): one status at a time, each replacing the
+ * last; working stays until its result, a result goes after 6 s (a scheduled switch after 8, with
+ * Cancel), a failure said at once with the died dot. It sits among the window's notices, over the
+ * glass tab bar while the sidebar shows; the sidebar's lists end above it (notices.ts measures the
+ * region). */
+function showSwitchStatus(status: SwitchStatus) {
+  bannerShown?.dismiss();
+  bannerShown = showToast({
+    title: switchStatusText(status),
+    tone: status.kind === "working" ? "working" : status.kind === "failed" ? "died" : status.kind === "done" ? "done" : null,
+    action: status.kind === "scheduled" ? { label: "Cancel", run: () => { void cancelScheduledTopicsSwitch(status.request); } } : undefined,
+    duration: status.kind === "working" ? null : status.kind === "scheduled" ? 8000 : 6000,
+    urgent: status.kind === "failed",
+    className: "topics-switch-banner",
+  });
 }
 
 /** Swap subscription? (HerdrApp.swift 3453-3473): agent.restart on the
@@ -224,8 +180,8 @@ async function swapSubscription(action: AgentAction) {
   const account = action.account;
   if (!account) { opening.release(); return; }
   await confirmedStep(opening,
-    () => confirmAction("Swap subscription?",
-      `Switches ${action.title} to ${account.label} and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription.`, "Swap"),
+    () => confirmAlert("Swap subscription?",
+      `Switches ${action.title} to ${account.label} and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription.`, "Swap subscription"),
     () => opening.restartAgent(account.id),
     why => void Desk.alertAgentFailure(`Couldn't swap ${action.title}`, why));
 }
@@ -433,7 +389,7 @@ export function openAvatarSheet(request: SheetRequest, name: string) {
     dialog.append(body);
   };
 
-  void main().then(() => dialog.showModal());
+  void main().then(() => openModal(dialog, { kind: "dialog", title }));
 }
 
 function sleep(ms: number) {
@@ -769,10 +725,19 @@ async function switchHarness(action: AgentAction) {
   // The sheet shows: it now owns this agent's Switch harness.
   own.start();
   render();
-  dialog.showModal();
+  openModal(dialog, { kind: "dialog", title });
   // .task (99-106).
   if (transfer && transfer.phase !== "ready") { busy = true; render(); await pollTransfer(transfer.id); }
   else if (!transfer) await pollSourceUntilIdle();
+}
+
+/** Stop agent and Archive (desktop: Go's chooseAgentAction leaves them here): asked first in an
+ *  alert dialog, then carried out by Go, whose refusal shows as its failure alert. */
+async function stopOrArchive(action: AgentAction, kind: "stop" | "archive") {
+  const c = stopArchiveConfirm(kind, action.title);
+  if (!await confirmAlert(c.title, c.message, c.verb)) return;
+  try { await (kind === "stop" ? Desk.stopAgent(action.paneID) : Desk.archiveAgent(action.paneID)); }
+  catch (error) { void Desk.alertAgentFailure(`Couldn't ${kind} ${action.title}`, errorText(error)); }
 }
 
 /** Answers Go's requests from the agent row menu. */
@@ -780,6 +745,7 @@ export function initAgentActions(d: AgentActionDeps) {
   deps = d;
   events.agentActionRequested.on(action => {
     switch (action.kind) {
+      case "stop": case "archive": void stopOrArchive(action, action.kind); break;
       case "rename": renameAgent(action); break;
       case "restart": void restartAgent(action); break;
       case "swap": void swapSubscription(action); break;

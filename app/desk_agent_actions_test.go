@@ -351,6 +351,21 @@ func TestAgentActionsReachHerdr(t *testing.T) {
 	}
 }
 
+// Stop agent and Archive ask first, in the page's alert dialog: choosing either
+// in the row menu sends nothing to herdr; the page calls StopAgent or
+// ArchiveAgent once confirmed.
+func TestChooseStopOrArchiveLeavesItToThePage(t *testing.T) {
+	d, fixture := actionsDesk(t, map[string]bool{"agent_groups": true})
+	for _, kind := range []string{"stop", "archive"} {
+		d.chooseAgentAction(nil, AgentAction{Kind: kind, PaneID: "w1:p1", Title: "planner"})
+	}
+	for _, c := range fixture.Calls() {
+		if c.Method == "pane.close" || c.Method == "agent.archive" {
+			t.Errorf("choosing sent %s before the page confirmed", c.Method)
+		}
+	}
+}
+
 func TestSessionTransferPrepareAndConfirm(t *testing.T) {
 	d, fixture := actionsDesk(t, map[string]bool{"agent_session_transfer": true})
 	ctx := context.Background()

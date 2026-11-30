@@ -1,0 +1,39 @@
+/* Menus and the floating lists (menu.ts, selectPicker.ts, the Gram @ picker, the prompt history
+   popover): the redesign of 2026-11-30 (shadcn-compare/proposed). A floating panel is the raised
+   surface with a hairline and no shadow; the highlighted item is a highlight fill, the one mark
+   in brand is a tick. The highlight is the keyboard cue, so these carry no focus ring (focus.css). */
+
+.ui-menu, .ui-listbox {
+  position: fixed; z-index: 100; box-sizing: border-box;
+  min-width: var(--size-menu-min); max-width: min(var(--size-sidebar-min), calc(100vw - 2 * var(--space-stack-small)));
+  max-height: calc(100vh - 2 * var(--space-stack-small)); overflow-y: auto;
+  display: flex; flex-direction: column; gap: var(--space-stack-tight);
+  padding: var(--size-selection-inset);
+  background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-selection); color: var(--color-text);
+}
+
+.ui-menu-item, .ui-option {
+  display: flex; align-items: center; gap: var(--space-stack-medium); flex: none;
+  width: 100%; box-sizing: border-box; margin: 0; text-align: left;
+  padding: var(--space-stack-medium); border: 0; border-radius: var(--radius-badge-square);
+  background: none; color: var(--color-text);
+  font-family: var(--font-app); font-size: var(--text-pill-detail-size); font-weight: var(--text-pill-detail-weight); line-height: 1.2;
+  cursor: default; user-select: none;
+}
+.ui-menu-item[data-highlighted], .ui-option[data-highlighted] { background: var(--color-highlight); }
+.ui-menu-item:disabled, .ui-option[aria-disabled=true] { color: var(--color-text-faint); }
+.ui-menu-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-menu-check { flex: none; width: var(--size-icon); text-align: center; color: var(--color-brand); }
+.ui-menu-chev { flex: none; margin-left: auto; color: var(--color-text-faint); }
+.ui-menu > hr {
+  flex: none; height: var(--size-hairline); border: 0;
+  margin: var(--space-stack-tight) calc(-1 * var(--size-selection-inset));
+  background: var(--color-hairline-quiet);
+}
+
+/* Select (selectPicker.ts): a combobox trigger with the value and a caret, its listbox of
+   options with a tick on the chosen one. */
+.ui-select-trigger { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+.ui-option .ui-menu-check { margin-left: auto; visibility: hidden; }
+.ui-option[aria-selected=true] .ui-menu-check { visibility: visible; }

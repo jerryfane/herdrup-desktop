@@ -165,14 +165,6 @@ html, body {
   padding: 0 var(--space-stack-tight);
   /* Background: a continuous Capsule() in surfaceRaised (paintShape). */
 }
-.slot {
-  width: 40px;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text);
-}
 .bar-title {
   flex: 1;
   min-width: 0;
@@ -212,7 +204,7 @@ html, body {
   height: var(--size-search-field);
   margin: 0 var(--space-screen-inset) var(--space-stack-small);
   padding: 0 10px;
-  /* Background: a continuous Capsule() in surface (paintShape). */
+  /* Background, border and clear button: components/forms.css. */
   position: relative;
   color: var(--color-text-dim);
 }
@@ -226,8 +218,7 @@ html, body {
   color: var(--color-text);
   font: var(--text-search-weight) var(--text-search-size) var(--text-search-font);
 }
-/* UIKit's placeholder colour: the label colour at 30% on the field. */
-.search input::placeholder { color: color-mix(in srgb, var(--color-text) 30%, var(--color-surface)); }
+.search input::placeholder { color: var(--color-text-faint); }
 
 /* Agent row (card()): 80 pt, 20 lead, 44 avatar, 12 gap, text, 16 trail. */
 .row {
@@ -321,7 +312,7 @@ html, body {
   color: var(--color-ground);
   --badge-fill: var(--color-ground);
 }
-/* The shape (badgeShape in main.ts, which sets its overhang): fill, then the
+/* The shape (faces.ts badgeShape, round for every state; it sets its overhang): fill, then the
    ground stroke centred on its edge. */
 .badge .shape { position: absolute; }
 .badge .shape svg { display: block; }
@@ -375,14 +366,23 @@ html, body {
 .holds-still .ring-spinner { animation: none; }
 @media (prefers-reduced-motion: reduce) { .ring-spinner { animation: none; } }
 
-/* Group disclosure row ("Idle 2 ›"): 48 pt, 20 lead, 16 trail. */
+/* Group disclosure row ("Idle 2 ›"): 48 pt, 20 lead, 16 trail. A <button> (main.ts disclosure)
+   that draws its own row: no capsule, no fill; hover and the chevron's turn: components/lists.css. */
 .disclosure {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-stack-medium);
+  box-sizing: border-box;
+  width: 100%;
   min-height: var(--size-disclosure-row);
   padding: 0 var(--space-row-trail) 0 var(--space-row-lead);
+  border: 0;
+  border-radius: var(--radius-selection);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: default;
 }
 .disclosure .title { color: var(--color-text); }
@@ -447,22 +447,6 @@ html, body {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-/* While loading, herdrup's sidebar VStack holds only the bar and a centred
-   spinner, above the tab bar's safe-area inset. Both loading references put
-   that inset's top 100 pt above the window's bottom (the spinner centred at
-   404.9 and 510.9 pt under a bar ending at 90): 6 pt above the tab bar's own
-   frame, which ends 94 pt up. */
-.loading {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(var(--size-top-bar) + var(--space-stack-medium));
-  bottom: var(--tabbar-inset);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-dim);
-}
 
 /* The sidebar's foot: the glass tab bar, floating over the bare ground at the sidebar's bottom.
    It takes no room: the lists end above the bar by --tabbar-inset, as herdrup's safe-area inset
@@ -479,10 +463,10 @@ html, body {
   pointer-events: none;
 }
 .sidebar-foot > * { pointer-events: auto; }
-/* The window's notices (notices.ts): over the sidebar's foot, above the tab bar, on the sidebar's
-   ground; the lists end above them by --foot-notice. Outside the sidebar, so its minimised
-   hidden, inert state doesn't reach them (#486): then they cross the window's bottom beside the
-   rail, and the detail ends above them. */
+/* The window's notices (notices.ts): the toast stack (components/overlays.css .toast) over the
+   sidebar's foot, above the tab bar; the lists end above them by --foot-notice. Outside the
+   sidebar, so its minimised hidden, inert state doesn't reach them (#486): then they cross the
+   window's bottom beside the rail, and the detail ends above them. */
 .notices {
   position: fixed;
   left: var(--sidebar-inset);
@@ -491,15 +475,10 @@ html, body {
   z-index: 5;
   display: flex;
   flex-direction: column;
-  background: var(--color-ground);
+  gap: var(--space-stack-medium);
 }
 .sidebar-minimized > .notices { left: var(--size-rail); right: 0; width: auto; bottom: var(--home-inset); }
 .sidebar-minimized > .detail { bottom: calc(var(--home-inset) + var(--foot-notice, 0px)); }
-/* A share put in the HerdrUp account (notices.ts showAccountShareNotice): one quiet line with OK,
-   as webAccess.css .web-access-notice. */
-.account-share-notice { display: flex; align-items: center; gap: 10px; box-sizing: border-box; padding: 8px 16px 8px 20px; border-top: 1px solid var(--color-hairline-quiet); color: var(--color-text-dim); font: 400 13px/1.4 var(--font-app); }
-.account-share-notice-text { flex: 1; min-width: 0; }
-.account-share-notice button { flex: none; }
 /* Sidebar tab bar: a 62 pt glass capsule at most 320 wide, 14 pt sides. The
    iOS 26 Liquid Glass material has no CSS equivalent; this is its colour over the bare
    sidebar in every 9845ecf reference (#31354e: board, Gram and detail captures alike), and
@@ -652,15 +631,6 @@ code { font-family: var(--font-machine); font-size: 12px; }
 .form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-dim); grid-column: span 2; }
 .form label:first-child { grid-column: 1; }
 .form label.short { grid-column: 2; }
-.form input {
-  font: 14px var(--font-app);
-  color: var(--color-text);
-  background: var(--color-ground);
-  border: 1px solid var(--color-hairline);
-  border-radius: 8px;
-  padding: 8px 10px;
-}
-.form input:focus { outline: none; border-color: var(--color-text-faint); }
 .form-actions { grid-column: span 2; display: flex; gap: 8px; }
 .error { color: var(--color-text); margin: 0; grid-column: span 2; font-size: 13px; }
 .error::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--status-died); margin-right: 8px; }
@@ -737,19 +707,6 @@ code { font-family: var(--font-machine); font-size: 12px; }
   /* AgentAvatarView: glyph (size * 0.45).rounded() = 6 pt at 13.5. */
   font: 700 6px/1 var(--font-app);
 }
-/* The folder-name prompt (herdrup's "New folder" / "Rename folder" alert). */
-dialog.folder-naming {
-  border: none;
-  border-radius: var(--radius-card);
-  background: var(--color-surface-raised);
-  color: var(--color-text);
-  padding: var(--space-stack-large);
-  min-width: 280px;
-}
-dialog.folder-naming::backdrop { background: color-mix(in srgb, var(--color-ground) 60%, transparent); }
-dialog.folder-naming h2 { margin: 0 0 var(--space-stack-medium); font: 600 15px var(--font-app); }
-dialog.folder-naming form { display: flex; flex-direction: column; gap: var(--space-stack-medium); }
-dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: var(--space-stack-medium); }
 /* ---- end folders and stars ---- */
 /* ==== Slice: avatars, sessions and card extras (issue #5) ==== */
 
@@ -949,7 +906,7 @@ dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: v
   .desk body[data-detail="page"] > .notices { bottom: 0; }
   /* The sidebar can't be minimised: it is the screen. Gram's conversation rows give way to
      its page, whose header has the Saved bookmark (GramView.swift headerTrailing). */
-  .desk .topbar [aria-label="Minimise sidebar"], .desk .topbar .slot[title="Minimise sidebar"] { display: none; }
+  .desk .topbar [aria-label="Minimise sidebar"] { display: none; }
   .desk .gram-side { display: none; }
   /* A Settings page's back to the index (main.ts compactBack): iOS's back, top leading. */
   .desk .compact-back-button:not([hidden]) {
@@ -960,6 +917,6 @@ dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: v
   }
   .desk body.compact-back .settings-detail { padding-top: 50px; }
   /* Touch: no target under 44 px (Apple HIG), as the iPhone app's rows and buttons. */
-  .desk .topbar .slot.action, .desk .topbar [role="button"] { min-width: 44px; min-height: 44px; }
+  .desk .topbar button.icon-button { min-width: 44px; min-height: 44px; }
   .desk .gsetup-close, .desk .gcode-copy, .desk .gcode-copy-glyph { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }

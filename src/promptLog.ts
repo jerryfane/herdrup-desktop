@@ -15,9 +15,11 @@ import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
+import { tooltip } from "./tooltip";
 import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { LoggedPrompt } from "./chatJumpMine";
+import { placeFloating, tokenPx } from "./menu";
 
 const POLL_MS = 30_000;
 
@@ -192,16 +194,12 @@ export function promptLogChatChanged() {
 
 // ---- The clock ----
 
-/** The clock for the sidebar's bar ("bar": a capsule slot) or the agent toolbar ("capsule": a
- *  button), hidden until the connected herdr answers; its badge follows every read. */
-export async function promptLogButton(kind: "bar" | "capsule"): Promise<HTMLElement> {
-  const b = kind === "bar" ? el("div", "slot action prompt-log-button") : el("button", "prompt-log-button");
-  if (kind === "capsule") b.setAttribute("type", "button");
-  else {
-    b.tabIndex = 0; b.setAttribute("role", "button");
-    b.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDialog(b); } };
-  }
-  b.title = "Prompt history";
+/** The clock for the sidebar's bar or the agent toolbar: an icon button (buttons.css), hidden
+ *  until the connected herdr answers; its badge follows every read. */
+export async function promptLogButton(): Promise<HTMLElement> {
+  const b = el("button", "icon-button prompt-log-button");
+  b.setAttribute("type", "button");
+  tooltip(b, "Prompt history");
   b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-expanded", "false");
   b.addEventListener("click", () => openDialog(b));
   if (appleSymbols()) b.append(await symbol("clock", 15, "medium"));
@@ -236,15 +234,15 @@ function openDialog(anchor: HTMLElement) {
   const d = el("dialog", popover ? "prompt-log prompt-log-popover" : "subagent-sheet prompt-log prompt-log-sheet");
   dialog = d;
   d.setAttribute("aria-label", "Prompt history");
-  // showModal focuses the dialog, not its first button: a ring on Mark all read at every open.
-  d.autofocus = true;
+  // The sheet's showModal focuses the dialog, not its first button: a ring on Mark all read at
+  // every open. The popover focuses its first control (anchoredDialog.ts).
+  d.autofocus = !popover;
   paintDialog();
   showAnchoredDialog(d, anchor, popover, () => { if (dialog === d) dialog = null; });
   if (popover) {
-    const a = anchor.getBoundingClientRect(), width = Math.min(380, innerWidth - 16), top = a.bottom + 8;
-    d.style.left = `${Math.max(8, Math.min(a.right - width, innerWidth - width - 8))}px`;
-    d.style.top = `${top}px`; d.style.width = `${width}px`;
-    d.style.maxHeight = `${Math.max(200, innerHeight - top - 16)}px`;
+    const a = anchor.getBoundingClientRect(), gap = tokenPx("--space-stack-medium", 8);
+    d.style.maxHeight = `${Math.max(200, innerHeight - a.bottom - 3 * gap)}px`;
+    placeFloating(d, a, "bottom", "end", gap);
   }
   void placeInitials(d);
   void refresh();
@@ -315,6 +313,18 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   const { entry, machine } = item;
   const agent = promptAgent(agents, machine.alias, entry);
   const row = el("div", "prompt-log-row");
+  // The prompt opens its agent: a button, so Tab and Enter reach it as a click does. A prompt
+  // whose agent is no longer on the board has nothing to open; one that moved to another
+  // workspace opens at its pane now. Its page shows Chat at the prompt where the agent has Chat.
+  const main = agent ? focusable(button("", "prompt-log-open", () => {
+    dialog?.close();
+    if (!board || !scope) return;
+    const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
+    // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
+    const shown = autoRead.open(shownChat(), scope, item, agents);
+    openAgent(target, entry);
+    if (shown.length) void markRead(shown, true);
+  }), `open:${item.key}`) : el("div", "prompt-log-open");
   const face = el("div", "avatar prompt-log-avatar");
   let name: string;
   if (agent) {
@@ -335,22 +345,8 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   const first = el("div", "prompt-log-line");
   first.append(el("span", "prompt-log-prompt", displayPrompt(entry)), el("span", "prompt-log-age", shortAge(entry, now)));
   lines.append(first, el("div", "prompt-log-subtitle", subtitle(entry, name)));
-  const actions = el("div", "prompt-log-actions");
-  if (canMarkRead(entry)) actions.append(focusable(button("Mark read", "prompt-log-action", () => void markRead([item])), `read:${item.key}`));
-  // A prompt whose agent is no longer on the board has nothing to open; one that moved to another
-  // workspace opens at its pane now. Its page shows Chat at the prompt where the agent has Chat.
-  if (agent) {
-    actions.append(focusable(button("Open", "prompt-log-action", () => {
-      dialog?.close();
-      if (!board || !scope) return;
-      const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
-      // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
-      const shown = autoRead.open(shownChat(), scope, item, agents);
-      openAgent(target, entry);
-      if (shown.length) void markRead(shown, true);
-    }), `open:${item.key}`));
-  }
-  row.append(face, lines);
-  if (actions.childElementCount) row.append(actions);
+  main.append(face, lines);
+  row.append(main);
+  if (canMarkRead(entry)) row.append(focusable(button("Mark read", "prompt-log-action", () => void markRead([item])), `read:${item.key}`));
   return row;
 }

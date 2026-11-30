@@ -230,7 +230,7 @@ function approval(phase: OwnerPhase) {
  fakePage();
  const done: string[] = [];
  const layout = ownerLayout(phase) as Extract<OwnerLayout, { view: "guide" }>;
- const parts = approvalParts(layout, BROWSER, { again: () => done.push("again"), guestInstead: () => done.push("guest") }, "<svg/>");
+ const parts = approvalParts(layout, BROWSER, { again: () => done.push("again"), guestInstead: () => done.push("guest") });
  return { nodes: all(parts), done };
 }
 
@@ -296,7 +296,7 @@ const glyphs = { icon: () => (document.createElement("span") as unknown as HTMLE
 function machines(record: OwnerRecord, statuses = new Map<string, MachineStatus>(), opening: string | null = null) {
  fakePage();
  const opened: string[] = [];
- const section = machineSection(record, statuses, glyphs, opening, "<svg/>", machine => opened.push(machine.hostID));
+ const section = machineSection(record, statuses, glyphs, opening, machine => opened.push(machine.hostID));
  const root = section.root as unknown as FakeElement;
  const rows = () => withClass(root.all(), "host-home-row");
  return { section, root, rows, opened };
@@ -329,6 +329,9 @@ test("the machine being opened says Connecting… under its name, busy, with the
  const { rows } = machines(recordOf(approver("Mac", [m("hetzner", "h1", "terminal"), m("mini", "h2", "chat")])), new Map(), "h1");
  const [busy, other] = rows();
  expect([lines(busy), busy.getAttribute("aria-busy"), value(busy).hidden]).toEqual([["hetzner", "Connecting…"], "true", true]);
+ // The row says it is busy; the spinner in the chevron's place is decoration a reader skips.
+ expect(withClass(busy.all(), "spinner").map(s => [s.getAttribute("role"), s.getAttribute("aria-hidden")])).toEqual([[null, "true"]]);
+ expect(withClass(other.all(), "spinner")).toEqual([]);
  expect([lines(other), other.getAttribute("aria-busy")]).toEqual([["mini"], null]);
 });
 
@@ -379,7 +382,7 @@ test("noticeCard draws the notice: a WebKit browser gets its heading, words and 
  expect(one(safari, "a").href).toBe(IOS_APP_URL);
  expect(one(safari, "span", "web-owner-qr-code").innerHTML).toContain("<svg");
  expect(one(safari, "input").value).toBe("guest.herdrup.app/web/");
- expect(one(safari, "button", "web-owner-primary").children.map(c => c.textContent)).toEqual(["Copy link"]);
+ expect(one(safari, "button", "button-filled").children.map(c => c.textContent)).toEqual(["Copy link"]);
 });
 
 test("noticeCard draws the notice: any other browser gets the site-data reason and no App Store link", () => {

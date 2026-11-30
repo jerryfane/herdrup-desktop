@@ -1,7 +1,10 @@
 import { Desk, events, type GramAttachment, type SavedPrompt } from "./mygo";
 import { onFileDrop } from "mygo-runtime";
 import { chipGlyph, chipRing } from "./gramModel";
+import { openMenu, type MenuEntry, type MenuHandle } from "./menu";
 import { COMPOSER_TEXT_PITCH } from "./composerMetrics";
+import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
 
 // AdaptiveComposer's editor stays in its card. The same textarea, selection,
 // undo stack and send action remain mounted while the handle changes its height.
@@ -163,83 +166,83 @@ export async function migrateSavedPrompts(storage: Pick<Storage, "getItem" | "re
   storage.removeItem(legacyPromptsKey);
 }
 
+type PromptEntry = MenuEntry & { run?: () => void };
+
+/** The composer's Saved prompts menu (menu.ts): the prompts, then Save new prompt… and a Delete a
+ *  prompt submenu of the same prompts. */
 export class SavedPromptsMenu {
   readonly button = document.createElement("button");
-  private readonly menu = document.createElement("div");
+  private menu: MenuHandle<PromptEntry> | null = null;
   private sheet: HTMLDialogElement | null = null;
   private prompts: SavedPrompt[] = [];
-  private deleting = false;
   // A sync (or another composer) changed the list: an open menu shows the new one.
   private readonly offChanged = events.savedPromptsChanged.on(list => {
     this.prompts = list;
-    if (!this.menu.hidden) this.render(this.deleting);
+    this.menu?.update(this.entries());
   });
-  private outside = (event: PointerEvent) => {
-    if (event.target instanceof Node && !this.menu.contains(event.target) && !this.button.contains(event.target)) this.menu.hidden = true;
-  };
   constructor(private readonly onSelect: (text: string) => void, private readonly onError: (error: unknown) => void) {
     this.button.type = "button"; this.button.setAttribute("aria-label", "Saved prompts");
+    this.button.setAttribute("aria-haspopup", "menu"); this.button.setAttribute("aria-expanded", "false");
     this.button.className = "composer-action";
     // SavedPromptsMenu's ComposerActionIcon draws its glyph 18 pt (SavedPromptsStore.swift 93,
     // ComposerView.swift 488-489).
     this.button.append(composerGlyph("bookmark", 18));
-    this.menu.className = "saved-prompts-menu"; this.menu.hidden = true; this.menu.setAttribute("role", "menu");
     this.button.onclick = () => {
-      if (!this.menu.hidden) { this.menu.hidden = true; return; }
-      void this.load().then(() => { this.render(false); this.menu.hidden = false; this.menu.querySelector("button")?.focus(); }, this.onError);
+      void this.load().then(() => {
+        const menu = openMenu(this.entries(), { trigger: this.button });
+        this.menu = menu;
+        void menu.chosen.then(entry => {
+          if (this.menu === menu) this.menu = null;
+          try { entry?.run?.(); } catch (error) { this.onError(error); }
+        });
+      }, this.onError);
     };
-    this.menu.onkeydown = event => { if (event.key === "Escape") { event.stopPropagation(); this.menu.hidden = true; this.button.focus(); } };
-    document.addEventListener("pointerdown", this.outside);
     // Now rather than at the first open, so the old list syncs with the account without it.
     migrateSavedPrompts().catch(onError);
   }
-  mount(parent: HTMLElement) { parent.append(this.button, this.menu); }
+  mount(parent: HTMLElement) { parent.append(this.button); }
   private async load() { await migrateSavedPrompts(); this.prompts = await Desk.savedPrompts(); }
-  private action(label: string, run: () => void) {
-    const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.setAttribute("role", "menuitem");
-    button.onclick = () => { try { run(); } catch(error) { this.onError(error); } }; return button;
-  }
-  private render(deleting: boolean) {
-    this.deleting = deleting;
-    this.menu.replaceChildren();
-    for (const prompt of this.prompts) {
-      this.menu.append(this.action(prompt.nickname.trim() || prompt.text, () => {
-        if (deleting) void Desk.deletePrompt(prompt.id).then(list => { this.prompts = list; this.render(true); }, this.onError);
-        else { this.menu.hidden = true; this.onSelect(prompt.text); }
-      }));
+  private entries(): PromptEntry[] {
+    const label = (prompt: SavedPrompt) => prompt.nickname.trim() || prompt.text;
+    const entries: PromptEntry[] = this.prompts.map(prompt => ({ label: label(prompt), run: () => this.onSelect(prompt.text) }));
+    if (entries.length) entries.push({ label: "", separator: true });
+    entries.push({ label: "Save new prompt…", run: () => this.edit() });
+    if (this.prompts.length) {
+      entries.push({ label: "Delete a prompt", sub: this.prompts.map(prompt => ({
+        label: label(prompt),
+        run: () => void Desk.deletePrompt(prompt.id).then(list => { this.prompts = list; }, this.onError),
+      })) });
     }
-    if (this.prompts.length) this.menu.append(document.createElement("hr"));
-    this.menu.append(this.action(deleting ? "Back" : "Save new prompt…", () => {
-      if (deleting) this.render(false); else { this.menu.hidden = true; this.edit(); }
-    }));
-    if (this.prompts.length && !deleting) this.menu.append(this.action("Delete a prompt", () => this.render(true)));
+    return entries;
   }
+  /** The "Save prompt" dialog (overlay.ts): a Nickname and a Prompt field, the error line, Cancel
+   *  and Save prompt (off until the prompt has text), and the close. */
   private edit() {
-    const sheet = document.createElement("dialog"); this.sheet = sheet; sheet.className = "save-prompt-sheet";
-    const header = document.createElement("header"), title = document.createElement("strong");
-    title.textContent = "Save prompt"; header.append(this.action("Cancel", () => sheet.close()), title);
-    const form = document.createElement("form"), nickname = document.createElement("input"), text = document.createElement("textarea");
+    const shell = dialogShell({ kind: "dialog", title: "Save prompt", cls: "save-prompt-dialog", form: true });
+    const sheet = shell.dialog, form = shell.form!; this.sheet = sheet;
+    const nickname = document.createElement("input"), text = document.createElement("textarea");
     nickname.placeholder = "e.g. daily standup"; nickname.autocomplete = "off";
     text.placeholder = "what to send the agent…"; text.rows = 3;
-    for (const [caption, field] of [["NICKNAME", nickname], ["PROMPT", text]] as const) {
-      const label = document.createElement("label"); label.textContent = caption; label.append(field); form.append(label);
-    }
-    const save = document.createElement("button"); save.type = "submit"; save.textContent = "Save prompt"; save.disabled = true;
-    const error = document.createElement("p"); error.setAttribute("role", "alert");
+    nickname.id = "save-prompt-nickname"; text.id = "save-prompt-text"; text.className = "text-input--machine";
+    shell.add(formField("Nickname", nickname).root, formField("Prompt", text).root);
+    const error = document.createElement("p"); error.className = "form-field-error"; error.setAttribute("role", "alert"); error.hidden = true;
+    shell.add(error);
+    const save = document.createElement("button"); save.type = "submit"; save.className = "button-filled"; save.textContent = "Save prompt"; save.disabled = true;
+    shell.footer.append(footerButton("Cancel", "ghost", () => sheet.close()), save);
     text.oninput = () => { save.disabled = !text.value.trim(); };
     form.onsubmit = event => {
       event.preventDefault(); if (!text.value.trim()) return;
       save.disabled = true;
       void migrateSavedPrompts().then(() => Desk.savePrompt({ id: "", nickname: nickname.value.trim(), text: text.value.trim() })).then(
         list => { this.prompts = list; sheet.close(); },
-        reason => { save.disabled = false; error.textContent = String(reason); });
+        reason => { save.disabled = false; error.textContent = String(reason); error.hidden = false; });
     };
-    form.append(save, error); sheet.append(header, form); document.body.append(sheet);
-    sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; this.button.focus(); }, { once: true }); sheet.showModal();
+    sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; }, { once: true });
+    shell.show({ initial: nickname, trigger: this.button });
   }
   dispose() {
-    document.removeEventListener("pointerdown", this.outside); this.offChanged();
-    this.sheet?.close(); this.menu.remove(); this.button.remove();
+    this.offChanged();
+    this.menu?.close(); this.sheet?.close(); this.button.remove();
   }
 }
 

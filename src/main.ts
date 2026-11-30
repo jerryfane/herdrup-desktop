@@ -3,6 +3,7 @@ import { errorDetail, startWithFallback } from "./startup";
 import { symbol, symbolNow } from "./symbol";
 import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
 import { paintShape } from "./continuous";
+import { searchField as wireSearch } from "./searchField";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
@@ -26,7 +27,7 @@ import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
-import { badge, initialTile, placeInitials, rowAvatar, spinnerSVG } from "./faces";
+import { badge, initialTile, placeInitials, rowAvatar } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
 import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
@@ -35,6 +36,8 @@ import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
 import { initPromptLog, promptLogButton, promptLogChatChanged, updatePromptLog } from "./promptLog";
 import type { LoggedPrompt } from "./chatJumpMine";
+import { focusedKey, rovingList } from "./listNav";
+import { rosterSkeleton } from "./skeleton";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -212,12 +215,8 @@ let topBarGeneration = 0;
 async function buildTopBar() {
   const generation = ++topBarGeneration, guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   let titleNodes: Node[], actionNodes: HTMLElement[];
-  const slot = barSlot;
-  const back = await slot("chevron.left", guestView ? "Machines" : "Choose host");
-  back.tabIndex = 0; back.setAttribute("role", "button");
   const chooseHost = guestView ? guestActions.hosts : () => { closeWriter(); choosingHost = true; settingsAsked = false; render(); };
-  back.onclick = chooseHost;
-  back.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); chooseHost(); } };
+  const back = await barSlot("chevron.left", guestView ? "Machines" : "Choose host", chooseHost);
   if (selectedTab === "gram") {
     // gramSidebar: "Gram" with the amber unread count, then Read all and Refresh.
     const count = barCount();
@@ -225,32 +224,20 @@ async function buildTopBar() {
     actionNodes = await barActions(() => rail?.minimize());
   } else {
     titleNodes = [document.createTextNode(selectedTab === "settings" ? "Settings" : "Agents")];
-    const minimize = await slot("sidebar.leading", "Minimise sidebar");
-    minimize.tabIndex = 0; minimize.setAttribute("role", "button"); minimize.setAttribute("aria-label", "Minimise sidebar");
-    minimize.onclick = () => rail?.minimize();
-    minimize.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); rail?.minimize(); } };
-    actionNodes = [minimize];
+    actionNodes = [await barSlot("sidebar.leading", "Minimise sidebar", () => rail?.minimize())];
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
-      const add = await slot("plus", "New agent");
       const enabled = !!board && state.phase === "connected";
-      add.tabIndex = enabled ? 0 : -1; add.setAttribute("role", "button"); add.setAttribute("aria-label", "New agent");
-      add.setAttribute("aria-disabled", String(!enabled));
-      const create = () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); };
-      add.onclick = create;
-      add.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); create(); } };
-      const terminal = await slot("terminal", "New terminal");
-      terminal.tabIndex = enabled ? 0 : -1; terminal.setAttribute("role", "button"); terminal.setAttribute("aria-label", "New terminal");
-      terminal.setAttribute("aria-disabled", String(!enabled));
-      const createTerminal = () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); };
-      terminal.onclick = createTerminal;
-      terminal.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); createTerminal(); } };
+      const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); });
+      const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); });
+      // aria-disabled, not disabled: still focusable, so its tooltip says what it would do.
+      if (!enabled) for (const b of [add, terminal]) b.setAttribute("aria-disabled", "true");
       actionNodes.push(terminal, add);
     }
   }
   // Prompt history's clock, the owner's only (it shows once the connected herdr answers).
-  if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton("bar"));
+  if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton());
   // Symbol loads can overlap another tab change. Commit one complete, current bar.
   if (generation !== topBarGeneration) return;
   // Agents and Gram carry the back to the host list (hidden for a signed-out browser guest who has no host list).
@@ -335,6 +322,7 @@ async function agentRow(r: Row, separator: boolean): Promise<HTMLElement> {
     "row" + (r.badge === "waiting" ? " waiting" : "") + (separator ? "" : " no-sep") + (r.folderID ? " indented" : ""),
   );
   row.dataset.id = r.id;
+  row.id = `roster-row-${r.id}`;
   row.tabIndex = 0;
   row.setAttribute("role", "button");
   const openDetail = () => {
@@ -361,10 +349,17 @@ async function agentRow(r: Row, separator: boolean): Promise<HTMLElement> {
   return row;
 }
 
+// A group's disclosure (Radix Collapsible trigger): a button that says whether the group shows
+// (aria-expanded) and names its rows (aria-controls, renderRows). Its chevron turns a quarter.
 async function disclosure(key: "idle" | "archived", title: string, count: number): Promise<HTMLElement> {
-  const d = el("div", "disclosure");
+  const d = el("button", "disclosure");
+  d.type = "button";
+  d.id = `roster-disclosure-${key}`;
+  d.dataset.disclosure = key;
+  d.setAttribute("aria-expanded", String(open[key]));
   const chev = el("span", "chev");
-  chev.append(await symbol(open[key] ? "chevron.down" : "chevron.right", 12, "semibold"));
+  chev.setAttribute("aria-hidden", "true");
+  chev.append(await symbol("chevron.right", 12, "semibold"));
   d.append(
     el("span", "title t-disclosure-title", title),
     el("span", "spacer"),
@@ -373,14 +368,34 @@ async function disclosure(key: "idle" | "archived", title: string, count: number
   );
   d.addEventListener("click", () => {
     open[key] = !open[key];
+    disclosureTurned = key;
     void renderRows();
   });
   return d;
 }
+let disclosureTurned: "idle" | "archived" | null = null;
+
+/** An open disclosure or folder names the rows it shows (aria-controls): the entries after it,
+ *  up to the next disclosure or the next folder's rows. */
+function linkControls(nodes: HTMLElement[]) {
+  nodes.forEach((node, i) => {
+    if (node.getAttribute("aria-expanded") !== "true") return;
+    const folder = node.dataset.folder, ids: string[] = [];
+    for (const next of nodes.slice(i + 1)) {
+      if (!next.id || (folder ? next.dataset.folderId !== folder : next.classList.contains("disclosure"))) break;
+      ids.push(next.id);
+    }
+    if (ids.length) node.setAttribute("aria-controls", ids.join(" "));
+  });
+}
+
+// The roster's rows take arrow keys (listNav.ts): one row in the Tab order.
+const rosterNav = rovingList(rowsEl, ".row[role=button], .disclosure");
 
 async function archivedCard(r: Row): Promise<HTMLElement> {
   const c = el("div", "archived");
   c.dataset.id = r.id;
+  c.id = `roster-archived-${r.id}`;
   paintShape(c, {
     radius: px("--radius-card"),
     fill: "var(--color-surface)",
@@ -406,9 +421,7 @@ async function renderRows() {
   const nodes: HTMLElement[] = [];
   if (!board) {
     if (state.phase === "connecting") {
-      const spin = el("div", "loading");
-      spin.innerHTML = spinnerSVG;
-      nodes.push(spin);
+      nodes.push(rosterSkeleton());
     } else {
       // A connection that failed before its first list (a web owner's machine just opened) says why.
       nodes.push(el("p", "empty-line t-empty", state.phase === "error" ? (state.message ? `not connected: ${state.message}` : "not connected") : "no machine"));
@@ -456,12 +469,19 @@ async function renderRows() {
     }
   }
   if (generation !== rowsGeneration) return; // a newer render won
-  // herdrup shows the spinner or the error in place of the whole list, search
+  // herdrup shows the loading rows or the error in place of the whole list, search
   // field included (App/HerdrApp.swift: `loading && agents.isEmpty`).
   searchField.hidden = !board;
+  linkControls(nodes);
+  // The focused row is drawn again: its replacement takes the focus back.
+  const focused = focusedKey(rowsEl, (n) => n.id ? `#${CSS.escape(n.id)}` : n.dataset.id ? `.row[data-id="${CSS.escape(n.dataset.id)}"]` : undefined);
   rowsEl.replaceChildren(...nodes);
   refreshRowSelection();
+  const refocus = focused ? rowsEl.querySelector<HTMLElement>(focused) : null;
+  rosterNav.settle(refocus);
+  refocus?.focus({ preventScroll: true });
   applyFolderMotion();
+  turnDisclosure();
   renderSessionPills();
   const needsYou = tab === "agents" && !choosingHost && board && searchInput.value === "" ? (board.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? []) : [];
   const waitingRows = [...rowsEl.querySelectorAll<HTMLElement>('[data-section="needsYou"]')];
@@ -485,6 +505,15 @@ function folderToggled(id: string, isOpen: boolean) {
   // Closing: the members drawn now are what collapses away.
   const leaving = isOpen ? [] : [...rowsEl.querySelectorAll<HTMLElement>(".row[data-folder-id]")].filter((r) => r.dataset.folderId === id);
   folderMotion = { id, open: isOpen, at: performance.now(), leaving };
+}
+// A disclosure just pressed: its redrawn chevron turns from where the old one stood.
+function turnDisclosure() {
+  const key = disclosureTurned;
+  disclosureTurned = null;
+  const chev = key ? rowsEl.querySelector<HTMLElement>(`.disclosure[data-disclosure="${key}"] .chev`) : null;
+  if (!key || !chev || motionMode() !== "full") return;
+  const [from, to] = open[key] ? [0, 90] : [90, 0];
+  chev.animate([{ transform: `rotate(${from}deg)` }, { transform: `rotate(${to}deg)` }], { duration: SPEC.chevron.duration, easing: SPEC.chevron.ease });
 }
 function applyFolderMotion() {
   const m = folderMotion;
@@ -627,6 +656,7 @@ function render() {
 
 
 searchInput.addEventListener("input", () => void renderRows());
+wireSearch(searchField, searchInput, "Search agents", () => void renderRows());
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).
@@ -830,7 +860,6 @@ async function init(rendered: () => void) {
     if (line) liveField.hover(line, event.clientY);
   });
   roster.addEventListener("pointerleave", () => { if (hoveredRow) liveField.hoverEnded(hoveredRow); hoveredRow = null; });
-  paintShape(searchField, { radius: "capsule", fill: "var(--color-surface)" });
   startupStep("search icon");
   await place($("search-icon"), "magnifyingglass", 15, "medium");
   initFolders(folderDeps);
@@ -858,7 +887,7 @@ async function init(rendered: () => void) {
   if (parts.starAsk) starAsk = initStarAsk($("sidebar"), symbol, render);
   if (parts.appUpdates) appUpdateAsk = initAppUpdateAsk($("sidebar"), symbol, render);
   // Its Settings are the app's own (settings.ts, show's share), not a page of its own.
-  guestHome = initGuestHome($("sidebar"), $("detail"), { symbol, rowAvatar, placeInitials, spinner: spinnerSVG }, guestActions, { settings: false });
+  guestHome = initGuestHome($("sidebar"), $("detail"), { symbol, rowAvatar, placeInitials }, guestActions, { settings: false });
   void refreshShared();
   initInteraction($("detail"), symbol, target => {
     selectedAgent = target; refreshRowSelection();
@@ -866,7 +895,7 @@ async function init(rendered: () => void) {
     // layout returns to the list when the agent's page closes.
     if (shareShown(state) || compactQuery.matches) render();
   });
-  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, spinnerSVG, () => render(), () => openSettingsPage("herdrupAccount"));
+  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
   hostsReady = true;
@@ -882,7 +911,6 @@ async function init(rendered: () => void) {
       el,
       symbol,
       placeInitials,
-      spinner: spinnerSVG,
       barChanged: unread => {
         if (guestBar) {
           if (guestTab === "gram") void buildTopBar();

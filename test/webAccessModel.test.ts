@@ -429,7 +429,7 @@ function askingWindow({ holdMachines = false, requests = [{ id: "r1", browserNam
  const composer = doc.createElement("textarea");
  doc.body.append(composer);
  // The window's notices (notices.ts), made by the first notice.
- const noticeList = () => doc.getElementById("notices")?.children.filter(n => n.className === "web-access-notice") ?? [];
+ const noticeList = () => doc.getElementById("notices")?.children.filter(n => n.className.split(" ").includes("web-access-notice")) ?? [];
  const clock = handClock(0);
  const dialog = () => doc.body.children.find(c => c.tagName === "dialog");
  return {

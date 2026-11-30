@@ -1,6 +1,6 @@
 // The roster's faces, shared by the owner's roster (main.ts) and the guest home in both builds
 // (guestHome.ts deps, web/main.ts): an agent row's avatar with its status badge, the initial tile
-// and its placement, and the loading spinner.
+// and its placement.
 
 import type { Row } from "./mygo";
 import { avatarFace } from "./avatars";
@@ -19,21 +19,21 @@ const px = (name: string) => parseFloat(getComputedStyle(document.documentElemen
 
 /** The badge's shape as herdrup draws it (AgentAvatar.glyph): a continuous
  * RoundedRectangle (continuous.ts) filled, then stroked in ground colour
- * centred on the same path, half of it outside. "Round" badges use herdrup's
- * literal corner radius 11, which on the 22 pt box is a continuous capsule,
- * not a circle; squares use radius.badgeSquare.
+ * centred on the same path, half of it outside. Every badge is round (owner,
+ * 2026-11-30: one avatar shape app-wide, the square stopped/offline badge
+ * gone): herdrup's literal corner radius 11, which on the 22 pt box is a
+ * continuous capsule, not a circle.
  *
  * The SVG overhangs the badge box by BADGE_PAD (whole points, more than half
  * the stroke) on every side, so its origin stays on a device pixel: WebKit
  * snaps an SVG's origin to the pixel grid, and an overhang of exactly half the
  * 2.5 pt stroke put it on a half pixel and moved the whole badge 0.5 px. */
 const BADGE_PAD = 2;
-function badgeShape(square: boolean): HTMLElement {
+function badgeShape(): HTMLElement {
   const size = px("--size-status-badge");
   const stroke = px("--size-status-badge-stroke");
-  const radius = square ? px("--radius-badge-square") : 11;
   const box = size + 2 * BADGE_PAD;
-  const d = continuousPath(size, size, radius, BADGE_PAD, BADGE_PAD);
+  const d = continuousPath(size, size, size / 2, BADGE_PAD, BADGE_PAD);
   const shape = el("span", "shape");
   shape.style.inset = `${-BADGE_PAD}px`;
   shape.innerHTML = `<svg width="${box}" height="${box}" viewBox="0 0 ${box} ${box}"><path class="fill" d="${d}"/><path class="edge" d="${d}" stroke-width="${stroke}"/></svg>`;
@@ -50,7 +50,7 @@ export function badge(kind: string): HTMLElement | null {
   const b = el("div", "badge " + kind);
   b.setAttribute("role", "img");
   b.setAttribute("aria-label", rowStatus(kind));
-  b.append(badgeShape(kind === "stopped" || kind === "offline"));
+  b.append(badgeShape());
   if (name) {
     // The glyph's own layer over the shape (style.css .badge-glyph), filled in when it arrives.
     const glyph = el("span", "badge-glyph");
@@ -120,17 +120,3 @@ export function rowAvatar(r: Row): HTMLElement {
   if (b) a.append(b);
   return a;
 }
-
-// UIActivityIndicatorView (medium) frozen on its first frame, as herdrup's
-// loading references show it (measured on both): 8 round-capped spokes 2.5 pt
-// wide from radius 3.6 to 10 in a 20 pt box, textDim at opacity 0.85 at 9
-// o'clock, then counter-clockwise 0.85 - 0.144 per spoke for three more, and
-// the other four at 0.275.
-export const spinnerSVG = (() => {
-  let s = `<svg width="20" height="20" viewBox="-10 -10 20 20">`;
-  for (let i = 0; i < 8; i++) {
-    const opacity = i < 4 ? 0.85 - i * 0.144 : 0.275;
-    s += `<rect x="-1.25" y="-10" width="2.5" height="6.4" rx="1.25" fill="currentColor" opacity="${opacity.toFixed(3)}" transform="rotate(${-90 - i * 45})"/>`;
-  }
-  return s + "</svg>";
-})();

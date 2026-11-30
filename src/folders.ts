@@ -4,6 +4,9 @@
 // Go's (internal/herdr/folders.go, herdrup AgentFolderLayout).
 import { Desk, events, type Board, type Folder, type FolderNaming, type Row } from "./mygo";
 import { deskOffers } from "./shellModel";
+import { bindContextMenu } from "./menu";
+import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
 
 /** One line of the roster as drawn. */
 export type Entry =
@@ -85,16 +88,13 @@ export async function star(d: FolderDeps): Promise<HTMLElement> {
   return s;
 }
 
-/** Right-click on an agent row: Go's native menu (HerdrApp.swift
- * 4294-4393), from Stop agent to Archive; the items that need a sheet come
+/** Right-click (or Shift+F10, the ContextMenu key) on an agent row: Go's native menu
+ * (HerdrApp.swift 4294-4393), from Stop agent to Archive; the items that need a sheet come
  * back as events.agentActionRequested (agentActions.ts). */
 export function agentMenu(row: HTMLElement, r: Row) {
   // The browser has the menu once its agent-actions group is registered (shellModel.ts).
   if (!deskOffers("agentMenu")) return;
-  row.addEventListener("contextmenu", (e) => {
-    e.preventDefault();
-    void Desk.agentMenu(r.id);
-  });
+  bindContextMenu(row, () => void Desk.agentMenu(r.id));
 }
 
 /** A folder row (herdrup AgentFolderRow): its picture, the name, "N
@@ -104,6 +104,12 @@ export function agentMenu(row: HTMLElement, r: Row) {
 export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> {
   const row = d.el("div", "row folder" + (f.waiting > 0 ? " waiting" : ""));
   row.dataset.folder = f.id;
+  // A disclosure (Radix Collapsible): a button that says whether its members show; the roster
+  // names them in aria-controls (main.ts renderRows). The members stay the folder's siblings.
+  row.id = `roster-folder-${f.id}`;
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-expanded", String(f.open));
   const pic = d.el("div", "folder-pic");
   for (let i = 0; i < f.picture.length; i += 2) {
     const line = d.el("div", "line");
@@ -113,6 +119,7 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   const text = d.el("div", "text");
   const line1 = d.el("div", "line1");
   const chev = d.el("span", "chev" + (f.open ? " open" : ""));
+  chev.setAttribute("aria-hidden", "true");
   chev.append(await d.symbol("chevron.right", 12, "semibold"));
   line1.append(d.el("span", "name t-row-name", f.name), d.el("span", "count t-row-age", f.count), d.el("span", "spacer"));
   if (f.waiting > 0) line1.append(d.el("span", "count-pill waiting t-count-pill", String(f.waiting)));
@@ -120,53 +127,45 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   line1.append(chev);
   text.append(line1, d.el("div", "preview t-row-preview", f.summary));
   row.append(pic, text);
-  row.addEventListener("click", () => {
+  const toggle = () => {
     d.toggled(f.id, !f.open);
     void Desk.setFolderOpen(f.id, !f.open);
+  };
+  row.addEventListener("click", toggle);
+  row.addEventListener("keydown", (e) => {
+    if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(); }
   });
-  if (deskOffers("folderMenu")) {
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      void Desk.folderMenu(f.id);
-    });
-  }
+  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(f.id));
   return row;
 }
 
-/** herdrup's "New folder" / "Rename folder" alert: a "Folder name" field
- * with Cancel and Create (or Rename). Resolves to the text, or null when
+/** herdrup's "New folder" / "Rename folder" alert as a dialog (overlay.ts): a labelled "Folder
+ * name" field, Cancel and Create (or Rename), and the close. Resolves to the text, or null when
  * cancelled. */
 export function askFolderName(n: FolderNaming, d: Pick<FolderDeps, "el">): Promise<string | null> {
   const rename = n.kind === "rename";
-  const dialog = d.el("dialog", "folder-naming");
-  const form = d.el("form");
-  form.method = "dialog";
+  const shell = dialogShell({ kind: "dialog", title: rename ? "Rename folder" : "New folder", form: true });
   const input = d.el("input");
-  input.placeholder = "Folder name";
+  input.id = "folder-naming-name";
   input.value = n.name;
-  const buttons = d.el("div", "buttons");
-  const cancel = d.el("button", "button-secondary", "Cancel");
-  cancel.type = "button";
-  const ok = d.el("button", "", rename ? "Rename" : "Create");
+  shell.add(formField("Folder name", input).root);
+  const cancel = footerButton("Cancel", "ghost", () => shell.dialog.close());
+  const ok = d.el("button", "button-filled", rename ? "Rename" : "Create");
   ok.type = "submit";
-  buttons.append(cancel, ok);
-  form.append(d.el("h2", "", rename ? "Rename folder" : "New folder"), input, buttons);
-  dialog.append(form);
-  document.body.append(dialog);
+  shell.footer.append(cancel, ok);
   // Not Promise.withResolvers: the project targets ES2022 (tsconfig lib),
   // and older system webviews lack it.
   let resolve: (v: string | null) => void = () => {};
   const promise = new Promise<string | null>((r) => (resolve = r));
   let answer: string | null = null;
-  cancel.addEventListener("click", () => dialog.close());
-  form.addEventListener("submit", () => {
+  shell.form!.addEventListener("submit", () => {
     answer = input.value;
   });
-  dialog.addEventListener("close", () => {
-    dialog.remove();
+  shell.dialog.addEventListener("close", () => {
+    shell.dialog.remove();
     resolve(answer);
   });
-  dialog.showModal();
+  shell.show({ initial: input });
   input.select();
   return promise;
 }

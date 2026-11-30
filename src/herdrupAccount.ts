@@ -13,6 +13,9 @@ import type { AccountDeleteInfo, AccountDevice, AccountDevices, AccountState, Ac
 import { errorText } from "./errors";
 import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
+import { askAlert, confirmAlert, dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
+import { showMenu } from "./menu";
 
 export const ACCOUNT_TITLE = "HerdrUp account";
 /** The panel's problem when the service's health check fails (no answer, not 200, not JSON). */
@@ -312,62 +315,42 @@ export class HerdrUpAccountPanel {
   const glyph = this.glyph!;
   const manage = el("button", "account-device-manage"); manage.type = "button";
   manage.append(glyph("ellipsis.circle"));
-  manage.setAttribute("aria-label", `Manage ${device.name}`);
+  manage.setAttribute("aria-label", `Manage ${device.name}`); manage.setAttribute("aria-haspopup", "menu");
   manage.disabled = this.busy !== "";
   manage.onclick = event => { event.stopPropagation(); this.deviceMenu(device, manage); };
   return row(glyph(deviceIcon(device.platform)), device.name, device.current ? "This computer" : platformName(device.platform), manage);
  }
 
- /** The device's menu: Rename, Remove (Swift's Menu). Placed in the body at a fixed position
-  *  under the ⋯ button, so the settings group's rounded clip never cuts it (no popover API:
-  *  older WebKitGTK lacks it). Closes on a pick, Escape, a click elsewhere or a scroll. */
+ /** The device's ⋯ menu (menu.ts, Swift's Menu): Rename…, Remove…; each opens its dialog. */
  private deviceMenu(device: AccountDevice, anchor: HTMLElement) {
-  document.querySelector(".account-device-menu")?.remove();
-  const menu = el("div", "account-device-menu"); menu.setAttribute("role", "menu");
-  const close = () => {
-   menu.remove();
-   document.removeEventListener("pointerdown", outside, true);
-   removeEventListener("scroll", close, true); removeEventListener("resize", close);
-  };
-  const outside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
-  const item = (label: string, run: () => void) => {
-   const b = el("button", "", label); b.type = "button"; b.setAttribute("role", "menuitem");
-   b.onclick = () => { close(); run(); }; return b;
-  };
-  menu.append(item("Rename", () => this.rename(device)), item("Remove", () => { void this.remove(device); }));
-  menu.onkeydown = e => { if (e.key === "Escape") { close(); anchor.focus(); } };
-  document.body.append(menu);
-  const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
-  const top = r.bottom + 4 + m.height > innerHeight ? Math.max(8, r.top - 4 - m.height) : r.bottom + 4;
-  menu.style.left = `${Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8))}px`;
-  menu.style.top = `${top}px`;
-  document.addEventListener("pointerdown", outside, true);
-  addEventListener("scroll", close, true); addEventListener("resize", close);
-  (menu.firstElementChild as HTMLElement).focus();
+  const rename = { label: "Rename…" }, remove = { label: "Remove…" };
+  void showMenu([rename, remove], { trigger: anchor }).then(chosen => {
+   if (chosen === rename) this.rename(device);
+   else if (chosen === remove) void this.remove(device);
+  });
  }
 
  private rename(device: AccountDevice) {
-  const dialog = el("dialog", "folder-naming account-rename");
-  const form = el("form");
-  const input = el("input"); input.value = device.name; input.maxLength = 64; input.setAttribute("aria-label", "Device name");
-  const buttons = el("div", "buttons");
-  const cancel = el("button", "button-secondary", "Cancel"); cancel.type = "button"; cancel.onclick = () => dialog.close();
-  const save = el("button", "", "Rename"); save.type = "submit";
-  buttons.append(cancel, save);
-  form.append(el("h2", "", "Rename device"), input, buttons);
+  const shell = dialogShell({ kind: "dialog", title: "Rename device", form: true });
+  const { dialog } = shell, form = shell.form!;
+  const input = el("input"); input.id = "account-rename-name";
+  input.value = device.name; input.maxLength = 64;
+  const field = formField("Device name", input).root;
+  shell.add(field);
+  const save = el("button", "button-filled", "Rename"); save.type = "submit";
+  shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), save);
   form.onsubmit = event => {
    event.preventDefault(); dialog.close();
    const name = input.value.trim();
    if (!name || name === device.name) return;
    void this.deviceAction(this.bridge.desk.accountRenameDevice(device.id, name), `Couldn't rename ${device.name}`);
   };
-  dialog.append(form); document.body.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  dialog.showModal(); input.select();
+  shell.show({ initial: input }); input.select();
  }
 
  private async remove(device: AccountDevice) {
-  const ok = await confirm(`Remove ${device.name}?`,
+  const ok = await confirmAlert(`Remove ${device.name}?`,
    device.current ? `This signs this computer out of the account. ${KEPT.replace("Your machines", "Its machines")}`
     : `${device.name} is signed out of the account and can no longer open shares bound to it.`, "Remove device");
   if (ok) await this.deviceAction(this.bridge.desk.accountRemoveDevice(device.id), `Couldn't remove ${device.name}`);
@@ -400,7 +383,7 @@ export class HerdrUpAccountPanel {
  }
 
  private async confirmSignOut() {
-  if (await confirm("Sign out of your HerdrUp account?", `${KEPT} Changes stop syncing until you sign in again.`, "Sign out")) await this.signOut();
+  if (await confirmAlert("Sign out of your HerdrUp account?", `${KEPT} Changes stop syncing until you sign in again.`, "Sign out")) await this.signOut();
  }
 
  /** Delete account (Swift confirmDelete): the confirmation, then a fresh sign-in in the browser
@@ -412,7 +395,7 @@ export class HerdrUpAccountPanel {
   const message = `This deletes the account, its devices and everything synced to it. ${known ? `To confirm, sign in with ${name(known)} again.` : "To confirm, sign in again with the provider you used."} ${KEPT}`;
   let provider = known;
   if (known) {
-   if (!await confirm("Delete your HerdrUp account?", message, "Delete account")) return;
+   if (!await confirmAlert("Delete your HerdrUp account?", message, "Delete account")) return;
   } else {
    provider = await choose("Delete your HerdrUp account?", message, [["apple", "Delete with Apple"], ["google", "Delete with Google"]].filter(([p]) => this.providers.length === 0 || this.providers.includes(p!)) as [string, string][]);
    if (!provider) return;
@@ -456,39 +439,10 @@ function row(icon: HTMLElement, label: string, subtitle: string | HTMLElement = 
 function value(text: string): HTMLElement { return el("span", "settings-row-value", text); }
 function footnote(text: string): HTMLElement { return el("p", "account-footnote", text); }
 
-/** SwiftUI confirmationDialog as Desktop draws it (agentActions.ts confirmAction). */
-function confirm(title: string, message: string, action: string): Promise<boolean> {
- const dialog = el("dialog", "folder-naming agent-confirm");
- const buttons = el("div", "buttons");
- let chosen = false;
- const cancel = el("button", "button-secondary", "Cancel"); cancel.type = "button"; cancel.onclick = () => dialog.close();
- const act = el("button", "button-destructive", action); act.type = "button"; act.onclick = () => { chosen = true; dialog.close(); };
- buttons.append(cancel, act);
- dialog.append(el("h2", "", title), el("p", "", message), buttons);
- document.body.append(dialog);
- const { promise, resolve } = Promise.withResolvers<boolean>();
- dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); }, { once: true });
- dialog.showModal();
- return promise;
-}
-
-/** The confirmation with one destructive action per choice; resolves to the chosen value or "". */
-function choose(title: string, message: string, choices: [string, string][]): Promise<string> {
- const dialog = el("dialog", "folder-naming agent-confirm");
- const buttons = el("div", "buttons");
- let chosen = "";
- const cancel = el("button", "button-secondary", "Cancel"); cancel.type = "button"; cancel.onclick = () => dialog.close();
- buttons.append(cancel);
- for (const [value, label] of choices) {
-  const b = el("button", "button-destructive", label); b.type = "button"; b.onclick = () => { chosen = value; dialog.close(); };
-  buttons.append(b);
- }
- dialog.append(el("h2", "", title), el("p", "", message), buttons);
- document.body.append(dialog);
- const { promise, resolve } = Promise.withResolvers<string>();
- dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); }, { once: true });
- dialog.showModal();
- return promise;
+/** The confirmation with one choice each, all of a weight (an alert dialog, overlay.ts); resolves
+ *  to the chosen value or "". */
+async function choose(title: string, message: string, choices: [string, string][]): Promise<string> {
+ return await askAlert({ title, message, choices: choices.map(([value, label]) => ({ label, value })) }) ?? "";
 }
 
 function enrolmentProblem(code: string): string {

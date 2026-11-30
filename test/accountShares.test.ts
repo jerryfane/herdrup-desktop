@@ -196,18 +196,18 @@ test("the sheet: a cancelled sign-in then a late session accepts nothing; the ne
  sheet.close();
 });
 
-test("g3: after a share went into the account, one quiet line with OK among the window's notices", () => {
+test("g3: after a share went into the account, one sticky toast among the window's notices, dismissed by its X", () => {
  const { doc } = bridge({});
  const notice = showAccountShareNotice("enyo") as unknown as FakeElement;
  expect(notice.parent?.id).toBe("notices");
- expect(notice.text()).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.OK");
+ expect(notice.text()).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
  expect(accountShareNotice("enyo")).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
- const ok = named(notice, "OK");
- expect(ok.className).toBe("button-secondary button-compact");
- // A second replaces the first; OK takes it away.
+ const dismiss = (root: FakeElement) => buttons(root).find(b => b.getAttribute("aria-label") === "Dismiss")!;
+ expect(dismiss(notice)).toBeDefined();
+ // A second replaces the first; its X takes it away.
  const again = showAccountShareNotice("landing") as unknown as FakeElement;
  expect(notice.parent).toBeNull();
- named(again, "OK").click();
+ dismiss(again).click();
  expect(doc.getElementById("notices")!.children).toEqual([]);
 });
 
@@ -342,7 +342,7 @@ test("the accept sheet says how the account took the share: Added, and the g3 no
   expect(calls).toContainEqual(["Desk.AcceptGuestInvitation", "herdrup://guest-invite#X", "account"]);
   const words = shown(sheet);
   expect([access.accountShare, words.includes("enyo is saved on this device."), words.filter(t => t.includes("HerdrUp account")), (doc.getElementById("notices")?.children ?? []).map(n => n.text())])
-   .toEqual([access.accountShare, true, account, notice ? [`${accountShareNotice("enyo")}OK`] : []]);
+   .toEqual([access.accountShare, true, account, notice ? [accountShareNotice("enyo")] : []]);
   sheet.close();
  }
 });
@@ -445,7 +445,7 @@ test("SHARED WITH YOU reads the grants again on syncedShares:changed, so a share
  G.window = doc.defaultView;
  const container = doc.createElement("div"); doc.body.append(container);
  const symbol = async () => doc.createElement("span") as unknown as HTMLElement;
- initHosts(container as unknown as HTMLElement, doc.createElement("form") as unknown as HTMLFormElement, () => {}, symbol, "", () => {}, () => {});
+ initHosts(container as unknown as HTMLElement, doc.createElement("form") as unknown as HTMLFormElement, () => {}, symbol, () => {}, () => {});
  for (let i = 0; i < 3; i++) await settle();
  const pending = () => container.all().filter(n => n.className.includes("host-shared-state")).map(n => n.textContent);
  const reads = () => calls.filter(c => c[0] === "Desk.SharedConnections").length;
@@ -703,7 +703,7 @@ test("the browser guest's Settings, where Leave deletes a bound share's item fro
  doc.body.append(sidebar, detail);
  const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
   symbol: async () => doc.createElement("span") as unknown as HTMLElement, rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
-  placeInitials: async () => {}, spinner: "",
+  placeInitials: async () => {},
  }, { hosts() {}, open() {} }, { settings: true });
  const guest = { access: grant("H1", "g1", "enyo", "jerry", "hetzner", true), features: {} as Features, fingerprint: "AB:CD", availability: "" };
  home.update({ phase: "connecting", message: "", machine: "", herdr: "", live: false, guest }, null, "settings", true, null);
@@ -742,7 +742,6 @@ test("the guest sidebar lists all shared agents together by machine and switches
   symbol: async () => doc.createElement("span") as unknown as HTMLElement,
   rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
   placeInitials: async () => {},
-  spinner: "",
  }, {
   hosts() {},
   open() {},

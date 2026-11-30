@@ -44,9 +44,8 @@
 .web-owner-body { display: flex; gap: 56px; }
 .web-owner-lead { color: var(--color-text-dim); font-size: 15px; line-height: 1.5; }
 .web-owner-eyebrow { color: var(--color-text-faint); font: 600 11.5px var(--font-machine); letter-spacing: 1.6px; text-transform: uppercase; }
-.web-owner-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 16px; border: 0; border-radius: var(--button-radius); background: transparent; box-shadow: inset 0 0 0 1px var(--color-hairline); color: var(--color-text); font: var(--button-weight) 14px var(--font-app); white-space: nowrap; cursor: pointer; }
-.web-owner-action:disabled { opacity: 0.45; cursor: default; }
-.web-owner-primary { background: var(--color-text); box-shadow: none; color: var(--color-ground); }
+/* The button system's secondary and primary (buttons.css), laid out for a card. */
+.web-owner-action { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-stack-medium); min-height: var(--size-control); padding-block: 0; white-space: nowrap; }
 .web-owner-link { border: 0; padding: 4px; background: none; color: var(--color-text); font: 500 14px var(--font-app); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 /* The account part hosts.ts adds under the notice: one quiet line. */
 .web-owner > .web-welcome-account { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 6px 14px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--color-hairline-quiet); }

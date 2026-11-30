@@ -26,8 +26,12 @@ class FakeElement {
   get firstChild() { return this.children[0] ?? null; }
   setAttribute(k: string, v: string) { this.attributes.set(k, v); }
   getAttribute(k: string) { return this.attributes.get(k) ?? null; }
+  removeAttribute(k: string) { this.attributes.delete(k); }
+  /** Runs its listeners for type, as the browser does for an event of it. */
+  fire(type: string) { for (const f of this.#listeners.get(type) ?? []) f(); }
   append(...nodes: (FakeElement | string)[]) { for (const n of nodes) { const node = typeof n === "string" ? text(n) : n; node.remove(); node.parent = this; this.children.push(node); } }
   prepend(...nodes: FakeElement[]) { for (const n of nodes.reverse()) { n.remove(); n.parent = this; this.children.unshift(n); } }
+  insertBefore(node: FakeElement, ref: FakeElement | null) { node.remove(); node.parent = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(node); else this.children.splice(i, 0, node); }
   replaceChildren(...nodes: FakeElement[]) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) { this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; } }
   focus() {}
@@ -50,6 +54,15 @@ class FakeElement {
 }
 function text(value: string) { const node = new FakeElement("#text"); node.textContent = value; return node; }
 const click = (button: FakeElement) => button.onclick!({ stopPropagation() {} });
+/** The menus open in the page (role=menu, menu.ts's or another view's). */
+const menus = (body: FakeElement) => body.children.filter(e => e.getAttribute("role") === "menu");
+/** Chooses the open menu's item named label, as a press on it does; the choice lands a microtask on. */
+async function choose(body: FakeElement, label: string) {
+  const items = menus(body).flatMap(m => m.all()).filter(e => e.getAttribute("role") === "menuitem" && e.textContent === label);
+  if (items.length !== 1) throw new Error(`${items.length} menu items ${label} in: ${menus(body).map(m => m.textContent).join(" | ")}`);
+  items[0]!.fire("click");
+  await Promise.resolve();
+}
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
 type Calls = { method: string; args: unknown[] }[];
@@ -61,13 +74,14 @@ type Answer = (...args: unknown[]) => Promise<void>;
 async function withPage(listing: { guests: Guest[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
   const names = ["settingsGuestMachine", "settingsGuestList", "revokeGuestPerson", "removeGuestDevice", "revokeGuestAccess", "setGuestGramSharing"] as const;
   const saved = { document: Reflect.get(globalThis, "document"), localStorage: Reflect.get(globalThis, "localStorage"), innerWidth: Reflect.get(globalThis, "innerWidth"), innerHeight: Reflect.get(globalThis, "innerHeight"),
-    addEventListener: Reflect.get(globalThis, "addEventListener"), removeEventListener: Reflect.get(globalThis, "removeEventListener"), desk: Object.fromEntries(names.map(n => [n, Desk[n]])) };
+    addEventListener: Reflect.get(globalThis, "addEventListener"), removeEventListener: Reflect.get(globalThis, "removeEventListener"), HTMLElement: Reflect.get(globalThis, "HTMLElement"), desk: Object.fromEntries(names.map(n => [n, Desk[n]])) };
   const body = new FakeElement("body"), calls: Calls = [], reads: string[] = [];
   try {
     Reflect.set(globalThis, "document", { createElement: (tag: string) => new FakeElement(tag), createTextNode: text, body, querySelector: (s: string) => body.querySelector(s), addEventListener() {}, removeEventListener() {} });
     Reflect.set(globalThis, "localStorage", { getItem: () => null, setItem() {} });
     Reflect.set(globalThis, "innerWidth", 1440); Reflect.set(globalThis, "innerHeight", 900);
     Reflect.set(globalThis, "addEventListener", () => {}); Reflect.set(globalThis, "removeEventListener", () => {});
+    Reflect.set(globalThis, "HTMLElement", FakeElement);
     const record = (method: string) => async (...args: unknown[]) => { calls.push({ method, args }); await answers[method]?.(...args); };
     Object.assign(Desk, {
       settingsGuestMachine: async (token: string, machine: string) => {
@@ -149,7 +163,7 @@ test("removing a device takes it off every share of the person that has it; remo
   await withPage(current, async ({ root, body, calls }) => {
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await settle();
     expect(calls).toEqual([{ method: "removeGuestDevice", args: ["tok", "", "nike-1", "SHA256:mac"] }, { method: "removeGuestDevice", args: ["tok", "", "nike-2", "SHA256:mac"] }]);
@@ -169,7 +183,7 @@ test("removing a device tries every share of the person, and says which ones cou
   await withPage(current, async ({ root, body, calls, reported }) => {
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await settle();
     expect(calls.map(c => c.args[2])).toEqual(["nike-1", "nike-2"]);
@@ -183,7 +197,7 @@ test("a device removal begun in one Settings scope sends nothing once that scope
   await withPage(current, async ({ card, root, body, calls }) => {
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await settle();
     card.setScope("tok2"); // Settings closed and opened again while the first removal is out
@@ -220,14 +234,14 @@ test("a device menu opened while the listing is out closes when it lands, and a 
     hold.arm(); switchGram(root);
     await hold.started; await settle();
     click(root.button("Manage MacBook"));
-    expect(body.having("account-device-menu")).toHaveLength(1);
+    expect(menus(body)).toHaveLength(1);
     // The listing finds a third share of Nike's with the MacBook.
     listing.guests.push(nike("nike-3", "landing", 600_000));
     hold.release();
     await settle();
-    expect(body.having("account-device-menu")).toEqual([]);
+    expect(menus(body)).toEqual([]);
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await settle();
     expect(calls.filter(c => c.method === "removeGuestDevice").map(c => c.args[2])).toEqual(["nike-1", "nike-2", "nike-3"]);
@@ -237,10 +251,10 @@ test("a device menu opened while the listing is out closes when it lands, and a 
 // #535 review (#536 and its P3s): Remove names the shares the shown listing has the device on, and
 // Confirm reads them afresh: it removes only when they are still exactly those.
 /** Opens the MacBook's removal confirmation from Nike's page; the dialog. */
-function askRemoveMacBook(root: FakeElement, body: FakeElement): FakeElement {
+async function askRemoveMacBook(root: FakeElement, body: FakeElement): Promise<FakeElement> {
   click(root.having("settings-guest-open")[0]!);
   click(root.button("Manage MacBook"));
-  click(body.having("account-device-menu")[0]!.button("Remove"));
+  await choose(body, "Remove…");
   return body.having("settings-guest-confirm")[0]!;
 }
 const withMac = (guests: Guest[], on: Record<string, boolean>) => guests.map(g => g.guest_id in on
@@ -251,7 +265,7 @@ test("Remove names the device's shares, and Confirm checks them with the list al
   // Another HerdrUp account signed in on the same MacBook has a share of its own: it isn't Nike's.
   const other: Guest = { ...nike("ana-1", "enyo", 500_000), name: "Ana", person: "acct-ana", fingerprint: "SHA256:mac", device: "MacBook", devices: [] };
   await withPage({ guests: [...current.guests, other] }, async ({ root, body, calls, reads }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     expect(dialog.textContent).toContain("Nike can no longer open enyo, orgstudio on MacBook.");
     const before = reads.length;
     click(dialog.button("Remove device"));
@@ -267,7 +281,7 @@ test("Confirm when the shares' listing can't be read sends nothing, says so, and
     const listing: { guests: Guest[]; error?: string } = { guests: [...current.guests] };
     let unreadable = false;
     await withPage(listing, async ({ root, body, calls, reported }) => {
-      const dialog = askRemoveMacBook(root, body);
+      const dialog = await askRemoveMacBook(root, body);
       if (fails === "error") listing.error = "herdr: guest_store_unavailable: try again"; else unreadable = true;
       click(dialog.button("Remove device"));
       await settle();
@@ -284,7 +298,7 @@ test("Confirm when the listing isn't a list of shares takes it as unreadable: sa
   for (const listed of shapes) {
     const listing: { guests: Guest[]; listed?: unknown } = { guests: [...current.guests] };
     await withPage(listing, async ({ root, body, calls, reported }) => {
-      const dialog = askRemoveMacBook(root, body);
+      const dialog = await askRemoveMacBook(root, body);
       listing.listed = listed;
       click(dialog.button("Remove device"));
       await settle();
@@ -312,7 +326,7 @@ test("Confirm when a field that decides the removal's shares is wrongly typed ta
   for (const [field, listed] of cases) {
     const listing: { guests: Guest[]; listed?: unknown } = { guests: [...current.guests] };
     await withPage(listing, async ({ root, body, calls, reported }) => {
-      const dialog = askRemoveMacBook(root, body);
+      const dialog = await askRemoveMacBook(root, body);
       listing.listed = listed;
       click(dialog.button("Remove device"));
       await settle();
@@ -330,7 +344,7 @@ test("Confirm when optional fields are absent (or null) still reads the listing:
   });
   const listing: { guests: Guest[]; listed?: unknown } = { guests: [...current.guests] };
   await withPage(listing, async ({ root, body, calls, reported }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     listing.listed = listed;
     click(dialog.button("Remove device"));
     await settle();
@@ -353,7 +367,7 @@ test("decodeGuestList, the one decoder at the confirmation, takes a list of shar
 test("Confirm when the device has since come to another share asks again with them all, and sends nothing until then", async () => {
   const listing = { guests: withMac(current.guests, { "nike-2": false }) };
   await withPage(listing, async ({ root, body, calls }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     expect(dialog.textContent).toContain("Nike can no longer open enyo on MacBook.");
     listing.guests = [...current.guests]; // orgstudio's share now has the MacBook too
     click(dialog.button("Remove device"));
@@ -370,7 +384,7 @@ test("Confirm when the device has since come to another share asks again with th
 test("Confirm when the device has since left one of the shares asks again with the rest, and sends nothing until then", async () => {
   const listing = { guests: [...current.guests] };
   await withPage(listing, async ({ root, body, calls }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     listing.guests = withMac(current.guests, { "nike-2": false });
     click(dialog.button("Remove device"));
     await settle();
@@ -386,7 +400,7 @@ test("Confirm when the device has since left one of the shares asks again with t
 test("Confirm when the device has no share left says so, sends nothing, and lists again (the device goes)", async () => {
   const listing = { guests: [...current.guests] };
   await withPage(listing, async ({ root, body, calls, reported }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     listing.guests = withMac(current.guests, { "nike-1": false, "nike-2": false });
     click(dialog.button("Remove device"));
     await settle();
@@ -399,7 +413,7 @@ test("Confirm when the device has no share left says so, sends nothing, and list
 test("Confirm whose Settings scope ends while the shares are read again sends nothing, nor asks again there", async () => {
   const hold = listingHold(), listing = { guests: [...current.guests] };
   await withPage(listing, async ({ card, root, body, calls }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     hold.arm();
     click(dialog.button("Remove device"));
     await hold.started;
@@ -424,7 +438,7 @@ test("a recheck that comes back changed after the page moved on asks nothing ove
   for (const [move, act, dialogs] of moves) {
     const hold = listingHold(), listing = { guests: [...current.guests, ana] };
     await withPage(listing, async ({ root, body, calls }) => {
-      const dialog = askRemoveMacBook(root, body);
+      const dialog = await askRemoveMacBook(root, body);
       hold.arm();
       click(dialog.button("Remove device"));
       await hold.started;
@@ -440,7 +454,7 @@ test("a recheck that comes back changed after the page moved on asks nothing ove
 test("a recheck that comes back changed after the person's page has gone asks nothing", async () => {
   const hold = listingHold(), listing = { guests: [...current.guests] };
   await withPage(listing, async ({ root, body, calls, titles }) => {
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     hold.arm();
     click(dialog.button("Remove device"));
     await hold.started;
@@ -468,7 +482,7 @@ test("a superseded recheck leaves the page as it is: Ana's device menu stays ope
   for (const [answer, change] of answers) {
     const hold = listingHold(), listing: { guests: Guest[]; error?: string } = { guests: [...current.guests, ana] };
     await withPage(listing, async ({ root, body, calls, reads, reported }) => {
-      const dialog = askRemoveMacBook(root, body);
+      const dialog = await askRemoveMacBook(root, body);
       hold.arm();
       click(dialog.button("Remove device"));
       await hold.started;
@@ -480,7 +494,7 @@ test("a superseded recheck leaves the page as it is: Ana's device menu stays ope
       change(listing);
       hold.release();
       await settle();
-      expect([answer, removals(calls), body.having("account-device-menu").length, reads.slice(before), reported]).toEqual([answer, [], 1, [], []]);
+      expect([answer, removals(calls), menus(body).length, reads.slice(before), reported]).toEqual([answer, [], 1, [], []]);
       click(root.button("Back to Shared access"));
       click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith("Nike,"))!);
       expect([answer, root.button("Manage MacBook").disabled]).toEqual([answer, false]);
@@ -498,7 +512,7 @@ test("removals of one device from two people both go through: each holds that pe
   let gated = false;
   await withPage({ guests: [...current.guests, ana] }, async ({ root, body, calls, reported }) => {
     gated = true;
-    const dialog = askRemoveMacBook(root, body);
+    const dialog = await askRemoveMacBook(root, body);
     click(dialog.button("Remove device"));
     await checking[0]!.promise;
     expect(root.button("Manage MacBook").disabled).toBe(true); // Nike's, while its check is out
@@ -506,7 +520,7 @@ test("removals of one device from two people both go through: each holds that pe
     click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith("Ana,"))!);
     expect(root.button("Manage MacBook").disabled).toBe(false); // Ana's: another person's
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await checking[1]!.promise;
     // Nike's check answers first, and Nike's removal is still out when Ana's check answers.
@@ -530,7 +544,7 @@ test("a device menu already open when a refresh starts closes then, before the l
     click(root.button("Manage MacBook"));
     hold.arm(); switchGram(root);
     await hold.started;
-    expect(body.having("account-device-menu")).toEqual([]);
+    expect(menus(body)).toEqual([]);
     hold.release(); await settle();
   }, { settingsGuestMachine: (token, machine) => hold.answer(token, machine) });
 });
@@ -540,7 +554,7 @@ test("a device on one of the person's shares only is removed from that share onl
   await withPage({ guests }, async ({ root, body, calls }) => {
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
-    click(body.having("account-device-menu")[0]!.button("Remove"));
+    await choose(body, "Remove…");
     click(body.having("settings-guest-confirm")[0]!.button("Remove device"));
     await settle();
     expect(calls.map(c => [c.method, c.args[2]])).toEqual([["removeGuestDevice", "nike-1"]]);
@@ -549,12 +563,12 @@ test("a device on one of the person's shares only is removed from that share onl
 
 test("this page's device menu closes alone: another view's menu stays", async () => {
   await withPage(current, async ({ root, body }) => {
-    const accountMenu = new FakeElement("div"); accountMenu.className = "account-device-menu"; body.append(accountMenu);
+    const accountMenu = new FakeElement("div"); accountMenu.setAttribute("role", "menu"); body.append(accountMenu);
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
-    expect(body.having("account-device-menu")).toHaveLength(2);
+    expect(menus(body)).toHaveLength(2);
     click(root.button("Back to Shared access"));
-    expect(body.having("account-device-menu")).toEqual([accountMenu]);
+    expect(menus(body)).toEqual([accountMenu]);
   });
 });
 

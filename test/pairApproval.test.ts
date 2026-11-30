@@ -132,7 +132,7 @@ function pairingWindow({ browsers = [] as { id: string }[], browsersFirst = fals
  const dialog = () => doc.body.children.find(c => c.tagName === "dialog");
  const nodes = () => dialog()?.all() ?? [];
  const byClass = (cls: string) => nodes().find(n => n.className.split(" ").includes(cls));
- const notices = () => doc.getElementById("notices")?.children.filter(n => n.className === "web-access-notice") ?? [];
+ const notices = () => doc.getElementById("notices")?.children.filter(n => n.className.split(" ").includes("web-access-notice")) ?? [];
  const row = (label: string) => nodes().find(n => n.tagName === "label" && n.className.includes("pair-approve-machine") && n.text().includes(label))!;
  const box = (label: string) => row(label).children[0]!;
  return {

@@ -5,6 +5,8 @@ import { errorText } from "./errors";
 import { decodeGuestList } from "./guestList";
 import type { Glyph } from "./herdrupAccount";
 import { federatedMachines } from "./shellModel";
+import { dialogShell, footerButton } from "./overlay";
+import { openMenu } from "./menu";
 
 type Machine = { alias: string; label: string };
 type Grant = { terminal_id?: string; agent_name?: string };
@@ -164,7 +166,7 @@ export class GuestSettings {
    *  titles the page with it). */
   constructor(private report: (message: unknown) => void, private summarize: (value: string, header: string) => void,
     private glyph: Glyph, private paged: (title: string | null) => void = () => {}) {
-    const input = el("input"); input.placeholder = "Your name"; input.setAttribute("aria-label", "Your name"); input.autocomplete = "name";
+    const input = el("input", "text-input"); input.placeholder = "Your name"; input.setAttribute("aria-label", "Your name"); input.autocomplete = "name";
     const explanation = el("p", "settings-row-subtitle");
     let saved = ""; try { saved = localStorage.getItem("guest.ownerName") ?? ""; } catch { /* empty until a name can be saved */ }
     input.value = saved;
@@ -273,7 +275,7 @@ export class GuestSettings {
     const agents = person.guests.map(guest => this.agentRow(machine, person, guest));
     const devices = person.devices.map(device => this.deviceRow(machine, person, device));
     if (!devices.length) devices.push(note("No device can open these shares now."));
-    const remove = el("button", "button-destructive button-large settings-guest-remove", `Remove ${person.name}`); remove.type = "button";
+    const remove = el("button", "button-secondary button-large settings-guest-remove", `Remove ${person.name}`); remove.type = "button";
     remove.disabled = this.revoking.has(this.key(machine, "person:" + person.id)); remove.onclick = () => this.confirmRemovePerson(machine, person);
     this.content.replaceChildren(head, group("AGENTS", agents), group("DEVICES", devices));
     if (person.accountBound) this.content.append(note(`A device is added when ${person.name} signs in to HerdrUp there and opens a share.`));
@@ -297,44 +299,34 @@ export class GuestSettings {
     if (person.accountBound) {
       const manage = el("button", "settings-guest-more"); manage.type = "button"; manage.append(this.glyph("ellipsis.circle", 22));
       const busy = this.key(machine, deviceID(person, device));
-      manage.setAttribute("aria-label", `Manage ${device.name}`); manage.disabled = this.revoking.has(busy); this.deviceControls.set(busy, manage);
+      manage.setAttribute("aria-label", `Manage ${device.name}`); manage.setAttribute("aria-haspopup", "menu"); manage.disabled = this.revoking.has(busy); this.deviceControls.set(busy, manage);
       manage.onclick = event => { event.stopPropagation(); this.deviceMenu(machine, person, device, manage); };
       row.append(manage);
     }
     return row;
   }
-  /** The device's ⋯ menu (as the account page's): Remove. */
+  /** The device's ⋯ menu (menu.ts, as the account page's): Remove…, which asks first. The one menu
+   *  this view opened closes on a refresh, a navigation or a new scope. */
   private deviceMenu(machine: Machine, person: Person, device: PersonDevice, anchor: HTMLElement) {
     this.closeMenu?.();
-    const menu = el("div", "account-device-menu"); menu.setAttribute("role", "menu");
-    // The one menu this view opened, closed with its listeners on a refresh, a navigation or a new scope.
-    const close = () => { menu.remove(); document.removeEventListener("pointerdown", outside, true); removeEventListener("scroll", close, true); removeEventListener("resize", close); if (this.closeMenu === close) this.closeMenu = null; };
-    this.closeMenu = close;
-    const outside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
-    const remove = el("button", "", "Remove"); remove.type = "button"; remove.setAttribute("role", "menuitem");
-    remove.onclick = () => {
-      close();
+    const remove = { label: "Remove…" };
+    const menu = openMenu([remove], { trigger: anchor });
+    this.closeMenu = menu.close;
+    void menu.chosen.then(chosen => {
+      if (this.closeMenu === menu.close) this.closeMenu = null;
       // The confirmation names the shares the page shows the device on; Confirm checks them again.
-      this.confirmRemoveDevice(machine, person, device, removalTargets(person.guests, person.id, device.fingerprint), false);
-    };
-    menu.append(remove); menu.onkeydown = e => { if (e.key === "Escape") { close(); anchor.focus(); } };
-    document.body.append(menu);
-    const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8))}px`;
-    menu.style.top = `${r.bottom + 4 + m.height > innerHeight ? Math.max(8, r.top - 4 - m.height) : r.bottom + 4}px`;
-    document.addEventListener("pointerdown", outside, true); addEventListener("scroll", close, true); addEventListener("resize", close);
-    remove.focus();
+      if (chosen === remove) this.confirmRemoveDevice(machine, person, device, removalTargets(person.guests, person.id, device.fingerprint), false);
+    });
   }
-  /** A confirmation with one destructive action; listed are what goes (o3). */
+  /** An alert dialog (overlay.ts) with one action, Cancel focused first; listed are what goes (o3). */
   private confirm(title: string, message: string, action: string, listed: HTMLElement[], run: () => void) {
-    this.closeDialogs(); const token = this.token, modal = el("dialog", "folder-naming agent-confirm settings-guest-confirm"); this.modal = modal;
-    const buttons = el("div", "buttons"), cancel = el("button", "button-secondary", "Cancel"), act = el("button", "button-destructive", action);
-    cancel.type = act.type = "button"; cancel.onclick = () => modal.close(); act.onclick = () => { modal.close(); if (token === this.token) run(); };
-    buttons.append(cancel, act);
-    modal.append(el("h2", "", title), el("p", "", message));
-    if (listed.length) { const list = el("div", "settings-group settings-guest-confirm-list"); list.append(...listed); modal.append(list); }
-    modal.append(buttons);
-    modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true }); document.body.append(modal); modal.showModal();
+    this.closeDialogs(); const token = this.token;
+    const shell = dialogShell({ kind: "alertdialog", title, description: message, cls: "settings-guest-confirm" }), modal = shell.dialog; this.modal = modal;
+    const cancel = footerButton("Cancel", "secondary", () => modal.close());
+    shell.footer.append(cancel, footerButton(action, "primary", () => { modal.close(); if (token === this.token) run(); }));
+    if (listed.length) { const list = el("div", "settings-group settings-guest-confirm-list"); list.append(...listed); shell.add(list); }
+    modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true });
+    shell.show({ initial: cancel });
   }
   private confirmRemovePerson(machine: Machine, person: Person) {
     const agents = el("div", "settings-guest-top"), agentLines = el("div", "settings-row-lines");
@@ -422,7 +414,7 @@ export class GuestSettings {
   }
   private gramToggle(machine: Machine, guest: Guest, key: string, sharing: boolean) {
     const toggle = el("label", "settings-guest-toggle"), caption = el("span", "settings-row-lines"); caption.append(el("span", "settings-row-label", "Share Gram"), el("span", "settings-row-subtitle", `${guest.name} sees what ${guest.grant?.agent_name || "the agent"} sends you, and is notified`));
-    const checkbox = el("input"); checkbox.type = "checkbox"; checkbox.checked = sharing; checkbox.setAttribute("aria-label", `Share Gram with ${guest.name}`); checkbox.disabled = this.revoking.has(key);
+    const checkbox = el("input", "settings-switch"); checkbox.type = "checkbox"; checkbox.setAttribute("role", "switch"); checkbox.checked = sharing; checkbox.setAttribute("aria-label", `Share Gram with ${guest.name}`); checkbox.disabled = this.revoking.has(key);
     checkbox.onchange = () => { this.pending.set(key, { value: checkbox.checked }); if (!this.running.has(key)) void this.sendSharing(machine, guest, key); };
     toggle.append(caption, checkbox); return toggle;
   }

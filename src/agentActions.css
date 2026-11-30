@@ -1,11 +1,11 @@
-/* The agent menus' sheets (agentActions.ts): Rename agent, Avatar…, Move and
-   scale and Switch harness, as herdrup presents them. Neutral surfaces with a
-   1 px hairline; every control in the app face. */
-.agent-sheet { width:min(520px,calc(100vw - 32px)); max-height:calc(100vh - 48px); padding:0; border:1px solid var(--color-hairline); border-radius:24px; background:var(--color-ground); color:var(--color-text); font:400 15px var(--font-app); }
-.agent-sheet::backdrop { background:color-mix(in srgb, var(--color-ground) 60%, transparent); }
+/* The agent menus' sheets (agentActions.ts): Avatar…, Move and scale and Switch harness, as
+   herdrup presents them, in the floating panel's look (components/overlays.css): the raised
+   surface with one hairline, no shadow, over the scrim; every control in the app face. */
+.agent-sheet { width:min(520px,calc(100vw - 32px)); max-height:calc(100vh - 48px); padding:0; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-group); background:var(--color-surface-raised); color:var(--color-text); font:400 15px var(--font-app); }
+.agent-sheet::backdrop { background:color-mix(in srgb, var(--color-scrim) calc(var(--color-scrim-opacity) * 100%), transparent); }
 .agent-sheet button, .agent-sheet input, .agent-sheet select { font-family:var(--font-app); }
-.agent-sheet > header { position:sticky; top:0; z-index:1; display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:12px; padding:12px 16px; background:var(--color-ground); border-bottom:1px solid var(--color-hairline); }
-.agent-sheet > header h2 { margin:0; font:600 17px var(--font-app); text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-sheet > header { position:sticky; top:0; z-index:1; display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:12px; padding:12px 16px; background:var(--color-surface-raised); border-bottom:var(--size-hairline) solid var(--color-hairline-quiet); }
+.agent-sheet > header h2 { margin:0; font-family:var(--text-bar-title-font); font-size:var(--text-bar-title-size); font-weight:var(--text-bar-title-weight); text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-sheet > header > .leading { justify-self:start; display:flex; }
 .agent-sheet > header > .trailing { justify-self:end; display:flex; }
 /* Toolbar buttons: compact capsules (buttons.css), Cancel and Close the
@@ -13,20 +13,6 @@
    90-95), the confirmation action filled. */
 .agent-sheet > header button.back { display:flex; align-items:center; gap:2px; padding-left:8px; }
 .agent-sheet > header button:disabled { opacity:.4; cursor:default; }
-.agent-sheet-body { padding:20px; }
-
-/* RenameSheet (HerdrApp.swift 9618-9644). */
-.agent-rename { display:flex; flex-direction:column; gap:8px; }
-.agent-micro-label { padding-left:4px; color:var(--color-text-faint); font:var(--text-micro-label-weight) var(--text-micro-label-size) var(--text-micro-label-font); }
-.agent-rename input { box-sizing:border-box; width:100%; padding:14px 16px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); color:var(--color-text); font:400 15px var(--font-app); }
-.agent-rename input:focus { outline:none; border-color:var(--color-text-faint); }
-.agent-rename-preview { margin:0; padding-left:4px; color:var(--color-text-dim); font:400 12px var(--font-machine); }
-.agent-rename-footnote { margin:2px 0 0; padding-left:4px; color:var(--color-text-faint); font:400 12px/1.4 var(--font-app); }
-.agent-rename-save { width:100%; margin-top:6px; }
-
-/* Restart agent? / Swap subscription? (HerdrApp.swift 3434-3473): the
-   folder prompt's dialog with the message under the title. */
-dialog.folder-naming.agent-confirm p { margin:0 0 var(--space-stack-medium); max-width:340px; color:var(--color-text-dim); font:400 13px/1.45 var(--font-app); }
 
 /* AgentAvatarSheet (AgentAvatarViews.swift 302-421). */
 .agent-avatar-body { display:flex; flex-direction:column; align-items:center; gap:20px; padding:12px 20px 24px; }
@@ -96,12 +82,5 @@ dialog.folder-naming.agent-confirm p { margin:0 0 var(--space-stack-medium); max
    label it sits beside. */
 .agent-transfer-bar .ring, .agent-avatar-actions .ring { box-sizing:border-box; width:15px; height:15px; border:2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color:currentColor; border-radius:50%; animation:agent-turn 1s linear infinite; }
 .agent-crop-previews .face.preview { outline:1px solid var(--color-hairline); outline-offset:-1px; }
-/* The Topics switch's notice (herdrup #788 TopicsSwitchBanner) as Before (owner picks 2026-11-24,
-   item 16; 1182f1e4): a centred neutral capsule with a hairline, 12 above the glass tab bar among
-   the window's notices (style.css .notices), a small spinner while it works, a red dot when it failed. */
-.topics-switch-banner { align-self:center; display:flex; align-items:center; justify-content:center; gap:8px; width:fit-content; max-width:calc(100% - 32px); margin:0 16px 6px; box-sizing:border-box; padding:9px 14px; border:1px solid var(--color-hairline); border-radius:999px; background:var(--color-surface); color:var(--color-text); font:400 13px/1.3 var(--font-app); }
-.topics-switch-banner[hidden] { display:none; }
-.topics-switch-text { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
-.topics-switch-banner .ring-spinner { --ring-size: 12px; }
-.topics-switch-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--status-died); }
-.topics-switch-cancel { flex:none; font-size:12px; font-weight:600; color:var(--color-text); }
+/* The busy Topics switch's alert (agentActions.ts confirmTopicsSwitch): its message keeps its lines. */
+.agent-confirm-lines .dialog-desc { white-space:pre-line; }

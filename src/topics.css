@@ -32,8 +32,9 @@
 .agent-detail .topics-about-button:hover, .agent-detail .topics-about-button[aria-expanded="true"] { color: var(--color-text); }
 .topics-about-glyph { display: block; width: 15px; height: 15px; background: currentColor; mask: var(--about-icon) center/contain no-repeat; }
 .agent-detail :is(.topics-new, .topics-organise) { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
-.topics-search-field { display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); }
-.topics-search-field:focus-within { outline: 2px solid var(--color-text-dim); outline-offset: -1px; }
+.topics-search-field { box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border: var(--size-hairline) solid transparent; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); }
+/* A text field: its edge steps to the brand while focused (components/forms.css), no ring. */
+.topics-search-field:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .topics-search-glyph { display: grid; place-items: center; flex: none; }
 .agent-detail input.topics-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; outline: none; font: 400 13px var(--font-app); }
 .topics-problem { display: flex; align-items: center; gap: 6px; margin: 0 16px 6px; color: var(--color-text-dim); font: 400 12px var(--font-app); }
@@ -60,9 +61,9 @@
 .topic-row-time { flex: none; color: var(--color-text-faint); font: 400 12px/20px var(--font-app); font-variant-numeric: tabular-nums; }
 
 /* A status: muted words after its mark, the activity indicator (style.css) while working or a grey
-   7 px dot while idle. */
+   status dot (size.statusDot) while idle. */
 .topic-status { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--color-text-dim); font: 400 13px var(--font-app); white-space: nowrap; }
-.topic-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-faint); }
+.topic-status-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
 .topics-placeholder { margin: auto; padding: 24px; max-width: 320px; color: var(--color-text-dim); font: 400 14px var(--font-app); text-align: center; }
 
 /* Its own conversation column (conversationColumn.ts): the Inbox's edge handles and readout, laid
@@ -118,9 +119,8 @@ dialog.subagent-sheet.topics-about { height: fit-content; }
 .topics-about-body { display: flex; flex-direction: column; gap: 14px; min-height: 0; padding: 0 20px 20px; overflow: auto; }
 .topics-about-body h3 { margin: 0 0 3px; color: var(--color-text); font: 600 14px var(--font-app); }
 .topics-about-body p { margin: 0; color: var(--color-text-dim); font: 400 14px/1.4 var(--font-app); }
-dialog.topics-about-popover { position: fixed; inset: auto; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: 1px solid var(--color-hairline); border-radius: 14px; box-shadow: 0 12px 32px color-mix(in srgb, var(--color-ground) 70%, transparent); }
+dialog.topics-about-popover { position: fixed; inset: auto; z-index: 100; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); }
 dialog.topics-about-popover[open] { display: flex; flex-direction: column; }
-dialog.topics-about-popover::backdrop { background: transparent; }
 dialog.topics-about:focus { outline: none; }
 .topics-about-popover > header { padding: 14px 16px 10px; font: 600 15px var(--font-app); }
 .topics-about-popover .topics-about-body { gap: 12px; padding: 0 16px 16px; }

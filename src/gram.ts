@@ -5,6 +5,7 @@
 // and the composer's parts (App/ComposerView.swift). The data and its rules are Desk's
 // (desk_gram*.go); the decisions are in gramModel.ts, gramMention.ts and gramText.ts.
 import { avatarFace } from "./avatars";
+import { barSlot } from "./bars";
 import { paintShape } from "./continuous";
 import { codeBlock as sharedCodeBlock } from "./codeBlock";
 import { rowTime, separator } from "./gramDates";
@@ -33,6 +34,7 @@ import { parseGramMessage, renderGramMarkdown, type GramMarkdownBlock } from "./
 import { agentName, foldToggleLabel, gramTextFolds, rowPreview, savedPreview } from "./gramText";
 import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
+import { searchField } from "./searchField";
 import {
   Desk,
   events,
@@ -46,6 +48,10 @@ import {
   type SavedGram,
 } from "./mygo";
 import { errorText } from "./errors";
+import { sheetShell } from "./overlay";
+import { focusedKey, rovingList, type RovingList } from "./listNav";
+import { gramSkeleton } from "./skeleton";
+import { spinner } from "./spinner";
 
 /** The guest's one Gram (#697): every shared agent's Gram merged (guestGramView.ts), with the
  *  agent its sidebar selects (null: All agents); null while the owner's Gram shows. */
@@ -137,8 +143,6 @@ export type GramDeps = {
   symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
   /** Puts each initial tile's letter on a device pixel (main.ts placeInitials). */
   placeInitials: (root: ParentNode) => Promise<void>;
-  /** The frozen UIActivityIndicatorView (main.ts). */
-  spinner: string;
   /** The sidebar's top bar changed (title, count or actions): re-place and re-paint it. */
   barChanged: (unread: number) => void;
   /** The guest's Gram changed: its tab and badge may have. */
@@ -207,8 +211,8 @@ const SETUP_COMMAND =
 let page: HTMLElement;
 let side: HTMLElement;
 let sideSearch: HTMLInputElement;
-let sideClear: HTMLElement;
 let conversations: HTMLElement;
+let conversationNav: RovingList;
 let header: HTMLElement;
 let content: HTMLElement;
 let banner: HTMLElement;
@@ -220,6 +224,13 @@ let mirror: HTMLElement;
 let strip: HTMLElement;
 let actions: HTMLElement;
 let mentionHost: HTMLElement;
+// The @ list (cmdk's model): focus stays in the field, a combobox whose aria-activedescendant is the
+// highlighted row; Esc dismisses the list until the @ query changes.
+let mentionShown: GramAgent[] = [];
+let mentionRows: HTMLElement[] = [];
+let mentionIndex = 0;
+let mentionKey = "";
+let mentionDismissed: string | null = null;
 let newButton: HTMLElement;
 let column: ConversationColumn;
 let scroller: HTMLElement | null = null;
@@ -245,12 +256,6 @@ function button(cls: string, label: string, action: () => void): HTMLButtonEleme
     action();
   });
   return b;
-}
-
-function centeredSpinner(): HTMLElement {
-  const s = el("div", "gspinner");
-  s.innerHTML = deps.spinner;
-  return s;
 }
 
 
@@ -305,23 +310,11 @@ function symbolAvatar(name: string): HTMLElement {
 /** The Gram section bar's actions: hide-sidebar (where there is a sidebar rail to minimise), then
  * Read all while the inbox shows with something unread, then Refresh. */
 export async function barActions(minimize: (() => void) | null): Promise<HTMLElement[]> {
-  const slot = async (name: string, label: string, action?: () => void) => {
-    const s = el("div", "slot");
-    s.title = label;
-    s.append(await deps.symbol(name, 15, "medium"));
-    if (action) {
-      s.classList.add("action");
-      s.tabIndex = 0; s.setAttribute("role", "button"); s.setAttribute("aria-label", label);
-      s.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); action(); } };
-      s.addEventListener("click", action);
-    }
-    return s;
-  };
-  const out = minimize ? [await slot("sidebar.leading", "Minimise sidebar", minimize)] : [];
+  const out = minimize ? [await barSlot("sidebar.leading", "Minimise sidebar", minimize)] : [];
   if (!showingSaved && (snap?.unreadCount ?? 0) > 0) {
-    out.push(await slot("envelope.open", "Read all", () => void markAllRead()));
+    out.push(await barSlot("envelope.open", "Read all", () => void markAllRead()));
   }
-  out.push(await slot("arrow.clockwise", "Refresh", () => void refresh()));
+  out.push(await barSlot("arrow.clockwise", "Refresh", () => void refresh()));
   return out;
 }
 
@@ -346,20 +339,15 @@ function buildSidebar(): HTMLElement {
   const mag = el("span", "search-icon");
   mag.append(icon("magnifyingglass", 15, "medium"));
   sideSearch = el("input", "t-search");
-  sideSearch.type = "text";
   sideSearch.placeholder = "Search";
   sideSearch.autocomplete = "off";
   sideSearch.spellcheck = false;
   sideSearch.setAttribute("autocapitalize", "off");
-  sideClear = button("gclear", "Clear search", () => {
-    sideSearch.value = "";
-    setSearch("");
-  });
-  sideClear.append(icon("xmark.circle.fill", 15, "regular"));
   sideSearch.addEventListener("input", () => setSearch(sideSearch.value));
-  field.append(mag, sideSearch, sideClear);
-  paintShape(field, { radius: "capsule", fill: "var(--color-surface)", stroke: "var(--color-hairline)", strokeWidth: 1 });
+  field.append(mag, sideSearch);
+  searchField(field, sideSearch, "Search Gram", () => setSearch(sideSearch.value));
   conversations = el("div", "gconversations");
+  conversationNav = rovingList(conversations, ".gconv");
   side.append(field, conversations);
   return side;
 }
@@ -367,7 +355,8 @@ function buildSidebar(): HTMLElement {
 function setSearch(text: string) {
   if (text === search) return;
   search = text;
-  sideClear.hidden = text === "";
+  // Owner and guest alike: the sidebar keeps only the conversations the search finds.
+  renderSidebar();
   // A new search starts from the newest window and ends the last one's search of older history.
   renderLimit = model.RENDER_WINDOW;
   savedLimit = model.RENDER_WINDOW;
@@ -380,6 +369,8 @@ function setSearch(text: string) {
 }
 
 function conversationRow(o: {
+  /** Finds the row again after a redraw: "gram", "saved", "all" or the grant's id. */
+  key: string;
   title: string;
   avatars: string[];
   symbol: string | null;
@@ -391,6 +382,10 @@ function conversationRow(o: {
 }): HTMLElement {
   const row = el("div", "gconv" + (o.selected ? " selected" : ""));
   row.setAttribute("role", "button");
+  row.setAttribute("aria-current", String(o.selected));
+  row.dataset.key = o.key;
+  // One row is the Tab stop (conversationNav); Enter and Space open it, as a click does.
+  row.tabIndex = -1;
   const pic = el("div", "gconv-pic");
   const names = model.distinctAgentNames(o.avatars, 2);
   if (o.symbol) pic.append(symbolAvatar(o.symbol));
@@ -406,8 +401,18 @@ function conversationRow(o: {
   o.preview.classList.add("gconv-preview");
   text.append(line, o.preview);
   row.append(pic, text);
-  if (o.unread) row.append(el("span", "gconv-dot"));
+  if (o.unread) {
+    const dot = el("span", "gconv-dot");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "Unread");
+    row.append(dot);
+  }
   row.addEventListener("click", o.select);
+  row.addEventListener("keydown", (e) => {
+    if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    o.select();
+  });
   return row;
 }
 
@@ -421,26 +426,32 @@ function previewOf(m: GramMessage | null): HTMLElement {
   return box;
 }
 
+/** Draws the conversation rows, keeping keyboard focus on the row it was on. */
+function drawConversations(nodes: HTMLElement[]) {
+  const focused = focusedKey(conversations, (n) => n.dataset.key);
+  conversations.replaceChildren(...nodes);
+  const refocus = focused === undefined ? null : conversations.querySelector<HTMLElement>(`.gconv[data-key="${CSS.escape(focused)}"]`);
+  conversationNav.settle(refocus);
+  refocus?.focus({ preventScroll: true });
+}
+
 /** The guest's sidebar (3B): All agents, then one row per shared agent under "owner · machine"
  *  when several owners or machines share, each with its count. */
 function renderGuestSidebar(view: GuestGramView) {
   const count = (n: number) => { const c = el("span", "gconv-count", n > 99 ? "99+" : String(n)); c.hidden = n === 0; return c; };
-  const all = conversationRow({
-    title: "All agents",
-    avatars: view.all.agents,
-    symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
-    preview: previewOf(view.all.newest),
-    time: view.all.newest?.createdUnixMs ?? null,
-    unread: view.all.unread > 0,
-    selected: guest?.selected === null && !showingSaved,
-    select: () => { setSaved(false); selectGuestGram(null); },
-  });
-  all.append(count(view.all.unread));
-  const nodes: HTMLElement[] = [all];
+  // A search keeps the shared agents it finds: by name, or by a message of theirs.
+  const found = (grant: GuestGramGrantInfo) => {
+    if (search === "" || grant.label.toLocaleLowerCase().includes(search.toLocaleLowerCase())) return true;
+    const state = guest?.raw.grants.find(g => g.grant.id === grant.id);
+    return !!state && model.filterMessages(state.gram.messages, search).length > 0;
+  };
+  const nodes: HTMLElement[] = [];
   for (const group of view.groups) {
-    if (view.labelled) nodes.push(el("div", "gconv-group", group.label));
-    for (const r of group.rows) {
+    const rows = group.rows.filter(r => found(r.grant));
+    if (rows.length && view.labelled) nodes.push(el("div", "gconv-group", group.label));
+    for (const r of rows) {
       const row = conversationRow({
+        key: r.grant.id,
         title: r.grant.label,
         avatars: [r.grant.agent],
         symbol: null,
@@ -454,7 +465,29 @@ function renderGuestSidebar(view: GuestGramView) {
       nodes.push(row);
     }
   }
-  conversations.replaceChildren(...nodes);
+  if (search === "" || nodes.length) {
+    const all = conversationRow({
+      key: "all",
+      title: "All agents",
+      avatars: view.all.agents,
+      symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
+      preview: previewOf(view.all.newest),
+      time: view.all.newest?.createdUnixMs ?? null,
+      unread: view.all.unread > 0,
+      selected: guest?.selected === null && !showingSaved,
+      select: () => { setSaved(false); selectGuestGram(null); },
+    });
+    all.append(count(view.all.unread));
+    nodes.unshift(all);
+  } else nodes.push(noConversation());
+  drawConversations(nodes);
+}
+
+/** The sidebar's line when a search finds no conversation. */
+function noConversation(): HTMLElement {
+  const line = el("p", "search-empty", `No conversations match “${search}”`);
+  line.setAttribute("role", "status");
+  return line;
 }
 
 function renderSidebar() {
@@ -465,7 +498,10 @@ function renderSidebar() {
   }
   const messages = snap.messages;
   const senders = model.recentAgentSenders(messages);
-  const newest = messages[0];
+  // A search keeps the conversations it finds, each previewing its newest match.
+  const foundMessages = model.filterMessages(messages, search);
+  const foundSaved = model.filterSaved(snap.saved, search);
+  const newest = foundMessages[0];
   const gramPreview = el("div");
   if (newest) {
     for (const run of rowPreview({
@@ -478,32 +514,34 @@ function renderSidebar() {
       gramPreview.append(run.strong ? el("strong", "", run.text) : document.createTextNode(run.text));
     }
   }
-  const saved = snap.saved[0];
+  const saved = foundSaved[0];
   const savedText = saved
     ? savedPreview({ fromAgent: saved.fromAgent, from: saved.from, text: saved.text, fileName: savedFileName(saved) })
     : "No saved messages yet";
-  conversations.replaceChildren(
-    conversationRow({
-      title: "Gram",
-      avatars: senders,
-      symbol: senders.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
-      preview: gramPreview,
-      time: newest?.createdUnixMs ?? null,
-      unread: snap.unreadCount > 0,
-      selected: !showingSaved,
-      select: () => setSaved(false),
-    }),
-    conversationRow({
-      title: "Saved",
-      avatars: [],
-      symbol: "bookmark.fill",
-      preview: el("div", "", savedText),
-      time: saved?.createdUnixMs ?? null,
-      unread: false,
-      selected: showingSaved,
-      select: () => setSaved(true),
-    }),
-  );
+  const rows: HTMLElement[] = [];
+  if (search === "" || foundMessages.length) rows.push(conversationRow({
+    key: "gram",
+    title: "Gram",
+    avatars: senders,
+    symbol: senders.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
+    preview: gramPreview,
+    time: newest?.createdUnixMs ?? null,
+    unread: snap.unreadCount > 0,
+    selected: !showingSaved,
+    select: () => setSaved(false),
+  }));
+  if (search === "" || foundSaved.length) rows.push(conversationRow({
+    key: "saved",
+    title: "Saved",
+    avatars: [],
+    symbol: "bookmark.fill",
+    preview: el("div", "", savedText),
+    time: saved?.createdUnixMs ?? null,
+    unread: false,
+    selected: showingSaved,
+    select: () => setSaved(true),
+  }));
+  drawConversations(rows.length ? rows : [noConversation()]);
 }
 
 /** A saved copy's file in a preview: its name, or "<name> (expired)". */
@@ -622,11 +660,11 @@ function stateView(o: { icon?: string; title?: string; body?: string; extra?: HT
   return box;
 }
 
-function capsuleButton(text: string, action: () => void, disabled = false, spinner = false): HTMLButtonElement {
+function capsuleButton(text: string, action: () => void, disabled = false, busy = false): HTMLButtonElement {
   const b = button("gcapsule", text, action);
-  if (spinner) {
+  if (busy) {
     const s = el("span", "gcapsule-spin");
-    s.innerHTML = deps.spinner;
+    s.append(spinner());
     b.append(s);
   }
   b.append(el("span", "", text));
@@ -660,12 +698,12 @@ function renderContent() {
         icon: "exclamationmark.triangle", title: snap.olderError, titleClass: "gstate-message", spacing: 12,
         extra: capsuleButton("Retry", () => void loadOlder().then(grew => { if (grew && guest) onGuestSnapshot(guest.raw); })),
       }));
-    } else showState(stateView({ extra: centeredSpinner() }));
+    } else showState(loadingState());
     return;
   }
   switch (view.kind) {
     case "loading":
-      showState(stateView({ extra: centeredSpinner() }));
+      showState(loadingState());
       return;
     case "unavailable":
       showState(
@@ -702,6 +740,14 @@ function showState(node: HTMLElement) {
   feedObserver?.disconnect();
   newButton.hidden = true;
   content.replaceChildren(node);
+}
+
+/** The feed while its page loads: message-shaped placeholders in the feed's column, at its foot
+ *  where the newest rows land (skeleton.ts). */
+function loadingState(): HTMLElement {
+  const feed = el("div", "gram-feed gcol gloading");
+  feed.append(gramSkeleton());
+  return feed;
 }
 
 // ---- The inbox feed (WindowedBottomFeed) ----
@@ -883,7 +929,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     const s = el("div", "gsentinel" + (line.tappable ? " tappable" : ""));
     if (line.icon === "spinner") {
       const sp = el("span", "gsentinel-spin");
-      sp.innerHTML = deps.spinner;
+      sp.append(spinner());
       s.append(sp);
     } else s.append(icon(line.icon === "retry" ? "arrow.clockwise" : "arrow.up", 12, "semibold"));
     s.append(el("span", "", line.text));
@@ -1067,7 +1113,7 @@ function renderSaved() {
   if (all.length > 0 && visible.length > savedLimit) {
     const s = el("div", "gsentinel");
     const sp = el("span", "gsentinel-spin");
-    sp.innerHTML = deps.spinner;
+    sp.append(spinner());
     s.append(sp, el("span", "", "Loading older saved messages…"));
     if (sentinelEl) feedObserver?.unobserve(sentinelEl);
     sentinelEl = s;
@@ -1521,13 +1567,13 @@ function buildComposer(): HTMLElement {
   hintEl = el("div", "ghint");
   hintEl.hidden = true;
   card = el("div", "gcard");
-  paintShape(card, { radius: 28, fill: "var(--color-surface)", stroke: "var(--gram-card-edge)", strokeWidth: 1 });
   const field = el("div", "gfield");
   mirror = el("div", "gfield-mirror");
   mirror.setAttribute("aria-hidden", "true");
   input = el("textarea", "gfield-input");
   input.rows = 1;
   input.placeholder = "Queue, or @ an agent…";
+  input.setAttribute("aria-label", "Message");
   input.spellcheck = true;
   input.setAttribute("autocapitalize", "sentences");
   field.append(mirror, input);
@@ -1544,6 +1590,10 @@ function buildComposer(): HTMLElement {
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
   mentionHost = el("div", "gmentions");
   mentionHost.hidden = true;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", "gmention-options");
+  input.setAttribute("aria-expanded", "false");
   dictation = new ComposerDictation(input, renderComposer, () => editor.collapse());
   field.prepend(dictation.strip);
   // GramView's composer (9845ecf GramView.swift 1415-1421): with nothing to send, the
@@ -1572,13 +1622,32 @@ function buildComposer(): HTMLElement {
   input.addEventListener("scroll", () => (mirror.scrollTop = input.scrollTop));
   input.addEventListener("focus", () => {
     composerFocused = true;
-    card.classList.add("focused");
   });
   input.addEventListener("blur", () => {
     composerFocused = false;
-    card.classList.remove("focused");
   });
   input.addEventListener("keydown", (e) => {
+    if (!mentionHost.hidden && !e.isComposing) {
+      const n = mentionShown.length;
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0 && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        highlightMention((mentionIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+        mentionRows[mentionIndex]?.scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+      if (e.key === "Enter" && n > 0 && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        pick(mentionShown[mentionIndex]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        mentionDismissed = mentionKey;
+        renderComposer();
+        return;
+      }
+    }
     // ⌘Return sends (Ctrl+Return off the Mac).
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -1667,7 +1736,14 @@ function renderComposer() {
   // The guest writes to the agent its "to" names (3B: "Message"); the owner to the queue or an @agent.
   input.placeholder = guest ? "Message" : "Queue, or @ an agent…";
   const list = guest ? null : activeQuery(draft, caret);
-  const matches = list ? model.mentionMatches(agents(), list.query) : [];
+  const key = list ? `${list.start}:${list.query}` : "";
+  if (key !== mentionKey) {
+    mentionKey = key;
+    mentionIndex = 0;
+  }
+  // An @ query opens the list, an empty one when nothing matches, until Esc dismisses it.
+  const listOpen = list !== null && mentionDismissed !== key;
+  const matches = list && listOpen ? model.mentionMatches(agents(), list.query) : [];
   if (guest) {
     // The guest's "to" (3B): the agent the message goes to, a picker while no file is attached
     // (attached files have uploaded to that agent's host).
@@ -1683,12 +1759,12 @@ function renderComposer() {
     hintEl.hidden = false;
     hintEl.replaceChildren(chip);
   } else {
-    const hint = model.shownHint(draftHint(a.route), matches.length > 0);
+    const hint = model.shownHint(draftHint(a.route), listOpen);
     hintEl.hidden = hint === null;
     hintEl.textContent = hint ?? "";
   }
   renderMirror(a);
-  renderMentions(matches);
+  renderMentions(listOpen ? list : null, matches);
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -1719,17 +1795,29 @@ function renderComposer() {
   layoutComposer();
 }
 
-function renderMentions(matches: GramAgent[]) {
-  mentionHost.hidden = matches.length === 0;
-  if (matches.length === 0) {
+function renderMentions(query: { query: string } | null, matches: GramAgent[]) {
+  mentionHost.hidden = query === null;
+  input.setAttribute("aria-expanded", String(query !== null));
+  mentionShown = matches;
+  mentionRows = [];
+  if (mentionIndex >= matches.length) mentionIndex = 0;
+  if (query === null) {
+    input.removeAttribute("aria-activedescendant");
     mentionHost.replaceChildren();
     return;
   }
   const shared = sharedNames(agents());
-  const list = el("div", "gmention-list");
-  list.append(el("div", "gmention-head", "Send to one agent"));
-  for (const agent of matches) {
+  const panel = el("div", "gmention-list");
+  const head = el("div", "gmention-head", "Send to one agent");
+  head.id = "gmention-head";
+  const options = el("div", "gmention-options");
+  options.id = "gmention-options";
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-labelledby", head.id);
+  matches.forEach((agent, i) => {
     const row = el("div", "gmention-row");
+    row.id = `gmention-opt-${i}`;
+    row.setAttribute("role", "option");
     const t = model.agentTitle(agent, shared);
     const lines = el("div", "gmention-lines");
     lines.append(el("span", "gmention-name", t.title));
@@ -1737,13 +1825,31 @@ function renderMentions(matches: GramAgent[]) {
     row.append(gramAvatar(agent.from, 32), lines);
     // Keep the field's focus and caret.
     row.addEventListener("mousedown", (e) => e.preventDefault());
+    row.addEventListener("pointermove", () => { if (mentionIndex !== i) highlightMention(i); });
     row.addEventListener("click", () => pick(agent));
-    list.append(row);
+    options.append(row);
+    mentionRows.push(row);
+  });
+  panel.append(head, options);
+  if (matches.length === 0) {
+    const empty = el("p", "gmention-empty", query.query === "" ? "No agents in Gram yet" : `No agent called @${query.query}`);
+    empty.setAttribute("role", "status");
+    panel.append(empty);
   }
-  list.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
-  paintShape(list, { radius: 18, fill: "var(--color-surface-raised)", stroke: "var(--color-hairline)", strokeWidth: 1 });
-  mentionHost.replaceChildren(list);
-  void deps.placeInitials(list);
+  panel.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
+  mentionHost.replaceChildren(panel);
+  highlightMention(mentionIndex);
+  void deps.placeInitials(panel);
+}
+
+/** Marks row `index` of the @ list as the one Enter picks, for the eye and for the field's
+ *  aria-activedescendant. */
+function highlightMention(index: number) {
+  mentionIndex = index;
+  mentionRows.forEach((row, i) => row.setAttribute("aria-selected", String(i === index)));
+  const row = mentionRows[index];
+  if (row) input.setAttribute("aria-activedescendant", row.id);
+  else input.removeAttribute("aria-activedescendant");
 }
 
 function pick(agent: GramAgent) {
@@ -1801,26 +1907,29 @@ async function send() {
 
 // ---- Agents sheet (the "Gram ›" pill) ----
 
+/** The agents sheet: an edge sheet (overlay.ts) titled Gram with its close, Read all and Refresh,
+ *  then "Write to" and the agents (or a guest's shared agents). Each row is a button; the chosen
+ *  one carries the brand check mark. */
 function openAgentsSheet() {
-  const d = el("dialog", "gsheet");
+  const shell = sheetShell({ title: "Gram", cls: "gsheet" });
+  const d = shell.dialog;
   const draw = () => {
+    // A redraw replaces the rows: the focus stays on the row at the same place.
+    const rows = () => [...shell.body.querySelectorAll<HTMLButtonElement>(".gsheet-row")];
+    const focused = rows().findIndex((r) => r === document.activeElement);
     const a = address();
-    const head = el("div", "gsheet-head");
-    head.append(el("span", "gsheet-title", "Gram"));
-    const done = button("gsheet-done button-plain button-compact", "Done", () => d.close());
-    done.textContent = "Done";
-    head.append(done);
     const first = el("div", "gsheet-group");
     const readAll = sheetRow("envelope.open", "Read all", null, () => void markAllRead());
-    readAll.toggleAttribute("disabled", (snap?.markingAllRead ?? false) || (snap?.unreadCount ?? 0) === 0);
+    readAll.disabled = (snap?.markingAllRead ?? false) || (snap?.unreadCount ?? 0) === 0;
     const refreshRow = sheetRow("arrow.clockwise", "Refresh", null, () => void refresh());
     if (snap?.refreshing) {
       const s = el("span", "gsheet-spin");
-      s.innerHTML = deps.spinner;
+      s.append(spinner());
       refreshRow.append(s);
-      refreshRow.toggleAttribute("disabled", true);
+      refreshRow.disabled = true;
     }
     first.append(readAll, refreshRow);
+    const label = el("p", "sheet-label", "Write to");
     if (guest) {
       // The guest's composer writes to one shared agent (#697): its "to", grouped by owner.
       const sections: HTMLElement[] = [];
@@ -1836,42 +1945,42 @@ function openAgentsSheet() {
             if (guest) onGuestSnapshot(guest.raw);
             d.close();
           });
-          row.toggleAttribute("disabled", locked && r.grant.id !== to);
+          row.disabled = locked && r.grant.id !== to;
           row.prepend(gramAvatar(r.grant.agent, 32));
-          if (r.grant.id === to) row.append(icon("checkmark", 17, "semibold", "brand"));
+          if (r.grant.id === to) chosen(row);
           list.append(row);
         }
         sections.push(list);
       }
-      d.replaceChildren(head, first, el("div", "gsheet-section", "Write to"), ...sections);
-      void deps.placeInitials(d);
-      return;
-    }
-    const write = el("div", "gsheet-group");
-    const shared = sharedNames(agents());
-    for (const agent of agents()) {
-      const t = model.agentTitle(agent, shared);
-      const row = sheetRow(null, t.title, t.machineLine, () => {
-        pickedAgent = agent;
-        const next = addressing(draft, agent.name, mentionNames(agents()));
+      shell.body.replaceChildren(first, label, ...sections);
+    } else {
+      const write = el("div", "gsheet-group");
+      const shared = sharedNames(agents());
+      for (const agent of agents()) {
+        const t = model.agentTitle(agent, shared);
+        const row = sheetRow(null, t.title, t.machineLine, () => {
+          pickedAgent = agent;
+          const next = addressing(draft, agent.name, mentionNames(agents()));
+          setDraft(next, next.length);
+          d.close();
+        });
+        row.prepend(gramAvatar(agent.from, 32));
+        if (model.isAddressed(a, agent)) chosen(row);
+        write.append(row);
+      }
+      const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
+        pickedAgent = null;
+        const next = unaddressed(draft, mentionNames(agents()));
         setDraft(next, next.length);
         d.close();
       });
-      row.prepend(gramAvatar(agent.from, 32));
-      if (model.isAddressed(a, agent)) row.append(icon("checkmark", 17, "semibold", "brand"));
-      write.append(row);
+      queue.classList.add("queue");
+      if (model.isAddressed(a, null)) chosen(queue);
+      write.append(queue);
+      shell.body.replaceChildren(first, label, write);
     }
-    const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
-      pickedAgent = null;
-      const next = unaddressed(draft, mentionNames(agents()));
-      setDraft(next, next.length);
-      d.close();
-    });
-    queue.classList.add("queue");
-    if (model.isAddressed(a, null)) queue.append(icon("checkmark", 17, "semibold", "brand"));
-    write.append(queue);
-    d.replaceChildren(head, first, el("div", "gsheet-section", "Write to"), write);
-    void deps.placeInitials(d);
+    void deps.placeInitials(shell.body);
+    if (focused >= 0) (rows()[focused] ?? shell.close).focus();
   };
   draw();
   const off = guest ? events.guestGramChanged.on(() => queueMicrotask(draw)) : events.gramChanged.on(() => queueMicrotask(draw));
@@ -1879,28 +1988,28 @@ function openAgentsSheet() {
     off();
     d.remove();
   });
-  d.addEventListener("click", (e) => {
-    if (e.target === d) d.close();
-  });
-  document.body.append(d);
-  d.showModal();
+  shell.show();
 }
 
-function sheetRow(symbolName: string | null, title: string, subtitle: string | null, action: () => void): HTMLElement {
-  const row = el("div", "gsheet-row");
-  row.setAttribute("role", "button");
+/** Marks a row as the one written to: the check mark, and aria-current for a reader. */
+function chosen(row: HTMLButtonElement) {
+  row.setAttribute("aria-current", "true");
+  row.append(icon("checkmark", 17, "semibold", "brand"));
+}
+
+function sheetRow(symbolName: string | null, title: string, subtitle: string | null, action: () => void): HTMLButtonElement {
+  const row = el("button", "gsheet-row");
+  row.type = "button";
   if (symbolName) {
     const i = el("span", "gsheet-icon");
     i.append(icon(symbolName, 15, "semibold"));
     row.append(i);
   }
-  const lines = el("div", "gsheet-lines");
+  const lines = el("span", "gsheet-lines");
   lines.append(el("span", "gsheet-row-title", title));
   if (subtitle) lines.append(el("span", "gsheet-row-sub", subtitle));
   row.append(lines, el("span", "gsheet-spacer"));
-  row.addEventListener("click", () => {
-    if (!row.hasAttribute("disabled")) action();
-  });
+  row.addEventListener("click", action);
   return row;
 }
 
@@ -1962,7 +2071,6 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   // GramBubble, ComposerView.swift strokeBorder), set here as sessions.ts does its own.
   const root = document.documentElement.style;
   root.setProperty("--gram-out-fill", "#5a4ed6");
-  root.setProperty("--gram-mention-shadow", "rgb(0 0 0 / 0.5)");
   root.setProperty("--gram-readout-fill", "rgb(64 70 110 / 0.96)");
   root.setProperty("--gram-readout-edge", "rgb(255 255 255 / 0.2)");
   root.setProperty("--gram-readout-shadow", "rgb(0 0 0 / 0.7)");
@@ -1971,7 +2079,6 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   sidebar.insertBefore(buildSidebar(), before);
   page.hidden = true;
   side.hidden = true;
-  sideClear.hidden = true;
   events.gramChanged.on(onSnapshot);
   events.guestGramChanged.on(onGuestSnapshot);
   events.gramUpload.on((ev) => {

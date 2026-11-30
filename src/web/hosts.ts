@@ -32,7 +32,7 @@ function startOver(guestInstead = false) {
  pageExit.leave(() => { if (guestInstead) bootMarks().chooseGuest(); location.reload(); }, guestInstead);
 }
 
-export const initHosts: typeof desktopHosts = (container, _form, showAgents, symbol, spinner, _holdChanged, openAccount) => {
+export const initHosts: typeof desktopHosts = (container, _form, showAgents, symbol, _holdChanged, openAccount) => {
  const home = el("div", "host-home");
  const header = hostHomeHeader(symbol, openAccount);
  header.title("Welcome back", "Signed in");
@@ -185,12 +185,12 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
    noticeScreen.replaceChildren(card);
    home.replaceChildren(header.root);
   } else if (layout.view === "list") {
-   shown = machineSection(layout.record, statuses, glyphs, opening?.hostID ?? null, spinner, m => open(m));
+   shown = machineSection(layout.record, statuses, glyphs, opening?.hostID ?? null, m => open(m));
    home.replaceChildren(header.root, shared.root, shown.root);
   } else if (layout.view === "collapsed") {
    home.replaceChildren(header.root, shared.root, ...collapsedApprovalParts({ approve: begin, guestInstead: () => startOver(true) }));
   } else {
-   home.replaceChildren(header.root, shared.root, ...approvalParts(layout, browser, { again: begin, guestInstead: () => startOver(true) }, spinner));
+   home.replaceChildren(header.root, shared.root, ...approvalParts(layout, browser, { again: begin, guestInstead: () => startOver(true) }));
   }
   probe();
  }

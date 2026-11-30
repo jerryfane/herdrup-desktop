@@ -15,7 +15,7 @@ import { ErrUnsupported } from "../src/web/engine";
 import { MemoryGrantStore, MemoryOwnerHint, machineLists, type MachineLists } from "../src/web/storage";
 import { applyEdit, folderName, GROUPS_CONFLICT_MESSAGE, OwnerGroups } from "../src/web/groups";
 import { currentOwnerLink, OWNER_REFUSED, OwnerRefusedError } from "../src/web/ownerLink";
-import { showMenu } from "../src/web/menu";
+import { showMenu } from "../src/menu";
 import { ompHarness } from "../src/topicsModel";
 import { SHEET_STALE, sheetFailure, SheetStaleError, SheetSupersededError, topicsSwitch, transferSheetOpening } from "../src/agentActionsModel";
 import { openSheet, setSheetOpenings, type SheetDesk, type SheetOpening, type SheetSelection } from "../src/sheetOpening";
@@ -298,16 +298,17 @@ function page() {
   if (!(k in saved)) saved[k] = (globalThis as Record<string, unknown>)[k];
   (globalThis as Record<string, unknown>)[k] = v;
  }
- const menu = () => body.children.find((c) => c.className === "web-menu");
+ // The menu that has the keys: the deepest one open (a submenu shows beside its menu).
+ const menu = () => body.children.findLast((c) => c.className.split(" ").includes("ui-menu"));
  const items = () => (menu()?.children ?? []).filter((c) => c.tagName === "button");
  return {
   body,
   menu,
-  labels: () => items().map((b) => b.textContent),
+  labels: () => items().map((b) => b.dataset.label),
   /** The warnings shown (warning.ts): title and detail. */
   warnings: () => body.children.filter((c) => c.tagName === "dialog" && !c.className.includes("agent-sheet")).map((d) => d.children.filter((c) => c.tagName !== "div").map((c) => c.textContent)),
   /** Clicks the nth (0-based) item labelled label. */
-  click(label: string, nth = 0) { const b = items().filter((x) => x.textContent === label)[nth]; if (!b) throw new Error("no item " + label); b.click(); },
+  click(label: string, nth = 0) { const b = items().filter((x) => x.dataset.label === label)[nth]; if (!b) throw new Error("no item " + label); b.click(); },
   /** The next menu, once the one clicked has opened it. */
   async next(before: FakeElement | undefined) { for (let i = 0; i < 100 && (menu() === undefined || menu() === before); i++) await Promise.resolve(); return menu(); },
   /** The agent sheets open (agentActions.ts sheet()). */

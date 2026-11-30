@@ -6,6 +6,12 @@
 
 import "core-js/actual/promise/with-resolvers";
 import "../style.css";
+import "../focus.css";
+import "../components/controls.css";
+import "../components/menus.css";
+import "../components/overlays.css";
+import "../components/lists.css";
+import "../components/forms.css";
 import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";
@@ -32,7 +38,7 @@ function action(text: string, cls: string, run: () => void) {
 async function signedIn(): Promise<boolean> {
  const guest = Promise.withResolvers<void>();
  showCard(line("h1", "Opening HerdrUp"), line("p", "Checking your HerdrUp account…"),
-  action("Use a guest invitation instead", "web-owner-action", () => { boot.guestInstead = true; marks.chooseGuest(); guest.resolve(); }));
+  action("Use a guest invitation instead", "web-owner-action button-secondary", () => { boot.guestInstead = true; marks.chooseGuest(); guest.resolve(); }));
  const waited = Promise.withResolvers<void>();
  setTimeout(waited.resolve, ACCOUNT_LOOKUP_MS);
  return signedInBefore(ownerAccess.account.check().then(s => s !== null), waited.promise, guest.promise);
@@ -69,7 +75,7 @@ async function run() {
 function loadFailed() {
  document.documentElement.classList.remove("desk");
  showCard(line("h1", "HerdrUp didn't load"), line("p", "Part of this page couldn't be downloaded. Check the connection, then reload."),
-  action("Reload", "web-owner-action web-owner-primary", () => { marks.newAttempt(); location.reload(); })).setAttribute("role", "alert");
+  action("Reload", "web-owner-action button-filled", () => { marks.newAttempt(); location.reload(); })).setAttribute("role", "alert");
 }
 
 void run();

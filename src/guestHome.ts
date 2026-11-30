@@ -9,6 +9,8 @@ import { grantKey } from "./grantKey";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
+import { dialogShell, footerButton } from "./overlay";
+import { rosterSkeleton } from "./skeleton";
 // The guest's Settings page reuses the owner's Settings styles (its machine card, page body);
 // the browser guest loads no owner Settings, so it imports them here.
 import "./settings.css";
@@ -70,12 +72,11 @@ export function leaveWords(access: Pick<GuestState["access"], "machineLabel" | "
 }
 
 /** What the guest home borrows from the owner's sidebar (main.ts): its symbols, the roster row's
- * avatar with its status badge (faces.ts rowAvatar), the initial placement and the loading spinner. */
+ * avatar with its status badge (faces.ts rowAvatar) and the initial placement. */
 export interface GuestHomeDeps {
  symbol(name: string, size: number, weight: string): Promise<HTMLElement>;
  rowAvatar(row: Row): HTMLElement;
  placeInitials(root: ParentNode): Promise<void>;
- spinner: string;
 }
 
 /** herdrup's GuestHomeView (App/GuestHomeView.swift, f2df68b) in the sidebar: the owner's
@@ -111,20 +112,20 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  };
 
  /** The share removed (Leave, or Remove once access is lost): forget it and go back to
-  * the machine list (GuestHomeView.swift 360-363). The confirmationDialog is the row
-  * menu's (agentActions.ts confirmAction); it stays open with the error if forgetting fails. */
+  * the machine list (GuestHomeView.swift 360-363). The confirmationDialog is an alert dialog
+  * (overlay.ts), Cancel focused first; it stays open with the error if forgetting fails. */
  function confirmLeave(title: string, message: string, label: string, id: string) {
-  const dialog = node("dialog", "folder-naming agent-confirm"); const controls = node("div", "buttons");
-  const error = node("p", "guest-error"); error.setAttribute("role", "alert");
-  const confirm = node("button", "button-destructive", label); confirm.type = "button";
-  confirm.onclick = () => {
+  const shell = dialogShell({ kind: "alertdialog", title, description: message }), dialog = shell.dialog;
+  const error = node("p", "guest-error"); error.setAttribute("role", "alert"); error.hidden = true;
+  const confirm = footerButton(label, "primary", () => {
    confirm.disabled = true;
-   void Desk.forgetGuestConnection(id).then(() => { dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); confirm.disabled = false; });
-  };
-  const cancel = node("button", "button-secondary", "Cancel"); cancel.type = "button"; cancel.onclick = () => dialog.close();
-  controls.append(cancel, confirm);
-  dialog.append(node("h2", "", title), node("p", "", message), controls, error);
-  dialog.addEventListener("close", () => dialog.remove(), { once: true }); document.body.append(dialog); dialog.showModal();
+   void Desk.forgetGuestConnection(id).then(() => { dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
+  });
+  const cancel = footerButton("Cancel", "secondary", () => dialog.close());
+  shell.footer.append(cancel, confirm);
+  shell.add(error);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  shell.show({ initial: cancel });
  }
 
  /** message(icon:title:body:extra:) (GuestHomeView.swift 284-309): a 46 pt raised disc with
@@ -226,7 +227,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     activeContent = await message("wifi.slash", `${access.machineLabel} is offline`, `${access.agentName} will show here again when the machine is back.`);
    } else if (state.phase === "error" && guest.availability === "lost") {
     // person.crop.circle.badge.xmark has no stand-in on Windows and Linux (symbols.go).
-    const remove = node("button", "guest-destructive button-destructive", "Remove share"); remove.type = "button";
+    const remove = node("button", "guest-destructive button-secondary", "Remove share"); remove.type = "button";
     remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} no longer shares ${access.agentName} with you.`, "Remove share", id);
     activeContent = await message("xmark", `${access.agentName}: access removed`, `${access.ownerName} no longer shares ${access.agentName} with you.`, remove);
    } else if (state.phase === "error") {
@@ -235,9 +236,8 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     // The relay refuses this network's connects for now (429): Go waits and tries again.
     activeContent = await message("arrow.clockwise", RELAY_RECONNECTING, state.message);
    } else if (state.phase !== "connected" || !board) {
-    // .loading: ProgressView, 64 pt tall, 26 below the header.
-    activeContent = node("div", "guest-home-loading"); activeContent.innerHTML = deps.spinner;
-    activeContent.setAttribute("role", "status"); activeContent.setAttribute("aria-label", "Connecting");
+    // Loading: one agent row's skeleton (skeleton.ts) where the row will show.
+    activeContent = rosterSkeleton("Connecting", 1);
    } else {
     const open = row ? () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: row.id }) : null;
     activeContent = agentRow(access.agentName, row, archivedNote, guest.availability !== "paused", openPane === row?.id, open);
@@ -320,7 +320,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const device = node("div", "guest-card guest-settings-card guest-device-key");
   const fingerprint = node("span", "", guest.fingerprint || "Unavailable"); fingerprint.dataset.testid = "guest-settings-fingerprint";
   device.append(node("span", "", "Device key"), fingerprint);
-  const leave = node("button", "guest-leave button-destructive button-large", "Leave share"); leave.type = "button"; leave.dataset.testid = "guest-leave";
+  const leave = node("button", "guest-leave button-secondary button-large", "Leave share"); leave.type = "button"; leave.dataset.testid = "guest-leave";
   const words = leaveWords(access);
   leave.onclick = () => confirmLeave(words.title, words.message, "Leave share", id);
   return [node("h3", "guest-settings-section", "Shared with you"), shared, node("h3", "guest-settings-section", "This device"), device,

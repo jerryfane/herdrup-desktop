@@ -6,6 +6,7 @@ import "./hosts.css";
 import personIcon from "../third_party/phosphor/web/user-fill.svg?url";
 import { accountAvatar, type AvatarAccount } from "./accountAvatar";
 import { appleSymbols } from "./platform";
+import { spinner } from "./spinner";
 
 export type SymbolRenderer = (name: string, size: number, weight: string) => Promise<HTMLElement>;
 
@@ -98,10 +99,11 @@ export function hostRowValue(text: string): HTMLElement {
 }
 
 /** The row's trailing chevron (its glyph: symbol "chevron.right" 13 semibold; null while it is
- *  being drawn), or, while the row's machine connects, the small progress view in its place. */
-export function hostRowChevron(glyph: HTMLElement | null, spinner?: string): HTMLElement {
- const chevron = element("span", spinner === undefined ? "host-home-chevron" : "host-home-chevron host-home-spinner"); chevron.setAttribute("aria-hidden", "true");
- if (spinner !== undefined) chevron.innerHTML = spinner;
+ *  being drawn), or, while the row's machine connects (`busy`; the row says aria-busy), the spinner
+ *  in its place. */
+export function hostRowChevron(glyph: HTMLElement | null, busy = false): HTMLElement {
+ const chevron = element("span", busy ? "host-home-chevron host-home-spinner" : "host-home-chevron"); chevron.setAttribute("aria-hidden", "true");
+ if (busy) chevron.append(spinner());
  else if (glyph !== null) chevron.append(glyph);
  return chevron;
 }

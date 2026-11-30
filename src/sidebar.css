@@ -10,11 +10,9 @@
 .sidebar-rail-badge { position:absolute; right:-3px; top:1px; min-width:16px; padding:1px 4px; border-radius:99px; background:var(--system-red); color:var(--color-on-accent); font:600 11px var(--font-app); }
 .sidebar-rail hr { flex:none; width:44px; height:var(--pixel); border:0; margin:4px 0; background:var(--color-hairline-quiet); }
 .sidebar-rail-count { flex:none; display:flex; align-items:center; flex-direction:column; gap:2px; width:40px; padding:2px 0; color:var(--color-text); font:600 13px var(--font-machine); }
-.sidebar-rail-dot { width:6px; height:6px; border-radius:50%; background:var(--status-waiting); }
+.sidebar-rail-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); }
 .sidebar-rail-count.working .sidebar-rail-dot { background:var(--status-working); }
-.sidebar-rail button:focus-visible { outline:2px solid var(--color-text); outline-offset:2px; }
 /* The split view's column divider (HerdrApp.swift iPadLayout, navigationSplitViewColumnWidth):
    an invisible strip on the sidebar's edge that drags its width. */
 .sidebar-resizer { position:fixed; z-index:20; top:0; bottom:var(--sidebar-inset); left:calc(var(--sidebar-inset) + var(--sidebar-width) - 3px); width:6px; cursor:col-resize; touch-action:none; }
-.sidebar-resizer:focus-visible { outline:none; background:var(--color-hairline); }
 .sidebar-resizing, .sidebar-resizing * { cursor:col-resize !important; user-select:none; }

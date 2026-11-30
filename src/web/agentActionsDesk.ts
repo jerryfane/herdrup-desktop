@@ -18,7 +18,7 @@
 // fall back to the open link. (The sheet calls are no Desk methods of the browser's.)
 
 import type { AgentAction, AvatarChoice, Desk as GoDesk, FolderNaming, TopicsSwitched } from "../mygo";
-import { harnessDisplayName, normalizeAgentName, SheetStaleError, SheetSupersededError, transferPhaseIsConclusive } from "../agentActionsModel";
+import { harnessDisplayName, normalizeAgentName, SheetStaleError, SheetSupersededError, stopArchiveConfirm, transferPhaseIsConclusive } from "../agentActionsModel";
 import { setSheetOpenings, SheetSelection, type SheetDesk, type SheetOpening, type SheetOpenings, type SheetRequest } from "../sheetOpening";
 import { ompHarness } from "../topicsModel";
 import { errorText } from "../errors";
@@ -28,9 +28,10 @@ import { avatarTarget, displayName, isArchived, orderedFolders, type AgentInfo, 
 import { ErrUnsupported } from "./engine";
 import { emit, type Payload } from "./events";
 import { folderName, folderOf, isStarred, type Edit } from "./groups";
-import { showMenu } from "./menu";
+import { showMenu } from "../menu";
 import { currentOwnerLink, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { showWarning } from "./warning";
+import { confirmAlert } from "../overlay";
 
 type DeskFns = typeof GoDesk;
 
@@ -425,7 +426,8 @@ export async function closeAgent(link: OwnerLink | null, paneID: string): Promis
  }
 }
 
-/** desk_agent_actions.go chooseAgentAction: stop and archive here, the rest in the page's sheets. */
+/** desk_agent_actions.go chooseAgentAction: stop and archive here, once their alert dialog
+ *  (overlay.ts) is confirmed; the rest in the page's sheets. */
 function chooseAgentAction(link: OwnerLink, a: AgentAction) {
  const run = a.kind === "stop" ? stopAgent : a.kind === "archive" ? archiveAgent : null;
  if (run === null) {
@@ -433,7 +435,11 @@ function chooseAgentAction(link: OwnerLink, a: AgentAction) {
   emit("agentActionRequested", request);
   return;
  }
- run(a.paneID, link).catch((error) => { if (!link.signal.aborted) showWarning(`Couldn't ${a.kind} ${a.title}`, errorText(error)); });
+ const c = stopArchiveConfirm(a.kind === "stop" ? "stop" : "archive", a.title);
+ void confirmAlert(c.title, c.message, c.verb).then((yes) => {
+  if (!yes || link.signal.aborted) return;
+  run(a.paneID, link).catch((error) => { if (!link.signal.aborted) showWarning(`Couldn't ${a.kind} ${a.title}`, errorText(error)); });
+ });
 }
 
 /** desk_groups.go choose. */
@@ -443,21 +449,17 @@ function choose(link: OwnerLink, e: MenuItem) {
  else if (e.action) chooseAgentAction(link, e.action);
 }
 
-/** desk_groups.go popup: entries as a menu, false when there is nothing to show. The page's menu
- *  has no cascades: a submenu opens as its own menu where its item was. A choice is the entry
- *  itself (two folders may share a name), and it belongs to link: once another machine is open it
- *  is dropped, and so is a write (anything but the Topics switch) once the link's scope is no
- *  longer terminal (a renewal admitted it under chat). */
+/** desk_groups.go popup: entries as a menu (a submenu cascades beside its item), false when there
+ *  is nothing to show. A choice is the entry itself (two folders may share a name), and it belongs
+ *  to link: once another machine is open it is dropped, and so is a write (anything but the Topics
+ *  switch) once the link's scope is no longer terminal (a renewal admitted it under chat). */
 function popup(link: OwnerLink, entries: MenuItem[]): boolean {
  if (entries.length === 0) return false;
- const show = async (items: MenuItem[]): Promise<void> => {
-  const chosen = await showMenu(items);
+ void showMenu(entries).then((chosen) => {
   if (!chosen || currentOwnerLink() !== link) return;
   if (chosen.action?.kind !== "topics" && link.scope() !== "terminal") return;
-  if (chosen.sub) await show(chosen.sub);
-  else choose(link, chosen);
- };
- void show(entries);
+  choose(link, chosen);
+ });
  return true;
 }
 

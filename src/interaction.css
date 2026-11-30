@@ -18,39 +18,34 @@
 .interaction-toolbar strong { flex: 1; min-width: 0; font: 600 16px var(--font-app); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* The agent's status under its name (Apple clean, owner picks 2026-11-24, item 5): sentence-case
-   dim words, 13/16, 6 apart from a 7 px dot for Needs you; Working has the activity indicator
+   dim words, 13/16, 6 apart from the status dot (size.statusDot, every state since 2026-11-30:
+   Needs you waiting, Stopped died, the rest faint); Working has the activity indicator
    instead (item 6, style.css .activity-spinner). The label is the board's group label ("needs you"). */
-.pane-state { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.pane-state-label { display: inline-block; font: 400 13px/16px var(--font-app); letter-spacing: -0.005em; color: var(--color-text-dim); }
+.pane-state { display: flex; align-items: center; gap: var(--space-stack-small); white-space: nowrap; }
+.pane-state-label { display: inline-block; font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--text-pill-detail-font); color: var(--color-text-dim); }
 .pane-state-label::first-letter { text-transform: uppercase; }
-.pane-state-age { font: 400 13px/16px var(--font-app); font-variant-numeric: tabular-nums; color: var(--color-text-faint); }
-.pane-state-dot { display: none; width: 7px; height: 7px; border-radius: 50%; }
-.pane-state[data-group="needsYou"] .pane-state-dot { display: block; background: var(--status-waiting); }
+.pane-state-age { font: var(--text-row-age-weight) var(--text-row-age-size)/var(--leading-app) var(--text-row-age-font); font-variant-numeric: var(--text-row-age-numeric); color: var(--color-text-faint); }
+.pane-state-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
+.pane-state[data-group="needsYou"] .pane-state-dot { background: var(--status-waiting); }
+.pane-state[data-group="stopped"] .pane-state-dot { background: var(--status-died); }
 .pane-state[data-group="stopped"] .pane-state-label { color: var(--color-text-dim); }
 .pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
 .pane-find-count { color: var(--color-text-faint); font: 400 11px var(--font-machine); white-space: nowrap; }
-.agent-detail .pane-find button { display: flex; align-items: center; justify-content: center; width: 24px; height: 32px; border: 0; padding: 0; background: none; }
+.agent-detail .pane-find button.icon-button { width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: var(--radius-badge-square); }
 .pane-find-hit { color: inherit; background: color-mix(in srgb, var(--status-waiting) 18%, transparent); text-decoration: underline; text-decoration-color: var(--status-waiting); }
 .pane-find-hit.current { background: color-mix(in srgb, var(--status-waiting) 36%, transparent); }
-/* The pane's buttons are the secondary capsule (buttons.css). */
-.agent-detail button[aria-pressed="true"] { background: var(--color-surface); text-decoration: underline; }
-.agent-detail .pane-back { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 50%; }
-.pane-header-capsule { display: flex; padding: 0 2px; background: var(--color-surface-raised); border-radius: 22px; }
-.agent-detail .pane-header-capsule button { display: flex; align-items: center; justify-content: center; width: 40px; height: 44px; padding: 0; border: 0; background: none; }
-/* GramCodeBlock's copy controls and the attachment chip's remove, as gram.css draws them in Gram:
-   Copy the compact plain capsule, the glyphs bare circles (buttons.css). */
-.agent-detail .gcode-copy-glyph, .agent-detail .gchip-remove { border: 0; background: none; cursor: default; }
-.agent-detail .gcode-copy { display: flex; align-items: center; gap: 4px; }
-.agent-detail .gcode-copy-glyph { width: 28px; height: 28px; padding: 0; display: flex; align-items: center; justify-content: center; flex: none; color: var(--color-text-dim); }
-.agent-detail .gcode-copy.copied, .agent-detail .gcode-copy-glyph.copied { color: var(--status-done); }
+/* The pane's buttons are the secondary (buttons.css); a toggle that is on takes the neutral
+   selection fill. The back and the capsule's are icon buttons. */
+.agent-detail button[aria-pressed="true"]:not(.icon-button) { --button-fill: var(--color-highlight); --button-fill-hover: var(--color-highlight); }
+.agent-detail .pane-back { width: var(--size-top-bar-row); height: var(--size-top-bar-row); }
+.pane-header-capsule { display: flex; align-items: center; height: var(--size-top-bar-row); padding: 0 var(--space-stack-tight); background: var(--color-surface-raised); border-radius: var(--radius-group); }
+/* The attachment chip's remove, as gram.css draws it in Gram: a bare glyph (buttons.css). The
+   code block's Copy controls are components/forms.css's. */
+.agent-detail .gchip-remove { border: 0; background: none; cursor: default; }
 .agent-detail .gchip-remove { width: 36px; height: 44px; padding: 0; display: flex; align-items: center; justify-content: center; flex: none; color: var(--color-text-dim); }
 .agent-detail .gchip-remove:hover:not(:disabled) { color: var(--color-text); }
 .agent-detail .gchip-remove:disabled { opacity: 0.25; }
-.agent-detail .pane-header-capsule .pane-find-toggle { color: var(--color-text-dim); }
-.agent-detail .pane-header-capsule .pane-find-toggle[aria-pressed="true"] { color: var(--color-text); }
-/* PaneActionsMenuLabel (PaneHeaderControls.swift 66-77): the struck bell in waiting while muted. */
-.agent-detail .pane-header-capsule button.muted { color: var(--status-waiting); }
 .pane-muted-glyph { width: 15px; height: 15px; background: currentColor; mask: var(--muted-icon) center/contain no-repeat; -webkit-mask: var(--muted-icon) center/contain no-repeat; }
 /* Topics | Chat | Terminal as Before's outlined pill (owner picks 2026-11-24, item 7; 1182f1e4): a
    hairline capsule track, 26 px capsule segments, the chosen one raised. */
@@ -90,15 +85,15 @@
 .terminal-key-row { position: absolute; left: 0; right: 0; bottom: var(--composer-height, 68px); display: flex; align-items: center; gap: 8px; height: 50px; }
 .interaction-body[data-mode="chat"] .terminal-key-row { display: none; }
 .terminal-key-scroll { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 8px 12px 8px 24px; mask-image: linear-gradient(to right, currentColor calc(100% - 16px), transparent); }
-/* The quick keys are capsules (buttons.css); a group of keys shares one capsule, its keys its segments. */
-.terminal-key-group { display: flex; flex: none; align-items: center; gap: 1px; overflow: hidden; border-radius: var(--button-radius); background: var(--color-surface); }
+/* The quick keys follow the button radius (buttons.css); a group of keys shares one shape, its keys its segments. */
+.terminal-key-group { display: flex; flex: none; align-items: center; gap: 1px; overflow: hidden; border-radius: var(--radius-tile); background: var(--color-surface); }
 .terminal-key-row button { display: flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 34px; padding: 0 10px; border: 0; background: var(--color-surface); color: var(--color-text-dim); font: 400 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .terminal-key-group button { position: relative; border-radius: 0; background: transparent; }
 .terminal-key-group button + button::before { content: ""; position: absolute; left: -1px; top: 8px; height: 18px; width: 1px; background: var(--color-hairline); }
-/* The group clips its keys to the capsule, so a key's focus ring is drawn inside it, following the
-   capsule's ends on the first and last key. */
-.terminal-key-group button:first-child { border-radius: var(--button-radius) 0 0 var(--button-radius); }
-.terminal-key-group button:last-child { border-radius: 0 var(--button-radius) var(--button-radius) 0; }
+/* The group clips its keys to its shape, so a key's focus ring is drawn inside it, following the
+   group's ends on the first and last key. */
+.terminal-key-group button:first-child { border-radius: var(--radius-tile) 0 0 var(--radius-tile); }
+.terminal-key-group button:last-child { border-radius: 0 var(--radius-tile) var(--radius-tile) 0; }
 .terminal-key-group button:focus-visible { outline-offset: -2px; }
 .terminal-key-row button:hover { background: var(--color-surface-raised); }
 .terminal-key-row button[aria-pressed="true"] { background: var(--status-working); color: var(--color-ground-machine); }
@@ -166,7 +161,16 @@
    bottom-trailing corner (motion spec §1.3). */
 .chat-outgoing { transform-origin: bottom right; }
 .chat-send-receipt { padding-right: 6px; color: var(--color-text-faint); font: 400 calc(11px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.chat-user-text { max-width: 480px; padding: 8.5px 14px 9.5px; border-radius: 18px 18px 6px 18px; background: var(--color-surface-raised); font: 400 calc(16px * var(--chat-text-scale, 1))/calc(1em * var(--leading-app) + 1px) var(--font-app); white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; overflow: clip; user-select: text; }
+/* The prompt bubble in Gram's shape (gram.ts tail()): a continuous 18 pt rectangle and the
+   BubbleTail at its bottom trailing corner, in the bubble's fill. The clip keeps the fitted
+   width (fitPromptBubbles) and lets the tail and the found ring out. */
+.chat-user-text { position: relative; isolation: isolate; max-width: 480px; padding: 8.5px 14px 9.5px; border-radius: var(--radius-group); background: var(--color-surface-raised); font: 400 calc(16px * var(--chat-text-scale, 1))/calc(1em * var(--leading-app) + 1px) var(--font-app); white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; clip-path: inset(calc(-1 * var(--size-focus-ring)) -6px calc(-1 * var(--size-focus-ring)) calc(-1 * var(--size-focus-ring))); user-select: text; }
+.chat-user-text::after {
+  content: ""; position: absolute; right: -6px; bottom: 0; z-index: -1; width: 24px; height: 22px;
+  background: inherit; transform: scaleX(-1); pointer-events: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M6 0L6 12C6 16.8 3.8 20.3 0 22C7 22.7 14 22.3 24 22L24 0Z'/%3E%3C/svg%3E") no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M6 0L6 12C6 16.8 3.8 20.3 0 22C7 22.7 14 22.3 24 22L24 0Z'/%3E%3C/svg%3E") no-repeat;
+}
 .chat-user-content { display: block; }
 /* Prompt history's Open: the prompt it found, outlined for a moment in the faint text colour
    (neutral, no tint); still under reduced motion, nothing. */
@@ -277,8 +281,7 @@
 .chat-turn-failed-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .chat-step { max-width: 860px; margin: 8px auto; padding: 8px 12px; background: var(--color-surface); border: 1px solid var(--color-hairline); border-radius: 8px; }
 .chat-step summary { cursor: pointer; color: var(--color-text-dim); }
-.chat-composer { position: relative; display: flex; gap: 4px; margin: 4px 12px 8px; padding: 6px; align-items: center; background: var(--color-surface); border: 0; outline: 1px solid var(--color-hairline); outline-offset: -1px; border-radius: 28px; }
-.chat-composer:focus-within { outline-color: var(--color-text-faint); }
+.chat-composer { position: relative; display: flex; gap: 4px; margin: 4px 12px 8px; padding: calc(var(--space-stack-small) - var(--size-hairline)); align-items: center; }
 .chat-composer.expanded { flex-direction: column; align-items: stretch; gap: 8px; padding-top: 11px; }
 /* Composer draft text: ComposerTextMetrics' pitch and first-line offset (composerMetrics.ts,
    set on :root at start); the field stays 24 pt per line (ComposerStyle.lineHeight). */
@@ -319,12 +322,12 @@
 @keyframes chat-earlier-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .chat-earlier-spinner { animation: none; } }
 /* ChatView.subagentsCard: the plan card's surface, padding and heading; rows as ChatSubagentRow. */
-.chat-subagents { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:14px; background:var(--color-surface); }
-.agent-detail .chat-plan-heading.chat-subagents-finished, .subagent-sheet .chat-plan-heading.chat-subagents-finished { font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; }
+.chat-subagents { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
+.agent-detail .chat-plan-heading.chat-subagents-finished, .subagent-sheet .chat-plan-heading.chat-subagents-finished { font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
 .agent-detail .chat-subagent-row { display:flex; align-items:baseline; gap:8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
 /* Marks in ink, not status colours (fleet UI rule): only a running row carries a dot, blue. */
 .chat-subagent-mark { flex:none; width:12px; text-align:center; font:600 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-dim); }
-.chat-subagent-row[data-mark="running"] .chat-subagent-mark::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--status-working); vertical-align:middle; }
+.chat-subagent-row[data-mark="running"] .chat-subagent-mark::before { content:""; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-working); vertical-align:middle; }
 .chat-subagent-lines { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
 .chat-subagent-title, .chat-subagent-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-subagent-title { font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text); }
@@ -341,21 +344,7 @@
 .agent-detail .composer-actions > button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--color-text-dim); text-decoration: none; }
 .agent-detail .composer-actions > button.primary { color: var(--color-ground-machine); }
 .agent-detail .composer-actions > button:disabled { opacity: 0.45; }
-.composer-actions > button[hidden], .saved-prompts-menu[hidden] { display: none; }
-.saved-prompts-menu { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 6; display: flex; flex-direction: column; width: min(320px, 90vw); max-height: 50vh; overflow: auto; padding: 6px; border: 1px solid var(--color-hairline); border-radius: 14px; background: var(--color-surface); }
-:is(.agent-detail, .gcard) .saved-prompts-menu button { padding: 12px; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:is(.agent-detail, .gcard) .saved-prompts-menu button:hover { background: var(--color-surface-raised); }
-.saved-prompts-menu hr { width: 100%; border: 0; border-top: 1px solid var(--color-hairline); }
-.save-prompt-sheet { width: min(540px, calc(100vw - 32px)); padding: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 20px; }
-.save-prompt-sheet::backdrop { background: color-mix(in srgb, var(--color-ground-machine) 75%, transparent); }
-.save-prompt-sheet header { position: relative; display: flex; align-items: center; justify-content: center; height: 56px; font: 600 17px var(--font-app); }
-.save-prompt-sheet header button { position: absolute; left: 16px; }
-.save-prompt-sheet form { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
-.save-prompt-sheet label { display: flex; flex-direction: column; gap: 10px; color: var(--color-text-faint); font: 600 11px var(--font-app); letter-spacing: 1px; }
-.save-prompt-sheet input, .save-prompt-sheet textarea { width: 100%; box-sizing: border-box; padding: 14px 16px; border: 1px solid var(--color-hairline); border-radius: 12px; color: var(--color-text); background: var(--color-surface); font: 400 15px var(--font-app); }
-.save-prompt-sheet textarea { resize: vertical; min-height: 90px; font: 400 14px/1.5 var(--font-machine); }
-.save-prompt-sheet button[type="submit"] { margin-top: 6px; }
-.save-prompt-sheet p:empty { display: none; }
+.composer-actions > button[hidden] { display: none; }
 .pane-attachments[hidden] { display: none; }
 .agent-detail .gchip-remove { width: 36px; height: 44px; padding: 0; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); flex: none; }
 .agent-detail .gchip-remove:disabled { opacity: .25; }
@@ -365,11 +354,14 @@
 .chat-plan-heading, .chat-plan-row, .chat-plan-more, .chat-plan-phase,
 .chat-plan-complete, .chat-note-kicker, .chat-note-title,
 .chat-question-title, .chat-question-open { min-height:round(up, 1lh, var(--pixel)); }
-.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:14px; background:var(--color-surface); }
+/* The card (owner 2026-11-30): surface, a real hairline border (not an outline, so the one
+   focus ring stays the only outline) and radius.card, as every card. */
+.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
 .agent-detail .chat-plan-heading, .agent-detail .chat-plan-more, .subagent-sheet .chat-plan-heading, .subagent-sheet .chat-plan-more { display:flex; align-items:center; text-align:left; padding:0; border:0; background:none; color:var(--color-text-faint); }
-.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:600 calc(10.5px * var(--chat-text-scale, 1))/var(--leading-machine) var(--font-machine); letter-spacing:1.2px; }
+/* The heading in the micro-label text role. */
+.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:var(--text-micro-label-weight) calc(var(--text-micro-label-size) * var(--chat-text-scale, 1))/var(--leading-machine) var(--text-micro-label-font); letter-spacing:var(--text-micro-label-tracking); text-transform:var(--text-micro-label-transform); }
 .chat-plan-chevron { display:flex; align-items:center; justify-content:center; width:12px; height:12px; flex:none; }
-.chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; }
+.chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
 .chat-plan-row { display:flex; align-items:flex-start; gap:8px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-plan-marker { display:flex; justify-content:center; flex:none; width:15px; padding-top:3px; }
 .chat-plan-fallback { display:block; width:12px; height:12px; background:currentColor; mask:var(--plan-icon) center/contain no-repeat; }
@@ -394,7 +386,7 @@
 /* ChatAskCard.footer for a guest waiting on the owner (ChatView.swift:1798-1806): a 7 pt waiting dot
    and machine 10.5 semibold, tracking 1.2, in waiting, 10 pt above. */
 .chat-question-waiting { display:flex; align-items:center; gap:8px; margin:10px 0 0; font:600 calc(10.5px * var(--chat-text-scale, 1)) var(--font-machine); letter-spacing:1.2px; color:var(--status-waiting); }
-.chat-question-waiting-dot { width:7px; height:7px; border-radius:50%; background:var(--status-waiting); flex:none; }
+.chat-question-waiting-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); flex:none; }
 .agent-detail .chat-question-terminal, .chat-question-sheet .chat-question-terminal { margin-top:10px; border:0; padding:8px 14px; font:600 14px var(--font-app); color:var(--color-text); background:var(--color-surface-raised); }
 /* ChatAskCard.dismissButton (herdrup #781): the plain capsule on its own line, 8 under the
    card's last control; never a destructive colour; half opacity while a send is out. */
@@ -425,21 +417,29 @@
  * thought; tables and lists as the chat draws them. */
 .chat-markdown.ask-form-context { --markdown-tone: .875; color:var(--color-text-dim); white-space:normal; font-weight:400; }
 .ask-form-options { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
-.chat-question .ask-form-option { box-sizing:border-box; display:flex; flex-direction:column; align-items:stretch; width:100%; min-height:40px; padding:10px 14px; border:0; border-radius:12px; background:var(--color-surface-raised); color:var(--color-text); text-align:left; text-decoration:none; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; cursor:pointer; }
+.chat-question .ask-form-option { box-sizing:border-box; display:flex; align-items:flex-start; gap:var(--space-stack-large); width:100%; min-height:var(--size-control); padding:var(--space-stack-medium) var(--space-stack-large); border:var(--size-hairline) solid transparent; border-radius:var(--radius-selection); background:var(--color-surface-raised); color:var(--color-text); text-align:left; text-decoration:none; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; cursor:pointer; }
+.chat-question .ask-form-option:hover:not(:disabled, .readonly) { background:var(--color-highlight); }
+.ask-form-option-text { display:flex; flex:1; flex-direction:column; min-width:0; }
 .ask-form-option-label { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
-/* Filled, as iPhone's selected row; not the generic pressed-button underline. */
-.chat-question .ask-form-option.selected { background:var(--color-text); color:var(--color-ground); text-decoration:none; }
-.chat-question .ask-form-option.ghost { background:none; outline:1px solid var(--color-hairline); outline-offset:-1px; color:var(--color-text-dim); }
-.chat-question .ask-form-option.readonly { background:none; outline:1px solid var(--color-hairline-quiet); outline-offset:-1px; color:var(--color-text-dim); cursor:default; }
-.chat-question .ask-form-option:disabled { opacity:.6; cursor:default; }
+/* The mark (Radix Checkbox / RadioGroup indicator): a --size-check box, violet with an on-accent
+   check or dot when checked; the row itself stays neutral. */
+.ask-form-mark { box-sizing:border-box; flex:none; display:grid; place-items:center; width:var(--size-check); height:var(--size-check); margin-block:calc((1lh - var(--size-check)) / 2); border:var(--size-hairline) solid var(--color-text-faint); border-radius:var(--radius-badge-square); background:var(--color-surface); color:var(--color-on-accent); }
+.ask-form-mark.radio { border-radius:50%; }
+.ask-form-mark .gi { visibility:hidden; }
+.chat-question .ask-form-option:hover:not(:disabled, [aria-checked="true"]) .ask-form-mark { border-color:var(--color-text-dim); }
+.chat-question .ask-form-option[aria-checked="true"] .ask-form-mark { border-color:var(--color-brand); background:var(--color-brand); }
+.ask-form-option[aria-checked="true"] .ask-form-mark .gi { visibility:visible; }
+.ask-form-option[aria-checked="true"] .ask-form-mark.radio::after { content:""; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-on-accent); }
+.chat-question .ask-form-option.ghost { border-color:var(--color-hairline); background:none; color:var(--color-text-dim); }
+.chat-question .ask-form-option.readonly { border-color:var(--color-hairline-quiet); background:none; color:var(--color-text-dim); cursor:default; }
+.chat-question .ask-form-option:disabled { color:var(--color-text-faint); cursor:default; }
+.chat-question .ask-form-option:disabled .ask-form-mark { border-color:var(--color-hairline); background:var(--color-ground); }
 .ask-form-recommended { margin-top:2px; color:var(--color-text-faint); font:500 calc(12.5px * var(--chat-text-scale, 1))/1.3 var(--font-app); }
-.ask-form-option.selected .ask-form-recommended { color:var(--color-ground); opacity:.55; }
 .ask-form-other { display:flex; flex-direction:column; gap:7px; padding:9px 12px 12px; border-radius:12px; background:var(--color-surface-raised); }
 .chat-question .ask-form-other-caption { align-self:flex-start; padding:0; border:0; background:none; color:var(--color-text-dim); font:500 calc(12.5px * var(--chat-text-scale, 1))/1.3 var(--font-app); }
 button.ask-form-other-caption { cursor:pointer; }
-.chat-question .ask-form-input { display:block; width:100%; box-sizing:border-box; margin:0; padding:7px 10px; border:1px solid var(--color-hairline); border-radius:8px; background:var(--color-ground); color:var(--color-text); font:400 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); resize:none; overflow:hidden; }
+.chat-question .ask-form-input { resize:none; overflow:hidden; }
 .chat-question textarea.ask-form-input[rows="3"] { overflow:auto; resize:vertical; }
-.chat-question .ask-form-input:focus { outline:none; border-color:var(--color-text-dim); }
 .ask-form-problem { margin:8px 0 0; color:var(--color-text-dim); font:400 13px/1.4 var(--font-app); }
 .ask-form-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:34px; margin-top:12px; }
 .chat-question .ask-form-link { display:flex; align-items:center; gap:3px; }
@@ -482,7 +482,6 @@ button.ask-form-other-caption { cursor:pointer; }
 .chat-readable-text code { font-family:var(--font-machine); font-size:max(calc(1em - 2.5px),10px); background:var(--color-surface); }
 .chat-readable-text a { color:var(--status-working); }
 .chat-readable-text strong { font-weight:600; }
-.chat-selection-sheet > .chat-readable-text { padding:16px 17px 24px; overflow:auto; flex:1; min-height:0; }
 /* ChatWorkingDots.swift: three 5 pt Palette.working dots 4 pt apart, 9 pt before
    the intent (or "Working") in app 13 pt textDim; 4 pt leading, 6 pt vertical
    padding. Each dot's opacity is 0.3 + 0.7·max(0, sin(4.5·t − 0.9·i)): a
@@ -546,4 +545,3 @@ button.ask-form-other-caption { cursor:pointer; }
 .chat-suggestion-continued-row { width:min(100%, calc(var(--gram-column, 720px) - 32px)); margin:0 auto 10px; color:var(--color-text-dim); font:400 13px/16px var(--font-app); text-align:center; }
 /* Underlined: the tint alone is not enough to tell the link from the line (1.11:1). */
 .chat-suggestion-continued[href] { color:var(--status-working); text-decoration:underline; text-underline-offset:2px; }
-.chat-suggestion-continued[href]:focus-visible { outline:2px solid var(--color-text-dim); outline-offset:2px; border-radius:4px; }

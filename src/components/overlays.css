@@ -1,0 +1,242 @@
+/* Overlays (overlay.ts, notices.ts): dialog, alert dialog, edge sheet and toast. A floating panel
+   is the raised surface with one hairline and no shadow; the page behind dims under the scrim. The
+   keyboard ring is focus.css's; nothing here draws an outline. */
+
+.overlay-dialog::backdrop,
+.overlay-sheet::backdrop {
+  background: color-mix(in srgb, var(--color-scrim) calc(var(--color-scrim-opacity) * 100%), transparent);
+}
+
+/* Dialog and alert dialog: 420 at most, 16 from the window's sides, 20 inside, the group's
+   corner. Title in the bar-title role, its description dim; the buttons end the footer. */
+.overlay-dialog {
+  box-sizing: border-box;
+  width: min(var(--size-dialog), calc(100% - 2 * var(--space-screen-inset)));
+  max-width: none;
+  max-height: calc(100% - 2 * var(--space-screen-inset));
+  margin: auto;
+  padding: var(--space-row-lead);
+  overflow: auto;
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-group);
+  font-family: var(--font-app);
+}
+.overlay-dialog[open],
+.overlay-dialog-form { display: flex; flex-direction: column; gap: var(--space-stack-large); }
+.overlay-dialog-form { margin: 0; }
+.overlay-dialog .dialog-title {
+  margin: 0;
+  padding-right: var(--size-control);
+  font-family: var(--text-bar-title-font);
+  font-size: var(--text-bar-title-size);
+  font-weight: var(--text-bar-title-weight);
+}
+.overlay-dialog[role="alertdialog"] .dialog-title { padding-right: 0; }
+.overlay-dialog .dialog-desc { margin: 0; color: var(--color-text-dim); font-size: var(--text-pill-detail-size); }
+.overlay-dialog .dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-stack-medium);
+  padding-top: var(--space-stack-small);
+}
+.overlay-dialog .dialog-close { position: absolute; top: var(--space-stack-large); right: var(--space-stack-large); }
+/* The close glyph: an 18 stroke icon in the button's colour. */
+.dialog-close svg,
+.sheet-close svg,
+.toast-close svg {
+  width: var(--size-icon);
+  height: var(--size-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+/* A line of the dialog's own text under its description (an error, a note). */
+.overlay-dialog .dialog-note { margin: 0; color: var(--color-text-dim); font-size: var(--text-pill-detail-size); }
+/* The save-prompt dialog's Prompt field (composer.ts edit): two rows tall at least, it grows by
+   its handle. */
+.save-prompt-dialog textarea.text-input { resize: vertical; min-height: calc(2 * var(--size-disclosure-row)); }
+/* The overlays' X: the control's size, a round quiet target in dim ink; the hover is the neutral
+   highlight. */
+button.dialog-close,
+button.sheet-close,
+button.toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--size-control);
+  height: var(--size-control);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--color-text-dim);
+  background: none;
+}
+button.dialog-close:hover,
+button.sheet-close:hover,
+button.toast-close:hover { color: var(--color-text); background: var(--color-highlight); }
+
+/* Edge sheet: the right edge, the sidebar's least width (its widest for long text), full height.
+   Its head is the top bar's height with the title and the close; the body scrolls. The box runs a
+   hairline past the window on three sides, so only its leading hairline shows. */
+.overlay-sheet {
+  box-sizing: border-box;
+  position: fixed;
+  inset: calc(-1 * var(--size-hairline)) calc(-1 * var(--size-hairline)) calc(-1 * var(--size-hairline)) auto;
+  width: min(calc(var(--size-sidebar-min) + var(--size-hairline)), 100%);
+  max-width: none;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: 0;
+  font-family: var(--font-app);
+}
+.overlay-sheet.overlay-sheet--wide { width: min(calc(var(--size-sidebar-max) + var(--size-hairline)), 100%); }
+.overlay-sheet[open] { display: flex; flex-direction: column; animation: overlay-sheet-in 0.2s ease-out; }
+@keyframes overlay-sheet-in { from { transform: translateX(100%); } }
+.overlay-sheet .sheet-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-stack-medium);
+  min-height: var(--size-top-bar);
+  box-sizing: border-box;
+  padding: 0 var(--space-stack-small) 0 var(--space-row-lead);
+  border-bottom: var(--size-hairline) solid var(--color-hairline-quiet);
+}
+.overlay-sheet .dialog-title {
+  margin: 0;
+  min-width: 0;
+  font-family: var(--text-bar-title-font);
+  font-size: var(--text-bar-title-size);
+  font-weight: var(--text-bar-title-weight);
+}
+.overlay-sheet .sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: var(--space-screen-inset);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-stack-medium);
+}
+.overlay-sheet .sheet-label {
+  margin: 0;
+  padding-left: var(--space-stack-small);
+  color: var(--color-text-faint);
+  font-family: var(--text-micro-label-font);
+  font-size: var(--text-micro-label-size);
+  font-weight: var(--text-micro-label-weight);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* The Gram agents sheet (gram.ts openAgentsSheet): groups of button rows; the chosen row's check
+   mark is the brand's, a disabled row dims. The group doesn't clip, so a row's focus ring shows
+   whole; its end rows round their own corners for the hover fill. */
+.gsheet .gsheet-group {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-raised);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-group);
+}
+.gsheet .gsheet-group > .gsheet-row:first-child { border-top-left-radius: var(--radius-group); border-top-right-radius: var(--radius-group); }
+.gsheet .gsheet-group > .gsheet-row:last-child { border-bottom-left-radius: var(--radius-group); border-bottom-right-radius: var(--radius-group); }
+.gsheet .sheet-label { margin-top: var(--space-stack-small); }
+.gsheet button.gsheet-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-large);
+  width: 100%;
+  min-height: var(--size-disclosure-row);
+  padding: var(--space-stack-small) var(--space-row-trail);
+  border: 0;
+  border-radius: 0;
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: start;
+}
+.gsheet .gsheet-row + .gsheet-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--space-row-trail);
+  right: 0;
+  height: var(--size-hairline);
+  background: var(--color-hairline-quiet);
+}
+.gsheet button.gsheet-row:hover:not(:disabled) { background: var(--color-highlight); }
+.gsheet button.gsheet-row:disabled { opacity: 0.45; cursor: default; }
+.gsheet .gsheet-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-needs-you-avatar);
+  height: var(--size-needs-you-avatar);
+  border-radius: 50%;
+  color: var(--color-text-dim);
+}
+.gsheet .gsheet-row.queue .gsheet-icon { background: var(--color-surface); }
+.gsheet .gsheet-lines { display: flex; flex-direction: column; gap: var(--space-stack-tight); min-width: 0; }
+.gsheet .gsheet-row-title { font-size: var(--text-row-name-size); font-weight: var(--text-row-name-weight); }
+.gsheet .gsheet-row-sub { color: var(--color-text-dim); font-size: var(--text-row-preview-size); }
+.gsheet .gsheet-spacer { flex: 1; }
+.gsheet .gsheet-spin { display: flex; color: var(--color-text-dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay-sheet[open],
+  .toast { animation: none; }
+}
+
+/* Toast: one card per notice, newest last, over the sidebar's foot (style.css .notices). A small
+   status dot, its title and detail, at most one text action and the dismiss (X). */
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-large);
+  margin: 0 var(--space-screen-inset);
+  padding: var(--space-stack-large) var(--space-stack-small) var(--space-stack-large) var(--space-row-trail);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  font-family: var(--font-app);
+  animation: toast-in 0.18s ease-out;
+}
+.toast:last-child { margin-bottom: var(--space-stack-medium); }
+@keyframes toast-in { from { transform: translateY(var(--space-stack-medium)); opacity: 0; } }
+.toast-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--group-idle); }
+.toast-dot[data-tone="working"] { background: var(--status-working); }
+.toast-dot[data-tone="waiting"] { background: var(--status-waiting); }
+.toast-dot[data-tone="done"] { background: var(--status-done); }
+.toast-dot[data-tone="died"] { background: var(--status-died); }
+.toast .ring-spinner { --ring-size: var(--size-status-dot); }
+.toast-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-stack-tight); }
+.toast-title { font-size: var(--text-empty-size); font-weight: var(--text-pill-name-weight); overflow-wrap: anywhere; }
+.toast-desc { color: var(--color-text-dim); font-size: var(--text-pill-detail-size); overflow-wrap: anywhere; }
+/* Its one action is brand-coloured text (proposed/toast.html), not a filled pill. */
+.toast > button.button-text {
+  flex: none;
+  padding: 0 var(--space-stack-small);
+  border: 0;
+  background: none;
+  color: var(--color-brand);
+  font: inherit;
+  font-size: var(--text-empty-size);
+  font-weight: var(--text-pill-name-weight);
+}
+.toast .toast-close { flex: none; width: var(--size-needs-you-avatar); height: var(--size-needs-you-avatar); }
