@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { easeOut, MOTIONS, smooth, spring, springAt, springSettle } from "../src/motion";
+import { easeOut, glide, MOTIONS, smooth, spring, springAt, springSettle } from "../src/motion";
 
 const peak = (response: number, damping: number) => {
   let best = 0;
@@ -42,4 +42,31 @@ test("easeOut draws CSS ease-out from 0 to exactly 1 without going back", () => 
   expect(easeOut(0.5)).toBeCloseTo(0.6847, 3);
   let last = 0;
   for (let x = 0.01; x <= 1; x += 0.01) { expect(easeOut(x)).toBeGreaterThanOrEqual(last); last = easeOut(x); }
+});
+
+// Prompt history's Open draws the chat's window from the prompt and glides it there. The glide
+// passes the chat's top, where checkTop reveals the earlier rows and moves scrollTop by their
+// height to keep the reader's place; the glide used to write its old target on the next frame
+// and end at the top of the chat, the prompt thousands of pixels below (interaction.ts
+// glideChatToRow).
+test("a glide whose target moves down as rows are revealed above it ends at the target", () => {
+  const view = { scrollTop: 800, clientHeight: 700 };
+  let rowTop = 40, earlier = true;
+  const target = () => rowTop - 12;
+  const at = glide(view.scrollTop, target);
+  for (let frame = 0; frame <= 18; frame++) {
+    view.scrollTop = at(frame / 18);
+    // checkTop on the scroll: the top reached, the earlier rows go above with their height.
+    if (earlier && view.scrollTop < 300) { earlier = false; rowTop += 5000; view.scrollTop += 5000; }
+  }
+  expect(earlier).toBe(false);
+  expect(view.scrollTop).toBe(target());
+  expect(rowTop - view.scrollTop).toBe(12);
+});
+
+test("a glide to a target that stays put eases from where it started to the target", () => {
+  const at = glide(800, () => 28);
+  expect(at(0)).toBe(800);
+  expect(at(0.5)).toBeCloseTo(800 - 772 * easeOut(0.5), 6);
+  expect(at(1)).toBe(28);
 });

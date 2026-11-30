@@ -146,6 +146,17 @@ export function easeOut(x: number): number {
   return 3 * (1 - t) * t * t + t * t * t;
 }
 
+/** A scroll glide from `from` to a target that can move while it runs (the chat's glide to a
+ *  row, interaction.ts glideChatToRow): the scroll position at time fraction `progress`. The
+ *  glide keeps its eased share of the distance it started at from where the target is now,
+ *  not where it was, so rows added above the target mid-glide (the chat's checkTop reveals
+ *  earlier rows at the top and moves scrollTop by their height to keep its place) carry the
+ *  glide with them instead of it ending at the target's old offset. */
+export function glide(from: number, target: () => number, curve: (x: number) => number = easeOut): (progress: number) => number {
+  const distance = target() - from;
+  return progress => target() - distance * (1 - curve(progress));
+}
+
 /** Animates `el` from `from` px tall to the height it has now, as SwiftUI animates a view
  *  whose content grew or shrank inside `withAnimation`. */
 export function animateHeight(el: HTMLElement, from: number, name: string) {
