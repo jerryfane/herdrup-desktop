@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import type { ChatRow, Entry } from "../src/interactionModel";
 import type { AgentTopicSuggestionInfo } from "../src/mygo";
-import { carriedText, createLabel, dismissedText, inboxRows, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseAnswered, organiseNote, organiseOver, proposalsHeading, settledLine, settlePlan, suggestionFromEntry, switchStatusText, switchTitle, tickedCount, yieldSettled, type Settled } from "../src/topicSuggestionsModel";
+import { carriedText, createLabel, dismissedText, inboxRows, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseAnswered, organiseNote, organiseOver, proposalsHeading, settledLine, settlePlan, suggestionFromEntry, switchMessage, switchStatusText, switchTitle, tickedCount, yieldSettled, type Settled } from "../src/topicSuggestionsModel";
 
 const entry = (e: Partial<Entry> & { id: string; kind: string }): ChatRow => ({ kind: "entry", id: e.id, entry: { ts_ms: 1, ...e } as Entry });
 const suggestion = (id: string, state: string, extra: Record<string, unknown> = {}) => entry({ kind: "topic_suggestion", id, title: "iPad build times", reason: "40 min", message_ids: ["u1", "r1"], message_count: 12, state, ...extra });
@@ -80,4 +80,15 @@ test("Organise is over when new proposals arrive or its wait runs out, not only 
  expect(organiseOver([], [], t0, t0 + ORGANISE_WAIT_MS)).toBe(true);
  // Before the agent took it, there is no wait to run out.
  expect(organiseOver([], [], Infinity, t0 + 10 * ORGANISE_WAIT_MS)).toBe(false);
+});
+
+test("when_idle and pending Topics switch copy matches herdrup #793", () => {
+ const busyOn = { paneID: "w1:p2", title: "docs", enable: true, busy: true, whenIdleSupported: true };
+ expect(switchMessage(busyOn)).toBe("docs is working. herdr restarts it on the omp build with topics. Its conversation and name stay.\n\nSwitch now: Stops what it's doing");
+ expect(switchStatusText({ kind: "scheduled", request: busyOn })).toBe("Topics will turn on when docs finishes");
+ expect(switchStatusText({ kind: "scheduled", request: { ...busyOn, enable: false } })).toBe("Topics will turn off when docs finishes");
+ const cancel = { paneID: "w1:p2", title: "docs", enable: false, cancelsPending: true };
+ expect(switchStatusText({ kind: "working", request: cancel })).toBe("Cancelling the pending topics switch for docs…");
+ expect(switchStatusText({ kind: "done", request: cancel, changed: false })).toBe("Pending topics switch cancelled for docs.");
+ expect(switchStatusText({ kind: "failed", request: cancel, why: "gone" })).toBe("Couldn't cancel the pending switch: gone");
 });

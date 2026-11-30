@@ -135,9 +135,6 @@ func topicsDeskWith(t *testing.T, withTopics bool, fixture *fakeherdr.Topics) (d
 		}
 	})
 	d.publishTopics = func(u TopicsUpdate) {
-		if u.Topics == nil {
-			u.Topics = []herdrapi.AgentTopicInfo{}
-		}
 		mu.Lock()
 		recorded = append(recorded, u)
 		mu.Unlock()
@@ -666,5 +663,137 @@ func topicFilesDesk(t *testing.T) (d *Desk, g *fakeherdr.Gram, view AgentView, r
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(sent)
+	}
+}
+
+// Per-topic composer scoping: a file attached in Topic A must never leak into
+// Topic B or Inbox when switching views, and stays attached to Topic A.
+func TestTopicAttachmentsAreScopedPerTopicAndInbox(t *testing.T) {
+	d, g, _, recorded := topicFilesDesk(t)
+	ctx := context.Background()
+	// Start cleanly on t1 with its own file (notes.txt was staged in Inbox before scoping).
+	if err := d.PaneSetComposerScope("view", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	fileA := filepath.Join(t.TempDir(), "topic-a.txt")
+	if err := os.WriteFile(fileA, []byte("from topic A"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PaneAttachFiles("view", []string{fileA}); err != nil {
+		t.Fatal(err)
+	}
+	// Switch to t2: t2 has no attachments, so sending in t2 posts zero Grams.
+	if err := d.PaneSetComposerScope("view", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := d.TopicsSend(ctx, "view", "t2", "hello t2"); err != nil || reply.Delivery != "refused" {
+		// First send in topicFilesDesk is refused by the fixture (topic_rejected: busy),
+		// and since t2 has 0 attachments it must not post any Gram at all.
+		t.Fatalf("t2 send: %+v, %v", reply, err)
+	}
+	if msgs := g.Messages(); len(msgs) != 0 {
+		t.Fatalf("t2 send leaked %d Gram(s) from t1", len(msgs))
+	}
+	if got := recorded(); len(got) != 1 || got[0]["message"] != "hello t2" {
+		t.Fatalf("t2 sent %+v; want plain message with no attachment reference", got)
+	}
+	// Switch back to t1: topic-a.txt is still staged and sent with t1's message.
+	if err := d.PaneSetComposerScope("view", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := d.TopicsSend(ctx, "view", "t1", "with file"); err != nil || reply.Delivery != "sent" {
+		t.Fatalf("t1 send: %+v, %v", reply, err)
+	}
+	if msgs := g.Messages(); len(msgs) != 1 {
+		t.Fatalf("t1 send posted %d Gram(s), want 1", len(msgs))
+	}
+	if got := recorded(); len(got) != 2 || !strings.Contains(got[1]["message"], "topic-a.txt") {
+		t.Fatalf("t1 sent %+v; want topic-a.txt attachment", got)
+	}
+}
+
+// #510: a closed Topics view admits no new topicsRead goroutine.
+func TestTopicsReadDoesNotStartOnClosedView(t *testing.T) {
+	var listCalls atomic.Int32
+	fixture := fakeherdr.NewTopics()
+	fixture.ListFail = func() string {
+		listCalls.Add(1)
+		return ""
+	}
+	d, _, _, _ := topicsDeskWith(t, true, fixture)
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.CloseAgentView("view")
+	d.topicsRead(v)
+	time.Sleep(30 * time.Millisecond)
+	v.topics.mu.Lock()
+	reading := v.topics.reading
+	v.topics.mu.Unlock()
+	if reading || listCalls.Load() != 0 {
+		t.Fatalf("closed view admitted topicsRead: reading=%v listCalls=%d", reading, listCalls.Load())
+	}
+}
+
+// start_failed event, seed_too_large copy, and topics_disabled non-retryable behavior.
+func TestTopicsStartFailedSeedTooLargeAndDisabledNonRetry(t *testing.T) {
+	// seed_too_large copy and topics_disabled classification.
+	const wantSeed = "The earlier messages are too long to copy into a new topic. Try again, or start the topic without them."
+	if got := topicsProblem(&bridge.APIError{Code: "seed_too_large"}); got != wantSeed {
+		t.Fatalf("seed_too_large copy %q, want %q", got, wantSeed)
+	}
+	disabledErr := &bridge.APIError{Code: "topics_disabled", Message: "off"}
+	if !topicsNotOffered(disabledErr) {
+		t.Fatal("topics_disabled must be treated as not offered (non-retryable)")
+	}
+	if got := topicSendDelivery(disabledErr); got != "refused" {
+		t.Fatalf("topics_disabled send delivery %q, want refused", got)
+	}
+
+	// start_failed event propagates TopicID, SuggestionID, and Problem.
+	fixture := fakeherdr.NewTopics()
+	fixture.Suggestions = true
+	d, updates, _, subscribed := topicsDeskWith(t, true, fixture)
+	if err := d.TopicsFollow("view", true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-subscribed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Topics subscription never registered")
+	}
+	fixture.EmitStartFailed("w1:p1", "t-bad", "sg1", "seed_too_large")
+	waitFor(t, "start_failed update", func() bool {
+		return slices.ContainsFunc(updates(), func(u TopicsUpdate) bool {
+			return u.StartFailed != nil && u.StartFailed.TopicID == "t-bad" && u.StartFailed.SuggestionID == "sg1" && u.StartFailed.Problem == wantSeed
+		})
+	})
+
+	// topics_disabled on agent.topics.list settles and arms no retry timer.
+	saved := topicsRetry
+	topicsRetry = []time.Duration{20 * time.Millisecond}
+	t.Cleanup(func() { topicsRetry = saved })
+	disabledDesk, disabledUpdates, _, _ := topicsDeskWith(t, true, func() *fakeherdr.Topics {
+		f := fakeherdr.NewTopics()
+		f.ListFail = func() string { return "topics_disabled" }
+		return f
+	}())
+	if err := disabledDesk.TopicsFollowInbox("view", true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "topics_disabled settled", func() bool {
+		u := disabledUpdates()
+		return len(u) > 0 && u[len(u)-1].Loaded && !u[len(u)-1].Offered
+	})
+	v, err := disabledDesk.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.topics.mu.Lock()
+	settled, next := v.topics.settled, v.topics.next
+	v.topics.mu.Unlock()
+	if !settled || next != nil {
+		t.Fatalf("topics_disabled must settle without retry timer: settled=%v next=%v", settled, next)
 	}
 }

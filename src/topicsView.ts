@@ -18,10 +18,15 @@ import { showAnchoredDialog } from "./anchoredDialog";
 import infoIcon from "../third_party/phosphor/web/info.svg?url";
 import tickedIcon from "../third_party/phosphor/web/check-circle-fill.svg?url";
 import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
+import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 
 /** iPad's regular width: the list beside the open topic's chat at this page width and above. */
 export const TOPICS_WIDE_PX = 760;
 const TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
+const TOPIC_TRANSCRIPT_UNSUPPORTED = "This server can't show a topic's conversation.";
+const TOPIC_GONE = "This topic's conversation can't be found.";
+/** Maximum number of TopicChat instances retained across topic switches (LRU-evicted). */
+const MAX_RETAINED_TOPIC_CHATS = 16;
 /** "About topics", word for word as the owner approved it (topics-info proposal 1, 22 Nov). */
 const ABOUT_TOPICS: readonly [string, string][] = [
  ["One subject each", "Topics are separate conversations with the same agent, one per subject (for example “Q4 board pack”). Each keeps its own history, so subjects don’t mix."],
@@ -49,6 +54,8 @@ export interface TopicsHost {
  harness?: string;
  /** Whether the shared pane is currently paused (unavailable to the guest). */
  paused?: () => boolean;
+ /** True when the server's capabilities are known and omit agent_transcript_topic. */
+ topicTranscriptUnsupported?: () => boolean;
  guest: boolean;
  /** The topics the agent's session file holds: the list until the agent answers. */
  topicSessions: readonly TopicSession[];
@@ -127,6 +134,9 @@ export class TopicsPane {
  private readonly seeded: TopicInfo[];
  private selected: string | null = null;
  private chat: TopicChat | null = null;
+ /** Retained TopicChat instances by topic id (LRU-ordered, capped at MAX_RETAINED_TOPIC_CHATS)
+  *  so switching topics avoids blank flicker and preserves scroll position and outgoing sends. */
+ private readonly chats = new Map<string, TopicChat>();
  /** The notice over the list, owned by the newest list action (listNoticeSeq): its own answer
   *  (Create or Not now, Rename), or the lifecycle note of the topic closed or reopened from its row
   *  (that topic's, which its conversation shows too). Organise and opening a row clear it. */
@@ -209,13 +219,16 @@ export class TopicsPane {
 
  dispose() {
   this.disposed = true; this.resize.disconnect(); clearTimeout(this.organiseTimer);
-  this.sheet?.close(); this.chat?.dispose(); this.chat = null;
+  this.sheet?.close();
+  for (const chat of this.chats.values()) chat.dispose();
+  this.chats.clear();
+  this.chat = null;
   if (this.shown) void Desk.topicsFollow(this.host.token, false).catch(() => undefined);
  }
 
- /** Redraws the open topic in place when host availability (e.g. guest pause/resume) changes. */
+ /** Redraws retained topics in place when host availability (e.g. guest pause/resume) changes. */
  refreshLiveness() {
-  if (!this.disposed) this.chat?.refreshLiveness();
+  if (!this.disposed) for (const chat of this.chats.values()) chat.refreshLiveness();
  }
 
  /** The Inbox row's second line: what the agent does in its own conversation. */
@@ -224,16 +237,64 @@ export class TopicsPane {
   this.inbox = activity; this.drawList();
  }
 
+ private dropChat(topicID: string) {
+  const cached = this.chats.get(topicID);
+  if (!cached) return;
+  this.chats.delete(topicID);
+  if (this.chat === cached) this.chat = null;
+  cached.dispose();
+ }
+
  apply(u: TopicsUpdate) {
   if (this.disposed) return;
   // New proposals arrived, or Organise's wait ran out: it has answered.
   if (this.organising && organiseOver(this.update?.suggestions ?? [], u.suggestions ?? [], this.organiseAt, performance.now())) this.endOrganise();
   this.unticked = keptUnticks(this.unticked, u.suggestions ?? []);
+  const prevSelected = this.selected ? this.topics().find(t => t.topic_id === this.selected) : undefined;
   this.update = u;
+  // start_failed: a starting topic ended before its first turn (e.g. seed_too_large). Clear
+  // pendingOpen / deselect the failed topic and return cleanly to Inbox where the suggestion reopens.
+  if (u.startFailed?.topicID) {
+   const failedID = u.startFailed.topicID;
+   const wasWatching = this.pendingOpen === failedID || this.selected === failedID;
+   if (this.pendingOpen === failedID) this.pendingOpen = null;
+   if (this.selected === failedID) this.select(null);
+   this.dropChat(failedID);
+   this.drawList();
+   if (wasWatching) this.host.openInbox();
+   return;
+  }
+  const topics = this.topics();
+  const freshList = u.loaded && u.offered && !u.stale && !u.problem;
+  if (freshList) {
+   const live = new Set(topics.map(t => t.topic_id));
+   for (const id of [...this.chats.keys()]) {
+    if (!live.has(id) && id !== this.selected) this.dropChat(id);
+   }
+   // Disappearance of a 0-turn starting topic (guest with no event stream, or missed start_failed
+   // event): return cleanly to Inbox instead of hanging on "This topic's conversation can't be found."
+   if (this.selected && !live.has(this.selected) && prevSelected?.state === "starting" && prevSelected.turns === 0) {
+    const gone = this.selected;
+    this.select(null);
+    this.dropChat(gone);
+    this.drawList();
+    this.host.openInbox();
+    return;
+   }
+   if (this.pendingOpen && !live.has(this.pendingOpen) && u.requestedMs > this.pendingOpenAt) {
+    this.pendingOpen = null;
+    this.drawList();
+    this.host.openInbox();
+    return;
+   }
+  }
   this.drawList();
-  if (this.pendingOpen && this.topics().some(t => t.topic_id === this.pendingOpen)) { const id = this.pendingOpen; this.pendingOpen = null; this.select(id); }
-  const open = this.selected ? this.topics().find(t => t.topic_id === this.selected) : undefined;
-  if (open && this.chat) { this.chat.setTopic(open); if (u.changed === open.topic_id) this.chat.refresh(); }
+  if (this.pendingOpen && topics.some(t => t.topic_id === this.pendingOpen)) { const id = this.pendingOpen; this.pendingOpen = null; this.select(id); }
+  for (const topic of topics) {
+   const cached = this.chats.get(topic.topic_id);
+   if (cached) cached.setTopic(topic);
+  }
+  if (this.chat && u.changed === this.chat.topicID) this.chat.refresh();
   if (this.wide && !this.chat) this.drawPlaceholder();
  }
 
@@ -244,9 +305,11 @@ export class TopicsPane {
  openTopic(id: string) {
   if (this.topics().some(t => t.topic_id === id)) { this.pendingOpen = null; this.select(id); return; }
   this.pendingOpen = id;
+  this.pendingOpenAt = Date.now();
   void Desk.topicsRefresh(this.host.token).catch(() => undefined);
  }
  private pendingOpen: string | null = null;
+ private pendingOpenAt = 0;
  /** Refresh (the page's button, ⌘R): the list is read again, and the open topic starts over from
   *  its newest page. */
  refresh() {
@@ -289,21 +352,55 @@ export class TopicsPane {
   this.side.replaceChildren(el("p", "topics-placeholder", this.topics().length ? "Choose a topic." : "Start a topic to give the agent a new line of work."));
  }
 
+ private pruneChats() {
+  if (this.chats.size <= MAX_RETAINED_TOPIC_CHATS) return;
+  for (const [id, chat] of this.chats) {
+   if (this.chats.size <= MAX_RETAINED_TOPIC_CHATS) break;
+   if (id === this.selected || chat.hasOutgoing()) continue;
+   this.chats.delete(id);
+   chat.dispose();
+  }
+  for (const [id, chat] of this.chats) {
+   if (this.chats.size <= MAX_RETAINED_TOPIC_CHATS) break;
+   if (id === this.selected) continue;
+   this.chats.delete(id);
+   chat.dispose();
+  }
+ }
+
  private select(id: string | null) {
   if (id === this.selected && (id === null || this.chat)) { this.chat?.focus(); return; }
+  if (this.chat) {
+   this.chat.saveScroll();
+   this.chat.setActive(false);
+   this.chat = null;
+  }
   this.selected = id;
-  this.chat?.dispose(); this.chat = null;
   const topic = id ? this.topics().find(t => t.topic_id === id) : undefined;
   if (topic) {
    const topicID = topic.topic_id;
-   this.chat = new TopicChat(this.host, topic, () => this.showList(), {
-    read: slot => this.notes[slot].get(topicID) ?? null,
-    send: note => this.setNote(topicID, "send", note),
-    lifecycle: item => this.lifecycle(topicID, item, false),
-   });
-   this.chat.setActive(this.shown);
-   this.side.replaceChildren(this.chat.root);
-   this.chat.focus();
+   let chat = this.chats.get(topicID);
+   if (chat) {
+    // Refresh LRU position and sync latest metadata & notes.
+    this.chats.delete(topicID);
+    this.chats.set(topicID, chat);
+    chat.setTopic(topic);
+    chat.drawNote("send", this.notes.send.get(topicID) ?? null);
+    chat.drawNote("lifecycle", this.notes.lifecycle.get(topicID) ?? null);
+   } else {
+    chat = new TopicChat(this.host, topic, () => this.showList(), {
+     read: slot => this.notes[slot].get(topicID) ?? null,
+     send: note => this.setNote(topicID, "send", note),
+     lifecycle: item => this.lifecycle(topicID, item, false),
+    });
+    this.chats.set(topicID, chat);
+    this.pruneChats();
+   }
+   this.chat = chat;
+   this.side.replaceChildren(chat.root);
+   chat.restoreScroll();
+   chat.setActive(this.shown);
+   chat.focus();
   } else {
    this.selected = null;
    if (this.wide) this.drawPlaceholder(); else this.side.replaceChildren();
@@ -315,7 +412,7 @@ export class TopicsPane {
   *  the list's notice is that topic's lifecycle note). */
  private setNote(topicID: string, slot: NoteSlot, note: string | null) {
   if (note) this.notes[slot].set(topicID, note); else this.notes[slot].delete(topicID);
-  if (this.chat?.topicID === topicID) this.chat.drawNote(slot, note);
+  this.chats.get(topicID)?.drawNote(slot, note);
   if (slot === "lifecycle" && this.listNotice && "topicID" in this.listNotice && this.listNotice.topicID === topicID) this.drawNotice();
  }
 
@@ -638,7 +735,9 @@ class TopicChat {
  private readonly hint = el("span", "topic-list-hint", FOLD_HINT);
  private readonly title = el("strong", "topic-chat-title");
  private readonly status = el("span", "topic-chat-status");
+ private readonly messagesWrap = el("div", "topic-messages-wrap");
  private readonly messages = el("div", "chat-transcript topic-transcript");
+ private readonly jumpLatest: HTMLButtonElement;
  /** The topic's handovers its reader unfolded (chatRelay.ts), by entry id. */
  private readonly unfolded = new Set<string>();
  private readonly notice = el("p", "interaction-status topic-notice");
@@ -656,6 +755,10 @@ class TopicChat {
  private followUntil = 0;
  private busy = false;
  private again = false;
+ private savedScrollTop: number | null = null;
+ private savedAtBottom = true;
+ private transcriptUnsupported = false;
+ private refreshedMissingStart = false;
  /** The next live read starts over from the newest page (readLive with no held page), dropping
   *  the topic's history and cursors: Refresh, an older page whose cursor herdr expired, or one
   *  that showed handovers otherwise than the held history (mergeOlder), and a live read that
@@ -716,13 +819,49 @@ class TopicChat {
    stage: message => this.stage(message),
   };
   this.column = new ConversationColumn(this.root, () => this.layout());
-  this.root.append(header, this.notice, this.messages, this.note, this.actionNote, this.composerSlot, ...this.column.handles, this.column.readout);
+  this.jumpLatest = button("", "chat-jump-latest topic-jump-latest", () => {
+   this.messages.scrollTop = this.messages.scrollHeight;
+   this.updateJump();
+  });
+  this.jumpLatest.hidden = true;
+  this.jumpLatest.setAttribute("aria-label", "Jump to latest message");
+  this.jumpLatest.title = "Jump to latest message";
+  if (appleSymbols()) void host.symbol("arrow.down", 18, "medium").then(icon => this.jumpLatest.replaceChildren(icon));
+  else {
+   const icon = el("span", "jump-latest-glyph");
+   icon.style.setProperty("--jump-glyph", `url("${arrowDownIcon}")`);
+   this.jumpLatest.replaceChildren(icon);
+  }
+  this.messages.addEventListener("scroll", () => this.updateJump());
+  this.messagesWrap.append(this.messages, this.jumpLatest);
+  this.root.append(header, this.notice, this.messagesWrap, this.note, this.actionNote, this.composerSlot, ...this.column.handles, this.column.readout);
   this.drawNote("send", notes.read("send"));
   this.drawNote("lifecycle", notes.read("lifecycle"));
   this.setTopic(topic);
   this.messages.append(this.earlier);
   this.resize = new ResizeObserver(() => this.layout());
   this.resize.observe(this.root);
+ }
+
+ private atBottom(): boolean {
+  return this.messages.scrollHeight - this.messages.scrollTop - this.messages.clientHeight <= 8;
+ }
+
+ private updateJump() {
+  this.jumpLatest.hidden = !this.page || this.atBottom();
+ }
+
+ hasOutgoing(): boolean { return this.outgoing.length > 0; }
+
+ saveScroll() {
+  this.savedAtBottom = this.atBottom();
+  this.savedScrollTop = this.messages.scrollTop;
+ }
+
+ restoreScroll() {
+  if (this.savedAtBottom) this.messages.scrollTop = this.messages.scrollHeight;
+  else if (this.savedScrollTop !== null) this.messages.scrollTop = this.savedScrollTop;
+  this.updateJump();
  }
 
  /** The column's width and handles (the composer lays itself out where it sits). */
@@ -800,6 +939,13 @@ class TopicChat {
 
  private async load(older: boolean) {
   if (this.disposed || !this.active || (older && !this.paging)) return;
+  if (this.transcriptUnsupported || this.host.topicTranscriptUnsupported?.()) {
+   this.transcriptUnsupported = true;
+   this.liveNotice = TOPIC_TRANSCRIPT_UNSUPPORTED;
+   this.notice.textContent = TOPIC_TRANSCRIPT_UNSUPPORTED;
+   this.readFailed = true;
+   return;
+  }
   if (this.busy) { if (!older) this.again = true; return; }
   this.busy = true; this.earlier.disabled = true; clearTimeout(this.timer);
   const session = this.page?.session_id;
@@ -808,7 +954,7 @@ class TopicChat {
    // Scroll state is read when the reply is applied, not when the read started: a reader who
    // scrolled up while it was pending stays where they are (#252 review).
    let height = 0, follow = false;
-   const measure = () => { height = this.messages.scrollHeight; follow = this.messages.scrollHeight - this.messages.scrollTop - this.messages.clientHeight <= 8; };
+   const measure = () => { height = this.messages.scrollHeight; follow = this.atBottom(); };
    if (older) {
     const next: TranscriptPage = JSON.parse(await Desk.topicTranscript(this.host.token, this.topic.topic_id, "", this.before!, ""));
     const newest = this.page;
@@ -843,13 +989,23 @@ class TopicChat {
     this.notice.textContent = this.liveNotice;
    }
    this.draw(follow);
-   if (older) this.messages.scrollTop += this.messages.scrollHeight - height;
+   if (older) {
+    this.messages.scrollTop += this.messages.scrollHeight - height;
+    this.updateJump();
+   }
   } catch (error) {
    // herdr expired the older page's cursor: paging stops, and the topic starts over from its
    // newest page.
    if (older && cursorExpired(error)) { this.setPaging(this.before, true); this.again = true; }
    else if (!this.disposed) {
     const text = errorText(error);
+    if (text === TOPIC_TRANSCRIPT_UNSUPPORTED) this.transcriptUnsupported = true;
+    if (!older && text === TOPIC_GONE && this.topic.state === "starting" && this.topic.turns === 0 && !this.refreshedMissingStart) {
+     // A 0-turn starting topic may have failed before its first turn (e.g. seed_too_large);
+     // refresh the list immediately so guests without an event stream return cleanly to Inbox.
+     this.refreshedMissingStart = true;
+     void Desk.topicsRefresh(this.host.token).catch(() => undefined);
+    }
     if (!older) {
      this.liveNotice = text;
      this.notice.textContent = text;
@@ -860,7 +1016,7 @@ class TopicChat {
    }
   } finally {
    this.busy = false; this.earlier.disabled = false;
-   if (!this.disposed && this.active) {
+   if (!this.disposed && this.active && !this.transcriptUnsupported) {
     if (this.again) { this.again = false; void this.load(false); }
     else {
      this.timer = window.setTimeout(() => { void this.load(false); }, chatPollDelay({ guest: this.host.guest, working: topicWorking(this.topic, this.page), sendPending: this.outgoing.length > 0, followUntil: this.followUntil, now: Date.now() }));
@@ -903,5 +1059,6 @@ class TopicChat {
   // The tail's rows stay attached, so the dots' animation runs on across polls.
   placeRows(this.messages, [this.earlier, ...nodes]);
   if (follow) this.messages.scrollTop = this.messages.scrollHeight;
+  this.updateJump();
  }
 }

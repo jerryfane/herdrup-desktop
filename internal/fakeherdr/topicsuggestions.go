@@ -26,6 +26,47 @@ func (t *Topics) TurnOff(targets ...string) {
 	}
 }
 
+// SetBusy marks targets as busy (working) so agent.topics.set_enabled with
+// when_idle schedules a pending switch instead of restarting immediately.
+func (t *Topics) SetBusy(target string, busy bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if busy {
+		t.busy[target] = true
+	} else {
+		delete(t.busy, target)
+	}
+}
+
+// EmitStartFailed drops a starting topic (if present) and emits an
+// agent_topics_changed event with reason start_failed.
+func (t *Topics) EmitStartFailed(target, topicID, suggestionID, code string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if a := t.agents[target]; a != nil {
+		delete(a.topics, topicID)
+		a.order = slices.DeleteFunc(a.order, func(id string) bool { return id == topicID })
+	}
+	t.seq++
+	data := map[string]any{
+		"type": "agent_topics_changed", "pane_id": target, "workspace_id": "w1",
+		"topic_id": topicID, "reason": "start_failed",
+	}
+	if suggestionID != "" {
+		data["suggestion_id"] = suggestionID
+	}
+	if code != "" {
+		data["code"] = code
+	}
+	line, _ := json.Marshal(map[string]any{"seq": t.seq, "event": "agent_topics_changed", "data": data})
+	for c := range t.subs {
+		select {
+		case c <- line:
+		default:
+		}
+	}
+}
+
 // WithoutSuggestions makes targets omp agents whose omp has topics but no
 // suggestions: their list carries no `suggestions` and the suggestion
 // methods answer topics_unsupported.
@@ -96,6 +137,9 @@ func (t *Topics) withTopicsEnabled(value any) any {
 		if agent, ok := a.(map[string]any); ok && agent["agent"] == "omp" {
 			pane, _ := agent["pane_id"].(string)
 			agent["topics_enabled"] = !t.off[pane]
+			if _, ok := t.pending[pane]; ok {
+				agent["topics_switch_pending"] = true
+			}
 		}
 	}
 	if agents, ok := m["agents"].([]any); ok {
@@ -191,6 +235,7 @@ func (t *Topics) handleSuggestions(method string, raw json.RawMessage) (any, *AP
 	var p struct {
 		Target       string `json:"target"`
 		Enabled      *bool  `json:"enabled"`
+		WhenIdle     *bool  `json:"when_idle"`
 		SuggestionID string `json:"suggestion_id"`
 		// The guest a herdr guest gate acts for (omp's `by`).
 		ActingGuest string `json:"acting_guest"`
@@ -199,7 +244,7 @@ func (t *Topics) handleSuggestions(method string, raw json.RawMessage) (any, *AP
 		return nil, &APIError{Code: "invalid_params", Message: err.Error()}, true
 	}
 	if method == "agent.topics.set_enabled" {
-		return t.setEnabled(p.Target, p.Enabled)
+		return t.setEnabled(p.Target, p.Enabled, p.WhenIdle != nil && *p.WhenIdle)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -273,27 +318,42 @@ func (t *Topics) handleSuggestions(method string, raw json.RawMessage) (any, *AP
 }
 
 // setEnabled is agent.topics.set_enabled: the agent restarts (SwitchDelay)
-// on or off the topics build, unless it already runs that way.
-func (t *Topics) setEnabled(target string, enabled *bool) (any, *APIError, bool) {
+// on or off the topics build, unless it already runs that way. When whenIdle
+// is set on a busy agent (and !NoWhenIdle), it schedules a pending switch
+// instead of restarting now; asking for the state the agent already runs
+// cancels any pending switch.
+func (t *Topics) setEnabled(target string, enabled *bool, whenIdle bool) (any, *APIError, bool) {
 	if target == "" || enabled == nil {
 		return nil, &APIError{Code: "invalid_params", Message: "target and enabled are required"}, true
 	}
 	t.mu.Lock()
-	changed := t.off[target] == *enabled
-	t.mu.Unlock()
-	if changed {
-		time.Sleep(t.SwitchDelay)
-		t.mu.Lock()
-		if *enabled {
-			delete(t.off, target)
-		} else {
-			t.off[target] = true
-		}
+	current := !t.off[target]
+	changed := current != *enabled
+	if !changed {
+		delete(t.pending, target)
 		t.mu.Unlock()
-		if t.OnSwitch != nil {
-			t.OnSwitch()
-		}
+		return map[string]any{"type": "agent_topics_switched", "changed": false, "topics_enabled": current,
+			"agent": map[string]any{"pane_id": target, "agent": "omp", "topics_enabled": current}}, nil, true
 	}
-	return map[string]any{"type": "agent_topics_switched", "changed": changed, "topics_enabled": *enabled,
+	if whenIdle && !t.NoWhenIdle && t.busy[target] {
+		t.pending[target] = *enabled
+		t.mu.Unlock()
+		return map[string]any{"type": "agent_topics_switched", "changed": false, "scheduled": true, "topics_enabled": current,
+			"agent": map[string]any{"pane_id": target, "agent": "omp", "topics_enabled": current, "topics_switch_pending": true}}, nil, true
+	}
+	delete(t.pending, target)
+	t.mu.Unlock()
+	time.Sleep(t.SwitchDelay)
+	t.mu.Lock()
+	if *enabled {
+		delete(t.off, target)
+	} else {
+		t.off[target] = true
+	}
+	t.mu.Unlock()
+	if t.OnSwitch != nil {
+		t.OnSwitch()
+	}
+	return map[string]any{"type": "agent_topics_switched", "changed": true, "topics_enabled": *enabled,
 		"agent": map[string]any{"pane_id": target, "agent": "omp", "topics_enabled": *enabled}}, nil, true
 }

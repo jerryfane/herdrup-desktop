@@ -168,6 +168,12 @@ export interface AgentAction {
   target?: AgentActionTarget;
   /** Enable is the topics switch's request: true turns topics on. */
   enable?: boolean;
+  /** Busy: the agent was working or blocked when the Topics switch was chosen. */
+  busy?: boolean;
+  /** WhenIdleSupported: the server honours when_idle (agent_topics_switch_when_idle). */
+  whenIdleSupported?: boolean;
+  /** CancelsPending: "Cancel pending switch" — Enable is the agent's current state. */
+  cancelsPending?: boolean;
 }
 
 export interface AgentActionAccount {
@@ -278,6 +284,11 @@ export interface AgentView {
    * (capabilities.agent_transcript && capabilities.transcript_agy).
    */
   transcriptAgy?: boolean;
+  /**
+   * TopicTranscriptUnsupported: the host's capabilities are known and do
+   * not advertise agent_transcript_topic, so topic conversations are unavailable.
+   */
+  topicTranscriptUnsupported?: boolean;
   /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
@@ -742,6 +753,7 @@ export interface GuestChat {
   available: boolean;
   ownerOrigin: boolean;
   transcriptAgy?: boolean;
+  topicTranscriptUnsupported?: boolean;
 }
 
 export interface GuestConnection {
@@ -1138,6 +1150,7 @@ export interface PaneAction {
 
 export interface PaneAttachments {
   token: string;
+  scope: string;
   files: GramAttachment[];
   note: string;
 }
@@ -1691,15 +1704,6 @@ export interface TopicSession {
 }
 
 /**
- * TopicsSwitched is how the owner's Topics switch ended: Changed is false
- * when the agent already ran that way, and then nothing was restarted.
- */
-export interface TopicsSwitched {
-  changed: boolean;
-  topicsEnabled: boolean;
-}
-
-/**
  * TopicsUpdate is the page's Topics state for one view: the list, ordered
  * as the Topics view lists it, or why the newest read failed (the last list
  * stays on screen: every failure but topics_unsupported keeps it). Offered
@@ -1716,7 +1720,28 @@ export interface TopicsSwitched {
  * offers Organise. RequestedMs is when the read behind this list was asked
  * for (Unix ms): a list asked for after a reader's Start or Not now went
  * through is the server's word on that suggestion.
+ * TopicsStartFailed reports a topic that ended before its first turn
+ * (`agent.topics.changed` reason `start_failed`): the page clears pendingOpen
+ * and returns cleanly to Inbox where the suggestion reopens.
  */
+export interface TopicsStartFailed {
+  topicID: string;
+  suggestionID?: string;
+  problem?: string;
+}
+
+/**
+ * TopicsSwitched is how the owner's Topics switch ended: Changed is false
+ * when the agent already ran that way, and then nothing was restarted.
+ * Scheduled is true when a when_idle switch waits for a busy agent's next
+ * idle transition (herdr #493).
+ */
+export interface TopicsSwitched {
+  changed: boolean;
+  topicsEnabled: boolean;
+  scheduled?: boolean;
+}
+
 export interface TopicsUpdate {
   token: string;
   topics: AgentTopicInfo[];
@@ -1725,6 +1750,7 @@ export interface TopicsUpdate {
   stale?: boolean;
   problem?: string;
   changed?: string;
+  startFailed?: TopicsStartFailed;
   suggestions: AgentTopicSuggestionInfo[];
   suggestionsServed: boolean;
   requestedMs: number;
@@ -2609,6 +2635,14 @@ export const Desk = {
     return call("Desk.PaneRetryAttachment", token, path);
   },
   /**
+   * PaneSetComposerScope switches which conversation ("" for Inbox, or a
+   * topicID) the pane composer attaches files to, and publishes that scope's
+   * currently staged files.
+   */
+  paneSetComposerScope(token: string, scope: string): Promise<void> {
+    return call("Desk.PaneSetComposerScope", token, scope);
+  },
+  /**
    * Peers lists the federation peers among the current board's agents,
    * sorted by alias; none before the first list. Saved machines match them
    * by profile id; the rest are peers with no saved machine.
@@ -3029,6 +3063,15 @@ export const Desk = {
     return call("Desk.TopicsAvailable", token);
   },
   /**
+   * TopicsCancelPendingSwitch cancels a pending when_idle Topics switch by
+   * asking herdr for the state the agent currently runs (herdr #493:
+   * agent.topics.set_enabled with the current enabled state drops the pending
+   * switch without restarting).
+   */
+  topicsCancelPendingSwitch(paneID: string, currentEnabled: boolean): Promise<TopicsSwitched> {
+    return call("Desk.TopicsCancelPendingSwitch", paneID, currentEnabled);
+  },
+  /**
    * TopicsClose, TopicsReopen and TopicsRename change one topic, then read
    * the list again.
    */
@@ -3095,12 +3138,14 @@ export const Desk = {
   },
   /**
    * TopicsSetEnabled is the owner's Topics switch for one omp agent
-   * (agent.topics.set_enabled, herdr #489): herdr restarts it on the omp build
-   * with topics, or back on the standard one; its conversation and name stay.
+   * (agent.topics.set_enabled, herdr #489, #493): herdr restarts it on the omp
+   * build with topics, or back on the standard one; its conversation and name
+   * stay. When whenIdle is true on a server with agent_topics_switch_when_idle,
+   * a busy agent keeps its turn and switches at its next idle transition.
    * A refusal reads as the iPhone app words it (TopicsSwitchStatus.describe).
    */
-  topicsSetEnabled(paneID: string, enabled: boolean): Promise<TopicsSwitched> {
-    return call("Desk.TopicsSetEnabled", paneID, enabled);
+  topicsSetEnabled(paneID: string, enabled: boolean, whenIdle: boolean): Promise<TopicsSwitched> {
+    return call("Desk.TopicsSetEnabled", paneID, enabled, whenIdle);
   },
   /**
    * TopicsSettleSuggestions is the proposals bar (TopicsModel.settleProposals):

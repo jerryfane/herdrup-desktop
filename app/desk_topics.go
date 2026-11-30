@@ -70,6 +70,15 @@ var topicsRetry = func() []time.Duration {
 // offers Organise. RequestedMs is when the read behind this list was asked
 // for (Unix ms): a list asked for after a reader's Start or Not now went
 // through is the server's word on that suggestion.
+// TopicsStartFailed reports a topic that ended before its first turn
+// (`agent.topics.changed` reason `start_failed`): the page clears pendingOpen
+// and returns cleanly to Inbox where the suggestion reopens.
+type TopicsStartFailed struct {
+	TopicID      string `json:"topicID"`
+	SuggestionID string `json:"suggestionID,omitempty"`
+	Problem      string `json:"problem,omitempty"`
+}
+
 type TopicsUpdate struct {
 	Token             string                              `json:"token"`
 	Topics            []herdrapi.AgentTopicInfo           `json:"topics"`
@@ -78,6 +87,7 @@ type TopicsUpdate struct {
 	Stale             bool                                `json:"stale,omitempty"`
 	Problem           string                              `json:"problem,omitempty"`
 	Changed           string                              `json:"changed,omitempty"`
+	StartFailed       *TopicsStartFailed                  `json:"startFailed,omitempty"`
 	Suggestions       []herdrapi.AgentTopicSuggestionInfo `json:"suggestions"`
 	SuggestionsServed bool                                `json:"suggestionsServed"`
 	RequestedMs       int64                               `json:"requestedMs"`
@@ -90,6 +100,10 @@ var TopicsChanged = mygo.NewEvent[TopicsUpdate]("topics:changed")
 // test gives the Desk its own.
 func broadcastTopics(u TopicsUpdate) {
 	TopicsChanged.Broadcast(withLists(u))
+}
+
+func (d *Desk) emitTopics(u TopicsUpdate) {
+	d.publishTopics(withLists(u))
 }
 
 func withLists(u TopicsUpdate) TopicsUpdate {
@@ -313,7 +327,19 @@ func (d *Desk) followTopics(ctx context.Context, v *interaction) {
 		}
 		// reason "listed" (herdr #520) names no topic: herdr's list
 		// changed, so the read is all it asks for.
-		if change.TopicID != "" {
+		// reason "start_failed": the topic ended before its first turn
+		// (e.g. seed_too_large); tell the page so it returns cleanly to Inbox.
+		if change.Reason == herdrapi.AgentTopicChangeReasonStartFailed && change.TopicID != "" {
+			problem := ""
+			if change.Code != nil && *change.Code != "" {
+				problem = topicsProblem(&bridge.APIError{Code: *change.Code})
+			}
+			d.topicsStartFailed(v, TopicsStartFailed{
+				TopicID:      change.TopicID,
+				SuggestionID: deref(change.SuggestionID),
+				Problem:      problem,
+			})
+		} else if change.TopicID != "" {
 			d.topicsChangedTopic(v, change.TopicID)
 		}
 		d.topicsRead(v)
@@ -346,15 +372,33 @@ func (d *Desk) topicsChangedTopic(v *interaction, topicID string) {
 	t.mu.Lock()
 	u := t.last
 	t.mu.Unlock()
-	u.Token, u.Changed = v.Token, topicID
-	d.publishTopics(u)
+	u.Token, u.Changed, u.StartFailed = v.Token, topicID, nil
+	d.emitTopics(u)
+}
+
+// topicsStartFailed tells the page a starting topic failed before its first
+// turn (agent_topics_changed reason start_failed).
+func (d *Desk) topicsStartFailed(v *interaction, failed TopicsStartFailed) {
+	t := &v.topics
+	t.mu.Lock()
+	u := t.last
+	t.mu.Unlock()
+	u.Token, u.Changed, u.StartFailed = v.Token, "", &failed
+	d.emitTopics(u)
 }
 
 // topicsRead reads the list once (or once more after the read in flight)
-// and publishes it.
+// and publishes it. A closed view admits no new read goroutine (#510).
 func (d *Desk) topicsRead(v *interaction) {
+	if v.ctx.Err() != nil {
+		return
+	}
 	t := &v.topics
 	t.mu.Lock()
+	if v.ctx.Err() != nil {
+		t.mu.Unlock()
+		return
+	}
 	if t.reading {
 		t.again = true
 		t.mu.Unlock()
@@ -392,7 +436,7 @@ func (d *Desk) topicsReadOnce(v *interaction) {
 	t := &v.topics
 	t.mu.Lock()
 	u := t.last
-	u.Token, u.Loaded, u.Changed = v.Token, true, ""
+	u.Token, u.Loaded, u.Changed, u.StartFailed = v.Token, true, "", nil
 	switch {
 	case err == nil && list.AsOfUnixMs != 0 && list.AsOfUnixMs < t.asOf:
 		// An answer older than the list shown (a cache behind the
@@ -425,7 +469,7 @@ func (d *Desk) topicsReadOnce(v *interaction) {
 	}
 	t.last = u
 	t.mu.Unlock()
-	d.publishTopics(u)
+	d.emitTopics(u)
 	// Suggestions served or not: the open Inbox follows the list or stops.
 	d.topicsWatch(v)
 }
@@ -463,16 +507,17 @@ func orderedTopics(topics []herdrapi.AgentTopicInfo) []herdrapi.AgentTopicInfo {
 	return out
 }
 
-// topicsNotOffered: the agent answered it has no topics. agent_not_found is
-// not that answer (an agent herdr briefly can't resolve, as while it
-// starts a topic): it keeps the list, as every other failure does.
+// topicsNotOffered: the agent answered it has no topics (or topics are
+// disabled for it, which is non-retryable). agent_not_found is not that answer
+// (an agent herdr briefly can't resolve, as while it starts a topic): it keeps
+// the list, as every other failure does.
 func topicsNotOffered(err error) bool {
 	var unsupported *engine.ErrUnsupported
 	if errors.As(err, &unsupported) {
 		return true
 	}
 	var api *bridge.APIError
-	return errors.As(err, &api) && api.Code == "topics_unsupported"
+	return errors.As(err, &api) && (api.Code == "topics_unsupported" || api.Code == "topics_disabled")
 }
 
 // topicsProblem says why a topics call failed, in the words the iPhone app
@@ -511,6 +556,8 @@ func topicsProblem(err error) string {
 		return "Topics are off for this agent."
 	case "invalid_message_ids":
 		return "The agent's picked messages are no longer in its conversation."
+	case "seed_too_large":
+		return "The earlier messages are too long to copy into a new topic. Try again, or start the topic without them."
 	}
 	return "Couldn't reach the agent."
 }
@@ -578,7 +625,7 @@ func topicSendDelivery(err error) string {
 		return "unconfirmed"
 	}
 	switch api.Code {
-	case "topics_unreachable", "topic_rejected", "topic_not_found", "agent_not_found", "topics_unsupported", "invalid_params":
+	case "topics_unreachable", "topic_rejected", "topic_not_found", "agent_not_found", "topics_unsupported", "topics_disabled", "invalid_params":
 		return "refused"
 	}
 	return "unconfirmed"
@@ -594,7 +641,8 @@ func (d *Desk) TopicsSend(ctx context.Context, token, topicID, text string) (Top
 		return TopicSendReply{}, err
 	}
 	text = strings.TrimSpace(text)
-	attached := len(v.composer.Snapshot().Chips) > 0
+	composer := d.topicComposer(v, topicID)
+	attached := composer != nil && len(composer.Snapshot().Chips) > 0
 	if text == "" && !attached {
 		return TopicSendReply{}, errors.New("prompt is empty")
 	}
@@ -613,7 +661,7 @@ func (d *Desk) TopicsSend(ctx context.Context, token, topicID, text string) (Top
 	}
 	defer v.sendMu.Unlock()
 	var reply TopicSendReply
-	_, err = d.sendAttached(ctx, v, text, func(prompt string) (string, error) {
+	_, err = d.sendAttachedWith(ctx, v, composer, text, func(prompt string) (string, error) {
 		reply = d.topicSend(ctx, v, topicID, prompt)
 		if reply.Delivery == "refused" {
 			return "", errors.New(reply.Problem)
@@ -758,27 +806,46 @@ func (d *Desk) TopicsSettleSuggestions(ctx context.Context, token string, accept
 
 // TopicsSwitched is how the owner's Topics switch ended: Changed is false
 // when the agent already ran that way, and then nothing was restarted.
+// Scheduled is true when a when_idle switch waits for a busy agent's next
+// idle transition (herdr #493).
 type TopicsSwitched struct {
 	Changed       bool `json:"changed"`
 	TopicsEnabled bool `json:"topicsEnabled"`
+	Scheduled     bool `json:"scheduled,omitempty"`
 }
 
 // TopicsSetEnabled is the owner's Topics switch for one omp agent
-// (agent.topics.set_enabled, herdr #489): herdr restarts it on the omp build
-// with topics, or back on the standard one; its conversation and name stay.
+// (agent.topics.set_enabled, herdr #489, #493): herdr restarts it on the omp
+// build with topics, or back on the standard one; its conversation and name
+// stay. When whenIdle is true on a server with agent_topics_switch_when_idle,
+// a busy agent keeps its turn and switches at its next idle transition.
 // A refusal reads as the iPhone app words it (TopicsSwitchStatus.describe).
-func (d *Desk) TopicsSetEnabled(ctx context.Context, paneID string, enabled bool) (TopicsSwitched, error) {
+func (d *Desk) TopicsSetEnabled(ctx context.Context, paneID string, enabled bool, whenIdle bool) (TopicsSwitched, error) {
 	client, _, lifetime, err := d.agentLink(paneID)
 	if err != nil {
 		return TopicsSwitched{}, err
 	}
 	ctx, cancel := viewRequest(ctx, lifetime)
 	defer cancel()
-	switched, err := client.AgentTopicsSetEnabled(ctx, herdrapi.AgentTopicsSetEnabledParams{Target: paneID, Enabled: enabled})
+	p := herdrapi.AgentTopicsSetEnabledParams{Target: paneID, Enabled: enabled}
+	if whenIdle {
+		if ok, _ := client.Supports(ctx, herdrapi.CapabilityAgentTopicsSwitchWhenIdle); ok {
+			p.WhenIdle = new(true)
+		}
+	}
+	switched, err := client.AgentTopicsSetEnabled(ctx, p)
 	if err != nil {
 		return TopicsSwitched{}, errors.New(topicsSwitchProblem(err))
 	}
-	return TopicsSwitched{Changed: switched.Changed, TopicsEnabled: switched.TopicsEnabled}, nil
+	return TopicsSwitched{Changed: switched.Changed, TopicsEnabled: switched.TopicsEnabled, Scheduled: switched.Scheduled}, nil
+}
+
+// TopicsCancelPendingSwitch cancels a pending when_idle Topics switch by
+// asking herdr for the state the agent currently runs (herdr #493:
+// agent.topics.set_enabled with the current enabled state drops the pending
+// switch without restarting).
+func (d *Desk) TopicsCancelPendingSwitch(ctx context.Context, paneID string, currentEnabled bool) (TopicsSwitched, error) {
+	return d.TopicsSetEnabled(ctx, paneID, currentEnabled, false)
 }
 
 // topicsSwitchProblem completes "Couldn't turn on topics: …"; agent.restart's

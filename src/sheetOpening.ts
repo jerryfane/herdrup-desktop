@@ -53,7 +53,7 @@ export interface SheetOpening {
   renameAgent(name: string): Promise<string>;
   restartAgent(accountID: string): Promise<void>;
   setAgentAvatar(c: AvatarChoice): Promise<void>;
-  topicsSetEnabled(enabled: boolean): Promise<TopicsSwitched>;
+  topicsSetEnabled(enabled: boolean, whenIdle?: boolean): Promise<TopicsSwitched>;
   transferAccounts(): Promise<string>;
   transferAgentInfo(terminalID: string): Promise<string>;
   prepareSessionTransfer(to: string, accountID: string): Promise<string>;
@@ -71,7 +71,7 @@ const desktop: SheetOpenings = {
     renameAgent: (name) => desk.renameAgent(paneID, name),
     restartAgent: (accountID) => desk.restartAgent(paneID, accountID),
     setAgentAvatar: (c) => desk.setAgentAvatar(paneID, c),
-    topicsSetEnabled: (enabled) => desk.topicsSetEnabled(paneID, enabled),
+    topicsSetEnabled: (enabled, whenIdle = false) => desk.topicsSetEnabled(paneID, enabled, whenIdle),
     transferAccounts: () => desk.transferAccounts(),
     transferAgentInfo: (terminalID) => desk.transferAgentInfo(paneID, terminalID),
     prepareSessionTransfer: (to, accountID) => desk.prepareSessionTransfer(paneID, to, accountID),

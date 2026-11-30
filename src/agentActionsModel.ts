@@ -205,15 +205,26 @@ export async function confirmedStep(opening: SheetOpening, confirm: () => Promis
   } finally { opening.release(); }
 }
 
-/** The Topics switch (herdrup #788 TopicsSwitch.swift) once its request arrived: confirmed, the
- * banner says it is restarting, then what came of it; cancelled, the banner is left as it was, for
- * the opening whose restart is still on its way. */
-export async function topicsSwitch(opening: SheetOpening, request: SwitchRequest, confirm: () => Promise<boolean>,
+/** Choice from the Topics switch confirmation: wait until idle, switch now, or cancel.
+ *  A boolean stays accepted for callers/tests without busy choices (true = proceed, false = cancel). */
+export type TopicsSwitchChoice = boolean | "when_idle" | "now" | "cancel";
+
+/** The Topics switch (herdrup #788, #793 TopicsSwitch.swift) once its request arrived: confirmed, the
+ * banner says it is restarting (or cancelling a pending switch), then what came of it; cancelled,
+ * the banner is left as it was, for the opening whose restart is still on its way. */
+export async function topicsSwitch(opening: SheetOpening, request: SwitchRequest, confirm: () => Promise<TopicsSwitchChoice>,
   show: (status: SwitchStatus) => void): Promise<void> {
-  await confirmedStep(opening, confirm, async () => {
+  let whenIdle = false;
+  await confirmedStep(opening, async () => {
+    if (request.cancelsPending) { whenIdle = false; return true; }
+    const choice = await confirm();
+    if (choice === false || choice === "cancel") return false;
+    whenIdle = choice === "now" ? false : choice === "when_idle" ? true : (!request.busy || !!request.whenIdleSupported);
+    return true;
+  }, async () => {
     show({ kind: "working", request });
-    const result = await opening.topicsSetEnabled(request.enable);
-    show({ kind: "done", request, changed: result.changed });
+    const result = await opening.topicsSetEnabled(request.enable, whenIdle);
+    show(result.scheduled ? { kind: "scheduled", request } : { kind: "done", request, changed: result.changed });
   }, why => show({ kind: "failed", request, why }));
 }
 

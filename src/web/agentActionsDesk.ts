@@ -37,6 +37,7 @@ type DeskFns = typeof GoDesk;
 /** An agent.list entry with the fields the row menu reads beyond the board's. */
 export type ActionAgent = AgentInfo & {
  topics_enabled?: boolean | null;
+ topics_switch_pending?: boolean | null;
  session_transfer?: { phase: string; source: string; target: string } | null;
 };
 
@@ -138,7 +139,14 @@ export function agentRowMenu(input: RowMenuInput, writes: boolean): MenuItem[] {
  out.push({ label: "Restart agent", action: action("restart") });
  const enabled = a.topics_enabled;
  if (typeof enabled === "boolean" && supported(caps, "agent_topics_switch") && ompHarness(a.agent ?? "")) {
-  out.push({ label: enabled ? "Turn off topics" : "Turn on topics", action: { ...action("topics"), enable: !enabled } });
+  const whenIdle = supported(caps, "agent_topics_switch_when_idle");
+  if (whenIdle && a.topics_switch_pending === true) {
+   out.push({ label: "Topics switch pending", disabled: true });
+   out.push({ label: "Cancel pending switch", action: { ...action("topics"), enable: enabled, cancelsPending: true } });
+  } else {
+   const busy = a.agent_status === "working" || a.agent_status === "blocked";
+   out.push({ label: enabled ? "Turn off topics" : "Turn on topics", action: { ...action("topics"), enable: !enabled, busy, whenIdleSupported: whenIdle } });
+  }
  }
  const transfer = sessionTransfer(a, caps);
  if (transfer !== null && a.machine_id == null && transfer.targets.length > 0) {
@@ -159,7 +167,7 @@ export function agentRowMenu(input: RowMenuInput, writes: boolean): MenuItem[] {
  }
  if (swap.length > 0) out.push({ label: "Swap subscription", sub: swap });
  out.push({ label: "Archive", action: action("archive") });
- return writes ? out : out.filter((e) => e.action?.kind === "topics" && a.machine_id == null);
+ return writes ? out : out.filter((e) => (e.action?.kind === "topics" || e.label === "Topics switch pending") && a.machine_id == null);
 }
 
 // ---- Carrying them out ----
@@ -303,15 +311,18 @@ class WebOpening implements BrowserOpening {
   });
  }
 
- /** desk_topics.go TopicsSetEnabled: herdr restarts the omp agent with topics on or off. */
- topicsSetEnabled(enabled: boolean): Promise<TopicsSwitched> {
+ /** desk_topics.go TopicsSetEnabled: herdr restarts the omp agent with topics on or off, or schedules
+  *  the switch at its next idle transition when whenIdle is set and supported. */
+ topicsSetEnabled(enabled: boolean, whenIdle = false): Promise<TopicsSwitched> {
   return this.#step("topics", async (link) => {
-   let switched: { changed: boolean; topics_enabled: boolean };
+   let switched: { changed: boolean; topics_enabled: boolean; scheduled?: boolean };
    try {
-    switched = await ownerCall("agent.topics.set_enabled", { target: this.paneID, enabled }, "agent_topics_switched", { capability: "agent_topics_switch", link });
+    const params: Record<string, unknown> = { target: this.paneID, enabled };
+    if (whenIdle && await link.client.supports("agent_topics_switch_when_idle", link.signal)) params.when_idle = true;
+    switched = await ownerCall("agent.topics.set_enabled", params, "agent_topics_switched", { capability: "agent_topics_switch", link });
    } catch (error) { throw new Error(topicsSwitchProblem(error)); }
    link.relist();
-   return { changed: switched.changed, topicsEnabled: switched.topics_enabled };
+   return { changed: switched.changed, topicsEnabled: switched.topics_enabled, ...(switched.scheduled ? { scheduled: true } : {}) };
   });
  }
 
@@ -529,6 +540,18 @@ export const agentActionsDesk = {
 
  stopAgent,
  archiveAgent,
+
+ /** desk_topics.go TopicsCancelPendingSwitch: cancels a pending when_idle switch by asking herdr
+  *  for the agent's current topics_enabled state. */
+ async topicsCancelPendingSwitch(paneID: string, currentEnabled: boolean): Promise<TopicsSwitched> {
+  const link = paneLink(paneID, currentOwnerLink());
+  let switched: { changed: boolean; topics_enabled: boolean; scheduled?: boolean };
+  try {
+   switched = await ownerCall("agent.topics.set_enabled", { target: paneID, enabled: currentEnabled }, "agent_topics_switched", { capability: "agent_topics_switch", link });
+  } catch (error) { throw new Error(topicsSwitchProblem(error)); }
+  link.relist();
+  return { changed: switched.changed, topicsEnabled: switched.topics_enabled, ...(switched.scheduled ? { scheduled: true } : {}) };
+ },
 
  /** desk_agent_actions.go AlertAgentFailure: Go's warning, title and detail apart. */
  async alertAgentFailure(title: string, detail: string): Promise<void> { showWarning(title, detail); },
