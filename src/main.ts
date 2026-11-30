@@ -797,6 +797,8 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ⌘R (Ctrl+R off the Mac) on an agent's page is its Refresh: the app's webview reloads nothing.
+// The key the page takes never reaches the macOS menu bar, whose View > Refresh holds ⌘R for
+// when WKWebView keeps it from the page (events.refreshChosen).
 window.addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() === "r" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && refreshInteraction()) e.preventDefault();
 });

@@ -357,6 +357,25 @@ test("Refresh and ⌘R start the Inbox and an open topic over from their newest 
  expect(startedOver(transcript)).toEqual([true, false, false]);
 });
 
+// ⌘R that WKWebView keeps from the page (its window's first responder elsewhere) reaches the macOS
+// menu bar's View > Refresh, which asks the page for the same Refresh (tray.go menuBar).
+test("the menu bar's Refresh starts the shown Inbox over from its newest page, and does nothing without a page", async () => {
+ const session = { session_id: "s-menu-refresh" };
+ await openPage("chat", topicPage(), topicPage({ ...session, entries: [reply("old", "Projected before the update")] }));
+ const reads: unknown[] = [];
+ answers["Desk.ChatTranscript"] = (_token: unknown, after: unknown) => { reads.push(after); return topicPage({ ...session, after: "a2", entries: [reply("n1", "The newest page")] }); };
+ emit("refresh:chosen", true);
+ await settle();
+ expect(reads).toEqual([""]);
+ expect(startedOver(inboxTranscript())).toEqual([true, false, false]);
+
+ page.closeInteraction();
+ await settle();
+ emit("refresh:chosen", true);
+ await settle();
+ expect(reads).toEqual([""]);
+});
+
 // #565: Refresh and an expired cursor start the Inbox over from its newest page; the question
 // still pending in the same session keeps the answer typed into it, not yet sent, and where its
 // form stands. Another pending question or session drops it.

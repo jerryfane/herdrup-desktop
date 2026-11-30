@@ -96,6 +96,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  guestGramChanged: event("guestGramChanged"),
  // Prompt history is the desktop's (Desk.PromptLog): the page never emits it.
  promptLogChanged: event("promptLogChanged"),
+ // The macOS menu bar's View > Refresh (tray.go menuBar) is the desktop's: the page never emits it.
+ refreshChosen: event("refreshChosen"),
 };
 
 /** Sends payload to every listener of name, in subscription order, as Broadcast does. A listener
