@@ -64,7 +64,7 @@ export async function showPairSheet(req: PairRequestView, machines: readonly Web
  // Machines the user ticked or unticked: a probe that lands later leaves them as they are.
  const touched = new Set<string>();
 
- const dialog = el("dialog", "folder-naming web-access pair-approve");
+ const dialog = el("dialog", "overlay-dialog web-access pair-approve");
  dialog.setAttribute("aria-label", `Pair ${name}`);
  const title = el("h2", "", `Pair ${name}?`);
  const lead = el("p", "web-access-lead");

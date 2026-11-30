@@ -1,10 +1,13 @@
 import type { Access } from "./mygo";
+import { CLOSE_GLYPH } from "./overlay";
 
 /** The window's notices, the Topics switch's (agentActions.ts) and a browser asking to be approved
- *  (webAccess.ts): one region at the window's level, so no pane's hidden or inert state reaches
- *  them, as the minimised sidebar's would (#486). style.css .notices places it: over the
- *  sidebar's foot, above the tab bar, while the sidebar shows; across the window's bottom while
- *  the minimised sidebar's rail or a phone's page covers the sidebar, the detail ending above it.
+ *  (webAccess.ts), as a stack of toasts (showToast; components/overlays.css .toast): one region
+ *  at the window's level, so no pane's hidden or inert state reaches them, as the minimised
+ *  sidebar's would (#486). style.css .notices places it: over the sidebar's foot, above the tab
+ *  bar, while the sidebar shows; across the window's bottom while the minimised sidebar's rail
+ *  or a phone's page covers the sidebar, the detail ending above it. A landmark, "Notifications
+ *  (F8)": F8 takes the focus to the newest toast (Radix Toast's hotkey).
  *
  *  Made with its measure: --foot-notice on the root follows the room the notices take, as the
  *  observer measures the region's content box, as they come, go and rewrap. The sidebar's lists
@@ -15,12 +18,124 @@ export function noticeRegion(): HTMLElement {
   if (!region) {
     region = document.createElement("div");
     region.id = "notices"; region.className = "notices";
+    region.setAttribute("role", "region"); region.setAttribute("aria-label", "Notifications (F8)");
+    region.tabIndex = -1;
     document.body.append(region);
     new ResizeObserver(entries => {
       for (const { contentBoxSize: [box] } of entries) if (box) document.documentElement.style.setProperty("--foot-notice", `${box.blockSize}px`);
     }).observe(region);
+    const stack = region;
+    document.addEventListener("keydown", event => {
+      if (event.key !== "F8") return;
+      event.preventDefault();
+      (stack.children[stack.children.length - 1] as HTMLElement | undefined ?? stack).focus();
+    });
   }
   return region;
+}
+
+/** The status a toast's dot shows; working shows the busy ring. */
+export type ToastTone = "working" | "waiting" | "done" | "died";
+
+export interface ToastOptions {
+  title: string;
+  detail?: string;
+  tone?: ToastTone | null;
+  /** At most one action, as a text button. */
+  action?: { label: string; run(): void };
+  /** Milliseconds it shows unless hovered or focused; null keeps it until dismissed. */
+  duration?: number | null;
+  /** Says it at once (role alert) rather than politely (role status). */
+  urgent?: boolean;
+  className?: string;
+}
+
+export interface Toast {
+  element: HTMLElement;
+  dismiss(): void;
+}
+
+/** The auto-dismissing toasts shown at most; an older one goes as a newer comes. */
+const MAX_TIMED = 3;
+/** The auto-dismissing toasts shown, oldest first. */
+const timedToasts: Toast[] = [];
+
+/** A toast at the end of the stack (Radix Toast): role status (alert when urgent), read whole;
+ *  focusable, Esc dismissing the focused one; its time runs out unless the pointer or the focus
+ *  is on it or the window is hidden, then starts again. */
+export function showToast(o: ToastOptions): Toast {
+  const region = noticeRegion();
+  const toast = document.createElement("div");
+  toast.className = `toast${o.className ? ` ${o.className}` : ""}`;
+  toast.setAttribute("role", o.urgent ? "alert" : "status");
+  toast.setAttribute("aria-atomic", "true");
+  toast.tabIndex = 0;
+  const mark = document.createElement("span");
+  mark.setAttribute("aria-hidden", "true");
+  if (o.tone === "working") mark.className = "ring-spinner";
+  else { mark.className = "toast-dot"; if (o.tone) mark.dataset.tone = o.tone; }
+  const body = document.createElement("div");
+  body.className = "toast-body";
+  const title = document.createElement("span");
+  title.className = "toast-title"; title.textContent = o.title;
+  body.append(title);
+  if (o.detail) {
+    const detail = document.createElement("span");
+    detail.className = "toast-desc"; detail.textContent = o.detail;
+    body.append(detail);
+  }
+  toast.append(mark, body);
+  if (o.action) {
+    // Its run says whether the toast goes (dismiss): some stay until what the action opens shows.
+    const action = document.createElement("button");
+    action.type = "button"; action.className = "button-text"; action.textContent = o.action.label;
+    action.onclick = o.action.run;
+    toast.append(action);
+  }
+  const close = document.createElement("button");
+  close.type = "button"; close.className = "icon-button toast-close";
+  close.setAttribute("aria-label", "Dismiss");
+  close.innerHTML = CLOSE_GLYPH;
+  close.onclick = () => dismiss();
+  toast.append(close);
+
+  const duration = o.duration === undefined ? 5000 : o.duration;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let left = duration ?? 0, since = 0, hovered = false, focused = false;
+  const pause = () => { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= Date.now() - since; };
+  const resume = () => {
+    if (duration === null || timer !== undefined || hovered || focused || document.visibilityState === "hidden" || !toast.isConnected) return;
+    since = Date.now(); timer = setTimeout(dismiss, Math.max(left, 0));
+  };
+  const onVisibility = () => { if (document.visibilityState === "hidden") pause(); else resume(); };
+  function dismiss() {
+    if (!toast.isConnected) return;
+    pause();
+    document.removeEventListener("visibilitychange", onVisibility);
+    const at = timedToasts.indexOf(handle);
+    if (at >= 0) timedToasts.splice(at, 1);
+    const holding = toast.contains(document.activeElement);
+    toast.remove();
+    if (holding) region.focus();
+  }
+  const handle: Toast = { element: toast, dismiss };
+  if (duration !== null) {
+    timedToasts.push(handle);
+    toast.addEventListener("pointerenter", () => { hovered = true; pause(); });
+    toast.addEventListener("pointerleave", () => { hovered = false; resume(); });
+    toast.addEventListener("focusin", () => { focused = true; pause(); });
+    toast.addEventListener("focusout", () => { focused = false; resume(); });
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  toast.addEventListener("keydown", event => {
+    if (event.key === "Escape") { event.preventDefault(); dismiss(); }
+  });
+
+  region.append(toast);
+  resume();
+  // The oldest timed toasts give way to the newest.
+  for (const old of timedToasts.slice(0, Math.max(0, timedToasts.length - MAX_TIMED))) old.dismiss();
+  return handle;
 }
 
 /** What a bound grant's account write says (Access.accountShare, #596). Only "confirmed" says the
@@ -39,10 +154,10 @@ export function accountShareWords(access: Pick<Access, "accountShare" | "account
 /** The words after a share went into the HerdrUp account (frame com-g3). */
 export const accountShareNotice = (agentName: string) => `${agentName} is in your HerdrUp account. Sign in on your other devices to open it there.`;
 
-let accountNotice: HTMLElement | null = null;
+let accountNotice: Toast | null = null;
 /** After an accept its account took (Access.accountShare "confirmed"; accountBound alone isn't
- *  that): one quiet line among the window's notices, with OK, until read. A second accept replaces
- *  the first's. */
+ *  that): a toast among the window's notices, until dismissed. A second accept replaces the
+ *  first's. */
 export function showAccountShareNotice(agentName: string): HTMLElement {
   return showAccountNotice(accountShareNotice(agentName));
 }
@@ -50,17 +165,7 @@ export function showAccountShareNotice(agentName: string): HTMLElement {
 /** The account notice with words of its own: the browser's after an accept it bound, which says
  *  whether the account took the share (web/shares.ts boundNotice). */
 export function showAccountNotice(words: string): HTMLElement {
-  const region = noticeRegion();
-  accountNotice?.remove();
-  const notice = document.createElement("div");
-  notice.className = "account-share-notice"; notice.setAttribute("role", "status");
-  const text = document.createElement("span");
-  text.className = "account-share-notice-text"; text.textContent = words;
-  const ok = document.createElement("button");
-  ok.type = "button"; ok.className = "button-secondary button-compact"; ok.textContent = "OK";
-  ok.onclick = () => notice.remove();
-  notice.append(text, ok);
-  region.prepend(notice);
-  accountNotice = notice;
-  return notice;
+  accountNotice?.dismiss();
+  accountNotice = showToast({ title: words, tone: "done", duration: null, className: "account-share-notice" });
+  return accountNotice.element;
 }

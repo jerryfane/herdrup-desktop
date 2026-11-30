@@ -471,10 +471,10 @@ html, body {
   pointer-events: none;
 }
 .sidebar-foot > * { pointer-events: auto; }
-/* The window's notices (notices.ts): over the sidebar's foot, above the tab bar, on the sidebar's
-   ground; the lists end above them by --foot-notice. Outside the sidebar, so its minimised
-   hidden, inert state doesn't reach them (#486): then they cross the window's bottom beside the
-   rail, and the detail ends above them. */
+/* The window's notices (notices.ts): the toast stack (components/overlays.css .toast) over the
+   sidebar's foot, above the tab bar; the lists end above them by --foot-notice. Outside the
+   sidebar, so its minimised hidden, inert state doesn't reach them (#486): then they cross the
+   window's bottom beside the rail, and the detail ends above them. */
 .notices {
   position: fixed;
   left: var(--sidebar-inset);
@@ -483,15 +483,10 @@ html, body {
   z-index: 5;
   display: flex;
   flex-direction: column;
-  background: var(--color-ground);
+  gap: var(--space-stack-medium);
 }
 .sidebar-minimized > .notices { left: var(--size-rail); right: 0; width: auto; bottom: var(--home-inset); }
 .sidebar-minimized > .detail { bottom: calc(var(--home-inset) + var(--foot-notice, 0px)); }
-/* A share put in the HerdrUp account (notices.ts showAccountShareNotice): one quiet line with OK,
-   as webAccess.css .web-access-notice. */
-.account-share-notice { display: flex; align-items: center; gap: 10px; box-sizing: border-box; padding: 8px 16px 8px 20px; border-top: 1px solid var(--color-hairline-quiet); color: var(--color-text-dim); font: 400 13px/1.4 var(--font-app); }
-.account-share-notice-text { flex: 1; min-width: 0; }
-.account-share-notice button { flex: none; }
 /* Sidebar tab bar: a 62 pt glass capsule at most 320 wide, 14 pt sides. The
    iOS 26 Liquid Glass material has no CSS equivalent; this is its colour over the bare
    sidebar in every 9845ecf reference (#31354e: board, Gram and detail captures alike), and
@@ -729,19 +724,6 @@ code { font-family: var(--font-machine); font-size: 12px; }
   /* AgentAvatarView: glyph (size * 0.45).rounded() = 6 pt at 13.5. */
   font: 700 6px/1 var(--font-app);
 }
-/* The folder-name prompt (herdrup's "New folder" / "Rename folder" alert). */
-dialog.folder-naming {
-  border: none;
-  border-radius: var(--radius-card);
-  background: var(--color-surface-raised);
-  color: var(--color-text);
-  padding: var(--space-stack-large);
-  min-width: 280px;
-}
-dialog.folder-naming::backdrop { background: color-mix(in srgb, var(--color-ground) 60%, transparent); }
-dialog.folder-naming h2 { margin: 0 0 var(--space-stack-medium); font: 600 15px var(--font-app); }
-dialog.folder-naming form { display: flex; flex-direction: column; gap: var(--space-stack-medium); }
-dialog.folder-naming .buttons { display: flex; justify-content: flex-end; gap: var(--space-stack-medium); }
 /* ---- end folders and stars ---- */
 /* ==== Slice: avatars, sessions and card extras (issue #5) ==== */
 

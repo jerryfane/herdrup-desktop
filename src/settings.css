@@ -150,7 +150,7 @@
 .settings-guest-more { flex:none; display:grid; place-items:center; width:36px; height:36px; border:0; border-radius:50%; background:var(--color-surface-raised); color:var(--color-text-dim); cursor:pointer; }
 .settings-guest-more:disabled { opacity:.45; cursor:default; }
 .settings-guest-remove { display:block; width:calc(100% - 32px); margin:20px 16px 0; }
-.settings-guest-confirm-list { margin:12px 0; }
+.settings-guest-confirm-list { margin:0; }
 .settings-guest-confirm-list > .settings-guest-top { padding:10px 14px; }
 .settings-notification-toggle, .settings-notification-choice { box-sizing:border-box; justify-content:space-between; min-height:52px; padding:8px 18px; cursor:pointer; }
 /* "An agent finishes" (HerdrApp.swift finishesRow): its fallback note sits under the title in faint 12. */

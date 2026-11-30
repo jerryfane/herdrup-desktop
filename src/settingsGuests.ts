@@ -5,6 +5,7 @@ import { errorText } from "./errors";
 import { decodeGuestList } from "./guestList";
 import type { Glyph } from "./herdrupAccount";
 import { federatedMachines } from "./shellModel";
+import { dialogShell, footerButton } from "./overlay";
 
 type Machine = { alias: string; label: string };
 type Grant = { terminal_id?: string; agent_name?: string };
@@ -325,16 +326,15 @@ export class GuestSettings {
     document.addEventListener("pointerdown", outside, true); addEventListener("scroll", close, true); addEventListener("resize", close);
     remove.focus();
   }
-  /** A confirmation with one destructive action; listed are what goes (o3). */
+  /** An alert dialog (overlay.ts) with one action, Cancel focused first; listed are what goes (o3). */
   private confirm(title: string, message: string, action: string, listed: HTMLElement[], run: () => void) {
-    this.closeDialogs(); const token = this.token, modal = el("dialog", "folder-naming agent-confirm settings-guest-confirm"); this.modal = modal;
-    const buttons = el("div", "buttons"), cancel = el("button", "button-secondary", "Cancel"), act = el("button", "button-destructive", action);
-    cancel.type = act.type = "button"; cancel.onclick = () => modal.close(); act.onclick = () => { modal.close(); if (token === this.token) run(); };
-    buttons.append(cancel, act);
-    modal.append(el("h2", "", title), el("p", "", message));
-    if (listed.length) { const list = el("div", "settings-group settings-guest-confirm-list"); list.append(...listed); modal.append(list); }
-    modal.append(buttons);
-    modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true }); document.body.append(modal); modal.showModal();
+    this.closeDialogs(); const token = this.token;
+    const shell = dialogShell({ kind: "alertdialog", title, description: message, cls: "settings-guest-confirm" }), modal = shell.dialog; this.modal = modal;
+    const cancel = footerButton("Cancel", "secondary", () => modal.close());
+    shell.footer.append(cancel, footerButton(action, "primary", () => { modal.close(); if (token === this.token) run(); }));
+    if (listed.length) { const list = el("div", "settings-group settings-guest-confirm-list"); list.append(...listed); shell.add(list); }
+    modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true });
+    shell.show({ initial: cancel });
   }
   private confirmRemovePerson(machine: Machine, person: Person) {
     const agents = el("div", "settings-guest-top"), agentLines = el("div", "settings-row-lines");

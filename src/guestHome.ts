@@ -9,6 +9,7 @@ import { grantKey } from "./grantKey";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
+import { dialogShell, footerButton } from "./overlay";
 // The guest's Settings page reuses the owner's Settings styles (its machine card, page body);
 // the browser guest loads no owner Settings, so it imports them here.
 import "./settings.css";
@@ -111,20 +112,20 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  };
 
  /** The share removed (Leave, or Remove once access is lost): forget it and go back to
-  * the machine list (GuestHomeView.swift 360-363). The confirmationDialog is the row
-  * menu's (agentActions.ts confirmAction); it stays open with the error if forgetting fails. */
+  * the machine list (GuestHomeView.swift 360-363). The confirmationDialog is an alert dialog
+  * (overlay.ts), Cancel focused first; it stays open with the error if forgetting fails. */
  function confirmLeave(title: string, message: string, label: string, id: string) {
-  const dialog = node("dialog", "folder-naming agent-confirm"); const controls = node("div", "buttons");
-  const error = node("p", "guest-error"); error.setAttribute("role", "alert");
-  const confirm = node("button", "button-destructive", label); confirm.type = "button";
-  confirm.onclick = () => {
+  const shell = dialogShell({ kind: "alertdialog", title, description: message }), dialog = shell.dialog;
+  const error = node("p", "guest-error"); error.setAttribute("role", "alert"); error.hidden = true;
+  const confirm = footerButton(label, "primary", () => {
    confirm.disabled = true;
-   void Desk.forgetGuestConnection(id).then(() => { dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); confirm.disabled = false; });
-  };
-  const cancel = node("button", "button-secondary", "Cancel"); cancel.type = "button"; cancel.onclick = () => dialog.close();
-  controls.append(cancel, confirm);
-  dialog.append(node("h2", "", title), node("p", "", message), controls, error);
-  dialog.addEventListener("close", () => dialog.remove(), { once: true }); document.body.append(dialog); dialog.showModal();
+   void Desk.forgetGuestConnection(id).then(() => { dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
+  });
+  const cancel = footerButton("Cancel", "secondary", () => dialog.close());
+  shell.footer.append(cancel, confirm);
+  shell.add(error);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  shell.show({ initial: cancel });
  }
 
  /** message(icon:title:body:extra:) (GuestHomeView.swift 284-309): a 46 pt raised disc with

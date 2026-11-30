@@ -38,6 +38,7 @@ import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from ".
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { chatAvailableFor, chatHarness, foldKey, nextTopicsOffer, ompHarness, resolvedMode, sendNote, topicsShown, type TopicsOffer } from "./topicsModel";
+import { sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
 import envelopeIcon from "../third_party/phosphor/web/envelope.svg?url";
@@ -2600,13 +2601,14 @@ class Detail {
   if (item === "Copy") { await Desk.gramCopyText(content.textContent ?? ""); return; }
   if (item !== "Select Text") return;
   this.selectionSheet?.close();
-  const dialog = el("dialog", "subagent-sheet chat-selection-sheet");
-  const header = el("header"); header.append(el("strong", "", "Select Text"), button("Done", () => dialog.close()));
-  dialog.append(header, content); document.body.append(dialog); this.selectionSheet = dialog;
+  // An edge sheet at the sidebar's widest (overlay.ts): the text, selectable, under its close.
+  const shell = sheetShell({ title: "Select Text", cls: "chat-selection-sheet", wide: true });
+  const dialog = shell.dialog;
+  shell.body.append(content); this.selectionSheet = dialog;
   dialog.addEventListener("close", () => {
    dialog.remove(); if (this.selectionSheet === dialog) this.selectionSheet = null;
   }, { once: true });
-  dialog.showModal();
+  shell.show({ initial: shell.close });
  }
  /** ChatView.dayLabel: "Today" 13 pt semibold and " 4:12 PM" regular, textFaint, centred, 4 pt above and below. */
  renderDay(ms: number): HTMLElement {

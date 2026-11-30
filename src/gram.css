@@ -430,27 +430,6 @@
 .gmention-empty { margin: 0; padding: var(--space-row-lead); text-align: center; font-size: var(--text-empty-size); color: var(--color-text-dim); }
 .gmention-foot { padding: var(--space-stack-medium) var(--space-stack-large) var(--space-stack-small); border-top: var(--size-hairline) solid var(--color-hairline-quiet); font-size: var(--text-count-pill-size); color: var(--color-text-dim); }
 
-/* The agents sheet (a desktop dialog in place of the medium sheet). */
-dialog.gsheet { border: none; border-radius: var(--radius-card); background: var(--color-ground); color: var(--color-text); padding: 12px 16px 16px; width: 380px; font-family: var(--font-app); }
-dialog.gsheet::backdrop { background: color-mix(in srgb, var(--color-ground) 60%, transparent); }
-.gsheet-head { display: flex; align-items: center; justify-content: center; position: relative; height: 36px; }
-.gsheet-title { font-size: 17px; font-weight: 600; }
-dialog.gsheet .gsheet-done { position: absolute; right: 0; }
-.gsheet-section { margin: 16px 0 6px 16px; font-size: 13px; color: var(--color-text-dim); }
-.gsheet-group { margin-top: 12px; border-radius: 10px; background: var(--color-surface); overflow: hidden; }
-.gsheet-section + .gsheet-group { margin-top: 0; }
-.gsheet-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; }
-.gsheet-row + .gsheet-row { border-top: 1px solid var(--color-hairline-quiet); }
-.gsheet-row:hover:not([disabled]) { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
-.gsheet-row[disabled] { opacity: 0.45; }
-.gsheet-icon { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--color-brand); }
-.gsheet-row.queue .gsheet-icon { background: var(--color-surface-raised); color: var(--color-text-dim); }
-.gsheet-lines { display: flex; flex-direction: column; gap: 1px; }
-.gsheet-row-title { font-size: 16px; font-weight: 600; }
-.gsheet-row-sub { font-size: 13px; color: var(--color-text-dim); }
-.gsheet-spacer { flex: 1; }
-.gsheet-spin svg { display: block; width: 14px; height: 14px; color: var(--color-text-dim); }
-
 /* The column's edge handles (20 pt on the Mac) and the width readout. */
 .gcol-handle { position: absolute; top: 0; bottom: 0; width: 20px; z-index: 1; cursor: col-resize; display: flex; align-items: center; justify-content: center; }
 .gcol-handle.leading { left: calc(50% - var(--gram-reach) - 10px); }

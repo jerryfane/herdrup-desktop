@@ -196,18 +196,18 @@ test("the sheet: a cancelled sign-in then a late session accepts nothing; the ne
  sheet.close();
 });
 
-test("g3: after a share went into the account, one quiet line with OK among the window's notices", () => {
+test("g3: after a share went into the account, one sticky toast among the window's notices, dismissed by its X", () => {
  const { doc } = bridge({});
  const notice = showAccountShareNotice("enyo") as unknown as FakeElement;
  expect(notice.parent?.id).toBe("notices");
- expect(notice.text()).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.OK");
+ expect(notice.text()).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
  expect(accountShareNotice("enyo")).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
- const ok = named(notice, "OK");
- expect(ok.className).toBe("button-secondary button-compact");
- // A second replaces the first; OK takes it away.
+ const dismiss = (root: FakeElement) => buttons(root).find(b => b.getAttribute("aria-label") === "Dismiss")!;
+ expect(dismiss(notice)).toBeDefined();
+ // A second replaces the first; its X takes it away.
  const again = showAccountShareNotice("landing") as unknown as FakeElement;
  expect(notice.parent).toBeNull();
- named(again, "OK").click();
+ dismiss(again).click();
  expect(doc.getElementById("notices")!.children).toEqual([]);
 });
 
@@ -342,7 +342,7 @@ test("the accept sheet says how the account took the share: Added, and the g3 no
   expect(calls).toContainEqual(["Desk.AcceptGuestInvitation", "herdrup://guest-invite#X", "account"]);
   const words = shown(sheet);
   expect([access.accountShare, words.includes("enyo is saved on this device."), words.filter(t => t.includes("HerdrUp account")), (doc.getElementById("notices")?.children ?? []).map(n => n.text())])
-   .toEqual([access.accountShare, true, account, notice ? [`${accountShareNotice("enyo")}OK`] : []]);
+   .toEqual([access.accountShare, true, account, notice ? [accountShareNotice("enyo")] : []]);
   sheet.close();
  }
 });

@@ -5,6 +5,7 @@
 import { Desk, events, type Board, type Folder, type FolderNaming, type Row } from "./mygo";
 import { deskOffers } from "./shellModel";
 import { bindContextMenu } from "./menu";
+import { dialogShell, footerButton } from "./overlay";
 
 /** One line of the roster as drawn. */
 export type Entry =
@@ -126,40 +127,36 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   return row;
 }
 
-/** herdrup's "New folder" / "Rename folder" alert: a "Folder name" field
- * with Cancel and Create (or Rename). Resolves to the text, or null when
+/** herdrup's "New folder" / "Rename folder" alert as a dialog (overlay.ts): a labelled "Folder
+ * name" field, Cancel and Create (or Rename), and the close. Resolves to the text, or null when
  * cancelled. */
 export function askFolderName(n: FolderNaming, d: Pick<FolderDeps, "el">): Promise<string | null> {
   const rename = n.kind === "rename";
-  const dialog = d.el("dialog", "folder-naming");
-  const form = d.el("form");
-  form.method = "dialog";
-  const input = d.el("input");
-  input.placeholder = "Folder name";
+  const shell = dialogShell({ kind: "dialog", title: rename ? "Rename folder" : "New folder", form: true });
+  const field = d.el("div", "form-field");
+  const label = d.el("label", "form-field-label", "Folder name");
+  const input = d.el("input", "text-input");
+  input.id = "folder-naming-name"; label.htmlFor = input.id;
   input.value = n.name;
-  const buttons = d.el("div", "buttons");
-  const cancel = d.el("button", "button-secondary", "Cancel");
-  cancel.type = "button";
-  const ok = d.el("button", "", rename ? "Rename" : "Create");
+  field.append(label, input);
+  shell.add(field);
+  const cancel = footerButton("Cancel", "ghost", () => shell.dialog.close());
+  const ok = d.el("button", "button-filled", rename ? "Rename" : "Create");
   ok.type = "submit";
-  buttons.append(cancel, ok);
-  form.append(d.el("h2", "", rename ? "Rename folder" : "New folder"), input, buttons);
-  dialog.append(form);
-  document.body.append(dialog);
+  shell.footer.append(cancel, ok);
   // Not Promise.withResolvers: the project targets ES2022 (tsconfig lib),
   // and older system webviews lack it.
   let resolve: (v: string | null) => void = () => {};
   const promise = new Promise<string | null>((r) => (resolve = r));
   let answer: string | null = null;
-  cancel.addEventListener("click", () => dialog.close());
-  form.addEventListener("submit", () => {
+  shell.form!.addEventListener("submit", () => {
     answer = input.value;
   });
-  dialog.addEventListener("close", () => {
-    dialog.remove();
+  shell.dialog.addEventListener("close", () => {
+    shell.dialog.remove();
     resolve(answer);
   });
-  dialog.showModal();
+  shell.show({ initial: input });
   input.select();
   return promise;
 }
