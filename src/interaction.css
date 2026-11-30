@@ -346,16 +346,9 @@
 :is(.agent-detail, .gcard) .saved-prompts-menu button { padding: 12px; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(.agent-detail, .gcard) .saved-prompts-menu button:hover { background: var(--color-surface-raised); }
 .saved-prompts-menu hr { width: 100%; border: 0; border-top: 1px solid var(--color-hairline); }
-.save-prompt-sheet { width: min(540px, calc(100vw - 32px)); padding: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 20px; }
-.save-prompt-sheet::backdrop { background: color-mix(in srgb, var(--color-ground-machine) 75%, transparent); }
-.save-prompt-sheet header { position: relative; display: flex; align-items: center; justify-content: center; height: 56px; font: 600 17px var(--font-app); }
-.save-prompt-sheet header button { position: absolute; left: 16px; }
-.save-prompt-sheet form { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
 .save-prompt-sheet label { display: flex; flex-direction: column; gap: 10px; color: var(--color-text-faint); font: 600 11px var(--font-app); letter-spacing: 1px; }
 .save-prompt-sheet input, .save-prompt-sheet textarea { width: 100%; box-sizing: border-box; padding: 14px 16px; border: 1px solid var(--color-hairline); border-radius: 12px; color: var(--color-text); background: var(--color-surface); font: 400 15px var(--font-app); }
 .save-prompt-sheet textarea { resize: vertical; min-height: 90px; font: 400 14px/1.5 var(--font-machine); }
-.save-prompt-sheet button[type="submit"] { margin-top: 6px; }
-.save-prompt-sheet p:empty { display: none; }
 .pane-attachments[hidden] { display: none; }
 .agent-detail .gchip-remove { width: 36px; height: 44px; padding: 0; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); flex: none; }
 .agent-detail .gchip-remove:disabled { opacity: .25; }
@@ -482,7 +475,6 @@ button.ask-form-other-caption { cursor:pointer; }
 .chat-readable-text code { font-family:var(--font-machine); font-size:max(calc(1em - 2.5px),10px); background:var(--color-surface); }
 .chat-readable-text a { color:var(--status-working); }
 .chat-readable-text strong { font-weight:600; }
-.chat-selection-sheet > .chat-readable-text { padding:16px 17px 24px; overflow:auto; flex:1; min-height:0; }
 /* ChatWorkingDots.swift: three 5 pt Palette.working dots 4 pt apart, 9 pt before
    the intent (or "Working") in app 13 pt textDim; 4 pt leading, 6 pt vertical
    padding. Each dot's opacity is 0.3 + 0.7·max(0, sin(4.5·t − 0.9·i)): a

@@ -28,6 +28,7 @@ class FakeElement {
   getAttribute(k: string) { return this.attributes.get(k) ?? null; }
   append(...nodes: (FakeElement | string)[]) { for (const n of nodes) { const node = typeof n === "string" ? text(n) : n; node.remove(); node.parent = this; this.children.push(node); } }
   prepend(...nodes: FakeElement[]) { for (const n of nodes.reverse()) { n.remove(); n.parent = this; this.children.unshift(n); } }
+  insertBefore(node: FakeElement, ref: FakeElement | null) { node.remove(); node.parent = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(node); else this.children.splice(i, 0, node); }
   replaceChildren(...nodes: FakeElement[]) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) { this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; } }
   focus() {}

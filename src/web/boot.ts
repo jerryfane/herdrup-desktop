@@ -6,6 +6,7 @@
 
 import "core-js/actual/promise/with-resolvers";
 import "../style.css";
+import "../components/overlays.css";
 import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";

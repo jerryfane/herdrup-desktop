@@ -46,6 +46,7 @@ import {
   type SavedGram,
 } from "./mygo";
 import { errorText } from "./errors";
+import { sheetShell } from "./overlay";
 
 /** The guest's one Gram (#697): every shared agent's Gram merged (guestGramView.ts), with the
  *  agent its sidebar selects (null: All agents); null while the owner's Gram shows. */
@@ -1801,26 +1802,29 @@ async function send() {
 
 // ---- Agents sheet (the "Gram ›" pill) ----
 
+/** The agents sheet: an edge sheet (overlay.ts) titled Gram with its close, Read all and Refresh,
+ *  then "Write to" and the agents (or a guest's shared agents). Each row is a button; the chosen
+ *  one carries the brand check mark. */
 function openAgentsSheet() {
-  const d = el("dialog", "gsheet");
+  const shell = sheetShell({ title: "Gram", cls: "gsheet" });
+  const d = shell.dialog;
   const draw = () => {
+    // A redraw replaces the rows: the focus stays on the row at the same place.
+    const rows = () => [...shell.body.querySelectorAll<HTMLButtonElement>(".gsheet-row")];
+    const focused = rows().findIndex((r) => r === document.activeElement);
     const a = address();
-    const head = el("div", "gsheet-head");
-    head.append(el("span", "gsheet-title", "Gram"));
-    const done = button("gsheet-done button-plain button-compact", "Done", () => d.close());
-    done.textContent = "Done";
-    head.append(done);
     const first = el("div", "gsheet-group");
     const readAll = sheetRow("envelope.open", "Read all", null, () => void markAllRead());
-    readAll.toggleAttribute("disabled", (snap?.markingAllRead ?? false) || (snap?.unreadCount ?? 0) === 0);
+    readAll.disabled = (snap?.markingAllRead ?? false) || (snap?.unreadCount ?? 0) === 0;
     const refreshRow = sheetRow("arrow.clockwise", "Refresh", null, () => void refresh());
     if (snap?.refreshing) {
       const s = el("span", "gsheet-spin");
       s.innerHTML = deps.spinner;
       refreshRow.append(s);
-      refreshRow.toggleAttribute("disabled", true);
+      refreshRow.disabled = true;
     }
     first.append(readAll, refreshRow);
+    const label = el("p", "sheet-label", "Write to");
     if (guest) {
       // The guest's composer writes to one shared agent (#697): its "to", grouped by owner.
       const sections: HTMLElement[] = [];
@@ -1836,42 +1840,42 @@ function openAgentsSheet() {
             if (guest) onGuestSnapshot(guest.raw);
             d.close();
           });
-          row.toggleAttribute("disabled", locked && r.grant.id !== to);
+          row.disabled = locked && r.grant.id !== to;
           row.prepend(gramAvatar(r.grant.agent, 32));
-          if (r.grant.id === to) row.append(icon("checkmark", 17, "semibold", "brand"));
+          if (r.grant.id === to) chosen(row);
           list.append(row);
         }
         sections.push(list);
       }
-      d.replaceChildren(head, first, el("div", "gsheet-section", "Write to"), ...sections);
-      void deps.placeInitials(d);
-      return;
-    }
-    const write = el("div", "gsheet-group");
-    const shared = sharedNames(agents());
-    for (const agent of agents()) {
-      const t = model.agentTitle(agent, shared);
-      const row = sheetRow(null, t.title, t.machineLine, () => {
-        pickedAgent = agent;
-        const next = addressing(draft, agent.name, mentionNames(agents()));
+      shell.body.replaceChildren(first, label, ...sections);
+    } else {
+      const write = el("div", "gsheet-group");
+      const shared = sharedNames(agents());
+      for (const agent of agents()) {
+        const t = model.agentTitle(agent, shared);
+        const row = sheetRow(null, t.title, t.machineLine, () => {
+          pickedAgent = agent;
+          const next = addressing(draft, agent.name, mentionNames(agents()));
+          setDraft(next, next.length);
+          d.close();
+        });
+        row.prepend(gramAvatar(agent.from, 32));
+        if (model.isAddressed(a, agent)) chosen(row);
+        write.append(row);
+      }
+      const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
+        pickedAgent = null;
+        const next = unaddressed(draft, mentionNames(agents()));
         setDraft(next, next.length);
         d.close();
       });
-      row.prepend(gramAvatar(agent.from, 32));
-      if (model.isAddressed(a, agent)) row.append(icon("checkmark", 17, "semibold", "brand"));
-      write.append(row);
+      queue.classList.add("queue");
+      if (model.isAddressed(a, null)) chosen(queue);
+      write.append(queue);
+      shell.body.replaceChildren(first, label, write);
     }
-    const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
-      pickedAgent = null;
-      const next = unaddressed(draft, mentionNames(agents()));
-      setDraft(next, next.length);
-      d.close();
-    });
-    queue.classList.add("queue");
-    if (model.isAddressed(a, null)) queue.append(icon("checkmark", 17, "semibold", "brand"));
-    write.append(queue);
-    d.replaceChildren(head, first, el("div", "gsheet-section", "Write to"), write);
-    void deps.placeInitials(d);
+    void deps.placeInitials(shell.body);
+    if (focused >= 0) (rows()[focused] ?? shell.close).focus();
   };
   draw();
   const off = guest ? events.guestGramChanged.on(() => queueMicrotask(draw)) : events.gramChanged.on(() => queueMicrotask(draw));
@@ -1879,28 +1883,28 @@ function openAgentsSheet() {
     off();
     d.remove();
   });
-  d.addEventListener("click", (e) => {
-    if (e.target === d) d.close();
-  });
-  document.body.append(d);
-  d.showModal();
+  shell.show();
 }
 
-function sheetRow(symbolName: string | null, title: string, subtitle: string | null, action: () => void): HTMLElement {
-  const row = el("div", "gsheet-row");
-  row.setAttribute("role", "button");
+/** Marks a row as the one written to: the check mark, and aria-current for a reader. */
+function chosen(row: HTMLButtonElement) {
+  row.setAttribute("aria-current", "true");
+  row.append(icon("checkmark", 17, "semibold", "brand"));
+}
+
+function sheetRow(symbolName: string | null, title: string, subtitle: string | null, action: () => void): HTMLButtonElement {
+  const row = el("button", "gsheet-row");
+  row.type = "button";
   if (symbolName) {
     const i = el("span", "gsheet-icon");
     i.append(icon(symbolName, 15, "semibold"));
     row.append(i);
   }
-  const lines = el("div", "gsheet-lines");
+  const lines = el("span", "gsheet-lines");
   lines.append(el("span", "gsheet-row-title", title));
   if (subtitle) lines.append(el("span", "gsheet-row-sub", subtitle));
   row.append(lines, el("span", "gsheet-spacer"));
-  row.addEventListener("click", () => {
-    if (!row.hasAttribute("disabled")) action();
-  });
+  row.addEventListener("click", action);
   return row;
 }
 

@@ -2,6 +2,7 @@ import { Desk, events, type GramAttachment, type SavedPrompt } from "./mygo";
 import { onFileDrop } from "mygo-runtime";
 import { chipGlyph, chipRing } from "./gramModel";
 import { COMPOSER_TEXT_PITCH } from "./composerMetrics";
+import { dialogShell, footerButton } from "./overlay";
 
 // AdaptiveComposer's editor stays in its card. The same textarea, selection,
 // undo stack and send action remain mounted while the handle changes its height.
@@ -214,28 +215,34 @@ export class SavedPromptsMenu {
     }));
     if (this.prompts.length && !deleting) this.menu.append(this.action("Delete a prompt", () => this.render(true)));
   }
+  /** The "Save prompt" dialog (overlay.ts): a Nickname and a Prompt field, the error line, Cancel
+   *  and Save prompt (off until the prompt has text), and the close. */
   private edit() {
-    const sheet = document.createElement("dialog"); this.sheet = sheet; sheet.className = "save-prompt-sheet";
-    const header = document.createElement("header"), title = document.createElement("strong");
-    title.textContent = "Save prompt"; header.append(this.action("Cancel", () => sheet.close()), title);
-    const form = document.createElement("form"), nickname = document.createElement("input"), text = document.createElement("textarea");
+    const shell = dialogShell({ kind: "dialog", title: "Save prompt", cls: "save-prompt-dialog", form: true });
+    const sheet = shell.dialog, form = shell.form!; this.sheet = sheet;
+    const nickname = document.createElement("input"), text = document.createElement("textarea");
     nickname.placeholder = "e.g. daily standup"; nickname.autocomplete = "off";
     text.placeholder = "what to send the agent…"; text.rows = 3;
-    for (const [caption, field] of [["NICKNAME", nickname], ["PROMPT", text]] as const) {
-      const label = document.createElement("label"); label.textContent = caption; label.append(field); form.append(label);
+    for (const [caption, id, field] of [["Nickname", "save-prompt-nickname", nickname], ["Prompt", "save-prompt-text", text]] as const) {
+      const box = document.createElement("div"); box.className = "form-field";
+      const label = document.createElement("label"); label.className = "form-field-label"; label.textContent = caption; label.htmlFor = id;
+      field.id = id; field.className = "text-input"; box.append(label, field); shell.add(box);
     }
-    const save = document.createElement("button"); save.type = "submit"; save.textContent = "Save prompt"; save.disabled = true;
-    const error = document.createElement("p"); error.setAttribute("role", "alert");
+    text.classList.add("text-input--machine");
+    const error = document.createElement("p"); error.className = "form-field-error"; error.setAttribute("role", "alert"); error.hidden = true;
+    shell.add(error);
+    const save = document.createElement("button"); save.type = "submit"; save.className = "button-filled"; save.textContent = "Save prompt"; save.disabled = true;
+    shell.footer.append(footerButton("Cancel", "ghost", () => sheet.close()), save);
     text.oninput = () => { save.disabled = !text.value.trim(); };
     form.onsubmit = event => {
       event.preventDefault(); if (!text.value.trim()) return;
       save.disabled = true;
       void migrateSavedPrompts().then(() => Desk.savePrompt({ id: "", nickname: nickname.value.trim(), text: text.value.trim() })).then(
         list => { this.prompts = list; sheet.close(); },
-        reason => { save.disabled = false; error.textContent = String(reason); });
+        reason => { save.disabled = false; error.textContent = String(reason); error.hidden = false; });
     };
-    form.append(save, error); sheet.append(header, form); document.body.append(sheet);
-    sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; this.button.focus(); }, { once: true }); sheet.showModal();
+    sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; }, { once: true });
+    shell.show({ initial: nickname, trigger: this.button });
   }
   dispose() {
     document.removeEventListener("pointerdown", this.outside); this.offChanged();

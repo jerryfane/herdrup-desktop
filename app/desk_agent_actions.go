@@ -371,25 +371,12 @@ func (d *Desk) PaneMenu(ctx context.Context, o PaneMenuOptions) bool {
 	return d.popup(ctx, l, nil, paneMenu(o, owner, canEditAvatar, d.PaneMuted(o.PaneID)))
 }
 
-// chooseAgentAction carries out a row menu item: stop and archive here
-// (herdrup run(.stop), run(.archive), HerdrApp.swift:2214-2232), the rest
-// in the page's dialogs.
-func (d *Desk) chooseAgentAction(l *link, a AgentAction) {
-	var run func(context.Context, string) error
-	switch a.Kind {
-	case "stop":
-		run = d.StopAgent
-	case "archive":
-		run = d.ArchiveAgent
-	default:
-		_ = AgentActionRequested.Broadcast(a)
-		return
-	}
-	go func() {
-		if err := run(l.lifetime(), a.PaneID); err != nil && l.lifetime().Err() == nil {
-			d.AlertAgentFailure("Couldn't "+a.Kind+" "+a.Title, err.Error())
-		}
-	}()
+// chooseAgentAction carries out a row menu item: every one in the page's
+// dialogs. Stop and archive ask first there (an alert dialog, overlay.ts), then
+// call StopAgent or ArchiveAgent (herdrup run(.stop), run(.archive),
+// HerdrApp.swift:2214-2232).
+func (d *Desk) chooseAgentAction(_ *link, a AgentAction) {
+	_ = AgentActionRequested.Broadcast(a)
 }
 
 // choosePaneAction carries out a ••• item: mute and unmute are stored, then

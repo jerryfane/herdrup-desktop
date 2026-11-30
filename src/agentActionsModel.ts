@@ -6,6 +6,14 @@ import { errorText } from "./errors";
 import type { SheetOpening } from "./sheetOpening";
 import type { SwitchRequest, SwitchStatus } from "./topicSuggestionsModel";
 
+/** The alert dialog before Stop agent or Archive (desk_agent_actions.go chooseAgentAction, and
+ *  the browser's web/agentActionsDesk.ts): its title, message and the verb on its primary. */
+export function stopArchiveConfirm(kind: "stop" | "archive", title: string): { title: string; message: string; verb: string } {
+  return kind === "stop"
+    ? { title: `Stop ${title}?`, message: "Its pane closes, mid-task if it is working.", verb: "Stop agent" }
+    : { title: `Archive ${title}?`, message: "It moves to the archived agents.", verb: "Archive agent" };
+}
+
 /** herdr's agent-name grammar `^[a-z][a-z0-9_-]{0,31}$` (herdrup
  * Sources/HerdrKit/AgentName.swift 11-29; Go normalizeAgentName in
  * desk_create.go): lowercased, anything before the first letter dropped, any

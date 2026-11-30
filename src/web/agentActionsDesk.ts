@@ -18,7 +18,7 @@
 // fall back to the open link. (The sheet calls are no Desk methods of the browser's.)
 
 import type { AgentAction, AvatarChoice, Desk as GoDesk, FolderNaming, TopicsSwitched } from "../mygo";
-import { harnessDisplayName, normalizeAgentName, SheetStaleError, SheetSupersededError, transferPhaseIsConclusive } from "../agentActionsModel";
+import { harnessDisplayName, normalizeAgentName, SheetStaleError, SheetSupersededError, stopArchiveConfirm, transferPhaseIsConclusive } from "../agentActionsModel";
 import { setSheetOpenings, SheetSelection, type SheetDesk, type SheetOpening, type SheetOpenings, type SheetRequest } from "../sheetOpening";
 import { ompHarness } from "../topicsModel";
 import { errorText } from "../errors";
@@ -31,6 +31,7 @@ import { folderName, folderOf, isStarred, type Edit } from "./groups";
 import { showMenu } from "./menu";
 import { currentOwnerLink, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { showWarning } from "./warning";
+import { confirmAlert } from "../overlay";
 
 type DeskFns = typeof GoDesk;
 
@@ -425,7 +426,8 @@ export async function closeAgent(link: OwnerLink | null, paneID: string): Promis
  }
 }
 
-/** desk_agent_actions.go chooseAgentAction: stop and archive here, the rest in the page's sheets. */
+/** desk_agent_actions.go chooseAgentAction: stop and archive here, once their alert dialog
+ *  (overlay.ts) is confirmed; the rest in the page's sheets. */
 function chooseAgentAction(link: OwnerLink, a: AgentAction) {
  const run = a.kind === "stop" ? stopAgent : a.kind === "archive" ? archiveAgent : null;
  if (run === null) {
@@ -433,7 +435,11 @@ function chooseAgentAction(link: OwnerLink, a: AgentAction) {
   emit("agentActionRequested", request);
   return;
  }
- run(a.paneID, link).catch((error) => { if (!link.signal.aborted) showWarning(`Couldn't ${a.kind} ${a.title}`, errorText(error)); });
+ const c = stopArchiveConfirm(a.kind === "stop" ? "stop" : "archive", a.title);
+ void confirmAlert(c.title, c.message, c.verb).then((yes) => {
+  if (!yes || link.signal.aborted) return;
+  run(a.paneID, link).catch((error) => { if (!link.signal.aborted) showWarning(`Couldn't ${a.kind} ${a.title}`, errorText(error)); });
+ });
 }
 
 /** desk_groups.go choose. */
