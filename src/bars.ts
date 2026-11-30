@@ -23,34 +23,27 @@ export async function barSlot(name: string, label: string): Promise<HTMLElement>
 }
 
 /** Puts one complete bar in place. SectionTopBar(title: "Settings") passes no leading slot
- *  (HerdrApp.swift 2388): leadingShown is false there. */
+ *  (HerdrApp.swift 2388): leadingShown is false there. Text nodes are wrapped in a
+ *  shrinkable span so `.bar-title` centres them in the free space between the capsules
+ *  and truncates with an ellipsis when narrow. */
 export function commitTopBar(leadingShown: boolean, back: HTMLElement | null, titleNodes: Node[], actionNodes: HTMLElement[]) {
   const leading = $("bar-leading"), actions = $("bar-actions");
   leading.hidden = !leadingShown;
   leading.replaceChildren(...(back ? [back] : []));
-  $("bar-title").replaceChildren(...titleNodes);
+  $("bar-title").replaceChildren(...titleNodes.map((node) => {
+    if (node.nodeType === 3 || (node as { tagName?: string }).tagName === "#text") {
+      const span = el("span", "bar-title-text");
+      span.append(node);
+      return span;
+    }
+    return node;
+  }));
   actions.replaceChildren(...actionNodes);
   // The guest home's bar has no actions (GuestHomeView.swift 166-171): no empty capsule.
   actions.hidden = actionNodes.length === 0;
   // The capsules' shapes go with their children.
   paintShape(leading, { radius: "capsule", fill: "var(--color-surface-raised)" });
   paintShape(actions, { radius: "capsule", fill: "var(--color-surface-raised)" });
-  placeTitle();
-}
-
-/** SectionBarLayout: centre the title on the bar when it fits, else keep it
- * 8 pt clear of both capsules (herdrup App/SectionTopBar.swift). */
-export function placeTitle() {
-  const bar = $("bar-title").parentElement as HTMLElement;
-  const title = $("bar-title");
-  const leading = $("bar-leading").getBoundingClientRect().width;
-  const actions = $("bar-actions").getBoundingClientRect().width;
-  const width = bar.getBoundingClientRect().width;
-  const titleLeading = leading > 0 ? leading + 8 : 0;
-  const available = Math.max(0, width - titleLeading - actions - 8);
-  const w = Math.min(title.getBoundingClientRect().width, available);
-  const centre = Math.max(titleLeading + w / 2, Math.min(width / 2, titleLeading + available - w / 2));
-  title.style.left = `${centre - w / 2}px`;
 }
 
 export type TabKey = "agents" | "gram" | "settings";
