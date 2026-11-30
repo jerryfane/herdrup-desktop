@@ -1,9 +1,10 @@
 // src/mygo.ts for the browser build (vite.web.config.ts aliases ./mygo and ../mygo here): the same
 // exports, the types re-exported from the generated client so they never drift. Desk is the method
 // groups registered in `implemented` below: the guest's and the owner link's core (desk.ts), Gram
-// (gram.ts), the account (accountDesk.ts) and saved prompts (prompts.ts). Any other method rejects,
-// as there is no Go behind the page, and `name in Desk` is false for it (shellModel.ts deskOffers),
-// so the shell hides what needs it. A new group: a module whose object `satisfies Partial<DeskFns>`,
+// (gram.ts), the account (accountDesk.ts), saved prompts (prompts.ts) and prompt history
+// (promptLogDesk.ts). Any other method rejects, as there is no Go behind the page, and
+// `name in Desk` is false for it (shellModel.ts deskOffers), so the shell hides what needs it.
+// A new group: a module whose object `satisfies Partial<DeskFns>`,
 // calling herdr through ownerLink.ts, spread into `implemented`.
 
 import type { Desk as GoDesk, Dictation as GoDictation } from "../mygo";
@@ -15,6 +16,7 @@ import { createSettingsAccountsDesk, startAccountLabels } from "./settingsAccoun
 import { guestsDesk } from "./guestsDesk";
 import { createServerUpdateDesk } from "./serverUpdateDesk";
 import { terminalsDesk } from "./terminalsDesk";
+import { promptLogDesk } from "./promptLogDesk";
 import { createDesk } from "./createDesk";
 import { statementCache } from "./statements";
 import { createShareSync } from "./shares";
@@ -35,7 +37,7 @@ const statements = statementCache(account.account);
 const shares = createShareSync(account.account, { storage: here.storage, locks: here.locks, name: here.name, background: true });
 const guest = createGuestDesk({ ...env, statements, shares });
 setGuestGramSource(guest.guestGramSource);
-const implemented: Partial<Record<keyof DeskFns, unknown>> = { ...gramDesk, ...guestGramDesk, ...guest, ...account.desk, ...account.sync.prompts, ...agentActionsDesk, ...createSettingsAccountsDesk(), ...guestsDesk, ...createServerUpdateDesk(), ...terminalsDesk, ...createDesk };
+const implemented: Partial<Record<keyof DeskFns, unknown>> = { ...gramDesk, ...guestGramDesk, ...guest, ...account.desk, ...account.sync.prompts, ...agentActionsDesk, ...createSettingsAccountsDesk(), ...guestsDesk, ...createServerUpdateDesk(), ...terminalsDesk, ...createDesk, ...promptLogDesk };
 // The agent rows' account labels (the `accounts` method, accountsChanged) follow the open owner link.
 startAccountLabels();
 /** This load ended a sign-in (accountDesk.ts): main.ts opens the guest's Settings, where it shows. */

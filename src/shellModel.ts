@@ -107,8 +107,10 @@ export function sharesAgent(guest: boolean, ownerScope: string | undefined, brow
   return browser ? ownerScope === "terminal" && deskOffers("createGuestInvite") : !guest;
 }
 
-/** Whether this build's Desk reads prompt history (the browser's does not): the clocks
- *  (promptLog.ts) and Settings → Include guest prompts. */
+/** Whether this build's Desk reads prompt history: the clocks (promptLog.ts) and Settings → Include
+ *  guest prompts. The desktop's does, and the browser's for an owner link (web/promptLogDesk.ts);
+ *  a share's reads answer missingFeature, so its clocks stay hidden (and main.ts and settings.ts
+ *  leave them out of a guest's screens). */
 export function promptLogOffered(): boolean {
   return deskOffers("promptLog", "promptLogMarkRead");
 }

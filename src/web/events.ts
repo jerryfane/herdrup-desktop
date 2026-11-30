@@ -94,7 +94,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  dictationChanged: event("dictationChanged"),
  agentOpen: event("agentOpen"),
  guestGramChanged: event("guestGramChanged"),
- // Prompt history is the desktop's (Desk.PromptLog): the page never emits it.
+ // Prompt history (promptLogDesk.ts) has no prompt_log.changed stream on the owner link: the page
+ // never emits it, and promptLog.ts polls.
  promptLogChanged: event("promptLogChanged"),
  // The macOS menu bar's View > Refresh (tray.go menuBar) is the desktop's: the page never emits it.
  refreshChosen: event("refreshChosen"),
