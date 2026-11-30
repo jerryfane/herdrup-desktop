@@ -342,6 +342,16 @@ type Desk struct {
 	boards boardCache
 }
 
+// boardWatch is one board watch, installed whole: the session it
+// addresses, its client (whose ping it has cached) and its lifetime. A
+// session switch moves link.session on and ends ctx before the next watch
+// replaces the record.
+type boardWatch struct {
+	session string
+	client  *engine.Client
+	ctx     context.Context
+}
+
 // link is the connection to the active machine. Its fields are guarded by
 // Desk.mu, but work, which has its own lock.
 type link struct {
@@ -399,12 +409,9 @@ type link struct {
 	// ctx is the current watch's; it ends when the session or connection
 	// is replaced.
 	ctx context.Context
-	// watch is the current watch's client, whose ping it has cached: the
-	// prompt log reads with it (desk_prompt_log.go). nil for a guest link.
-	// watchSession is the session it addresses: a session switch moves
-	// session on and ends ctx before the next watch replaces both.
-	watch        *engine.Client
-	watchSession string
+	// watch is the current board watch: the prompt log reads with its
+	// client (desk_prompt_log.go). nil for a guest link.
+	watch *boardWatch
 	// agents are the latest list the board was built from, and groups the
 	// session's folders and stars.
 	agents []herdrapi.AgentInfo
@@ -1420,7 +1427,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		d.mu.Lock()
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.ctx, l.watch, l.watchSession, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, ec, name, groups, nil, nil, nil, false
+		l.ctx, l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {

@@ -221,7 +221,7 @@ func TestDeskPromptLogRefusesTheOldWatchAfterASwitch(t *testing.T) {
 	waitFor(t, "the new session's watch", func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return d.link.watchSession == "review-work" && d.link.ctx.Err() == nil && d.link.caps != nil
+		return d.link.watch != nil && d.link.watch.session == "review-work" && d.link.watch.ctx.Err() == nil && d.link.caps != nil
 	})
 	if err := d.PromptLogMarkRead(context.Background(), board.MachineID, "review-work", "", nil, true); err != nil {
 		t.Fatal(err)
