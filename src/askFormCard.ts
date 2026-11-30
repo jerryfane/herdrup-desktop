@@ -33,10 +33,13 @@ export interface AskFormState {
  version: number;
  /** Other was just opened on this card: its field takes the focus once that card is drawn. */
  focusOther: "chat" | "sheet" | null;
+ /** An option was just picked or toggled on this card: it keeps the focus once the card is
+  *  drawn again (its value; "" names Other…). */
+ focusOption: { surface: "chat" | "sheet"; value: string } | null;
 }
 
 export function askFormState(form: AskForm): AskFormState {
- return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null };
+ return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null };
 }
 
 export interface AskFormCardInput {
@@ -150,41 +153,75 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  const description = formContext(field.description_markdown, field.description, "ask-form-description");
  if (description) nodes.push(description);
 
- // After a choice that finishes the field: the next field, or back to the review.
- const advance = () => go(state.fromReview ? count : step + 1);
+ // Next: the next field, or back to the review.
  const next = () => {
   const problem = fieldProblem(field, draftOf(field), initial[field.name]!);
   if (problem) { state.shownProblem = field.name; state.version++; input.changed(); return; }
   set(dropEmptyOther(field, draftOf(field)));
-  advance();
+  go(state.fromReview ? count : step + 1);
  };
 
  const options = el("div", "ask-form-options");
  if (field.kind === "choice") {
+  // A single choice is a radio group, a list a group of checkboxes (Radix RadioGroup, Checkbox):
+  // one tab stop, the arrows move through the items; a radio's arrow picks it too, and nothing
+  // moves on by itself, Next does.
+  const role = field.multi ? "checkbox" : "radio";
+  if (!readOnly) {
+   options.setAttribute("role", field.multi ? "group" : "radiogroup");
+   options.setAttribute("aria-label", fieldQuestion(field));
+  }
+  const items: { row: HTMLButtonElement; value: string }[] = [];
+  const item = (row: HTMLButtonElement, value: string, checked: boolean, pick: () => void) => {
+   row.setAttribute("role", role);
+   row.setAttribute("aria-checked", String(checked));
+   const mark = el("span", `ask-form-mark ${role}`); mark.setAttribute("aria-hidden", "true");
+   if (field.multi) mark.append(symbolNow("checkmark", 11, "bold"));
+   row.prepend(mark);
+   const index = items.push({ row, value }) - 1;
+   row.onkeydown = event => {
+    const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
+    if (event.key === "Enter" && field.multi) { event.preventDefault(); return; }
+    if (!step) return;
+    event.preventDefault();
+    for (let at = (index + step + items.length) % items.length; at !== index; at = (at + step + items.length) % items.length) {
+     const target = items[at]!;
+     if (target.row.disabled) continue;
+     if (field.multi) { target.row.focus(); for (const other of items) other.row.setAttribute("tabindex", other === target ? "0" : "-1"); } else target.row.click();
+     return;
+    }
+   };
+   row.onclick = event => { event.stopPropagation(); state.focusOption = { surface: input.surface, value }; pick(); };
+  };
+  const pickOption = (value: string) => { set(chooseOption(field, draftOf(field), value)); state.shownProblem = null; state.version++; input.changed(); };
   for (const option of optionsOf(field)) {
    const chosen = !readOnly && draft.options.includes(option.value);
-   const row = readOnly ? el("div", "ask-form-option readonly") : button(`ask-form-option${chosen ? " selected" : ""}`, () => {
-    set(chooseOption(field, draftOf(field), option.value));
-    if (field.multi) { state.shownProblem = null; state.version++; input.changed(); } else advance();
-   });
-   if (row instanceof HTMLButtonElement) {
-    row.disabled = option.disabled === true || input.sending;
-    row.setAttribute("aria-pressed", String(chosen));
+   const text = el("span", "ask-form-option-text");
+   text.append(el("span", "ask-form-option-label", option.label));
+   if (option.checked) text.append(el("span", "ask-form-recommended", "Recommended"));
+   if (readOnly) {
+    const row = el("div", "ask-form-option readonly"); row.append(text); options.append(row); continue;
    }
-   row.append(el("span", "ask-form-option-label", option.label));
-   if (option.checked) row.append(el("span", "ask-form-recommended", "Recommended"));
+   const row = button("ask-form-option", () => {});
+   row.disabled = option.disabled === true || input.sending;
+   row.append(text);
+   item(row, option.value, chosen, () => pickOption(option.value));
    options.append(row);
   }
   if (field.other) {
    if (readOnly) options.append(el("div", "ask-form-option readonly ghost", "Other…"));
    else if (draft.other === null) {
-    options.append(button("ask-form-option ghost", () => { set(chooseOther(field, draftOf(field))); state.focusOther = input.surface; state.version++; input.changed(); }, "Other…"));
+    const row = button("ask-form-option ghost", () => {});
+    row.disabled = input.sending;
+    row.append(el("span", "ask-form-option-text", "Other…"));
+    item(row, "", false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); });
+    options.append(row);
    } else {
     const other = el("label", "ask-form-other");
     const caption = field.multi ? button("ask-form-other-caption", () => { set(chooseOther(field, draftOf(field))); state.version++; input.changed(); }, "Other") : el("span", "ask-form-other-caption", "Other");
     if (field.multi) caption.setAttribute("aria-label", "Remove Other");
     // One line: herdr types it into omp's Other field, which takes no new lines.
-    const box = el("input", "ask-form-input");
+    const box = el("input", "ask-form-input text-input");
     box.type = "text"; box.value = draft.other; box.placeholder = "Type your answer";
     box.disabled = input.sending;
     box.oninput = () => set({ ...draftOf(field), other: box.value });
@@ -197,9 +234,18 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
     }
    }
   }
+  // One tab stop: the checked item, else the first that can be picked.
+  const stop = items.find(({ row }) => row.getAttribute("aria-checked") === "true" && !row.disabled) ?? items.find(({ row }) => !row.disabled);
+  for (const entry of items) entry.row.setAttribute("tabindex", entry === stop ? "0" : "-1");
+  const picked = state.focusOption;
+  if (picked?.surface === input.surface) {
+   state.focusOption = null;
+   const target = items.find(entry => entry.value === picked.value)?.row;
+   if (target) requestAnimationFrame(() => { if (target.isConnected) target.focus(); });
+  }
  } else {
   const multiline = field.input_type === "textarea";
-  const box = multiline ? el("textarea", "ask-form-input") : el("input", "ask-form-input");
+  const box = multiline ? el("textarea", "ask-form-input text-input") : el("input", "ask-form-input text-input");
   if (box instanceof HTMLInputElement) {
    // A range is a number box: omp reads it as a number with only the bounds it declares, and a
    // native slider would add the browser's 0–100 and clamp the recommendation (issue #182).
@@ -243,19 +289,9 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  const back = button("ask-form-link", () => go(step - 1, false));
  back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
  back.disabled = step === 0 || input.sending;
- // A single choice moves on when picked, so the footer offers the review; anything typed or
- // toggled needs Next (iPhone B-open, B-mid2).
- const typing = field.kind === "text" || field.multi || draft.other !== null;
- let forward: HTMLButtonElement;
- if (typing || state.fromReview) {
-  forward = button("ask-form-next", next, state.fromReview ? "Done" : step === count - 1 ? "Review" : "Next");
- } else {
-  forward = button("ask-form-link", () => {
-   const bad = firstProblem(form, state.draft);
-   go(bad >= 0 && bad < step ? bad : count, false);
-  });
-  forward.append(el("span", "", "Review all"), symbolNow("chevron.right", 10, "bold"));
- }
+ // Nothing moves on when picked: every field confirms with Next (Review on the last, Done back
+ // to the review).
+ const forward = button("ask-form-next", next, state.fromReview ? "Done" : step === count - 1 ? "Review" : "Next");
  forward.disabled = input.sending;
  foot.append(back, ...dismissLink(input), forward);
  nodes.push(foot);

@@ -3,6 +3,7 @@ import type { AccountLoginState } from "./mygo";
 import { agentGuideFooter, type Glyph } from "./copyForAgent";
 import { accountsAgentPrompt } from "./agentPrompts";
 import { errorText } from "./errors";
+import { formField } from "./formField";
 
 type Account = {
   id: string; kind: string; label: string; config_dir: string; email?: string; active: boolean;
@@ -150,12 +151,12 @@ export class AccountSettings {
     })); modal.showModal();
   }
   private add() {
-    const token = this.token, modal = this.dialog("Add account"), form = el("form", "settings-account-form");
-    const kind = el("select"); kind.setAttribute("aria-label", "Account kind");
+    const token = this.token, modal = this.dialog("Add account"), form = el("form", "settings-account-form form-fields");
+    const kind = el("select");
     for (const name of ["claude", "codex", "kimi"]) { const option = el("option", "", name); option.value = name; kind.append(option); }
-    const label = el("input"); label.placeholder = "Claude · work"; label.setAttribute("aria-label", "Account label"); label.required = true;
-    const error = el("p", "settings-inline-error"); const submit = el("button", "", "Add account"); submit.type = "submit";
-    form.append(el("label", "", "Kind"), kind, el("label", "", "Label"), label, el("p", "settings-row-subtitle", "Sign in to it next, or later, from Accounts."), error, submit);
+    const label = el("input"); label.placeholder = "Claude · work"; label.required = true;
+    const error = el("p", "form-field-error"); error.setAttribute("role", "alert"); const submit = el("button", "", "Add account"); submit.type = "submit";
+    form.append(formField("Kind", kind).root, formField("Label", label, "Sign in to it next, or later, from Accounts.").root, error, submit);
     form.onsubmit = event => {
       event.preventDefault(); if (token !== this.token || submit.disabled) return;
       submit.disabled = true; const selectedKind = kind.value, selectedLabel = label.value.trim();
@@ -173,8 +174,8 @@ export class AccountSettings {
     const token = this.token, loginID = crypto.randomUUID(), modal = this.dialog(`Log in · ${account.label}`);
     const status = el("p", "", "Getting a sign-in link…"), link = button("Open sign-in link", () => { if (current?.url) void Desk.openExternalURL(current.url).catch(error => { status.textContent = errorText(error); }); });
     link.disabled = true;
-    const code = el("input"); code.type = "password"; code.autocomplete = "off"; code.placeholder = "Paste authorization code"; code.setAttribute("aria-label", "Authorization code");
-    const form = el("form", "settings-account-form"), submit = el("button", "", "Sign in"); submit.type = "submit"; submit.disabled = true;
+    const code = el("input", "text-input text-input--machine"); code.type = "password"; code.autocomplete = "off"; code.placeholder = "Paste authorization code"; code.setAttribute("aria-label", "Authorization code");
+    const form = el("form", "settings-account-form form-fields"), submit = el("button", "", "Sign in"); submit.type = "submit"; submit.disabled = true;
     form.append(code, submit);
     let current: AccountLoginState | null = null, timer = 0, serial = 0, closed = false, sending = false, starting = false;
     const valid = () => !closed && token === this.token && modal.open;

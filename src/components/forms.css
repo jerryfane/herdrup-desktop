@@ -1,0 +1,141 @@
+/* Forms and chat components (shadcn/Radix behaviour, Herdrup look): text input, form field,
+   sidebar search, composer card, switch, code-block Copy. Tokens only (design/STYLE.md); the
+   keyboard ring is focus.css's, a text field shows its focus with a violet edge instead. */
+
+/* ---- Text input: one look for every single-line field and textarea ---- */
+.text-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: var(--size-control);
+  margin: 0;
+  padding: 0 var(--space-stack-large);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: var(--text-search-weight) var(--text-empty-size) var(--text-search-font);
+  transition: border-color .12s, box-shadow .12s;
+}
+textarea.text-input {
+  height: auto;
+  min-height: var(--size-control);
+  padding: var(--space-stack-medium) var(--space-stack-large);
+  line-height: var(--leading-app);
+  resize: vertical;
+}
+.text-input--machine { font-family: var(--font-machine); }
+.text-input::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
+.text-input:hover:not(:disabled) { border-color: var(--color-text-faint); }
+/* Invalid (owner rule): the edge steps up to text-dim, never red; the error line says why. */
+.text-input[aria-invalid="true"] { border-color: var(--color-text-dim); }
+.text-input:focus { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.text-input:disabled { border-color: var(--color-hairline-quiet); background: var(--color-ground); color: var(--color-text-faint); cursor: not-allowed; }
+
+/* ---- Form field: sentence-case label, the control, a description, an error line ---- */
+.form-fields { display: flex; flex-direction: column; gap: var(--space-row-trail); }
+.form-field { display: flex; flex-direction: column; gap: var(--space-stack-small); min-width: 0; }
+.form-field-label { color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-detail-size) var(--font-app); }
+.form-field-hint { margin: 0; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); overflow-wrap: anywhere; }
+.form-field-error { display: flex; align-items: center; gap: var(--space-stack-small); margin: 0; color: var(--color-text); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); overflow-wrap: anywhere; }
+.form-field-error::before { content: ""; flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--status-died); }
+.form-field-error[hidden], .form-field-error:empty { display: none; }
+
+/* ---- Sidebar search (agents, Gram): raised field, hairline on hover, violet edge on focus ---- */
+.search {
+  box-sizing: border-box;
+  border: var(--size-hairline) solid transparent;
+  border-radius: var(--radius-group);
+  background: var(--color-surface-raised);
+  transition: border-color .12s, box-shadow .12s;
+}
+.search:hover { border-color: var(--color-hairline); }
+.search:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.search input::-webkit-search-cancel-button, .search input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.search .search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--size-status-badge);
+  height: var(--size-status-badge);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-faint);
+  cursor: pointer;
+}
+.search .search-clear:hover { color: var(--color-text-dim); }
+.search:has(input:placeholder-shown) .search-clear { display: none; }
+.search-empty { margin: 0; padding: var(--space-stack-large) var(--space-row-lead); color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); overflow-wrap: anywhere; }
+
+/* ---- Composer card: the agent's and Gram's share one shape, hairline at rest, violet edge
+   while the field has the focus ---- */
+:is(.chat-composer, .gcard) {
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  transition: border-color .12s, box-shadow .12s;
+}
+:is(.chat-composer, .gcard):focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+
+/* ---- Switch (Radix Switch on input[type=checkbox][role=switch]): a visible hairline track off,
+   violet on ---- */
+.settings-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--size-switch-width);
+  height: var(--size-status-badge);
+  margin: 0;
+  border: 0;
+  border-radius: var(--size-status-badge);
+  background: var(--color-hairline);
+  cursor: pointer;
+  transition: background-color .15s;
+}
+.settings-switch::before {
+  content: "";
+  position: absolute;
+  top: var(--space-stack-tight);
+  left: var(--space-stack-tight);
+  width: var(--size-icon);
+  height: var(--size-icon);
+  border-radius: 50%;
+  background: var(--color-text);
+  transition: transform .15s;
+}
+.settings-switch:hover:not(:disabled)::before { box-shadow: 0 0 0 var(--size-hairline) var(--color-hairline-quiet); }
+.settings-switch:checked { background: var(--color-brand); }
+.settings-switch:checked::before { background: var(--color-on-accent); transform: translateX(calc(var(--size-switch-width) - var(--size-status-badge))); }
+.settings-switch:disabled { background: var(--color-surface-raised); cursor: not-allowed; }
+.settings-switch:disabled::before { background: var(--color-text-faint); }
+
+/* ---- Code block Copy (agent chat and Gram): a dim glyph or the plain "Copy" capsule, both with
+   a raised fill on hover; "Copied" stays in text colour (status green is for state dots) ---- */
+:is(.gram, .agent-detail) .gcode-copy { display: flex; align-items: center; gap: var(--space-stack-small); transition: background-color .12s, color .12s; }
+:is(.gram, .agent-detail) .gcode-copy-glyph {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-needs-you-avatar);
+  height: var(--size-needs-you-avatar);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: none;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+:is(.gram, .agent-detail) :is(.gcode-copy, .gcode-copy-glyph):hover { background: var(--color-highlight); color: var(--color-text); }
+:is(.gram, .agent-detail) :is(.gcode-copy, .gcode-copy-glyph).copied { color: var(--color-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .text-input, .search, :is(.chat-composer, .gcard), .settings-switch, .settings-switch::before, :is(.gram, .agent-detail) :is(.gcode-copy, .gcode-copy-glyph) { transition: none; }
+}
