@@ -1,8 +1,9 @@
 // Prompt history (D3 "Sections"): the owner's recent prompts from every machine, as herdrup's
 // PromptLogBoard (HerdrKit/PromptLog.swift) and PromptLogStore (App/PromptLogView.swift) sort them.
 // No DOM here: promptLog.ts draws it.
+import { initial, nameFace, shownName } from "./agentPresentation";
+import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
-import { initial, tintIndex } from "./web/board";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -20,6 +21,8 @@ export interface PromptLogBatch {
   guests: boolean;
   /** The cursor of the page older than the entries; "" when they reach the oldest. */
   older: string;
+  /** How many pages the entries were read from: Show older asks for one more. */
+  pages: number;
 }
 
 export interface PromptLogItem {
@@ -117,20 +120,19 @@ export function promptAgent<R>(agents: PromptLogAgents<R>, alias: string, entry:
   return (entry.terminal_id ? agents.byTerminal.get(qualifiedID(alias, entry.terminal_id)) : undefined) ?? agents.byPane.get(qualifiedID(alias, entry.pane_id));
 }
 
-/** The face of an agent no longer on the board, as the board drew it (web/board.ts initial and
- *  tintIndex, Go's TintIndex): its name's initial and tint when the entry carries the name (a
- *  saved machine's agent's shown as `<label>/<name>`, as DisplayName shows it), else its kind's or
- *  pane's initial on no tint (null). */
-export function historicalFace(machine: PromptLogMachine, entry: Pick<PromptLogListEntry, "agent_name" | "agent" | "pane_id">): { initial: string; tint: number | null } {
+/** An agent no longer on the board, named and drawn as the board would (agentPresentation.ts):
+ *  when the entry carries its name, as the board shows it (a saved machine's agent's
+ *  `<alias>/<name>`, the alias replaced by machineLabel, the label that machine's agents report,
+ *  when it has one) with that name's initial and tint; else its kind or pane, its initial on no
+ *  tint (null). */
+export function historicalAgent(alias: string, machineLabel: string, entry: Pick<PromptLogListEntry, "agent_name" | "agent" | "pane_id">): { name: string; initial: string; tint: number | null } {
   const name = entry.agent_name?.trim();
-  if (!name) return { initial: initial(entryAgentName(entry)), tint: null };
-  const shown = machine.alias ? `${machine.label}/${name}` : name;
-  return { initial: initial(shown), tint: tintIndex(shown) };
-}
-
-/** The agent's name as the entry carries it: agent_name, else agent, else the pane. */
-export function entryAgentName(entry: Pick<PromptLogListEntry, "agent_name" | "agent" | "pane_id">): string {
-  return entry.agent_name?.trim() || entry.agent?.trim() || entry.pane_id;
+  if (!name) {
+    const kind = entry.agent?.trim() || entry.pane_id;
+    return { name: kind, initial: initial(kind), tint: null };
+  }
+  const shown = shownName(qualifiedID(alias, name), alias, machineLabel);
+  return { name: shown, ...nameFace(shown) };
 }
 
 /** The prompt on one line; a terminal prompt without text is "Typed in terminal". */
@@ -169,20 +171,24 @@ export function shortAge(entry: Pick<PromptLogListEntry, "replied_unix_ms" | "cr
 export const AUTO_PAGES = 5;
 
 /** One machine's log read page by page from the newest: at least pages pages, and on (to
- *  AUTO_PAGES) while the entries hold fewer open prompts or unread replies than herdr counts.
- *  An older page herdr refuses ends the read with the pages before it, and why. */
-export async function readLog(read: (before: string) => Promise<PromptLogPage>, pages: number): Promise<{ page: PromptLogPage; error?: string }> {
+ *  AUTO_PAGES) while the entries hold fewer open prompts or unread replies than herdr counts. An
+ *  older page herdr refuses, or whose read fails, ends the read with the pages before it (pages:
+ *  how many), and why. */
+export async function readLog(read: (before: string) => Promise<PromptLogPage>, pages: number): Promise<{ page: PromptLogPage; pages: number; error?: string }> {
   let page = await read("");
-  if (page.error || page.missingFeature) return { page };
+  if (page.error || page.missingFeature) return { page, pages: 0 };
   const entries = [...(page.entries ?? [])], seen = new Set(entries.map(entry => entry.id));
-  for (let count = 1; page.nextBeforeID && (count < pages || (count < AUTO_PAGES && !holdsCounted(entries, page))); count++) {
-    const next = await read(page.nextBeforeID);
-    if (next.error) return { page: { ...page, entries }, error: next.error };
+  let count = 1;
+  for (; page.nextBeforeID && (count < pages || (count < AUTO_PAGES && !holdsCounted(entries, page))); count++) {
+    let next: PromptLogPage;
+    try { next = await read(page.nextBeforeID); }
+    catch (error) { return { page: { ...page, entries }, pages: count, error: errorText(error) }; }
+    if (next.error) return { page: { ...page, entries }, pages: count, error: next.error };
     // A prompt added between two pages moves the older ones down: one may come twice.
     for (const entry of next.entries ?? []) if (!seen.has(entry.id)) { seen.add(entry.id); entries.push(entry); }
     page = next;
   }
-  return { page: { ...page, entries } };
+  return { page: { ...page, entries }, pages: count };
 }
 
 function holdsCounted(entries: PromptLogListEntry[], counts: Pick<PromptLogPage, "open" | "unread">): boolean {
@@ -191,9 +197,9 @@ function holdsCounted(entries: PromptLogListEntry[], counts: Pick<PromptLogPage,
   return open >= counts.open && unread >= counts.unread;
 }
 
-/** One machine's read: its pages (asked for with guests' prompts when guests), why an older page
- *  or the whole read failed, or both. */
-export interface PromptLogRead { machine: PromptLogMachine; guests: boolean; page?: PromptLogPage; error?: string }
+/** One machine's read: its pages (asked for with guests' prompts when guests) and how many,
+ *  why an older page or the whole read failed, or both. */
+export interface PromptLogRead { machine: PromptLogMachine; guests: boolean; page?: PromptLogPage; pages?: number; error?: string }
 
 export interface PromptLogMerge {
   batches: Map<string, PromptLogBatch>;
@@ -202,6 +208,8 @@ export interface PromptLogMerge {
   /** false when the connected herdr has no prompt log (the feature hides); undefined when its
    *  read failed and says nothing about it. */
   supported: boolean | undefined;
+  /** The machines whose entries this read replaced. */
+  fresh: Set<string>;
 }
 
 /** The board a page is shown for: its machine and session. */
@@ -211,10 +219,10 @@ export interface PromptLogScope { machineID: string; session: string }
  *  keeps its last entries, as does one whose page is another board's (Desk moved on before the
  *  page heard); one without the feature and one no longer listed go. */
 export function mergeReads(previous: Map<string, PromptLogBatch>, reads: PromptLogRead[], scope: PromptLogScope): PromptLogMerge {
-  const batches = new Map<string, PromptLogBatch>(), errors: PromptLogMerge["errors"] = [];
+  const batches = new Map<string, PromptLogBatch>(), errors: PromptLogMerge["errors"] = [], fresh = new Set<string>();
   let supported: boolean | undefined;
   const keep = (machine: PromptLogMachine) => { const last = previous.get(machine.alias); if (last) batches.set(machine.alias, { ...last, machine }); };
-  for (const { machine, guests, page, error } of reads) {
+  for (const { machine, guests, page, pages, error } of reads) {
     if (page && (page.machineID !== scope.machineID || page.session !== scope.session)) { keep(machine); continue; }
     const missing = !!page?.missingFeature;
     if (machine.alias === "") supported = missing ? false : page && !page.error ? true : supported;
@@ -224,14 +232,32 @@ export function mergeReads(previous: Map<string, PromptLogBatch>, reads: PromptL
       errors.push({ label: machine.label, error: error ?? page?.error ?? "" });
       continue;
     }
-    batches.set(machine.alias, { machine, entries: page.entries ?? [], open: page.open, unread: page.unread, guests, older: page.nextBeforeID ?? "" });
+    batches.set(machine.alias, { machine, entries: page.entries ?? [], open: page.open, unread: page.unread, guests, older: page.nextBeforeID ?? "", pages: pages ?? 1 });
+    fresh.add(machine.alias);
     if (error) errors.push({ label: machine.label, error });
   }
-  return { batches, errors, supported };
+  return { batches, errors, supported, fresh };
 }
 
-/** A Mark read sent to one machine: entries ids, or all its finished ones when null. */
-export interface PromptLogMark { alias: string; ids: string[] | null }
+/** The pages each machine's next read asks for at least after Show older: one more than it has
+ *  loaded (than its last Show older asked for, while that read is out) for each machine with
+ *  older entries; the others keep theirs. */
+export function olderPages(batches: Map<string, PromptLogBatch>, least: Map<string, number>): Map<string, number> {
+  const next = new Map(least);
+  for (const [alias, batch] of batches) if (batch.older) next.set(alias, Math.max(batch.pages, least.get(alias) ?? 1) + 1);
+  return next;
+}
+
+/** A Mark read sent to one machine: entries ids, or all its finished ones when null. acked is
+ *  when herdr took it, on the sequence reads are started on; undefined while it is being sent. */
+export interface PromptLogMark { alias: string; ids: string[] | null; acked?: number }
+
+/** The marks still shown over the reads once a read started at started is merged: those being
+ *  sent, and those herdr took until a read of their machine started after confirms them. A read
+ *  started before may still show the replies unread, and a failed read keeps such a batch. */
+export function settleMarks(marks: PromptLogMark[], merge: Pick<PromptLogMerge, "batches" | "fresh">, started: number): PromptLogMark[] {
+  return marks.filter(mark => mark.acked === undefined || (merge.batches.has(mark.alias) && !(merge.fresh.has(mark.alias) && started > mark.acked)));
+}
 
 /** The batches with mark's replies read, herdr's unread count lowered to match. */
 export function markReadLocally(batches: Map<string, PromptLogBatch>, { alias, ids }: PromptLogMark): Map<string, PromptLogBatch> {
@@ -248,9 +274,8 @@ export function markReadLocally(batches: Map<string, PromptLogBatch>, { alias, i
   return next;
 }
 
-/** The batches with marks applied: the last reads with the marks still being sent over them (what
- *  is shown), or with the marks herdr took (what is kept: a refused one leaves its replies
- *  unread). */
+/** The batches with marks applied: the last reads with the marks still shown over them (being
+ *  sent, or taken and not yet confirmed by a read). */
 export function withMarks(batches: Map<string, PromptLogBatch>, marks: Iterable<PromptLogMark>): Map<string, PromptLogBatch> {
   for (const mark of marks) batches = markReadLocally(batches, mark);
   return batches;

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalFace, markAllTargets, markReadLocally, mergeReads, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, qualifiedID, readLog, shortAge, subtitle, withMarks, type PromptLogBatch } from "../src/promptLogModel";
-import { initial, tintIndex } from "../src/web/board";
+import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markAllTargets, markReadLocally, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogMark } from "../src/promptLogModel";
+import { nameFace } from "../src/agentPresentation";
+import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
 
 const entry = (over: Partial<PromptLogListEntry>): PromptLogListEntry => ({
@@ -11,7 +12,7 @@ const local = { alias: "", label: "Home" }, pi = { alias: "pi", label: "Pi" };
 const page = (entries: PromptLogListEntry[], over: Partial<PromptLogPage> = {}): PromptLogPage => ({ machineID: "m", session: "default", entries, open: 0, unread: 0, revision: 1, ...over });
 const scope = { machineID: "m", session: "default" };
 const batch = (machine: { alias: string; label: string }, entries: PromptLogListEntry[], over: Partial<PromptLogBatch> = {}): PromptLogBatch =>
-  ({ machine, entries, open: entries.filter(e => e.state === "queued" || e.state === "working").length, unread: entries.filter(e => !["queued", "working"].includes(e.state) && !e.read).length, guests: false, older: "", ...over });
+  ({ machine, entries, open: entries.filter(e => e.state === "queued" || e.state === "working").length, unread: entries.filter(e => !["queued", "working"].includes(e.state) && !e.read).length, guests: false, older: "", pages: 1, ...over });
 
 test("sections: needs you, working, new replies, earlier; unknown states are finished", () => {
   expect(classify(entry({ state: "working", needs_you: true }))).toBe("needsYou");
@@ -137,8 +138,64 @@ test("a refused mark then a failed read leaves the reply unread", () => {
   const shown = promptLogView(withMarks(after.batches, []), false);
   expect([shown.board.newReplies.map(i => i.key), shown.count]).toEqual([["|r"], 1]);
   // Taken, it is kept read through a failed read.
-  const taken = mergeReads(withMarks(confirmed, [mark]), [{ machine: local, guests: false, error: "offline" }], scope);
-  expect(promptLogView(taken.batches, false).count).toBe(0);
+  const failed = mergeReads(confirmed, [{ machine: local, guests: false, error: "offline" }], scope);
+  expect(promptLogView(withMarks(failed.batches, settleMarks([{ ...mark, acked: 1 }], failed, 2)), false).count).toBe(0);
+});
+
+test("a read started before a mark was taken, then a failed read, leaves the reply read", () => {
+  const confirmed = new Map([["", batch(local, [entry({ id: "r", state: "replied" })])]]);
+  // promptLog.ts's sequence: a read starts (1), the mark is taken (2), then that read lands.
+  let marks: PromptLogMark[] = [{ alias: "", ids: ["r"], acked: 2 }];
+  let merged = mergeReads(confirmed, [{ machine: local, guests: false, page: page([entry({ id: "r", state: "replied" })], { unread: 1 }) }], scope);
+  marks = settleMarks(marks, merged, 1);
+  // The next read (3) fails: the stale entries stay, and the mark over them.
+  merged = mergeReads(merged.batches, [{ machine: local, guests: false, error: "offline" }], scope);
+  marks = settleMarks(marks, merged, 3);
+  const shown = promptLogView(withMarks(merged.batches, marks), false);
+  expect([shown.board.newReplies.length, shown.board.earlier.map(i => i.key), shown.count]).toEqual([0, ["|r"], 0]);
+  // A read started after the mark was taken (4) confirms it: herdr's answer shows, the mark goes.
+  merged = mergeReads(merged.batches, [{ machine: local, guests: false, page: page([entry({ id: "r", state: "replied", read: true })]) }], scope);
+  expect(settleMarks(marks, merged, 4)).toEqual([]);
+  // One still being sent stays, whatever is read.
+  expect(settleMarks([{ alias: "", ids: null }], merged, 4)).toHaveLength(1);
+});
+
+test("Show older reads past the pages loaded, however many the read followed on its own", async () => {
+  // 490 prompts, 200 a page; one unread reply on page two, which the first read follows to.
+  const log = Array.from({ length: 490 }, (_, i) => entry({ id: `p${i}`, state: "replied", read: i !== 250 }));
+  const asked: string[] = [];
+  const reader = async (before: string) => {
+    asked.push(before);
+    const at = before ? log.findIndex(e => e.id === before) + 1 : 0, end = Math.min(at + 200, log.length);
+    return page(log.slice(at, end), { unread: 1, nextBeforeID: end < log.length ? log[end - 1]!.id : undefined });
+  };
+  let merged = mergeReads(new Map(), [{ machine: local, guests: false, ...await readLog(reader, 1) }], scope);
+  expect([merged.batches.get("")!.entries.length, merged.batches.get("")!.pages, asked.length]).toEqual([400, 2, 2]);
+  // One Show older reaches page three.
+  const least = olderPages(merged.batches, new Map());
+  asked.length = 0;
+  merged = mergeReads(merged.batches, [{ machine: local, guests: false, ...await readLog(reader, least.get("") ?? 1) }], scope);
+  expect([merged.batches.get("")!.entries.length, asked.length, merged.batches.get("")!.older]).toEqual([490, 3, ""]);
+  // A machine with nothing older keeps its pages; a second Show older while the first's read is
+  // out asks for one more still.
+  expect(olderPages(merged.batches, least)).toEqual(least);
+  expect(olderPages(new Map([["", batch(local, [], { older: "x", pages: 2 })]]), new Map([["", 3]]))).toEqual(new Map([["", 4]]));
+});
+
+test("an older page whose read rejects keeps the pages before it, as one herdr refuses does", async () => {
+  const got = await readLog(async before => {
+    if (before) throw new Error("connection lost");
+    return page([entry({ id: "n", state: "replied" })], { unread: 2, nextBeforeID: "n" });
+  }, 1);
+  expect([got.page.entries!.map(e => e.id), got.pages, got.error]).toEqual([["n"], 1, "connection lost"]);
+  const merged = mergeReads(new Map(), [{ machine: pi, guests: false, ...got }], scope);
+  expect([merged.batches.get("pi")!.entries.map(e => e.id), merged.errors]).toEqual([["n"], [{ label: "Pi", error: "connection lost" }]]);
+  // Another board's pages still go.
+  const other = await readLog(async before => {
+    if (before) throw new Error("connection lost");
+    return page([entry({ id: "t" })], { machineID: "other", open: 2, nextBeforeID: "t" });
+  }, 1);
+  expect(mergeReads(new Map(), [{ machine: pi, guests: false, ...other }], scope).batches.size).toBe(0);
 });
 
 test("a clock made before its toolbar is in the page is painted", () => {
@@ -159,10 +216,14 @@ test("a prompt finds its agent by terminal after a move to another workspace, el
   expect(promptAgent(agents, "", entry({ pane_id: "w1:p5", terminal_id: "gone" }))).toBeUndefined();
 });
 
-test("an agent gone from the board keeps the board's face for its name, else a neutral one", () => {
-  expect(historicalFace(local, entry({ agent_name: "builder", agent: "claude" }))).toEqual({ initial: "B", tint: tintIndex("builder") });
-  expect(historicalFace(pi, entry({ agent_name: "builder" }))).toEqual({ initial: initial("Pi/builder"), tint: tintIndex("Pi/builder") });
-  expect(historicalFace(local, entry({ agent: "codex" }))).toEqual({ initial: "C", tint: null });
+test("an agent gone from the board is named and drawn as the board would, else neutrally", () => {
+  expect(historicalAgent("", "", entry({ agent_name: "builder", agent: "claude" }))).toEqual({ name: "builder", ...nameFace("builder") });
+  // A saved machine's agent: the label its machine's agents report replaces the alias, as on the
+  // live board; without one the alias stays, as there.
+  const live = displayName({ pane_id: "pi/w1:p1", name: "pi/builder", machine_id: "pi", machine_label: "Pi 5" });
+  expect(historicalAgent("pi", "Pi 5", entry({ agent_name: "builder" }))).toEqual({ name: live, ...nameFace(live) });
+  expect(historicalAgent("pi", "", entry({ agent_name: "builder" })).name).toBe(displayName({ pane_id: "pi/w1:p1", name: "pi/builder", machine_id: "pi" }));
+  expect(historicalAgent("", "", entry({ agent: "codex" }))).toEqual({ name: "codex", initial: "C", tint: null });
 });
 
 test("mark all read sends all only with guests shown, else the shown unread replies' ids", () => {

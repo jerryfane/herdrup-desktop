@@ -5,6 +5,7 @@
 // Pinned to Go by internal/herdr/testdata/web_board.golden.json.
 
 import type { Avatar, AvatarFace, Board, Folder, Item, Row, Section } from "../mygo";
+import { nameFace, shownName, trimLeadingSpace } from "../agentPresentation";
 
 /** herdrapi.AgentGroupFolder: one folder of the owner's document (herdr's JSON names). */
 export interface AgentGroupFolder { id: string; name: string; order: number; members?: string[] | null }
@@ -269,7 +270,7 @@ function rowOf(a: AgentInfo, g: Group): Row {
  const title = displayName(a);
  const row: Row = {
   id: str(a.pane_id), title, agent: str(a.agent), status: a.agent_status ?? "", badge: badgeOf[g]!,
-  preview: preview(a), initial: initial(title), tint: tintIndex(title), match: [title], name: str(a.name),
+  preview: preview(a), ...nameFace(title), match: [title], name: str(a.name),
   starred: false, avatar: avatarOf(a),
  };
  for (const s of [str(a.name), str(a.terminal_title_stripped)]) if (s !== "" && s !== title) row.match.push(s);
@@ -304,39 +305,6 @@ export function pathBase(p: string): string {
  return p === "" ? "/" : p.slice(p.lastIndexOf("/") + 1);
 }
 
-// Go unicode.IsSpace (JS \s differs: it takes U+FEFF and not U+0085).
-const space = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-const leadingSpace = new RegExp(`^[${space}]+`);
-const trailingSpace = new RegExp(`[${space}]+$`);
-/** Go strings.TrimSpace. */
-export const trimSpace = (s: string) => s.replace(leadingSpace, "").replace(trailingSpace, "");
-
-// board.go:304-312
-export function initial(name: string): string {
- name = name.replace(leadingSpace, "").replace(trailingSpace, "");
- if (name === "") return "?";
- return upperRune(String.fromCodePoint(name.codePointAt(0)!));
-}
-
-// Go unicode.ToUpper: the simple mapping, one rune. JS toUpperCase applies the special
-// (multi-rune) mappings; of those runes only Greek with ypogegrammeni have a simple one.
-function upperRune(r: string): string {
- const up = r.toUpperCase();
- if ([...up].length === 1) return up;
- const c = r.codePointAt(0)!;
- if (c >= 0x1f80 && c <= 0x1faf) return String.fromCodePoint(c | 0x08);
- if (c === 0x1fb3 || c === 0x1fc3 || c === 0x1ff3) return String.fromCodePoint(c + 9);
- return r;
-}
-
-// board.go:316-322: FNV-1a 64 over the UTF-8 bytes, high bits folded down.
-const utf8 = new TextEncoder();
-export function tintIndex(name: string): number {
- let h = 0xcbf29ce484222325n;
- for (const b of utf8.encode(name)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
- return Number((h ^ (h >> 32n)) % 4n);
-}
-
 // board.go:326-336
 function archivedNote(arc: ArchivedInfo): string {
  const by = str(arc.by) !== "" ? "archived by " + arc.by : "archived";
@@ -347,10 +315,7 @@ function archivedNote(arc: ArchivedInfo): string {
 /** DisplayName (board.go:340-353): name, else terminal title, else pane id, with a federated
  *  agent's machine alias replaced by the machine's label. */
 export function displayName(a: AgentInfo): string {
- const raw = str(a.name) || str(a.terminal_title_stripped) || str(a.pane_id);
- const id = str(a.machine_id), label = str(a.machine_label);
- if (id === "" || label === "" || !raw.startsWith(id + "/")) return raw;
- return label + "/" + raw.slice(id.length + 1);
+ return shownName(str(a.name) || str(a.terminal_title_stripped) || str(a.pane_id), str(a.machine_id), str(a.machine_label));
 }
 
 // board.go:357-369: the prompt and spinner glyphs at the start of a terminal title go.
@@ -358,7 +323,7 @@ function activity(title: string): string {
  let rest = title;
  let sawPrompt = false;
  for (;;) {
-  rest = rest.replace(leadingSpace, "");
+  rest = trimLeadingSpace(rest);
   const cut = rest.indexOf(" ");
   const token = cut < 0 ? rest : rest.slice(0, cut);
   const isPrompt = token === "π";
@@ -407,7 +372,7 @@ export function avatarTarget(a: AgentInfo): string {
 export function senderFace(from: string, roster: readonly AgentInfo[]): AvatarFace {
  const bareOf = (raw: string) => { const i = raw.lastIndexOf("/"); return i < 0 || i === raw.length - 1 ? raw : raw.slice(i + 1); };
  const bare = bareOf(from);
- const face: AvatarFace = { avatar: { kind: "initial" }, initial: initial(bare), tint: tintIndex(bare) };
+ const face: AvatarFace = { avatar: { kind: "initial" }, ...nameFace(bare) };
  const slash = from.indexOf("/");
  const agent = roster.find((a) => a.name != null && a.name === from)
   ?? (slash <= 0

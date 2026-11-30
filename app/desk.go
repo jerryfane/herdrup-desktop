@@ -401,7 +401,10 @@ type link struct {
 	ctx context.Context
 	// watch is the current watch's client, whose ping it has cached: the
 	// prompt log reads with it (desk_prompt_log.go). nil for a guest link.
-	watch *engine.Client
+	// watchSession is the session it addresses: a session switch moves
+	// session on and ends ctx before the next watch replaces both.
+	watch        *engine.Client
+	watchSession string
 	// agents are the latest list the board was built from, and groups the
 	// session's folders and stars.
 	agents []herdrapi.AgentInfo
@@ -1417,7 +1420,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		d.mu.Lock()
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.ctx, l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, ec, groups, nil, nil, nil, false
+		l.ctx, l.watch, l.watchSession, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = wctx, ec, name, groups, nil, nil, nil, false
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {

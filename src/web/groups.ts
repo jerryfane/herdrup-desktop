@@ -6,7 +6,8 @@
 // the plain list.
 
 import { HerdrAPIError } from "../webguest/errors";
-import { orderedFolders, trimSpace, type AgentGroupFolder, type BoardView, type Groups } from "./board";
+import { trimSpace } from "../agentPresentation";
+import { orderedFolders, type AgentGroupFolder, type BoardView, type Groups } from "./board";
 import { ErrUnsupported, untagged, type GuestClient } from "./engine";
 import { OwnerRefusedError } from "./ownerLink";
 import { machineLists, type MachineLists } from "./storage";

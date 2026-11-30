@@ -23,7 +23,8 @@ import { setSheetOpenings, SheetSelection, type SheetDesk, type SheetOpening, ty
 import { ompHarness } from "../topicsModel";
 import { errorText } from "../errors";
 import { HerdrAPIError } from "../webguest/errors";
-import { avatarTarget, displayName, isArchived, orderedFolders, trimSpace, type AgentInfo, type Groups } from "./board";
+import { trimSpace } from "../agentPresentation";
+import { avatarTarget, displayName, isArchived, orderedFolders, type AgentInfo, type Groups } from "./board";
 import { ErrUnsupported } from "./engine";
 import { emit, type Payload } from "./events";
 import { folderName, folderOf, isStarred, type Edit } from "./groups";
