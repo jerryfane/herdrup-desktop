@@ -4,6 +4,7 @@ import { chipGlyph, chipRing } from "./gramModel";
 import { openMenu, type MenuEntry, type MenuHandle } from "./menu";
 import { COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
 
 // AdaptiveComposer's editor stays in its card. The same textarea, selection,
 // undo stack and send action remain mounted while the handle changes its height.
@@ -222,12 +223,8 @@ export class SavedPromptsMenu {
     const nickname = document.createElement("input"), text = document.createElement("textarea");
     nickname.placeholder = "e.g. daily standup"; nickname.autocomplete = "off";
     text.placeholder = "what to send the agent…"; text.rows = 3;
-    for (const [caption, id, field] of [["Nickname", "save-prompt-nickname", nickname], ["Prompt", "save-prompt-text", text]] as const) {
-      const box = document.createElement("div"); box.className = "form-field";
-      const label = document.createElement("label"); label.className = "form-field-label"; label.textContent = caption; label.htmlFor = id;
-      field.id = id; field.className = "text-input"; box.append(label, field); shell.add(box);
-    }
-    text.classList.add("text-input--machine");
+    nickname.id = "save-prompt-nickname"; text.id = "save-prompt-text"; text.className = "text-input--machine";
+    shell.add(formField("Nickname", nickname).root, formField("Prompt", text).root);
     const error = document.createElement("p"); error.className = "form-field-error"; error.setAttribute("role", "alert"); error.hidden = true;
     shell.add(error);
     const save = document.createElement("button"); save.type = "submit"; save.className = "button-filled"; save.textContent = "Save prompt"; save.disabled = true;

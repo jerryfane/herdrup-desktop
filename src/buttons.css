@@ -50,7 +50,7 @@ button.button-secondary, .agent-detail button, .host-list button, .host-password
   --button-pressed-opacity: 1;
 }
 /* Primary where the place defaults to secondary: its main action. */
-button.button-filled, .save-prompt-sheet button[type="submit"] {
+button.button-filled {
   --button-fill: var(--color-brand);
   --button-fill-hover: color-mix(in srgb, var(--color-brand), var(--color-on-accent) 10%);
   --button-fill-pressed: var(--color-brand);
@@ -61,7 +61,7 @@ button.button-filled, .save-prompt-sheet button[type="submit"] {
   --button-pressed-opacity: var(--color-on-accent-dim-opacity);
 }
 /* Ghost: Cancel, Dismiss, Copy… beside a primary; it shows on the ground and on a card alike. */
-button.button-plain, .save-prompt-sheet header button {
+button.button-plain {
   --button-fill: transparent;
   --button-fill-hover: var(--color-surface-raised);
   --button-fill-pressed: var(--color-surface);
@@ -91,7 +91,7 @@ button.button-text {
    controls bare), and so do the places that default to secondary. */
 button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact),
 .agent-detail button, .host-list button, .host-password button, .settings-sheet button, .settings-update-card button,
-.subagent-sheet > header button, .save-prompt-sheet button[type="submit"], .save-prompt-sheet header button {
+.subagent-sheet > header button {
   color: var(--button-ink-now, var(--button-ink));
   background: var(--button-now, var(--button-fill));
   border: var(--size-hairline) solid var(--button-edge-now, var(--button-edge));
@@ -103,13 +103,13 @@ button:is(.button-secondary, .button-filled, .button-plain, .button-text, .butto
   cursor: pointer;
 }
 /* Large: a sheet's main action and every dialog's buttons (44 = control + 8). */
-button.button-large, dialog .buttons > button, .subagent-sheet > header button, .save-prompt-sheet button[type="submit"] {
+button.button-large, dialog .buttons > button, .subagent-sheet > header button {
   min-height: calc(var(--size-control) + var(--space-stack-medium));
   padding: 0 var(--space-row-lead);
   font-size: var(--text-pill-name-size);
 }
 /* Compact: an action inside a line of text or a dense bar (28 = control - 8). */
-button.button-compact, .save-prompt-sheet header button {
+button.button-compact {
   min-height: calc(var(--size-control) - var(--space-stack-medium));
   padding: 0 var(--space-stack-large);
 }
@@ -184,8 +184,7 @@ button:disabled, button[aria-disabled="true"] {
 button:not([class]):is(:disabled, [aria-disabled="true"]),
 button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact, .icon-button):is(:disabled, [aria-disabled="true"]),
 :is(.agent-detail, .host-list, .host-password, .settings-sheet, .settings-update-card) button:is(:disabled, [aria-disabled="true"]),
-:is(.subagent-sheet > header, .save-prompt-sheet header) button:is(:disabled, [aria-disabled="true"]),
-.save-prompt-sheet button[type="submit"]:is(:disabled, [aria-disabled="true"]),
+.subagent-sheet > header button:is(:disabled, [aria-disabled="true"]),
 dialog .buttons > button:is(:disabled, [aria-disabled="true"]) {
   --button-opacity-now: 1;
 }

@@ -1,14 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { tooltip } from "../src/tooltip";
-import { FakeDocument } from "./fakeDom";
+import { FakeDocument, FakeElement } from "./fakeDom";
 
-const G = globalThis as { document?: unknown; getComputedStyle?: unknown; innerWidth?: unknown };
-const saved = { document: G.document, getComputedStyle: G.getComputedStyle, innerWidth: G.innerWidth };
-afterEach(() => { G.document = saved.document; G.getComputedStyle = saved.getComputedStyle; G.innerWidth = saved.innerWidth; });
+// A page has HTMLElement: window listeners other modules wired earlier in the run (menu.ts) test
+// event targets against it.
+const G = globalThis as { document?: unknown; getComputedStyle?: unknown; innerWidth?: unknown; HTMLElement?: unknown };
+const saved = { document: G.document, getComputedStyle: G.getComputedStyle, innerWidth: G.innerWidth, HTMLElement: G.HTMLElement };
+afterEach(() => { Object.assign(G, saved); });
 
 function page() {
  const doc = new FakeDocument();
- G.document = doc; G.getComputedStyle = () => ({ getPropertyValue: () => "" }); G.innerWidth = 1000;
+ G.document = doc; G.getComputedStyle = () => ({ getPropertyValue: () => "" }); G.innerWidth = 1000; G.HTMLElement = FakeElement;
  const b = doc.createElement("button"); b.setAttribute("aria-label", "Refresh"); doc.body.append(b);
  return { doc, b };
 }

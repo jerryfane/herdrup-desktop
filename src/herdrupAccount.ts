@@ -14,6 +14,7 @@ import { errorText } from "./errors";
 import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
 import { askAlert, confirmAlert, dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
 
 export const ACCOUNT_TITLE = "HerdrUp account";
 /** The panel's problem when the service's health check fails (no answer, not 200, not JSON). */
@@ -350,11 +351,9 @@ export class HerdrUpAccountPanel {
  private rename(device: AccountDevice) {
   const shell = dialogShell({ kind: "dialog", title: "Rename device", form: true });
   const { dialog } = shell, form = shell.form!;
-  const field = el("div", "form-field");
-  const label = el("label", "form-field-label", "Device name");
-  const input = el("input", "text-input"); input.id = "account-rename-name"; label.htmlFor = input.id;
+  const input = el("input"); input.id = "account-rename-name";
   input.value = device.name; input.maxLength = 64;
-  field.append(label, input);
+  const field = formField("Device name", input).root;
   shell.add(field);
   const save = el("button", "button-filled", "Rename"); save.type = "submit";
   shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), save);

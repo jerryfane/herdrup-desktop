@@ -32,8 +32,9 @@
 .agent-detail .topics-about-button:hover, .agent-detail .topics-about-button[aria-expanded="true"] { color: var(--color-text); }
 .topics-about-glyph { display: block; width: 15px; height: 15px; background: currentColor; mask: var(--about-icon) center/contain no-repeat; }
 .agent-detail :is(.topics-new, .topics-organise) { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
-.topics-search-field { display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); }
-.topics-search-field:focus-within { outline: 2px solid var(--color-text-dim); outline-offset: -1px; }
+.topics-search-field { box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border: var(--size-hairline) solid transparent; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); }
+/* A text field: its edge steps to the brand while focused (components/forms.css), no ring. */
+.topics-search-field:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .topics-search-glyph { display: grid; place-items: center; flex: none; }
 .agent-detail input.topics-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; outline: none; font: 400 13px var(--font-app); }
 .topics-problem { display: flex; align-items: center; gap: 6px; margin: 0 16px 6px; color: var(--color-text-dim); font: 400 12px var(--font-app); }

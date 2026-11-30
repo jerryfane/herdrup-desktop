@@ -6,6 +6,7 @@ import { Desk, events, type Board, type Folder, type FolderNaming, type Row } fr
 import { deskOffers } from "./shellModel";
 import { bindContextMenu } from "./menu";
 import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
 
 /** One line of the roster as drawn. */
 export type Entry =
@@ -144,13 +145,10 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
 export function askFolderName(n: FolderNaming, d: Pick<FolderDeps, "el">): Promise<string | null> {
   const rename = n.kind === "rename";
   const shell = dialogShell({ kind: "dialog", title: rename ? "Rename folder" : "New folder", form: true });
-  const field = d.el("div", "form-field");
-  const label = d.el("label", "form-field-label", "Folder name");
-  const input = d.el("input", "text-input");
-  input.id = "folder-naming-name"; label.htmlFor = input.id;
+  const input = d.el("input");
+  input.id = "folder-naming-name";
   input.value = n.name;
-  field.append(label, input);
-  shell.add(field);
+  shell.add(formField("Folder name", input).root);
   const cancel = footerButton("Cancel", "ghost", () => shell.dialog.close());
   const ok = d.el("button", "button-filled", rename ? "Rename" : "Create");
   ok.type = "submit";

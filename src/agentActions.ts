@@ -18,6 +18,7 @@ import "./agentActions.css";
 import { errorText } from "./errors";
 import { showToast, type Toast } from "./notices";
 import { askAlert, confirmAlert, dialogShell, footerButton, openModal } from "./overlay";
+import { formField } from "./formField";
 
 /** What the sheets borrow from the Agents list (main.ts). */
 export interface AgentActionDeps {
@@ -77,19 +78,17 @@ function renameAgent(action: AgentAction) {
   const shell = dialogShell({ kind: "dialog", title: "Rename agent", description: "Another agent can then read this one by name.", form: true });
   const { dialog } = shell, form = shell.form!;
   dialog.addEventListener("close", () => { dialog.remove(); opening.release(); });
-  const field = el("div", "form-field");
-  const label = el("label", "form-field-label", "Name");
-  const input = el("input", "text-input text-input--machine");
-  input.id = "agent-rename-name"; label.htmlFor = input.id;
+  const input = el("input", "text-input--machine");
+  input.id = "agent-rename-name";
   input.placeholder = "e.g. planner"; input.value = action.name;
   input.autocapitalize = "off"; input.autocomplete = "off"; input.spellcheck = false;
-  const hint = el("p", "form-field-hint", "Lowercase letters, digits, - and _.");
-  hint.id = "agent-rename-name-hint";
+  const name = formField("Name", input, "Lowercase letters, digits, - and _.");
+  // "Will be saved as": a second description, read after the hint.
   const preview = el("p", "form-field-hint");
   preview.id = "agent-rename-name-preview";
-  input.setAttribute("aria-describedby", `${hint.id} ${preview.id}`);
-  field.append(label, input, hint, preview);
-  shell.add(field);
+  name.root.querySelector(".form-field-error")!.before(preview);
+  input.setAttribute("aria-describedby", `${input.id}-hint ${preview.id} ${input.id}-error`);
+  shell.add(name.root);
   const save = el("button", "button-filled", "Save"); save.type = "submit";
   shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), save);
   const update = () => {
