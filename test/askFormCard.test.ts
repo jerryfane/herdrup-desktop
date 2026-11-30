@@ -1,7 +1,41 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { askFormAnswered } from "../src/askFormCard";
+import postcss from "postcss";
+import { askFormAnswered, askFormCard, askFormState } from "../src/askFormCard";
 import type { AskForm, AskFormAnswer } from "../src/askFormModel";
 import { FakeDocument, FakeElement } from "./fakeDom";
+
+const interactionCSS = postcss.parse(readFileSync(new URL("../src/interaction.css", import.meta.url), "utf8"));
+
+function normalizeSelector(selector: string): string {
+ return selector.trim().replace(/\s+/g, " ");
+}
+
+function declsFor(selector: string): Map<string, string> {
+ const want = normalizeSelector(selector);
+ const decls = new Map<string, string>();
+ interactionCSS.walkRules(rule => {
+  const parts = rule.selector.split(",").map(normalizeSelector);
+  if (!parts.includes(want)) return;
+  rule.walkDecls(decl => {
+   decls.set(decl.prop.toLowerCase(), decl.value.trim());
+  });
+ });
+ return decls;
+}
+
+function expectUnclampedWrapping(selector: string) {
+ const decls = declsFor(selector);
+ expect(decls.size).toBeGreaterThan(0);
+ expect(decls.get("-webkit-line-clamp")).toBeUndefined();
+ expect(decls.get("line-clamp")).toBeUndefined();
+ expect(decls.get("text-overflow")).not.toBe("ellipsis");
+ expect(decls.get("overflow")).not.toBe("hidden");
+ expect(decls.get("display")).not.toBe("-webkit-box");
+ expect(decls.get("white-space")).toBe("pre-wrap");
+ expect(decls.get("overflow-wrap")).toBe("anywhere");
+ return decls;
+}
 
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
@@ -20,6 +54,8 @@ beforeEach(() => {
  const doc = new FakeDocument();
  const globals: Record<string, unknown> = {
   document: doc,
+  HTMLButtonElement: class {},
+  HTMLInputElement: class {},
   devicePixelRatio: 1,
   mygo: { call: () => new Promise(() => {}) },
  };
@@ -109,4 +145,95 @@ test("askFormAnswered avoids duplicating form.intro while showing distinct row q
  expect(byClass(rows[1]!, "ask-form-answered-question").map(n => n.text())).toEqual(["Rollout mode?"]);
  expect(byClass(rows[2]!, "ask-form-answered-question")).toHaveLength(0);
  expect(rows[2]!.title).toBe("No question label");
+});
+
+test("plain chat question options and text wrap fully without line clamping", () => {
+ const option = declsFor(".chat-question-option");
+ expect(option.get("box-sizing")).toBe("border-box");
+ expect(option.get("padding")).toBe("10px 16px");
+ expect(option.get("border-radius")).toBe("12px");
+ expect(option.get("overflow")).not.toBe("hidden");
+
+ const optionText = expectUnclampedWrapping(".chat-question-option > span");
+ expect(optionText.get("min-width")).toBe("0");
+
+ expectUnclampedWrapping(".chat-question-title");
+ expectUnclampedWrapping(".chat-question-answer");
+});
+
+test("askFormCard choice options render full labels and wrap unwrapped tokens", () => {
+ const longOption = "Option A — deploy with full verification across staging and production clusters before switching traffic";
+ const tokenOption = "https://example.invalid/releases/very_long_unbroken_deployment_identifier_without_any_spaces_20261130";
+ const form: AskForm = {
+  intro: null,
+  fields: [{
+   name: "rollout",
+   kind: "choice",
+   title: "Which rollout strategy should we use for this release?",
+   description: "Compare the full candidate options carefully.",
+   options: [
+    { value: "a", label: longOption, checked: true },
+    { value: "b", label: tokenOption },
+   ],
+  }],
+ };
+ const host = document.createElement("section") as unknown as FakeElement;
+ host.append(...(askFormCard({
+  form,
+  state: askFormState(form),
+  answerable: true,
+  waiting: null,
+  sending: false,
+  problem: null,
+  surface: "chat",
+  changed() {},
+  submit() {},
+  terminal() {},
+  dismiss: null,
+ }) as unknown as FakeElement[]));
+
+ expect(byClass(host, "ask-form-option-label").map(n => n.text())).toEqual([longOption, tokenOption]);
+
+ const option = expectUnclampedWrapping(".chat-question .ask-form-option");
+ expect(option.get("box-sizing")).toBe("border-box");
+ const label = expectUnclampedWrapping(".ask-form-option-label");
+ expect(label.get("min-width")).toBe("0");
+ expectUnclampedWrapping(".ask-form-title");
+ expectUnclampedWrapping(".ask-form-description");
+});
+
+test("askFormCard review step renders full questions and answers without clipping", () => {
+ const longQuestion = "Should we keep the existing database pool limits or raise them for the peak batch import window?";
+ const longAnswer = "Raise pool limits to 64 connections during the peak window\nand revert automatically once the import finishes https://example.invalid/runbooks/pool_limits_20261130";
+ const form: AskForm = {
+  intro: null,
+  fields: [{
+   name: "pool",
+   kind: "text",
+   title: longQuestion,
+   value: longAnswer,
+  }],
+ };
+ const state = askFormState(form);
+ state.step = form.fields.length;
+ const host = document.createElement("section") as unknown as FakeElement;
+ host.append(...(askFormCard({
+  form,
+  state,
+  answerable: true,
+  waiting: null,
+  sending: false,
+  problem: null,
+  surface: "chat",
+  changed() {},
+  submit() {},
+  terminal() {},
+  dismiss: null,
+ }) as unknown as FakeElement[]));
+
+ expect(byClass(host, "ask-form-review-question").map(n => n.text())).toEqual([longQuestion]);
+ expect(byClass(host, "ask-form-review-answer").map(n => n.text())).toEqual([longAnswer]);
+
+ expectUnclampedWrapping(".ask-form-review-question");
+ expectUnclampedWrapping(".ask-form-review-answer");
 });
