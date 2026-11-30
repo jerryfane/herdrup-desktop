@@ -44,6 +44,8 @@ export interface ToastOptions {
   /** At most one action, as a text button. */
   action?: { label: string; run(): void };
   /** Milliseconds it shows unless hovered or focused; null keeps it until dismissed. */
+  /** Keeps the notice until its owner dismisses it; no close button or Escape dismissal. */
+  dismissible?: boolean;
   duration?: number | null;
   /** Says it at once (role alert) rather than politely (role status). */
   urgent?: boolean;
@@ -61,8 +63,8 @@ const MAX_TIMED = 3;
 const timedToasts: Toast[] = [];
 
 /** A toast at the end of the stack (Radix Toast): role status (alert when urgent), read whole;
- *  focusable, Esc dismissing the focused one; its time runs out unless the pointer or the focus
- *  is on it or the window is hidden, then starts again. */
+ * focusable, Esc dismissing the focused one unless dismissible is false; its time runs out
+ * unless the pointer or focus is on it or the window is hidden, then starts again. */
 export function showToast(o: ToastOptions): Toast {
   const region = noticeRegion();
   const toast = document.createElement("div");
@@ -92,12 +94,14 @@ export function showToast(o: ToastOptions): Toast {
     action.onclick = o.action.run;
     toast.append(action);
   }
-  const close = document.createElement("button");
-  close.type = "button"; close.className = "icon-button toast-close";
-  close.setAttribute("aria-label", "Dismiss");
-  close.innerHTML = CLOSE_GLYPH;
-  close.onclick = () => dismiss();
-  toast.append(close);
+  if (o.dismissible !== false) {
+    const close = document.createElement("button");
+    close.type = "button"; close.className = "icon-button toast-close";
+    close.setAttribute("aria-label", "Dismiss");
+    close.innerHTML = CLOSE_GLYPH;
+    close.onclick = () => dismiss();
+    toast.append(close);
+  }
 
   const duration = o.duration === undefined ? 5000 : o.duration;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -127,9 +131,11 @@ export function showToast(o: ToastOptions): Toast {
     toast.addEventListener("focusout", () => { focused = false; resume(); });
     document.addEventListener("visibilitychange", onVisibility);
   }
-  toast.addEventListener("keydown", event => {
-    if (event.key === "Escape") { event.preventDefault(); dismiss(); }
-  });
+  if (o.dismissible !== false) {
+    toast.addEventListener("keydown", event => {
+      if (event.key === "Escape") { event.preventDefault(); dismiss(); }
+    });
+  }
 
   region.append(toast);
   resume();

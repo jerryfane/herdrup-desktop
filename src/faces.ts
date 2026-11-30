@@ -20,7 +20,7 @@ const px = (name: string) => parseFloat(getComputedStyle(document.documentElemen
 /** The badge's shape as herdrup draws it (AgentAvatar.glyph): a continuous
  * RoundedRectangle (continuous.ts) filled, then stroked in ground colour
  * centred on the same path, half of it outside. Stopped and offline badges
- * use the square badge radius; all other states use the rounded radius 11.
+ * use the square badge radius; all other states use half the badge size.
  *
  * The SVG overhangs the badge box by BADGE_PAD (whole points, more than half
  * the stroke) on every side, so its origin stays on a device pixel: WebKit
@@ -30,7 +30,7 @@ const BADGE_PAD = 2;
 function badgeShape(square: boolean): HTMLElement {
   const size = px("--size-status-badge");
   const stroke = px("--size-status-badge-stroke");
-  const radius = square ? px("--radius-badge-square") : 11;
+  const radius = square ? px("--radius-badge-square") : size / 2;
   const box = size + 2 * BADGE_PAD;
   const d = continuousPath(size, size, radius, BADGE_PAD, BADGE_PAD);
   const shape = el("span", "shape");

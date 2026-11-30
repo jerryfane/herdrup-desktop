@@ -356,7 +356,7 @@ type boardWatch struct {
 // Desk.mu, but work, which has its own lock.
 type link struct {
 	id            string // machineID of the machine
-	agentActionID uint64 // assigned once at the first menu; unique per link
+	agentActionID uint64 // rotated when the client or watch changes
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.
 	session string
@@ -1407,6 +1407,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 	}
 	defer c.Close()
 	d.mu.Lock()
+	// A confirmation opened on the previous SSH connection cannot write to
+	// this client's server, even when the link and session are unchanged.
+	l.agentActionID = agentLinkIDs.Add(1)
 	l.client, l.sentRev, l.sendingRev, l.legacyOn, l.legacyPending = c, 0, 0, false, shownLabel{}
 	d.mu.Unlock()
 	// relabeled: this SSH connection's first list published the link's
@@ -1418,6 +1421,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 	l.work.Go(func() { d.watchGram(sctx, l) })
 	defer func() {
 		d.mu.Lock()
+		l.agentActionID = agentLinkIDs.Add(1)
 		l.client, l.restart, l.relabelVia = nil, nil, relabelRoute{}
 		d.mu.Unlock()
 	}()
@@ -1436,6 +1440,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		groups := newGroupsStore(d.openFolders, openFoldersKey(m.Host, m.Port, name),
 			func() { d.republish(wctx, l) }, d.alert)
 		d.mu.Lock()
+		// A replaced watch may use the same SSH client but a different
+		// session/view; confirmations from its predecessor are stale.
+		l.agentActionID = agentLinkIDs.Add(1)
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
 		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false

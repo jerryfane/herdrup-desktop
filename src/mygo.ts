@@ -147,8 +147,8 @@ export interface AccountSyncStatus {
 
 /**
  * AgentAction is an agent row menu item. The page shows its dialog for
- * Kind rename, avatar, restart, swap or transfer, then calls the Desk
- * method with the menu's origin. Stop and Archive wait for confirmation.
+ * Kind rename, avatar, restart, swap or transfer, then confirms writes
+ * through RunAgentAction with the menu's origin. Stop and Archive ask first.
  */
 export interface AgentAction {
   kind: string;
@@ -2036,13 +2036,6 @@ export const Desk = {
     return call("Desk.ApprovalsOffered");
   },
   /**
-   * ArchiveAgent archives the agent, attributed to herdrup
-   * (HerdrApp.swift:2223-2232).
-   */
-  archiveAgent(paneID: string): Promise<void> {
-    return call("Desk.ArchiveAgent", paneID);
-  },
-  /**
    * AvatarImage returns an agent's avatar photo: target is the row's
    * Avatar.Target and sha256 its Avatar.SHA256. Photos come from the disk
    * cache, else agent.avatar.get on the current session.
@@ -2107,13 +2100,6 @@ export const Desk = {
   },
   closeTerminal(target: AgentTarget): Promise<void> {
     return call("Desk.CloseTerminal", target);
-  },
-  /**
-   * ConfirmSessionTransfer switches the agent to the prepared transfer
-   * transferID (confirmAgentSessionTransfer, HerdrClient.swift:1364-1383).
-   */
-  confirmSessionTransfer(paneID: string, to: string, accountID: string, transferID: string): Promise<string> {
-    return call("Desk.ConfirmSessionTransfer", paneID, to, accountID, transferID);
   },
   /**
    * Connect saves the machine and connects to it, replacing any current
@@ -2680,15 +2666,6 @@ export const Desk = {
     return call("Desk.PollAccountLogin", token, loginID);
   },
   /**
-   * PrepareSessionTransfer stages the agent's session for harness to
-   * (prepareAgentSessionTransfer, HerdrClient.swift:1347-1362), on accountID
-   * or, for "", the harness's default account. It returns the reply,
-   * {"agent": AgentInfo}, as JSON.
-   */
-  prepareSessionTransfer(paneID: string, to: string, accountID: string): Promise<string> {
-    return call("Desk.PrepareSessionTransfer", paneID, to, accountID);
-  },
-  /**
    * PromptLog reads one page of the owner's recent prompts on the board
    * machineID's session session, from the connected herdr or its saved
    * machine machine ("" for herdr itself), with guests' prompts when
@@ -2775,14 +2752,6 @@ export const Desk = {
    */
   reportPageError(message: string): Promise<void> {
     return call("Desk.ReportPageError", message);
-  },
-  /**
-   * RestartAgent reopens the agent's session with --resume: in place for
-   * accountID "", else on that account, herdrup's Swap subscription
-   * (HerdrApp.swift:3434-3473).
-   */
-  restartAgent(paneID: string, accountID: string): Promise<void> {
-    return call("Desk.RestartAgent", paneID, accountID);
   },
   revokeGuestAccess(token: string, machine: string, id: string, invite: boolean): Promise<void> {
     return call("Desk.RevokeGuestAccess", token, machine, id, invite);
@@ -2995,13 +2964,6 @@ export const Desk = {
   /** State returns the current connection state. */
   state(): Promise<ConnState> {
     return call("Desk.State");
-  },
-  /**
-   * StopAgent closes the agent's pane: herdrup's Stop agent and Close agent
-   * (pane.close, HerdrApp.swift:2219-2222 and 6262-6269).
-   */
-  stopAgent(paneID: string): Promise<void> {
-    return call("Desk.StopAgent", paneID);
   },
   stopTerminal(token: string, streamID: string): Promise<void> {
     return call("Desk.StopTerminal", token, streamID);

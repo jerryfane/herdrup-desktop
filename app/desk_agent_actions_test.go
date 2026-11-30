@@ -246,7 +246,7 @@ func TestPaneMuteIsKeptWithThePreferences(t *testing.T) {
 
 // actionsDesk is a desk connected to a fake herdr serving roster, whose
 // agent menu methods fixture answers.
-func actionsDesk(t *testing.T, caps map[string]bool) (*Desk, *fakeherdr.AgentActions) {
+func actionsDesk(t *testing.T, caps map[string]bool) (*Desk, *fakeherdr.AgentActions, *fakeherdr.Server) {
 	t.Helper()
 	var mu sync.Mutex
 	roster := []byte(`{"type":"agent_list","agents":[
@@ -255,7 +255,7 @@ func actionsDesk(t *testing.T, caps map[string]bool) (*Desk, *fakeherdr.AgentAct
 	get := func() []byte { mu.Lock(); defer mu.Unlock(); return roster }
 	set := func(b []byte) { mu.Lock(); defer mu.Unlock(); roster = b }
 	fixture := fakeherdr.NewAgentActions(get, set, caps["agent_session_transfer"])
-	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+	d, srv := federatedDesk(t, func(s *fakeherdr.Server) {
 		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
 			switch method {
 			case "ping":
@@ -280,7 +280,17 @@ func actionsDesk(t *testing.T, caps map[string]bool) (*Desk, *fakeherdr.AgentAct
 			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
 		}
 	})
-	return d, fixture
+	return d, fixture, srv
+}
+
+func actionOrigin(d *Desk) *AgentActionOrigin {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.link
+	if l.agentActionID == 0 {
+		l.agentActionID = agentLinkIDs.Add(1)
+	}
+	return &AgentActionOrigin{MachineID: l.id, Session: sessionKey(l.session), LinkID: l.agentActionID, SessionGen: l.sessionGen}
 }
 
 func lastCall(t *testing.T, fixture *fakeherdr.AgentActions, method string) map[string]any {
@@ -300,15 +310,16 @@ func lastCall(t *testing.T, fixture *fakeherdr.AgentActions, method string) map[
 }
 
 func TestAgentActionsReachHerdr(t *testing.T) {
-	d, fixture := actionsDesk(t, map[string]bool{"agent_groups": true, "agent_avatar": true})
+	d, fixture, _ := actionsDesk(t, map[string]bool{"agent_groups": true, "agent_avatar": true})
 	ctx := context.Background()
-	if err := d.RestartAgent(ctx, "w1:p1", ""); err != nil {
+	origin := actionOrigin(d)
+	if _, err := d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "restart"}); err != nil {
 		t.Fatal(err)
 	}
 	if p := lastCall(t, fixture, "agent.restart"); !reflect.DeepEqual(p, map[string]any{"target": "w1:p1"}) {
 		t.Errorf("plain restart sent %v, want only the target", p)
 	}
-	if err := d.RestartAgent(ctx, "w1:p1", "claude-home"); err != nil {
+	if _, err := d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "restart", AccountID: "claude-home"}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fixture.Calls()); n != 1 {
@@ -327,16 +338,16 @@ func TestAgentActionsReachHerdr(t *testing.T) {
 	if _, err := d.RenameAgent(ctx, "w1:p1", "   "); err == nil {
 		t.Error("an empty name was saved")
 	}
-	if err := d.ArchiveAgent(ctx, "w1:p1"); err != nil {
+	if _, err := d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "archive"}); err != nil {
 		t.Fatal(err)
 	}
 	if p := lastCall(t, fixture, "agent.archive"); !reflect.DeepEqual(p, map[string]any{"target": "w1:p1", "reason": "user action", "by": "herdrup"}) {
 		t.Errorf("archive sent %v", p)
 	}
-	if err := d.ArchiveAgent(ctx, "w1:p2"); err == nil {
+	if _, err := d.RunAgentAction(ctx, "w1:p2", origin, AgentActionCommand{Kind: "archive"}); err == nil {
 		t.Error("a working agent was archived")
 	}
-	if err := d.StopAgent(ctx, "w1:p2"); err != nil {
+	if _, err := d.RunAgentAction(ctx, "w1:p2", origin, AgentActionCommand{Kind: "stop"}); err != nil {
 		t.Fatal(err)
 	}
 	if p := lastCall(t, fixture, "pane.close"); p["pane_id"] != "w1:p2" {
@@ -346,16 +357,16 @@ func TestAgentActionsReachHerdr(t *testing.T) {
 		b := d.Board()
 		return b != nil && b.Board.Total == 0
 	})
-	if _, err := d.PrepareSessionTransfer(ctx, "w1:p1", "codex", ""); !errors.As(err, new(*engine.ErrUnsupported)) {
+	if _, err := d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "transfer-prepare", To: "codex"}); !errors.As(err, new(*engine.ErrUnsupported)) {
 		t.Errorf("transfer without agent_session_transfer: %v", err)
 	}
 }
 
-// Stop agent and Archive ask first, in the page's alert dialog: choosing either
-// in the row menu sends nothing to herdr; the page calls StopAgent or
-// ArchiveAgent once confirmed.
+// Stop agent and Archive ask first in the page's alert dialog: choosing either
+// in the row menu sends nothing to herdr; the page calls RunAgentAction
+// once confirmed.
 func TestChooseStopOrArchiveLeavesItToThePage(t *testing.T) {
-	d, fixture := actionsDesk(t, map[string]bool{"agent_groups": true})
+	d, fixture, _ := actionsDesk(t, map[string]bool{"agent_groups": true})
 	for _, kind := range []string{"stop", "archive"} {
 		d.chooseAgentAction(nil, AgentAction{Kind: kind, PaneID: "w1:p1", Title: "planner"})
 	}
@@ -369,12 +380,11 @@ func TestChooseStopOrArchiveLeavesItToThePage(t *testing.T) {
 // A confirmation made on one owner link never resolves the same pane ID on
 // another machine, another session, or a reconnect to that machine/session.
 func TestAgentActionConfirmationRejectsChangedOrigin(t *testing.T) {
-	d, fixture := actionsDesk(t, map[string]bool{"agent_groups": true})
+	d, fixture, _ := actionsDesk(t, map[string]bool{"agent_groups": true})
 	d.mu.Lock()
 	l := d.link
-	l.agentActionID = agentLinkIDs.Add(1)
-	origin := &AgentActionOrigin{MachineID: l.id, Session: sessionKey(l.session), LinkID: l.agentActionID, SessionGen: l.sessionGen}
 	d.mu.Unlock()
+	origin := actionOrigin(d)
 	if _, err := d.RunAgentAction(context.Background(), "w1:p1", origin, AgentActionCommand{Kind: "restart"}); err != nil {
 		t.Fatal(err)
 	}
@@ -421,9 +431,10 @@ func TestAgentActionConfirmationRejectsChangedOrigin(t *testing.T) {
 }
 
 func TestSessionTransferPrepareAndConfirm(t *testing.T) {
-	d, fixture := actionsDesk(t, map[string]bool{"agent_session_transfer": true})
+	d, fixture, _ := actionsDesk(t, map[string]bool{"agent_session_transfer": true})
 	ctx := context.Background()
-	reply, err := d.PrepareSessionTransfer(ctx, "w1:p1", "codex", "")
+	origin := actionOrigin(d)
+	reply, err := d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "transfer-prepare", To: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +446,7 @@ func TestSessionTransferPrepareAndConfirm(t *testing.T) {
 		t.Errorf("prepare sent %v", p)
 	}
 	id := prepared.Agent.SessionTransfer.ID
-	reply, err = d.ConfirmSessionTransfer(ctx, "w1:p1", "codex", "codex-1", id)
+	reply, err = d.RunAgentAction(ctx, "w1:p1", origin, AgentActionCommand{Kind: "transfer-confirm", To: "codex", AccountID: "codex-1", TransferID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,5 +460,47 @@ func TestSessionTransferPrepareAndConfirm(t *testing.T) {
 	}
 	if info, err := d.TransferAgentInfo(ctx, "gone", ""); err != nil || info != "" {
 		t.Errorf("missing agent: %q, %v", info, err)
+	}
+}
+
+// An automatic SSH reconnect retains the link and session but replaces their
+// client/watch. Confirmations opened on the previous connection must not write
+// through the replacement client, even when the pane ID is unchanged.
+func TestAgentActionAutomaticReconnectRejectsOldOrigin(t *testing.T) {
+	d, fixture, srv := actionsDesk(t, map[string]bool{"agent_session_transfer": true})
+	origin := actionOrigin(d)
+	d.mu.Lock()
+	l, oldClient, oldWatch := d.link, d.link.client, d.link.watch
+	d.mu.Unlock()
+	if oldClient == nil || oldWatch == nil {
+		t.Fatal("initial connection has no client/watch")
+	}
+	before := len(fixture.Calls())
+	connections := srv.Conns()
+	srv.DropConns()
+	waitFor(t, "a replacement SSH client and listed watch on the same link", func() bool {
+		d.mu.Lock()
+		ready := d.link == l && l.client != nil && l.client != oldClient &&
+			l.watch != nil && l.watch != oldWatch && len(l.agents) > 0
+		d.mu.Unlock()
+		return ready && srv.Conns() > connections
+	})
+	for _, command := range []AgentActionCommand{
+		{Kind: "stop"}, {Kind: "archive"}, {Kind: "restart"},
+		{Kind: "transfer-prepare", To: "codex"},
+		{Kind: "transfer-confirm", To: "codex", TransferID: "transfer-1"},
+	} {
+		if _, err := d.RunAgentAction(context.Background(), "w1:p1", origin, command); err == nil || !strings.Contains(err.Error(), "connection or session changed") {
+			t.Errorf("%s on the old connection: %v", command.Kind, err)
+		}
+	}
+	if got := len(fixture.Calls()); got != before {
+		t.Fatalf("old confirmations sent %d requests to the new server", got-before)
+	}
+	if _, err := d.RunAgentAction(context.Background(), "w1:p1", actionOrigin(d), AgentActionCommand{Kind: "restart"}); err != nil {
+		t.Fatalf("new connection rejected its own confirmation: %v", err)
+	}
+	if p := lastCall(t, fixture, "agent.restart"); p["target"] != "w1:p1" {
+		t.Fatalf("new confirmation sent %v", p)
 	}
 }

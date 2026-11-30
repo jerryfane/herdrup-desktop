@@ -540,8 +540,6 @@ export const agentActionsDesk = {
   }
  },
 
- stopAgent,
- archiveAgent,
 
  /** desk_topics.go TopicsCancelPendingSwitch: cancels a pending when_idle switch by asking herdr
   *  for the agent's current topics_enabled state. */

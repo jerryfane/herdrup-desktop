@@ -433,12 +433,22 @@ test("rename sends herdr's grammar and reads the folders again, which the server
  } finally { desk.disconnectOwner(); relay.stop(); }
 });
 
-test("an older host refusing a write rejects with the browser's refusal; archive and restart send Go's params", async () => {
+test("an older host refusing a menu write shows the browser's refusal; archive and restart send Go's params", async () => {
  const seen: Request[] = [];
- const relay = host("terminal", { seen, other: (req) => req.method === "agent.restart" ? { result: { type: "agent_info", agent: listed[0] } } : undefined });
+ const sent = Promise.withResolvers<void>();
+ const relay = host("terminal", { seen,
+  onRequest: (req) => { if (req.method === "agent.archive") sent.resolve(); },
+  other: (req) => req.method === "agent.restart" ? { result: { type: "agent_info", agent: listed[0] } } : undefined,
+ });
  const desk = await linked(relay);
+ const p = page();
  try {
-  await expect(agentActionsDesk.archiveAgent("p1")).rejects.toBeInstanceOf(OwnerRefusedError);
+  expect(await agentActionsDesk.agentMenu("p1")).toBe(true);
+  p.click("Archive");
+  await settle();
+  const alert = p.body.children.find(n => n.tagName === "dialog")!;
+  alert.all().find(n => n.tagName === "button" && n.textContent === "Archive agent")!.click();
+  await sent.promise;
   expect(methods(seen, "agent.archive")).toEqual([{ target: "p1", reason: "user action", by: "herdrup" }]);
   const swap = opened("swap", "p1");
   await swap.restartAgent("a2");

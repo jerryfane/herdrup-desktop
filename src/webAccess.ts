@@ -13,7 +13,7 @@ import type { WebAccessLength, WebAccessMachine } from "./mygo";
 import { errorText } from "./errors";
 import { symbolNow } from "./symbol";
 import { webGuest } from "./platform";
-import { noticeRegion } from "./notices";
+import { showToast } from "./notices";
 import { codeField } from "./codeField";
 import { showPairSheet } from "./pairApproval";
 import { pairNotice } from "./pairApprovalModel";
@@ -224,15 +224,10 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
   * the sheet is ready to open (#474). */
  function notify(id: string, text: string, sheet: (machines: readonly WebAccessMachine[]) => Promise<void>): void {
   open = id;
-  const notice = el("div", "toast web-access-notice");
-  notice.setAttribute("role", "status");
-  notice.tabIndex = 0;
-  const mark = el("span", "toast-dot"); mark.setAttribute("aria-hidden", "true"); mark.dataset.tone = "waiting";
-  const body = el("div", "toast-body");
-  body.append(el("span", "toast-title", text));
-  const review = el("button", "button-text", "Review"); review.type = "button";
-  notice.append(mark, body, review);
-  noticeRegion().append(notice);
+  const notice = showToast({
+   title: text, tone: "waiting", duration: null, dismissible: false,
+   className: "web-access-notice", action: { label: "Review", run: () => { reviewed = true; cancel(); show(); } },
+  });
   let cancel = () => {};
   const pause = () => clock.now() - typedAt;
   // The notice stays until the sheet opens. Typing may resume while the machines come: then,
@@ -244,11 +239,10 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
    const machines = await machinesNow();
    fetching = false;
    if (!reviewed && pause() < TYPING_PAUSE_MS) { wait(TYPING_PAUSE_MS - pause()); return; }
-   notice.remove();
+   notice.dismiss();
    await sheet(machines);
   };
   const show = () => { present().catch(() => { /* as a look's: the next look tries again */ }); };
-  review.onclick = () => { reviewed = true; cancel(); show(); };
   // The first look comes a full pause after the notice; a later one a full pause after the last key.
   const wait = (ms: number) => {
    cancel = clock.after(ms, () => {

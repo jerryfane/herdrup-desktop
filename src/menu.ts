@@ -132,6 +132,7 @@ interface Layer {
  items: HTMLButtonElement[];
  entries: Map<HTMLButtonElement, MenuEntry>;
  highlighted: HTMLButtonElement | null;
+ typing: TypeaheadState;
  /** The item whose submenu this is (null for the menu itself). */
  parent: HTMLButtonElement | null;
 }
@@ -149,7 +150,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
  const focused = active && active !== document.body ? active : null;
  // What it belongs to: the trigger given, the control pressed, or the focused element.
  const anchor = options.trigger ?? (how.kind === "key" ? focused : upTo(how.target, focusable));
- const typing = { typed: "", typedAt: 0 };
+ const newTyping = (): TypeaheadState => ({ typed: "", typedAt: 0 });
  const keyboard = how.kind === "key";
  const restore = options.trigger ?? anchor ?? focused;
  const layers: Layer[] = [];
@@ -161,7 +162,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
   element.id = `ui-menu-${++menuID}`;
   element.setAttribute("role", "menu"); element.tabIndex = -1;
   if (parent) element.setAttribute("aria-labelledby", parent.id);
-  const l: Layer = { element, items: [], entries: new Map(), highlighted: null, parent };
+  const l: Layer = { element, items: [], entries: new Map(), highlighted: null, parent, typing: newTyping() };
   fill(l, list);
   return l;
  };
@@ -230,11 +231,13 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    sub.parent?.removeAttribute("aria-controls");
   }
  };
+ const resetTyping = () => { for (const l of layers) l.typing = newTyping(); };
  const openSub = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean) => {
   const entry = l.entries.get(item);
   if (!entry?.sub) return;
   if (layers[layers.indexOf(l) + 1]?.parent !== item) {
    closeAfter(l);
+   resetTyping();
    const sub = layer(entry.sub, item);
    layers.push(sub);
    document.body.append(sub.element);
@@ -261,6 +264,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    handled();
    if (!l.parent) { close(null); return; }
    const parent = layers[layers.length - 2]!;
+   resetTyping();
    closeAfter(parent); highlight(parent, l.parent, true);
    return;
   }
@@ -275,7 +279,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    if (l.highlighted) activate(l, l.highlighted, true);
    return;
   }
-  const next = roveKey(l.items, l.highlighted, event, typing);
+  const next = roveKey(l.items, l.highlighted, event, l.typing);
   if (next) { handled(); highlight(l, next, true); closeAfter(l); }
   else if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") handled();
  };
