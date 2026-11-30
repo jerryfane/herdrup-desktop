@@ -15,7 +15,7 @@ import { initialTile, placeInitials } from "./faces";
 import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
-import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { LoggedPrompt } from "./chatJumpMine";
 
@@ -33,6 +33,10 @@ function button(text: string, cls: string, run: () => void): HTMLButtonElement {
 }
 
 let openAgent: (target: AgentTarget, prompt: LoggedPrompt) => void = () => {};
+/** The agent whose Chat the page shows (interaction.ts shownChat), null when none does. */
+let shownChat: () => PromptLogChat | null = () => null;
+/** Marks the replies of the chat the owner sees read (promptLogChatChanged). */
+let autoRead = new PromptLogAutoRead();
 let state: ConnState | null = null;
 let board: BoardUpdate | null = null;
 /** The owner board the log is read for, null when none is: reads and marks name it, and Go
@@ -66,10 +70,13 @@ let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
 const clocks = new PromptLogClocks<HTMLElement>();
 
-/** Wires the store to its events; open shows an agent's page at a prompt (main.ts openAgent). */
-export function initPromptLog(open: (target: AgentTarget, prompt: LoggedPrompt) => void) {
-  openAgent = open;
+/** Wires the store to its events; open shows an agent's page at a prompt (main.ts openAgent),
+ *  chat answers the agent whose Chat shows (interaction.ts shownChat). */
+export function initPromptLog(open: (target: AgentTarget, prompt: LoggedPrompt) => void, chat: () => PromptLogChat | null) {
+  openAgent = open; shownChat = chat;
   if (!promptLogOffered()) return;
+  window.addEventListener("focus", promptLogChatChanged);
+  document.addEventListener("visibilitychange", promptLogChatChanged);
   events.promptLogChanged.on(change => {
     if (scope && change.machineID === scope.machineID && change.session === scope.session) void refresh();
   });
@@ -88,9 +95,14 @@ export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) 
   state = next; board = nextBoard;
   const offered = promptLogOffered() && next.phase === "connected" && !shareShown(next) && !!nextBoard;
   const nextScope = offered ? { machineID: nextBoard!.machineID, session: nextBoard!.session } : null;
-  if (nextScope?.machineID === scope?.machineID && nextScope?.session === scope?.session) { if (dialog) paintDialog(); return; }
+  if (nextScope?.machineID === scope?.machineID && nextScope?.session === scope?.session) {
+    if (dialog) paintDialog();
+    // The board's agents decide whose replies a chat shows.
+    promptLogChatChanged();
+    return;
+  }
   scope = nextScope; generation++;
-  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; markFailure = ""; earlierOpen = false;
+  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; markFailure = ""; earlierOpen = false; autoRead = new PromptLogAutoRead();
   saved = []; peers = []; machines = []; reading = null; readAgain = false;
   clearInterval(poll); poll = 0;
   dialog?.close();
@@ -145,14 +157,15 @@ function refresh(): Promise<void> {
 
 /** Marks items read (every unread reply shown, on every machine, when all) for the board shown,
  *  first here, then on each machine; reads the log again either way, as a saved machine's change
- *  raises no event here. */
-async function markRead(items: PromptLogItem[] | "all") {
+ *  raises no event here. A quiet mark (read once seen: promptLogChatChanged) says nothing when
+ *  refused: its replies show unread again. */
+async function markRead(items: PromptLogItem[] | "all", quiet = false) {
   if (!scope) return;
   const at = generation, { machineID, session } = scope;
   // Mark all read: the unread replies shown, as painted.
   const sent = items === "all" ? markTargets(view.board.newReplies, includeGuestPrompts()) : markTargets(items, false);
   if (!sent.length) return;
-  marks = [...marks, ...sent]; markFailure = ""; paint();
+  marks = [...marks, ...sent]; if (!quiet) markFailure = ""; paint();
   const results = await Promise.allSettled(sent.map(mark => Desk.promptLogMarkRead(machineID, session, mark.alias, mark.all ? [] : mark.ids, mark.all)));
   if (at !== generation) return;
   // Taken, a mark stays shown until a read started after this confirms it (refresh).
@@ -162,9 +175,19 @@ async function markRead(items: PromptLogItem[] | "all") {
     return i < 0 ? [mark] : results[i]!.status === "fulfilled" ? [{ ...mark, acked }] : [];
   });
   const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (failed) markFailure = `Could not mark read: ${errorText(failed.reason)}`;
+  if (failed && !quiet) markFailure = `Could not mark read: ${errorText(failed.reason)}`;
   paint();
   await refresh();
+}
+
+/** Read once seen: the replies of the agent whose Chat the window shows (not hidden, minimized
+ *  or in the background) are marked read; run when the chat shown, the window's visibility or
+ *  focus, the board or the log may have changed. */
+export function promptLogChatChanged() {
+  if (!scope) return;
+  const seen = document.visibilityState === "visible" ? shownChat() : null;
+  const items = autoRead.next(seen, scope, withMarks(batches, marks).values(), boardAgents());
+  if (items.length) void markRead(items, true);
 }
 
 // ---- The clock ----
@@ -201,6 +224,7 @@ function paint() {
   view = promptLogView(withMarks(batches, marks), includeGuestPrompts());
   for (const b of clocks) paintClock(b);
   if (dialog) paintDialog();
+  promptLogChatChanged();
 }
 
 // ---- Waiting on agents ----
@@ -318,7 +342,12 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   if (agent) {
     actions.append(focusable(button("Open", "prompt-log-action", () => {
       dialog?.close();
-      if (board) openAgent({ machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id }, entry);
+      if (!board || !scope) return;
+      const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
+      // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
+      const shown = autoRead.open(shownChat(), scope, item, agents);
+      openAgent(target, entry);
+      if (shown.length) void markRead(shown, true);
     }), `open:${item.key}`));
   }
   row.append(face, lines);

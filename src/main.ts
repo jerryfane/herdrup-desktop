@@ -5,12 +5,12 @@ import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type Conn
 import { paintShape } from "./continuous";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
-import { agentMenu, folderRow, initFolders, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
+import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
 import { initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat } from "./interaction";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
@@ -33,7 +33,7 @@ import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLo
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
-import { initPromptLog, promptLogButton, updatePromptLog } from "./promptLog";
+import { initPromptLog, promptLogButton, promptLogChatChanged, updatePromptLog } from "./promptLog";
 import type { LoggedPrompt } from "./chatJumpMine";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -766,17 +766,16 @@ function revealPendingAgent() {
     void renderRows();
     return;
   }
-  const section = board.board.sections.find((s: Section) => s.rows.some((r: Row) => r.id === target.paneID));
-  const disclosure = board.board.archived.some((r: Row) => r.id === target.paneID) ? "archived" : section?.key === "idle" ? "idle" : null;
-  if (!row && disclosure && !open[disclosure]) {
-    open[disclosure] = true;
-    void renderRows();
-    return;
+  if (!row) {
+    const step = revealStep(board.board, target.paneID, open);
+    if (step === "absent") return;
+    if (step !== "select") {
+      open[step] = true;
+      void renderRows();
+      return;
+    }
   }
-  const folder = section?.rows.find((r: Row) => r.id === target.paneID)?.folderID;
-  const element = row ?? (folder ? rowsEl.querySelector<HTMLElement>(`[data-folder="${CSS.escape(folder)}"]`) : null);
-  if (!element) return;
-  element.scrollIntoView({ block: "nearest" });
+  row?.scrollIntoView({ block: "nearest" });
   pendingAgent = null;
   void selectInteraction(target, undefined, false, pending.prompt).then(render);
   void Desk.agentOpened(target).catch(() => undefined);
@@ -875,7 +874,8 @@ async function init(rendered: () => void) {
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar
   // yet, and the account avatar still opens the share's Settings (#270).
   settings = initSettings($("sidebar"), $("detail"), symbol, hosts.reconnect, hosts.access, () => { if ((shareShown(state) ? guestTab : tab) === "settings" && compactQuery.matches) { settingsPushed = true; render(); } }, setAccountSignedIn);
-  initPromptLog(openAgent);
+  initPromptLog(openAgent, shownChat);
+  onShownChatChanged(promptLogChatChanged);
   startupStep("gram");
   await initGram(
     {

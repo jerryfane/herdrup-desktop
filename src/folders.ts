@@ -43,6 +43,18 @@ export function rosterEntries(board: Board, open: { idle: boolean; archived: boo
   return out;
 }
 
+/** What the roster does for an agent being opened (main.ts revealPendingAgent), its row not
+ *  drawn: "absent" when the board does not list it (it may yet: the activation stays pending),
+ *  the disclosure to open when it sits behind a closed Idle or Archived one, else "select": it
+ *  opens without a row to show, as one inside a closed folder (the board's section rows carry no
+ *  folder id, and a closed folder draws no members) or a folder placed behind closed Idle. */
+export function revealStep(board: Board, paneID: string, open: { idle: boolean; archived: boolean }): "absent" | "idle" | "archived" | "select" {
+  if (board.archived.some(row => row.id === paneID)) return open.archived ? "select" : "archived";
+  const section = board.sections.find(s => s.rows.some(row => row.id === paneID));
+  if (!section) return "absent";
+  return section.key === "idle" && !open.idle ? "idle" : "select";
+}
+
 /** The line the roster shows instead of its rows, or null to draw
  * rosterEntries. `board` is the unsearched board and `shown` the one to
  * draw (the search board while searching). Saved folders with none of their

@@ -338,3 +338,51 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
   for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
   return Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all }));
 }
+
+/** An agent's chat page: its pane on a board (session "" or "default" for the default one). */
+export interface PromptLogChat { machineID: string; session: string; paneID: string }
+
+/** Read once seen: the finished replies of the agent whose chat the owner sees are marked read
+ *  when the chat shows, and as more of them finish while it shows. Each reply is sent once while
+ *  that chat stays shown (being sent, taken, or refused: a refused one stays unread until the
+ *  chat shows again); a reply's agent is the board's (promptAgent), so a prompt is never marked
+ *  from another pane's chat. */
+export class PromptLogAutoRead {
+  /** `alias|id` keys sent while the chat shown (its pane id, "" for none) shows. */
+  private shown = "";
+  private readonly sent = new Set<string>();
+
+  /** The replies to mark read now: chat is the chat the owner sees (null when none shows, the
+   *  window is hidden or not focused), batches the log as shown (marks applied). */
+  next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
+    const pane = this.show(chat, scope);
+    if (!pane) return [];
+    const items: PromptLogItem[] = [];
+    for (const batch of batches) for (const entry of batch.entries) {
+      const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
+      if (this.takes(item, pane, agents)) items.push(item);
+    }
+    return items;
+  }
+
+  /** Open on item while chat shows (focused or not: the owner just chose to read it): item, when
+   *  it is a reply of that chat's agent not yet sent. */
+  open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
+    const pane = this.show(chat, scope);
+    return pane && this.takes(item, pane, agents) ? [item] : [];
+  }
+
+  /** The pane of chat when it is on scope's board ("" otherwise); another chat starts over. */
+  private show(chat: PromptLogChat | null, scope: PromptLogScope): string {
+    const session = (name: string) => name === "default" ? "" : name;
+    const pane = chat && chat.machineID === scope.machineID && session(chat.session) === session(scope.session) ? chat.paneID : "";
+    if (pane !== this.shown) { this.shown = pane; this.sent.clear(); }
+    return pane;
+  }
+
+  private takes(item: PromptLogItem, pane: string, agents: PromptLogAgents<{ id: string }>): boolean {
+    if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== pane) return false;
+    this.sent.add(item.key);
+    return true;
+  }
+}

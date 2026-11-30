@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
@@ -295,4 +295,65 @@ test("mark all read sends the unread replies shown by machine, as all only with 
 test("the machines read: this one, then federated ones by label", () => {
   expect(federatedMachines("Home", [{ profileID: "pi", displayLabel: "Pi", hasFederationPolicy: true }, { profileID: "x", displayLabel: "X", hasFederationPolicy: false }], [{ alias: "nas", label: "" }]))
     .toEqual([{ alias: "", label: "Home" }, { alias: "nas", label: "nas" }, { alias: "pi", label: "Pi" }]);
+});
+
+// Read once seen: the chat of pane w1:p1 shows; its agent's finished unread replies are marked.
+const chatRows = promptLogAgents([{ id: "w1:p1", terminalID: "t1" }, { id: "w1:p2", terminalID: "t2" }, { id: "pi/w9:p1", terminalID: "pi/t9" }]);
+const chatOf = (paneID: string) => ({ machineID: "m", session: "", paneID });
+const ids = (items: { key: string }[]) => items.map(item => item.key);
+
+test("read once seen: only the shown chat's agent's finished unread replies, never open ones or other panes'", () => {
+  const auto = new PromptLogAutoRead();
+  const batches = [
+    batch(local, [
+      entry({ id: "mine", state: "replied" }),
+      entry({ id: "read", state: "replied", read: true }),
+      entry({ id: "open", state: "working" }),
+      entry({ id: "asks", state: "working", needs_you: true }),
+      entry({ id: "queued", state: "queued" }),
+      entry({ id: "other", state: "replied", pane_id: "w1:p2", terminal_id: "t2" }),
+      // Moved to another workspace: its terminal finds the agent shown, not its old pane.
+      entry({ id: "moved", state: "stopped", pane_id: "w0:p7", terminal_id: "t1" }),
+    ]),
+    // The same ids on a saved machine are its own agents'.
+    batch(pi, [entry({ id: "mine", state: "replied", pane_id: "w1:p1", terminal_id: "t9" })]),
+  ];
+  expect(ids(auto.next(chatOf("w1:p1"), scope, batches, chatRows))).toEqual(["|mine", "|moved"]);
+  expect(ids(new PromptLogAutoRead().next(chatOf("pi/w9:p1"), scope, batches, chatRows))).toEqual(["pi|mine"]);
+});
+
+test("read once seen: nothing without a chat shown, or a chat of another board", () => {
+  const auto = new PromptLogAutoRead(), batches = [batch(local, [entry({ id: "a", state: "replied" })])];
+  expect(auto.next(null, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "other", session: "", paneID: "w1:p1" }, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "m", session: "s2", paneID: "w1:p1" }, scope, batches, chatRows)).toEqual([]);
+  // "default" and "" are the same session.
+  expect(ids(auto.next({ machineID: "m", session: "default", paneID: "w1:p1" }, scope, batches, chatRows))).toEqual(["|a"]);
+});
+
+test("read once seen: a reply is sent once while the chat shows; newly finished ones follow; showing again retries", () => {
+  const auto = new PromptLogAutoRead();
+  const first = [batch(local, [entry({ id: "a", state: "replied" }), entry({ id: "b", state: "working" })])];
+  expect(ids(auto.next(chatOf("w1:p1"), scope, first, chatRows))).toEqual(["|a"]);
+  // In flight, or refused (still unread in the log): not sent again while the chat stays shown.
+  expect(auto.next(chatOf("w1:p1"), scope, first, chatRows)).toEqual([]);
+  // b finished while the chat shows: only b goes.
+  const later = [batch(local, [entry({ id: "a", state: "replied" }), entry({ id: "b", state: "replied" })])];
+  expect(ids(auto.next(chatOf("w1:p1"), scope, later, chatRows))).toEqual(["|b"]);
+  // Hidden (window blurred, page left), then shown again: what is still unread is sent again.
+  expect(auto.next(null, scope, later, chatRows)).toEqual([]);
+  expect(ids(auto.next(chatOf("w1:p1"), scope, later, chatRows))).toEqual(["|a", "|b"]);
+  // Marks shown over the batches (withMarks) leave nothing to send.
+  const marked = withMarks(new Map([["", later[0]!]]), [{ alias: "", ids: ["a", "b"], all: false }]);
+  expect(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, marked.values(), chatRows)).toEqual([]);
+});
+
+test("Open on a reply whose chat already shows marks it, once, and only that chat's", () => {
+  const auto = new PromptLogAutoRead();
+  const reply = { key: "|a", machine: local, entry: entry({ id: "a", state: "replied" }) };
+  expect(ids(auto.open(chatOf("w1:p1"), scope, reply, chatRows))).toEqual(["|a"]);
+  expect(auto.open(chatOf("w1:p1"), scope, reply, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(chatOf("w1:p2"), scope, reply, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(null, scope, reply, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, chatRows)).toEqual([]);
 });

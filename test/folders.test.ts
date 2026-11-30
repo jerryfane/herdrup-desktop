@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rosterEmptyLine, rosterEntries, type Entry } from "../src/folders";
+import { revealStep, rosterEmptyLine, rosterEntries, type Entry } from "../src/folders";
 import type { Board, Folder, Row } from "../src/mygo";
 
 const row = (id: string): Row =>
@@ -53,4 +53,20 @@ test("an empty roster with a saved empty folder draws the folder", () => {
   expect(rosterEmptyLine(none, none, false)).toBe("no agents");
   // A search hides empty folders, so it finds nothing.
   expect(rosterEmptyLine(empty, none, true)).toBe("no matches");
+});
+
+// Prompt history's Open on an agent inside a closed folder: the section's rows carry no folder id
+// (Go sets it only on the items' copies of an open folder's members) and the closed folder draws
+// no member row, so the reveal must open the agent without a row instead of waiting for one.
+test("opening an agent with no row drawn: disclosures open, a closed folder's member opens anyway", () => {
+  const filed: Board = {
+    ...board,
+    sections: [{ key: "done", label: "", collapsed: false, rows: [row("enyo")], agentCount: 1, items: [{ kind: "folder", folder: folder("f") }] }, board.sections[1]!],
+  };
+  expect(revealStep(filed, "enyo", { idle: false, archived: false })).toBe("select");
+  expect(revealStep(filed, "b", { idle: false, archived: false })).toBe("idle");
+  expect(revealStep(filed, "b", { idle: true, archived: false })).toBe("select");
+  expect(revealStep(filed, "z", { idle: false, archived: false })).toBe("archived");
+  expect(revealStep(filed, "z", { idle: false, archived: true })).toBe("select");
+  expect(revealStep(filed, "gone", { idle: true, archived: true })).toBe("absent");
 });
