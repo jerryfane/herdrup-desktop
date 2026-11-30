@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildBoard, displayName, type AgentInfo, type BoardView } from "../src/web/board";
+import { buildBoard, displayName, senderFace, type AgentInfo, type BoardView } from "../src/web/board";
+import { nameFace } from "../src/agentPresentation";
 import plain from "../internal/herdr/testdata/web_board_cases.json";
 import viewed from "../internal/herdr/testdata/web_board_view_cases.json";
 import golden from "../internal/herdr/testdata/web_board.golden.json";
@@ -25,3 +26,9 @@ for (const [i, c] of cases.entries()) {
   expect(c.agents.map(displayName)).toEqual(want.displayNames);
  });
 }
+
+test("a Gram sender naming a roster agent takes its row's initial and tint (desk_gram.go GramSenderAvatar)", () => {
+ const agent = { pane_id: "p2", name: "8195/scout", machine_id: "8195", machine_label: "Studio" } as AgentInfo;
+ expect(senderFace("8195/scout", [agent])).toEqual({ avatar: { kind: "initial" }, ...nameFace("Studio/scout") });
+ expect(senderFace("nova", [agent])).toEqual({ avatar: { kind: "initial" }, ...nameFace("nova") });
+});

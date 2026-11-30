@@ -60,9 +60,9 @@
 .topic-row-time { flex: none; color: var(--color-text-faint); font: 400 12px/20px var(--font-app); font-variant-numeric: tabular-nums; }
 
 /* A status: muted words after its mark, the activity indicator (style.css) while working or a grey
-   7 px dot while idle. */
+   status dot (size.statusDot) while idle. */
 .topic-status { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--color-text-dim); font: 400 13px var(--font-app); white-space: nowrap; }
-.topic-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-faint); }
+.topic-status-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
 .topics-placeholder { margin: auto; padding: 24px; max-width: 320px; color: var(--color-text-dim); font: 400 14px var(--font-app); text-align: center; }
 
 /* Its own conversation column (conversationColumn.ts): the Inbox's edge handles and readout, laid

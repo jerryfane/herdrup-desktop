@@ -18,14 +18,16 @@
 .interaction-toolbar strong { flex: 1; min-width: 0; font: 600 16px var(--font-app); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* The agent's status under its name (Apple clean, owner picks 2026-11-24, item 5): sentence-case
-   dim words, 13/16, 6 apart from a 7 px dot for Needs you; Working has the activity indicator
+   dim words, 13/16, 6 apart from the status dot (size.statusDot, every state since 2026-11-30:
+   Needs you waiting, Stopped died, the rest faint); Working has the activity indicator
    instead (item 6, style.css .activity-spinner). The label is the board's group label ("needs you"). */
-.pane-state { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.pane-state-label { display: inline-block; font: 400 13px/16px var(--font-app); letter-spacing: -0.005em; color: var(--color-text-dim); }
+.pane-state { display: flex; align-items: center; gap: var(--space-stack-small); white-space: nowrap; }
+.pane-state-label { display: inline-block; font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--text-pill-detail-font); color: var(--color-text-dim); }
 .pane-state-label::first-letter { text-transform: uppercase; }
-.pane-state-age { font: 400 13px/16px var(--font-app); font-variant-numeric: tabular-nums; color: var(--color-text-faint); }
-.pane-state-dot { display: none; width: 7px; height: 7px; border-radius: 50%; }
-.pane-state[data-group="needsYou"] .pane-state-dot { display: block; background: var(--status-waiting); }
+.pane-state-age { font: var(--text-row-age-weight) var(--text-row-age-size)/var(--leading-app) var(--text-row-age-font); font-variant-numeric: var(--text-row-age-numeric); color: var(--color-text-faint); }
+.pane-state-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
+.pane-state[data-group="needsYou"] .pane-state-dot { background: var(--status-waiting); }
+.pane-state[data-group="stopped"] .pane-state-dot { background: var(--status-died); }
 .pane-state[data-group="stopped"] .pane-state-label { color: var(--color-text-dim); }
 .pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
@@ -315,12 +317,12 @@
 @keyframes chat-earlier-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .chat-earlier-spinner { animation: none; } }
 /* ChatView.subagentsCard: the plan card's surface, padding and heading; rows as ChatSubagentRow. */
-.chat-subagents { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:14px; background:var(--color-surface); }
-.agent-detail .chat-plan-heading.chat-subagents-finished, .subagent-sheet .chat-plan-heading.chat-subagents-finished { font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; }
+.chat-subagents { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
+.agent-detail .chat-plan-heading.chat-subagents-finished, .subagent-sheet .chat-plan-heading.chat-subagents-finished { font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
 .agent-detail .chat-subagent-row { display:flex; align-items:baseline; gap:8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
 /* Marks in ink, not status colours (fleet UI rule): only a running row carries a dot, blue. */
 .chat-subagent-mark { flex:none; width:12px; text-align:center; font:600 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-dim); }
-.chat-subagent-row[data-mark="running"] .chat-subagent-mark::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--status-working); vertical-align:middle; }
+.chat-subagent-row[data-mark="running"] .chat-subagent-mark::before { content:""; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-working); vertical-align:middle; }
 .chat-subagent-lines { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
 .chat-subagent-title, .chat-subagent-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-subagent-title { font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text); }
@@ -350,11 +352,14 @@
 .chat-plan-heading, .chat-plan-row, .chat-plan-more, .chat-plan-phase,
 .chat-plan-complete, .chat-note-kicker, .chat-note-title,
 .chat-question-title, .chat-question-open { min-height:round(up, 1lh, var(--pixel)); }
-.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:14px; background:var(--color-surface); }
+/* The card (owner 2026-11-30): surface, a real hairline border (not an outline, so the one
+   focus ring stays the only outline) and radius.card, as every card. */
+.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
 .agent-detail .chat-plan-heading, .agent-detail .chat-plan-more, .subagent-sheet .chat-plan-heading, .subagent-sheet .chat-plan-more { display:flex; align-items:center; text-align:left; padding:0; border:0; background:none; color:var(--color-text-faint); }
-.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:600 calc(10.5px * var(--chat-text-scale, 1))/var(--leading-machine) var(--font-machine); letter-spacing:1.2px; }
+/* The heading in the micro-label text role. */
+.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:var(--text-micro-label-weight) calc(var(--text-micro-label-size) * var(--chat-text-scale, 1))/var(--leading-machine) var(--text-micro-label-font); letter-spacing:var(--text-micro-label-tracking); text-transform:var(--text-micro-label-transform); }
 .chat-plan-chevron { display:flex; align-items:center; justify-content:center; width:12px; height:12px; flex:none; }
-.chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; }
+.chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
 .chat-plan-row { display:flex; align-items:flex-start; gap:8px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-plan-marker { display:flex; justify-content:center; flex:none; width:15px; padding-top:3px; }
 .chat-plan-fallback { display:block; width:12px; height:12px; background:currentColor; mask:var(--plan-icon) center/contain no-repeat; }
@@ -379,7 +384,7 @@
 /* ChatAskCard.footer for a guest waiting on the owner (ChatView.swift:1798-1806): a 7 pt waiting dot
    and machine 10.5 semibold, tracking 1.2, in waiting, 10 pt above. */
 .chat-question-waiting { display:flex; align-items:center; gap:8px; margin:10px 0 0; font:600 calc(10.5px * var(--chat-text-scale, 1)) var(--font-machine); letter-spacing:1.2px; color:var(--status-waiting); }
-.chat-question-waiting-dot { width:7px; height:7px; border-radius:50%; background:var(--status-waiting); flex:none; }
+.chat-question-waiting-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); flex:none; }
 .agent-detail .chat-question-terminal, .chat-question-sheet .chat-question-terminal { margin-top:10px; border:0; padding:8px 14px; font:600 14px var(--font-app); color:var(--color-text); background:var(--color-surface-raised); }
 /* ChatAskCard.dismissButton (herdrup #781): the plain capsule on its own line, 8 under the
    card's last control; never a destructive colour; half opacity while a send is out. */

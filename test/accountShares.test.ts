@@ -703,7 +703,7 @@ test("the browser guest's Settings, where Leave deletes a bound share's item fro
  doc.body.append(sidebar, detail);
  const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
   symbol: async () => doc.createElement("span") as unknown as HTMLElement, rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
-  placeInitials: async () => {}, spinner: "",
+  placeInitials: async () => {},
  }, { hosts() {}, open() {} }, { settings: true });
  const guest = { access: grant("H1", "g1", "enyo", "jerry", "hetzner", true), features: {} as Features, fingerprint: "AB:CD", availability: "" };
  home.update({ phase: "connecting", message: "", machine: "", herdr: "", live: false, guest }, null, "settings", true, null);
@@ -742,7 +742,6 @@ test("the guest sidebar lists all shared agents together by machine and switches
   symbol: async () => doc.createElement("span") as unknown as HTMLElement,
   rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
   placeInitials: async () => {},
-  spinner: "",
  }, {
   hosts() {},
   open() {},

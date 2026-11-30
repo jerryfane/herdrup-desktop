@@ -10,6 +10,7 @@ import "../focus.css";
 import "../components/controls.css";
 import "../components/menus.css";
 import "../components/overlays.css";
+import "../components/lists.css";
 import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";

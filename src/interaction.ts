@@ -54,6 +54,7 @@ import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText } from "./errors";
+import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
@@ -1005,7 +1006,8 @@ class Detail {
   // NEEDS <OWNER> while the question waits for the owner (GuestPaneView.statusPill, GuestPaneView.swift:411-413).
   const shown = this.updateGuestQuestion()?.label ?? label;
   this.stateLine.dataset.group = this.guestPaused ? "paused" : group;
-  // The dot for Needs you, the activity indicator while working (owner picks 2026-11-24, item 6).
+  // A status dot for every state (one size app-wide, owner 2026-11-30), the activity indicator
+  // while working (owner picks 2026-11-24, item 6).
   const mark = el("span", this.stateLine.dataset.group === "working" ? "activity-spinner" : "pane-state-dot");
   mark.setAttribute("aria-hidden", "true");
   this.stateLine.replaceChildren(mark, el("span", "pane-state-label", shown), this.stateAge);
@@ -1369,6 +1371,7 @@ class Detail {
    // at its tail, rather than after the read (review of #212). Retained rows also redraw in place
    // so liveness changes that arrived while hidden (e.g. Stopped while on Topics) apply immediately.
    if (this.chat) this.drawChat(!this.transcript.querySelector("[data-id]"));
+   else this.showChatLoading();
    void this.refreshChat(generation);
   } else if (mode === "topics") {
    // Topics draws from Go's list (TopicsChanged); nothing to read here.
@@ -1685,7 +1688,12 @@ class Detail {
    this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, false);
    if (this.mode === "chat") this.drawChat();
   }
-  if (this.mode === "chat") void this.refreshChat(generation);
+  if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
+ }
+ /** A chat with no page yet shows its first page's shape until the read lands (drawChat's
+  *  placeRows drops it) or fails (refreshChat). */
+ private showChatLoading() {
+  if (!this.chat && !this.transcript.firstElementChild) this.transcript.replaceChildren(chatSkeleton());
  }
  /** Refresh (the header's button, ⌘R): the terminal reconnects, Topics reads its list again and
   *  its open topic starts over, and the chat starts over from its newest page (chatRestart):
@@ -1796,6 +1804,7 @@ class Detail {
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
     this.status.textContent = this.chatError;
     if (!this.chatFailed) { this.chatFailed = true; if (this.chat) this.drawChat(false); }
+    if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
    }
   }
   finally {
@@ -2186,7 +2195,12 @@ class Detail {
   const done = items.filter(planDone).length;
   const draw = () => {
    card.dataset.open = String(open);
-   const toggle = button("", () => { const from = card.getBoundingClientRect().height; open = !open; draw(); animateHeight(card, from, "quick"); });
+   // draw() replaces the heading; focus moves to its replacement, as the subagents card's does (#132).
+   const toggle = button("", () => {
+    const from = card.getBoundingClientRect().height, focused = document.activeElement === toggle;
+    open = !open; draw(); animateHeight(card, from, "quick");
+    if (focused) card.querySelector<HTMLElement>(".chat-plan-heading")?.focus();
+   });
    toggle.className = "chat-plan-heading";
    toggle.setAttribute("aria-expanded", String(open));
    toggle.setAttribute("aria-label", `To-do, ${done} of ${items.length} done`);

@@ -13,7 +13,7 @@
 .host-home-account-circle.in { background:var(--color-surface-raised); color:var(--color-text); }
 .host-home-account-person { display:flex; }
 .host-home-account-glyph { display:block; width:15px; height:15px; background:currentColor; mask:var(--host-icon) center/contain no-repeat; -webkit-mask:var(--host-icon) center/contain no-repeat; }
-.host-home-account-dot { position:absolute; right:-1px; bottom:-1px; width:9px; height:9px; border-radius:50%; box-shadow:0 0 0 2px var(--color-ground); }
+.host-home-account-dot { position:absolute; right:-1px; bottom:-1px; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; box-shadow:0 0 0 2px var(--color-ground); }
 .host-home-account-dot.done { background:var(--status-done); }
 .host-home-account-dot.waiting { background:var(--status-waiting); }
 .connect .host-home h1 { font-size:calc(34px * var(--ui-font-scale, 1)); font-weight:700; margin:0; line-height:var(--leading-system); }

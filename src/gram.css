@@ -46,13 +46,17 @@
 .gconversations { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 0; }
 .gconv {
   position: relative; display: flex; align-items: center; gap: 12px;
-  height: 74px; padding: 0 12px 0 22px; border-radius: 14px; font-family: var(--font-app);
+  height: 74px; padding: 0 12px 0 22px; border-radius: var(--radius-selection); font-family: var(--font-app);
 }
-.gconv:hover:not(.selected) { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
-.gconv.selected { background: var(--gram-out-fill); }
+/* A list row (owner approval 2026-11-30): hover surface, pressed and selected surfaceRaised;
+   selection is neutral, never the brand fill. */
+.gconv:hover:not(.selected) { background: var(--color-surface); }
+.gconv:hover:not(.selected) .gavatar.ringed { --ring: var(--color-surface); }
+.gconv:active, .gconv.selected { background: var(--color-surface-raised); }
 .gconv-pic { position: relative; width: 44px; height: 44px; flex: none; }
 .gconv-pic.pair .gavatar + .gavatar { position: absolute; left: 15px; top: 15px; }
-.gconv.selected .gavatar.ringed { --ring: var(--gram-out-fill); }
+.gconv.selected .gavatar.ringed { --ring: var(--color-surface-raised); }
+.gconv.selected .gsymavatar { background: var(--color-highlight); }
 .gconv-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .gconv-line { display: flex; align-items: baseline; gap: 6px; }
 .gconv-title { font-size: 16px; font-weight: 600; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -63,9 +67,7 @@
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .gconv-preview strong { font-weight: 700; }
-.gconv.selected .gconv-title { color: var(--color-on-accent); }
-.gconv.selected .gconv-time, .gconv.selected .gconv-preview { color: color-mix(in srgb, var(--color-on-accent) calc(var(--color-on-accent-dim-opacity) * 100%), transparent); }
-.gconv-dot { position: absolute; left: 7px; top: 32px; width: 10px; height: 10px; border-radius: 50%; background: var(--status-waiting); }
+.gconv-dot { position: absolute; left: 8px; top: calc(50% - var(--size-status-dot) / 2); width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--status-waiting); }
 /* The guest's one Gram (3B): an owner group's label, and each row's unread count. */
 .gconv-group { padding: 16px 30px 6px; font-size: 12px; font-weight: 600; color: var(--color-text-faint); }
 .gconv-count {
@@ -73,7 +75,7 @@
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 12px; font-weight: 600; color: var(--color-text); background: var(--color-surface-raised);
 }
-.gconv.selected .gconv-count { color: var(--color-on-accent); background: color-mix(in srgb, var(--color-on-accent) 20%, transparent); }
+.gconv.selected .gconv-count { background: var(--color-highlight); }
 .gsymavatar {
   width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   background: var(--color-surface-raised); color: var(--color-brand);
@@ -83,13 +85,13 @@
 .gavatar { --ring: var(--color-ground); position: relative; }
 .gavatar .tile { width: 100%; height: 100%; border-radius: 50%; position: relative; display: flex; align-items: center; justify-content: center; color: var(--color-on-accent); font-family: var(--font-app); font-weight: 700; line-height: 1; }
 .gavatar.ringed { border-radius: 50%; box-shadow: 0 0 0 2px var(--ring); }
-.gavatar-space { width: 28px; height: 28px; flex: none; }
+.gavatar-space { width: var(--gram-avatar); height: var(--gram-avatar); flex: none; }
 
 /* ---- Page ---- */
 .gram {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   background: var(--color-ground); font-family: var(--font-app); color: var(--color-text);
-  --gram-column: 1000px; --gram-header: 80px;
+  --gram-column: 1000px; --gram-header: 80px; --gram-avatar: 28px;
 }
 /* The ground ignores the native safe area; content keeps its resting inset. */
 .detail > .gram::after { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: var(--home-inset); background: var(--color-ground); pointer-events: none; }
@@ -136,8 +138,6 @@
 .gstate-title { font-size: 15px; font-weight: 500; color: var(--color-text-dim); }
 .gstate-message { font-size: 14px; color: var(--color-text-dim); }
 .gstate-body { font-size: 13px; color: var(--color-text-faint); }
-.gspinner { color: var(--color-text-dim); }
-.gspinner svg { display: block; }
 .gcapsule {
   display: flex; align-items: center; gap: 6px; padding: 8px 20px; border-radius: 999px;
   background: var(--color-text); color: var(--color-ground); font: 600 14px var(--font-app);

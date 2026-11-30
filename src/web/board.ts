@@ -368,16 +368,16 @@ export function avatarTarget(a: AgentInfo): string {
 }
 
 /** desk_gram.go GramSenderAvatar: the roster agent a Gram sender's routing name names
- *  (gramstore.AgentForSender, sender.go:68-94), else the initial tile of its bare name. */
+ *  (gramstore.AgentForSender, sender.go:68-94), with its roster row's initial and tint (its
+ *  display name), else the initial tile of its bare name. */
 export function senderFace(from: string, roster: readonly AgentInfo[]): AvatarFace {
  const bareOf = (raw: string) => { const i = raw.lastIndexOf("/"); return i < 0 || i === raw.length - 1 ? raw : raw.slice(i + 1); };
  const bare = bareOf(from);
- const face: AvatarFace = { avatar: { kind: "initial" }, ...nameFace(bare) };
  const slash = from.indexOf("/");
  const agent = roster.find((a) => a.name != null && a.name === from)
   ?? (slash <= 0
    ? roster.find((a) => a.machine_id == null && a.name != null && a.name === bare)
    : roster.find((a) => (str(a.machine_id) === from.slice(0, slash) || (a.machine_label != null && a.machine_label === from.slice(0, slash))) && a.name != null && bareOf(a.name) === bare));
- if (agent !== undefined) face.avatar = avatarOf(agent);
- return face;
+ if (agent !== undefined) return { avatar: avatarOf(agent), ...nameFace(displayName(agent)) };
+ return { avatar: { kind: "initial" }, ...nameFace(bare) };
 }
