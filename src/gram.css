@@ -35,14 +35,13 @@
 /* The needs-you pill belongs to the agent list (sessions.ts); Gram's bar has its own count. */
 .sidebar:has(.gram-side:not([hidden])) .needs-you-pill { display: none; }
 .gram-side { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px)); scrollbar-width: none; }
-.gsearch { height: 40px; margin-top: var(--space-stack-tight); }
+.gsearch { margin-top: var(--space-stack-tight); }
 .gsearch input {
   flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none;
   color: var(--color-text);
   font: var(--text-search-weight) var(--text-search-size) var(--text-search-font);
 }
-.gsearch input::placeholder { color: color-mix(in srgb, var(--color-text) 30%, var(--color-surface)); }
-.gclear { display: flex; border: 0; background: none; padding: 0; color: var(--color-text-faint); }
+.gsearch input::placeholder { color: var(--color-text-faint); }
 .gconversations { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 0; }
 .gconv {
   position: relative; display: flex; align-items: center; gap: 12px;
@@ -154,9 +153,9 @@
 .gslot.saved + .gslot.saved { margin-top: 14px; }
 .gseparator { text-align: center; font-size: 11px; color: var(--color-text-faint); white-space: nowrap; }
 .gseparator strong { font-weight: 600; }
-.gunread { display: flex; align-items: center; gap: 8px; }
-.gunread-line { flex: 1; height: 1px; background: color-mix(in srgb, var(--status-waiting) 45%, transparent); }
-.gunread-text { font-size: 11px; font-weight: 600; color: var(--status-waiting); white-space: nowrap; }
+.gunread { display: flex; align-items: center; gap: var(--space-stack-medium); }
+.gunread-line { flex: 1; height: var(--size-hairline); background: var(--color-hairline); }
+.gunread-text { color: var(--color-text-dim); font: var(--text-micro-label-weight) var(--text-micro-label-size) var(--font-app); white-space: nowrap; }
 
 .grow { display: flex; flex-direction: column; align-items: flex-start; }
 .grow.mine { align-items: flex-end; }
@@ -305,9 +304,6 @@
 .gcode-head { display: flex; align-items: center; gap: 8px; }
 .gcode-lang { font-size: 11.5px; color: var(--color-text-dim); }
 .gcode-spacer { flex: 1; }
-.gram .gcode-copy { display: flex; align-items: center; gap: 4px; }
-.gram .gcode-copy-glyph { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); flex: none; }
-.gram .gcode-copy.copied, .gram .gcode-copy-glyph.copied { color: var(--color-text); }
 
 /* File cards. */
 .gfile { position: relative; }
@@ -368,8 +364,7 @@
   font: 600 13px var(--font-app); cursor: pointer;
 }
 .gto-chip:disabled { cursor: default; }
-.gcard { --gram-card-edge: var(--color-hairline); position: relative; margin: 4px 12px 8px; padding: 6px; display: flex; align-items: flex-end; gap: 4px; }
-.gcard.focused { --gram-card-edge: var(--color-text-faint); }
+.gcard { position: relative; margin: 4px 12px 8px; padding: calc(var(--space-stack-small) - var(--size-hairline)); display: flex; align-items: flex-end; gap: 4px; }
 .gcard.expanded { flex-direction: column; align-items: stretch; gap: 8px; padding-top: 11px; }
 .gfield { position: relative; flex: 1; min-width: 0; align-self: center; padding: 0 2px 0 12px; }
 .gcard.expanded .gfield { align-self: stretch; }

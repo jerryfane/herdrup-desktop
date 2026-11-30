@@ -204,7 +204,7 @@ html, body {
   height: var(--size-search-field);
   margin: 0 var(--space-screen-inset) var(--space-stack-small);
   padding: 0 10px;
-  /* Background: a continuous Capsule() in surface (paintShape). */
+  /* Background, border and clear button: components/forms.css. */
   position: relative;
   color: var(--color-text-dim);
 }
@@ -218,8 +218,7 @@ html, body {
   color: var(--color-text);
   font: var(--text-search-weight) var(--text-search-size) var(--text-search-font);
 }
-/* UIKit's placeholder colour: the label colour at 30% on the field. */
-.search input::placeholder { color: color-mix(in srgb, var(--color-text) 30%, var(--color-surface)); }
+.search input::placeholder { color: var(--color-text-faint); }
 
 /* Agent row (card()): 80 pt, 20 lead, 44 avatar, 12 gap, text, 16 trail. */
 .row {

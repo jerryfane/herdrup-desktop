@@ -34,6 +34,7 @@ import { parseGramMessage, renderGramMarkdown, type GramMarkdownBlock } from "./
 import { agentName, foldToggleLabel, gramTextFolds, rowPreview, savedPreview } from "./gramText";
 import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
+import { searchField } from "./searchField";
 import {
   Desk,
   events,
@@ -211,7 +212,6 @@ const SETUP_COMMAND =
 let page: HTMLElement;
 let side: HTMLElement;
 let sideSearch: HTMLInputElement;
-let sideClear: HTMLElement;
 let conversations: HTMLElement;
 let conversationNav: RovingList;
 let header: HTMLElement;
@@ -340,19 +340,13 @@ function buildSidebar(): HTMLElement {
   const mag = el("span", "search-icon");
   mag.append(icon("magnifyingglass", 15, "medium"));
   sideSearch = el("input", "t-search");
-  sideSearch.type = "text";
   sideSearch.placeholder = "Search";
   sideSearch.autocomplete = "off";
   sideSearch.spellcheck = false;
   sideSearch.setAttribute("autocapitalize", "off");
-  sideClear = button("gclear", "Clear search", () => {
-    sideSearch.value = "";
-    setSearch("");
-  });
-  sideClear.append(icon("xmark.circle.fill", 15, "regular"));
   sideSearch.addEventListener("input", () => setSearch(sideSearch.value));
-  field.append(mag, sideSearch, sideClear);
-  paintShape(field, { radius: "capsule", fill: "var(--color-surface)", stroke: "var(--color-hairline)", strokeWidth: 1 });
+  field.append(mag, sideSearch);
+  searchField(field, sideSearch, "Search Gram", () => setSearch(sideSearch.value));
   conversations = el("div", "gconversations");
   conversationNav = rovingList(conversations, ".gconv");
   side.append(field, conversations);
@@ -362,7 +356,8 @@ function buildSidebar(): HTMLElement {
 function setSearch(text: string) {
   if (text === search) return;
   search = text;
-  sideClear.hidden = text === "";
+  // Owner and guest alike: the sidebar keeps only the conversations the search finds.
+  renderSidebar();
   // A new search starts from the newest window and ends the last one's search of older history.
   renderLimit = model.RENDER_WINDOW;
   savedLimit = model.RENDER_WINDOW;
@@ -445,22 +440,17 @@ function drawConversations(nodes: HTMLElement[]) {
  *  when several owners or machines share, each with its count. */
 function renderGuestSidebar(view: GuestGramView) {
   const count = (n: number) => { const c = el("span", "gconv-count", n > 99 ? "99+" : String(n)); c.hidden = n === 0; return c; };
-  const all = conversationRow({
-    key: "all",
-    title: "All agents",
-    avatars: view.all.agents,
-    symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
-    preview: previewOf(view.all.newest),
-    time: view.all.newest?.createdUnixMs ?? null,
-    unread: view.all.unread > 0,
-    selected: guest?.selected === null && !showingSaved,
-    select: () => { setSaved(false); selectGuestGram(null); },
-  });
-  all.append(count(view.all.unread));
-  const nodes: HTMLElement[] = [all];
+  // A search keeps the shared agents it finds: by name, or by a message of theirs.
+  const found = (grant: GuestGramGrantInfo) => {
+    if (search === "" || grant.label.toLocaleLowerCase().includes(search.toLocaleLowerCase())) return true;
+    const state = guest?.raw.grants.find(g => g.grant.id === grant.id);
+    return !!state && model.filterMessages(state.gram.messages, search).length > 0;
+  };
+  const nodes: HTMLElement[] = [];
   for (const group of view.groups) {
-    if (view.labelled) nodes.push(el("div", "gconv-group", group.label));
-    for (const r of group.rows) {
+    const rows = group.rows.filter(r => found(r.grant));
+    if (rows.length && view.labelled) nodes.push(el("div", "gconv-group", group.label));
+    for (const r of rows) {
       const row = conversationRow({
         key: r.grant.id,
         title: r.grant.label,
@@ -476,7 +466,29 @@ function renderGuestSidebar(view: GuestGramView) {
       nodes.push(row);
     }
   }
+  if (search === "" || nodes.length) {
+    const all = conversationRow({
+      key: "all",
+      title: "All agents",
+      avatars: view.all.agents,
+      symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
+      preview: previewOf(view.all.newest),
+      time: view.all.newest?.createdUnixMs ?? null,
+      unread: view.all.unread > 0,
+      selected: guest?.selected === null && !showingSaved,
+      select: () => { setSaved(false); selectGuestGram(null); },
+    });
+    all.append(count(view.all.unread));
+    nodes.unshift(all);
+  } else nodes.push(noConversation());
   drawConversations(nodes);
+}
+
+/** The sidebar's line when a search finds no conversation. */
+function noConversation(): HTMLElement {
+  const line = el("p", "search-empty", `No conversations match “${search}”`);
+  line.setAttribute("role", "status");
+  return line;
 }
 
 function renderSidebar() {
@@ -487,7 +499,10 @@ function renderSidebar() {
   }
   const messages = snap.messages;
   const senders = model.recentAgentSenders(messages);
-  const newest = messages[0];
+  // A search keeps the conversations it finds, each previewing its newest match.
+  const foundMessages = model.filterMessages(messages, search);
+  const foundSaved = model.filterSaved(snap.saved, search);
+  const newest = foundMessages[0];
   const gramPreview = el("div");
   if (newest) {
     for (const run of rowPreview({
@@ -500,34 +515,34 @@ function renderSidebar() {
       gramPreview.append(run.strong ? el("strong", "", run.text) : document.createTextNode(run.text));
     }
   }
-  const saved = snap.saved[0];
+  const saved = foundSaved[0];
   const savedText = saved
     ? savedPreview({ fromAgent: saved.fromAgent, from: saved.from, text: saved.text, fileName: savedFileName(saved) })
     : "No saved messages yet";
-  drawConversations([
-    conversationRow({
-      key: "gram",
-      title: "Gram",
-      avatars: senders,
-      symbol: senders.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
-      preview: gramPreview,
-      time: newest?.createdUnixMs ?? null,
-      unread: snap.unreadCount > 0,
-      selected: !showingSaved,
-      select: () => setSaved(false),
-    }),
-    conversationRow({
-      key: "saved",
-      title: "Saved",
-      avatars: [],
-      symbol: "bookmark.fill",
-      preview: el("div", "", savedText),
-      time: saved?.createdUnixMs ?? null,
-      unread: false,
-      selected: showingSaved,
-      select: () => setSaved(true),
-    }),
-  ]);
+  const rows: HTMLElement[] = [];
+  if (search === "" || foundMessages.length) rows.push(conversationRow({
+    key: "gram",
+    title: "Gram",
+    avatars: senders,
+    symbol: senders.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
+    preview: gramPreview,
+    time: newest?.createdUnixMs ?? null,
+    unread: snap.unreadCount > 0,
+    selected: !showingSaved,
+    select: () => setSaved(false),
+  }));
+  if (search === "" || foundSaved.length) rows.push(conversationRow({
+    key: "saved",
+    title: "Saved",
+    avatars: [],
+    symbol: "bookmark.fill",
+    preview: el("div", "", savedText),
+    time: saved?.createdUnixMs ?? null,
+    unread: false,
+    selected: showingSaved,
+    select: () => setSaved(true),
+  }));
+  drawConversations(rows.length ? rows : [noConversation()]);
 }
 
 /** A saved copy's file in a preview: its name, or "<name> (expired)". */
@@ -1553,13 +1568,13 @@ function buildComposer(): HTMLElement {
   hintEl = el("div", "ghint");
   hintEl.hidden = true;
   card = el("div", "gcard");
-  paintShape(card, { radius: 28, fill: "var(--color-surface)", stroke: "var(--gram-card-edge)", strokeWidth: 1 });
   const field = el("div", "gfield");
   mirror = el("div", "gfield-mirror");
   mirror.setAttribute("aria-hidden", "true");
   input = el("textarea", "gfield-input");
   input.rows = 1;
   input.placeholder = "Queue, or @ an agent…";
+  input.setAttribute("aria-label", "Message");
   input.spellcheck = true;
   input.setAttribute("autocapitalize", "sentences");
   field.append(mirror, input);
@@ -1608,11 +1623,9 @@ function buildComposer(): HTMLElement {
   input.addEventListener("scroll", () => (mirror.scrollTop = input.scrollTop));
   input.addEventListener("focus", () => {
     composerFocused = true;
-    card.classList.add("focused");
   });
   input.addEventListener("blur", () => {
     composerFocused = false;
-    card.classList.remove("focused");
   });
   input.addEventListener("keydown", (e) => {
     if (!mentionHost.hidden && !e.isComposing) {
@@ -2067,7 +2080,6 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   sidebar.insertBefore(buildSidebar(), before);
   page.hidden = true;
   side.hidden = true;
-  sideClear.hidden = true;
   events.gramChanged.on(onSnapshot);
   events.guestGramChanged.on(onGuestSnapshot);
   events.gramUpload.on((ev) => {

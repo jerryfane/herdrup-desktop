@@ -165,7 +165,7 @@ export class GuestSettings {
    *  titles the page with it). */
   constructor(private report: (message: unknown) => void, private summarize: (value: string, header: string) => void,
     private glyph: Glyph, private paged: (title: string | null) => void = () => {}) {
-    const input = el("input"); input.placeholder = "Your name"; input.setAttribute("aria-label", "Your name"); input.autocomplete = "name";
+    const input = el("input", "text-input"); input.placeholder = "Your name"; input.setAttribute("aria-label", "Your name"); input.autocomplete = "name";
     const explanation = el("p", "settings-row-subtitle");
     let saved = ""; try { saved = localStorage.getItem("guest.ownerName") ?? ""; } catch { /* empty until a name can be saved */ }
     input.value = saved;
@@ -422,7 +422,7 @@ export class GuestSettings {
   }
   private gramToggle(machine: Machine, guest: Guest, key: string, sharing: boolean) {
     const toggle = el("label", "settings-guest-toggle"), caption = el("span", "settings-row-lines"); caption.append(el("span", "settings-row-label", "Share Gram"), el("span", "settings-row-subtitle", `${guest.name} sees what ${guest.grant?.agent_name || "the agent"} sends you, and is notified`));
-    const checkbox = el("input"); checkbox.type = "checkbox"; checkbox.checked = sharing; checkbox.setAttribute("aria-label", `Share Gram with ${guest.name}`); checkbox.disabled = this.revoking.has(key);
+    const checkbox = el("input", "settings-switch"); checkbox.type = "checkbox"; checkbox.setAttribute("role", "switch"); checkbox.checked = sharing; checkbox.setAttribute("aria-label", `Share Gram with ${guest.name}`); checkbox.disabled = this.revoking.has(key);
     checkbox.onchange = () => { this.pending.set(key, { value: checkbox.checked }); if (!this.running.has(key)) void this.sendSharing(machine, guest, key); };
     toggle.append(caption, checkbox); return toggle;
   }

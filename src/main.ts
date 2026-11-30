@@ -3,6 +3,7 @@ import { errorDetail, startWithFallback } from "./startup";
 import { symbol, symbolNow } from "./symbol";
 import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
 import { paintShape } from "./continuous";
+import { searchField as wireSearch } from "./searchField";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
@@ -655,6 +656,7 @@ function render() {
 
 
 searchInput.addEventListener("input", () => void renderRows());
+wireSearch(searchField, searchInput, "Search agents", () => void renderRows());
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).
@@ -858,7 +860,6 @@ async function init(rendered: () => void) {
     if (line) liveField.hover(line, event.clientY);
   });
   roster.addEventListener("pointerleave", () => { if (hoveredRow) liveField.hoverEnded(hoveredRow); hoveredRow = null; });
-  paintShape(searchField, { radius: "capsule", fill: "var(--color-surface)" });
   startupStep("search icon");
   await place($("search-icon"), "magnifyingglass", 15, "medium");
   initFolders(folderDeps);

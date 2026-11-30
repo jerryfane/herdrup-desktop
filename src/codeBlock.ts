@@ -57,15 +57,19 @@ export function codeBlock(code: string, language: string | null, copied: boolean
 }
 
 /** CopiedCommandReceipt for a block that redraws itself: "Copied" for 1.6 s,
- * then back. */
+ * then back. A Copy that had the focus keeps it through the redraws. */
 export function selfCopyingCodeBlock(code: string, language: string | null, syntax = false): HTMLElement {
   let timer: number | undefined;
-  const draw = (copied: boolean): HTMLElement => codeBlock(code, language, copied, () => {
-    const next = draw(true);
+  const swap = (next: HTMLElement) => {
+    const focused = current.contains(document.activeElement);
     current.replaceWith(next);
     current = next;
+    if (focused) next.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  };
+  const draw = (copied: boolean): HTMLElement => codeBlock(code, language, copied, () => {
+    swap(draw(true));
     clearTimeout(timer);
-    timer = window.setTimeout(() => { const back = draw(false); current.replaceWith(back); current = back; }, 1600);
+    timer = window.setTimeout(() => swap(draw(false)), 1600);
   }, syntax);
   let current = draw(false);
   return current;

@@ -572,6 +572,7 @@ class Detail {
   this.draftKey = JSON.stringify(target);
   this.draft = composerDrafts.pane(this.draftKey);
   this.input.rows = 1; this.input.placeholder = plainTerminal ? "Write text without running it" : "Type a reply…"; this.input.autocapitalize = "off"; this.input.spellcheck = false;
+  this.input.setAttribute("aria-label", plainTerminal ? "Text for the terminal" : "Reply to the agent");
   this.unsentRestore.type = "button";
   this.unsentRestore.onclick = () => this.stored(this.draft.restore());
   this.unsentRow.append(this.unsentText, this.unsentRestore);
