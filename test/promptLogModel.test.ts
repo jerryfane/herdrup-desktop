@@ -36,22 +36,25 @@ test("the board merges machines newest first, guests only when included, and cou
   expect([badgeText(0), badgeText(7), badgeText(100)]).toEqual(["", "7", "99+"]);
 });
 
-test("the view builds the board and its count together, the count herdr's for the filter read", () => {
-  const batches = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "g", author: "guest", state: "replied" })], { open: 1, unread: 0 })]]);
+test("the view builds the board and its count together: unread replies and prompts needing you, not working ones", () => {
+  const batches = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "n", needs_you: true }), entry({ id: "g", author: "guest", state: "replied" })], { open: 2, unread: 0 })]]);
   const owner = promptLogView(batches, false);
   expect(owner.board.working.map(i => i.key)).toEqual(["|a"]);
   expect([owner.count, owner.older]).toEqual([1, false]);
   // Read without guests: until the read for the new filter, the entries read are counted.
   const guests = promptLogView(batches, true);
   expect([guests.board.newReplies.map(i => i.key), guests.count]).toEqual([["|g"], 2]);
+  // Only working prompts: no badge.
+  const working = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "q", state: "queued" })], { open: 2, unread: 0 })]]);
+  expect(badgeText(promptLogView(working, false).count)).toBe("");
 });
 
-test("the count is herdr's whole log, a reply past the pages read included", () => {
+test("the count is herdr's unread replies over the whole log, a reply past the pages read included", () => {
   // The first page is 200 read prompts; herdr counts one open prompt and one unread reply older.
   const read = Array.from({ length: 200 }, (_, i) => entry({ id: `r${i}`, state: "replied", read: true }));
   const view = promptLogView(new Map([["", batch(local, read, { open: 1, unread: 1, older: "r199" })]]), false);
   expect(view.board.needsYou.length + view.board.working.length + view.board.newReplies.length).toBe(0);
-  expect([view.count, view.older]).toEqual([2, true]);
+  expect([view.count, view.older]).toEqual([1, true]);
 });
 
 test("a log is read page by page until it holds what herdr counts, Show older's pages at least", async () => {
@@ -180,7 +183,7 @@ test("an acknowledged Mark all read leaves a reply that finished after the write
   // A snapshot from before the write still shows r unread: the mark shows it read, off herdr's count.
   const stale = mergeReads(confirmed, [{ machine: local, guests: true, pages: 1, page: page([entry({ id: "w" }), entry({ id: "r", state: "replied" })], { open: 1, unread: 1 }) }], scope);
   const before = promptLogView(withMarks(stale.batches, marks), true);
-  expect([before.board.working.map(i => i.key), before.board.newReplies, before.count]).toEqual([["|w"], [], 1]);
+  expect([before.board.working.map(i => i.key), before.board.newReplies, before.count]).toEqual([["|w"], [], 0]);
   // Pages read across the write: r unread on the older page, w finished on the newer one, whose
   // count is herdr's. The count is never below the unread replies shown.
   const mixed = mergeReads(confirmed, [{ machine: local, guests: true, pages: 2, page: page([entry({ id: "r", state: "replied" }), entry({ id: "w", state: "replied" })], { unread: 1 }) }], scope);

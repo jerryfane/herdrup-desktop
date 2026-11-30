@@ -71,8 +71,8 @@ export function buildBoard(batches: Iterable<PromptLogBatch>, includeGuests: boo
 /** What the clock and the dialog show, built once per change of the batches or the guest filter. */
 export interface PromptLogView {
   board: PromptLogBoard;
-  /** The clock's badge: every open prompt and unread reply herdr counts, those on pages not read
-   *  included. */
+  /** The clock's badge: what waits on the owner, the unread replies herdr counts (those on pages
+   *  not read included) and the prompts shown waiting on an answer. Working prompts are not. */
   count: number;
   /** Whether a machine has older entries than those read. */
   older: boolean;
@@ -84,11 +84,14 @@ export function promptLogView(batches: Map<string, PromptLogBatch>, includeGuest
   return { board: buildBoard(batches.values(), includeGuests), count, older };
 }
 
-/** One machine's open prompts and unread replies: herdr's count when it was read with the guest
- *  filter shown, else (until the read the filter's change asks for) those among the entries. */
+/** One machine's unread replies (herdr's count when it was read with the guest filter shown, else,
+ *  until the read the filter's change asks for, those among the entries) and its prompts shown
+ *  needing the owner. herdr counts no needs-you, so those come from the entries read. */
 function batchCount(batch: PromptLogBatch, includeGuests: boolean): number {
-  if (batch.guests === includeGuests) return batch.open + batch.unread;
-  return batch.entries.filter(entry => (includeGuests || entry.author !== "guest") && (isOpen(entry) || !entry.read)).length;
+  const shown = batch.entries.filter(entry => includeGuests || entry.author !== "guest");
+  const needsYou = shown.filter(entry => classify(entry) === "needsYou").length;
+  if (batch.guests === includeGuests) return batch.unread + needsYou;
+  return needsYou + shown.filter(canMarkRead).length;
 }
 
 /** The badge's text, as the tab badges write it: "" at zero (hidden), "99+" past 99. */
