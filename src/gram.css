@@ -143,13 +143,15 @@
 }
 .gram .gcapsule { background: var(--color-text); color: var(--color-ground); padding: 8px 20px; border-radius: 999px; }
 .gsearch-older { margin-top: 6px; }
-.gcapsule-spin svg { display: block; width: 14px; height: 14px; }
+.gcapsule-spin { display: flex; }
+.gcapsule-spin .spinner { width: 14px; height: 14px; }
 
 /* ---- Feed ---- */
 .gram-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; }
 .gram-feed { padding: calc(var(--gram-header) + 16px) 16px 16px; }
 .gsentinel { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 0; font-size: 12px; color: var(--color-text-faint); }
-.gsentinel-spin svg { display: block; width: 14px; height: 14px; }
+.gsentinel-spin { display: flex; }
+.gsentinel-spin .spinner { width: 14px; height: 14px; }
 .gslot.saved + .gslot.saved { margin-top: 14px; }
 .gseparator { text-align: center; font-size: 11px; color: var(--color-text-faint); white-space: nowrap; }
 .gseparator strong { font-weight: 600; }

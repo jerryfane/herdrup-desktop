@@ -4,6 +4,7 @@ import type { Machine, PairingOffer, PairOpenTarget, PairRequestView, SavedMachi
 import { element, hostGlyph, hostHomeHeader, hostRowChevron, hostRowIcon, hostRowLines, hostSection, type BrowserAccess, type SymbolRenderer } from "./hostHome";
 import { isOpenTarget, machineWrites, notAddedLine, pairFailuresAfter, pairLayout, pairNextStep, pairProblemNote, pairRequestCard, pairResultSection, pairResultTarget, showPairing, showPairChoice, thisDevice, type MachineAt } from "./pairing";
 import { showGuestAccept, showGuestScan } from "./guestAccept";
+import { spinner } from "./spinner";
 import desktopIcon from "../third_party/phosphor/web/desktop.svg?url";
 import { sharedMachines, sharedSection, syncedSharesNow } from "./sharedWithYou";
 import networkIcon from "../third_party/phosphor/web/network.svg?url";
@@ -27,9 +28,8 @@ function action(text: string, run: () => void) {
  const button = element("button", "", text); button.type = "button"; button.onclick = run; return button;
 }
 
-// `holdChanged` re-renders the window when the connecting hold starts or ends;
-// `spinner` is the shared small progress view.
-export function initHosts(container: HTMLElement, form: HTMLFormElement, showAgents: () => void, symbol: SymbolRenderer, spinner: string, holdChanged: () => void, openAccount: () => void) {
+// `holdChanged` re-renders the window when the connecting hold starts or ends.
+export function initHosts(container: HTMLElement, form: HTMLFormElement, showAgents: () => void, symbol: SymbolRenderer, holdChanged: () => void, openAccount: () => void) {
  const home = element("div", "host-home");
  // The account avatar (accountAvatar.ts) at the end of the logo row; it opens Settings, HerdrUp
  // account, which is also where signing in happens.
@@ -125,10 +125,10 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   home.classList.toggle("host-home-pairing", !!layout?.card && layout.card !== "ended");
   if (!view || !layout) { pairBox.replaceChildren(); return; }
   const parts: HTMLElement[] = [];
-  if (layout.card) parts.push(...pairRequestCard(view, here, accountHint ?? "", spinner, pairExpiresAt, {
+  if (layout.card) parts.push(...pairRequestCard(view, here, accountHint ?? "", pairExpiresAt, {
    cancel: () => void cancelRequest(), again: () => void startRequest(), qr: () => startPairing(),
   }));
-  if (layout.results) parts.push(...pairResultSection(view, here, syncedMachines, savedList, glyphs, spinner, {
+  if (layout.results) parts.push(...pairResultSection(view, here, syncedMachines, savedList, glyphs, {
    open: target => void openPaired(target), qr: () => startPairing(),
    // The row's profile as it drew it: one changed since gets the redrawn list, not a menu.
    menu: (target, x, y) => { const machine = savedList?.find(m => isOpenTarget(m, target)); if (machine) openMachineMenu(machine, x, y, target); else void refresh(); },
@@ -339,7 +339,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    if (row.dataset.label !== target) continue;
    row.classList.add("connecting"); row.setAttribute("aria-busy", "true");
    const address = row.querySelector(".host-home-address"); if (address) address.textContent = "Connecting…";
-   const chevron = row.querySelector(".host-home-chevron"); if (chevron) { chevron.classList.add("host-home-spinner"); chevron.innerHTML = spinner; }
+   const chevron = row.querySelector(".host-home-chevron"); if (chevron) { chevron.classList.add("host-home-spinner"); chevron.replaceChildren(spinner()); }
   }
  };
  let menu: HTMLElement | null = null;
@@ -452,7 +452,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
     // host over the user name alone.
     const nickname = machine.nickname?.trim() ?? "";
     const lines = hostRowLines(nickname || machine.host, busy ? "Connecting…" : nickname ? `${machine.user}@${machine.host}` : machine.user);
-    const chevron = busy ? hostRowChevron(null, spinner) : hostRowChevron(await symbol("chevron.right", 13, "semibold"));
+    const chevron = busy ? hostRowChevron(null, true) : hostRowChevron(await symbol("chevron.right", 13, "semibold"));
     row.append(icon, lines, chevron);
     const openMenu = (x: number, y: number) => openMachineMenu(machine, x, y);
     row.oncontextmenu = event => { event.preventDefault(); openMenu(event.clientX, event.clientY); };

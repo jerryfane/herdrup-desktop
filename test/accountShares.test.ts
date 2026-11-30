@@ -445,7 +445,7 @@ test("SHARED WITH YOU reads the grants again on syncedShares:changed, so a share
  G.window = doc.defaultView;
  const container = doc.createElement("div"); doc.body.append(container);
  const symbol = async () => doc.createElement("span") as unknown as HTMLElement;
- initHosts(container as unknown as HTMLElement, doc.createElement("form") as unknown as HTMLFormElement, () => {}, symbol, "", () => {}, () => {});
+ initHosts(container as unknown as HTMLElement, doc.createElement("form") as unknown as HTMLFormElement, () => {}, symbol, () => {}, () => {});
  for (let i = 0; i < 3; i++) await settle();
  const pending = () => container.all().filter(n => n.className.includes("host-shared-state")).map(n => n.textContent);
  const reads = () => calls.filter(c => c[0] === "Desk.SharedConnections").length;

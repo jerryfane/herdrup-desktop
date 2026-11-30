@@ -41,9 +41,7 @@
    "Connecting…", small progress view in the chevron's 20 pt slot. */
 .host-home .host-home-row.connecting { background:var(--color-surface-raised); transition:background-color .2s ease-out; }
 .host-home-row.connecting .host-home-address { color:var(--color-text); }
-.host-home-spinner { color:var(--color-text-dim); }
-.host-home-spinner svg { display:block; width:20px; height:20px; animation:gspin 1.3s steps(8) infinite; }
-@media (prefers-reduced-motion:reduce) { .host-home-spinner svg { animation:none; } }
+.host-home-spinner { display:grid; place-items:center; color:var(--color-text-dim); }
 /* A row's focus ring sits inside the card, which clips what goes past its corners. */
 .host-home .host-home-row:focus-visible { outline-offset:-2px; }
 /* The browser's approved machines (web/ownerScreen.ts machineSection): a short status at the row's
@@ -56,7 +54,7 @@
    the code and its expiry over the three steps as rows, whose lines wrap. */
 .host-home-approval-head { display:flex; flex-direction:column; align-items:flex-start; gap:10px; padding:18px 18px 16px; }
 .host-home-approval-status { display:flex; align-items:center; gap:8px; font-size:calc(14px * var(--ui-font-scale, 1)); color:var(--color-text-dim); }
-.host-home-approval-status .host-home-spinner svg { width:16px; height:16px; }
+.host-home-approval-status .spinner { width:16px; height:16px; }
 .host-home-approval-title { margin:0; font-size:calc(20px * var(--ui-font-scale, 1)); font-weight:600; line-height:var(--leading-system); color:var(--color-text); }
 .host-home-approval-lead { margin:0; font-size:calc(14px * var(--ui-font-scale, 1)); line-height:1.4; color:var(--color-text-dim); }
 .host-home-approval-lead.host-home-approval-problem { color:var(--color-text); }

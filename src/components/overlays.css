@@ -195,7 +195,7 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
 .gsheet .gsheet-row-title { font-size: var(--text-row-name-size); font-weight: var(--text-row-name-weight); }
 .gsheet .gsheet-row-sub { color: var(--color-text-dim); font-size: var(--text-row-preview-size); }
 .gsheet .gsheet-spacer { flex: 1; }
-.gsheet .gsheet-spin svg { display: block; width: var(--size-icon); height: var(--size-icon); color: var(--color-text-dim); }
+.gsheet .gsheet-spin { display: flex; color: var(--color-text-dim); }
 
 @media (prefers-reduced-motion: reduce) {
   .overlay-sheet[open],

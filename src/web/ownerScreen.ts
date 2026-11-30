@@ -11,6 +11,7 @@ import type { OwnerPhase } from "./ownerApproval";
 import { deviceLabel, parseUserAgent } from "./browserIdentity";
 import type { OwnerRecord } from "./ownerStore";
 import { statusText, type MachineStatus } from "./ownerProbe";
+import { spinner } from "../spinner";
 
 /** Which notice this browser gets if it can't be approved. Safari, and every browser on iPhone and
  *  iPad (all WebKit), can't read back a stored X25519 CryptoKey: WebKit's structured clone can't
@@ -246,7 +247,7 @@ export function collapsedApprovalParts(actions: { approve(): void; guestInstead(
  *  "APPROVE THIS BROWSER" (what the page waits for, the title, the code and its expiry while a
  *  request is live, then the three steps as rows; once it ended, what happened and the way on),
  *  then the guest's way and the key's note. */
-export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, browser: ThisBrowser, actions: OwnerActions, spinnerSVG: string): HTMLElement[] {
+export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, browser: ThisBrowser, actions: OwnerActions): HTMLElement[] {
  const section = hostSection("APPROVE THIS BROWSER", "host-home-approval");
  const head = el("div", "host-home-approval-head");
  section.rows.append(head);
@@ -258,7 +259,7 @@ export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, b
   const code = guideCode(phase);
   const shown = digits(code);
   if (phase.kind === "code") {
-   head.append(waiting(spinnerSVG, "Waiting for you to approve"), title("Enter this code in HerdrUp"),
+   head.append(waiting("Waiting for you to approve"), title("Enter this code in HerdrUp"),
     lead(`${phase.approver} opened the request to approve ${browser.name}. Type these 4 digits there.`), shown);
    const left = el("b", "", timeLeft(phase.expiresAt, Date.now()));
    const tick = setInterval(() => { if (!left.isConnected) clearInterval(tick); else left.textContent = timeLeft(phase.expiresAt, Date.now()); }, 1000);
@@ -267,7 +268,7 @@ export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, b
    row.append(copyButton("button-secondary button-large", "Copy code", phase.code, () => getSelection()?.selectAllChildren(shown)), expiry);
    head.append(row);
   } else {
-   head.append(waiting(spinnerSVG, "Waiting for HerdrUp to open the request"), title("Open HerdrUp to get your code"),
+   head.append(waiting("Waiting for HerdrUp to open the request"), title("Open HerdrUp to get your code"),
     lead(`Open HerdrUp on your Mac, PC or iPhone. It will ask to approve ${browser.name}.`), shown);
   }
   for (const [i, step] of guideSteps(browser.name, code).entries()) {
@@ -297,11 +298,10 @@ export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, b
  return [section.root];
 }
 
-/** A status line: the spinner and what the page waits for (no pill). */
-function waiting(spinnerSVG: string, text: string) {
+/** A status line: the spinner and what the page waits for (no pill); the words are the status. */
+function waiting(text: string) {
  const w = el("div", "host-home-approval-status");
- const spin = el("span", "host-home-spinner"); spin.innerHTML = spinnerSVG; spin.setAttribute("aria-hidden", "true");
- w.append(spin, text);
+ w.append(spinner(), text);
  w.setAttribute("role", "status");
  return w;
 }
@@ -328,7 +328,7 @@ export interface MachineSection { root: HTMLElement; showStatus(hostID: string, 
  *  ended can't. Each skipped machine is a dimmed row with the reason. glyphs is null until drawn;
  *  opening is the machine whose link is being opened. */
 export function machineSection(record: OwnerRecord, statuses: ReadonlyMap<string, MachineStatus>, glyphs: RowGlyphs | null,
- opening: string | null, spinnerSVG: string, open: (m: EnvelopeMachine) => void): MachineSection {
+ opening: string | null, open: (m: EnvelopeMachine) => void): MachineSection {
  const { rows, skipped } = machineRows(record, statuses);
  const section = hostSection(approvedByLabel(record));
  const byHost = new Map<string, { row: HTMLButtonElement; value: HTMLElement }>();
@@ -339,7 +339,7 @@ export function machineSection(record: OwnerRecord, statuses: ReadonlyMap<string
   if (busy) row.setAttribute("aria-busy", "true");
   const value = hostRowValue(r.status); value.hidden = busy;
   row.append(hostRowIcon(glyphs?.icon() ?? ""), hostRowLines(r.machine.label, busy ? "Connecting…" : null), value,
-   busy ? hostRowChevron(null, spinnerSVG) : hostRowChevron(glyphs?.chevron() ?? null));
+   busy ? hostRowChevron(null, true) : hostRowChevron(glyphs?.chevron() ?? null));
   section.rows.append(row);
   byHost.set(r.machine.hostID, { row, value });
  }

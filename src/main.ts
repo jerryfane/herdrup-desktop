@@ -27,7 +27,7 @@ import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
-import { badge, initialTile, placeInitials, rowAvatar, spinnerSVG } from "./faces";
+import { badge, initialTile, placeInitials, rowAvatar } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
 import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
@@ -895,7 +895,7 @@ async function init(rendered: () => void) {
     // layout returns to the list when the agent's page closes.
     if (shareShown(state) || compactQuery.matches) render();
   });
-  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, spinnerSVG, () => render(), () => openSettingsPage("herdrupAccount"));
+  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
   hostsReady = true;
@@ -911,7 +911,6 @@ async function init(rendered: () => void) {
       el,
       symbol,
       placeInitials,
-      spinner: spinnerSVG,
       barChanged: unread => {
         if (guestBar) {
           if (guestTab === "gram") void buildTopBar();

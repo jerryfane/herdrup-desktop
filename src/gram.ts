@@ -51,6 +51,7 @@ import { errorText } from "./errors";
 import { sheetShell } from "./overlay";
 import { focusedKey, rovingList, type RovingList } from "./listNav";
 import { gramSkeleton } from "./skeleton";
+import { spinner } from "./spinner";
 
 /** The guest's one Gram (#697): every shared agent's Gram merged (guestGramView.ts), with the
  *  agent its sidebar selects (null: All agents); null while the owner's Gram shows. */
@@ -142,8 +143,6 @@ export type GramDeps = {
   symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
   /** Puts each initial tile's letter on a device pixel (main.ts placeInitials). */
   placeInitials: (root: ParentNode) => Promise<void>;
-  /** The frozen UIActivityIndicatorView (main.ts). */
-  spinner: string;
   /** The sidebar's top bar changed (title, count or actions): re-place and re-paint it. */
   barChanged: (unread: number) => void;
   /** The guest's Gram changed: its tab and badge may have. */
@@ -661,11 +660,11 @@ function stateView(o: { icon?: string; title?: string; body?: string; extra?: HT
   return box;
 }
 
-function capsuleButton(text: string, action: () => void, disabled = false, spinner = false): HTMLButtonElement {
+function capsuleButton(text: string, action: () => void, disabled = false, busy = false): HTMLButtonElement {
   const b = button("gcapsule", text, action);
-  if (spinner) {
+  if (busy) {
     const s = el("span", "gcapsule-spin");
-    s.innerHTML = deps.spinner;
+    s.append(spinner());
     b.append(s);
   }
   b.append(el("span", "", text));
@@ -930,7 +929,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     const s = el("div", "gsentinel" + (line.tappable ? " tappable" : ""));
     if (line.icon === "spinner") {
       const sp = el("span", "gsentinel-spin");
-      sp.innerHTML = deps.spinner;
+      sp.append(spinner());
       s.append(sp);
     } else s.append(icon(line.icon === "retry" ? "arrow.clockwise" : "arrow.up", 12, "semibold"));
     s.append(el("span", "", line.text));
@@ -1114,7 +1113,7 @@ function renderSaved() {
   if (all.length > 0 && visible.length > savedLimit) {
     const s = el("div", "gsentinel");
     const sp = el("span", "gsentinel-spin");
-    sp.innerHTML = deps.spinner;
+    sp.append(spinner());
     s.append(sp, el("span", "", "Loading older saved messages…"));
     if (sentinelEl) feedObserver?.unobserve(sentinelEl);
     sentinelEl = s;
@@ -1925,7 +1924,7 @@ function openAgentsSheet() {
     const refreshRow = sheetRow("arrow.clockwise", "Refresh", null, () => void refresh());
     if (snap?.refreshing) {
       const s = el("span", "gsheet-spin");
-      s.innerHTML = deps.spinner;
+      s.append(spinner());
       refreshRow.append(s);
       refreshRow.disabled = true;
     }

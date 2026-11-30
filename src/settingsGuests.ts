@@ -6,6 +6,7 @@ import { decodeGuestList } from "./guestList";
 import type { Glyph } from "./herdrupAccount";
 import { federatedMachines } from "./shellModel";
 import { dialogShell, footerButton } from "./overlay";
+import { openMenu } from "./menu";
 
 type Machine = { alias: string; label: string };
 type Grant = { terminal_id?: string; agent_name?: string };
@@ -298,33 +299,24 @@ export class GuestSettings {
     if (person.accountBound) {
       const manage = el("button", "settings-guest-more"); manage.type = "button"; manage.append(this.glyph("ellipsis.circle", 22));
       const busy = this.key(machine, deviceID(person, device));
-      manage.setAttribute("aria-label", `Manage ${device.name}`); manage.disabled = this.revoking.has(busy); this.deviceControls.set(busy, manage);
+      manage.setAttribute("aria-label", `Manage ${device.name}`); manage.setAttribute("aria-haspopup", "menu"); manage.disabled = this.revoking.has(busy); this.deviceControls.set(busy, manage);
       manage.onclick = event => { event.stopPropagation(); this.deviceMenu(machine, person, device, manage); };
       row.append(manage);
     }
     return row;
   }
-  /** The device's ⋯ menu (as the account page's): Remove. */
+  /** The device's ⋯ menu (menu.ts, as the account page's): Remove…, which asks first. The one menu
+   *  this view opened closes on a refresh, a navigation or a new scope. */
   private deviceMenu(machine: Machine, person: Person, device: PersonDevice, anchor: HTMLElement) {
     this.closeMenu?.();
-    const menu = el("div", "account-device-menu"); menu.setAttribute("role", "menu");
-    // The one menu this view opened, closed with its listeners on a refresh, a navigation or a new scope.
-    const close = () => { menu.remove(); document.removeEventListener("pointerdown", outside, true); removeEventListener("scroll", close, true); removeEventListener("resize", close); if (this.closeMenu === close) this.closeMenu = null; };
-    this.closeMenu = close;
-    const outside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
-    const remove = el("button", "", "Remove"); remove.type = "button"; remove.setAttribute("role", "menuitem");
-    remove.onclick = () => {
-      close();
+    const remove = { label: "Remove…" };
+    const menu = openMenu([remove], { trigger: anchor });
+    this.closeMenu = menu.close;
+    void menu.chosen.then(chosen => {
+      if (this.closeMenu === menu.close) this.closeMenu = null;
       // The confirmation names the shares the page shows the device on; Confirm checks them again.
-      this.confirmRemoveDevice(machine, person, device, removalTargets(person.guests, person.id, device.fingerprint), false);
-    };
-    menu.append(remove); menu.onkeydown = e => { if (e.key === "Escape") { close(); anchor.focus(); } };
-    document.body.append(menu);
-    const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8))}px`;
-    menu.style.top = `${r.bottom + 4 + m.height > innerHeight ? Math.max(8, r.top - 4 - m.height) : r.bottom + 4}px`;
-    document.addEventListener("pointerdown", outside, true); addEventListener("scroll", close, true); addEventListener("resize", close);
-    remove.focus();
+      if (chosen === remove) this.confirmRemoveDevice(machine, person, device, removalTargets(person.guests, person.id, device.fingerprint), false);
+    });
   }
   /** An alert dialog (overlay.ts) with one action, Cancel focused first; listed are what goes (o3). */
   private confirm(title: string, message: string, action: string, listed: HTMLElement[], run: () => void) {

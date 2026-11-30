@@ -3,6 +3,7 @@ import { hostRowChevron, hostRowIcon, hostRowLines, hostRowValue, hostSection } 
 import { scanQR } from "./qrScanner";
 import "./pairing.css";
 import { errorText } from "./errors";
+import { spinner } from "./spinner";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
 function button(text: string, run: () => void) { const node = el("button", "", text); node.type = "button"; node.onclick = run; return node; }
@@ -219,11 +220,10 @@ export interface PairCardActions {
   qr(): void;
 }
 
-/** The card's status line: the spinner and what it waits for, as muted text. */
-function pairStatus(spinner: string, text: string) {
+/** The card's status line: the spinner and what it waits for, as muted text (the words are the status). */
+function pairStatus(text: string) {
   const line = el("div", "host-home-approval-status"); line.setAttribute("role", "status");
-  const spin = el("span", "host-home-spinner"); spin.innerHTML = spinner; spin.setAttribute("aria-hidden", "true");
-  line.append(spin, text);
+  line.append(spinner(), text);
   return line;
 }
 
@@ -243,7 +243,7 @@ function pairProblem(text: string) {
 
 /** n3 and n5: the request as one host-home section, "PAIR THIS MAC". `expiresAt` is when it
  *  expires (ms), `account` the signed-in account's hint. */
-export function pairRequestCard(view: PairRequestView, here: string, account: string, spinner: string, expiresAt: number, actions: PairCardActions): HTMLElement[] {
+export function pairRequestCard(view: PairRequestView, here: string, account: string, expiresAt: number, actions: PairCardActions): HTMLElement[] {
   const card = pairLayout(view).card;
   const { root, rows } = hostSection(`PAIR ${here.toUpperCase()}`, "host-home-approval");
   const head = el("div", "host-home-approval-head"); rows.append(head);
@@ -264,7 +264,7 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
   }
   if (card === "approved") {
     const names = view.machines.filter(m => m.result === "saved").map(m => m.label);
-    head.append(pairStatus(spinner, names.length ? `Connecting to ${nameList(names)}…` : `${approver} is adding the key…`), title(`Approved on ${approver}`),
+    head.append(pairStatus(names.length ? `Connecting to ${nameList(names)}…` : `${approver} is adding the key…`), title(`Approved on ${approver}`),
       lead(names.length ? `${capital(here)}'s key is on ${nameList(names)}. ${capital(here)} connects to each one now.`
         : `Adding ${here}'s key to the machines you ticked. ${capital(here)} connects to each one as soon as its key is there.`),
       pairDigits(view.code));
@@ -272,7 +272,7 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
     return [root];
   }
   const claimed = card === "claimed";
-  head.append(pairStatus(spinner, claimed ? `Opened on ${approver}` : "Waiting for your other device"), title("Approve on your iPhone, iPad or Mac"),
+  head.append(pairStatus(claimed ? `Opened on ${approver}` : "Waiting for your other device"), title("Approve on your iPhone, iPad or Mac"),
     lead(claimed ? `HerdrUp there asks to pair ${view.device}. Type these 4 digits there.` : `Open HerdrUp there. It asks to pair ${view.device}, and the code to type shows here.`),
     pairDigits(view.code));
   if (view.problem) head.append(pairProblem(view.problem));
@@ -360,7 +360,7 @@ export function machineWrites(changed: () => void, desk: Pick<typeof Desk, "save
  *  connect" and Use herdr pair; one it kept, couldn't save or no longer has says why. A machine
  *  the approver couldn't add shows here only when the account doesn't list it (`synced`): the
  *  account's row says it then. `saved`: the machines saved here now; null before they are known. */
-export function pairResultSection(view: PairRequestView, here: string, synced: readonly SyncedMachine[], saved: readonly SavedMachine[] | null, glyphs: { machine(): HTMLElement; chevron(): HTMLElement }, spinner: string, actions: PairResultActions): HTMLElement[] {
+export function pairResultSection(view: PairRequestView, here: string, synced: readonly SyncedMachine[], saved: readonly SavedMachine[] | null, glyphs: { machine(): HTMLElement; chevron(): HTMLElement }, actions: PairResultActions): HTMLElement[] {
   const { root, rows } = hostSection(`PAIRED BY ${(view.approver || "your other device").toUpperCase()}`, "host-home-paired");
   const away: string[] = [];
   for (const m of view.machines) {
@@ -396,7 +396,7 @@ export function pairResultSection(view: PairRequestView, here: string, synced: r
     body.className = off ? "host-home-paired-body host-home-row-off" : "host-home-paired-body";
     body.append(hostRowIcon(glyphs.machine()), hostRowLines(m.label, second));
     if (value) body.append(value);
-    if (id && !pair) body.append(m.reach ? hostRowChevron(glyphs.chevron()) : hostRowChevron(null, spinner));
+    if (id && !pair) body.append(m.reach ? hostRowChevron(glyphs.chevron()) : hostRowChevron(null, true));
     row.append(body);
     if (pair) { const qr = button("Use herdr pair", actions.qr); qr.className = "host-home-pair-synced"; row.append(qr); }
     rows.append(row);

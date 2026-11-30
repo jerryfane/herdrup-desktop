@@ -15,6 +15,7 @@ import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
 import { askAlert, confirmAlert, dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
+import { showMenu } from "./menu";
 
 export const ACCOUNT_TITLE = "HerdrUp account";
 /** The panel's problem when the service's health check fails (no answer, not 200, not JSON). */
@@ -314,38 +315,19 @@ export class HerdrUpAccountPanel {
   const glyph = this.glyph!;
   const manage = el("button", "account-device-manage"); manage.type = "button";
   manage.append(glyph("ellipsis.circle"));
-  manage.setAttribute("aria-label", `Manage ${device.name}`);
+  manage.setAttribute("aria-label", `Manage ${device.name}`); manage.setAttribute("aria-haspopup", "menu");
   manage.disabled = this.busy !== "";
   manage.onclick = event => { event.stopPropagation(); this.deviceMenu(device, manage); };
   return row(glyph(deviceIcon(device.platform)), device.name, device.current ? "This computer" : platformName(device.platform), manage);
  }
 
- /** The device's menu: Rename, Remove (Swift's Menu). Placed in the body at a fixed position
-  *  under the ⋯ button, so the settings group's rounded clip never cuts it (no popover API:
-  *  older WebKitGTK lacks it). Closes on a pick, Escape, a click elsewhere or a scroll. */
+ /** The device's ⋯ menu (menu.ts, Swift's Menu): Rename…, Remove…; each opens its dialog. */
  private deviceMenu(device: AccountDevice, anchor: HTMLElement) {
-  document.querySelector(".account-device-menu")?.remove();
-  const menu = el("div", "account-device-menu"); menu.setAttribute("role", "menu");
-  const close = () => {
-   menu.remove();
-   document.removeEventListener("pointerdown", outside, true);
-   removeEventListener("scroll", close, true); removeEventListener("resize", close);
-  };
-  const outside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
-  const item = (label: string, run: () => void) => {
-   const b = el("button", "", label); b.type = "button"; b.setAttribute("role", "menuitem");
-   b.onclick = () => { close(); run(); }; return b;
-  };
-  menu.append(item("Rename", () => this.rename(device)), item("Remove", () => { void this.remove(device); }));
-  menu.onkeydown = e => { if (e.key === "Escape") { close(); anchor.focus(); } };
-  document.body.append(menu);
-  const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
-  const top = r.bottom + 4 + m.height > innerHeight ? Math.max(8, r.top - 4 - m.height) : r.bottom + 4;
-  menu.style.left = `${Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8))}px`;
-  menu.style.top = `${top}px`;
-  document.addEventListener("pointerdown", outside, true);
-  addEventListener("scroll", close, true); addEventListener("resize", close);
-  (menu.firstElementChild as HTMLElement).focus();
+  const rename = { label: "Rename…" }, remove = { label: "Remove…" };
+  void showMenu([rename, remove], { trigger: anchor }).then(chosen => {
+   if (chosen === rename) this.rename(device);
+   else if (chosen === remove) void this.remove(device);
+  });
  }
 
  private rename(device: AccountDevice) {

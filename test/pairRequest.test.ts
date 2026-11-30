@@ -90,7 +90,7 @@ test("n3: the request waits with dots, then shows the code once the other device
  const doc = page();
  const calls: string[] = [];
  const actions = { cancel: () => calls.push("cancel"), again: () => calls.push("again"), qr: () => calls.push("qr") };
- const waiting = holder(doc, pairRequestCard(view(), "this Mac", "jerry@example.com", "<svg/>", Date.now() + 598_000, actions));
+ const waiting = holder(doc, pairRequestCard(view(), "this Mac", "jerry@example.com", Date.now() + 598_000, actions));
  const text = waiting.text();
  expect(waiting.querySelector("h2")!.text()).toBe("PAIR THIS MAC");
  expect(waiting.querySelector(".host-home-approval-status")!.text()).toBe("Waiting for your other device");
@@ -107,7 +107,7 @@ test("n3: the request waits with dots, then shows the code once the other device
  cancel.click();
  expect(calls).toEqual(["cancel"]);
 
- const claimed = holder(doc, pairRequestCard(view({ phase: "claimed", approver: "Jerry's iPhone", code: "4831" }), "this Mac", "jerry@example.com", "<svg/>", Date.now() + 300_000, actions));
+ const claimed = holder(doc, pairRequestCard(view({ phase: "claimed", approver: "Jerry's iPhone", code: "4831" }), "this Mac", "jerry@example.com", Date.now() + 300_000, actions));
  expect(claimed.querySelector(".host-home-approval-status")!.text()).toBe("Opened on Jerry's iPhone");
  expect(claimed.text()).toContain("HerdrUp there asks to pair Jerry's MacBook Pro. Type these 4 digits there.");
  const code = claimed.querySelector(".host-home-code")!;
@@ -121,14 +121,14 @@ test("n3: the request waits with dots, then shows the code once the other device
 test("n3b: approved, the card says where and what it connects to, without Cancel", () => {
  const doc = page();
  const actions = { cancel() {}, again() {}, qr() {} };
- const adding = holder(doc, pairRequestCard(view({ phase: "approved", approver: "Jerry's iPhone", code: "4831" }), "this Mac", "", "<svg/>", 0, actions));
+ const adding = holder(doc, pairRequestCard(view({ phase: "approved", approver: "Jerry's iPhone", code: "4831" }), "this Mac", "", 0, actions));
  expect(adding.querySelector(".host-home-approval-status")!.text()).toBe("Jerry's iPhone is adding the key…");
  expect(adding.querySelector("h3")!.text()).toBe("Approved on Jerry's iPhone");
  expect(buttonNamed(adding, "Cancel")).toBeUndefined();
  const list = view({ phase: "done", approver: "Jerry's iPhone", code: "4831", machines: [machine({ id: "a" }), machine({ id: "b", label: "mini", host: "mini.lan" }), machine({ label: "nas", result: "failed", reason: "no herdr" })] });
  expect(untried(list)).toBe(true);
  expect(pairLayout(list)).toEqual({ card: "approved", results: false });
- const connecting = holder(doc, pairRequestCard(list, "this Mac", "", "<svg/>", 0, actions));
+ const connecting = holder(doc, pairRequestCard(list, "this Mac", "", 0, actions));
  expect(connecting.querySelector(".host-home-approval-status")!.text()).toBe("Connecting to studio and mini…");
  expect(connecting.text()).toContain("This Mac's key is on studio and mini.");
 });
@@ -159,7 +159,7 @@ test("n4: the saved machines open with their menu; one off this network says so 
  expect(pairLayout(list)).toEqual({ card: null, results: true });
  // The SAVED rows that step aside (hosts.ts): only the profiles a result row opens.
  expect(list.machines.flatMap(m => pairResultTarget(m, saved) ?? [])).toEqual(["jerry@studio.lan:22", "jerry@mini.lan:22", "jerry@old.lan:22", "jerry@kept.lan:22"]);
- const box = holder(doc, pairResultSection(list, "this Mac", synced, saved, glyphs, "<svg/>", actions));
+ const box = holder(doc, pairResultSection(list, "this Mac", synced, saved, glyphs, actions));
  expect(box.querySelector("h2")!.text()).toBe("PAIRED BY JERRY'S IPHONE");
  const rows = box.all().filter(n => n.className.includes("host-home-paired-row"));
  const rowOf = (name: string) => rows.find(r => r.querySelector(".host-home-name")!.text() === name)!;
@@ -203,9 +203,9 @@ test("n4: the saved machines open with their menu; one off this network says so 
  expect(rowOf("nas").querySelector(".host-home-address")!.text()).toBe("Jerry's iPhone couldn't add the key: unreachable");
  expect(notAddedLine(list, list.machines[7]!)).toBe("Jerry's iPhone couldn't add the key: herdr is too old");
  // A list with only an account-listed failure draws no rows; its problem is the request's note.
- expect(pairResultSection(view({ phase: "done", machines: [list.machines[7]!] }), "this Mac", synced, saved, glyphs, "", actions)).toEqual([]);
+ expect(pairResultSection(view({ phase: "done", machines: [list.machines[7]!] }), "this Mac", synced, saved, glyphs, actions)).toEqual([]);
  const tampered = view({ phase: "done", machines: [list.machines[7]!], problem: "A later machine list was tampered with on its way, so this device saved none of it." });
- expect(pairResultSection(tampered, "this Mac", synced, saved, glyphs, "", actions)).toEqual([]);
+ expect(pairResultSection(tampered, "this Mac", synced, saved, glyphs, actions)).toEqual([]);
  expect(pairProblemNote(tampered)!.textContent).toBe("A later machine list was tampered with on its way, so this device saved none of it.");
 });
 
@@ -274,7 +274,7 @@ test("the page tries saved machines, then reads, never at once, and stops once s
 test("a list that couldn't be saved yet shows on the card while it is read again, backing off", () => {
  const doc = page();
  const failing = view({ phase: "approved", approver: "Jerry's iPhone", code: "4831", saveFailed: true, problem: "This device couldn't save those machines (disk full). Trying again." });
- const card = holder(doc, pairRequestCard(failing, "this Mac", "", "<svg/>", 0, { cancel() {}, again() {}, qr() {} }));
+ const card = holder(doc, pairRequestCard(failing, "this Mac", "", 0, { cancel() {}, again() {}, qr() {} }));
  expect(card.querySelector("h3")!.text()).toBe("Approved on Jerry's iPhone");
  expect(card.all().find(n => n.getAttribute("role") === "alert")!.text()).toBe("This device couldn't save those machines (disk full). Trying again.");
  // Each such read counts as a failed one: the reads back off to 30 s, and one that saved resets it.
@@ -289,7 +289,7 @@ test("n5: denied, expired or failed, the card offers Ask again and herdr pair", 
  const doc = page();
  const calls: string[] = [];
  const actions = { cancel: () => calls.push("cancel"), again: () => calls.push("again"), qr: () => calls.push("qr") };
- const denied = holder(doc, pairRequestCard(view({ phase: "denied", approver: "Jerry's iPhone" }), "this Mac", "", "", 0, actions));
+ const denied = holder(doc, pairRequestCard(view({ phase: "denied", approver: "Jerry's iPhone" }), "this Mac", "", 0, actions));
  expect(denied.querySelector("h3")!.text()).toBe("Not approved");
  expect(denied.text()).toContain("Jerry's iPhone didn't approve this Mac.");
  expect(denied.text()).toContain("Ask again for a new code, or pair with herdr pair instead.");
@@ -299,10 +299,10 @@ test("n5: denied, expired or failed, the card offers Ask again and herdr pair", 
  again.click();
  buttonNamed(denied, "Use herdr pair (QR)")!.click();
  expect(calls).toEqual(["again", "qr"]);
- const expired = holder(doc, pairRequestCard(view({ phase: "expired" }), "this Mac", "", "", 0, actions));
+ const expired = holder(doc, pairRequestCard(view({ phase: "expired" }), "this Mac", "", 0, actions));
  expect(expired.querySelector("h3")!.text()).toBe("The request expired");
  expect(expired.text()).toContain("No device approved this Mac in 10 minutes.");
- const failed = holder(doc, pairRequestCard(view({ phase: "failed", problem: "The approved list didn't open on this Mac." }), "this Mac", "", "", 0, actions));
+ const failed = holder(doc, pairRequestCard(view({ phase: "failed", problem: "The approved list didn't open on this Mac." }), "this Mac", "", 0, actions));
  const problem = failed.all().find(n => n.getAttribute("role") === "alert")!;
  expect(problem.text()).toBe("The approved list didn't open on this Mac.");
  for (const phase of ["denied", "expired", "failed"]) expect(pairLayout(view({ phase }))).toEqual({ card: "ended", results: false });
