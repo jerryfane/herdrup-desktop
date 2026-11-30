@@ -220,6 +220,13 @@ let mirror: HTMLElement;
 let strip: HTMLElement;
 let actions: HTMLElement;
 let mentionHost: HTMLElement;
+// The @ list (cmdk's model): focus stays in the field, a combobox whose aria-activedescendant is the
+// highlighted row; Esc dismisses the list until the @ query changes.
+let mentionShown: GramAgent[] = [];
+let mentionRows: HTMLElement[] = [];
+let mentionIndex = 0;
+let mentionKey = "";
+let mentionDismissed: string | null = null;
 let newButton: HTMLElement;
 let column: ConversationColumn;
 let scroller: HTMLElement | null = null;
@@ -1544,6 +1551,10 @@ function buildComposer(): HTMLElement {
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
   mentionHost = el("div", "gmentions");
   mentionHost.hidden = true;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", "gmention-options");
+  input.setAttribute("aria-expanded", "false");
   dictation = new ComposerDictation(input, renderComposer, () => editor.collapse());
   field.prepend(dictation.strip);
   // GramView's composer (9845ecf GramView.swift 1415-1421): with nothing to send, the
@@ -1579,6 +1590,27 @@ function buildComposer(): HTMLElement {
     card.classList.remove("focused");
   });
   input.addEventListener("keydown", (e) => {
+    if (!mentionHost.hidden && !e.isComposing) {
+      const n = mentionShown.length;
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0 && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        highlightMention((mentionIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+        mentionRows[mentionIndex]?.scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+      if (e.key === "Enter" && n > 0 && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        pick(mentionShown[mentionIndex]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        mentionDismissed = mentionKey;
+        renderComposer();
+        return;
+      }
+    }
     // ⌘Return sends (Ctrl+Return off the Mac).
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -1667,7 +1699,14 @@ function renderComposer() {
   // The guest writes to the agent its "to" names (3B: "Message"); the owner to the queue or an @agent.
   input.placeholder = guest ? "Message" : "Queue, or @ an agent…";
   const list = guest ? null : activeQuery(draft, caret);
-  const matches = list ? model.mentionMatches(agents(), list.query) : [];
+  const key = list ? `${list.start}:${list.query}` : "";
+  if (key !== mentionKey) {
+    mentionKey = key;
+    mentionIndex = 0;
+  }
+  // An @ query opens the list, an empty one when nothing matches, until Esc dismisses it.
+  const listOpen = list !== null && mentionDismissed !== key;
+  const matches = list && listOpen ? model.mentionMatches(agents(), list.query) : [];
   if (guest) {
     // The guest's "to" (3B): the agent the message goes to, a picker while no file is attached
     // (attached files have uploaded to that agent's host).
@@ -1683,12 +1722,12 @@ function renderComposer() {
     hintEl.hidden = false;
     hintEl.replaceChildren(chip);
   } else {
-    const hint = model.shownHint(draftHint(a.route), matches.length > 0);
+    const hint = model.shownHint(draftHint(a.route), listOpen);
     hintEl.hidden = hint === null;
     hintEl.textContent = hint ?? "";
   }
   renderMirror(a);
-  renderMentions(matches);
+  renderMentions(listOpen ? list : null, matches);
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -1719,17 +1758,29 @@ function renderComposer() {
   layoutComposer();
 }
 
-function renderMentions(matches: GramAgent[]) {
-  mentionHost.hidden = matches.length === 0;
-  if (matches.length === 0) {
+function renderMentions(query: { query: string } | null, matches: GramAgent[]) {
+  mentionHost.hidden = query === null;
+  input.setAttribute("aria-expanded", String(query !== null));
+  mentionShown = matches;
+  mentionRows = [];
+  if (mentionIndex >= matches.length) mentionIndex = 0;
+  if (query === null) {
+    input.removeAttribute("aria-activedescendant");
     mentionHost.replaceChildren();
     return;
   }
   const shared = sharedNames(agents());
-  const list = el("div", "gmention-list");
-  list.append(el("div", "gmention-head", "Send to one agent"));
-  for (const agent of matches) {
+  const panel = el("div", "gmention-list");
+  const head = el("div", "gmention-head", "Send to one agent");
+  head.id = "gmention-head";
+  const options = el("div", "gmention-options");
+  options.id = "gmention-options";
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-labelledby", head.id);
+  matches.forEach((agent, i) => {
     const row = el("div", "gmention-row");
+    row.id = `gmention-opt-${i}`;
+    row.setAttribute("role", "option");
     const t = model.agentTitle(agent, shared);
     const lines = el("div", "gmention-lines");
     lines.append(el("span", "gmention-name", t.title));
@@ -1737,13 +1788,31 @@ function renderMentions(matches: GramAgent[]) {
     row.append(gramAvatar(agent.from, 32), lines);
     // Keep the field's focus and caret.
     row.addEventListener("mousedown", (e) => e.preventDefault());
+    row.addEventListener("pointermove", () => { if (mentionIndex !== i) highlightMention(i); });
     row.addEventListener("click", () => pick(agent));
-    list.append(row);
+    options.append(row);
+    mentionRows.push(row);
+  });
+  panel.append(head, options);
+  if (matches.length === 0) {
+    const empty = el("p", "gmention-empty", query.query === "" ? "No agents in Gram yet" : `No agent called @${query.query}`);
+    empty.setAttribute("role", "status");
+    panel.append(empty);
   }
-  list.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
-  paintShape(list, { radius: 18, fill: "var(--color-surface-raised)", stroke: "var(--color-hairline)", strokeWidth: 1 });
-  mentionHost.replaceChildren(list);
-  void deps.placeInitials(list);
+  panel.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
+  mentionHost.replaceChildren(panel);
+  highlightMention(mentionIndex);
+  void deps.placeInitials(panel);
+}
+
+/** Marks row `index` of the @ list as the one Enter picks, for the eye and for the field's
+ *  aria-activedescendant. */
+function highlightMention(index: number) {
+  mentionIndex = index;
+  mentionRows.forEach((row, i) => row.setAttribute("aria-selected", String(i === index)));
+  const row = mentionRows[index];
+  if (row) input.setAttribute("aria-activedescendant", row.id);
+  else input.removeAttribute("aria-activedescendant");
 }
 
 function pick(agent: GramAgent) {
@@ -1962,7 +2031,6 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   // GramBubble, ComposerView.swift strokeBorder), set here as sessions.ts does its own.
   const root = document.documentElement.style;
   root.setProperty("--gram-out-fill", "#5a4ed6");
-  root.setProperty("--gram-mention-shadow", "rgb(0 0 0 / 0.5)");
   root.setProperty("--gram-readout-fill", "rgb(64 70 110 / 0.96)");
   root.setProperty("--gram-readout-edge", "rgb(255 255 255 / 0.2)");
   root.setProperty("--gram-readout-shadow", "rgb(0 0 0 / 0.7)");

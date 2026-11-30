@@ -114,7 +114,7 @@ export class AccountSettings {
     status.append(dot); status.setAttribute("aria-label", account.active ? "active" : "exhausted");
     if (!account.active) { status.append(document.createTextNode("exhausted")); status.classList.add("settings-account-exhausted"); }
     trailing.append(status);
-    const actions = button("•••", () => this.actions(account)); actions.setAttribute("aria-label", `Actions for ${account.label}`); actions.disabled = this.busy;
+    const actions = button("•••", () => this.actions(account)); actions.setAttribute("aria-label", `Actions for ${account.label}`); actions.setAttribute("aria-haspopup", "menu"); actions.setAttribute("aria-expanded", "false"); actions.disabled = this.busy;
     node.append(identity, lines, trailing, actions);
     node.addEventListener("contextmenu", event => { event.preventDefault(); if (!this.busy) this.actions(account); });
     node.addEventListener("keydown", event => { if (event.key === "F10" && event.shiftKey || event.key === "ContextMenu") { event.preventDefault(); if (!this.busy) this.actions(account); } });

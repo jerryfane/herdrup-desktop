@@ -2,19 +2,42 @@
 // topics (topicsView.ts) and prompt history (promptLog.ts). The caller fills the dialog and, for
 // a popover, places it once it shows.
 
-/** Shows dialog modally for anchor, whose aria-expanded follows it. A popover is placed once, so a
- *  resize closes it (iPad drops a popover when the size changes), as does a click outside it; the
- *  sheet stays. Closing takes the dialog out of the page, then calls closed. */
+/** Shows dialog for anchor, whose aria-expanded follows it. The sheet is modal and stays. The
+ *  popover (Radix Popover) is not modal: focus moves to its first control, Esc or a press outside
+ *  closes it and focus goes back to anchor; a press on anchor itself only closes it. It is placed
+ *  once, so a resize closes it too (iPad drops a popover when the size changes). Closing takes the
+ *  dialog out of the page, then calls closed. */
 export function showAnchoredDialog(dialog: HTMLDialogElement, anchor: HTMLElement, popover: boolean, closed: () => void) {
   const resized = () => dialog.close();
-  dialog.addEventListener("close", () => { removeEventListener("resize", resized); dialog.remove(); anchor.setAttribute("aria-expanded", "false"); closed(); }, { once: true });
-  if (popover) {
-    addEventListener("resize", resized);
-    // A click on the transparent backdrop lands on the dialog itself, outside its box.
-    dialog.addEventListener("click", event => {
-      const r = dialog.getBoundingClientRect();
-      if (event.target === dialog && (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)) dialog.close();
-    });
-  }
-  document.body.append(dialog); dialog.showModal(); anchor.setAttribute("aria-expanded", "true");
+  const escape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault(); event.stopPropagation(); dialog.close();
+  };
+  // The click after a press on the anchor would open it again.
+  const swallow = (event: Event) => {
+    removeEventListener("click", swallow, true);
+    if (anchor.contains(event.target as Node)) { event.preventDefault(); event.stopImmediatePropagation(); }
+  };
+  const outside = (event: PointerEvent) => {
+    const target = event.target as Node;
+    if (dialog.contains(target)) return;
+    if (anchor.contains(target)) addEventListener("click", swallow, true);
+    dialog.close();
+  };
+  dialog.addEventListener("close", () => {
+    removeEventListener("resize", resized); removeEventListener("keydown", escape, true); removeEventListener("pointerdown", outside, true);
+    const active = document.activeElement;
+    const refocus = popover && (!active || active === document.body || dialog.contains(active));
+    dialog.remove(); anchor.setAttribute("aria-expanded", "false");
+    if (refocus) anchor.focus({ preventScroll: true });
+    closed();
+  }, { once: true });
+  document.body.append(dialog);
+  anchor.setAttribute("aria-expanded", "true");
+  if (!popover) { dialog.showModal(); return; }
+  addEventListener("resize", resized); addEventListener("keydown", escape, true); addEventListener("pointerdown", outside, true);
+  dialog.show();
+  const first = dialog.querySelector<HTMLElement>("button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])");
+  if (first) first.focus({ preventScroll: true });
+  else { dialog.tabIndex = -1; dialog.focus({ preventScroll: true }); }
 }

@@ -813,6 +813,7 @@ class Detail {
   // menu (Desk.paneMenu); the item chosen comes back as events.paneActionChosen.
   const more = button("", () => this.showPaneMenu());
   more.setAttribute("aria-label", this.plainTerminal ? "Terminal actions" : "Agent actions");
+  more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
   this.more = more; void this.showMuted(false);
   // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
   capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton("capsule")] : []), more);

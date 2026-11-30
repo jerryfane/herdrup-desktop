@@ -1,0 +1,128 @@
+// A native <select> drawn as a Radix Select (herdrup look, components/menus.css): a combobox
+// button with the chosen option's text and the caret, opening a listbox of the options below it
+// (above when there's no room). The select stays the model: its options, value, disabled and
+// change event, so its owner reads and listens to it as before; it isn't in the page.
+//
+// Open (click, Enter, Space, ArrowDown/Up), the chosen option has the highlight and focus; arrows,
+// Home/End and typing a label's first letters move it over the options that can be chosen;
+// Enter, Space or a click chooses; Esc, Tab, a press outside or leaving the window closes it and
+// focus returns to the button. Typing on the closed button chooses the option it names.
+
+import { placeFloating, roveKey, tokenPx, typeahead, upTo } from "./menu";
+
+let listID = 0;
+
+/** The combobox for select, with caret after the value; it takes the select's id, aria-label and data-*. */
+export function selectPicker(select: HTMLSelectElement, caret: Node, className: string): HTMLButtonElement {
+ const trigger = document.createElement("button");
+ trigger.type = "button"; trigger.className = `ui-select-trigger ${className}`;
+ trigger.setAttribute("role", "combobox"); trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false");
+ const label = select.getAttribute("aria-label");
+ if (label) trigger.setAttribute("aria-label", label);
+ if (select.id) { trigger.id = select.id; select.id = ""; }
+ Object.assign(trigger.dataset, select.dataset);
+ trigger.disabled = select.disabled;
+ const value = document.createElement("span");
+ value.className = "ui-select-value";
+ trigger.append(value, caret);
+ const sync = () => { value.textContent = select.selectedOptions[0]?.text ?? ""; };
+ sync();
+ const choose = (option: HTMLOptionElement) => {
+  if (option.disabled || option.selected) return;
+  select.value = option.value; sync();
+  select.dispatchEvent(new Event("change"));
+ };
+ const enabled = () => [...select.options].filter((option) => !option.disabled);
+
+ const id = `ui-listbox-${++listID}`;
+ let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null } | null = null;
+ const highlight = (item: HTMLElement) => {
+  if (!list) return;
+  list.highlighted?.removeAttribute("data-highlighted");
+  list.highlighted = item;
+  item.setAttribute("data-highlighted", "");
+  item.focus({ preventScroll: false });
+ };
+ const open = () => {
+  if (list || trigger.disabled) return;
+  const element = document.createElement("div");
+  element.className = "ui-listbox"; element.id = id; element.tabIndex = -1;
+  element.setAttribute("role", "listbox");
+  if (label) element.setAttribute("aria-label", label);
+  const items: HTMLElement[] = [], options = new Map<HTMLElement, HTMLOptionElement>();
+  let selected: HTMLElement | null = null;
+  [...select.options].forEach((option, i) => {
+   const item = document.createElement("div");
+   item.className = "ui-option"; item.id = `${id}-${i}`; item.tabIndex = -1; item.dataset.label = option.text;
+   item.setAttribute("role", "option"); item.setAttribute("aria-selected", String(option.selected));
+   const text = document.createElement("span"), check = document.createElement("span");
+   text.className = "ui-menu-text"; text.textContent = option.text;
+   check.className = "ui-menu-check"; check.setAttribute("aria-hidden", "true"); check.textContent = "✓";
+   item.append(text, check);
+   if (option.disabled) item.setAttribute("aria-disabled", "true");
+   else {
+    items.push(item);
+    item.addEventListener("pointermove", () => { if (list?.highlighted !== item) highlight(item); });
+    // Closed first, so focus is back on the button when the owner redraws on change.
+    item.addEventListener("click", () => { close(); choose(option); });
+   }
+   if (option.selected) selected = item;
+   options.set(item, option);
+   element.append(item);
+  });
+  list = { element, items, options, highlighted: null };
+  document.body.append(element);
+  placeFloating(element, trigger.getBoundingClientRect(), "bottom", "end", tokenPx("--space-stack-small", 6));
+  trigger.setAttribute("aria-expanded", "true"); trigger.setAttribute("aria-controls", id);
+  addEventListener("keydown", keys, true); addEventListener("pointerdown", dismiss, true); addEventListener("blur", blur);
+  const first = selected && items.includes(selected) ? selected : items[0];
+  if (first) highlight(first); else element.focus();
+ };
+ const close = () => {
+  if (!list) return;
+  removeEventListener("keydown", keys, true); removeEventListener("pointerdown", dismiss, true); removeEventListener("blur", blur);
+  const active = document.activeElement;
+  const refocus = !active || active === document.body || list.element.contains(active);
+  list.element.remove(); list = null;
+  trigger.setAttribute("aria-expanded", "false"); trigger.removeAttribute("aria-controls");
+  if (refocus) trigger.focus({ preventScroll: true });
+ };
+ const keys = (event: KeyboardEvent) => {
+  if (!list) return;
+  const handled = () => { event.preventDefault(); event.stopPropagation(); };
+  if (event.key === "Escape") { handled(); close(); return; }
+  if (event.key === "Tab") { close(); return; }
+  if (event.key === "Enter" || event.key === " ") {
+   handled();
+   const option = list.highlighted && list.options.get(list.highlighted);
+   close();
+   if (option) choose(option);
+   return;
+  }
+  const next = roveKey(list.items, list.highlighted, event, false);
+  if (next) { handled(); highlight(next); }
+ };
+ // A press on the button (or the row it labels) closes the list, and its click doesn't open it again.
+ let pressed: HTMLElement = trigger;
+ const swallow = (event: Event) => {
+  if (pressed.contains(event.target as Node)) { event.preventDefault(); event.stopImmediatePropagation(); }
+  removeEventListener("click", swallow, true);
+ };
+ const dismiss = (event: PointerEvent) => {
+  if (!list || list.element.contains(event.target as Node)) return;
+  pressed = upTo(trigger, (e) => e.tagName.toLowerCase() === "label") ?? trigger;
+  if (pressed.contains(event.target as Node)) addEventListener("click", swallow, true);
+  close();
+ };
+ const blur = () => close();
+
+ trigger.addEventListener("click", open);
+ trigger.addEventListener("keydown", (event) => {
+  if (list) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); open(); return; }
+  if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.metaKey || event.altKey) return;
+  const next = typeahead(enabled(), select.selectedOptions[0] ?? null, event.key);
+  if (next) { event.preventDefault(); choose(next); }
+ });
+ return trigger;
+}

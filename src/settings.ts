@@ -51,6 +51,7 @@ import { appleSymbols } from "./platform";
 import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts, promptLogOffered } from "./shellModel";
 import type { BrowserAccess } from "./hostHome";
 import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
+import { selectPicker } from "./selectPicker";
 
 /** The machine's pages this build's Desk serves (shellModel.ts): all on the desktop; in the
  *  browser, each once its method group is registered. A page not served has no row. */
@@ -212,13 +213,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     }
     return slot;
   }
+  // The trailing "Auto ⌃⌄" of a picker row: a combobox opening its listbox (selectPicker.ts).
   function menuPicker(select: HTMLSelectElement) {
-    const picker = el("span", "settings-menu-picker"), value = el("span");
-    value.setAttribute("aria-hidden", "true");
-    const sync = () => { value.textContent = select.selectedOptions[0]?.text ?? ""; };
-    select.addEventListener("change", sync); sync();
-    picker.append(value, glyph("chevron.up.chevron.down", 13, "medium"), select);
-    return picker;
+    return selectPicker(select, glyph("chevron.up.chevron.down", 13, "medium"), "settings-menu-picker");
   }
   function name() { return machine?.nickname || machine?.host || state?.machine || "Machine"; }
   function updateVersion() {

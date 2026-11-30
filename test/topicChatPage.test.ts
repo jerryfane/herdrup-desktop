@@ -59,6 +59,8 @@ beforeAll(async () => {
   matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
   requestAnimationFrame: (run: () => void) => setImmediate(run),
   cancelAnimationFrame: clearImmediate,
+  // The window a menu fits in (menu.ts placeFloating).
+  innerWidth: 1000, innerHeight: 800,
   ResizeObserver: class {
    readonly watched = new Set<unknown>();
    constructor(run: () => void) { observers.push({ run, watched: this.watched }); }
@@ -207,7 +209,8 @@ test("the topic's composer has the mic and the saved prompts, and a saved prompt
  expect(prompts!.shown()).toBe(true);
  prompts!.click();
  await settle();
- const standup = slot.all().find(n => n.tagName === "button" && n.textContent === "Standup");
+ // The menu opens on the page (menu.ts), over the composer.
+ const standup = slot.ownerDocument.body.all().find(n => n.getAttribute("role") === "menuitem" && n.dataset.label === "Standup");
  expect(standup?.shown()).toBe(true);
  standup!.click();
  await settle();

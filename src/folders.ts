@@ -4,6 +4,7 @@
 // Go's (internal/herdr/folders.go, herdrup AgentFolderLayout).
 import { Desk, events, type Board, type Folder, type FolderNaming, type Row } from "./mygo";
 import { deskOffers } from "./shellModel";
+import { bindContextMenu } from "./menu";
 
 /** One line of the roster as drawn. */
 export type Entry =
@@ -85,16 +86,13 @@ export async function star(d: FolderDeps): Promise<HTMLElement> {
   return s;
 }
 
-/** Right-click on an agent row: Go's native menu (HerdrApp.swift
- * 4294-4393), from Stop agent to Archive; the items that need a sheet come
+/** Right-click (or Shift+F10, the ContextMenu key) on an agent row: Go's native menu
+ * (HerdrApp.swift 4294-4393), from Stop agent to Archive; the items that need a sheet come
  * back as events.agentActionRequested (agentActions.ts). */
 export function agentMenu(row: HTMLElement, r: Row) {
   // The browser has the menu once its agent-actions group is registered (shellModel.ts).
   if (!deskOffers("agentMenu")) return;
-  row.addEventListener("contextmenu", (e) => {
-    e.preventDefault();
-    void Desk.agentMenu(r.id);
-  });
+  bindContextMenu(row, () => void Desk.agentMenu(r.id));
 }
 
 /** A folder row (herdrup AgentFolderRow): its picture, the name, "N
@@ -124,12 +122,7 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
     d.toggled(f.id, !f.open);
     void Desk.setFolderOpen(f.id, !f.open);
   });
-  if (deskOffers("folderMenu")) {
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      void Desk.folderMenu(f.id);
-    });
-  }
+  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(f.id));
   return row;
 }
 
