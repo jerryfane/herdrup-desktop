@@ -377,11 +377,11 @@
 .chat-plan-phase.continued { padding-top:4px; }
 .agent-detail .chat-plan-more, .subagent-sheet .chat-plan-more { padding-left:23px; font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-question { padding:12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:16px; background:var(--color-surface); }
-.chat-question-title { margin:0 0 10px; font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; }
+.chat-question-title { margin:0 0 10px; font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .chat-question[data-state="open"] > .chat-question-title { margin:-1px 0 9px; line-height:calc(1em * var(--leading-app) + 2px); }
 .chat-question-options { display:flex; flex-direction:column; gap:8px; }
-.agent-detail .chat-question-option, .chat-question-option { display:flex; align-items:center; width:100%; min-height:40px; padding:0 16px; border:0; background:var(--color-surface-raised); color:var(--color-text); text-align:left; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.chat-question-option > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.agent-detail .chat-question-option, .chat-question-option { box-sizing:border-box; display:flex; align-items:center; width:100%; min-height:40px; padding:10px 16px; border:0; border-radius:12px; background:var(--color-surface-raised); color:var(--color-text); text-align:left; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-question-option > span { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .agent-detail .chat-question-option.primary, .chat-question-sheet .chat-question-option.primary { color:var(--color-ground); background:var(--color-text); }
 .chat-question-option.readonly { outline:1px solid var(--color-hairline-quiet); outline-offset:-1px; background:none; color:var(--color-text-dim); }
 .chat-question-note { margin:4px 0 0; color:var(--color-text-faint); font:400 13px/1.4 var(--font-app); }
@@ -402,7 +402,7 @@
    2026-11-10: a 520 px cap left a form narrow beside them). */
 .chat-question:not([data-state="open"]) { padding:10px 12px; }
 .chat-question:not([data-state="open"]) .chat-question-title { margin-bottom:4px; font-size:calc(14px * var(--chat-text-scale, 1)); font-weight:500; color:var(--color-text-dim); }
-.chat-question-answer { margin:0; color:var(--color-text-dim); font:400 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-question-answer { margin:0; color:var(--color-text-dim); font:400 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .chat-question-answer strong { color:var(--color-text); font-weight:600; }
 /* omp's HTML-form ask: the stepper (owner 2026-11-10, proposal B; iPhone's .bcard). Neutral card,
    no colour per field; the selected option fills with ink as the old card's primary button. */
@@ -414,13 +414,14 @@
 .ask-form-bars i.current { background:var(--color-text); }
 .ask-form-intro, .ask-form-answered-intro { margin:0 0 10px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .ask-form-answered-intro { margin-bottom:6px; font-weight:500; }
-.ask-form-title { margin:0; color:var(--color-text); font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.ask-form-description { margin:4px 0 0; color:var(--color-text-dim); font:400 calc(13.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; }
+.ask-form-title { margin:0; color:var(--color-text); font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
+.ask-form-description { margin:4px 0 0; color:var(--color-text-dim); font:400 calc(13.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 /* ChatAskFormCard.context: herdr's Markdown in ChatMarkdownTone.context, the 14 pt dim ink of a
  * thought; tables and lists as the chat draws them. */
 .chat-markdown.ask-form-context { --markdown-tone: .875; color:var(--color-text-dim); white-space:normal; font-weight:400; }
 .ask-form-options { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
-.chat-question .ask-form-option { display:flex; flex-direction:column; align-items:stretch; width:100%; min-height:40px; padding:10px 14px; border:0; border-radius:12px; background:var(--color-surface-raised); color:var(--color-text); text-align:left; text-decoration:none; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); cursor:pointer; }
+.chat-question .ask-form-option { box-sizing:border-box; display:flex; flex-direction:column; align-items:stretch; width:100%; min-height:40px; padding:10px 14px; border:0; border-radius:12px; background:var(--color-surface-raised); color:var(--color-text); text-align:left; text-decoration:none; font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; cursor:pointer; }
+.ask-form-option-label { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 /* Filled, as iPhone's selected row; not the generic pressed-button underline. */
 .chat-question .ask-form-option.selected { background:var(--color-text); color:var(--color-ground); text-decoration:none; }
 .chat-question .ask-form-option.ghost { background:none; outline:1px solid var(--color-hairline); outline-offset:-1px; color:var(--color-text-dim); }
@@ -448,9 +449,9 @@ button.ask-form-other-caption { cursor:pointer; }
 .ask-form-review { display:flex; flex-direction:column; margin:8px 0 12px; }
 .chat-question .ask-form-review-row { display:flex; align-items:center; gap:10px; width:100%; padding:9px 0; border:0; border-top:1px solid var(--color-hairline-quiet); background:none; color:var(--color-text); text-align:left; cursor:pointer; }
 .chat-question .ask-form-review-row:first-child { border-top:0; }
-.ask-form-review-text { display:flex; flex:1; min-width:0; flex-direction:column; }
-.ask-form-review-question { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--color-text-dim); font:400 13px/1.3 var(--font-app); }
-.ask-form-review-answer { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; font:500 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.ask-form-review-text { display:flex; flex:1; min-width:0; flex-direction:column; gap:2px; }
+.ask-form-review-question { color:var(--color-text-dim); font:400 calc(13px * var(--chat-text-scale, 1))/1.35 var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
+.ask-form-review-answer { font:500 calc(14.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .ask-form-review-answer.none { color:var(--color-text-faint); }
 .ask-form-review-meta { display:flex; align-items:center; gap:4px; flex:none; color:var(--color-text-faint); font:600 12.5px var(--font-app); }
 .ask-form-review-meta > span { color:var(--color-text); }
