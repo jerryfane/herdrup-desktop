@@ -1376,7 +1376,7 @@ async function openChat(view: Record<string, unknown>, live: { entries: unknown[
  });
  expect(calls.filter(c => c.method === "Desk.OpenAgentView")).toHaveLength(1);
  const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
- const jump = doc.body.all().find(n => n.className === "chat-jump-previous-mine")!;
+ const jump = doc.body.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
  return { scroll, jump };
 }
 /** Lays the chat out: each row at its top in the scroller's content (rows `tops` names), the view

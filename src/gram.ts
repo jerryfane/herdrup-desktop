@@ -568,11 +568,12 @@ function buildPage(): HTMLElement {
   const body = el("div", "gram-body");
   content = el("div", "gram-content");
   header = el("header", "gram-header gcol");
-  newButton = button("gnew", "New messages", () => {
+  newButton = button("gnew glass glass-pill", "New messages", () => {
     showingNew = false;
     newButton.hidden = true;
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   });
+  newButton.setAttribute("data-glass-lens", "");
   newButton.append(icon("chevron.down", 13, "semibold"), el("span", "", "New messages"));
   newButton.hidden = true;
   column = new ConversationColumn(page, () => measureFolds(page));
@@ -612,13 +613,15 @@ function renderHeader() {
     a.style.top = `${p.y}px`;
     cluster.append(a);
   }
-  const pill = el("span", "gpill glass");
+  const pill = el("span", "gpill glass glass-pill");
+  pill.setAttribute("data-glass-lens", "");
   pill.append(el("span", "", title));
   pill.append(icon("chevron.right", 9, "bold", "faint"));
   identity.append(cluster, pill);
   identity.addEventListener("click", openAgentsSheet);
   // headerTrailing: Saved alone, since the sidebar owns search here.
-  const trailing = el("div", "gtrailing glass");
+  const trailing = el("div", "gtrailing glass glass-pill");
+  trailing.setAttribute("data-glass-lens", "");
   const toggle = button("gsaved-toggle" + (showingSaved ? " on" : ""), "Saved", () => setSaved(!showingSaved));
   toggle.append(icon(showingSaved ? "bookmark.fill" : "bookmark", 15, "semibold"));
   trailing.append(toggle);

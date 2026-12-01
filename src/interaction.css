@@ -39,7 +39,7 @@
    selection fill. The back and the capsule's are icon buttons. */
 .agent-detail button[aria-pressed="true"]:not(.icon-button) { --button-fill: var(--color-highlight); --button-fill-hover: var(--color-highlight); }
 .agent-detail .pane-back { width: var(--size-top-bar-row); height: var(--size-top-bar-row); }
-.pane-header-capsule { display: flex; align-items: center; height: var(--size-top-bar-row); padding: 0 var(--space-stack-tight); background: var(--color-surface-raised); border-radius: var(--radius-group); }
+.pane-header-capsule { display: flex; align-items: center; height: var(--size-top-bar-row); padding: 0 var(--space-stack-tight); border-radius: 999px; }
 /* The attachment chip's remove, as gram.css draws it in Gram: a bare glyph (buttons.css). The
    code block's Copy controls are components/forms.css's. */
 .agent-detail .gchip-remove { border: 0; background: none; cursor: default; }
@@ -123,7 +123,7 @@
 /* JumpToLatestButton (JumpToLatestButton.swift:6-27), 16 pt above the bottom of the chat or the
    terminal (ChatView.swift:636-640; HerdrApp.swift:5856-5862). The terminal surface ends above
    the quick-key row, the guest's menu keys and the note line, so the button clears them. */
-.agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%); display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; border:1px solid var(--color-hairline); background:color-mix(in srgb,var(--color-surface-raised) 85%,transparent); backdrop-filter:blur(12px); color:var(--color-text); }
+.agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%); display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); }
 /* The up arrow to the owner's previous message, placement C (owner 2026-11-07, ChatView.swift at
    herdrup a7887c1): a 40 pt glass circle in a 44 pt hit target, bottom-right in the composer's
    column, its right edge on the composer's (a 2 px clear ring) and 12 pt above it. It sits over
@@ -131,7 +131,7 @@
    Dimmed while it loads older pages. */
 .agent-detail .chat-jump-previous-mine { position:absolute; z-index:3; box-sizing:border-box; display:grid; place-items:center; width:44px; height:44px; padding:0;
   right:calc(50% - min(var(--gram-column, 720px) - 24px, 100% - 24px) / 2 - 2px); bottom:calc(var(--composer-height, 68px) + 8px - 2px);
-  border:2px solid transparent; border-radius:50%; background:color-mix(in srgb,var(--color-surface-raised) 85%,transparent) padding-box; box-shadow:inset 0 0 0 1px var(--color-hairline); backdrop-filter:blur(12px); color:var(--color-text); }
+  border-radius:50%; color:var(--color-text); }
 .chat-jump-previous-mine.busy { opacity:0.5; cursor:progress; }
 .chat-jump-latest[hidden], .terminal-jump-latest[hidden], .chat-jump-previous-mine[hidden] { display:none; }
 /* Appearing: the terminal's .easeInOut(duration: 0.15) (HerdrApp.swift:5862). */

@@ -827,10 +827,11 @@ class TopicChat {
    stage: message => this.stage(message),
   };
   this.column = new ConversationColumn(this.root, () => this.layout());
-  this.jumpLatest = button("", "chat-jump-latest topic-jump-latest", () => {
+  this.jumpLatest = button("", "chat-jump-latest topic-jump-latest glass glass-pill", () => {
    this.messages.scrollTop = this.messages.scrollHeight;
    this.updateJump();
   });
+  this.jumpLatest.setAttribute("data-glass-lens", "");
   this.jumpLatest.hidden = true;
   this.jumpLatest.setAttribute("aria-label", "Jump to latest message");
   tooltip(this.jumpLatest, "Jump to latest message");
