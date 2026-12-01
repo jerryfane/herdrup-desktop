@@ -238,3 +238,76 @@ test("a logged reply shows only when its own prompt's turn is loaded with a repl
   const unanswered = [said("it", T + 2_000, "run the tests"), said("r-empty", T + 3_000, " ", "reply"), ...later];
   expect(replyShown(unanswered, logged("run the tests"), false)).toBe(false);
 });
+
+test("auto-read leaves a stopped prompt unread when the next topic handover gets the answer", () => {
+  const entries = [
+    said("it", T + 2_000, "run the tests"), said("stop", T + 3_000, "", "turn_end", { status: "stopped" }),
+    said("relay", T + 20_000, "from the topic", "relay", { direction: "to_inbox" }), said("r", T + 25_000, "done", "reply"),
+  ];
+  expect(replyShown(entries, logged("run the tests"), false)).toBe(false);
+  // Without the turn end, the handover still starts a new turn.
+  expect(replyShown(entries.filter(entry => entry.id !== "stop"), logged("run the tests"), false)).toBe(false);
+});
+
+test("auto-read leaves a repeated terminal prompt unread rather than borrow the first run's reply", () => {
+  const entries = [
+    said("one", T - 20_000, "cargo test"), said("r1", T - 10_000, "ok", "reply"),
+    said("two", T + 10_000, "cargo test"),
+  ];
+  expect(replyShown(entries, typed("cargo test"), false)).toBe(false);
+  expect(replyShown(entries, typed("cargo test", { created_unix_ms: T + 10_000 }), false)).toBe(false);
+  // Alone in its window, the same prompt with its own reply shows.
+  expect(replyShown(entries.slice(0, 2), typed("cargo test"), false)).toBe(true);
+});
+
+// Seeded property pass: auto-read never marks a prompt whose own turn has no reply (or isn't loaded).
+test("auto-read only ever proves a prompt's own turn answered, over 400 seeded transcripts", () => {
+  let seed = 0x2765;
+  // mulberry32: every bit of the 32-bit state mixes into each draw.
+  const rand = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const words = ["run the tests", "fix it", "go"];
+  let shown = 0;
+  for (let round = 0; round < 400; round++) {
+    const entries: Entry[] = [], prompts: { logged: LoggedPrompt; id: string; answered: boolean }[] = [];
+    let ts = T, n = 0, open: { logged: LoggedPrompt; id: string; answered: boolean } | null = null;
+    for (let turn = 0; turn < 1 + rand(8); turn++) {
+      ts += 1_000 + rand(120_000);
+      const kind = ["user", "user", "user", "relay", "summary"][rand(5)]!, id = `e${n++}`;
+      const text = words[rand(words.length)]!;
+      entries.push(said(id, ts, kind === "user" ? text : "handover", kind));
+      open = null;
+      if (kind === "user") {
+        const terminal = rand(2) === 0;
+        const logged: LoggedPrompt = terminal
+          ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: ts - 30_000 + rand(60_000), via: "terminal", author: "owner" }
+          : { text, created_unix_ms: ts - rand(5_000), via: "chat", author: "owner" };
+        open = { logged, id, answered: false };
+        prompts.push(open);
+      }
+      if (rand(2)) entries.push(said(`e${n++}`, ts += 500, "step", "step"));
+      if (rand(5) === 0) entries.push(said(`e${n++}`, ts += 500, "", "turn_end", { status: "stopped" }));
+      else if (rand(4)) {
+        const blank = rand(4) === 0;
+        entries.push(said(`e${n++}`, ts += 500, blank ? " " : "answer", "reply"));
+        if (open && !blank) open.answered = true;
+      }
+    }
+    // A never-sent chat prompt with an old prompt's words.
+    prompts.push({ logged: { text: words[0], created_unix_ms: ts + 1_000, via: "chat", author: "owner" }, id: "none", answered: false });
+    const start = rand(entries.length), loaded = entries.slice(start), hasOlder = start > 0;
+    for (const prompt of prompts) {
+      if (!replyShown(loaded, prompt.logged, hasOlder)) continue;
+      shown++;
+      const context = JSON.stringify({ round, prompt, loaded: loaded.map(entry => [entry.id, entry.kind, entry.ts_ms, entry.text]) });
+      expect(prompt.answered, context).toBe(true);
+      expect(loaded.some(entry => entry.id === prompt.id), context).toBe(true);
+    }
+  }
+  // The pass proves something only if answered prompts do get marked.
+  expect(shown).toBeGreaterThan(50);
+});

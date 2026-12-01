@@ -30,21 +30,47 @@ export const PROMPT_STAMP_SLOP_MS = 60_000;
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
-/** Whether the loaded transcript shows the reply to a logged prompt: the prompt's own user entry
- *  is found (promptSpot) and a non-empty reply follows it before the next user entry. A prompt
- *  whose turn isn't loaded, or can't be told apart yet ("older"), shows nothing: a later turn's
- *  reply is never this one's. Prompt history marks a reply read only once the chat shows it
- *  (interaction.ts shownChat). */
+/** Whether the loaded transcript shows the reply to a logged prompt, for marking it read
+ *  unasked: its own user entry is found (promptSpot) and nothing else could be it, and a
+ *  non-empty reply follows it within its turn. Unlike Open's best-effort match this proves
+ *  identity or says no:
+ *  - another user entry that could be the same prompt, stamped up to PROMPT_STAMP_SLOP_MS after
+ *    the one found (a repeated prompt, or two queued with the same words), leaves it unread;
+ *  - its turn ends at the next prompt, handover (relay), compaction (summary) or turn end
+ *    (groupTranscript's turn rule), so a later turn's reply is never this one's;
+ *  - a turn not loaded, or not told apart yet ("older"), shows nothing.
+ *  Prompt history marks a reply read only once the chat shows it (interaction.ts shownChat). */
 export function replyShown(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): boolean {
   const spot = promptSpot(entries, prompt, hasOlder);
   if (spot.kind !== "found") return false;
   const at = entries.findIndex(entry => entry.id === spot.id);
-  for (let i = at + 1; i > 0 && i < entries.length; i++) {
+  const found = entries[at]!, until = found.ts_ms + PROMPT_STAMP_SLOP_MS;
+  const match = promptMatch(prompt);
+  if (entries.some(entry => entry !== found && entry.ts_ms <= until && match(entry))) return false;
+  for (let i = at + 1; i < entries.length; i++) {
     const entry = entries[i]!;
-    if (entry.kind === "user") return false;
+    if (TURN_STARTS.has(entry.kind)) return false;
     if (entry.kind === "reply" && (entry.text ?? "").trim() !== "") return true;
   }
   return false;
+}
+
+/** Entries that end the turn before them (interactionModel.ts groupTranscript). */
+const TURN_STARTS = new Set(["user", "relay", "summary", "turn_end"]);
+
+/** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt,
+ *  not the other author's, stamped from the prompt's creation on (a terminal prompt's from the
+ *  slop before), with its text, or, with no text logged yet, within the slop of its creation. */
+function promptMatch(prompt: LoggedPrompt): (entry: Entry) => boolean {
+  const created = prompt.created_unix_ms, text = (prompt.text ?? "").replace(/\s+/g, " ").trim();
+  const from = prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created;
+  const other = prompt.author === "guest" ? "owner" : "guest";
+  return entry => {
+    if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === other || entry.ts_ms < from) return false;
+    if (!text) return Math.abs(entry.ts_ms - created) <= PROMPT_STAMP_SLOP_MS;
+    const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
+    return prompt.text_truncated ? said.startsWith(text) : said === text;
+  };
 }
 
 
@@ -61,22 +87,15 @@ export function replyShown(entries: readonly Entry[], prompt: LoggedPrompt, hasO
  *  stamped nearest its creation, within PROMPT_STAMP_SLOP_MS either way. Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not. */
 export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): PromptSpot {
-  const created = prompt.created_unix_ms, text = (prompt.text ?? "").replace(/\s+/g, " ").trim();
+  const created = prompt.created_unix_ms, textless = !(prompt.text ?? "").trim();
   const from = prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created;
-  const other = prompt.author === "guest" ? "owner" : "guest";
+  const match = promptMatch(prompt);
   let best: Entry | null = null, oldest = Infinity;
   for (const entry of entries) {
     if (entry.ts_ms <= 0) continue;
     oldest = Math.min(oldest, entry.ts_ms);
-    if (entry.kind !== "user" || entry.author === other || entry.ts_ms < from) continue;
-    if (text) {
-      const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
-      if (!(prompt.text_truncated ? said.startsWith(text) : said === text)) continue;
-      if (!best || entry.ts_ms < best.ts_ms) best = entry;
-    } else {
-      const off = Math.abs(entry.ts_ms - created);
-      if (off <= PROMPT_STAMP_SLOP_MS && (!best || off < Math.abs(best.ts_ms - created))) best = entry;
-    }
+    if (!match(entry)) continue;
+    if (textless ? !best || Math.abs(entry.ts_ms - created) < Math.abs(best.ts_ms - created) : !best || entry.ts_ms < best.ts_ms) best = entry;
   }
   if (hasOlder && oldest > from) return { kind: "older" };
   return best ? { kind: "found", id: best.id } : { kind: "absent" };
