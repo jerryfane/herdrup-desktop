@@ -98,18 +98,6 @@ export function replyPreview(reply: string): string {
   return reply.slice(start, at);
 }
 
-/** Whether herdr may have cut a reply to reach this preview: within a char (4 bytes) of
- *  MAX_REPLY_BYTES. Two replies with such a preview may differ past it. */
-export function previewMayBeCut(preview: string): boolean {
-  let bytes = 0;
-  for (let at = 0; at < preview.length;) {
-    const code = preview.codePointAt(at)!;
-    bytes += utf8Size(code);
-    at += code < 0x10000 ? 1 : 2;
-  }
-  return bytes > MAX_REPLY_BYTES - 4;
-}
-
 /** A code point's UTF-8 length; a lone surrogate, which a Rust string can't hold, counts as the
  *  U+FFFD it encodes to. */
 function utf8Size(code: number): number {
