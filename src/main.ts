@@ -1,4 +1,5 @@
 import "core-js/actual/promise/with-resolvers";
+import { initGlass } from "@themartianapp/glass";
 import { errorDetail, startWithFallback } from "./startup";
 import { symbol, symbolNow } from "./symbol";
 import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
@@ -40,6 +41,9 @@ import { focusedKey, rovingList } from "./listNav";
 import { rosterSkeleton } from "./skeleton";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+// Progressive Rounded-Rect SDF border refraction for `.glass[data-glass-lens]` capsules
+// in Chromium / WebView2; graceful CSS dual-arc bevel + frost in WebKit / Safari.
+initGlass(document);
 
 const rowsEl = $("rows");
 const searchField = $("search-field");
