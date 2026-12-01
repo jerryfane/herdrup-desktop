@@ -9,7 +9,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -149,9 +148,10 @@ func (d *Desk) AccountSignOut(ctx context.Context) AccountState {
 }
 
 // queueAccountLink takes a herdrup://account#code=… link the system opened
-// and redeems it; false for any other link.
-func (d *Desk) queueAccountLink(link string) bool {
-	if !strings.HasPrefix(strings.TrimSpace(link), account.LinkPrefix) {
+// (herdrup://account/#… on Windows) and redeems it; false for any other link.
+func (d *Desk) queueAccountLink(text string) bool {
+	link, ok := account.AppLink(text)
+	if !ok {
 		return false
 	}
 	if account.IsDeleteLink(link) {
