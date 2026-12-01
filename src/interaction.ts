@@ -465,6 +465,10 @@ class Detail {
   *  page), until it settles; null with none. chatRestart says the next read must be the newest
   *  page; this says one is being read now (#582). */
  private newestPoll: number | null = null;
+ /** The poll whose read is out, until it settles; null with none. Open on a finished prompt the
+  *  loaded transcript lacks waits for it (PromptSeeker): the chat as last read draws at once and
+  *  this read may bring the prompt. */
+ private chatReading: number | null = null;
  // A guest's last send that has not shown up in the transcript: until when it keeps the poll fast
  // (ChatModel.hasPendingSend and fastPollUntil, chatPoll.ts).
  sendFollow: { until: number } | null = null;
@@ -1165,8 +1169,9 @@ class Detail {
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
   *  choose it), glided to the prompt the row logged (PromptSeeker, promptSpot), loading older
   *  pages as the up arrow does; a prompt the transcript does not show (yet) leaves the chat at
-  *  its tail, where it is still looked for at each read. A chat already shown is not read again
-  *  for it, only scrolled; an agent without Chat stays on its terminal. */
+  *  its tail, where it is still looked for at each read (a finished one only at the read out).
+  *  A chat already shown is not read again for it, only scrolled; an agent without Chat stays on
+  *  its terminal. */
  revealPrompt(prompt: LoggedPrompt): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
@@ -1181,6 +1186,7 @@ class Detail {
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
+   reading: () => this.chatReading !== null,
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
   }, prompt);
@@ -1766,6 +1772,7 @@ class Detail {
  async refreshChat(generation: number, refusal: AnswerProblem | null = null) {
   const epoch = this.chatEpoch, poll = ++this.chatPoll;
   if (this.chatRestart) this.newestPoll = poll;
+  this.chatReading = poll;
   clearTimeout(this.refreshTimer);
   try {
    // held_from: the oldest page held, "" once nothing is older (herdr #430). A server without
@@ -1829,6 +1836,7 @@ class Detail {
   }
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
+   if (this.chatReading === poll) this.chatReading = null;
    // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
    if (!this.disposed && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) this.promptSeek.readSettled();
    if (!this.disposed && !this.guestPaused && this.mode === "chat" && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) {

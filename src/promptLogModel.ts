@@ -2,7 +2,7 @@
 // PromptLogBoard (HerdrKit/PromptLog.swift) and PromptLogStore (App/PromptLogView.swift) sort them.
 // No DOM here: promptLog.ts draws it.
 import { initial, nameFace, shownName } from "./agentPresentation";
-import { PROMPT_STAMP_SLOP_MS } from "./chatJumpMine";
+import { earliestTurnStart } from "./chatJumpMine";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
 
@@ -426,10 +426,12 @@ export class PromptLogAutoRead {
  *  and preview, read or not) to distinct candidate turns gives it one, that is, when the turns
  *  can't be accounted for without it. A separate run of the prompt, outside the entry's turn
  *  window, shares no turn with it and does not compete. Only the log's loaded pages are known:
- *  while a machine has older pages unread, an entry there could own the turn, unless a loaded
- *  entry of the agent finished before the earliest the turn may start (an agent takes its
- *  prompts in order, so every older one finished before that one did, and a turn after an
- *  entry's completion is not its own); otherwise the reply stays unread. */
+ *  while a machine has older pages unread, an entry there could own a turn of any entry in the
+ *  reply's connected set (the alike entries linked through candidate turns they share), and so
+ *  push that turn's holder onto the reply's, unless a loaded entry of the agent finished before
+ *  the earliest any member's turn may start (earliestTurnStart: an agent takes its prompts in
+ *  order, so every older one finished before that one did, and a turn after an entry's
+ *  completion is not its own); otherwise the reply stays unread. */
 class DrawnEvidence {
   private readonly turnsOf = new Map<string, readonly string[]>();
   private scanned: { alike: Map<string, PromptLogItem[]>; pages: Map<string, { older: boolean; firstDone: number }> } | null = null;
@@ -446,11 +448,8 @@ class DrawnEvidence {
 
   proves(item: PromptLogItem): boolean {
     if (!this.turns(item).length) return false;
-    const { alike, pages } = this.scan(), loaded = pages.get(item.machine.alias);
-    const from = item.entry.via === "terminal" ? item.entry.created_unix_ms - PROMPT_STAMP_SLOP_MS : item.entry.created_unix_ms;
-    if (loaded?.older && !(loaded.firstDone < from)) return false;
-    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = alike.get(key) ?? [item];
-    if (group.length < 2) return true;
+    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = this.scan().alike.get(key);
+    if (!group) return this.provenIn([item]).has(item.key);
     let proven = this.provenOf.get(key);
     if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
     return proven.has(item.key);
@@ -486,7 +485,9 @@ class DrawnEvidence {
   /** The keys of group's entries every largest assignment to distinct candidate turns gives a
    *  turn: one largest assignment (augmenting paths), then the entries it leaves without a turn
    *  hand theirs on along alternating paths (an entry takes a turn its holder then gives up);
-   *  a holder reached that way can be left without one. The rest of the holders are proven. */
+   *  a holder reached that way can be left without one. The rest of the holders are proven,
+   *  but for the connected sets (group's entries linked through the candidate turns they share)
+   *  an entry on the machine's unread older pages could join (DrawnEvidence). */
   private provenIn(group: readonly PromptLogItem[]): ReadonlySet<string> {
     const owner = new Map<string, PromptLogItem>();
     const assign = (item: PromptLogItem, seen: Set<string>): boolean => {
@@ -507,6 +508,24 @@ class DrawnEvidence {
         if (held && !reached.has(held.key)) { reached.add(held.key); spare.push(held); }
       }
     }
-    return new Set([...holders].filter(key => !reached.has(key)));
+    const proven = new Set([...holders].filter(key => !reached.has(key)));
+    const page = this.scan().pages.get(group[0]!.machine.alias);
+    if (!page?.older) return proven;
+    const sharing = new Map<string, PromptLogItem[]>();
+    for (const item of group) for (const turn of this.turns(item)) {
+      const sharers = sharing.get(turn);
+      if (sharers) sharers.push(item); else sharing.set(turn, [item]);
+    }
+    const linked = new Set<string>();
+    for (const first of group) {
+      if (linked.has(first.key)) continue;
+      linked.add(first.key);
+      const set = [first];
+      for (let i = 0; i < set.length; i++) for (const turn of this.turns(set[i]!)) for (const next of sharing.get(turn)!) {
+        if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
+      }
+      if (set.some(item => !(page.firstDone < earliestTurnStart(item.entry)))) for (const item of set) proven.delete(item.key);
+    }
+    return proven;
   }
 }

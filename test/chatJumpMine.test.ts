@@ -119,6 +119,8 @@ class FakeChat implements PromptChat {
   older = false;
   follows = true;
   gone = false;
+  /** Whether a chat read is out (PromptChat.reading). */
+  reads = false;
   private look: (() => void) | null = null;
   constructor(public loaded: Entry[] | null, private readonly load: () => Promise<boolean> = async () => false) {}
   /** Settles once the search next reads the entries; it then goes on, without awaiting, to its
@@ -134,6 +136,7 @@ class FakeChat implements PromptChat {
   loadOlder() { this.loads++; return this.load(); }
   stale() { return this.gone; }
   following() { return this.follows; }
+  reading() { return this.reads; }
   showTail() { this.tails++; }
   show(id: string) { this.shown.push(id); }
 }
@@ -157,13 +160,59 @@ test("a queued prompt that enters after a reply to the turn before it is still f
 });
 
 test("a finished prompt the transcript lacks, or one whose matches can't be told apart, shows the tail and is not sought on", async () => {
-  const seeker = new PromptSeeker(10, LONG);
+  const seeker = new PromptSeeker(10, LONG), replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
   const finished = new FakeChat([said("r", T + 5_000, "done", "reply")]);
-  await seeker.seek(finished, logged("next", { state: "replied", replied_unix_ms: T + 60_000 }));
+  await seeker.seek(finished, logged("next", replied));
   expect([finished.tails, finished.shown]).toEqual([1, []]);
   const unsure = new FakeChat([said("a", T - 50_000, "go"), said("b", T - 500, "go"), said("end", T - 200, "", "turn_end")]);
-  await seeker.seek(unsure, logged("go", { via: "terminal" }));
+  await seeker.seek(unsure, logged("go", { via: "terminal", ...replied }));
   expect([unsure.tails, unsure.shown]).toEqual([1, []]);
+});
+
+test("a terminal prompt's lone repeat whose turn ended before herdr detected it is not it: Open waits for its own turn", async () => {
+  // The transcript lags: the one earlier run of the words ended 10 s before herdr detected the
+  // prompt typed again, whose own turn a later read brings.
+  const lagging = [said("prev", T - 40_000, "run the tests"), said("r0", T - 20_000, "done", "reply"), said("end", T - 10_000, "", "turn_end")];
+  const refreshed = [...lagging, said("new", T - 2_000, "run the tests")];
+  expect(promptSpot(lagging, typed("run the tests"), false)).toEqual({ kind: "unsure" });
+  expect(promptSpot(refreshed, typed("run the tests"), false)).toEqual({ kind: "found", id: "new" });
+  // Working: sought at the tail through the reads until its turn enters, as are several repeats.
+  const seeker = new PromptSeeker(10, LONG);
+  for (const before of [lagging, [said("older", T - 50_000, "run the tests"), said("r", T - 45_000, "done", "reply"), ...lagging]]) {
+    const chat = new FakeChat(before), looked = chat.looked(), seeking = seeker.seek(chat, typed("run the tests"));
+    await looked;
+    expect([chat.shown, chat.tails]).toEqual([[], 1]);
+    chat.loaded = [...before, said("new", T - 2_000, "run the tests")];
+    seeker.readSettled(); await seeking;
+    expect([chat.shown, chat.tails]).toEqual([["new"], 1]);
+  }
+});
+
+test("Open on a finished prompt the restored chat lacks waits for the read out, once, then outlines it or shows the tail", async () => {
+  const seeker = new PromptSeeker(10, LONG), finished = logged("next", { state: "replied", replied_unix_ms: T + 60_000 });
+  // The chat as last read, drawn at once, ends before the prompt; its read is out.
+  const restored = () => { const chat = new FakeChat([said("r", T - 5_000, "done", "reply")]); chat.reads = true; return chat; };
+  const chat = restored(), looked = chat.looked(), seeking = seeker.seek(chat, finished);
+  await looked;
+  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "ok", "reply")]; chat.reads = false;
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.tails]).toEqual([["q"], 0]);
+  // A read that brings only a later repeat: past its completion, it is not the prompt; the tail.
+  const later = restored(), laterLooked = later.looked(), laterSeeking = seeker.seek(later, finished);
+  await laterLooked;
+  later.loaded = [...later.loaded!, said("again", T + 120_000, "next")]; later.reads = false;
+  seeker.readSettled(); await laterSeeking;
+  expect([later.shown, later.tails]).toEqual([[], 1]);
+  vi.useFakeTimers();
+  try {
+    // A read still out when the wait runs out: the tail, waited for once.
+    const slow = restored(), slowLooked = slow.looked(), slowSeeking = seeker.seek(slow, finished);
+    await slowLooked;
+    vi.advanceTimersByTime(LONG); await slowSeeking;
+    expect([slow.shown, slow.tails, vi.getTimerCount()]).toEqual([[], 1, 0]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a prompt sought at the tail stops being sought once the reader scrolls away", async () => {
