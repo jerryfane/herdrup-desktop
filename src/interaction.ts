@@ -1882,13 +1882,22 @@ class Detail {
   this.revealEarlier();
   return true;
  }
+ /** The older page being read and the generation it was asked for. */
+ private olderRead: { generation: number; read: Promise<boolean> } | null = null;
  /** Loads the page before the oldest one shown and draws a window more of it; true when it did.
   *  The top shows "Loading earlier messages" meanwhile, and a Retry when it failed. A page that
   *  lands after the chat started its history over (historyEpoch) belongs to history it no longer
-  *  holds, and is dropped (#241). */
- async loadEarlier(generation: number): Promise<boolean> {
-  if (!this.chat || !this.paging || this.olderLoad === "loading") return false;
-  const session = this.chat.session_id;
+  *  holds, and is dropped (#241). Asked again for the same generation while that page is read,
+  *  it answers with that read: a second Open waits for the page the first asked for. */
+ loadEarlier(generation: number): Promise<boolean> {
+  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve(false);
+  if (!this.chat || !this.paging) return Promise.resolve(false);
+  const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
+  this.olderRead = held;
+  void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
+  return held.read;
+ }
+ private async readEarlier(generation: number, session: string): Promise<boolean> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
   this.olderLoad = "loading"; this.renderEarlier();

@@ -474,3 +474,24 @@ test("read once seen waits for the chat to show the reply: a chat that has not l
   expect(ids(auto.next(chat, scope, batches, chatRows))).toEqual(["|a"]);
   expect(auto.next(chat, scope, batches, chatRows)).toEqual([]);
 });
+
+test("a reply whose drawn turn an entry on an unread older page could own stays unread", () => {
+  const T = 1_700_000_000_000;
+  const transcript: Entry[] = [{ kind: "user", id: "u1", ts_ms: T + 2_000, text: "fix the build" }, { kind: "reply", id: "r1", ts_ms: T + 30_000, text: "Done." }];
+  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1"])) };
+  const b = entry({ id: "b", state: "replied", reply: "Done.", created_unix_ms: T + 1_000, replied_unix_ms: T + 120_000 });
+  const next = (entries: PromptLogListEntry[], older: string) => ids(new PromptLogAutoRead().next(chat, scope, [batch(local, entries, { older })], chatRows));
+  const open = (entries: PromptLogListEntry[], older: string) =>
+    ids(new PromptLogAutoRead().open(chat, scope, { key: "|b", machine: local, entry: b }, [batch(local, entries, { older })], chatRows));
+  // The whole log loaded: b alone could be the drawn turn.
+  expect(next([b], "")).toEqual(["|b"]);
+  // Older pages unread (or refused): a read copy there could own that turn, so b stays unread.
+  expect(next([b], "cursor")).toEqual([]);
+  expect(open([b], "cursor")).toEqual([]);
+  // A loaded entry of the agent finished before b was sent: every older one finished before it.
+  const earlier = entry({ id: "z", state: "replied", read: true, created_unix_ms: T - 100_000, replied_unix_ms: T - 50_000, text: "lint" });
+  expect(next([b, earlier], "cursor")).toEqual(["|b"]);
+  expect(open([b, earlier], "cursor")).toEqual(["|b"]);
+  // Another agent's finished entry says nothing of this agent's older prompts.
+  expect(next([b, { ...earlier, pane_id: "w1:p2", terminal_id: "t2" }], "cursor")).toEqual([]);
+});

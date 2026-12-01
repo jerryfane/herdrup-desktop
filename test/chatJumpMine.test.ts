@@ -27,7 +27,7 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
 const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
-const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt => ({ text, created_unix_ms: T, via: "chat", author: "owner", ...extra });
+const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt => ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "working", ...extra });
 const typed = (text: string | undefined, extra: Partial<LoggedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
 
 test("a logged prompt is the first prompt with its words stamped from its creation on", () => {
@@ -95,6 +95,22 @@ test("a prompt not in the transcript is absent; unstamped entries never count", 
   expect(promptSpot([said("u", 0, "hello"), said("r", T + 5_000, "hi", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
 });
 
+test("of a terminal prompt's repeats, the one whose turn still ran when herdr detected it", () => {
+  const entries = [said("early", T - 50_000, "run the tests"), said("r0", T - 40_000, "done", "reply"), said("late", T - 500, "run the tests")];
+  expect(promptSpot(entries, typed("run the tests"), false)).toEqual({ kind: "found", id: "late" });
+  // Detected while the first still ran: the first.
+  expect(promptSpot(entries, typed("run the tests", { created_unix_ms: T - 45_000 }), false)).toEqual({ kind: "found", id: "early" });
+  // Every match's turn had ended by the detection: none is told apart.
+  const ended = [...entries, said("r1", T - 300, "done", "reply"), said("end", T - 200, "", "turn_end")];
+  expect(promptSpot(ended, typed("run the tests"), false)).toEqual({ kind: "unsure" });
+});
+
+test("a finished prompt is never a repeat sent after its completion", () => {
+  const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests")];
+  expect(promptSpot(entries, logged("run the tests", { state: "replied", replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
+  expect(promptSpot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
+});
+
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
 class FakeChat implements PromptChat {
   shown: string[] = [];
@@ -138,6 +154,16 @@ test("a queued prompt that enters after a reply to the turn before it is still f
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual(["q"]);
   expect(chat.tails).toBe(1);
+});
+
+test("a finished prompt the transcript lacks, or one whose matches can't be told apart, shows the tail and is not sought on", async () => {
+  const seeker = new PromptSeeker(10, LONG);
+  const finished = new FakeChat([said("r", T + 5_000, "done", "reply")]);
+  await seeker.seek(finished, logged("next", { state: "replied", replied_unix_ms: T + 60_000 }));
+  expect([finished.tails, finished.shown]).toEqual([1, []]);
+  const unsure = new FakeChat([said("a", T - 50_000, "go"), said("b", T - 500, "go"), said("end", T - 200, "", "turn_end")]);
+  await seeker.seek(unsure, logged("go", { via: "terminal" }));
+  expect([unsure.tails, unsure.shown]).toEqual([1, []]);
 });
 
 test("a prompt sought at the tail stops being sought once the reader scrolls away", async () => {
@@ -365,8 +391,8 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
       // wait queued for minutes, behind earlier prompts with the same words.
       const terminal = rand(2) === 0;
       const base: LoggedPrompt = terminal
-        ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner" }
-        : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
+        ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner", state: "replied" }
+        : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner", state: "replied" };
       prompts.push({ ...base, reply, replied_unix_ms: ts + rand(3_000) });
     }
     // A window of the transcript: older pages not loaded, newer turns not read yet (a log ahead).
