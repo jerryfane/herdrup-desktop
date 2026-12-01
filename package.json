@@ -1,6 +1,6 @@
 {
   "name": "herdrup-desktop",
-  "version": "0.1.0-preview.43",
+  "version": "0.1.0-preview.44",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,7 +19,7 @@
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@themartianapp/glass": "github:themartianapp/glass#v0.1.0",
+    "@themartianapp/glass": "github:themartianapp/glass#v0.1.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-web-links": "^0.12.0",
