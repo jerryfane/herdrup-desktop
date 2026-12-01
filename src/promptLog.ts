@@ -321,7 +321,7 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
     if (!board || !scope) return;
     const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
     // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
-    const shown = autoRead.open(shownChat(), scope, item, agents);
+    const shown = autoRead.open(shownChat(), scope, item, withMarks(batches, marks).values(), agents);
     openAgent(target, entry);
     if (shown.length) void markRead(shown, true);
   }), `open:${item.key}`) : el("div", "prompt-log-open");

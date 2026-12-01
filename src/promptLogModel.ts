@@ -4,6 +4,7 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
+import { previewMayBeCut } from "./chatJumpMine";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -362,19 +363,20 @@ export class PromptLogAutoRead {
   next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
     if (!shown) return [];
+    const log = [...batches], shared = sharedCutReplies(log);
     const items: PromptLogItem[] = [];
-    for (const batch of batches) for (const entry of batch.entries) {
+    for (const batch of log) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (this.takes(item, shown, agents)) items.push(item);
+      if (this.takes(item, shown, agents, shared)) items.push(item);
     }
     return items;
   }
 
   /** Open on item while chat shows (focused or not: the owner just chose to read it): item, when
-   *  it is a reply of that chat's agent not yet sent. */
-  open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
+   *  it is a reply of that chat's agent not yet sent. batches: the log as shown. */
+  open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
-    return shown && this.takes(item, shown, agents) ? [item] : [];
+    return shown && this.takes(item, shown, agents, sharedCutReplies(batches)) ? [item] : [];
   }
 
   /** chat when it is on scope's board (null otherwise); another chat starts over. */
@@ -386,12 +388,28 @@ export class PromptLogAutoRead {
     return shown;
   }
 
-  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that the
-   *  chat's transcript shows (PromptLogChat.shows). */
-  private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>): boolean {
+  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, whose
+   *  preview tells it apart (sharedCutReplies), that the chat's transcript shows
+   *  (PromptLogChat.shows). */
+  private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>, shared: ReadonlySet<string>): boolean {
     if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== chat.paneID) return false;
+    if (shared.has(`${item.machine.alias}|${item.entry.reply ?? ""}`)) return false;
     if (!chat.shows(item.entry)) return false;
     this.sent.add(item.key);
     return true;
   }
+}
+
+/** The `alias|reply` previews that herdr may have cut (previewMayBeCut) and that more than one
+ *  entry of a machine's log has: those replies may differ past the cut, so a reply the chat
+ *  draws with that preview proves none of them read (two queued copies of a prompt, the log
+ *  reporting the second before the chat draws it). */
+function sharedCutReplies(batches: Iterable<PromptLogBatch>): Set<string> {
+  const seen = new Set<string>(), shared = new Set<string>();
+  for (const batch of batches) for (const entry of batch.entries) {
+    if (!entry.reply || !previewMayBeCut(entry.reply)) continue;
+    const key = `${batch.machine.alias}|${entry.reply}`;
+    if (seen.has(key)) shared.add(key); else seen.add(key);
+  }
+  return shared;
 }

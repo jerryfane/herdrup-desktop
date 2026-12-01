@@ -352,11 +352,27 @@ test("read once seen: a reply is sent once while the chat shows; newly finished 
 test("Open on a reply whose chat already shows marks it, once, and only that chat's", () => {
   const auto = new PromptLogAutoRead();
   const reply = { key: "|a", machine: local, entry: entry({ id: "a", state: "replied" }) };
-  expect(ids(auto.open(chatOf("w1:p1"), scope, reply, chatRows))).toEqual(["|a"]);
-  expect(auto.open(chatOf("w1:p1"), scope, reply, chatRows)).toEqual([]);
-  expect(new PromptLogAutoRead().open(chatOf("w1:p2"), scope, reply, chatRows)).toEqual([]);
-  expect(new PromptLogAutoRead().open(null, scope, reply, chatRows)).toEqual([]);
-  expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, chatRows)).toEqual([]);
+  const log = [batch(local, [reply.entry])];
+  expect(ids(auto.open(chatOf("w1:p1"), scope, reply, log, chatRows))).toEqual(["|a"]);
+  expect(auto.open(chatOf("w1:p1"), scope, reply, log, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(chatOf("w1:p2"), scope, reply, log, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(null, scope, reply, log, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, log, chatRows)).toEqual([]);
+});
+
+test("two replies whose previews herdr cut alike stay unread: the one the chat draws could be either", () => {
+  // Two queued copies of a prompt whose long replies differ only past herdr's 512-byte cut.
+  const cut = "x".repeat(512);
+  const first = entry({ id: "a", state: "replied", reply: cut }), second = entry({ id: "b", state: "replied", reply: cut, created_unix_ms: 9_000 });
+  const log = [batch(local, [first, second])];
+  // The chat draws one reply with that preview: either entry's shows() would say so.
+  expect(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, log, chatRows)).toEqual([]);
+  expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { key: "|b", machine: local, entry: second }, log, chatRows)).toEqual([]);
+  // Short replies are kept whole: the same preview is the same text, so either is read.
+  const short = [batch(local, [{ ...first, reply: "Done." }, { ...second, reply: "Done." }])];
+  expect(ids(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, short, chatRows))).toEqual(["|a", "|b"]);
+  // A cut preview no other entry shares tells its reply apart.
+  expect(ids(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, [batch(local, [first])], chatRows))).toEqual(["|a"]);
 });
 
 test("read once seen waits for the chat to show the reply: a chat that has not landed marks nothing, and a later one does", () => {
@@ -366,7 +382,7 @@ test("read once seen waits for the chat to show the reply: a chat that has not l
   const chat = { ...chatOf("w1:p1"), shows: (shown: PromptLogListEntry) => landed && shown.id === "a" };
   // Opening, timed out or failed: the transcript holds no reply yet, so none is taken (nor spent).
   expect(auto.next(chat, scope, batches, chatRows)).toEqual([]);
-  expect(auto.open(chat, scope, { key: "|a", machine: local, entry: batches[0]!.entries[0]! }, chatRows)).toEqual([]);
+  expect(auto.open(chat, scope, { key: "|a", machine: local, entry: batches[0]!.entries[0]! }, batches, chatRows)).toEqual([]);
   // A read landed holding only reply a: b, not in the transcript, stays unread.
   landed = true;
   expect(ids(auto.next(chat, scope, batches, chatRows))).toEqual(["|a"]);

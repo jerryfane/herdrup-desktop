@@ -269,7 +269,8 @@ const openSub = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean, expli
    }
   }
   const sub = layers[layers.indexOf(l) + 1]!;
-  if (fromKeyboard && sub.items[0]) highlight(sub, sub.items[0], true);
+  // A submenu in place of its menu hides the item holding focus, so focus moves into it however it opened.
+  if ((fromKeyboard || sub.back) && sub.items[0]) highlight(sub, sub.items[0], true);
  };
  // The first item of a submenu that replaces its menu: back to the menu, on the item it came from.
  const addBack = (sub: Layer, from: Layer) => {

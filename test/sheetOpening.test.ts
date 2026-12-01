@@ -4,7 +4,8 @@
 // (agentActions.ts) runs in the shared fake document (fakeDom.ts) against a fake Go runtime.
 import { afterEach, expect, test } from "bun:test";
 import { SHEET_STALE } from "../src/agentActionsModel";
-import { closeAgentActionDialogs, initAgentActions } from "../src/agentActions";
+import * as agentActions from "../src/agentActions";
+const { closeAgentActionDialogs, initAgentActions } = agentActions;
 // A namespace import: the exports this change adds are read off it, so the lookup regression below
 // still runs (and fails behaviorally) against code that lacks them.
 import * as sheetOpening from "../src/sheetOpening";
@@ -42,9 +43,11 @@ const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve
  *  and every Desk call Go receives is recorded. */
 function harness() {
   const doc = new FakeDocument();
-  install({ document: doc, HTMLElement: FakeElement, innerWidth: 1000, innerHeight: 800 });
+  install({ document: doc, HTMLElement: FakeElement, innerWidth: 1000, innerHeight: 800,
+    ResizeObserver: class { observe() {} disconnect() {} } });
   const calls: string[] = [];
   const accounts = Promise.withResolvers<string>();
+  const topics = Promise.withResolvers<string>();
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   install({
     mygo: {
@@ -56,6 +59,7 @@ function harness() {
       call: (method: string) => {
         calls.push(method);
         if (method === "Desk.TransferAccounts") return accounts.promise;
+        if (method === "Desk.TopicsSetEnabled") return topics.promise;
         if (method === "Desk.TransferAgentInfo") return Promise.resolve(JSON.stringify({ agent: { terminal_id: "t1", agent_status: "idle" } }));
         return Promise.reject(new Error(`unexpected ${method}`));
       },
@@ -73,8 +77,42 @@ function harness() {
     }
   };
   const sheets = () => doc.body.children.filter((c) => c.tagName === "dialog" && c.open && c.className.includes("agent-sheet"));
-  return { calls, accounts, choose, sheets };
+  /** A busy agent's Topics switch from its menu, confirmed with "Switch now". */
+  const switchTopicsNow = async () => {
+    for (const listener of listeners.get("agentActionRequested") ?? []) {
+      listener({ kind: "topics", paneID: "p1", origin, title: "herdr-app", enable: true, busy: true, whenIdleSupported: false });
+    }
+    await settle();
+    const confirm = doc.body.all().find((c) => c.tagName === "dialog" && c.open && c.className.includes("agent-action-confirm"));
+    confirm!.all().find((c) => c.tagName === "button" && c.textContent === "Switch now")!.click();
+    await settle();
+  };
+  const banners = () => doc.body.all().filter((c) => c.className.includes("topics-switch-banner") && c.isConnected).map((c) => c.text());
+  return { calls, accounts, topics, choose, sheets, switchTopicsNow, banners };
 }
+
+test("a Topics switch whose result arrives after another agent is opened on the same connection and session still shows it", async () => {
+  const h = harness();
+  await h.switchTopicsNow();
+  expect(h.calls).toEqual(["Desk.TopicsSetEnabled"]);
+  expect(h.banners()).toEqual(["Restarting herdr-app with topics…"]);
+  // Opening an agent from prompt history on the same connection (main.ts openAgent).
+  closeAgentActionDialogs();
+  h.topics.reject(new Error("agent is not omp"));
+  await settle();
+  expect(h.banners()).toEqual(["Couldn't turn on topics: agent is not omp"]);
+});
+
+test("a Topics switch whose connection or session ended shows nothing of its late result", async () => {
+  const h = harness();
+  await h.switchTopicsNow();
+  expect(h.banners()).toEqual(["Restarting herdr-app with topics…"]);
+  agentActions.endSwitchNotices();
+  expect(h.banners()).toEqual([]);
+  h.topics.reject(new Error("agent is not omp"));
+  await settle();
+  expect(h.banners()).toEqual([]);
+});
 
 test("a Switch harness opening with no switch meanwhile reads the agent and shows its dialog", async () => {
   const h = harness();
