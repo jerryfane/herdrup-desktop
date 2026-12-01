@@ -65,6 +65,34 @@ func TestAccountProvidersSayWhyTheServiceIsUnreachable(t *testing.T) {
 		t.Fatalf("hung: %v", err)
 	}
 
+	// Accepted, then closed before any answer.
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer cut.Close()
+	if err := providers(cut.URL, context.Background()); err == nil || !strings.Contains(err.Error(), "connection was cut") {
+		t.Fatalf("cut: %v", err)
+	}
+
+	// Answers that aren't the service's health: it was reached.
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	if err := providers(unavailable.URL, context.Background()); err == nil || err.Error() != "The account service is unavailable (it answered 503). Try again later." {
+		t.Fatalf("503: %v", err)
+	}
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>Sign in to the hotel Wi-Fi</html>"))
+	}))
+	defer portal.Close()
+	if err := providers(portal.URL, context.Background()); err == nil || !strings.Contains(err.Error(), "Something other than the account service answered") {
+		t.Fatalf("portal: %v", err)
+	}
+
 	// The same service, reachable: no problem.
 	ok := httptest.NewServer(health)
 	defer ok.Close()
@@ -84,7 +112,7 @@ func TestUnreachableCauseNamesDNSAndClockProblems(t *testing.T) {
 	if got := accountProblem(expired); !strings.Contains(got, "date and time") {
 		t.Fatalf("expired: %q", got)
 	}
-	if got := accountProblem(errors.New("account service health: 403 Forbidden")); got != "Couldn't reach the account service: account service health: 403 Forbidden." {
+	if got := accountProblem(errors.New("proxyconnect tcp: something new")); got != "Couldn't reach the account service: proxyconnect tcp: something new." {
 		t.Fatalf("other: %q", got)
 	}
 }
@@ -98,11 +126,16 @@ func (brokenStore) Set([]byte) error { return nil }
 func (brokenStore) Delete() error    { return nil }
 
 // A saved sign-in this computer's credential store won't give back is a
-// problem here, not the service's.
+// problem here, not the service's: on the plain read and on Settings'
+// check, which reads the store before it asks the service.
 func TestAccountStateBlamesTheCredentialStoreNotTheService(t *testing.T) {
 	d := newDesk(t.TempDir())
 	d.account = account.New("http://127.0.0.1:1", "windows", brokenStore{}, nil)
-	if got := d.AccountState().Problem; got != "Couldn't read the saved sign-in from this computer's credential store." {
-		t.Fatalf("problem: %q", got)
+	const want = "Couldn't read or save the sign-in in this computer's credential store."
+	if got := d.AccountState().Problem; got != want {
+		t.Fatalf("state: %q", got)
+	}
+	if got := d.AccountCheck(context.Background()).Problem; got != want {
+		t.Fatalf("check: %q", got)
 	}
 }
