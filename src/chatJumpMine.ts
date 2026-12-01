@@ -30,12 +30,21 @@ export const PROMPT_STAMP_SLOP_MS = 60_000;
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
-/** Whether the loaded transcript holds a reply to a logged prompt: a non-empty reply entry stamped
- *  from the prompt's creation on (a terminal prompt's from the slop before it, as promptSpot).
- *  Prompt history marks a reply read only once the chat shows it (interaction.ts shownChat). */
-export function replyShown(entries: readonly Entry[], prompt: Pick<PromptLogListEntry, "created_unix_ms" | "via">): boolean {
-  const from = prompt.via === "terminal" ? prompt.created_unix_ms - PROMPT_STAMP_SLOP_MS : prompt.created_unix_ms;
-  return entries.some(entry => entry.kind === "reply" && entry.ts_ms >= from && (entry.text ?? "").trim() !== "");
+/** Whether the loaded transcript shows the reply to a logged prompt: the prompt's own user entry
+ *  is found (promptSpot) and a non-empty reply follows it before the next user entry. A prompt
+ *  whose turn isn't loaded, or can't be told apart yet ("older"), shows nothing: a later turn's
+ *  reply is never this one's. Prompt history marks a reply read only once the chat shows it
+ *  (interaction.ts shownChat). */
+export function replyShown(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): boolean {
+  const spot = promptSpot(entries, prompt, hasOlder);
+  if (spot.kind !== "found") return false;
+  const at = entries.findIndex(entry => entry.id === spot.id);
+  for (let i = at + 1; i > 0 && i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.kind === "user") return false;
+    if (entry.kind === "reply" && (entry.text ?? "").trim() !== "") return true;
+  }
+  return false;
 }
 
 

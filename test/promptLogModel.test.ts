@@ -299,7 +299,8 @@ test("the machines read: this one, then federated ones by label", () => {
 
 // Read once seen: the chat of pane w1:p1 shows; its agent's finished unread replies are marked.
 const chatRows = promptLogAgents([{ id: "w1:p1", terminalID: "t1" }, { id: "w1:p2", terminalID: "t2" }, { id: "pi/w9:p1", terminalID: "pi/t9" }]);
-const chatOf = (paneID: string) => ({ machineID: "m", session: "", paneID });
+const showsAll = () => true;
+const chatOf = (paneID: string) => ({ machineID: "m", session: "", paneID, shows: showsAll });
 const ids = (items: { key: string }[]) => items.map(item => item.key);
 
 test("read once seen: only the shown chat's agent's finished unread replies, never open ones or other panes'", () => {
@@ -325,10 +326,10 @@ test("read once seen: only the shown chat's agent's finished unread replies, nev
 test("read once seen: nothing without a chat shown, or a chat of another board", () => {
   const auto = new PromptLogAutoRead(), batches = [batch(local, [entry({ id: "a", state: "replied" })])];
   expect(auto.next(null, scope, batches, chatRows)).toEqual([]);
-  expect(auto.next({ machineID: "other", session: "", paneID: "w1:p1" }, scope, batches, chatRows)).toEqual([]);
-  expect(auto.next({ machineID: "m", session: "s2", paneID: "w1:p1" }, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "other", session: "", paneID: "w1:p1", shows: showsAll }, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "m", session: "s2", paneID: "w1:p1", shows: showsAll }, scope, batches, chatRows)).toEqual([]);
   // "default" and "" are the same session.
-  expect(ids(auto.next({ machineID: "m", session: "default", paneID: "w1:p1" }, scope, batches, chatRows))).toEqual(["|a"]);
+  expect(ids(auto.next({ machineID: "m", session: "default", paneID: "w1:p1", shows: showsAll }, scope, batches, chatRows))).toEqual(["|a"]);
 });
 
 test("read once seen: a reply is sent once while the chat shows; newly finished ones follow; showing again retries", () => {

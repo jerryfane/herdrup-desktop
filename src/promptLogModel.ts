@@ -343,8 +343,8 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
 export interface PromptLogChat {
   machineID: string; session: string; paneID: string;
   /** Whether the chat's rendered transcript holds this logged reply; a chat that has not landed
-   *  (still loading, timed out, failed) shows none, so its replies stay unread. Absent: all. */
-  shows?: (entry: PromptLogListEntry) => boolean;
+   *  (still loading, timed out, failed) shows none, so its replies stay unread. */
+  shows: (entry: PromptLogListEntry) => boolean;
 }
 
 /** Read once seen: the finished replies of the agent whose chat the owner sees are marked read
@@ -387,7 +387,7 @@ export class PromptLogAutoRead {
 
   private takes(item: PromptLogItem, pane: string, agents: PromptLogAgents<{ id: string }>, chat: PromptLogChat | null): boolean {
     if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== pane) return false;
-    if (chat?.shows && !chat.shows(item.entry)) return false;
+    if (chat && !chat.shows(item.entry)) return false;
     this.sent.add(item.key);
     return true;
   }
