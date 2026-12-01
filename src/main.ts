@@ -212,9 +212,20 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 // ---- Top bar (SectionTopBar) ----
 
 let topBarGeneration = 0;
+// The bar's New agent and New terminal, while it shows them: built once per bar, they follow the
+// connection and the board from render (markCreateButtons), as their clicks do.
+let createButtons: HTMLButtonElement[] = [];
+function markCreateButtons() {
+  const enabled = !!board && state.phase === "connected";
+  // aria-disabled, not disabled: still focusable, so its tooltip says what it would do.
+  for (const b of createButtons) {
+    if (enabled) b.removeAttribute("aria-disabled");
+    else b.setAttribute("aria-disabled", "true");
+  }
+}
 async function buildTopBar() {
   const generation = ++topBarGeneration, guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
-  let titleNodes: Node[], actionNodes: HTMLElement[];
+  let titleNodes: Node[], actionNodes: HTMLElement[], creates: HTMLButtonElement[] = [];
   const chooseHost = guestView ? guestActions.hosts : () => { closeWriter(); choosingHost = true; settingsAsked = false; render(); };
   const back = await barSlot("chevron.left", guestView ? "Machines" : "Choose host", chooseHost);
   if (selectedTab === "gram") {
@@ -228,11 +239,9 @@ async function buildTopBar() {
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
-      const enabled = !!board && state.phase === "connected";
       const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); });
       const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); });
-      // aria-disabled, not disabled: still focusable, so its tooltip says what it would do.
-      if (!enabled) for (const b of [add, terminal]) b.setAttribute("aria-disabled", "true");
+      creates = [terminal, add];
       actionNodes.push(terminal, add);
     }
   }
@@ -240,6 +249,8 @@ async function buildTopBar() {
   if (!guestView && promptLogOffered()) actionNodes.push(await promptLogButton());
   // Symbol loads can overlap another tab change. Commit one complete, current bar.
   if (generation !== topBarGeneration) return;
+  createButtons = creates;
+  markCreateButtons();
   // Agents and Gram carry the back to the host list (hidden for a signed-out browser guest who has no host list).
   const showBack = selectedTab !== "settings" && !(guestView && webGuest && !accountSignedIn);
   commitTopBar(showBack, back, titleNodes, actionNodes);
@@ -592,6 +603,7 @@ onTextSizeChanged(() => {
 let renderedOnce = false, pushTimer = 0;
 function render() {
   if (!renderReady) return;
+  markCreateButtons();
   updatePromptLog(state, board);
   const showConnect = !(settingsAsked && tab === "settings") && (choosingHost || hostsHold() || (!state.guest && !board && state.phase !== "connecting" && state.phase !== "connected"));
   const guestVisible = shareShown(state) && !showConnect;
