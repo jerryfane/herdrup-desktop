@@ -248,6 +248,16 @@ test("a logged reply shows once a rendered reply in its prompt's turn has its ex
   const long = `${"é".repeat(255)}€ and the rest`;
   expect(replyPreview(long)).toBe("é".repeat(255));
   expect(replyShown([entries[0]!, said("r", T + 30_000, long, "reply")], done("run the tests", "é".repeat(255)))).toBe(true);
+  // A leading U+FEFF is no whitespace to herdr: it stays in the preview and takes its 3 bytes.
+  const bom = `\ufeff${"a".repeat(509)}bcd`;
+  expect(replyPreview(bom)).toBe(`\ufeff${"a".repeat(509)}`);
+  const bomEntries = [entries[0]!, said("r", T + 30_000, bom, "reply")];
+  expect(replyShown(bomEntries, done("run the tests", `\ufeff${"a".repeat(509)}`))).toBe(true);
+  expect(replyShown(bomEntries, done("run the tests", "a".repeat(509)))).toBe(false);
+  // A reply the chat doesn't render (no visible text) proves nothing, whatever herdr kept of it.
+  expect(replyShown([entries[0]!, said("r", T + 30_000, "\ufeff", "reply")], done("run the tests", "\ufeff"))).toBe(false);
+  // A padded reply previews by its ends: the run between its words stays whole.
+  expect(replyPreview(`a${" ".repeat(32_000)}b `)).toBe(`a${" ".repeat(511)}`);
 });
 
 test("a reply preview is herdr's: trimmed, cut on a char boundary at 512 bytes, over 500 seeded replies", () => {
@@ -258,12 +268,14 @@ test("a reply preview is herdr's: trimmed, cut on a char boundary at 512 bytes, 
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) % n;
   };
-  const parts = ["a", " ", "\n", "é", "€", "😀", "\u00a0", "\u3000"];
+  const parts = ["a", " ", "\n", "é", "€", "😀", "\u00a0", "\u3000", "\u0085", "\ufeff"];
   const bytes = (text: string) => new TextEncoder().encode(text).length;
   for (let round = 0; round < 500; round++) {
     let reply = "";
     for (let i = rand(400); i > 0; i--) reply += parts[rand(parts.length)]!;
-    const trimmed = reply.replace(/^[\s\u0085]+|[\s\u0085]+$/g, ""), preview = replyPreview(reply);
+    // Rust's str::trim strips Unicode White_Space: U+0085 too, never U+FEFF.
+    const space = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+    const trimmed = reply.replace(new RegExp(`^${space}|${space}$`, "g"), ""), preview = replyPreview(reply);
     expect(trimmed.startsWith(preview), reply).toBe(true);
     expect(bytes(preview)).toBeLessThanOrEqual(512);
     // Nothing more fits: the next whole char would pass 512 bytes.

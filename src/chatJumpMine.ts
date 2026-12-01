@@ -4,7 +4,7 @@
 // without turn origins marks nothing, so the arrow then stops at every owner-authored prompt.
 // Prompt history's Open (promptLog.ts) jumps to one logged prompt the same way (promptSpot).
 import type { PromptLogListEntry } from "./mygo";
-import { TURN_START_KINDS, type Entry } from "./interactionModel";
+import { rendersReply, TURN_START_KINDS, type Entry } from "./interactionModel";
 
 /** A prompt the owner sent: a user turn that is neither a guest's nor marked `origin: "other"`. */
 export function isMine(entry: Entry): boolean {
@@ -53,7 +53,7 @@ export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): b
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
       inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
-    } else if (inTurn && entry.kind === "reply" && replyPreview(entry.text ?? "") === preview) {
+    } else if (inTurn && rendersReply(entry) && replyPreview(entry.text ?? "") === preview) {
       return true;
     }
   }
@@ -63,21 +63,30 @@ export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): b
 /** The bytes herdr keeps of a reply (prompt_log.rs MAX_REPLY_BYTES). */
 const MAX_REPLY_BYTES = 512;
 /** Unicode White_Space, what Rust's str::trim strips (String.prototype.trim also strips U+FEFF
- *  and keeps U+0085). */
-const RUST_TRIM = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+ *  and keeps U+0085). Every one is a single UTF-16 unit. */
+const RUST_WHITESPACE: ReadonlySet<number> = new Set([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+  0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+]);
 
 /** reply as herdr previews it in the prompt log: trimmed, then cut to MAX_REPLY_BYTES of UTF-8
- *  on a char boundary (prompt_log.rs truncate_reply), interior whitespace kept. */
+ *  on a char boundary (prompt_log.rs truncate_reply), interior whitespace kept. One pass over
+ *  the ends and the first MAX_REPLY_BYTES units, however long the reply. */
 export function replyPreview(reply: string): string {
-  const text = reply.replace(RUST_TRIM, "");
-  // Each UTF-16 unit takes at most 3 UTF-8 bytes, and at least 1: the cut lies in the first
-  // MAX_REPLY_BYTES units. A surrogate pair split there encodes past the cut and drops out.
-  if (text.length * 3 <= MAX_REPLY_BYTES) return text;
-  const bytes = new TextEncoder().encode(text.slice(0, MAX_REPLY_BYTES));
-  if (bytes.length <= MAX_REPLY_BYTES && text.length <= MAX_REPLY_BYTES) return text;
-  let end = Math.min(MAX_REPLY_BYTES, bytes.length);
-  while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  let start = 0, end = reply.length;
+  while (start < end && RUST_WHITESPACE.has(reply.charCodeAt(start))) start++;
+  while (end > start && RUST_WHITESPACE.has(reply.charCodeAt(end - 1))) end--;
+  let at = start, bytes = 0;
+  while (at < end) {
+    const code = reply.codePointAt(at)!;
+    // A lone surrogate, which a Rust string can't hold, counts as the U+FFFD it encodes to.
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes + size > MAX_REPLY_BYTES) break;
+    bytes += size;
+    at += code < 0x10000 ? 1 : 2;
+  }
+  return reply.slice(start, at);
 }
 
 /** text with every whitespace run collapsed to one space and the ends trimmed, as herdr compares
