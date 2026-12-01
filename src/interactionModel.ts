@@ -315,9 +315,18 @@ export function liveWorkSteps(work: WorkRow, liveChat: boolean): Entry[] {
  return work.steps.filter(step => step.status === "running" && (!active || active.has(step.id)));
 }
 
-// TranscriptGrouping.turns: consecutive thoughts/steps form one run. A prompt, a handover from
-// the Inbox or a topic (relay) or a compaction starts a new turn; only that turn's newest plan
-// remains visible.
+/** The entries that start a new turn: a prompt, a handover from the Inbox or a topic (relay), a
+ *  compaction (summary). Prompt history's auto-read ends a prompt's turn at one too (replyShown). */
+export const TURN_START_KINDS: ReadonlySet<string> = new Set(["user", "relay", "summary"]);
+
+/** Whether the transcript renders a reply entry: one with visible text. Prompt history's
+ *  auto-read only counts a reply the chat renders (replyShown). */
+export function rendersReply(entry: Entry): boolean {
+ return entry.kind === "reply" && !!(entry.text ?? "").trim();
+}
+
+// TranscriptGrouping.turns: consecutive thoughts/steps form one run. A turn start
+// (TURN_START_KINDS) starts a new turn; only that turn's newest plan remains visible.
 export function groupTranscript(entries: Entry[], working: boolean | TranscriptWorking | null | undefined): ChatRow[] {
  const rows: (ChatRow | null)[] = [];
  let work: WorkRow | null = null;
@@ -336,10 +345,10 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
    else work.steps.push(entry);
    continue;
   }
-  if (entry.kind === "reply" && !(entry.text ?? "").trim()) continue;
+  if (entry.kind === "reply" && !rendersReply(entry)) continue;
   if (!["user", "relay", "reply", "note", "plan", "ask", "turn_end", "summary", "topic_suggestion"].includes(entry.kind)) continue;
   close(entry.ts_ms);
-  if (entry.kind === "user" || entry.kind === "relay" || entry.kind === "summary") plan = null;
+  if (TURN_START_KINDS.has(entry.kind)) plan = null;
   if (entry.kind === "user" && entry.ts_ms > 0) {
    if (needsDaySeparator(previousPrompt, entry.ts_ms)) rows.push({ kind: "day", id: `day:${entry.id}`, ms: entry.ts_ms });
    previousPrompt = entry.ts_ms;

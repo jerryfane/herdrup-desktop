@@ -181,7 +181,6 @@ function showSwitchStatus(status: SwitchStatus) {
     urgent: status.kind === "failed",
     className: "topics-switch-banner",
   });
-  if (status.kind === "scheduled") expireSwitchToast();
 }
 
 /** A roster update can remove the agent while its scheduled notice is visible. */

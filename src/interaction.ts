@@ -401,7 +401,7 @@ class Detail {
  private chatLanded = false;
  /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat). */
  replyShown(entry: PromptLogListEntry): boolean {
-  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry, !!this.oldestCursor);
+  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry);
  }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
