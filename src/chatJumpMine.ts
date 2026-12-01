@@ -43,7 +43,8 @@ export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "
  *  preview of the turn's last reply row, and the chat draws that row (`drawn`, entry ids: Chat
  *  draws a window of the loaded rows, chatWindow.ts), in a turn whose prompt could be the
  *  entry's (Open's bounds, and started by the entry's recorded completion). An earlier reply of
- *  the turn proves nothing: it is not the message herdr previewed. Turns are read from every
+ *  the turn proves nothing: it is not the message herdr previewed; nor does a last loaded row
+ *  herdr marks `final: false` (progress, the turn's answer not loaded yet). Turns are read from every
  *  loaded entry, drawn or not; one ends at the next turn start (TURN_START_KINDS, as
  *  groupTranscript groups turns) or an explicit turn end. An entry without a preview (stopped, or
  *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
@@ -55,7 +56,7 @@ export function drawnTurns(entries: readonly Entry[], prompt: ReadablePrompt, dr
   const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
   let turn = "", last: Entry | null = null;
   const settle = () => {
-    if (turn && last && drawn.has(last.id) && replyPreview(last.text ?? "") === preview) turns.push(turn);
+    if (turn && last && last.final !== false && drawn.has(last.id) && replyPreview(last.text ?? "") === preview) turns.push(turn);
   };
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {

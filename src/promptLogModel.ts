@@ -364,9 +364,9 @@ export class PromptLogAutoRead {
   next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
     if (!shown) return [];
-    const evidence = new DrawnEvidence(shown, batches, agents);
+    const log = [...batches], evidence = new DrawnEvidence(shown, log, agents);
     const items: PromptLogItem[] = [];
-    for (const batch of evidence.log) for (const entry of batch.entries) {
+    for (const batch of log) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
       if (this.takes(item, evidence)) items.push(item);
     }
@@ -400,25 +400,23 @@ export class PromptLogAutoRead {
 }
 
 /** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
- *  (PromptLogChat.turns) are read at most once. A reply herdr kept whole proves itself by any
- *  candidate turn: the same preview is the same text. A preview herdr may have cut
- *  (previewMayBeCut) is shared by the agent's entries whose replies differ past the cut (two
- *  queued copies of a prompt, the log reporting the second before the chat draws it), and each
- *  drawn turn is one entry's: such an entry is proven only when every largest assignment of
- *  alike entries (same machine, agent and preview, read or not) to distinct candidate turns
- *  gives it one, that is, when the turns can't be accounted for without it. A separate run of
- *  the prompt, outside the entry's turn window, shares no turn with it and does not compete.
- *  Only the log's loaded pages are known. */
+ *  (PromptLogChat.turns) are read at most once, and the log only when a cut preview needs it. A
+ *  reply herdr kept whole proves itself by any candidate turn: the same preview is the same text.
+ *  A preview herdr may have cut (previewMayBeCut) is shared by the agent's entries whose replies
+ *  differ past the cut (two queued copies of a prompt, the log reporting the second before the
+ *  chat draws it), and each drawn turn is one entry's: such an entry is proven only when every
+ *  largest assignment of alike entries (same machine, agent and preview, read or not) to
+ *  distinct candidate turns gives it one, that is, when the turns can't be accounted for
+ *  without it. A separate run of the prompt, outside the entry's turn window, shares no turn
+ *  with it and does not compete. Only the log's loaded pages are known. */
 class DrawnEvidence {
-  readonly log: readonly PromptLogBatch[];
+  private log: readonly PromptLogBatch[] | null = null;
   private readonly turnsOf = new Map<string, readonly string[]>();
   private alike: Map<string, PromptLogItem[]> | null = null;
-  /** Each alike group's largest assignment size, by group key. */
-  private readonly fullMatching = new Map<string, number>();
+  /** Each alike group's proven entry keys, by group key. */
+  private readonly provenOf = new Map<string, ReadonlySet<string>>();
 
-  constructor(private readonly chat: PromptLogChat, batches: Iterable<PromptLogBatch>, private readonly agents: PromptLogAgents<{ id: string }>) {
-    this.log = [...batches];
-  }
+  constructor(private readonly chat: PromptLogChat, private readonly batches: Iterable<PromptLogBatch>, private readonly agents: PromptLogAgents<{ id: string }>) {}
 
   /** Whether item is a reply of the chat's agent (promptAgent). */
   ofChat(item: PromptLogItem): boolean {
@@ -431,9 +429,9 @@ class DrawnEvidence {
     if (!previewMayBeCut(reply)) return true;
     const key = `${item.machine.alias}\n${reply}`, group = this.alikeGroups().get(key) ?? [item];
     if (group.length < 2) return true;
-    let full = this.fullMatching.get(key);
-    if (full === undefined) this.fullMatching.set(key, full = this.matching(group, ""));
-    return this.matching(group, item.key) < full;
+    let proven = this.provenOf.get(key);
+    if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
+    return proven.has(item.key);
   }
 
   private turns(item: PromptLogItem): readonly string[] {
@@ -445,6 +443,7 @@ class DrawnEvidence {
   /** The chat agent's entries whose previews may be cut, by machine and preview. */
   private alikeGroups(): Map<string, PromptLogItem[]> {
     if (this.alike) return this.alike;
+    this.log ??= [...this.batches];
     const groups = new Map<string, PromptLogItem[]>();
     for (const batch of this.log) for (const entry of batch.entries) {
       if (!entry.reply || !previewMayBeCut(entry.reply)) continue;
@@ -456,9 +455,11 @@ class DrawnEvidence {
     return this.alike = groups;
   }
 
-  /** The size of a largest assignment of group's entries, but the one keyed skip, to distinct
-   *  candidate turns (augmenting paths). */
-  private matching(group: readonly PromptLogItem[], skip: string): number {
+  /** The keys of group's entries every largest assignment to distinct candidate turns gives a
+   *  turn: one largest assignment (augmenting paths), then the entries it leaves without a turn
+   *  hand theirs on along alternating paths (an entry takes a turn its holder then gives up);
+   *  a holder reached that way can be left without one. The rest of the holders are proven. */
+  private provenIn(group: readonly PromptLogItem[]): ReadonlySet<string> {
     const owner = new Map<string, PromptLogItem>();
     const assign = (item: PromptLogItem, seen: Set<string>): boolean => {
       for (const turn of this.turns(item)) {
@@ -469,8 +470,15 @@ class DrawnEvidence {
       }
       return false;
     };
-    let size = 0;
-    for (const item of group) if (item.key !== skip && assign(item, new Set())) size++;
-    return size;
+    for (const item of group) assign(item, new Set());
+    const holders = new Set(Array.from(owner.values(), item => item.key));
+    const spare = group.filter(item => !holders.has(item.key)), reached = new Set(spare.map(item => item.key));
+    for (let i = 0; i < spare.length; i++) {
+      for (const turn of this.turns(spare[i]!)) {
+        const held = owner.get(turn);
+        if (held && !reached.has(held.key)) { reached.add(held.key); spare.push(held); }
+      }
+    }
+    return new Set([...holders].filter(key => !reached.has(key)));
   }
 }

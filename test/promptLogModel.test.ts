@@ -368,7 +368,7 @@ test("replies whose previews herdr cut alike stay unread unless the chat's drawn
   // transcript's grouped rows, and its real matcher (drawnTurns) says which turns each entry
   // could be.
   const T = 1_700_000_000_000, cut = "x".repeat(512);
-  const said = (id: string, ts_ms: number, text: string, kind = "user"): Entry => ({ kind, id, ts_ms, text });
+  const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Partial<Entry> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
   /** The chat over transcript drawing its grouped rows from the one with id first through the
    *  one with id last (all of them by default), as Chat draws a window of them. */
   const chatOver = (transcript: Entry[], first?: string, last?: string): PromptLogChat => {
@@ -395,6 +395,10 @@ test("replies whose previews herdr cut alike stay unread unless the chat's drawn
   const progress = [said("u1", T + 2_000, "fix the build"), said("i1", T + 10_000, `${cut} so far`, "reply"), said("r1", T + 30_000, `${cut} first`, "reply"),
     said("u2", T + 40_000, "fix the build"), said("r2", T + 50_000, `${cut} second`, "reply")];
   expect(marked(chatOver(progress, "u1", "r1"), [a, b])).toEqual([]);
+  // A transcript that lags the log: the turn's last loaded row is progress herdr marks nonfinal,
+  // its answer (a's, other words) not loaded yet. Its preview matching b's proves nothing.
+  const lagging = [said("u1", T + 2_000, "fix the build"), said("p1", T + 10_000, `${cut} so far`, "reply", { final: false })];
+  expect(marked(chatOver(lagging), [reply("a", T, T + 60_000, { state: "read", read: true, reply: "Fixed: two imports." }), b])).toEqual([]);
   // Once both turns are drawn there is a turn for each: both are read.
   const twoTurns = [...oneTurn, said("u2", T + 40_000, "fix the build"), said("r2", T + 50_000, `${cut} second`, "reply")];
   expect(marked(chatOver(twoTurns), [reply("a", T, T + 35_000), b])).toEqual(["|a", "|b"]);
@@ -422,6 +426,11 @@ test("replies whose previews herdr cut alike stay unread unless the chat's drawn
   const copies = Array.from({ length: 40 }, (_, i) => reply(`m${i}`, T + i, T + 120_000));
   expect(new PromptLogAutoRead().next(counting, scope, [batch(local, copies)], chatRows)).toEqual([]);
   expect(reads).toBe(40);
+  // Open on a reply it can't take decides without reading the log.
+  const unread: Iterable<PromptLogBatch> = { [Symbol.iterator]: () => { throw new Error("log read"); } };
+  for (const shown of [{ ...a, state: "read" as const, read: true }, { ...a, state: "working" as const }]) {
+    expect(new PromptLogAutoRead().open(chatOver(oneTurn), scope, { key: "|a", machine: local, entry: shown }, unread, chatRows)).toEqual([]);
+  }
 });
 
 test("read once seen waits for the chat to show the reply: a chat that has not landed marks nothing, and a later one does", () => {
