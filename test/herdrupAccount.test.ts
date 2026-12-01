@@ -180,6 +180,16 @@ test("Try again's late answer for the account before is dropped once another ses
  expect([root.text().includes("Browser B"), root.text().includes("Browser A")]).toEqual([true, false]);
 });
 
+test("a service the desk can't reach keeps the panel with the desk's own words for why", async () => {
+ const { bridge, methods } = browserBridge();
+ methods.accountProviders = async () => { throw new Error("Couldn't reach the account service: no answer in time (check the connection, or a proxy or VPN in the way)."); };
+ methods.accountState = async () => ({ signedIn: false, persistent: true });
+ const panel = new HerdrUpAccountPanel(() => {}, () => new FakeElement("span") as unknown as HTMLElement, bridge);
+ await panel.refresh();
+ expect(panel.problem).toBe("Couldn't reach the account service: no answer in time (check the connection, or a proxy or VPN in the way).");
+ expect((panel.root as unknown as FakeElement).text()).toContain("no answer in time");
+});
+
 test("setReturnProblem stays visible across signed-out refreshes (even transient refresh errors) and clears once signed in", async () => {
  const { bridge, methods, emit } = browserBridge();
  methods.accountState = async () => ({ signedIn: false, persistent: true });

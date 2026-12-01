@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -72,7 +74,10 @@ func (d *Desk) accountState(problem string) AccountState {
 	current, err := d.account.Current()
 	s := AccountState{Persistent: d.accountStore.Persistent(), Problem: problem}
 	if err != nil {
-		s.Problem = accountProblem(err)
+		// The saved session is read from this computer's credential store:
+		// no request is made, so the service is not what failed.
+		log.Printf("account: saved sign-in: %v", err)
+		s.Problem = "Couldn't read the saved sign-in from this computer's credential store."
 		return s
 	}
 	if current != nil {
@@ -86,13 +91,14 @@ func (d *Desk) accountState(problem string) AccountState {
 // on the web now ("apple", "google"; its /v1/health web_sign_in_* flags):
 // the page shows a button for each, and no account row or first-launch
 // sign-in when there are none. A service it can't reach is an error, not
-// none: the account row stays, with the problem.
+// none: the account row stays, with the problem, worded by accountProblem.
 func (d *Desk) AccountProviders(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	live, err := d.account.WebSignInProviders(ctx)
 	if err != nil {
-		return nil, err
+		log.Printf("account: providers: %v", err)
+		return nil, errors.New(accountProblem(err))
 	}
 	out := make([]string, 0, len(live))
 	for _, p := range live {
@@ -199,7 +205,9 @@ func signInEndedProblem(code string) string {
 	return "The sign-in didn't go through. Sign in again."
 }
 
-// accountProblem is an account error in the app's words.
+// accountProblem is an account error in the app's words. One that ended
+// before the service answered says why (unreachableCause): its fix is on
+// this computer or its network, not the service.
 func accountProblem(err error) string {
 	var api *account.APIError
 	switch {
@@ -212,5 +220,38 @@ func accountProblem(err error) string {
 	case errors.As(err, &api):
 		return "The account service is unavailable. Try again later."
 	}
-	return "Couldn't reach the account service."
+	return "Couldn't reach the account service: " + unreachableCause(err) + "."
+}
+
+// unreachableCause is why a request to the account service got no answer,
+// as someone fixing their computer or network reads it; the error's own
+// text when it is none of the known causes.
+func unreachableCause(err error) string {
+	var (
+		netErr   net.Error
+		dns      *net.DNSError
+		unknown  x509.UnknownAuthorityError
+		invalid  x509.CertificateInvalidError
+		hostname x509.HostnameError
+		op       *net.OpError
+	)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout():
+		return "no answer in time (check the connection, or a proxy or VPN in the way)"
+	case errors.As(err, &dns):
+		return "its address didn't resolve (check the connection or DNS)"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return "its certificate isn't valid at this computer's date (check the date and time)"
+	case errors.As(err, &unknown):
+		return "its certificate isn't trusted on this computer (antivirus HTTPS scanning or a proxy can cause this)"
+	case errors.As(err, &hostname):
+		return "the certificate that answered is for another site (a proxy or network filter is in the way)"
+	case errors.As(err, &invalid):
+		return "its certificate was refused"
+	case errors.As(err, &op) && op.Op == "dial":
+		return "the connection was refused or blocked (a firewall, proxy or VPN can cause this)"
+	case errors.As(err, &op):
+		return "the connection was cut (a firewall, proxy or VPN can cause this)"
+	}
+	return err.Error()
 }
