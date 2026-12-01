@@ -10,7 +10,10 @@ describe("@themartianapp/glass integration", () => {
     expect(roundedRectSDF(50, 22, 100, 44, 22)).toBeCloseTo(-22, 6);
     expect(snellMeniscusProfile(1)).toBe(0);
     expect(snellMeniscusProfile(0.2)).toBeGreaterThan(0);
-    const handle = initGlass(undefined);
+    const handle = initGlass(undefined, { bevelPx: 24, refractScale: 0, dispersion: 0 });
+    expect(handle.lens.opts.bevelPx).toBe(24);
+    expect(handle.lens.opts.refractScale).toBe(0);
+    expect(handle.lens.opts.dispersion).toBe(0);
     handle.lens.scan();
     handle.destroy();
   });
@@ -26,11 +29,11 @@ describe("@themartianapp/glass integration", () => {
     const topicsTs = readFileSync(resolve(root, "src/topicsView.ts"), "utf8");
 
     expect(styleCss).toContain('@import "@themartianapp/glass/glass.css";');
-    expect(styleCss).toContain("--glass-base:");
+    expect(styleCss).toContain("--glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));");
     expect(gramCss).not.toMatch(/^\.glass\s*\{/m);
 
     expect(mainTs).toContain('import { initGlass } from "@themartianapp/glass";');
-    expect(mainTs).toContain("initGlass(document)");
+    expect(mainTs).toContain("initGlass(document, { bevelPx: 24, refractScale: 0, dispersion: 0 })");
 
     expect(indexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
     expect(webIndexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');

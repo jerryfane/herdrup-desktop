@@ -27,8 +27,8 @@
   /* The sidebar lists end above the bar: it is their bottom safe-area inset, 62 pt with
      6 pt above and 12 below (HerdrApp.swift 2401, 2843), over the home inset. */
   --tabbar-inset: calc(var(--size-tab-bar) + var(--tabbar-bottom) + 6px);
-  /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass). */
-  --glass-base: color-mix(in srgb, var(--color-on-accent) 10%, var(--color-surface-raised));
+  /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass v0.1.1). */
+  --glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));
   --glass-fill: color-mix(in srgb, var(--color-on-accent) 5%, var(--color-surface-raised));
 }
 

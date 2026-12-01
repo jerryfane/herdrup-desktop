@@ -41,9 +41,8 @@ import { focusedKey, rovingList } from "./listNav";
 import { rosterSkeleton } from "./skeleton";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-// Progressive Rounded-Rect SDF border refraction for `.glass[data-glass-lens]` capsules
-// in Chromium / WebView2; graceful CSS dual-arc bevel + frost in WebKit / Safari.
-initGlass(document);
+// Calibrated @themartianapp/glass v0.1.1 bootstrap (matches owner-tuned smoked glass defaults).
+initGlass(document, { bevelPx: 24, refractScale: 0, dispersion: 0 });
 
 const rowsEl = $("rows");
 const searchField = $("search-field");
