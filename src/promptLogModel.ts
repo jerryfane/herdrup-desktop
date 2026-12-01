@@ -55,7 +55,15 @@ export function classify(entry: Pick<PromptLogListEntry, "state" | "read" | "nee
   return entry.read ? "earlier" : "newReplies";
 }
 
-/** Every machine's entries, guests' left out unless includeGuests, newest first, in sections. */
+/** The agent a prompt went to, across machines: its machine and stable terminal. */
+function agentKey(machine: PromptLogMachine, entry: Pick<PromptLogListEntry, "terminal_id">): string {
+  return `${machine.alias}|${entry.terminal_id}`;
+}
+
+/** Every machine's entries, guests' left out unless includeGuests, newest first, in sections.
+ *  The open sections show one prompt per agent (owner, 2026-12-01: you wait on an agent, not on
+ *  each prompt sent while it worked): the one that needs you if any, else its newest. The
+ *  others come back as replies once the agent answers them. */
 export function buildBoard(batches: Iterable<PromptLogBatch>, includeGuests: boolean): PromptLogBoard {
   const items: PromptLogItem[] = [];
   for (const batch of batches) for (const entry of batch.entries) {
@@ -63,8 +71,18 @@ export function buildBoard(batches: Iterable<PromptLogBatch>, includeGuests: boo
     items.push({ key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry });
   }
   items.sort((a, b) => b.entry.created_unix_ms - a.entry.created_unix_ms || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+  const shown = new Map<string, PromptLogItem>();
+  for (const item of items) {
+    if (!isOpen(item.entry)) continue;
+    const agent = agentKey(item.machine, item.entry);
+    const current = shown.get(agent);
+    if (!current || item.entry.needs_you && !current.entry.needs_you) shown.set(agent, item);
+  }
   const board: PromptLogBoard = { needsYou: [], working: [], newReplies: [], earlier: [] };
-  for (const item of items) board[classify(item.entry)].push(item);
+  for (const item of items) {
+    if (isOpen(item.entry) && shown.get(agentKey(item.machine, item.entry)) !== item) continue;
+    board[classify(item.entry)].push(item);
+  }
   return board;
 }
 
@@ -85,11 +103,11 @@ export function promptLogView(batches: Map<string, PromptLogBatch>, includeGuest
 }
 
 /** One machine's unread replies (herdr's count when it was read with the guest filter shown, else,
- *  until the read the filter's change asks for, those among the entries) and its prompts shown
+ *  until the read the filter's change asks for, those among the entries) and its agents shown
  *  needing the owner. herdr counts no needs-you, so those come from the entries read. */
 function batchCount(batch: PromptLogBatch, includeGuests: boolean): number {
   const shown = batch.entries.filter(entry => includeGuests || entry.author !== "guest");
-  const needsYou = shown.filter(entry => classify(entry) === "needsYou").length;
+  const needsYou = new Set(shown.filter(entry => classify(entry) === "needsYou").map(entry => entry.terminal_id)).size;
   if (batch.guests === includeGuests) return batch.unread + needsYou;
   return needsYou + shown.filter(canMarkRead).length;
 }

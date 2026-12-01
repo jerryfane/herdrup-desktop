@@ -39,7 +39,7 @@ test("the board merges machines newest first, guests only when included, and cou
 });
 
 test("the view builds the board and its count together: unread replies and prompts needing you, not working ones", () => {
-  const batches = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "n", needs_you: true }), entry({ id: "g", author: "guest", state: "replied" })], { open: 2, unread: 0 })]]);
+  const batches = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "n", needs_you: true, terminal_id: "t2" }), entry({ id: "g", author: "guest", state: "replied" })], { open: 2, unread: 0 })]]);
   const owner = promptLogView(batches, false);
   expect(owner.board.working.map(i => i.key)).toEqual(["|a"]);
   expect([owner.count, owner.older]).toEqual([1, false]);
@@ -49,6 +49,29 @@ test("the view builds the board and its count together: unread replies and promp
   // Only working prompts: no badge.
   const working = new Map([["", batch(local, [entry({ id: "a" }), entry({ id: "q", state: "queued" })], { open: 2, unread: 0 })]]);
   expect(badgeText(promptLogView(working, false).count)).toBe("");
+});
+
+test("the open sections show one prompt per agent: the one needing you, else the newest", () => {
+  const batches = new Map([
+    ["", batch(local, [
+      entry({ id: "a1", created_unix_ms: 1, state: "working" }),
+      entry({ id: "a2", created_unix_ms: 2, state: "queued" }),
+      entry({ id: "a3", created_unix_ms: 3, state: "queued" }),
+      entry({ id: "b1", created_unix_ms: 4, terminal_id: "t2", state: "working", needs_you: true }),
+      entry({ id: "b2", created_unix_ms: 5, terminal_id: "t2", state: "queued", needs_you: true }),
+      entry({ id: "c1", created_unix_ms: 7, terminal_id: "t3", state: "working", needs_you: true }),
+      entry({ id: "c2", created_unix_ms: 8, terminal_id: "t3", state: "queued" }),
+      entry({ id: "old", created_unix_ms: 0, state: "replied" }),
+    ], { open: 5, unread: 1 })],
+    // The same terminal id on another machine is another agent.
+    ["pi", batch(pi, [entry({ id: "p1", created_unix_ms: 6, state: "queued" })], { open: 1, unread: 0 })],
+  ]);
+  const view = promptLogView(batches, false);
+  expect(view.board.working.map(i => i.key)).toEqual(["pi|p1", "|a3"]);
+  expect(view.board.needsYou.map(i => i.key)).toEqual(["|c1", "|b2"]);
+  expect(view.board.newReplies.map(i => i.key)).toEqual(["|old"]);
+  // Each agent needing you counts once, beside the unread reply.
+  expect(view.count).toBe(3);
 });
 
 test("the count is herdr's unread replies over the whole log, a reply past the pages read included", () => {
