@@ -77,6 +77,14 @@ type HealthError struct {
 
 func (e *HealthError) Error() string { return "account service health: " + e.Text }
 
+// UnexpectedResponseError is a complete /v1/health answer that is not the
+// service's health (an empty body, a sign-in page, a filter's notice): the
+// request was answered, by something else.
+type UnexpectedResponseError struct{ Err error }
+
+func (e *UnexpectedResponseError) Error() string { return "account service health: " + e.Err.Error() }
+func (e *UnexpectedResponseError) Unwrap() error { return e.Err }
+
 // StoreError is a failure of this computer's credential store (Store),
 // which keeps the session: no request to the service was involved.
 type StoreError struct{ Err error }
@@ -246,11 +254,17 @@ func (c *Client) healthFeatures(ctx context.Context) ([]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, &HealthError{Status: resp.StatusCode, Text: resp.Status}
 	}
+	// The body is read whole first: a failure reading it is the
+	// connection's, one decoding what arrived is the answer's.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if err != nil {
+		return nil, err
+	}
 	var health struct {
 		Features []string `json:"features"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&health); err != nil {
-		return nil, fmt.Errorf("account service health: %w", err)
+	if err := json.Unmarshal(body, &health); err != nil {
+		return nil, &UnexpectedResponseError{Err: err}
 	}
 	return health.Features, nil
 }

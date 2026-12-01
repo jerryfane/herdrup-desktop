@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -212,10 +211,10 @@ func signInEndedProblem(code string) string {
 // (unreachableCause): its fix is on this computer or its network.
 func accountProblem(err error) string {
 	var (
-		api    *account.APIError
-		health *account.HealthError
-		store  *account.StoreError
-		syntax *json.SyntaxError
+		api        *account.APIError
+		health     *account.HealthError
+		store      *account.StoreError
+		unexpected *account.UnexpectedResponseError
 	)
 	switch {
 	case errors.As(err, &store):
@@ -230,7 +229,7 @@ func accountProblem(err error) string {
 		return "The account service is unavailable. Try again later."
 	case errors.As(err, &health):
 		return fmt.Sprintf("The account service is unavailable (it answered %d). Try again later.", health.Status)
-	case errors.As(err, &syntax):
+	case errors.As(err, &unexpected):
 		return "Something other than the account service answered (a sign-in page, proxy or network filter can cause this)."
 	}
 	return "Couldn't reach the account service: " + unreachableCause(err) + "."

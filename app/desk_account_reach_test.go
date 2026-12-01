@@ -85,12 +85,17 @@ func TestAccountProvidersSayWhyTheServiceIsUnreachable(t *testing.T) {
 	if err := providers(unavailable.URL, context.Background()); err == nil || err.Error() != "The account service is unavailable (it answered 503). Try again later." {
 		t.Fatalf("503: %v", err)
 	}
-	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("<html>Sign in to the hotel Wi-Fi</html>"))
-	}))
-	defer portal.Close()
-	if err := providers(portal.URL, context.Background()); err == nil || !strings.Contains(err.Error(), "Something other than the account service answered") {
-		t.Fatalf("portal: %v", err)
+	// Complete 200 answers that aren't the service's health: a sign-in
+	// page, an empty or blank body, the wrong JSON.
+	for _, body := range []string{"<html>Sign in to the hotel Wi-Fi</html>", "", "  \n", "[1, 2]"} {
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		err := providers(other.URL, context.Background())
+		other.Close()
+		if err == nil || !strings.Contains(err.Error(), "Something other than the account service answered") {
+			t.Fatalf("200 %q: %v", body, err)
+		}
 	}
 
 	// The same service, reachable: no problem.
