@@ -24,13 +24,21 @@ import { formField } from "./formField";
 // activation selects while a confirmation or sheet is open. The openings made so far end (even one
 // still waiting on a lookup, with no dialog mounted yet); the dialogs showing close.
 export function closeAgentActionDialogs(): void {
-  switchNoticeGeneration++;
-  bannerShown?.dismiss();
-  scheduledToast = null;
   endSheetOpenings();
   for (const dialog of document.body.querySelectorAll<HTMLDialogElement>("dialog")) {
     if (["agent-sheet", "agent-action-dialog", "agent-action-confirm"].some(cls => dialog.classList.contains(cls))) dialog.close();
   }
+}
+
+/** The connection or session the agent actions were asked on ended: the dialogs close
+ *  (closeAgentActionDialogs), a Topics switch's notice goes, and its result, still on the way,
+ *  shows nothing. Opening another agent on the same connection and session ends none of the
+ *  switch's notices (closeAgentActionDialogs alone). */
+export function endAgentActionScope(): void {
+  closeAgentActionDialogs();
+  switchNoticeGeneration++;
+  bannerShown?.dismiss();
+  scheduledToast = null;
 }
 
 function confirmActionAlert(title: string, message: string, verb: string): Promise<boolean> {
@@ -183,10 +191,13 @@ function showSwitchStatus(status: SwitchStatus) {
   });
 }
 
-/** A roster update can remove the agent while its scheduled notice is visible. */
+/** A roster update can remove the agent while its scheduled notice is visible. A notice already
+ *  gone (timed out or dismissed) is forgotten without looking the row up. */
 export function expireSwitchToast(): void {
-  if (scheduledToast !== null && !deps.row(scheduledToast.paneID)) {
-    bannerShown?.dismiss();
+  if (scheduledToast === null) return;
+  if (!bannerShown?.element.isConnected) { scheduledToast = null; return; }
+  if (!deps.row(scheduledToast.paneID)) {
+    bannerShown.dismiss();
     scheduledToast = null;
   }
 }

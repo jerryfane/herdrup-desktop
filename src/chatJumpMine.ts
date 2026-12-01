@@ -34,31 +34,41 @@ export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | 
  *  completion, and herdr's preview of its turn's reply. */
 export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "replied_unix_ms">;
 
-/** Whether the chat draws the reply to a logged prompt, for marking it read unasked. The
- *  transcript carries no prompt log id, and the log and the transcript refresh apart, so no
- *  match of prompts alone proves which turn is the entry's (a repeated prompt, two queued with
- *  the same words, a log newer than the transcript). What proves the owner saw the reply is its
- *  content: herdr's preview of the entry's reply (PromptLogListEntry.reply, the turn's final
- *  message, trimmed and cut at 512 bytes) is the preview of a reply row the chat draws
- *  (`drawn`, entry ids: Chat draws a window of the loaded rows, chatWindow.ts), in a turn whose
- *  prompt could be the entry's (Open's bounds, and started by the entry's recorded completion).
- *  Turns are read from every loaded entry, drawn or not; one ends at the next turn start
- *  (TURN_START_KINDS, as groupTranscript groups turns) or an explicit turn end. An entry without
- *  a preview (stopped, or an agent that reports none) is never marked unasked. Prompt history
- *  marks a reply read only once the chat shows it (interaction.ts shownChat). */
-export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt, drawn: ReadonlySet<string>): boolean {
-  const preview = prompt.reply ?? "";
-  if (!preview) return false;
+/** The turns the chat draws that could be a logged prompt's, by the id of the entry that starts
+ *  each, for marking its reply read unasked. The transcript carries no prompt log id, and the log
+ *  and the transcript refresh apart, so no match of prompts alone proves which turn is the
+ *  entry's (a repeated prompt, two queued with the same words, a log newer than the transcript).
+ *  What proves the owner saw the reply is its content: herdr's preview of the entry's reply
+ *  (PromptLogListEntry.reply, the turn's final message, trimmed and cut at 512 bytes) is the
+ *  preview of the turn's last reply row, and the chat draws that row (`drawn`, entry ids: Chat
+ *  draws a window of the loaded rows, chatWindow.ts), in a turn whose prompt could be the
+ *  entry's (Open's bounds, and started by the entry's recorded completion). An earlier reply of
+ *  the turn proves nothing: it is not the message herdr previewed; nor does a last loaded row
+ *  herdr marks `final: false` (progress, the turn's answer not loaded yet). Turns are read from every
+ *  loaded entry, drawn or not; one ends at the next turn start (TURN_START_KINDS, as
+ *  groupTranscript groups turns) or an explicit turn end. An entry without a preview (stopped, or
+ *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
+ *  draws its turn (interaction.ts shownChat), and only when no alike entry could own that turn
+ *  instead (promptLogModel DrawnEvidence). */
+export function drawnTurns(entries: readonly Entry[], prompt: ReadablePrompt, drawn: ReadonlySet<string>): string[] {
+  const preview = prompt.reply ?? "", turns: string[] = [];
+  if (!preview) return turns;
   const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
-  let inTurn = false;
+  let turn = "", last: Entry | null = null;
+  const settle = () => {
+    if (turn && last && last.final !== false && drawn.has(last.id) && replyPreview(last.text ?? "") === preview) turns.push(turn);
+  };
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
-      inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
-    } else if (inTurn && entry.kind === "reply" && drawn.has(entry.id) && replyPreview(entry.text ?? "") === preview) {
-      return true;
+      settle();
+      turn = entry.ts_ms <= completed && couldBe(bounds, entry) ? entry.id : "";
+      last = null;
+    } else if (turn && entry.kind === "reply") {
+      last = entry;
     }
   }
-  return false;
+  settle();
+  return turns;
 }
 
 /** The bytes herdr keeps of a reply (prompt_log.rs MAX_REPLY_BYTES). */
@@ -80,14 +90,30 @@ export function replyPreview(reply: string): string {
   while (end > start && RUST_WHITESPACE.has(reply.charCodeAt(end - 1))) end--;
   let at = start, bytes = 0;
   while (at < end) {
-    const code = reply.codePointAt(at)!;
-    // A lone surrogate, which a Rust string can't hold, counts as the U+FFFD it encodes to.
-    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    const code = reply.codePointAt(at)!, size = utf8Size(code);
     if (bytes + size > MAX_REPLY_BYTES) break;
     bytes += size;
     at += code < 0x10000 ? 1 : 2;
   }
   return reply.slice(start, at);
+}
+
+/** Whether herdr may have cut a reply to reach this preview: within a char (4 bytes) of
+ *  MAX_REPLY_BYTES. Two replies with such a preview may differ past it. */
+export function previewMayBeCut(preview: string): boolean {
+  let bytes = 0;
+  for (let at = 0; at < preview.length;) {
+    const code = preview.codePointAt(at)!;
+    bytes += utf8Size(code);
+    at += code < 0x10000 ? 1 : 2;
+  }
+  return bytes > MAX_REPLY_BYTES - 4;
+}
+
+/** A code point's UTF-8 length; a lone surrogate, which a Rust string can't hold, counts as the
+ *  U+FFFD it encodes to. */
+function utf8Size(code: number): number {
+  return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
 }
 
 /** text with every whitespace run collapsed to one space and the ends trimmed, as herdr compares

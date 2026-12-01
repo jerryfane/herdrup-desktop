@@ -179,3 +179,21 @@ test("a submenu with no room on either side opens only when chosen, in place of 
   expect(menu.open).toBe(true);
  } finally { menu.close(); restore(); }
 });
+
+test("a submenu opened in place of its menu by a click takes focus on its Back item", () => {
+ const { doc, key, restore } = page();
+ (globalThis as Record<string, unknown>).innerWidth = 150;
+ const menu = openMenu([{ label: "Move to folder", sub: [{ label: "Folder 1" }] }]);
+ try {
+  const root = doc.body.children.find(child => child.className === "ui-menu")!;
+  const item = root.children[0]!;
+  root.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 });
+  item.dispatchEvent(new Event("click"));
+  const sub = doc.body.children.find(child => child.className === "ui-menu ui-submenu")!;
+  expect(root.style.display).toBe("none");
+  expect(doc.activeElement).toBe(sub.children[0]);
+  key("Enter");
+  expect(root.style.display).toBe("");
+  expect(doc.activeElement).toBe(item);
+ } finally { menu.close(); restore(); }
+});

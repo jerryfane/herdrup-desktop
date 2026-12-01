@@ -316,7 +316,7 @@ export function liveWorkSteps(work: WorkRow, liveChat: boolean): Entry[] {
 }
 
 /** The entries that start a new turn: a prompt, a handover from the Inbox or a topic (relay), a
- *  compaction (summary). Prompt history's auto-read ends a prompt's turn at one too (replyShown). */
+ *  compaction (summary). Prompt history's auto-read ends a prompt's turn at one too (drawnTurns). */
 export const TURN_START_KINDS: ReadonlySet<string> = new Set(["user", "relay", "summary"]);
 
 // TranscriptGrouping.turns: consecutive thoughts/steps form one run. A turn start
