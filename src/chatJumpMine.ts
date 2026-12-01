@@ -30,28 +30,40 @@ export const PROMPT_STAMP_SLOP_MS = 60_000;
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
+/** What prompt history's auto-read checks a logged prompt by: Open's fields, its recorded
+ *  completion, and herdr's preview of its turn's reply. */
+export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "replied_unix_ms">;
+
 /** Whether the loaded transcript shows the reply to a logged prompt, for marking it read
- *  unasked. Unlike Open's best-effort pick (promptSpot) this proves identity or says no:
- *  - every user entry the log entry could be, under its own bounds, is considered: a terminal
- *    prompt's within PROMPT_STAMP_SLOP_MS of its creation either way, a chat prompt's any time
- *    from its creation on (it may wait queued). More than one (a repeated prompt, two queued
- *    with the same words) leaves it unread; so does history not loaded back to its bounds;
- *  - a non-empty reply must follow that entry within its turn, which ends at the next turn
- *    start (TURN_START_KINDS, as groupTranscript groups turns) or at an explicit turn end, so a
- *    later turn's reply is never this one's.
- *  Prompt history marks a reply read only once the chat shows it (interaction.ts shownChat). */
-export function replyShown(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): boolean {
-  const bounds = promptBounds(prompt);
-  if (spotIn(entries, bounds, hasOlder).kind !== "found") return false;
-  const latest = prompt.via === "terminal" ? bounds.created + PROMPT_STAMP_SLOP_MS : Infinity;
-  const plausible = entries.filter(entry => entry.ts_ms <= latest && couldBe(bounds, entry));
-  if (plausible.length !== 1) return false;
-  for (let i = entries.indexOf(plausible[0]!) + 1; i < entries.length; i++) {
-    const entry = entries[i]!;
-    if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") return false;
-    if (entry.kind === "reply" && (entry.text ?? "").trim() !== "") return true;
+ *  unasked. The transcript carries no prompt log id, and the log and the transcript refresh
+ *  apart, so no match of prompts alone proves which turn is the entry's (a repeated prompt, two
+ *  queued with the same words, a log newer than the transcript). What proves the owner saw the
+ *  reply is its content: herdr's preview of the entry's reply (PromptLogListEntry.reply, the
+ *  turn's final message, cut at 512 bytes) begins a rendered reply, in a turn whose prompt could
+ *  be the entry's (Open's bounds, and started by the entry's recorded completion). The turn
+ *  ends at the next turn start (TURN_START_KINDS, as groupTranscript groups turns) or an
+ *  explicit turn end. An entry without a preview (stopped, or an agent that reports none)
+ *  is never marked unasked. Prompt history marks a reply read only once the chat shows it
+ *  (interaction.ts shownChat). */
+export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): boolean {
+  const preview = collapse(prompt.reply ?? "");
+  if (!preview) return false;
+  const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
+  let inTurn = false;
+  for (const entry of entries) {
+    if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
+      inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
+    } else if (inTurn && entry.kind === "reply" && collapse(entry.text ?? "").startsWith(preview)) {
+      return true;
+    }
   }
   return false;
+}
+
+/** text with every whitespace run collapsed to one space and the ends trimmed, as herdr compares
+ *  prompts (prompt_log.rs collapse_whitespace). */
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
@@ -63,7 +75,7 @@ function promptBounds(prompt: LoggedPrompt): PromptBounds {
   const created = prompt.created_unix_ms;
   return {
     created, from: prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created,
-    text: (prompt.text ?? "").replace(/\s+/g, " ").trim(), truncated: !!prompt.text_truncated,
+    text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated,
     other: prompt.author === "guest" ? "owner" : "guest",
   };
 }
@@ -74,7 +86,7 @@ function promptBounds(prompt: LoggedPrompt): PromptBounds {
 function couldBe(bounds: PromptBounds, entry: Entry): boolean {
   if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === bounds.other || entry.ts_ms < bounds.from) return false;
   if (!bounds.text) return Math.abs(entry.ts_ms - bounds.created) <= PROMPT_STAMP_SLOP_MS;
-  const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
+  const said = collapse(entry.text ?? "");
   return bounds.truncated ? said.startsWith(bounds.text) : said === bounds.text;
 }
 

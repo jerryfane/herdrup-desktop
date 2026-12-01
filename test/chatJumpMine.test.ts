@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyShown, type LoggedPrompt, type PromptChat } from "../src/chatJumpMine";
+import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyShown, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
 import type { Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -227,42 +227,60 @@ test("the chat leaving ends the search after the page it waited on", async () =>
   expect([chat.shown.length, chat.tails]).toEqual([0, 0]);
 });
 
-test("a logged reply shows only when its own prompt's turn is loaded with a reply in it", () => {
-  const later = [said("next", T + 60_000, "and the docs"), said("r-next", T + 90_000, "docs done", "reply")];
-  // The prompt's turn is on an unloaded older page: a later turn's reply is not its reply.
-  expect(replyShown(later, logged("run the tests"), true)).toBe(false);
-  expect(replyShown(later, logged("run the tests"), false)).toBe(false);
-  const own = [said("it", T + 2_000, "run the tests"), said("r-it", T + 30_000, "done", "reply"), ...later];
-  expect(replyShown(own, logged("run the tests"), false)).toBe(true);
-  // Its turn is loaded but unanswered (empty reply text, then the next prompt): still not shown.
-  const unanswered = [said("it", T + 2_000, "run the tests"), said("r-empty", T + 3_000, " ", "reply"), ...later];
-  expect(replyShown(unanswered, logged("run the tests"), false)).toBe(false);
+// Prompt history's auto-read: a logged reply is shown once herdr's preview of it begins a
+// rendered reply in a turn whose prompt could be the entry's.
+const done = (text: string | undefined, reply: string | undefined, extra: Partial<ReadablePrompt> = {}): ReadablePrompt =>
+  ({ ...logged(text), reply, replied_unix_ms: T + 60_000, ...extra });
+
+test("a logged reply shows once its preview begins a rendered reply in its prompt's turn", () => {
+  const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All  green:\n12 passed, 0 failed.", "reply")];
+  expect(replyShown(entries, done("run the tests", "All green: 12 passed, 0 failed."))).toBe(true);
+  // herdr cuts the preview at 512 bytes: a prefix still proves it.
+  expect(replyShown(entries, done("run the tests", "All green: 12 pa"))).toBe(true);
+  // No preview (stopped, or an agent that reports none), or another reply's words: not shown.
+  expect(replyShown(entries, done("run the tests", undefined))).toBe(false);
+  expect(replyShown(entries, done("run the tests", "Two tests failed."))).toBe(false);
+  // The transcript still loading the turn's reply shows nothing yet.
+  expect(replyShown(entries.slice(0, 1), done("run the tests", "All green: 12 passed, 0 failed."))).toBe(false);
 });
 
-test("auto-read leaves a stopped prompt unread when the next topic handover gets the answer", () => {
+test("a reply after a handover, compaction or turn end is not the prompt's", () => {
+  for (const boundary of [
+    said("relay", T + 20_000, "from the topic", "relay", { direction: "to_inbox" }),
+    said("summary", T + 20_000, "compacted", "summary"),
+    said("stop", T + 20_000, "", "turn_end", { status: "stopped" }),
+  ]) {
+    const entries = [said("it", T + 2_000, "run the tests"), boundary, said("r", T + 25_000, "done", "reply")];
+    expect(replyShown(entries, done("run the tests", "done")), boundary.kind).toBe(false);
+  }
+});
+
+test("a log newer than the transcript marks nothing the transcript doesn't show", () => {
+  // Two prompts queued with the same words. The transcript holds only the first answer; the log
+  // already reports the second finished (stopped: no preview), or answered in other words.
+  const entries = [said("first", T + 1_000, "run the tests"), said("r1", T + 30_000, "All green.", "reply")];
+  const second = { created_unix_ms: T + 500, replied_unix_ms: T + 63_000 };
+  expect(replyShown(entries, done("run the tests", undefined, second))).toBe(false);
+  expect(replyShown(entries, done("run the tests", "Two tests failed.", second))).toBe(false);
+  // A repeated terminal prompt borrows nothing either: the preview is its own run's.
+  const terminal = [said("one", T - 45_000, "cargo test"), said("r", T - 40_000, "ok", "reply"), said("two", T + 20_000, "cargo test")];
+  expect(replyShown(terminal, { ...typed("cargo test"), reply: "3 failed", replied_unix_ms: T + 30_000 })).toBe(false);
+});
+
+test("a repeat that starts after the entry finished leaves its seen reply readable", () => {
   const entries = [
-    said("it", T + 2_000, "run the tests"), said("stop", T + 3_000, "", "turn_end", { status: "stopped" }),
-    said("relay", T + 20_000, "from the topic", "relay", { direction: "to_inbox" }), said("r", T + 25_000, "done", "reply"),
+    said("first", T + 1_000, "run the tests"), said("r1", T + 20_000, "All green.", "reply"),
+    said("again", T + 240_000, "run the tests"), said("r2", T + 250_000, "Two tests failed.", "reply"),
   ];
-  expect(replyShown(entries, logged("run the tests"), false)).toBe(false);
-  // Without the turn end, the handover still starts a new turn.
-  expect(replyShown(entries.filter(entry => entry.id !== "stop"), logged("run the tests"), false)).toBe(false);
+  expect(replyShown(entries, done("run the tests", "All green.", { replied_unix_ms: T + 30_000 }))).toBe(true);
+  // A turn started after the entry finished is never its turn, even with matching words.
+  expect(replyShown(entries, done("run the tests", "Two tests failed.", { replied_unix_ms: T + 30_000 }))).toBe(false);
 });
 
-test("auto-read leaves a repeated terminal prompt unread rather than borrow the first run's reply", () => {
-  const entries = [
-    said("one", T - 20_000, "cargo test"), said("r1", T - 10_000, "ok", "reply"),
-    said("two", T + 10_000, "cargo test"),
-  ];
-  expect(replyShown(entries, typed("cargo test"), false)).toBe(false);
-  expect(replyShown(entries, typed("cargo test", { created_unix_ms: T + 10_000 }), false)).toBe(false);
-  // Alone in its window, the same prompt with its own reply shows.
-  expect(replyShown(entries.slice(0, 2), typed("cargo test"), false)).toBe(true);
-});
-
-// Seeded property pass: auto-read never marks a prompt whose own turn has no reply (or isn't loaded).
-test("auto-read only ever proves a prompt's own turn answered, over 400 seeded transcripts", () => {
-  let seed = 0x2765;
+// Seeded property pass: auto-read marks a prompt only when its own reply's words are on screen
+// in a turn of its prompt's words started by its completion.
+test("auto-read only marks a reply whose content the chat shows, over 400 seeded transcripts", () => {
+  let seed = 0x2768;
   // mulberry32: every bit of the 32-bit state mixes into each draw.
   const rand = (n: number) => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -270,63 +288,49 @@ test("auto-read only ever proves a prompt's own turn answered, over 400 seeded t
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) % n;
   };
-  const words = ["run the tests", "fix it", "go"];
+  const words = ["run the tests", "fix it", "go"], answers = ["ok", "done", "All green."];
   let shown = 0;
   for (let round = 0; round < 400; round++) {
-    const entries: Entry[] = [], prompts: { logged: LoggedPrompt; id: string; answered: boolean }[] = [];
-    let ts = T, n = 0, open: { logged: LoggedPrompt; id: string; answered: boolean } | null = null;
+    const entries: Entry[] = [], prompts: ReadablePrompt[] = [];
+    let ts = T, n = 0;
     for (let turn = 0; turn < 1 + rand(8); turn++) {
       ts += 1_000 + rand(120_000);
-      const kind = ["user", "user", "user", "relay", "summary"][rand(5)]!, id = `e${n++}`;
-      const text = words[rand(words.length)]!;
-      entries.push(said(id, ts, kind === "user" ? text : "handover", kind));
-      open = null;
-      if (kind === "user") {
-        const terminal = rand(2) === 0;
-        // Terminal logs land anywhere in the slop either way; a chat prompt is logged as sent and may
-        // wait queued for minutes, behind earlier prompts with the same words.
-        const logged: LoggedPrompt = terminal
-          ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: ts - 59_000 + rand(118_000), via: "terminal", author: "owner" }
-          : { text, created_unix_ms: ts - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
-        open = { logged, id, answered: false };
-        prompts.push(open);
-      }
+      const kind = ["user", "user", "user", "relay", "summary"][rand(5)]!, text = words[rand(words.length)]!;
+      entries.push(said(`e${n++}`, ts, kind === "user" ? text : "handover", kind));
+      const start = ts;
       if (rand(2)) entries.push(said(`e${n++}`, ts += 500, "step", "step"));
+      let reply: string | undefined;
       if (rand(5) === 0) entries.push(said(`e${n++}`, ts += 500, "", "turn_end", { status: "stopped" }));
       else if (rand(4)) {
-        const blank = rand(4) === 0;
-        entries.push(said(`e${n++}`, ts += 500, blank ? " " : "answer", "reply"));
-        if (open && !blank) open.answered = true;
+        reply = rand(2) ? answers[rand(answers.length)]! : `answer ${round}.${turn}`;
+        entries.push(said(`e${n++}`, ts += 500, reply, "reply"));
       }
+      if (kind !== "user") continue;
+      // Terminal logs land anywhere in the slop either way; a chat prompt is logged as sent and may
+      // wait queued for minutes, behind earlier prompts with the same words.
+      const terminal = rand(2) === 0;
+      const base: LoggedPrompt = terminal
+        ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner" }
+        : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
+      const preview = reply && rand(4) === 0 ? reply.slice(0, 1 + rand(reply.length)) : reply;
+      prompts.push({ ...base, reply: preview, replied_unix_ms: ts + rand(3_000) });
     }
-    // A never-sent chat prompt with an old prompt's words.
-    prompts.push({ logged: { text: words[0], created_unix_ms: ts + 1_000, via: "chat", author: "owner" }, id: "none", answered: false });
-    const start = rand(entries.length), loaded = entries.slice(start), hasOlder = start > 0;
+    const loaded = entries.slice(rand(entries.length));
     for (const prompt of prompts) {
-      if (!replyShown(loaded, prompt.logged, hasOlder)) continue;
+      if (!replyShown(loaded, prompt)) continue;
       shown++;
-      const context = JSON.stringify({ round, prompt, loaded: loaded.map(entry => [entry.id, entry.kind, entry.ts_ms, entry.text]) });
-      expect(prompt.answered, context).toBe(true);
-      expect(loaded.some(entry => entry.id === prompt.id), context).toBe(true);
+      // The proof: a rendered reply beginning with the preview, after a prompt with the entry's words
+      // (or, textless, stamped within the slop) that started by the entry's completion, same turn.
+      let start: Entry | null = null, proven = false;
+      for (const entry of loaded) {
+        if (["user", "relay", "summary", "turn_end"].includes(entry.kind)) start = entry;
+        else if (entry.kind === "reply" && start?.kind === "user" && start.ts_ms <= prompt.replied_unix_ms!
+          && (prompt.text ? start.text === prompt.text : Math.abs(start.ts_ms - prompt.created_unix_ms) <= PROMPT_STAMP_SLOP_MS)
+          && (entry.text ?? "").startsWith(prompt.reply!)) proven = true;
+      }
+      expect(proven, JSON.stringify({ round, prompt, loaded: loaded.map(entry => [entry.id, entry.kind, entry.ts_ms, entry.text]) })).toBe(true);
     }
   }
   // The pass proves something only if answered prompts do get marked.
   expect(shown).toBeGreaterThan(50);
-});
-
-test("auto-read leaves ambiguous prompts unread under the log entry's own bounds, not 60 s after the first match", () => {
-  // A terminal log at T: identical prompts at T-45 s (answered) and T+20 s (stopped) both fit it.
-  const terminal = [
-    said("first", T - 45_000, "cargo test"), said("r1", T - 40_000, "ok", "reply"),
-    said("second", T + 20_000, "cargo test"), said("stop", T + 21_000, "", "turn_end", { status: "stopped" }),
-  ];
-  expect(replyShown(terminal, typed("cargo test"), false)).toBe(false);
-  // Two chat prompts queued with the same words: the first runs at T+1 s and answers, the second
-  // at T+62 s and stops. The second's log entry could be either.
-  const queued = [
-    said("first", T + 1_000, "run the tests"), said("r1", T + 30_000, "done", "reply"),
-    said("second", T + 62_000, "run the tests"), said("stop", T + 63_000, "", "turn_end", { status: "stopped" }),
-  ];
-  expect(replyShown(queued, logged("run the tests", { created_unix_ms: T + 500 }), false)).toBe(false);
-  expect(replyShown(queued, logged("run the tests"), false)).toBe(false);
 });
