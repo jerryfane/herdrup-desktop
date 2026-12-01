@@ -343,10 +343,10 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */
 export interface PromptLogChat {
   machineID: string; session: string; paneID: string;
-  /** The reply rows the chat draws that could be this logged reply, by transcript entry id
-   *  (chatJumpMine drawnReplies); a chat that has not landed (still loading, timed out, failed)
-   *  draws none, so its replies stay unread. */
-  replies: (entry: PromptLogListEntry) => readonly string[];
+  /** The turns the chat draws that could be this logged reply's, by the id of the entry that
+   *  starts each (chatJumpMine drawnTurns); a chat that has not landed (still loading, timed
+   *  out, failed) draws none, so its replies stay unread. */
+  turns: (entry: PromptLogListEntry) => readonly string[];
 }
 
 /** Read once seen: the finished replies of the agent whose chat the owner sees are marked read
@@ -364,11 +364,11 @@ export class PromptLogAutoRead {
   next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
     if (!shown) return [];
-    const log = [...batches];
+    const evidence = new DrawnEvidence(shown, batches, agents);
     const items: PromptLogItem[] = [];
-    for (const batch of log) for (const entry of batch.entries) {
+    for (const batch of evidence.log) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (this.takes(item, shown, agents, log)) items.push(item);
+      if (this.takes(item, evidence)) items.push(item);
     }
     return items;
   }
@@ -377,7 +377,7 @@ export class PromptLogAutoRead {
    *  it is a reply of that chat's agent not yet sent. batches: the log as shown. */
   open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
-    return shown && this.takes(item, shown, agents, batches) ? [item] : [];
+    return shown && this.takes(item, new DrawnEvidence(shown, batches, agents)) ? [item] : [];
   }
 
   /** chat when it is on scope's board (null otherwise); another chat starts over. */
@@ -389,40 +389,88 @@ export class PromptLogAutoRead {
     return shown;
   }
 
-  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that the
-   *  chat draws (PromptLogChat.replies) and that no other entry of log could be told apart from
-   *  there (cutAlike). */
-  private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>, log: Iterable<PromptLogBatch>): boolean {
-    if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== chat.paneID) return false;
-    const rows = chat.replies(item.entry);
-    if (!rows.length || cutAlike(item, rows, chat, log, agents)) return false;
+  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, whose turn
+   *  the chat provably draws (DrawnEvidence). */
+  private takes(item: PromptLogItem, evidence: DrawnEvidence): boolean {
+    if (!canMarkRead(item.entry) || this.sent.has(item.key) || !evidence.ofChat(item)) return false;
+    if (!evidence.proves(item)) return false;
     this.sent.add(item.key);
     return true;
   }
 }
 
-/** Whether the reply rows the chat draws for item (rows) could all be other entries' instead:
- *  herdr may have cut item's reply preview (previewMayBeCut), so entries of the same agent with
- *  the same preview may differ past the cut, and a drawn row with that preview proves neither
- *  read (two queued copies of a prompt, the log reporting the second before the chat draws it).
- *  An entry competes only when the transcript matcher puts it on one of item's rows (a separate
- *  run of the prompt, outside item's turn window, does not), read or not; item stays unread when
- *  it and its competitors have fewer distinct drawn rows than entries, so some of them must lack
- *  a drawn reply. Only the log's loaded pages are known. */
-function cutAlike(item: PromptLogItem, rows: readonly string[], chat: PromptLogChat, log: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): boolean {
-  const { machine, entry } = item;
-  if (!entry.reply || !previewMayBeCut(entry.reply)) return false;
-  const union = new Set(rows);
-  let entries = 1;
-  for (const batch of log) {
-    if (batch.machine.alias !== machine.alias) continue;
-    for (const other of batch.entries) {
-      if (other.id === entry.id || other.reply !== entry.reply || promptAgent(agents, machine.alias, other)?.id !== chat.paneID) continue;
-      const theirs = chat.replies(other);
-      if (!theirs.some(row => rows.includes(row))) continue;
-      entries++;
-      for (const row of theirs) union.add(row);
-    }
+/** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
+ *  (PromptLogChat.turns) are read at most once. A reply herdr kept whole proves itself by any
+ *  candidate turn: the same preview is the same text. A preview herdr may have cut
+ *  (previewMayBeCut) is shared by the agent's entries whose replies differ past the cut (two
+ *  queued copies of a prompt, the log reporting the second before the chat draws it), and each
+ *  drawn turn is one entry's: such an entry is proven only when every largest assignment of
+ *  alike entries (same machine, agent and preview, read or not) to distinct candidate turns
+ *  gives it one, that is, when the turns can't be accounted for without it. A separate run of
+ *  the prompt, outside the entry's turn window, shares no turn with it and does not compete.
+ *  Only the log's loaded pages are known. */
+class DrawnEvidence {
+  readonly log: readonly PromptLogBatch[];
+  private readonly turnsOf = new Map<string, readonly string[]>();
+  private alike: Map<string, PromptLogItem[]> | null = null;
+  /** Each alike group's largest assignment size, by group key. */
+  private readonly fullMatching = new Map<string, number>();
+
+  constructor(private readonly chat: PromptLogChat, batches: Iterable<PromptLogBatch>, private readonly agents: PromptLogAgents<{ id: string }>) {
+    this.log = [...batches];
   }
-  return union.size < entries;
+
+  /** Whether item is a reply of the chat's agent (promptAgent). */
+  ofChat(item: PromptLogItem): boolean {
+    return promptAgent(this.agents, item.machine.alias, item.entry)?.id === this.chat.paneID;
+  }
+
+  proves(item: PromptLogItem): boolean {
+    if (!this.turns(item).length) return false;
+    const reply = item.entry.reply ?? "";
+    if (!previewMayBeCut(reply)) return true;
+    const key = `${item.machine.alias}\n${reply}`, group = this.alikeGroups().get(key) ?? [item];
+    if (group.length < 2) return true;
+    let full = this.fullMatching.get(key);
+    if (full === undefined) this.fullMatching.set(key, full = this.matching(group, ""));
+    return this.matching(group, item.key) < full;
+  }
+
+  private turns(item: PromptLogItem): readonly string[] {
+    let turns = this.turnsOf.get(item.key);
+    if (!turns) this.turnsOf.set(item.key, turns = this.chat.turns(item.entry));
+    return turns;
+  }
+
+  /** The chat agent's entries whose previews may be cut, by machine and preview. */
+  private alikeGroups(): Map<string, PromptLogItem[]> {
+    if (this.alike) return this.alike;
+    const groups = new Map<string, PromptLogItem[]>();
+    for (const batch of this.log) for (const entry of batch.entries) {
+      if (!entry.reply || !previewMayBeCut(entry.reply)) continue;
+      const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
+      if (!this.ofChat(item)) continue;
+      const key = `${batch.machine.alias}\n${entry.reply}`, group = groups.get(key);
+      if (group) group.push(item); else groups.set(key, [item]);
+    }
+    return this.alike = groups;
+  }
+
+  /** The size of a largest assignment of group's entries, but the one keyed skip, to distinct
+   *  candidate turns (augmenting paths). */
+  private matching(group: readonly PromptLogItem[], skip: string): number {
+    const owner = new Map<string, PromptLogItem>();
+    const assign = (item: PromptLogItem, seen: Set<string>): boolean => {
+      for (const turn of this.turns(item)) {
+        if (seen.has(turn)) continue;
+        seen.add(turn);
+        const held = owner.get(turn);
+        if (!held || assign(held, seen)) { owner.set(turn, item); return true; }
+      }
+      return false;
+    };
+    let size = 0;
+    for (const item of group) if (item.key !== skip && assign(item, new Set())) size++;
+    return size;
+  }
 }

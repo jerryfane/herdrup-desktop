@@ -34,32 +34,40 @@ export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | 
  *  completion, and herdr's preview of its turn's reply. */
 export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "replied_unix_ms">;
 
-/** The reply rows the chat draws that could be a logged prompt's reply, by entry id, for marking
- *  it read unasked. The transcript carries no prompt log id, and the log and the transcript
- *  refresh apart, so no match of prompts alone proves which turn is the entry's (a repeated
- *  prompt, two queued with the same words, a log newer than the transcript). What proves the
- *  owner saw the reply is its content: herdr's preview of the entry's reply
+/** The turns the chat draws that could be a logged prompt's, by the id of the entry that starts
+ *  each, for marking its reply read unasked. The transcript carries no prompt log id, and the log
+ *  and the transcript refresh apart, so no match of prompts alone proves which turn is the
+ *  entry's (a repeated prompt, two queued with the same words, a log newer than the transcript).
+ *  What proves the owner saw the reply is its content: herdr's preview of the entry's reply
  *  (PromptLogListEntry.reply, the turn's final message, trimmed and cut at 512 bytes) is the
- *  preview of a reply row the chat draws (`drawn`, entry ids: Chat draws a window of the loaded
- *  rows, chatWindow.ts), in a turn whose prompt could be the entry's (Open's bounds, and started
- *  by the entry's recorded completion). Turns are read from every loaded entry, drawn or not; one
- *  ends at the next turn start (TURN_START_KINDS, as groupTranscript groups turns) or an explicit
- *  turn end. An entry without a preview (stopped, or an agent that reports none) has none.
- *  Prompt history marks a reply read only once the chat draws it (interaction.ts shownChat),
- *  and leaves alike entries that could only be the same row unread (promptLogModel cutAlike). */
-export function drawnReplies(entries: readonly Entry[], prompt: ReadablePrompt, drawn: ReadonlySet<string>): string[] {
-  const preview = prompt.reply ?? "", rows: string[] = [];
-  if (!preview) return rows;
+ *  preview of the turn's last reply row, and the chat draws that row (`drawn`, entry ids: Chat
+ *  draws a window of the loaded rows, chatWindow.ts), in a turn whose prompt could be the
+ *  entry's (Open's bounds, and started by the entry's recorded completion). An earlier reply of
+ *  the turn proves nothing: it is not the message herdr previewed. Turns are read from every
+ *  loaded entry, drawn or not; one ends at the next turn start (TURN_START_KINDS, as
+ *  groupTranscript groups turns) or an explicit turn end. An entry without a preview (stopped, or
+ *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
+ *  draws its turn (interaction.ts shownChat), and only when no alike entry could own that turn
+ *  instead (promptLogModel DrawnEvidence). */
+export function drawnTurns(entries: readonly Entry[], prompt: ReadablePrompt, drawn: ReadonlySet<string>): string[] {
+  const preview = prompt.reply ?? "", turns: string[] = [];
+  if (!preview) return turns;
   const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
-  let inTurn = false;
+  let turn = "", last: Entry | null = null;
+  const settle = () => {
+    if (turn && last && drawn.has(last.id) && replyPreview(last.text ?? "") === preview) turns.push(turn);
+  };
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
-      inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
-    } else if (inTurn && entry.kind === "reply" && drawn.has(entry.id) && replyPreview(entry.text ?? "") === preview) {
-      rows.push(entry.id);
+      settle();
+      turn = entry.ts_ms <= completed && couldBe(bounds, entry) ? entry.id : "";
+      last = null;
+    } else if (turn && entry.kind === "reply") {
+      last = entry;
     }
   }
-  return rows;
+  settle();
+  return turns;
 }
 
 /** The bytes herdr keeps of a reply (prompt_log.rs MAX_REPLY_BYTES). */

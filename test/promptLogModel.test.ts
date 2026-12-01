@@ -4,8 +4,8 @@ import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalA
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
-import { drawnReplies } from "../src/chatJumpMine";
-import type { Entry } from "../src/interactionModel";
+import { drawnTurns } from "../src/chatJumpMine";
+import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const entry = (over: Partial<PromptLogListEntry>): PromptLogListEntry => ({
   id: "p1", author: "owner", created_unix_ms: 1_000, needs_you: false, pane_id: "w1:p1", terminal_id: "t1", state: "working", via: "chat", text: "fix the build", ...over,
@@ -301,9 +301,9 @@ test("the machines read: this one, then federated ones by label", () => {
 
 // Read once seen: the chat of pane w1:p1 shows; its agent's finished unread replies are marked.
 const chatRows = promptLogAgents([{ id: "w1:p1", terminalID: "t1" }, { id: "w1:p2", terminalID: "t2" }, { id: "pi/w9:p1", terminalID: "pi/t9" }]);
-// Each logged reply its own drawn row: no two compete.
+// Each logged reply its own drawn turn: no two compete.
 const drawnAll = (shown: PromptLogListEntry) => [shown.id];
-const chatOf = (paneID: string) => ({ machineID: "m", session: "", paneID, replies: drawnAll });
+const chatOf = (paneID: string) => ({ machineID: "m", session: "", paneID, turns: drawnAll });
 const ids = (items: { key: string }[]) => items.map(item => item.key);
 
 test("read once seen: only the shown chat's agent's finished unread replies, never open ones or other panes'", () => {
@@ -329,10 +329,10 @@ test("read once seen: only the shown chat's agent's finished unread replies, nev
 test("read once seen: nothing without a chat shown, or a chat of another board", () => {
   const auto = new PromptLogAutoRead(), batches = [batch(local, [entry({ id: "a", state: "replied" })])];
   expect(auto.next(null, scope, batches, chatRows)).toEqual([]);
-  expect(auto.next({ machineID: "other", session: "", paneID: "w1:p1", replies: drawnAll }, scope, batches, chatRows)).toEqual([]);
-  expect(auto.next({ machineID: "m", session: "s2", paneID: "w1:p1", replies: drawnAll }, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "other", session: "", paneID: "w1:p1", turns: drawnAll }, scope, batches, chatRows)).toEqual([]);
+  expect(auto.next({ machineID: "m", session: "s2", paneID: "w1:p1", turns: drawnAll }, scope, batches, chatRows)).toEqual([]);
   // "default" and "" are the same session.
-  expect(ids(auto.next({ machineID: "m", session: "default", paneID: "w1:p1", replies: drawnAll }, scope, batches, chatRows))).toEqual(["|a"]);
+  expect(ids(auto.next({ machineID: "m", session: "default", paneID: "w1:p1", turns: drawnAll }, scope, batches, chatRows))).toEqual(["|a"]);
 });
 
 test("read once seen: a reply is sent once while the chat shows; newly finished ones follow; showing again retries", () => {
@@ -363,13 +363,19 @@ test("Open on a reply whose chat already shows marks it, once, and only that cha
   expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, log, chatRows)).toEqual([]);
 });
 
-test("replies whose previews herdr cut alike stay unread only when the chat's drawn turns can't tell them apart", () => {
-  // Long replies that differ only past herdr's 512-byte cut, in a chat that draws `drawn` of
-  // transcript; the chat's real matcher (drawnReplies) says which rows each entry could be.
+test("replies whose previews herdr cut alike stay unread unless the chat's drawn turns can't be accounted for without them", () => {
+  // Long replies that differ only past herdr's 512-byte cut. The chat draws a window of
+  // transcript's grouped rows, and its real matcher (drawnTurns) says which turns each entry
+  // could be.
   const T = 1_700_000_000_000, cut = "x".repeat(512);
   const said = (id: string, ts_ms: number, text: string, kind = "user"): Entry => ({ kind, id, ts_ms, text });
-  const chatOver = (transcript: Entry[], drawn: string[]) =>
-    ({ machineID: "m", session: "", paneID: "w1:p1", replies: (shown: PromptLogListEntry) => drawnReplies(transcript, shown, new Set(drawn)) });
+  /** The chat over transcript drawing its grouped rows from the one with id first through the
+   *  one with id last (all of them by default), as Chat draws a window of them. */
+  const chatOver = (transcript: Entry[], first?: string, last?: string): PromptLogChat => {
+    const rows = groupTranscript([...transcript], null), at = (id: string | undefined, or: number) => id ? rows.findIndex(row => row.id === id) : or;
+    const drawn = new Set(rows.slice(at(first, 0), at(last, rows.length - 1) + 1).flatMap(row => row.kind === "entry" ? [row.id] : []));
+    return { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, drawn) };
+  };
   const reply = (id: string, created: number, replied: number, over: Partial<PromptLogListEntry> = {}) =>
     entry({ id, state: "replied", reply: cut, created_unix_ms: created, replied_unix_ms: replied, ...over });
   const marked = (chat: PromptLogChat, entries: PromptLogListEntry[]) => {
@@ -380,34 +386,49 @@ test("replies whose previews herdr cut alike stay unread only when the chat's dr
     return next;
   };
   // Two queued copies of a prompt, the log reporting the second before the chat draws its turn:
-  // the one drawn reply could be either's, read or not, so neither is marked.
+  // the one drawn turn could be either's, read or not, so neither is marked.
   const oneTurn = [said("u1", T + 2_000, "fix the build"), said("r1", T + 30_000, `${cut} first`, "reply")];
   const a = reply("a", T, T + 60_000), b = reply("b", T + 1_000, T + 120_000);
-  expect(marked(chatOver(oneTurn, ["u1", "r1"]), [a, b])).toEqual([]);
-  expect(marked(chatOver(oneTurn, ["u1", "r1"]), [{ ...a, state: "read", read: true }, b])).toEqual([]);
-  // Once both turns are drawn there is a row for each: both are read.
+  expect(marked(chatOver(oneTurn), [a, b])).toEqual([]);
+  expect(marked(chatOver(oneTurn), [{ ...a, state: "read", read: true }, b])).toEqual([]);
+  // The same with an earlier message of that turn sharing the preview: still one turn, not two.
+  const progress = [said("u1", T + 2_000, "fix the build"), said("i1", T + 10_000, `${cut} so far`, "reply"), said("r1", T + 30_000, `${cut} first`, "reply"),
+    said("u2", T + 40_000, "fix the build"), said("r2", T + 50_000, `${cut} second`, "reply")];
+  expect(marked(chatOver(progress, "u1", "r1"), [a, b])).toEqual([]);
+  // Once both turns are drawn there is a turn for each: both are read.
   const twoTurns = [...oneTurn, said("u2", T + 40_000, "fix the build"), said("r2", T + 50_000, `${cut} second`, "reply")];
-  expect(marked(chatOver(twoTurns, ["u1", "r1", "u2", "r2"]), [reply("a", T, T + 35_000), b])).toEqual(["|a", "|b"]);
+  expect(marked(chatOver(twoTurns), [reply("a", T, T + 35_000), b])).toEqual(["|a", "|b"]);
+  // An entry's drawn turn another can't take away: a (read) can only be the first turn, b (read)
+  // either, c only the second; a and b account for both, so c, not in the chat, stays unread.
+  const readA = reply("a", T, T + 35_000, { state: "read", read: true }), readB = reply("b", T + 1_000, T + 60_000, { state: "read", read: true });
+  expect(marked(chatOver(twoTurns), [readA, readB, reply("c", T + 39_000, T + 120_000)])).toEqual([]);
   // A separate run of the prompt minutes earlier, read, can't be the drawn turn: the unread one
   // is marked whether or not the earlier run is drawn too.
   const runs = [...oneTurn, said("u2", T + 240_000, "fix the build"), said("r2", T + 270_000, `${cut} second`, "reply")];
   const earlier = reply("a", T, T + 60_000, { state: "read", read: true }), later = reply("b", T + 200_000, T + 300_000);
-  expect(marked(chatOver(runs, ["u2", "r2"]), [earlier, later])).toEqual(["|b"]);
-  expect(marked(chatOver(runs, ["u1", "r1", "u2", "r2"]), [earlier, later])).toEqual(["|b"]);
+  expect(marked(chatOver(runs, "u2"), [earlier, later])).toEqual(["|b"]);
+  expect(marked(chatOver(runs), [earlier, later])).toEqual(["|b"]);
   // Another agent's reply, or another prompt's in the same pane, can't be the drawn turn either.
   const otherAgent = reply("c", T + 1_000, T + 120_000, { state: "read", read: true, pane_id: "w1:p2", terminal_id: "t2" });
   const otherPrompt = reply("d", T + 1_000, T + 120_000, { text: "write the release notes" });
-  expect(marked(chatOver(oneTurn, ["u1", "r1"]), [a, otherAgent, otherPrompt])).toEqual(["|a"]);
+  expect(marked(chatOver(oneTurn), [a, otherAgent, otherPrompt])).toEqual(["|a"]);
   // Short replies are kept whole: the same preview is the same text, so both copies are read.
   const done = [said("u1", T + 2_000, "fix the build"), said("r1", T + 30_000, "Done.", "reply")];
-  expect(marked(chatOver(done, ["u1", "r1"]), [{ ...a, reply: "Done." }, { ...b, reply: "Done." }])).toEqual(["|a", "|b"]);
+  expect(marked(chatOver(done), [{ ...a, reply: "Done." }, { ...b, reply: "Done." }])).toEqual(["|a", "|b"]);
+  // One decision reads each entry's turns once, however many alike entries there are; forty
+  // copies over two drawn turns can't all be proven, so none is.
+  let reads = 0;
+  const twice = chatOver(twoTurns), counting: PromptLogChat = { ...twice, turns: shown => { reads++; return twice.turns(shown); } };
+  const copies = Array.from({ length: 40 }, (_, i) => reply(`m${i}`, T + i, T + 120_000));
+  expect(new PromptLogAutoRead().next(counting, scope, [batch(local, copies)], chatRows)).toEqual([]);
+  expect(reads).toBe(40);
 });
 
 test("read once seen waits for the chat to show the reply: a chat that has not landed marks nothing, and a later one does", () => {
   const auto = new PromptLogAutoRead();
   const batches = [batch(local, [entry({ id: "a", state: "replied" }), entry({ id: "b", state: "replied", created_unix_ms: 9_000 })])];
   let landed = false;
-  const chat = { ...chatOf("w1:p1"), replies: (shown: PromptLogListEntry) => landed && shown.id === "a" ? ["r"] : [] };
+  const chat = { ...chatOf("w1:p1"), turns: (shown: PromptLogListEntry) => landed && shown.id === "a" ? ["u"] : [] };
   // Opening, timed out or failed: the transcript holds no reply yet, so none is taken (nor spent).
   expect(auto.next(chat, scope, batches, chatRows)).toEqual([]);
   expect(auto.open(chat, scope, { key: "|a", machine: local, entry: batches[0]!.entries[0]! }, batches, chatRows)).toEqual([]);
