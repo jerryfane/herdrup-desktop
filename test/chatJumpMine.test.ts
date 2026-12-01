@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyShown, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
+import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, replyShown, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
 import type { Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -232,16 +232,44 @@ test("the chat leaving ends the search after the page it waited on", async () =>
 const done = (text: string | undefined, reply: string | undefined, extra: Partial<ReadablePrompt> = {}): ReadablePrompt =>
   ({ ...logged(text), reply, replied_unix_ms: T + 60_000, ...extra });
 
-test("a logged reply shows once its preview begins a rendered reply in its prompt's turn", () => {
-  const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All  green:\n12 passed, 0 failed.", "reply")];
-  expect(replyShown(entries, done("run the tests", "All green: 12 passed, 0 failed."))).toBe(true);
-  // herdr cuts the preview at 512 bytes: a prefix still proves it.
-  expect(replyShown(entries, done("run the tests", "All green: 12 pa"))).toBe(true);
-  // No preview (stopped, or an agent that reports none), or another reply's words: not shown.
-  expect(replyShown(entries, done("run the tests", undefined))).toBe(false);
-  expect(replyShown(entries, done("run the tests", "Two tests failed."))).toBe(false);
+test("a logged reply shows once a rendered reply in its prompt's turn has its exact preview", () => {
+  const reply = "\n All green:\n  12 passed, 0 failed.\n";
+  const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, reply, "reply")];
+  expect(replyShown(entries, done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(true);
+  // No preview (stopped, or an agent that reports none), another reply's words, a short reply
+  // that only begins this one (herdr keeps a short reply whole), or the same words indented
+  // otherwise (code): not shown.
+  for (const other of [undefined, "Two tests failed.", "All green:", "All green: 12 passed, 0 failed."]) {
+    expect(replyShown(entries, done("run the tests", other)), String(other)).toBe(false);
+  }
   // The transcript still loading the turn's reply shows nothing yet.
-  expect(replyShown(entries.slice(0, 1), done("run the tests", "All green: 12 passed, 0 failed."))).toBe(false);
+  expect(replyShown(entries.slice(0, 1), done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(false);
+  // A long reply proves itself by its first 512 bytes, cut as herdr cuts it.
+  const long = `${"é".repeat(255)}€ and the rest`;
+  expect(replyPreview(long)).toBe("é".repeat(255));
+  expect(replyShown([entries[0]!, said("r", T + 30_000, long, "reply")], done("run the tests", "é".repeat(255)))).toBe(true);
+});
+
+test("a reply preview is herdr's: trimmed, cut on a char boundary at 512 bytes, over 500 seeded replies", () => {
+  let seed = 0x512;
+  const rand = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const parts = ["a", " ", "\n", "é", "€", "😀", "\u00a0", "\u3000"];
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  for (let round = 0; round < 500; round++) {
+    let reply = "";
+    for (let i = rand(400); i > 0; i--) reply += parts[rand(parts.length)]!;
+    const trimmed = reply.replace(/^[\s\u0085]+|[\s\u0085]+$/g, ""), preview = replyPreview(reply);
+    expect(trimmed.startsWith(preview), reply).toBe(true);
+    expect(bytes(preview)).toBeLessThanOrEqual(512);
+    // Nothing more fits: the next whole char would pass 512 bytes.
+    const next = String.fromCodePoint(trimmed.codePointAt(preview.length) ?? 0);
+    expect(preview === trimmed || bytes(preview + next) > 512, reply).toBe(true);
+  }
 });
 
 test("a reply after a handover, compaction or turn end is not the prompt's", () => {
@@ -279,7 +307,7 @@ test("a repeat that starts after the entry finished leaves its seen reply readab
 
 // Seeded property pass: auto-read marks a prompt only when its own reply's words are on screen
 // in a turn of its prompt's words started by its completion.
-test("auto-read only marks a reply whose content the chat shows, over 400 seeded transcripts", () => {
+test("auto-read only marks a reply whose content the chat shows, over 2000 seeded transcripts", () => {
   let seed = 0x2768;
   // mulberry32: every bit of the 32-bit state mixes into each draw.
   const rand = (n: number) => {
@@ -288,13 +316,16 @@ test("auto-read only marks a reply whose content the chat shows, over 400 seeded
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) % n;
   };
-  const words = ["run the tests", "fix it", "go"], answers = ["ok", "done", "All green."];
+  // Short replies herdr keeps whole, some beginning others, some differing only in indentation.
+  const words = ["run the tests", "go"];
+  const answers = ["Done.", "Done. Only the unit tests ran.", "if x:\n    y()\nz()", "if x:\n    y()\n    z()"];
   let shown = 0;
-  for (let round = 0; round < 400; round++) {
+  for (let round = 0; round < 2_000; round++) {
     const entries: Entry[] = [], prompts: ReadablePrompt[] = [];
     let ts = T, n = 0;
     for (let turn = 0; turn < 1 + rand(8); turn++) {
-      ts += 1_000 + rand(120_000);
+      // Queued prompts follow each other within seconds; others minutes apart.
+      ts += 1_000 + rand(rand(2) ? 5_000 : 120_000);
       const kind = ["user", "user", "user", "relay", "summary"][rand(5)]!, text = words[rand(words.length)]!;
       entries.push(said(`e${n++}`, ts, kind === "user" ? text : "handover", kind));
       const start = ts;
@@ -302,7 +333,7 @@ test("auto-read only marks a reply whose content the chat shows, over 400 seeded
       let reply: string | undefined;
       if (rand(5) === 0) entries.push(said(`e${n++}`, ts += 500, "", "turn_end", { status: "stopped" }));
       else if (rand(4)) {
-        reply = rand(2) ? answers[rand(answers.length)]! : `answer ${round}.${turn}`;
+        reply = rand(4) ? answers[rand(answers.length)]! : `answer ${round}.${turn}`;
         entries.push(said(`e${n++}`, ts += 500, reply, "reply"));
       }
       if (kind !== "user") continue;
@@ -312,21 +343,21 @@ test("auto-read only marks a reply whose content the chat shows, over 400 seeded
       const base: LoggedPrompt = terminal
         ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner" }
         : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
-      const preview = reply && rand(4) === 0 ? reply.slice(0, 1 + rand(reply.length)) : reply;
-      prompts.push({ ...base, reply: preview, replied_unix_ms: ts + rand(3_000) });
+      prompts.push({ ...base, reply, replied_unix_ms: ts + rand(3_000) });
     }
-    const loaded = entries.slice(rand(entries.length));
+    // A window of the transcript: older pages not loaded, newer turns not read yet (a log ahead).
+    const from = rand(entries.length), loaded = entries.slice(from, from + 1 + rand(entries.length - from));
     for (const prompt of prompts) {
       if (!replyShown(loaded, prompt)) continue;
       shown++;
-      // The proof: a rendered reply beginning with the preview, after a prompt with the entry's words
-      // (or, textless, stamped within the slop) that started by the entry's completion, same turn.
+      // The proof: a rendered reply that is the preview, after a prompt with the entry's words (or,
+      // textless, stamped within the slop) that started by the entry's completion, same turn.
       let start: Entry | null = null, proven = false;
       for (const entry of loaded) {
         if (["user", "relay", "summary", "turn_end"].includes(entry.kind)) start = entry;
         else if (entry.kind === "reply" && start?.kind === "user" && start.ts_ms <= prompt.replied_unix_ms!
           && (prompt.text ? start.text === prompt.text : Math.abs(start.ts_ms - prompt.created_unix_ms) <= PROMPT_STAMP_SLOP_MS)
-          && (entry.text ?? "").startsWith(prompt.reply!)) proven = true;
+          && entry.text === prompt.reply) proven = true;
       }
       expect(proven, JSON.stringify({ round, prompt, loaded: loaded.map(entry => [entry.id, entry.kind, entry.ts_ms, entry.text]) })).toBe(true);
     }

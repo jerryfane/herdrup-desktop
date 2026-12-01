@@ -39,25 +39,45 @@ export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "
  *  apart, so no match of prompts alone proves which turn is the entry's (a repeated prompt, two
  *  queued with the same words, a log newer than the transcript). What proves the owner saw the
  *  reply is its content: herdr's preview of the entry's reply (PromptLogListEntry.reply, the
- *  turn's final message, cut at 512 bytes) begins a rendered reply, in a turn whose prompt could
- *  be the entry's (Open's bounds, and started by the entry's recorded completion). The turn
- *  ends at the next turn start (TURN_START_KINDS, as groupTranscript groups turns) or an
- *  explicit turn end. An entry without a preview (stopped, or an agent that reports none)
- *  is never marked unasked. Prompt history marks a reply read only once the chat shows it
- *  (interaction.ts shownChat). */
+ *  turn's final message, trimmed and cut at 512 bytes) is a rendered reply's own preview, in a
+ *  turn whose prompt could be the entry's (Open's bounds, and started by the entry's recorded
+ *  completion). The turn ends at the next turn start (TURN_START_KINDS, as groupTranscript
+ *  groups turns) or an explicit turn end. An entry without a preview (stopped, or an agent that
+ *  reports none) is never marked unasked. Prompt history marks a reply read only once the chat
+ *  shows it (interaction.ts shownChat). */
 export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): boolean {
-  const preview = collapse(prompt.reply ?? "");
+  const preview = prompt.reply ?? "";
   if (!preview) return false;
   const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
   let inTurn = false;
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
       inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
-    } else if (inTurn && entry.kind === "reply" && collapse(entry.text ?? "").startsWith(preview)) {
+    } else if (inTurn && entry.kind === "reply" && replyPreview(entry.text ?? "") === preview) {
       return true;
     }
   }
   return false;
+}
+
+/** The bytes herdr keeps of a reply (prompt_log.rs MAX_REPLY_BYTES). */
+const MAX_REPLY_BYTES = 512;
+/** Unicode White_Space, what Rust's str::trim strips (String.prototype.trim also strips U+FEFF
+ *  and keeps U+0085). */
+const RUST_TRIM = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+/** reply as herdr previews it in the prompt log: trimmed, then cut to MAX_REPLY_BYTES of UTF-8
+ *  on a char boundary (prompt_log.rs truncate_reply), interior whitespace kept. */
+export function replyPreview(reply: string): string {
+  const text = reply.replace(RUST_TRIM, "");
+  // Each UTF-16 unit takes at most 3 UTF-8 bytes, and at least 1: the cut lies in the first
+  // MAX_REPLY_BYTES units. A surrogate pair split there encodes past the cut and drops out.
+  if (text.length * 3 <= MAX_REPLY_BYTES) return text;
+  const bytes = new TextEncoder().encode(text.slice(0, MAX_REPLY_BYTES));
+  if (bytes.length <= MAX_REPLY_BYTES && text.length <= MAX_REPLY_BYTES) return text;
+  let end = Math.min(MAX_REPLY_BYTES, bytes.length);
+  while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
 /** text with every whitespace run collapsed to one space and the ends trimmed, as herdr compares
@@ -90,7 +110,6 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
   return bounds.truncated ? said.startsWith(bounds.text) : said === bounds.text;
 }
 
-
 /** The transcript user entry a prompt history entry logged. The transcript carries no prompt log
  *  id, so it goes by author and text: not the other author's (an entry naming the owner is not a
  *  guest's prompt, one naming a guest not the owner's), the same text once whitespace runs are
@@ -104,10 +123,7 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  stamped nearest its creation, within PROMPT_STAMP_SLOP_MS either way. Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not. */
 export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): PromptSpot {
-  return spotIn(entries, promptBounds(prompt), hasOlder);
-}
-
-function spotIn(entries: readonly Entry[], bounds: PromptBounds, hasOlder: boolean): PromptSpot {
+  const bounds = promptBounds(prompt);
   let best: Entry | null = null, oldest = Infinity;
   const off = (entry: Entry) => Math.abs(entry.ts_ms - bounds.created);
   for (const entry of entries) {
