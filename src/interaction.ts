@@ -399,9 +399,10 @@ class Detail {
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
- /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat). */
+ /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat):
+  *  a drawn reply row, judged in the context of every loaded entry. */
  replyShown(entry: PromptLogListEntry): boolean {
-  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry);
+  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry, this.drawnReplies);
  }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
@@ -485,6 +486,8 @@ class Detail {
  drawFrom: string | null = null;
  // The first drawn row's index, as of the last draw.
  drawnIndex = 0;
+ // The entry ids of the reply rows drawn, as of the last draw (replyShown).
+ drawnReplies: ReadonlySet<string> = new Set();
  // Disclosures the reader opened, kept for rows that leave the window and come back.
  openRows = new Set<string>();
  /** The Inbox's handovers its reader unfolded (chatRelay.ts), by entry id. */
@@ -1806,7 +1809,7 @@ class Detail {
    this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now());
    if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.status.textContent = "";
    this.chatError = "";
-   this.drawChat();
+   this.drawChat(true, false);
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
    rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
@@ -2038,7 +2041,9 @@ class Detail {
   await this.chooseMode("topics");
   this.topics?.openTopic(topicID);
  }
- drawChat(follow = true) {
+ /** Draws the chat's window. `notify`: tell prompt history when the draw adds a reply row
+  *  (refreshChat tells it once the read has landed instead). */
+ drawChat(follow = true, notify = true) {
   // Disclosures by their row and place in it, so a row leaving the window and coming back keeps
   // every one's state, whether or not its renderer named it.
   for (const node of this.transcript.children) {
@@ -2056,6 +2061,16 @@ class Detail {
   if (rows.length && (this.drawFrom === null || !rows.some(row => row.id === this.drawFrom))) this.drawFrom = windowStarting(rows, windowStart);
   const start = this.findOpen ? 0 : windowStart;
   this.drawnIndex = start;
+  // Prompt history marks a reply read only once its row is drawn: a reply revealed above the
+  // window, or drawn as the window slides, may now be one. Published once the rows are placed.
+  const drawnBefore = this.drawnReplies, drawnReplies = new Set<string>();
+  let drewReply = false;
+  for (let i = start; i < rows.length; i++) {
+   const row = rows[i]!;
+   if (row.kind !== "entry" || row.entry.kind !== "reply") continue;
+   drawnReplies.add(row.id);
+   drewReply ||= !drawnBefore.has(row.id);
+  }
   const now = new Date();
   const live = this.chatLive();
   const nodes = rows.slice(start).map(row => {
@@ -2103,6 +2118,8 @@ class Detail {
   if (model) nodes.push(model);
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
+  this.drawnReplies = drawnReplies;
+  if (notify && drewReply && this === current) shownChatListener();
   this.fitPromptBubbles();
   if (follow) this.followChat();
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }

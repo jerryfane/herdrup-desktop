@@ -4,7 +4,7 @@
 // without turn origins marks nothing, so the arrow then stops at every owner-authored prompt.
 // Prompt history's Open (promptLog.ts) jumps to one logged prompt the same way (promptSpot).
 import type { PromptLogListEntry } from "./mygo";
-import { rendersReply, TURN_START_KINDS, type Entry } from "./interactionModel";
+import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
 /** A prompt the owner sent: a user turn that is neither a guest's nor marked `origin: "other"`. */
 export function isMine(entry: Entry): boolean {
@@ -34,18 +34,19 @@ export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | 
  *  completion, and herdr's preview of its turn's reply. */
 export type ReadablePrompt = LoggedPrompt & Pick<PromptLogListEntry, "reply" | "replied_unix_ms">;
 
-/** Whether the loaded transcript shows the reply to a logged prompt, for marking it read
- *  unasked. The transcript carries no prompt log id, and the log and the transcript refresh
- *  apart, so no match of prompts alone proves which turn is the entry's (a repeated prompt, two
- *  queued with the same words, a log newer than the transcript). What proves the owner saw the
- *  reply is its content: herdr's preview of the entry's reply (PromptLogListEntry.reply, the
- *  turn's final message, trimmed and cut at 512 bytes) is a rendered reply's own preview, in a
- *  turn whose prompt could be the entry's (Open's bounds, and started by the entry's recorded
- *  completion). The turn ends at the next turn start (TURN_START_KINDS, as groupTranscript
- *  groups turns) or an explicit turn end. An entry without a preview (stopped, or an agent that
- *  reports none) is never marked unasked. Prompt history marks a reply read only once the chat
- *  shows it (interaction.ts shownChat). */
-export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): boolean {
+/** Whether the chat draws the reply to a logged prompt, for marking it read unasked. The
+ *  transcript carries no prompt log id, and the log and the transcript refresh apart, so no
+ *  match of prompts alone proves which turn is the entry's (a repeated prompt, two queued with
+ *  the same words, a log newer than the transcript). What proves the owner saw the reply is its
+ *  content: herdr's preview of the entry's reply (PromptLogListEntry.reply, the turn's final
+ *  message, trimmed and cut at 512 bytes) is the preview of a reply row the chat draws
+ *  (`drawn`, entry ids: Chat draws a window of the loaded rows, chatWindow.ts), in a turn whose
+ *  prompt could be the entry's (Open's bounds, and started by the entry's recorded completion).
+ *  Turns are read from every loaded entry, drawn or not; one ends at the next turn start
+ *  (TURN_START_KINDS, as groupTranscript groups turns) or an explicit turn end. An entry without
+ *  a preview (stopped, or an agent that reports none) is never marked unasked. Prompt history
+ *  marks a reply read only once the chat shows it (interaction.ts shownChat). */
+export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt, drawn: ReadonlySet<string>): boolean {
   const preview = prompt.reply ?? "";
   if (!preview) return false;
   const bounds = promptBounds(prompt), completed = prompt.replied_unix_ms ?? Infinity;
@@ -53,7 +54,7 @@ export function replyShown(entries: readonly Entry[], prompt: ReadablePrompt): b
   for (const entry of entries) {
     if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") {
       inTurn = entry.ts_ms <= completed && couldBe(bounds, entry);
-    } else if (inTurn && rendersReply(entry) && replyPreview(entry.text ?? "") === preview) {
+    } else if (inTurn && entry.kind === "reply" && drawn.has(entry.id) && replyPreview(entry.text ?? "") === preview) {
       return true;
     }
   }
