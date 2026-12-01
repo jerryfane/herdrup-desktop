@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -74,10 +77,8 @@ func (d *Desk) accountState(problem string) AccountState {
 	current, err := d.account.Current()
 	s := AccountState{Persistent: d.accountStore.Persistent(), Problem: problem}
 	if err != nil {
-		// The saved session is read from this computer's credential store:
-		// no request is made, so the service is not what failed.
 		log.Printf("account: saved sign-in: %v", err)
-		s.Problem = "Couldn't read the saved sign-in from this computer's credential store."
+		s.Problem = accountProblem(err)
 		return s
 	}
 	if current != nil {
@@ -205,12 +206,20 @@ func signInEndedProblem(code string) string {
 	return "The sign-in didn't go through. Sign in again."
 }
 
-// accountProblem is an account error in the app's words. One that ended
-// before the service answered says why (unreachableCause): its fix is on
-// this computer or its network, not the service.
+// accountProblem is an account error in the app's words: a failure of
+// this computer's credential store, an answer from the service (or from
+// something in front of it), or, when nothing answered, why not
+// (unreachableCause): its fix is on this computer or its network.
 func accountProblem(err error) string {
-	var api *account.APIError
+	var (
+		api    *account.APIError
+		health *account.HealthError
+		store  *account.StoreError
+		syntax *json.SyntaxError
+	)
 	switch {
+	case errors.As(err, &store):
+		return "Couldn't read or save the sign-in in this computer's credential store."
 	case errors.Is(err, account.ErrNoSignIn):
 		return "This sign-in was started elsewhere or already finished. Sign in again from Settings."
 	case errors.As(err, &api) && api.Status == 429:
@@ -219,6 +228,10 @@ func accountProblem(err error) string {
 		return "The sign-in didn't go through. Sign in again."
 	case errors.As(err, &api):
 		return "The account service is unavailable. Try again later."
+	case errors.As(err, &health):
+		return fmt.Sprintf("The account service is unavailable (it answered %d). Try again later.", health.Status)
+	case errors.As(err, &syntax):
+		return "Something other than the account service answered (a sign-in page, proxy or network filter can cause this)."
 	}
 	return "Couldn't reach the account service: " + unreachableCause(err) + "."
 }
@@ -250,7 +263,7 @@ func unreachableCause(err error) string {
 		return "its certificate was refused"
 	case errors.As(err, &op) && op.Op == "dial":
 		return "the connection was refused or blocked (a firewall, proxy or VPN can cause this)"
-	case errors.As(err, &op):
+	case errors.As(err, &op) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 		return "the connection was cut (a firewall, proxy or VPN can cause this)"
 	}
 	return err.Error()

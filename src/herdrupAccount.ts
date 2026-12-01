@@ -133,15 +133,16 @@ export class HerdrUpAccountPanel {
 
  /** Whether the service offers sign-in, and the session as the app holds it; `check` asks the
   *  service too (a removed device shows signed out). A service that can't be reached keeps the
-  *  panel, with the problem the desk words (its cause when known, Desk.accountProviders): only a
-  *  service that answers and lists no web sign-in hides it. */
+  *  panel, with the problem: both Desks reject accountProviders with a message worded for the
+  *  owner (an empty one says only that the options didn't load). Only a service that answers
+  *  and lists no web sign-in hides the panel. */
  async refresh(check = false): Promise<void> {
   const desk = this.bridge.desk;
   let unreachable = "";
   this.refreshing++;
   try {
    try { this.providers = await desk.accountProviders(); }
-   catch (error) { this.providers = []; unreachable = errorText(error) || "Couldn't reach the account service."; }
+   catch (error) { this.providers = []; unreachable = errorText(error) || "Couldn't load the account options."; }
    this.available = !!unreachable || this.providers.length > 0;
    if (this.available) {
     let s: AccountState;

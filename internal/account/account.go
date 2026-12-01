@@ -67,6 +67,30 @@ type APIError struct {
 
 func (e *APIError) Error() string { return fmt.Sprintf("account service: %d %s", e.Status, e.Code) }
 
+// HealthError is a /v1/health answer other than 200: something answered
+// (the service, or a proxy or filter in front of it), so the service was
+// reached.
+type HealthError struct {
+	Status int
+	Text   string // the status line, e.g. "503 Service Unavailable"
+}
+
+func (e *HealthError) Error() string { return "account service health: " + e.Text }
+
+// StoreError is a failure of this computer's credential store (Store),
+// which keeps the session: no request to the service was involved.
+type StoreError struct{ Err error }
+
+func (e *StoreError) Error() string { return e.Err.Error() }
+func (e *StoreError) Unwrap() error { return e.Err }
+
+func storeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &StoreError{Err: err}
+}
+
 // Session is what the app shows about the signed-in account.
 type Session struct {
 	AccountID string `json:"account_id"`
@@ -220,7 +244,7 @@ func (c *Client) healthFeatures(ctx context.Context) ([]string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("account service health: %s", resp.Status)
+		return nil, &HealthError{Status: resp.StatusCode, Text: resp.Status}
 	}
 	var health struct {
 		Features []string `json:"features"`
@@ -348,7 +372,7 @@ func (c *Client) loadLocked() error {
 	}
 	raw, err := c.store.Get()
 	if err != nil {
-		return err
+		return storeErr(err)
 	}
 	c.loaded = true
 	if raw == nil {
@@ -499,7 +523,7 @@ func (c *Client) forgetIf(still func() bool) (bool, error) {
 	c.flight = nil
 	c.saved, c.access, c.pending, c.pendingDelete, c.loaded = nil, "", "", "", true
 	c.mu.Unlock()
-	return true, c.store.Delete()
+	return true, storeErr(c.store.Delete())
 }
 
 func (c *Client) persist(s *stored) error {
@@ -507,7 +531,7 @@ func (c *Client) persist(s *stored) error {
 	if err != nil {
 		return err
 	}
-	return c.store.Set(raw)
+	return storeErr(c.store.Set(raw))
 }
 
 // expiry is when an access token issued now stops being used: a minute
