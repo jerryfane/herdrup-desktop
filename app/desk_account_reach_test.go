@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/account"
+)
+
+// A service the app can't reach says why, through the client the app
+// builds (account.New without a client), so a friend's computer that
+// blocks or intercepts the request shows the cause to fix there.
+func TestAccountProvidersSayWhyTheServiceIsUnreachable(t *testing.T) {
+	health := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"features":["web_sign_in_apple"]}`))
+	})
+	providers := func(service string, ctx context.Context) error {
+		d := newDesk(t.TempDir())
+		d.account = account.New(service, "windows", &signedInStore{}, nil)
+		_, err := d.AccountProviders(ctx)
+		return err
+	}
+
+	// An HTTPS answer whose certificate this computer doesn't trust
+	// (antivirus HTTPS scanning, a proxy that re-signs).
+	intercepted := httptest.NewTLSServer(health)
+	defer intercepted.Close()
+	if err := providers(intercepted.URL, context.Background()); err == nil || !strings.Contains(err.Error(), "certificate isn't trusted") {
+		t.Fatalf("untrusted certificate: %v", err)
+	}
+
+	// Nothing accepts the connection (a firewall, a dead proxy).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	if err := providers(refused, context.Background()); err == nil || !strings.Contains(err.Error(), "refused or blocked") {
+		t.Fatalf("refused: %v", err)
+	}
+
+	// Accepted, never answered.
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer hung.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := providers(hung.URL, ctx); err == nil || !strings.Contains(err.Error(), "no answer in time") {
+		t.Fatalf("hung: %v", err)
+	}
+
+	// The same service, reachable: no problem.
+	ok := httptest.NewServer(health)
+	defer ok.Close()
+	if err := providers(ok.URL, context.Background()); err != nil {
+		t.Fatalf("reachable: %v", err)
+	}
+}
+
+// Causes the test servers can't stage are read from the errors the
+// standard library wraps them in.
+func TestUnreachableCauseNamesDNSAndClockProblems(t *testing.T) {
+	dns := &url.Error{Op: "Get", URL: account.DefaultService, Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "accounts.herdrup.app", IsNotFound: true}}}
+	if got := accountProblem(dns); !strings.Contains(got, "didn't resolve") {
+		t.Fatalf("dns: %q", got)
+	}
+	expired := &url.Error{Op: "Get", URL: account.DefaultService, Err: &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}}
+	if got := accountProblem(expired); !strings.Contains(got, "date and time") {
+		t.Fatalf("expired: %q", got)
+	}
+	if got := accountProblem(errors.New("account service health: 403 Forbidden")); got != "Couldn't reach the account service: account service health: 403 Forbidden." {
+		t.Fatalf("other: %q", got)
+	}
+}
+
+type brokenStore struct{}
+
+func (brokenStore) Get() ([]byte, error) {
+	return nil, errors.New("credential manager: read: access denied")
+}
+func (brokenStore) Set([]byte) error { return nil }
+func (brokenStore) Delete() error    { return nil }
+
+// A saved sign-in this computer's credential store won't give back is a
+// problem here, not the service's.
+func TestAccountStateBlamesTheCredentialStoreNotTheService(t *testing.T) {
+	d := newDesk(t.TempDir())
+	d.account = account.New("http://127.0.0.1:1", "windows", brokenStore{}, nil)
+	if got := d.AccountState().Problem; got != "Couldn't read the saved sign-in from this computer's credential store." {
+		t.Fatalf("problem: %q", got)
+	}
+}

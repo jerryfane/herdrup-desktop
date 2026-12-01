@@ -176,7 +176,7 @@ export function createAccountDesk(page: AccountPage, here: AccountHere) {
  const desk = {
   async accountProviders(): Promise<string[]> {
    if (!webSignInAvailable(page.origin)) return [];
-   live ??= webSignInProviders(page.fetch).then(list => { if (list.length < 2) live = null; return list; }, error => { live = null; throw error; });
+   live ??= webSignInProviders(page.fetch).then(list => { if (list.length < 2) live = null; return list; }, error => { live = null; throw new Error(problemOf(error)); });
    return live;
   },
   async accountState(): Promise<AccountState> { return state(takeProblem()); },

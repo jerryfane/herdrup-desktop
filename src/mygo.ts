@@ -1919,7 +1919,7 @@ export const Desk = {
    * on the web now ("apple", "google"; its /v1/health web_sign_in_* flags):
    * the page shows a button for each, and no account row or first-launch
    * sign-in when there are none. A service it can't reach is an error, not
-   * none: the account row stays, with the problem.
+   * none: the account row stays, with the problem, worded by accountProblem.
    */
   accountProviders(): Promise<string[]> {
     return call("Desk.AccountProviders");

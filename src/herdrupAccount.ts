@@ -18,8 +18,6 @@ import { formField } from "./formField";
 import { showMenu } from "./menu";
 
 export const ACCOUNT_TITLE = "HerdrUp account";
-/** The panel's problem when the service's health check fails (no answer, not 200, not JSON). */
-const UNREACHABLE = "Couldn't reach the account service.";
 /** The first-launch sign-in was answered (any choice): it never comes back. */
 const WELCOME_SEEN = "account.welcomeSeen";
 
@@ -135,20 +133,21 @@ export class HerdrUpAccountPanel {
 
  /** Whether the service offers sign-in, and the session as the app holds it; `check` asks the
   *  service too (a removed device shows signed out). A service that can't be reached keeps the
-  *  panel, with the problem: only a service that answers and lists no web sign-in hides it. */
+  *  panel, with the problem the desk words (its cause when known, Desk.accountProviders): only a
+  *  service that answers and lists no web sign-in hides it. */
  async refresh(check = false): Promise<void> {
   const desk = this.bridge.desk;
-  let unreachable = false;
+  let unreachable = "";
   this.refreshing++;
   try {
    try { this.providers = await desk.accountProviders(); }
-   catch { this.providers = []; unreachable = true; }
-   this.available = unreachable || this.providers.length > 0;
+   catch (error) { this.providers = []; unreachable = errorText(error) || "Couldn't reach the account service."; }
+   this.available = !!unreachable || this.providers.length > 0;
    if (this.available) {
     let s: AccountState;
     try {
      s = check ? await desk.accountCheck() : await desk.accountState();
-     if (unreachable && !s.problem) s = { ...s, problem: UNREACHABLE };
+     if (unreachable && !s.problem) s = { ...s, problem: unreachable };
     } catch (error) { s = { signedIn: false, persistent: true, problem: errorText(error) }; }
     this.applyState(s, false);
    }
