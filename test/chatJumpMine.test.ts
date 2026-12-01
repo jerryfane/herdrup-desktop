@@ -1,6 +1,6 @@
 import { expect, test, vi } from "bun:test";
 import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, replyShown, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
-import type { Entry } from "../src/interactionModel";
+import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
 
@@ -227,35 +227,47 @@ test("the chat leaving ends the search after the page it waited on", async () =>
   expect([chat.shown.length, chat.tails]).toEqual([0, 0]);
 });
 
-// Prompt history's auto-read: a logged reply is shown once herdr's preview of it begins a
-// rendered reply in a turn whose prompt could be the entry's.
+// Prompt history's auto-read: a logged reply is shown once a reply row the chat draws has herdr's
+// preview of it, in a turn whose prompt could be the entry's.
 const done = (text: string | undefined, reply: string | undefined, extra: Partial<ReadablePrompt> = {}): ReadablePrompt =>
   ({ ...logged(text), reply, replied_unix_ms: T + 60_000, ...extra });
+/** The entry ids of the rows Chat draws when it draws every row of entries. */
+const drawnOf = (entries: readonly Entry[]) =>
+  new Set(groupTranscript([...entries], null).flatMap(row => row.kind === "entry" ? [row.id] : []));
+const shown = (entries: readonly Entry[], prompt: ReadablePrompt, drawn = drawnOf(entries)) => replyShown(entries, prompt, drawn);
+
+test("a loaded reply above the drawn window shows once the window reveals it", () => {
+  const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All green.", "reply"), said("next", T + 90_000, "now lint")];
+  const prompt = done("run the tests", "All green.");
+  // Only the newest row drawn: the reply is loaded, its turn known, but not on the page.
+  expect(shown(entries, prompt, new Set(["next"]))).toBe(false);
+  expect(shown(entries, prompt, new Set(["r", "next"]))).toBe(true);
+});
 
 test("a logged reply shows once a rendered reply in its prompt's turn has its exact preview", () => {
   const reply = "\n All green:\n  12 passed, 0 failed.\n";
   const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, reply, "reply")];
-  expect(replyShown(entries, done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(true);
+  expect(shown(entries, done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(true);
   // No preview (stopped, or an agent that reports none), another reply's words, a short reply
   // that only begins this one (herdr keeps a short reply whole), or the same words indented
   // otherwise (code): not shown.
   for (const other of [undefined, "Two tests failed.", "All green:", "All green: 12 passed, 0 failed."]) {
-    expect(replyShown(entries, done("run the tests", other)), String(other)).toBe(false);
+    expect(shown(entries, done("run the tests", other)), String(other)).toBe(false);
   }
   // The transcript still loading the turn's reply shows nothing yet.
-  expect(replyShown(entries.slice(0, 1), done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(false);
+  expect(shown(entries.slice(0, 1), done("run the tests", "All green:\n  12 passed, 0 failed."))).toBe(false);
   // A long reply proves itself by its first 512 bytes, cut as herdr cuts it.
   const long = `${"é".repeat(255)}€ and the rest`;
   expect(replyPreview(long)).toBe("é".repeat(255));
-  expect(replyShown([entries[0]!, said("r", T + 30_000, long, "reply")], done("run the tests", "é".repeat(255)))).toBe(true);
+  expect(shown([entries[0]!, said("r", T + 30_000, long, "reply")], done("run the tests", "é".repeat(255)))).toBe(true);
   // A leading U+FEFF is no whitespace to herdr: it stays in the preview and takes its 3 bytes.
   const bom = `\ufeff${"a".repeat(509)}bcd`;
   expect(replyPreview(bom)).toBe(`\ufeff${"a".repeat(509)}`);
   const bomEntries = [entries[0]!, said("r", T + 30_000, bom, "reply")];
-  expect(replyShown(bomEntries, done("run the tests", `\ufeff${"a".repeat(509)}`))).toBe(true);
-  expect(replyShown(bomEntries, done("run the tests", "a".repeat(509)))).toBe(false);
+  expect(shown(bomEntries, done("run the tests", `\ufeff${"a".repeat(509)}`))).toBe(true);
+  expect(shown(bomEntries, done("run the tests", "a".repeat(509)))).toBe(false);
   // A reply the chat doesn't render (no visible text) proves nothing, whatever herdr kept of it.
-  expect(replyShown([entries[0]!, said("r", T + 30_000, "\ufeff", "reply")], done("run the tests", "\ufeff"))).toBe(false);
+  expect(shown([entries[0]!, said("r", T + 30_000, "\ufeff", "reply")], done("run the tests", "\ufeff"))).toBe(false);
   // A padded reply previews by its ends: the run between its words stays whole.
   expect(replyPreview(`a${" ".repeat(32_000)}b `)).toBe(`a${" ".repeat(511)}`);
 });
@@ -291,7 +303,7 @@ test("a reply after a handover, compaction or turn end is not the prompt's", () 
     said("stop", T + 20_000, "", "turn_end", { status: "stopped" }),
   ]) {
     const entries = [said("it", T + 2_000, "run the tests"), boundary, said("r", T + 25_000, "done", "reply")];
-    expect(replyShown(entries, done("run the tests", "done")), boundary.kind).toBe(false);
+    expect(shown(entries, done("run the tests", "done")), boundary.kind).toBe(false);
   }
 });
 
@@ -300,11 +312,11 @@ test("a log newer than the transcript marks nothing the transcript doesn't show"
   // already reports the second finished (stopped: no preview), or answered in other words.
   const entries = [said("first", T + 1_000, "run the tests"), said("r1", T + 30_000, "All green.", "reply")];
   const second = { created_unix_ms: T + 500, replied_unix_ms: T + 63_000 };
-  expect(replyShown(entries, done("run the tests", undefined, second))).toBe(false);
-  expect(replyShown(entries, done("run the tests", "Two tests failed.", second))).toBe(false);
+  expect(shown(entries, done("run the tests", undefined, second))).toBe(false);
+  expect(shown(entries, done("run the tests", "Two tests failed.", second))).toBe(false);
   // A repeated terminal prompt borrows nothing either: the preview is its own run's.
   const terminal = [said("one", T - 45_000, "cargo test"), said("r", T - 40_000, "ok", "reply"), said("two", T + 20_000, "cargo test")];
-  expect(replyShown(terminal, { ...typed("cargo test"), reply: "3 failed", replied_unix_ms: T + 30_000 })).toBe(false);
+  expect(shown(terminal, { ...typed("cargo test"), reply: "3 failed", replied_unix_ms: T + 30_000 })).toBe(false);
 });
 
 test("a repeat that starts after the entry finished leaves its seen reply readable", () => {
@@ -312,9 +324,9 @@ test("a repeat that starts after the entry finished leaves its seen reply readab
     said("first", T + 1_000, "run the tests"), said("r1", T + 20_000, "All green.", "reply"),
     said("again", T + 240_000, "run the tests"), said("r2", T + 250_000, "Two tests failed.", "reply"),
   ];
-  expect(replyShown(entries, done("run the tests", "All green.", { replied_unix_ms: T + 30_000 }))).toBe(true);
+  expect(shown(entries, done("run the tests", "All green.", { replied_unix_ms: T + 30_000 }))).toBe(true);
   // A turn started after the entry finished is never its turn, even with matching words.
-  expect(replyShown(entries, done("run the tests", "Two tests failed.", { replied_unix_ms: T + 30_000 }))).toBe(false);
+  expect(shown(entries, done("run the tests", "Two tests failed.", { replied_unix_ms: T + 30_000 }))).toBe(false);
 });
 
 // Seeded property pass: auto-read marks a prompt only when its own reply's words are on screen
@@ -331,7 +343,7 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
   // Short replies herdr keeps whole, some beginning others, some differing only in indentation.
   const words = ["run the tests", "go"];
   const answers = ["Done.", "Done. Only the unit tests ran.", "if x:\n    y()\nz()", "if x:\n    y()\n    z()"];
-  let shown = 0;
+  let marked = 0;
   for (let round = 0; round < 2_000; round++) {
     const entries: Entry[] = [], prompts: ReadablePrompt[] = [];
     let ts = T, n = 0;
@@ -360,14 +372,16 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
     // A window of the transcript: older pages not loaded, newer turns not read yet (a log ahead).
     const from = rand(entries.length), loaded = entries.slice(from, from + 1 + rand(entries.length - from));
     for (const prompt of prompts) {
-      if (!replyShown(loaded, prompt)) continue;
-      shown++;
+      // Chat draws a window of the loaded rows: the newest, or more revealed above them.
+      const drawn = drawnOf(loaded.slice(rand(loaded.length)));
+      if (!shown(loaded, prompt, drawn)) continue;
+      marked++;
       // The proof: a rendered reply that is the preview, after a prompt with the entry's words (or,
       // textless, stamped within the slop) that started by the entry's completion, same turn.
       let start: Entry | null = null, proven = false;
       for (const entry of loaded) {
         if (["user", "relay", "summary", "turn_end"].includes(entry.kind)) start = entry;
-        else if (entry.kind === "reply" && start?.kind === "user" && start.ts_ms <= prompt.replied_unix_ms!
+        else if (entry.kind === "reply" && drawn.has(entry.id) && start?.kind === "user" && start.ts_ms <= prompt.replied_unix_ms!
           && (prompt.text ? start.text === prompt.text : Math.abs(start.ts_ms - prompt.created_unix_ms) <= PROMPT_STAMP_SLOP_MS)
           && entry.text === prompt.reply) proven = true;
       }
@@ -375,5 +389,5 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
     }
   }
   // The pass proves something only if answered prompts do get marked.
-  expect(shown).toBeGreaterThan(50);
+  expect(marked).toBeGreaterThan(50);
 });

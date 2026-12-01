@@ -319,12 +319,6 @@ export function liveWorkSteps(work: WorkRow, liveChat: boolean): Entry[] {
  *  compaction (summary). Prompt history's auto-read ends a prompt's turn at one too (replyShown). */
 export const TURN_START_KINDS: ReadonlySet<string> = new Set(["user", "relay", "summary"]);
 
-/** Whether the transcript renders a reply entry: one with visible text. Prompt history's
- *  auto-read only counts a reply the chat renders (replyShown). */
-export function rendersReply(entry: Entry): boolean {
- return entry.kind === "reply" && !!(entry.text ?? "").trim();
-}
-
 // TranscriptGrouping.turns: consecutive thoughts/steps form one run. A turn start
 // (TURN_START_KINDS) starts a new turn; only that turn's newest plan remains visible.
 export function groupTranscript(entries: Entry[], working: boolean | TranscriptWorking | null | undefined): ChatRow[] {
@@ -345,7 +339,7 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
    else work.steps.push(entry);
    continue;
   }
-  if (entry.kind === "reply" && !rendersReply(entry)) continue;
+  if (entry.kind === "reply" && !(entry.text ?? "").trim()) continue;
   if (!["user", "relay", "reply", "note", "plan", "ask", "turn_end", "summary", "topic_suggestion"].includes(entry.kind)) continue;
   close(entry.ts_ms);
   if (TURN_START_KINDS.has(entry.kind)) plan = null;

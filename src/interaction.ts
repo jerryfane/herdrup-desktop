@@ -399,9 +399,10 @@ class Detail {
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
- /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat). */
+ /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat):
+  *  a drawn reply row, judged in the context of every loaded entry. */
  replyShown(entry: PromptLogListEntry): boolean {
-  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry);
+  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry, this.drawnReplies);
  }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
@@ -485,6 +486,8 @@ class Detail {
  drawFrom: string | null = null;
  // The first drawn row's index, as of the last draw.
  drawnIndex = 0;
+ // The entry ids of the reply rows drawn, as of the last draw (replyShown).
+ drawnReplies: ReadonlySet<string> = new Set();
  // Disclosures the reader opened, kept for rows that leave the window and come back.
  openRows = new Set<string>();
  /** The Inbox's handovers its reader unfolded (chatRelay.ts), by entry id. */
@@ -2056,6 +2059,18 @@ class Detail {
   if (rows.length && (this.drawFrom === null || !rows.some(row => row.id === this.drawFrom))) this.drawFrom = windowStarting(rows, windowStart);
   const start = this.findOpen ? 0 : windowStart;
   this.drawnIndex = start;
+  // Prompt history marks a reply read only once its row is drawn: a reply revealed above the
+  // window, or drawn as the window slides, may now be one.
+  const drawnBefore = this.drawnReplies, drawnReplies = new Set<string>();
+  let drewReply = false;
+  for (let i = start; i < rows.length; i++) {
+   const row = rows[i]!;
+   if (row.kind !== "entry" || row.entry.kind !== "reply") continue;
+   drawnReplies.add(row.id);
+   drewReply ||= !drawnBefore.has(row.id);
+  }
+  this.drawnReplies = drawnReplies;
+  if (drewReply && this === current) shownChatListener();
   const now = new Date();
   const live = this.chatLive();
   const nodes = rows.slice(start).map(row => {
