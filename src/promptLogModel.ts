@@ -4,7 +4,6 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
-import { previewMayBeCut } from "./chatJumpMine";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -400,22 +399,21 @@ export class PromptLogAutoRead {
 }
 
 /** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
- *  (PromptLogChat.turns) are read at most once, and the log only when a cut preview needs it. A
- *  reply herdr kept whole proves itself by any candidate turn: the same preview is the same text.
- *  A preview herdr may have cut (previewMayBeCut) is shared by the agent's entries whose replies
- *  differ past the cut (two queued copies of a prompt, the log reporting the second before the
- *  chat draws it), and each drawn turn is one entry's: such an entry is proven only when every
- *  largest assignment of alike entries (same machine, agent and preview, read or not) to
- *  distinct candidate turns gives it one, that is, when the turns can't be accounted for
- *  without it. A separate run of the prompt, outside the entry's turn window, shares no turn
- *  with it and does not compete. Only the log's loaded pages are known. */
+ *  (PromptLogChat.turns) are read at most once, and the log only when entries share a preview.
+ *  A preview matching a drawn turn proves the text, not whose turn it is: the agent's entries
+ *  with the same preview (two queued copies of a prompt both answered "Done.", or long replies
+ *  that differ past herdr's cut) compete for the drawn turns, and each turn is one entry's. Such
+ *  an entry is proven only when every largest assignment of alike entries (same machine, agent
+ *  and preview, read or not) to distinct candidate turns gives it one, that is, when the turns
+ *  can't be accounted for without it. A separate run of the prompt, outside the entry's turn
+ *  window, shares no turn with it and does not compete. Only the log's loaded pages are known. */
 class DrawnEvidence {
-  private log: readonly PromptLogBatch[] | null = null;
   private readonly turnsOf = new Map<string, readonly string[]>();
   private alike: Map<string, PromptLogItem[]> | null = null;
   /** Each alike group's proven entry keys, by group key. */
   private readonly provenOf = new Map<string, ReadonlySet<string>>();
 
+  /** batches: iterated at most once, when entries' previews are first compared. */
   constructor(private readonly chat: PromptLogChat, private readonly batches: Iterable<PromptLogBatch>, private readonly agents: PromptLogAgents<{ id: string }>) {}
 
   /** Whether item is a reply of the chat's agent (promptAgent). */
@@ -425,9 +423,7 @@ class DrawnEvidence {
 
   proves(item: PromptLogItem): boolean {
     if (!this.turns(item).length) return false;
-    const reply = item.entry.reply ?? "";
-    if (!previewMayBeCut(reply)) return true;
-    const key = `${item.machine.alias}\n${reply}`, group = this.alikeGroups().get(key) ?? [item];
+    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = this.alikeGroups().get(key) ?? [item];
     if (group.length < 2) return true;
     let proven = this.provenOf.get(key);
     if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
@@ -440,13 +436,12 @@ class DrawnEvidence {
     return turns;
   }
 
-  /** The chat agent's entries whose previews may be cut, by machine and preview. */
+  /** The chat agent's entries with a reply preview, by machine and preview. */
   private alikeGroups(): Map<string, PromptLogItem[]> {
     if (this.alike) return this.alike;
-    this.log ??= [...this.batches];
     const groups = new Map<string, PromptLogItem[]>();
-    for (const batch of this.log) for (const entry of batch.entries) {
-      if (!entry.reply || !previewMayBeCut(entry.reply)) continue;
+    for (const batch of this.batches) for (const entry of batch.entries) {
+      if (!entry.reply) continue;
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
       if (!this.ofChat(item)) continue;
       const key = `${batch.machine.alias}\n${entry.reply}`, group = groups.get(key);

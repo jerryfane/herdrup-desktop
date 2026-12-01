@@ -363,7 +363,7 @@ test("Open on a reply whose chat already shows marks it, once, and only that cha
   expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, log, chatRows)).toEqual([]);
 });
 
-test("replies whose previews herdr cut alike stay unread unless the chat's drawn turns can't be accounted for without them", () => {
+test("replies with the same preview stay unread unless the chat's drawn turns can't be accounted for without them", () => {
   // Long replies that differ only past herdr's 512-byte cut. The chat draws a window of
   // transcript's grouped rows, and its real matcher (drawnTurns) says which turns each entry
   // could be.
@@ -416,9 +416,14 @@ test("replies whose previews herdr cut alike stay unread unless the chat's drawn
   const otherAgent = reply("c", T + 1_000, T + 120_000, { state: "read", read: true, pane_id: "w1:p2", terminal_id: "t2" });
   const otherPrompt = reply("d", T + 1_000, T + 120_000, { text: "write the release notes" });
   expect(marked(chatOver(oneTurn), [a, otherAgent, otherPrompt])).toEqual(["|a"]);
-  // Short replies are kept whole: the same preview is the same text, so both copies are read.
+  // A short preview proves the same text, not the same turn: two copies both answered "Done."
+  // over one drawn turn are both left unread, read copy or not; with both turns drawn, both go.
   const done = [said("u1", T + 2_000, "fix the build"), said("r1", T + 30_000, "Done.", "reply")];
-  expect(marked(chatOver(done), [{ ...a, reply: "Done." }, { ...b, reply: "Done." }])).toEqual(["|a", "|b"]);
+  const doneA = { ...a, reply: "Done." }, doneB = { ...b, reply: "Done." };
+  expect(marked(chatOver(done), [doneA, doneB])).toEqual([]);
+  expect(marked(chatOver(done), [{ ...doneA, state: "read", read: true }, doneB])).toEqual([]);
+  const bothDone = [...done, said("u2", T + 40_000, "fix the build"), said("r2", T + 50_000, "Done.", "reply")];
+  expect(marked(chatOver(bothDone), [{ ...doneA, replied_unix_ms: T + 35_000 }, doneB])).toEqual(["|a", "|b"]);
   // One decision reads each entry's turns once, however many alike entries there are; forty
   // copies over two drawn turns can't all be proven, so none is.
   let reads = 0;
