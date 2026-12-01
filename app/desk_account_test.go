@@ -46,3 +46,39 @@ func TestAccountLinksReachOnlyTheAccountRoute(t *testing.T) {
 		t.Fatal("no account state published")
 	}
 }
+
+// Owner report 2026-12-01: on Windows, Continue with Google opened the app
+// from the browser and nothing happened. Windows hands the app
+// herdrup://account/#code=… (a slash before the fragment, as with invites,
+// aba214f); the route took only herdrup://account# and dropped the link.
+func TestAccountSignInFinishesFromTheWindowsSpellingOfTheLink(t *testing.T) {
+	quietSync(t)
+	_, srv := newWorker(t, "")
+	// Signed out: an empty credential store.
+	d := newDesk(t.TempDir())
+	d.account = account.New(srv.URL, "windows", &signedInStore{}, srv.Client())
+	d.accountStore = account.NewSecretsStore(noSecrets{}, errors.New("not found"))
+	got := make(chan AccountState, 1)
+	previous := publishAccount
+	publishAccount = func(s AccountState) { got <- s }
+	t.Cleanup(func() { publishAccount = previous })
+	if _, err := d.account.StartSignIn(account.Google); err != nil {
+		t.Fatal(err)
+	}
+	if !d.queueAccountLink("herdrup://account/#code=" + strings.Repeat("c", 43)) {
+		t.Fatal("the Windows spelling of the sign-in link was dropped")
+	}
+	select {
+	case s := <-got:
+		if !s.SignedIn || s.Problem != "" {
+			t.Fatalf("after the browser's link: %+v; want signed in", s)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no account state published")
+	}
+	for _, text := range []string{"herdrup://account", "herdrup://account/", "herdrup://pair/#x"} {
+		if d.queueAccountLink(text) {
+			t.Errorf("%q was taken as an account link", text)
+		}
+	}
+}

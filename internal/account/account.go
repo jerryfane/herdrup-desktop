@@ -49,6 +49,20 @@ const (
 // LinkPrefix starts the link the service sends a finished sign-in back to.
 const LinkPrefix = "herdrup://account#"
 
+// windowsLinkPrefix is the same link as Windows hands it to the app: a
+// slash before the fragment (as with guest invites and pairing links).
+const windowsLinkPrefix = "herdrup://account/#"
+
+// AppLink reports whether text is an account link (a sign-in's or a
+// deletion's), spelled as LinkPrefix whichever way it came in.
+func AppLink(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	if rest, ok := strings.CutPrefix(text, windowsLinkPrefix); ok {
+		return LinkPrefix + rest, true
+	}
+	return text, strings.HasPrefix(text, LinkPrefix)
+}
+
 var (
 	// ErrSignedOut means there is no session: the person signs in again.
 	// It is returned once the service refused the refresh token, which is
