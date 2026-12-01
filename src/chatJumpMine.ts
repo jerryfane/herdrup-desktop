@@ -4,7 +4,7 @@
 // without turn origins marks nothing, so the arrow then stops at every owner-authored prompt.
 // Prompt history's Open (promptLog.ts) jumps to one logged prompt the same way (promptSpot).
 import type { PromptLogListEntry } from "./mygo";
-import type { Entry } from "./interactionModel";
+import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
 /** A prompt the owner sent: a user turn that is neither a guest's nor marked `origin: "other"`. */
 export function isMine(entry: Entry): boolean {
@@ -31,46 +31,51 @@ export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { k
 /** What Open on a prompt history row hands the agent's page to find it by. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
 /** Whether the loaded transcript shows the reply to a logged prompt, for marking it read
- *  unasked: its own user entry is found (promptSpot) and nothing else could be it, and a
- *  non-empty reply follows it within its turn. Unlike Open's best-effort match this proves
- *  identity or says no:
- *  - another user entry that could be the same prompt, stamped up to PROMPT_STAMP_SLOP_MS after
- *    the one found (a repeated prompt, or two queued with the same words), leaves it unread;
- *  - its turn ends at the next prompt, handover (relay), compaction (summary) or turn end
- *    (groupTranscript's turn rule), so a later turn's reply is never this one's;
- *  - a turn not loaded, or not told apart yet ("older"), shows nothing.
+ *  unasked. Unlike Open's best-effort pick (promptSpot) this proves identity or says no:
+ *  - every user entry the log entry could be, under its own bounds, is considered: a terminal
+ *    prompt's within PROMPT_STAMP_SLOP_MS of its creation either way, a chat prompt's any time
+ *    from its creation on (it may wait queued). More than one (a repeated prompt, two queued
+ *    with the same words) leaves it unread; so does history not loaded back to its bounds;
+ *  - a non-empty reply must follow that entry within its turn, which ends at the next turn
+ *    start (TURN_START_KINDS, as groupTranscript groups turns) or at an explicit turn end, so a
+ *    later turn's reply is never this one's.
  *  Prompt history marks a reply read only once the chat shows it (interaction.ts shownChat). */
 export function replyShown(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): boolean {
-  const spot = promptSpot(entries, prompt, hasOlder);
-  if (spot.kind !== "found") return false;
-  const at = entries.findIndex(entry => entry.id === spot.id);
-  const found = entries[at]!, until = found.ts_ms + PROMPT_STAMP_SLOP_MS;
-  const match = promptMatch(prompt);
-  if (entries.some(entry => entry !== found && entry.ts_ms <= until && match(entry))) return false;
-  for (let i = at + 1; i < entries.length; i++) {
+  const bounds = promptBounds(prompt);
+  if (spotIn(entries, bounds, hasOlder).kind !== "found") return false;
+  const latest = prompt.via === "terminal" ? bounds.created + PROMPT_STAMP_SLOP_MS : Infinity;
+  const plausible = entries.filter(entry => entry.ts_ms <= latest && couldBe(bounds, entry));
+  if (plausible.length !== 1) return false;
+  for (let i = entries.indexOf(plausible[0]!) + 1; i < entries.length; i++) {
     const entry = entries[i]!;
-    if (TURN_STARTS.has(entry.kind)) return false;
+    if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") return false;
     if (entry.kind === "reply" && (entry.text ?? "").trim() !== "") return true;
   }
   return false;
 }
 
-/** Entries that end the turn before them (interactionModel.ts groupTranscript). */
-const TURN_STARTS = new Set(["user", "relay", "summary", "turn_end"]);
+/** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
+ *  its user entry may have (a terminal prompt's the slop before its creation), its text with
+ *  whitespace runs collapsed ("" when none is logged yet), and the author it can't be. */
+interface PromptBounds { created: number; from: number; text: string; truncated: boolean; other: string }
+
+function promptBounds(prompt: LoggedPrompt): PromptBounds {
+  const created = prompt.created_unix_ms;
+  return {
+    created, from: prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created,
+    text: (prompt.text ?? "").replace(/\s+/g, " ").trim(), truncated: !!prompt.text_truncated,
+    other: prompt.author === "guest" ? "owner" : "guest",
+  };
+}
 
 /** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt,
- *  not the other author's, stamped from the prompt's creation on (a terminal prompt's from the
- *  slop before), with its text, or, with no text logged yet, within the slop of its creation. */
-function promptMatch(prompt: LoggedPrompt): (entry: Entry) => boolean {
-  const created = prompt.created_unix_ms, text = (prompt.text ?? "").replace(/\s+/g, " ").trim();
-  const from = prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created;
-  const other = prompt.author === "guest" ? "owner" : "guest";
-  return entry => {
-    if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === other || entry.ts_ms < from) return false;
-    if (!text) return Math.abs(entry.ts_ms - created) <= PROMPT_STAMP_SLOP_MS;
-    const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
-    return prompt.text_truncated ? said.startsWith(text) : said === text;
-  };
+ *  not the other author's, stamped from bounds.from on, with the prompt's text, or, with no text
+ *  logged yet, within the slop of its creation. */
+function couldBe(bounds: PromptBounds, entry: Entry): boolean {
+  if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === bounds.other || entry.ts_ms < bounds.from) return false;
+  if (!bounds.text) return Math.abs(entry.ts_ms - bounds.created) <= PROMPT_STAMP_SLOP_MS;
+  const said = (entry.text ?? "").replace(/\s+/g, " ").trim();
+  return bounds.truncated ? said.startsWith(bounds.text) : said === bounds.text;
 }
 
 
@@ -87,17 +92,19 @@ function promptMatch(prompt: LoggedPrompt): (entry: Entry) => boolean {
  *  stamped nearest its creation, within PROMPT_STAMP_SLOP_MS either way. Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not. */
 export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): PromptSpot {
-  const created = prompt.created_unix_ms, textless = !(prompt.text ?? "").trim();
-  const from = prompt.via === "terminal" ? created - PROMPT_STAMP_SLOP_MS : created;
-  const match = promptMatch(prompt);
+  return spotIn(entries, promptBounds(prompt), hasOlder);
+}
+
+function spotIn(entries: readonly Entry[], bounds: PromptBounds, hasOlder: boolean): PromptSpot {
   let best: Entry | null = null, oldest = Infinity;
+  const off = (entry: Entry) => Math.abs(entry.ts_ms - bounds.created);
   for (const entry of entries) {
     if (entry.ts_ms <= 0) continue;
     oldest = Math.min(oldest, entry.ts_ms);
-    if (!match(entry)) continue;
-    if (textless ? !best || Math.abs(entry.ts_ms - created) < Math.abs(best.ts_ms - created) : !best || entry.ts_ms < best.ts_ms) best = entry;
+    if (!couldBe(bounds, entry)) continue;
+    if (!best || (bounds.text ? entry.ts_ms < best.ts_ms : off(entry) < off(best))) best = entry;
   }
-  if (hasOlder && oldest > from) return { kind: "older" };
+  if (hasOlder && oldest > bounds.from) return { kind: "older" };
   return best ? { kind: "found", id: best.id } : { kind: "absent" };
 }
 

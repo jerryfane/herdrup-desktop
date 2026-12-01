@@ -360,11 +360,12 @@ export class PromptLogAutoRead {
   /** The replies to mark read now: chat is the chat the owner sees (null when none shows, the
    *  window is hidden or not focused), batches the log as shown (marks applied). */
   next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
-    if (!this.show(chat, scope) || !chat) return [];
+    const shown = this.show(chat, scope);
+    if (!shown) return [];
     const items: PromptLogItem[] = [];
     for (const batch of batches) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (this.takes(item, chat, agents)) items.push(item);
+      if (this.takes(item, shown, agents)) items.push(item);
     }
     return items;
   }
@@ -372,16 +373,17 @@ export class PromptLogAutoRead {
   /** Open on item while chat shows (focused or not: the owner just chose to read it): item, when
    *  it is a reply of that chat's agent not yet sent. */
   open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
-    if (!this.show(chat, scope) || !chat) return [];
-    return this.takes(item, chat, agents) ? [item] : [];
+    const shown = this.show(chat, scope);
+    return shown && this.takes(item, shown, agents) ? [item] : [];
   }
 
-  /** The pane of chat when it is on scope's board ("" otherwise); another chat starts over. */
-  private show(chat: PromptLogChat | null, scope: PromptLogScope): string {
+  /** chat when it is on scope's board (null otherwise); another chat starts over. */
+  private show(chat: PromptLogChat | null, scope: PromptLogScope): PromptLogChat | null {
     const session = (name: string) => name === "default" ? "" : name;
-    const pane = chat && chat.machineID === scope.machineID && session(chat.session) === session(scope.session) ? chat.paneID : "";
+    const shown = chat && chat.machineID === scope.machineID && session(chat.session) === session(scope.session) ? chat : null;
+    const pane = shown?.paneID ?? "";
     if (pane !== this.shown) { this.shown = pane; this.sent.clear(); }
-    return pane;
+    return shown;
   }
 
   /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that the

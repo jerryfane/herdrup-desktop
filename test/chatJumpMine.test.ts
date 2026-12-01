@@ -283,9 +283,11 @@ test("auto-read only ever proves a prompt's own turn answered, over 400 seeded t
       open = null;
       if (kind === "user") {
         const terminal = rand(2) === 0;
+        // Terminal logs land anywhere in the slop either way; a chat prompt is logged as sent and may
+        // wait queued for minutes, behind earlier prompts with the same words.
         const logged: LoggedPrompt = terminal
-          ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: ts - 30_000 + rand(60_000), via: "terminal", author: "owner" }
-          : { text, created_unix_ms: ts - rand(5_000), via: "chat", author: "owner" };
+          ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: ts - 59_000 + rand(118_000), via: "terminal", author: "owner" }
+          : { text, created_unix_ms: ts - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
         open = { logged, id, answered: false };
         prompts.push(open);
       }
@@ -310,4 +312,21 @@ test("auto-read only ever proves a prompt's own turn answered, over 400 seeded t
   }
   // The pass proves something only if answered prompts do get marked.
   expect(shown).toBeGreaterThan(50);
+});
+
+test("auto-read leaves ambiguous prompts unread under the log entry's own bounds, not 60 s after the first match", () => {
+  // A terminal log at T: identical prompts at T-45 s (answered) and T+20 s (stopped) both fit it.
+  const terminal = [
+    said("first", T - 45_000, "cargo test"), said("r1", T - 40_000, "ok", "reply"),
+    said("second", T + 20_000, "cargo test"), said("stop", T + 21_000, "", "turn_end", { status: "stopped" }),
+  ];
+  expect(replyShown(terminal, typed("cargo test"), false)).toBe(false);
+  // Two chat prompts queued with the same words: the first runs at T+1 s and answers, the second
+  // at T+62 s and stops. The second's log entry could be either.
+  const queued = [
+    said("first", T + 1_000, "run the tests"), said("r1", T + 30_000, "done", "reply"),
+    said("second", T + 62_000, "run the tests"), said("stop", T + 63_000, "", "turn_end", { status: "stopped" }),
+  ];
+  expect(replyShown(queued, logged("run the tests", { created_unix_ms: T + 500 }), false)).toBe(false);
+  expect(replyShown(queued, logged("run the tests"), false)).toBe(false);
 });
