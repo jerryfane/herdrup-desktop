@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, type LoggedPrompt, type PromptChat } from "../src/chatJumpMine";
+import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyShown, type LoggedPrompt, type PromptChat } from "../src/chatJumpMine";
 import type { Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -225,4 +225,16 @@ test("the chat leaving ends the search after the page it waited on", async () =>
   chat.gone = true; chat.loaded = [said("a1", T + 1_000, "a")]; chat.older = false;
   page.resolve(true); await seeking;
   expect([chat.shown.length, chat.tails]).toEqual([0, 0]);
+});
+
+test("a logged reply shows only when its own prompt's turn is loaded with a reply in it", () => {
+  const later = [said("next", T + 60_000, "and the docs"), said("r-next", T + 90_000, "docs done", "reply")];
+  // The prompt's turn is on an unloaded older page: a later turn's reply is not its reply.
+  expect(replyShown(later, logged("run the tests"), true)).toBe(false);
+  expect(replyShown(later, logged("run the tests"), false)).toBe(false);
+  const own = [said("it", T + 2_000, "run the tests"), said("r-it", T + 30_000, "done", "reply"), ...later];
+  expect(replyShown(own, logged("run the tests"), false)).toBe(true);
+  // Its turn is loaded but unanswered (empty reply text, then the next prompt): still not shown.
+  const unanswered = [said("it", T + 2_000, "run the tests"), said("r-empty", T + 3_000, " ", "reply"), ...later];
+  expect(replyShown(unanswered, logged("run the tests"), false)).toBe(false);
 });

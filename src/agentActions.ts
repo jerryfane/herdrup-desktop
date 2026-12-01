@@ -167,9 +167,13 @@ let switchNoticeGeneration = 0;
  * last; working stays until its result, a result goes after 6 s (a scheduled switch after 8),
  * a failure said at once with the died dot. */
 function showSwitchStatus(status: SwitchStatus) {
-  if (status.kind === "scheduled" && !deps.row(status.request.paneID)) return;
+  // The request settled or moved on: its previous notice (working) goes even when a scheduled
+  // result has no row left to name.
   bannerShown?.dismiss();
-  scheduledToast = status.kind === "scheduled" ? status.request : null;
+  bannerShown = null;
+  scheduledToast = null;
+  if (status.kind === "scheduled" && !deps.row(status.request.paneID)) return;
+  if (status.kind === "scheduled") scheduledToast = status.request;
   bannerShown = showToast({
     title: switchStatusText(status),
     tone: status.kind === "working" ? "working" : status.kind === "failed" ? "died" : status.kind === "done" ? "done" : null,
