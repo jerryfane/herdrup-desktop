@@ -77,13 +77,29 @@ type HealthError struct {
 
 func (e *HealthError) Error() string { return "account service health: " + e.Text }
 
-// UnexpectedResponseError is a complete /v1/health answer that is not the
-// service's health (an empty body, a sign-in page, a filter's notice): the
-// request was answered, by something else.
+// UnexpectedResponseError is a complete answer that is not the service's
+// (an empty body, a sign-in page, a filter's notice, the wrong JSON, more
+// than the answer can hold): the request was answered, by something else.
 type UnexpectedResponseError struct{ Err error }
 
-func (e *UnexpectedResponseError) Error() string { return "account service health: " + e.Err.Error() }
+func (e *UnexpectedResponseError) Error() string {
+	return "account service: unexpected answer: " + e.Err.Error()
+}
 func (e *UnexpectedResponseError) Unwrap() error { return e.Err }
+
+// readAnswer reads a whole answer of at most limit bytes. A failure
+// reading it is the connection's; a longer answer is an unexpected one,
+// never a prefix taken for the whole.
+func readAnswer(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, &UnexpectedResponseError{Err: fmt.Errorf("longer than %d bytes", limit)}
+	}
+	return raw, nil
+}
 
 // StoreError is a failure of this computer's credential store (Store),
 // which keeps the session: no request to the service was involved.
@@ -254,17 +270,21 @@ func (c *Client) healthFeatures(ctx context.Context) ([]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, &HealthError{Status: resp.StatusCode, Text: resp.Status}
 	}
-	// The body is read whole first: a failure reading it is the
-	// connection's, one decoding what arrived is the answer's.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	body, err := readAnswer(resp.Body, 16<<10)
 	if err != nil {
 		return nil, err
 	}
+	// The service's health says ok; a JSON block page ({"error": …}, null)
+	// is someone else's answer, not a service offering no sign-in.
 	var health struct {
+		OK       bool     `json:"ok"`
 		Features []string `json:"features"`
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
 		return nil, &UnexpectedResponseError{Err: err}
+	}
+	if !health.OK {
+		return nil, &UnexpectedResponseError{Err: errors.New(`health without "ok": true`)}
 	}
 	return health.Features, nil
 }
@@ -739,7 +759,7 @@ func (c *Client) exchange(ctx context.Context, method, path, bearer string, body
 	}
 	// A sync page holds up to 500 items of the account's 1 MB of bodies
 	// (prompts are up to 8 KB each), so an answer may run past a megabyte.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := readAnswer(resp.Body, 4<<20)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// The status decides; the code only when the body could be read
 		// (Code "" for a body cut short).
@@ -757,7 +777,10 @@ func (c *Client) exchange(ctx context.Context, method, path, bearer string, body
 	if out == nil {
 		return nil
 	}
-	return json.Unmarshal(raw, out)
+	if err := json.Unmarshal(raw, out); err != nil {
+		return &UnexpectedResponseError{Err: err}
+	}
+	return nil
 }
 
 func randomB64(n int) (string, error) {

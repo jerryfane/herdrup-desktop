@@ -87,7 +87,8 @@ func TestAccountProvidersSayWhyTheServiceIsUnreachable(t *testing.T) {
 	}
 	// Complete 200 answers that aren't the service's health: a sign-in
 	// page, an empty or blank body, the wrong JSON.
-	for _, body := range []string{"<html>Sign in to the hotel Wi-Fi</html>", "", "  \n", "[1, 2]"} {
+	padded := `{"ok":true,"features":["web_sign_in_apple"]}` + strings.Repeat(" ", 16<<10)
+	for _, body := range []string{"<html>Sign in to the hotel Wi-Fi</html>", "", "  \n", "[1, 2]", `{"error":"access_denied"}`, "null", padded} {
 		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(body))
 		}))
@@ -142,5 +143,23 @@ func TestAccountStateBlamesTheCredentialStoreNotTheService(t *testing.T) {
 	}
 	if got := d.AccountCheck(context.Background()).Problem; got != want {
 		t.Fatalf("check: %q", got)
+	}
+}
+
+// Settings' check refreshes an old session: a complete answer that isn't
+// the service's (a sign-in page, the wrong JSON) is worded as such, not
+// as a service that couldn't be reached.
+func TestAccountCheckWordsAnUnexpectedRefreshAnswer(t *testing.T) {
+	for _, body := range []string{"<html>Sign in to the hotel Wi-Fi</html>", "[1, 2]"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		d := newDesk(t.TempDir())
+		signInTo(d, srv, "acct")
+		got := d.AccountCheck(context.Background()).Problem
+		srv.Close()
+		if !strings.Contains(got, "Something other than the account service answered") {
+			t.Fatalf("refresh answered %q: %q", body, got)
+		}
 	}
 }
