@@ -495,3 +495,33 @@ test("a reply whose drawn turn an entry on an unread older page could own stays 
   // Another agent's finished entry says nothing of this agent's older prompts.
   expect(next([b, { ...earlier, pane_id: "w1:p2", terminal_id: "t2" }], "cursor")).toEqual([]);
 });
+
+test("an entry on an unread older page that competes through a loaded one leaves a reply unread, as the whole log does", () => {
+  // The agent took X, lint, B, then I: X's and B's turns are drawn, both answered "Done."; I's
+  // has not loaded. X (on the older page) could own only the first turn, B (read) either, I only
+  // the second; lint finished between the two turns' starts, before I was sent.
+  const T = 1_700_000_000_000;
+  const said = (kind: string, id: string, ts_ms: number, text: string): Entry => ({ kind, id, ts_ms, text });
+  const transcript = [said("user", "u1", T + 2_000, "fix the build"), said("reply", "r1", T + 30_000, "Done."), said("user", "ul", T + 31_000, "lint"),
+    said("reply", "rl", T + 40_000, "Clean."), said("user", "u2", T + 50_000, "fix the build"), said("reply", "r2", T + 60_000, "Done.")];
+  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1", "rl", "r2"])) };
+  const done = (id: string, created: number, replied: number, over: Partial<PromptLogListEntry> = {}) =>
+    entry({ id, state: "replied", reply: "Done.", created_unix_ms: created, replied_unix_ms: replied, ...over });
+  const x = done("x", T, T + 30_000, { read: true }), lint = done("l", T + 500, T + 40_000, { read: true, text: "lint", reply: "Clean." });
+  const b = done("b", T + 1_000, T + 60_000, { read: true }), i = done("i", T + 45_000, T + 90_000);
+  const marked = (entries: PromptLogListEntry[], older: string) => {
+    const log = [batch(local, entries, { older })];
+    const next = ids(new PromptLogAutoRead().next(chat, scope, log, chatRows));
+    expect(ids(new PromptLogAutoRead().open(chat, scope, { key: "|i", machine: local, entry: i }, log, chatRows))).toEqual(next);
+    return next;
+  };
+  // The whole log: X and B account for both turns, so I stays unread; so it does from the page
+  // without X, as B's first turn is one X could own.
+  expect(marked([i, b, lint, x], "")).toEqual([]);
+  expect(marked([i, b, lint], "cursor")).toEqual([]);
+  // A loaded entry finished before B's earliest turn: no older entry competes, and I alone could
+  // be the second turn (the whole log agrees, its older entry finished before that one).
+  const z = done("z", T - 100_000, T - 50_000, { read: true, text: "lint", reply: "Clean." });
+  expect(marked([i, b, lint, z], "cursor")).toEqual(["|i"]);
+  expect(marked([i, b, lint, z, done("x", T - 200_000, T - 150_000, { read: true })], "")).toEqual(["|i"]);
+});
