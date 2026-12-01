@@ -168,10 +168,10 @@ export function showAccountShareNotice(agentName: string): HTMLElement {
   return showAccountNotice(accountShareNotice(agentName));
 }
 
-/** The account notice with words of its own: the browser's after an accept it bound, which says
- *  whether the account took the share (web/shares.ts boundNotice). */
-export function showAccountNotice(words: string): HTMLElement {
+/** The account notice with words of its own: browser accepts can still be
+ * pending or refused, so only a confirmed account write gets a success tone. */
+export function showAccountNotice(words: string, tone: "done" | null = "done"): HTMLElement {
   accountNotice?.dismiss();
-  accountNotice = showToast({ title: words, tone: "done", duration: null, className: "account-share-notice" });
+  accountNotice = showToast({ title: words, tone, duration: null, className: "account-share-notice" });
   return accountNotice.element;
 }

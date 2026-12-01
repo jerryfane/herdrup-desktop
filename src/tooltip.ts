@@ -19,6 +19,9 @@ let closedAt = -Infinity;
 let keyboard = false;
 let windowWired = false;
 
+/** Whether a tooltip shows: it takes the next Escape before anything under it. */
+export function tooltipVisible(): boolean { return owner !== null; }
+
 /** Gives `trigger` a tooltip reading `text` (and a key `shortcut`, drawn as a key cap); called
  *  again it changes the text, live if it is showing. */
 export function tooltip(trigger: HTMLElement, text: string, shortcut?: string): void {

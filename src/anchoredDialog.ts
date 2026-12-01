@@ -2,6 +2,8 @@
 // topics (topicsView.ts) and prompt history (promptLog.ts). The caller fills the dialog and, for
 // a popover, places it once it shows.
 
+import { tooltipVisible } from "./tooltip";
+
 /** Shows dialog for anchor, whose aria-expanded follows it. The sheet is modal and stays. The
  *  popover (Radix Popover) is not modal: focus moves to its first control, Esc or a press outside
  *  closes it and focus goes back to anchor; a press on anchor itself only closes it. It is placed
@@ -10,7 +12,8 @@
 export function showAnchoredDialog(dialog: HTMLDialogElement, anchor: HTMLElement, popover: boolean, closed: () => void) {
   const resized = () => dialog.close();
   const escape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    // A menu opened from inside the popover (or any handler ahead of us) takes the Escape first.
+    if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(".ui-menu") || tooltipVisible()) return;
     event.preventDefault(); event.stopPropagation(); dialog.close();
   };
   // The click after a press on the anchor would open it again.

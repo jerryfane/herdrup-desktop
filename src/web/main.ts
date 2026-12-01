@@ -70,7 +70,7 @@ async function launchShell(bound?: { agentName: string; added: Parameters<typeof
    welcomeView.hidden = true;
    welcomeView.replaceChildren();
    document.body.classList.remove("web-welcome-visible");
-   if (bound !== undefined) showAccountNotice(boundNotice(bound.agentName, bound.added));
+   if (bound !== undefined) showAccountNotice(boundNotice(bound.agentName, bound.added), bound.added.outcome === "added" ? "done" : null);
    if (ended) window.dispatchEvent(new CustomEvent("open-account-settings", { detail: { problem: ended.problem ?? "" } }));
   } catch (error) {
    console.error("herdrup: the shell didn't load", error);

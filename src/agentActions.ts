@@ -24,6 +24,9 @@ import { formField } from "./formField";
 // activation selects while a confirmation or sheet is open. The openings made so far end (even one
 // still waiting on a lookup, with no dialog mounted yet); the dialogs showing close.
 export function closeAgentActionDialogs(): void {
+  switchNoticeGeneration++;
+  bannerShown?.dismiss();
+  scheduledToast = null;
   endSheetOpenings();
   for (const dialog of document.body.querySelectorAll<HTMLDialogElement>("dialog")) {
     if (["agent-sheet", "agent-action-dialog", "agent-action-confirm"].some(cls => dialog.classList.contains(cls))) dialog.close();
@@ -144,46 +147,45 @@ async function confirmTopicsSwitch(request: SwitchRequest): Promise<"when_idle" 
 }
 
 /** Turn on/off topics (herdrup #788, #793 TopicsSwitch.swift): confirmed first, since the switch
- * restarts the agent (unless cancelling a pending switch); then agent.topics.set_enabled, its
- * progress and result in a neutral banner at the foot of the agents list, which clears itself a
- * few seconds after it ends. */
+ * restarts the agent; then agent.topics.set_enabled, its progress and result in
+ * a neutral notice at the foot of the agents list. */
 async function switchTopics(action: AgentAction) {
   const opening = openSheet(Desk, "topics", action);
   const request: SwitchRequest = {
     paneID: action.paneID, title: action.title, enable: !!action.enable,
-    busy: !!action.busy, whenIdleSupported: !!action.whenIdleSupported, cancelsPending: !!action.cancelsPending,
+    busy: !!action.busy, whenIdleSupported: !!action.whenIdleSupported,
   };
-  await topicsSwitch(opening, request, () => confirmTopicsSwitch(request), showSwitchStatus);
-}
-
-async function cancelScheduledTopicsSwitch(scheduled: SwitchRequest) {
-  const cancelReq: SwitchRequest = { paneID: scheduled.paneID, title: scheduled.title, enable: !scheduled.enable, cancelsPending: true };
-  showSwitchStatus({ kind: "working", request: cancelReq });
-  try {
-    const result = await Desk.topicsCancelPendingSwitch(scheduled.paneID, cancelReq.enable);
-    showSwitchStatus({ kind: "done", request: cancelReq, changed: result.changed });
-  } catch (error) {
-    const why = sheetFailure(error);
-    if (why !== null) showSwitchStatus({ kind: "failed", request: cancelReq, why });
-  }
+  const generation = switchNoticeGeneration;
+  await topicsSwitch(opening, request, () => confirmTopicsSwitch(request),
+    status => { if (generation === switchNoticeGeneration) showSwitchStatus(status); });
 }
 
 let bannerShown: Toast | null = null;
+let scheduledToast: SwitchRequest | null = null;
+let switchNoticeGeneration = 0;
 /** TopicsSwitchBanner as a toast (notices.ts showToast): one status at a time, each replacing the
- * last; working stays until its result, a result goes after 6 s (a scheduled switch after 8, with
- * Cancel), a failure said at once with the died dot. It sits among the window's notices, over the
- * glass tab bar while the sidebar shows; the sidebar's lists end above it (notices.ts measures the
- * region). */
+ * last; working stays until its result, a result goes after 6 s (a scheduled switch after 8),
+ * a failure said at once with the died dot. */
 function showSwitchStatus(status: SwitchStatus) {
+  if (status.kind === "scheduled" && !deps.row(status.request.paneID)) return;
   bannerShown?.dismiss();
+  scheduledToast = status.kind === "scheduled" ? status.request : null;
   bannerShown = showToast({
     title: switchStatusText(status),
     tone: status.kind === "working" ? "working" : status.kind === "failed" ? "died" : status.kind === "done" ? "done" : null,
-    action: status.kind === "scheduled" ? { label: "Cancel", run: () => { void cancelScheduledTopicsSwitch(status.request); } } : undefined,
     duration: status.kind === "working" ? null : status.kind === "scheduled" ? 8000 : 6000,
     urgent: status.kind === "failed",
     className: "topics-switch-banner",
   });
+  if (status.kind === "scheduled") expireSwitchToast();
+}
+
+/** A roster update can remove the agent while its scheduled notice is visible. */
+export function expireSwitchToast(): void {
+  if (scheduledToast !== null && !deps.row(scheduledToast.paneID)) {
+    bannerShown?.dismiss();
+    scheduledToast = null;
+  }
 }
 
 /** Swap subscription? (HerdrApp.swift 3453-3473): agent.restart on the

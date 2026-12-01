@@ -485,9 +485,8 @@ func TestTopicsClosingTheViewDropsTheInboxRetry(t *testing.T) {
 }
 
 // herdrup #793: when_idle schedules a switch on a busy agent instead of
-// interrupting its turn; TopicsCancelPendingSwitch drops the pending switch;
-// servers without agent_topics_switch_when_idle never receive when_idle.
-func TestTopicsSetEnabledWhenIdleAndCancelPending(t *testing.T) {
+// interrupting its turn; servers without agent_topics_switch_when_idle never receive when_idle.
+func TestTopicsSetEnabledWhenIdle(t *testing.T) {
 	ctx := context.Background()
 	switched := make(chan struct{}, 4)
 	d, _, _ := suggestionsDesk(t, func(f *fakeherdr.Topics) {
@@ -503,11 +502,6 @@ func TestTopicsSetEnabledWhenIdleAndCancelPending(t *testing.T) {
 	case <-switched:
 		t.Fatal("when_idle on a busy agent must not restart immediately")
 	default:
-	}
-	// Cancel pending switch sends current state (false) and clears pending without restart.
-	cancelled, err := d.TopicsCancelPendingSwitch(ctx, "w1:p1", false)
-	if err != nil || cancelled != (TopicsSwitched{Changed: false, TopicsEnabled: false, Scheduled: false}) {
-		t.Fatalf("cancel pending switch: %+v, %v", cancelled, err)
 	}
 	// Switch now (whenIdle=false) restarts immediately even while busy.
 	now, err := d.TopicsSetEnabled(ctx, "w1:p1", true, false)
@@ -534,8 +528,7 @@ func TestTopicsSetEnabledWhenIdleAndCancelPending(t *testing.T) {
 }
 
 // herdrup #793: row menu marks busy agents for when_idle confirmation and
-// replaces Turn on/off topics with pending status + Cancel pending switch
-// when topics_switch_pending is set on a server supporting when_idle.
+// replaces Turn on/off topics with a disabled pending status while it waits.
 func TestAgentRowMenuTopicsWhenIdleAndPending(t *testing.T) {
 	caps := &herdrapi.ServerCapabilities{AgentTopicsSwitch: true, AgentTopicsSwitchWhenIdle: true}
 	off := false
@@ -551,22 +544,19 @@ func TestAgentRowMenuTopicsWhenIdleAndPending(t *testing.T) {
 		t.Fatalf("busy agent menu entry: %+v", topicEntry)
 	}
 
-	// Pending switch on a server with when_idle: disabled label + Cancel pending switch.
+	// A pending switch offers no Cancel: enabled=currentEnabled could become a
+	// fresh, destructive switch if it completed before the request arrived.
 	pending := busy
 	pending.TopicsSwitchPending = new(true)
 	pendingEntries := agentRowMenu(agentMenuInput{Info: pending, Caps: caps})
 	labels := menuLabels(pendingEntries)
-	if !slices.Contains(labels, "[Topics switch pending]") || !slices.Contains(labels, "Cancel pending switch") {
-		t.Fatalf("pending menu labels %q; want [Topics switch pending] and Cancel pending switch", labels)
+	if !slices.Contains(labels, "[Topics switch pending]") || slices.Contains(labels, "Cancel pending switch") {
+		t.Fatalf("pending menu labels %q; want only a disabled pending status", labels)
 	}
-	var cancelEntry *menuEntry
-	for i := range pendingEntries {
-		if pendingEntries[i].Label == "Cancel pending switch" {
-			cancelEntry = &pendingEntries[i]
+	for _, entry := range pendingEntries {
+		if entry.Action != nil && entry.Action.Kind == "topics" {
+			t.Fatalf("pending menu must not offer a Topics write: %+v", entry)
 		}
-	}
-	if cancelEntry == nil || cancelEntry.Action == nil || !cancelEntry.Action.CancelsPending || cancelEntry.Action.Enable != false {
-		t.Fatalf("cancel pending entry: %+v", cancelEntry)
 	}
 
 	// Without agent_topics_switch_when_idle, pending UI never shows.

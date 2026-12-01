@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { openMenu } from "../src/menu";
+import { bindContextMenu, openMenu } from "../src/menu";
 import { selectPicker } from "../src/selectPicker";
 import { FakeDocument, FakeElement } from "./fakeDom";
 
@@ -25,8 +25,17 @@ function page() {
   }
   return event;
  };
+ const fire = (type: string, target: unknown) => {
+  const event = new Event(type, { cancelable: true });
+  Object.defineProperty(event, "target", { value: target });
+  for (const listener of [...(listeners.get(type) ?? [])]) {
+   if (typeof listener === "function") listener(event);
+   else listener.handleEvent(event);
+  }
+  return event;
+ };
  return {
-  doc, key,
+  doc, key, fire,
   restore() {
    for (const [name, descriptor] of previous) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -115,4 +124,58 @@ test("typing in a different picker starts a new prefix after the first picker lo
   expect(typing.select.value).toBe("off");
   expect(typing.label()).toBe("Off");
  } finally { Date.now = originalNow; restore(); }
+});
+
+test("a context menu leaves its row's aria-expanded alone and a primary press on the row is not swallowed", () => {
+ const { doc, fire, restore } = page();
+ const row = doc.createElement("div") as unknown as FakeElement;
+ doc.body.append(row);
+ bindContextMenu(row as unknown as HTMLElement, () => {});
+ row.focus();
+ const menu = openMenu([{ label: "Rename" }]);
+ try {
+  expect(row.getAttribute("aria-expanded")).toBeNull();
+  fire("pointerdown", row);
+  expect(menu.open).toBe(false);
+  expect(row.getAttribute("aria-expanded")).toBeNull();
+  expect(fire("click", row).defaultPrevented).toBe(false);
+ } finally { menu.close(); restore(); }
+});
+
+test("a dropdown trigger is marked expanded while open and its closing click is swallowed", () => {
+ const { doc, fire, restore } = page();
+ const trigger = doc.createElement("button") as unknown as FakeElement;
+ trigger.setAttribute("aria-haspopup", "menu");
+ doc.body.append(trigger);
+ const menu = openMenu([{ label: "Rename" }], { trigger: trigger as unknown as HTMLElement });
+ try {
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  fire("pointerdown", trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(fire("click", trigger).defaultPrevented).toBe(true);
+ } finally { menu.close(); restore(); }
+});
+
+test("a submenu with no room on either side opens only when chosen, in place of its menu with Back", () => {
+ const { doc, key, restore } = page();
+ (globalThis as Record<string, unknown>).innerWidth = 150;
+ const menu = openMenu([{ label: "Delete a prompt", sub: [{ label: "Saved prompt 1" }] }]);
+ try {
+  const root = doc.body.children.find(child => child.className === "ui-menu")!;
+  const item = root.children[0]!;
+  root.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 });
+  item.dispatchEvent(new Event("pointermove"));
+  expect(doc.body.children.some(child => child.className === "ui-menu ui-submenu")).toBe(false);
+  key("d");
+  key("ArrowRight");
+  const sub = doc.body.children.find(child => child.className === "ui-menu ui-submenu")!;
+  expect(root.style.display).toBe("none");
+  expect(sub.children[0]!.dataset.label).toBe("Back");
+  expect(doc.activeElement).toBe(sub.children[0]);
+  key("Enter");
+  expect(doc.body.children.includes(sub)).toBe(false);
+  expect(root.style.display).toBe("");
+  expect(doc.activeElement).toBe(item);
+  expect(menu.open).toBe(true);
+ } finally { menu.close(); restore(); }
 });

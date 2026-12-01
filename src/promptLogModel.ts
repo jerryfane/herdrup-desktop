@@ -340,7 +340,12 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
 }
 
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */
-export interface PromptLogChat { machineID: string; session: string; paneID: string }
+export interface PromptLogChat {
+  machineID: string; session: string; paneID: string;
+  /** Whether the chat's rendered transcript holds this logged reply; a chat that has not landed
+   *  (still loading, timed out, failed) shows none, so its replies stay unread. Absent: all. */
+  shows?: (entry: PromptLogListEntry) => boolean;
+}
 
 /** Read once seen: the finished replies of the agent whose chat the owner sees are marked read
  *  when the chat shows, and as more of them finish while it shows. Each reply is sent once while
@@ -360,7 +365,7 @@ export class PromptLogAutoRead {
     const items: PromptLogItem[] = [];
     for (const batch of batches) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (this.takes(item, pane, agents)) items.push(item);
+      if (this.takes(item, pane, agents, chat)) items.push(item);
     }
     return items;
   }
@@ -369,7 +374,7 @@ export class PromptLogAutoRead {
    *  it is a reply of that chat's agent not yet sent. */
   open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const pane = this.show(chat, scope);
-    return pane && this.takes(item, pane, agents) ? [item] : [];
+    return pane && this.takes(item, pane, agents, chat) ? [item] : [];
   }
 
   /** The pane of chat when it is on scope's board ("" otherwise); another chat starts over. */
@@ -380,8 +385,9 @@ export class PromptLogAutoRead {
     return pane;
   }
 
-  private takes(item: PromptLogItem, pane: string, agents: PromptLogAgents<{ id: string }>): boolean {
+  private takes(item: PromptLogItem, pane: string, agents: PromptLogAgents<{ id: string }>, chat: PromptLogChat | null): boolean {
     if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== pane) return false;
+    if (chat?.shows && !chat.shows(item.entry)) return false;
     this.sent.add(item.key);
     return true;
   }
