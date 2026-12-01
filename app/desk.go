@@ -616,14 +616,23 @@ func (d *Desk) syncStored() {
 
 // settle records whether machines.json is durable now (Desk.undurable).
 // Once it becomes so, sharing resumes: the live link publishes its label
-// again (publishLabel: a send owed while it was not goes now), on a
-// goroutine of its own, since the caller may hold d.mu. d.storeMu must be
-// held.
+// again (publishLabel: a send owed while it was not goes now). The send is
+// the link's background work, so Disconnect drains it and no relabel reads
+// or rewrites machines.json after it (#763); with no live link there is
+// nothing to publish. It starts from a goroutine of its own, since the
+// caller may hold d.mu. d.storeMu must be held.
 func (d *Desk) settle(durable bool) {
 	recovered := d.undurable && durable
 	d.undurable = !durable
 	if recovered {
-		go func() { _, _ = d.publishLabel(context.Background(), nil, publishCause{}) }()
+		go func() {
+			d.mu.Lock()
+			l := d.link
+			d.mu.Unlock()
+			if l != nil {
+				l.work.Go(func() { _, _ = d.publishLabel(context.Background(), l, publishCause{}) })
+			}
+		}()
 	}
 }
 
