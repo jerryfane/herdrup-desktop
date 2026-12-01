@@ -112,6 +112,15 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Whether one user entry could be both logged prompts' (couldBe's text rule): the same text
+ *  once whitespace runs are collapsed, one starting with the other's text herdr truncated, or
+ *  either with no text logged yet. */
+export function couldBeSamePrompt(a: LoggedPrompt, b: LoggedPrompt): boolean {
+  const x = collapse(a.text ?? ""), y = collapse(b.text ?? "");
+  if (!x || !y || x === y) return true;
+  return (!!a.text_truncated && y.startsWith(x)) || (!!b.text_truncated && x.startsWith(y));
+}
+
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
  *  its user entry may have (a terminal prompt's the slop before its creation), its text with
  *  whitespace runs collapsed ("" when none is logged yet), and the author it can't be. */

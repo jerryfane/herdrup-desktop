@@ -30,10 +30,12 @@ export function closeAgentActionDialogs(): void {
   }
 }
 
-/** The connection or session a Topics switch was asked on ended: its notice goes, and its
- *  result, still on the way, shows nothing. Opening another agent on the same connection and
- *  session ends neither (closeAgentActionDialogs alone). */
-export function endSwitchNotices(): void {
+/** The connection or session the agent actions were asked on ended: the dialogs close
+ *  (closeAgentActionDialogs), a Topics switch's notice goes, and its result, still on the way,
+ *  shows nothing. Opening another agent on the same connection and session ends none of the
+ *  switch's notices (closeAgentActionDialogs alone). */
+export function endAgentActionScope(): void {
+  closeAgentActionDialogs();
   switchNoticeGeneration++;
   bannerShown?.dismiss();
   scheduledToast = null;

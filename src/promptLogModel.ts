@@ -4,7 +4,7 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
-import { previewMayBeCut } from "./chatJumpMine";
+import { couldBeSamePrompt, previewMayBeCut } from "./chatJumpMine";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -363,11 +363,11 @@ export class PromptLogAutoRead {
   next(chat: PromptLogChat | null, scope: PromptLogScope, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
     if (!shown) return [];
-    const log = [...batches], shared = sharedCutReplies(log);
+    const log = [...batches];
     const items: PromptLogItem[] = [];
     for (const batch of log) for (const entry of batch.entries) {
       const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (this.takes(item, shown, agents, shared)) items.push(item);
+      if (this.takes(item, shown, agents, log)) items.push(item);
     }
     return items;
   }
@@ -376,7 +376,7 @@ export class PromptLogAutoRead {
    *  it is a reply of that chat's agent not yet sent. batches: the log as shown. */
   open(chat: PromptLogChat | null, scope: PromptLogScope, item: PromptLogItem, batches: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): PromptLogItem[] {
     const shown = this.show(chat, scope);
-    return shown && this.takes(item, shown, agents, sharedCutReplies(batches)) ? [item] : [];
+    return shown && this.takes(item, shown, agents, batches) ? [item] : [];
   }
 
   /** chat when it is on scope's board (null otherwise); another chat starts over. */
@@ -388,28 +388,33 @@ export class PromptLogAutoRead {
     return shown;
   }
 
-  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, whose
-   *  preview tells it apart (sharedCutReplies), that the chat's transcript shows
+  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that no
+   *  other entry of log could be told apart from (cutAlike), that the chat's transcript shows
    *  (PromptLogChat.shows). */
-  private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>, shared: ReadonlySet<string>): boolean {
+  private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>, log: Iterable<PromptLogBatch>): boolean {
     if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== chat.paneID) return false;
-    if (shared.has(`${item.machine.alias}|${item.entry.reply ?? ""}`)) return false;
+    if (cutAlike(item, log, agents)) return false;
     if (!chat.shows(item.entry)) return false;
     this.sent.add(item.key);
     return true;
   }
 }
 
-/** The `alias|reply` previews that herdr may have cut (previewMayBeCut) and that more than one
- *  entry of a machine's log has: those replies may differ past the cut, so a reply the chat
- *  draws with that preview proves none of them read (two queued copies of a prompt, the log
- *  reporting the second before the chat draws it). */
-function sharedCutReplies(batches: Iterable<PromptLogBatch>): Set<string> {
-  const seen = new Set<string>(), shared = new Set<string>();
-  for (const batch of batches) for (const entry of batch.entries) {
-    if (!entry.reply || !previewMayBeCut(entry.reply)) continue;
-    const key = `${batch.machine.alias}|${entry.reply}`;
-    if (seen.has(key)) shared.add(key); else seen.add(key);
+/** Whether another entry of log could be item's drawn turn too: herdr may have cut item's reply
+ *  preview (previewMayBeCut) and the other has the same preview, the same agent, and a prompt
+ *  one user entry could be both of (couldBeSamePrompt). Their replies may differ past the cut,
+ *  so a reply the chat draws with that preview proves neither read (two queued copies of a
+ *  prompt, the log reporting the second before the chat draws it). */
+function cutAlike(item: PromptLogItem, log: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): boolean {
+  const { machine, entry } = item;
+  if (!entry.reply || !previewMayBeCut(entry.reply)) return false;
+  const agent = promptAgent(agents, machine.alias, entry)?.id;
+  for (const batch of log) {
+    if (batch.machine.alias !== machine.alias) continue;
+    for (const other of batch.entries) {
+      if (other.id !== entry.id && other.reply === entry.reply && couldBeSamePrompt(other, entry)
+        && promptAgent(agents, machine.alias, other)?.id === agent) return true;
+    }
   }
-  return shared;
+  return false;
 }

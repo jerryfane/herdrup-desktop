@@ -373,6 +373,12 @@ test("two replies whose previews herdr cut alike stay unread: the one the chat d
   expect(ids(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, short, chatRows))).toEqual(["|a", "|b"]);
   // A cut preview no other entry shares tells its reply apart.
   expect(ids(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, [batch(local, [first])], chatRows))).toEqual(["|a"]);
+  // Another agent's reply, or another prompt's in the same pane, can't be the drawn turn: the same
+  // long report header there leaves this one readable.
+  const otherAgent = entry({ id: "c", state: "read", reply: cut, pane_id: "w1:p2", terminal_id: "t2" });
+  const otherPrompt = entry({ id: "d", state: "replied", reply: cut, text: "write the release notes" });
+  expect(ids(new PromptLogAutoRead().next(chatOf("w1:p1"), scope, [batch(local, [first, otherAgent, otherPrompt])], chatRows))).toEqual(["|a", "|d"]);
+  expect(ids(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { key: "|a", machine: local, entry: first }, [batch(local, [first, otherAgent, otherPrompt])], chatRows))).toEqual(["|a"]);
 });
 
 test("read once seen waits for the chat to show the reply: a chat that has not landed marks nothing, and a later one does", () => {

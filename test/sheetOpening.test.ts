@@ -107,7 +107,7 @@ test("a Topics switch whose connection or session ended shows nothing of its lat
   const h = harness();
   await h.switchTopicsNow();
   expect(h.banners()).toEqual(["Restarting herdr-app with topics…"]);
-  agentActions.endSwitchNotices();
+  agentActions.endAgentActionScope();
   expect(h.banners()).toEqual([]);
   h.topics.reject(new Error("agent is not omp"));
   await settle();

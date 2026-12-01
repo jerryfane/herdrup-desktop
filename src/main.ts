@@ -7,7 +7,7 @@ import { searchField as wireSearch } from "./searchField";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
-import { closeAgentActionDialogs, endSwitchNotices, expireSwitchToast, initAgentActions } from "./agentActions";
+import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
@@ -675,7 +675,7 @@ events.stateChanged.on((s) => {
   // connection's agents must not show as this one's until its first list (boardAfter).
   const changedConnection = connectionChanged(state, s);
   if (changedConnection) guestTab = "agents";
-  if (changedConnection || s.machine !== state.machine || s.phase !== "connected") { closeAgentActionDialogs(); endSwitchNotices(); }
+  if (changedConnection || s.machine !== state.machine || s.phase !== "connected") endAgentActionScope();
   const staleShares = sharedListStale(state, s);
   board = boardAfter(state, s, board);
   state = s;
@@ -686,7 +686,7 @@ events.stateChanged.on((s) => {
   render();
 });
 events.boardChanged.on((b) => {
-  if (board && (board.machineID !== b.machineID || board.session !== b.session)) { closeAgentActionDialogs(); endSwitchNotices(); }
+  if (board && (board.machineID !== b.machineID || board.session !== b.session)) endAgentActionScope();
   boardShown(b.session);
   board = b;
   expireSwitchToast();
