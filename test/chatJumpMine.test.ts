@@ -27,7 +27,7 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
 const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
-const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt => ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "working", ...extra });
+const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt => ({ text, created_unix_ms: T, via: "chat", author: "owner", ...extra });
 const typed = (text: string | undefined, extra: Partial<LoggedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
 
 test("a logged prompt is the first prompt with its words stamped from its creation on", () => {
@@ -95,22 +95,6 @@ test("a prompt not in the transcript is absent; unstamped entries never count", 
   expect(promptSpot([said("u", 0, "hello"), said("r", T + 5_000, "hi", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
 });
 
-test("of a terminal prompt's repeats, the one whose turn still ran when herdr detected it", () => {
-  const entries = [said("early", T - 50_000, "run the tests"), said("r0", T - 40_000, "done", "reply"), said("late", T - 500, "run the tests")];
-  expect(promptSpot(entries, typed("run the tests"), false)).toEqual({ kind: "found", id: "late" });
-  // Detected while the first still ran: the first.
-  expect(promptSpot(entries, typed("run the tests", { created_unix_ms: T - 45_000 }), false)).toEqual({ kind: "found", id: "early" });
-  // Every match's turn had ended by the detection: none is told apart.
-  const ended = [...entries, said("r1", T - 300, "done", "reply"), said("end", T - 200, "", "turn_end")];
-  expect(promptSpot(ended, typed("run the tests"), false)).toEqual({ kind: "unsure" });
-});
-
-test("a finished prompt is never a repeat sent after its completion", () => {
-  const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests")];
-  expect(promptSpot(entries, logged("run the tests", { state: "replied", replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
-  expect(promptSpot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
-});
-
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
 class FakeChat implements PromptChat {
   shown: string[] = [];
@@ -119,8 +103,6 @@ class FakeChat implements PromptChat {
   older = false;
   follows = true;
   gone = false;
-  /** Whether a chat read is out (PromptChat.reading). */
-  reads = false;
   private look: (() => void) | null = null;
   constructor(public loaded: Entry[] | null, private readonly load: () => Promise<boolean> = async () => false) {}
   /** Settles once the search next reads the entries; it then goes on, without awaiting, to its
@@ -136,7 +118,6 @@ class FakeChat implements PromptChat {
   loadOlder() { this.loads++; return this.load(); }
   stale() { return this.gone; }
   following() { return this.follows; }
-  reading() { return this.reads; }
   showTail() { this.tails++; }
   show(id: string) { this.shown.push(id); }
 }
@@ -157,62 +138,6 @@ test("a queued prompt that enters after a reply to the turn before it is still f
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual(["q"]);
   expect(chat.tails).toBe(1);
-});
-
-test("a finished prompt the transcript lacks, or one whose matches can't be told apart, shows the tail and is not sought on", async () => {
-  const seeker = new PromptSeeker(10, LONG), replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
-  const finished = new FakeChat([said("r", T + 5_000, "done", "reply")]);
-  await seeker.seek(finished, logged("next", replied));
-  expect([finished.tails, finished.shown]).toEqual([1, []]);
-  const unsure = new FakeChat([said("a", T - 50_000, "go"), said("b", T - 500, "go"), said("end", T - 200, "", "turn_end")]);
-  await seeker.seek(unsure, logged("go", { via: "terminal", ...replied }));
-  expect([unsure.tails, unsure.shown]).toEqual([1, []]);
-});
-
-test("a terminal prompt's lone repeat whose turn ended before herdr detected it is not it: Open waits for its own turn", async () => {
-  // The transcript lags: the one earlier run of the words ended 10 s before herdr detected the
-  // prompt typed again, whose own turn a later read brings.
-  const lagging = [said("prev", T - 40_000, "run the tests"), said("r0", T - 20_000, "done", "reply"), said("end", T - 10_000, "", "turn_end")];
-  const refreshed = [...lagging, said("new", T - 2_000, "run the tests")];
-  expect(promptSpot(lagging, typed("run the tests"), false)).toEqual({ kind: "unsure" });
-  expect(promptSpot(refreshed, typed("run the tests"), false)).toEqual({ kind: "found", id: "new" });
-  // Working: sought at the tail through the reads until its turn enters, as are several repeats.
-  const seeker = new PromptSeeker(10, LONG);
-  for (const before of [lagging, [said("older", T - 50_000, "run the tests"), said("r", T - 45_000, "done", "reply"), ...lagging]]) {
-    const chat = new FakeChat(before), looked = chat.looked(), seeking = seeker.seek(chat, typed("run the tests"));
-    await looked;
-    expect([chat.shown, chat.tails]).toEqual([[], 1]);
-    chat.loaded = [...before, said("new", T - 2_000, "run the tests")];
-    seeker.readSettled(); await seeking;
-    expect([chat.shown, chat.tails]).toEqual([["new"], 1]);
-  }
-});
-
-test("Open on a finished prompt the restored chat lacks waits for the read out, once, then outlines it or shows the tail", async () => {
-  const seeker = new PromptSeeker(10, LONG), finished = logged("next", { state: "replied", replied_unix_ms: T + 60_000 });
-  // The chat as last read, drawn at once, ends before the prompt; its read is out.
-  const restored = () => { const chat = new FakeChat([said("r", T - 5_000, "done", "reply")]); chat.reads = true; return chat; };
-  const chat = restored(), looked = chat.looked(), seeking = seeker.seek(chat, finished);
-  await looked;
-  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "ok", "reply")]; chat.reads = false;
-  seeker.readSettled(); await seeking;
-  expect([chat.shown, chat.tails]).toEqual([["q"], 0]);
-  // A read that brings only a later repeat: past its completion, it is not the prompt; the tail.
-  const later = restored(), laterLooked = later.looked(), laterSeeking = seeker.seek(later, finished);
-  await laterLooked;
-  later.loaded = [...later.loaded!, said("again", T + 120_000, "next")]; later.reads = false;
-  seeker.readSettled(); await laterSeeking;
-  expect([later.shown, later.tails]).toEqual([[], 1]);
-  vi.useFakeTimers();
-  try {
-    // A read still out when the wait runs out: the tail, waited for once.
-    const slow = restored(), slowLooked = slow.looked(), slowSeeking = seeker.seek(slow, finished);
-    await slowLooked;
-    vi.advanceTimersByTime(LONG); await slowSeeking;
-    expect([slow.shown, slow.tails, vi.getTimerCount()]).toEqual([[], 1, 0]);
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 test("a prompt sought at the tail stops being sought once the reader scrolls away", async () => {
@@ -440,8 +365,8 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
       // wait queued for minutes, behind earlier prompts with the same words.
       const terminal = rand(2) === 0;
       const base: LoggedPrompt = terminal
-        ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner", state: "replied" }
-        : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner", state: "replied" };
+        ? { text: rand(4) === 0 ? undefined : text, created_unix_ms: start - 59_000 + rand(118_000), via: "terminal", author: "owner" }
+        : { text, created_unix_ms: start - (rand(3) === 0 ? rand(240_000) : rand(5_000)), via: "chat", author: "owner" };
       prompts.push({ ...base, reply, replied_unix_ms: ts + rand(3_000) });
     }
     // A window of the transcript: older pages not loaded, newer turns not read yet (a log ahead).

@@ -417,6 +417,11 @@ export class PromptLogAutoRead {
   }
 }
 
+/** An alike group's key (DrawnEvidence): the entry's machine and reply preview. */
+function alikeKey(machine: string, reply: string): string {
+  return `${machine}\n${reply}`;
+}
+
 /** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
  *  (PromptLogChat.turns) are read at most once, and the log at most once.
  *  A preview matching a drawn turn proves the text, not whose turn it is: the agent's entries
@@ -448,7 +453,7 @@ class DrawnEvidence {
 
   proves(item: PromptLogItem): boolean {
     if (!this.turns(item).length) return false;
-    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = this.scan().alike.get(key);
+    const key = alikeKey(item.machine.alias, item.entry.reply ?? ""), group = this.scan().alike.get(key);
     if (!group) return this.provenIn([item]).has(item.key);
     let proven = this.provenOf.get(key);
     if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
@@ -475,7 +480,7 @@ class DrawnEvidence {
         if (!this.ofChat(item)) continue;
         if (entry.replied_unix_ms !== undefined) page.firstDone = Math.min(page.firstDone, entry.replied_unix_ms);
         if (!entry.reply) continue;
-        const key = `${batch.machine.alias}\n${entry.reply}`, group = alike.get(key);
+        const key = alikeKey(batch.machine.alias, entry.reply), group = alike.get(key);
         if (group) group.push(item); else alike.set(key, [item]);
       }
     }
@@ -516,13 +521,16 @@ class DrawnEvidence {
       const sharers = sharing.get(turn);
       if (sharers) sharers.push(item); else sharing.set(turn, [item]);
     }
-    const linked = new Set<string>();
+    // Each entry and each turn is visited once: a turn's sharers are expanded the first time.
+    const linked = new Set<string>(), visited = new Set<string>();
     for (const first of group) {
       if (linked.has(first.key)) continue;
       linked.add(first.key);
       const set = [first];
-      for (let i = 0; i < set.length; i++) for (const turn of this.turns(set[i]!)) for (const next of sharing.get(turn)!) {
-        if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
+      for (let i = 0; i < set.length; i++) for (const turn of this.turns(set[i]!)) {
+        if (visited.has(turn)) continue;
+        visited.add(turn);
+        for (const next of sharing.get(turn)!) if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
       }
       if (set.some(item => !(page.firstDone < earliestTurnStart(item.entry)))) for (const item of set) proven.delete(item.key);
     }
