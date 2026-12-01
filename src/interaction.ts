@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { isMine, previousMine, PromptSeeker, replyShown, type LoggedPrompt } from "./chatJumpMine";
+import { drawnReplies, isMine, previousMine, PromptSeeker, type LoggedPrompt } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -220,12 +220,12 @@ events.stateChanged.on(state => {
 export function interactionVisible() { return current !== null; }
 /** The agent whose Chat the page shows: an agent's page (not a plain terminal's) on Chat, the
  *  page not hidden; null otherwise. Prompt history marks its replies read (promptLog.ts), and
- *  only those the rendered transcript holds: `shows` is false for every reply until a read of
- *  the chat has landed (a loading, timed-out or failed chat leaves them unread). */
-export function shownChat(): (AgentTarget & { shows: (entry: PromptLogListEntry) => boolean }) | null {
+ *  only those the rendered transcript holds: `replies` draws none until a read of the chat has
+ *  landed (a loading, timed-out or failed chat leaves them unread). */
+export function shownChat(): (AgentTarget & { replies: (entry: PromptLogListEntry) => readonly string[] }) | null {
  const detail = current;
  if (!detail || detail.disposed || detail.plainTerminal || detail.mode !== "chat" || root.hidden) return null;
- return { ...detail.target, shows: entry => detail.replyShown(entry) };
+ return { ...detail.target, replies: entry => detail.shownReplies(entry) };
 }
 let shownChatListener = () => {};
 /** listener runs whenever what shownChat answers may have changed. */
@@ -399,10 +399,10 @@ class Detail {
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
- /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat):
-  *  a drawn reply row, judged in the context of every loaded entry. */
- replyShown(entry: PromptLogListEntry): boolean {
-  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry, this.drawnReplies);
+ /** The drawn reply rows that could be a prompt history entry's reply (shownChat): none until a
+  *  read of the chat has landed; judged in the context of every loaded entry. */
+ shownReplies(entry: PromptLogListEntry): readonly string[] {
+  return this.chatLanded && !this.chatFailed ? drawnReplies(this.entries, entry, this.drawnReplies) : [];
  }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
@@ -486,7 +486,7 @@ class Detail {
  drawFrom: string | null = null;
  // The first drawn row's index, as of the last draw.
  drawnIndex = 0;
- // The entry ids of the reply rows drawn, as of the last draw (replyShown).
+ // The entry ids of the reply rows drawn, as of the last draw (shownReplies).
  drawnReplies: ReadonlySet<string> = new Set();
  // Disclosures the reader opened, kept for rows that leave the window and come back.
  openRows = new Set<string>();

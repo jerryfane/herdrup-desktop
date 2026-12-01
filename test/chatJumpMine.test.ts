@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, replyShown, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
+import { drawnReplies, isMine, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type PromptChat, type ReadablePrompt } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -234,7 +234,7 @@ const done = (text: string | undefined, reply: string | undefined, extra: Partia
 /** The entry ids of the rows Chat draws when it draws every row of entries. */
 const drawnOf = (entries: readonly Entry[]) =>
   new Set(groupTranscript([...entries], null).flatMap(row => row.kind === "entry" ? [row.id] : []));
-const shown = (entries: readonly Entry[], prompt: ReadablePrompt, drawn = drawnOf(entries)) => replyShown(entries, prompt, drawn);
+const shown = (entries: readonly Entry[], prompt: ReadablePrompt, drawn = drawnOf(entries)) => drawnReplies(entries, prompt, drawn).length > 0;
 
 test("a loaded reply above the drawn window shows once the window reveals it", () => {
   const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All green.", "reply"), said("next", T + 90_000, "now lint")];

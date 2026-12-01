@@ -4,7 +4,7 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
-import { couldBeSamePrompt, previewMayBeCut } from "./chatJumpMine";
+import { previewMayBeCut } from "./chatJumpMine";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -343,9 +343,10 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */
 export interface PromptLogChat {
   machineID: string; session: string; paneID: string;
-  /** Whether the chat's rendered transcript holds this logged reply; a chat that has not landed
-   *  (still loading, timed out, failed) shows none, so its replies stay unread. */
-  shows: (entry: PromptLogListEntry) => boolean;
+  /** The reply rows the chat draws that could be this logged reply, by transcript entry id
+   *  (chatJumpMine drawnReplies); a chat that has not landed (still loading, timed out, failed)
+   *  draws none, so its replies stay unread. */
+  replies: (entry: PromptLogListEntry) => readonly string[];
 }
 
 /** Read once seen: the finished replies of the agent whose chat the owner sees are marked read
@@ -388,33 +389,40 @@ export class PromptLogAutoRead {
     return shown;
   }
 
-  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that no
-   *  other entry of log could be told apart from (cutAlike), that the chat's transcript shows
-   *  (PromptLogChat.shows). */
+  /** Whether item goes now: a finished reply of the shown chat's agent, not sent yet, that the
+   *  chat draws (PromptLogChat.replies) and that no other entry of log could be told apart from
+   *  there (cutAlike). */
   private takes(item: PromptLogItem, chat: PromptLogChat, agents: PromptLogAgents<{ id: string }>, log: Iterable<PromptLogBatch>): boolean {
     if (!canMarkRead(item.entry) || this.sent.has(item.key) || promptAgent(agents, item.machine.alias, item.entry)?.id !== chat.paneID) return false;
-    if (cutAlike(item, log, agents)) return false;
-    if (!chat.shows(item.entry)) return false;
+    const rows = chat.replies(item.entry);
+    if (!rows.length || cutAlike(item, rows, chat, log, agents)) return false;
     this.sent.add(item.key);
     return true;
   }
 }
 
-/** Whether another entry of log could be item's drawn turn too: herdr may have cut item's reply
- *  preview (previewMayBeCut) and the other has the same preview, the same agent, and a prompt
- *  one user entry could be both of (couldBeSamePrompt). Their replies may differ past the cut,
- *  so a reply the chat draws with that preview proves neither read (two queued copies of a
- *  prompt, the log reporting the second before the chat draws it). */
-function cutAlike(item: PromptLogItem, log: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): boolean {
+/** Whether the reply rows the chat draws for item (rows) could all be other entries' instead:
+ *  herdr may have cut item's reply preview (previewMayBeCut), so entries of the same agent with
+ *  the same preview may differ past the cut, and a drawn row with that preview proves neither
+ *  read (two queued copies of a prompt, the log reporting the second before the chat draws it).
+ *  An entry competes only when the transcript matcher puts it on one of item's rows (a separate
+ *  run of the prompt, outside item's turn window, does not), read or not; item stays unread when
+ *  it and its competitors have fewer distinct drawn rows than entries, so some of them must lack
+ *  a drawn reply. Only the log's loaded pages are known. */
+function cutAlike(item: PromptLogItem, rows: readonly string[], chat: PromptLogChat, log: Iterable<PromptLogBatch>, agents: PromptLogAgents<{ id: string }>): boolean {
   const { machine, entry } = item;
   if (!entry.reply || !previewMayBeCut(entry.reply)) return false;
-  const agent = promptAgent(agents, machine.alias, entry)?.id;
+  const union = new Set(rows);
+  let entries = 1;
   for (const batch of log) {
     if (batch.machine.alias !== machine.alias) continue;
     for (const other of batch.entries) {
-      if (other.id !== entry.id && other.reply === entry.reply && couldBeSamePrompt(other, entry)
-        && promptAgent(agents, machine.alias, other)?.id === agent) return true;
+      if (other.id === entry.id || other.reply !== entry.reply || promptAgent(agents, machine.alias, other)?.id !== chat.paneID) continue;
+      const theirs = chat.replies(other);
+      if (!theirs.some(row => rows.includes(row))) continue;
+      entries++;
+      for (const row of theirs) union.add(row);
     }
   }
-  return false;
+  return union.size < entries;
 }
