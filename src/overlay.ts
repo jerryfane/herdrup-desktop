@@ -128,8 +128,10 @@ export interface SheetShell {
   show(o?: Omit<ModalOptions, "kind" | "title">): void;
 }
 
-/** An edge sheet: the head (title and close) over the body; wide for long text. */
-export function sheetShell(o: { title: string; cls?: string; wide?: boolean }): SheetShell {
+/** An edge sheet: the head (title and close) over the body; wide for long text. `readable`
+ *  names a body that holds long text to scroll and select: it takes keyboard focus (tabindex 0,
+ *  so Tab reaches it inside the modal's trap and PageDown, Space and the arrows scroll it). */
+export function sheetShell(o: { title: string; cls?: string; wide?: boolean; readable?: string }): SheetShell {
   const dialog = document.createElement("dialog");
   dialog.className = `overlay-sheet${o.wide ? " overlay-sheet--wide" : ""}${o.cls ? ` ${o.cls}` : ""}`;
   const head = document.createElement("div");
@@ -140,6 +142,7 @@ export function sheetShell(o: { title: string; cls?: string; wide?: boolean }): 
   head.append(title, close);
   const body = document.createElement("div");
   body.className = "sheet-body";
+  if (o.readable) { body.tabIndex = 0; body.setAttribute("role", "region"); body.setAttribute("aria-label", o.readable); }
   dialog.append(head, body);
   return { dialog, title, close, body, show: (more = {}) => openModal(dialog, { kind: "sheet", title, ...more }) };
 }

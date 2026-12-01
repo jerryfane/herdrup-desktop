@@ -318,9 +318,14 @@ export class TopicsPane {
   this.chat?.refresh(true);
  }
 
+ /** The list's scroll as it was last shown: a narrow page hides the list under a topic (display
+  *  none drops a scroller's place), so the list comes back where it was left. */
+ private listScroll = 0;
+
  private layout() {
   this.root.dataset.layout = this.wide ? "wide" : "narrow";
   const shown = topicsLayout(this.wide, this.folded, this.selected !== null);
+  if (!this.column.hidden) this.listScroll = this.rows.scrollTop;
   this.column.hidden = !shown.list;
   this.side.hidden = !shown.chat;
   const foldable = this.foldable();
@@ -329,6 +334,7 @@ export class TopicsPane {
   this.chat?.setListButton(!shown.list, foldable);
   if (this.wide && !this.chat) this.drawPlaceholder();
   this.drawList();
+  if (shown.list) this.rows.scrollTop = this.listScroll;
  }
 
  private setFolded(folded: boolean) {
@@ -399,14 +405,15 @@ export class TopicsPane {
    }
    this.chat = chat;
    this.side.replaceChildren(chat.root);
-   chat.restoreScroll();
    chat.setActive(this.shown);
-   chat.focus();
   } else {
    this.selected = null;
    if (this.wide) this.drawPlaceholder(); else this.side.replaceChildren();
   }
   this.layout();
+  // Only now is the topic's pane drawn (a narrow page had it hidden under the list): a hidden
+  // scroller keeps no offset and a hidden element takes no focus.
+  if (this.chat) { this.chat.restoreScroll(); this.chat.focus(); }
  }
 
  /** A topic's note in one slot, drawn now when that topic is the one open (and over the list, when

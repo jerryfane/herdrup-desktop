@@ -466,21 +466,21 @@ function renderGuestSidebar(view: GuestGramView) {
       nodes.push(row);
     }
   }
-  if (search === "" || nodes.length) {
-    const all = conversationRow({
-      key: "all",
-      title: "All agents",
-      avatars: view.all.agents,
-      symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
-      preview: previewOf(view.all.newest),
-      time: view.all.newest?.createdUnixMs ?? null,
-      unread: view.all.unread > 0,
-      selected: guest?.selected === null && !showingSaved,
-      select: () => { setSaved(false); selectGuestGram(null); },
-    });
-    all.append(count(view.all.unread));
-    nodes.unshift(all);
-  } else nodes.push(noConversation());
+  // "All agents" is the scope control: a search that filters every shared row out still keeps it.
+  const all = conversationRow({
+    key: "all",
+    title: "All agents",
+    avatars: view.all.agents,
+    symbol: view.all.agents.length === 0 ? "bubble.left.and.bubble.right.fill" : null,
+    preview: previewOf(view.all.newest),
+    time: view.all.newest?.createdUnixMs ?? null,
+    unread: view.all.unread > 0,
+    selected: guest?.selected === null && !showingSaved,
+    select: () => { setSaved(false); selectGuestGram(null); },
+  });
+  all.append(count(view.all.unread));
+  nodes.unshift(all);
+  if (search !== "" && nodes.length === 1) nodes.push(noConversation());
   drawConversations(nodes);
 }
 
@@ -1796,10 +1796,29 @@ function renderComposer() {
   layoutComposer();
 }
 
+/** What the open @ list currently draws; an unchanged one is left in place so a caret move or
+ *  keyup keeps its scroll and hover. */
+let mentionDrawn = "";
+
 function renderMentions(query: { query: string } | null, matches: GramAgent[]) {
   mentionHost.hidden = query === null;
-  input.setAttribute("aria-expanded", String(query !== null));
+  // The guest has no @ picker, so its field is a plain text area, not a combobox.
+  if (guest) {
+    for (const a of ["role", "aria-autocomplete", "aria-controls", "aria-expanded", "aria-activedescendant"]) input.removeAttribute(a);
+  } else {
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", "gmention-options");
+    input.setAttribute("aria-expanded", String(query !== null));
+  }
   mentionShown = matches;
+  const drawn = query === null ? "" : `${query.query}\n${matches.map(a => `${a.from}\0${a.name}\0${a.machine}`).join("\n")}\n${[...sharedNames(agents())].join("\0")}`;
+  if (query !== null && drawn === mentionDrawn) {
+    if (mentionIndex >= matches.length) mentionIndex = 0;
+    highlightMention(mentionIndex);
+    return;
+  }
+  mentionDrawn = drawn;
   mentionRows = [];
   if (mentionIndex >= matches.length) mentionIndex = 0;
   if (query === null) {

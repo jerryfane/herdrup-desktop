@@ -18,7 +18,8 @@ export interface MenuEntry {
  separator?: boolean;
  /** A tick before the label: a menuitemcheckbox. */
  checked?: boolean;
- /** Opens as a submenu beside its item; choosing in it resolves to the entry chosen there. */
+ /** Opens as a submenu beside its item (when neither side has room, in place of the menu with a
+  *  Back item, and only once chosen); choosing in it resolves to the entry chosen there. */
  sub?: readonly MenuEntry[];
 }
 
@@ -47,9 +48,11 @@ addEventListener("contextmenu", (event) => { press = { kind: "context", x: event
 addEventListener("keydown", () => { press = { kind: "key", x: 0, y: 0, target: null }; }, true);
 
 /** Right-click, long press (a synthetic contextmenu), Shift+F10 and the ContextMenu key open
- *  element's menu; open runs it. The element says it has one (aria-haspopup). */
+ *  element's menu; open runs it. The element says it has one (aria-haspopup). Unlike a dropdown's
+ *  trigger it is not toggled by the menu: its aria-expanded stays as it is and a primary press on
+ *  it while the menu shows only dismisses the menu, then goes on to do what the element does. */
 export function bindContextMenu(element: HTMLElement, open: () => void) {
- element.setAttribute("aria-haspopup", "menu");
+ element.setAttribute("aria-haspopup", "menu"); element.setAttribute("data-context-menu", "");
  element.addEventListener("contextmenu", (event) => { event.preventDefault(); open(); });
  element.addEventListener("keydown", (event) => {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -135,6 +138,8 @@ interface Layer {
  typing: TypeaheadState;
  /** The item whose submenu this is (null for the menu itself). */
  parent: HTMLButtonElement | null;
+ /** The Back item of a submenu that replaces its menu. */
+ back?: HTMLButtonElement;
 }
 
 /** Shows entries; resolves to the chosen entry (one of entries, not a copy), or null when dismissed. */
@@ -152,6 +157,9 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
  const anchor = options.trigger ?? (how.kind === "key" ? focused : upTo(how.target, focusable));
  const newTyping = (): TypeaheadState => ({ typed: "", typedAt: 0 });
  const keyboard = how.kind === "key";
+// A context menu belongs to its row but doesn't toggle it: no aria-expanded, no swallowed click.
+const contextual = how.kind === "context" || (!options.trigger && anchor?.getAttribute("data-context-menu") != null);
+const owned = !contextual && !!anchor?.getAttribute("aria-haspopup");
  const restore = options.trigger ?? anchor ?? focused;
  const layers: Layer[] = [];
  let shown = true;
@@ -202,7 +210,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
     if (item.disabled || l.highlighted === item) return;
     highlight(l, item);
     closeAfter(l);
-    if (entry.sub) openSub(l, item, false);
+    if (entry.sub) openSub(l, item, false, false);
    });
    item.addEventListener("pointerleave", () => {
     if (l.highlighted !== item || layers[layers.indexOf(l) + 1]?.parent === item) return;
@@ -230,27 +238,62 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
    sub.parent?.setAttribute("aria-expanded", "false");
    sub.parent?.removeAttribute("aria-controls");
   }
+  l.element.style.display = "";
  };
  const resetTyping = () => { for (const l of layers) l.typing = newTyping(); };
- const openSub = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean) => {
+ // explicit: chosen (click, Enter, ArrowRight) rather than hovered. Beside the menu when it fits on
+// either side; otherwise only an explicit choice opens it, in place of the menu with a Back item.
+const openSub = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean, explicit = true) => {
   const entry = l.entries.get(item);
   if (!entry?.sub) return;
   if (layers[layers.indexOf(l) + 1]?.parent !== item) {
    closeAfter(l);
    resetTyping();
    const sub = layer(entry.sub, item);
-   layers.push(sub);
    document.body.append(sub.element);
+   const box = item.getBoundingClientRect(), menu = l.element.getBoundingClientRect(), size = sub.element.getBoundingClientRect();
+   const gap = tokenPx("--space-stack-tight", 2), pad = tokenPx("--space-stack-small", 6);
+   const beside = menu.right + gap + size.width <= innerWidth - pad || menu.left - gap - size.width >= pad;
+   if (!beside && !explicit) { sub.element.remove(); return; }
+   layers.push(sub);
    item.setAttribute("aria-expanded", "true"); item.setAttribute("aria-controls", sub.element.id);
-   const box = item.getBoundingClientRect(), menu = l.element.getBoundingClientRect();
-   const inset = tokenPx("--size-selection-inset", 6) + tokenPx("--size-hairline", 1);
-   placeFloating(sub.element, menu, "right", "start", tokenPx("--space-stack-tight", 2), box.top - inset);
+   if (beside) {
+    const inset = tokenPx("--size-selection-inset", 6) + tokenPx("--size-hairline", 1);
+    placeFloating(sub.element, menu, "right", "start", gap, box.top - inset);
+   } else {
+    addBack(sub, l);
+    const back = sub.element.getBoundingClientRect();
+    sub.element.style.left = `${Math.max(pad, Math.min(menu.left, innerWidth - back.width - pad))}px`;
+    sub.element.style.top = `${Math.max(pad, Math.min(menu.top, innerHeight - back.height - pad))}px`;
+    l.element.style.display = "none";
+   }
   }
   const sub = layers[layers.indexOf(l) + 1]!;
   if (fromKeyboard && sub.items[0]) highlight(sub, sub.items[0], true);
  };
+ // The first item of a submenu that replaces its menu: back to the menu, on the item it came from.
+ const addBack = (sub: Layer, from: Layer) => {
+  const item = document.createElement("button");
+  item.type = "button"; item.tabIndex = -1; item.id = `ui-menu-${++menuID}`;
+  item.className = "ui-menu-item"; item.dataset.label = "Back";
+  item.setAttribute("role", "menuitem");
+  const mark = document.createElement("span");
+  mark.className = "ui-menu-check"; mark.setAttribute("aria-hidden", "true"); mark.textContent = "‹";
+  const text = document.createElement("span");
+  text.className = "ui-menu-text"; text.textContent = "Back";
+  item.append(mark, text);
+  item.addEventListener("click", () => goBack(sub, from));
+  item.addEventListener("pointermove", () => { if (sub.highlighted !== item) highlight(sub, item); });
+  sub.element.prepend(item);
+  sub.items.unshift(item); sub.back = item;
+ };
+ const goBack = (sub: Layer, from: Layer) => {
+  resetTyping();
+  closeAfter(from); highlight(from, sub.parent!, true);
+ };
  const activate = (l: Layer, item: HTMLButtonElement, fromKeyboard: boolean) => {
   const entry = l.entries.get(item);
+  if (item === l.back) { goBack(l, layers[layers.indexOf(l) - 1]!); return; }
   if (!entry || item.disabled) return;
   if (entry.sub) { highlight(l, item, fromKeyboard); openSub(l, item, fromKeyboard); return; }
   close(entry as T);
@@ -288,7 +331,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
  const dismiss = (event: PointerEvent) => {
   const target = event.target as Node;
   if (layers.some((l) => l.element.contains(target))) return;
-  if (anchor?.contains(target)) addEventListener("click", swallow, true);
+  if (!contextual && anchor?.contains(target)) addEventListener("click", swallow, true);
   else removeEventListener("click", swallow, true);
   close(null);
  };
@@ -305,7 +348,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
   for (const l of layers) l.element.remove();
   layers.length = 0;
   anchor?.removeAttribute("data-menu-open");
-  if (anchor?.getAttribute("aria-haspopup")) anchor.setAttribute("aria-expanded", "false");
+  if (owned) anchor!.setAttribute("aria-expanded", "false");
   if (refocus) restore?.focus({ preventScroll: true });
   resolve(choice);
  }
@@ -328,7 +371,7 @@ export function openMenu<T extends MenuEntry>(entries: readonly T[], options: Me
   placeFloating(root.element, box, "bottom", box.left + box.width / 2 > innerWidth / 2 ? "end" : "start", tokenPx("--space-stack-small", 6));
  }
  anchor?.setAttribute("data-menu-open", "");
- if (anchor?.getAttribute("aria-haspopup")) anchor.setAttribute("aria-expanded", "true");
+ if (owned) anchor!.setAttribute("aria-expanded", "true");
  addEventListener("pointerdown", dismiss, true); addEventListener("keydown", keys, true); addEventListener("blur", blur);
  if (keyboard && root.items[0]) highlight(root, root.items[0], true);
  else root.element.focus({ preventScroll: true });

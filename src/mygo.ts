@@ -174,8 +174,6 @@ export interface AgentAction {
   busy?: boolean;
   /** WhenIdleSupported: the server honours when_idle (agent_topics_switch_when_idle). */
   whenIdleSupported?: boolean;
-  /** CancelsPending: "Cancel pending switch" — Enable is the agent's current state. */
-  cancelsPending?: boolean;
 }
 
 export interface AgentActionAccount {
@@ -3053,15 +3051,6 @@ export const Desk = {
    */
   topicsAvailable(token: string): Promise<boolean> {
     return call("Desk.TopicsAvailable", token);
-  },
-  /**
-   * TopicsCancelPendingSwitch cancels a pending when_idle Topics switch by
-   * asking herdr for the state the agent currently runs (herdr #493:
-   * agent.topics.set_enabled with the current enabled state drops the pending
-   * switch without restarting).
-   */
-  topicsCancelPendingSwitch(paneID: string, currentEnabled: boolean): Promise<TopicsSwitched> {
-    return call("Desk.TopicsCancelPendingSwitch", paneID, currentEnabled);
   },
   /**
    * TopicsClose, TopicsReopen and TopicsRename change one topic, then read

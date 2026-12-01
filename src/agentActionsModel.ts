@@ -217,14 +217,12 @@ export async function confirmedStep(opening: SheetOpening, confirm: () => Promis
  *  A boolean stays accepted for callers/tests without busy choices (true = proceed, false = cancel). */
 export type TopicsSwitchChoice = boolean | "when_idle" | "now" | "cancel";
 
-/** The Topics switch (herdrup #788, #793 TopicsSwitch.swift) once its request arrived: confirmed, the
- * banner says it is restarting (or cancelling a pending switch), then what came of it; cancelled,
- * the banner is left as it was, for the opening whose restart is still on its way. */
+/** The Topics switch (herdrup #788, #793 TopicsSwitch.swift) once its request arrived:
+ * confirmed, the banner says it is restarting, then what came of it. */
 export async function topicsSwitch(opening: SheetOpening, request: SwitchRequest, confirm: () => Promise<TopicsSwitchChoice>,
   show: (status: SwitchStatus) => void): Promise<void> {
   let whenIdle = false;
   await confirmedStep(opening, async () => {
-    if (request.cancelsPending) { whenIdle = false; return true; }
     const choice = await confirm();
     if (choice === false || choice === "cancel") return false;
     whenIdle = choice === "now" ? false : choice === "when_idle" ? true : (!request.busy || !!request.whenIdleSupported);

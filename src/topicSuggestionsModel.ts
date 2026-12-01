@@ -178,8 +178,6 @@ export interface SwitchRequest {
  busy?: boolean;
  /** The server honours when_idle (agent_topics_switch_when_idle). */
  whenIdleSupported?: boolean;
- /** "Cancel pending switch": enable is the agent's current state, dropping the held switch. */
- cancelsPending?: boolean;
 }
 
 export function switchTitle(r: SwitchRequest): string {
@@ -204,19 +202,16 @@ export type SwitchStatus =
 
 /** The banner's words. */
 export function switchStatusText(s: SwitchStatus): string {
- const { enable, title, cancelsPending } = s.request;
+ const { enable, title } = s.request;
  switch (s.kind) {
   case "working":
-   if (cancelsPending) return `Cancelling the pending topics switch for ${title}…`;
    return enable ? `Restarting ${title} with topics…` : `Restarting ${title} without topics…`;
   case "done":
-   if (cancelsPending) return `Pending topics switch cancelled for ${title}.`;
    if (!s.changed) return enable ? `Topics were already on for ${title}.` : `Topics were already off for ${title}.`;
    return enable ? `Topics are on for ${title}.` : `Topics are off for ${title}.`;
   case "scheduled":
    return `Topics will turn ${enable ? "on" : "off"} when ${title} finishes`;
   case "failed":
-   if (cancelsPending) return "Couldn't cancel the pending switch: " + s.why;
    return (enable ? "Couldn't turn on topics: " : "Couldn't turn off topics: ") + s.why;
  }
 }

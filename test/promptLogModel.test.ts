@@ -357,3 +357,17 @@ test("Open on a reply whose chat already shows marks it, once, and only that cha
   expect(new PromptLogAutoRead().open(null, scope, reply, chatRows)).toEqual([]);
   expect(new PromptLogAutoRead().open(chatOf("w1:p1"), scope, { ...reply, entry: entry({ id: "a", state: "working" }) }, chatRows)).toEqual([]);
 });
+
+test("read once seen waits for the chat to show the reply: a chat that has not landed marks nothing, and a later one does", () => {
+  const auto = new PromptLogAutoRead();
+  const batches = [batch(local, [entry({ id: "a", state: "replied" }), entry({ id: "b", state: "replied", created_unix_ms: 9_000 })])];
+  let landed = false;
+  const chat = { ...chatOf("w1:p1"), shows: (shown: PromptLogListEntry) => landed && shown.id === "a" };
+  // Opening, timed out or failed: the transcript holds no reply yet, so none is taken (nor spent).
+  expect(auto.next(chat, scope, batches, chatRows)).toEqual([]);
+  expect(auto.open(chat, scope, { key: "|a", machine: local, entry: batches[0]!.entries[0]! }, chatRows)).toEqual([]);
+  // A read landed holding only reply a: b, not in the transcript, stays unread.
+  landed = true;
+  expect(ids(auto.next(chat, scope, batches, chatRows))).toEqual(["|a"]);
+  expect(auto.next(chat, scope, batches, chatRows)).toEqual([]);
+});

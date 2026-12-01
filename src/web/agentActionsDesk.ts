@@ -143,7 +143,6 @@ export function agentRowMenu(input: RowMenuInput, writes: boolean): MenuItem[] {
   const whenIdle = supported(caps, "agent_topics_switch_when_idle");
   if (whenIdle && a.topics_switch_pending === true) {
    out.push({ label: "Topics switch pending", disabled: true });
-   out.push({ label: "Cancel pending switch", action: { ...action("topics"), enable: enabled, cancelsPending: true } });
   } else {
    const busy = a.agent_status === "working" || a.agent_status === "blocked";
    out.push({ label: enabled ? "Turn off topics" : "Turn on topics", action: { ...action("topics"), enable: !enabled, busy, whenIdleSupported: whenIdle } });
@@ -507,13 +506,10 @@ export const agentActionsDesk = {
   const link = currentOwnerLink();
   const info = link?.agents().find((a) => a.pane_id === paneID);
   if (!link || !info || isArchived(info)) return false;
-  // Swap's accounts are a write's (terminal scope); what the menu offers is the scope the link
-  // has once the pong is back (a renewal may have admitted it under chat meanwhile).
   const [pong, accounts] = await Promise.all([
    link.client.ping(link.signal).catch(() => null),
    link.scope() === "terminal" ? ownerCall<{ accounts: AccountInfo[] }>("accounts.list", {}, "accounts_list", { link }).then((r) => r.accounts, () => []) : [],
   ]);
-  // Another machine opened while its pong was on its way: this menu would name its panes.
   if (currentOwnerLink() !== link) return false;
   return popup(link, agentRowMenu({ info, caps: pong?.capabilities ?? null, groups: link.groups?.document() ?? null, accounts }, link.scope() === "terminal"));
  },
@@ -538,19 +534,6 @@ export const agentActionsDesk = {
    const name = folderName(text);
    if (name !== "") link.groups.apply({ kind: "renameFolder", folder: n.folder, text: name });
   }
- },
-
-
- /** desk_topics.go TopicsCancelPendingSwitch: cancels a pending when_idle switch by asking herdr
-  *  for the agent's current topics_enabled state. */
- async topicsCancelPendingSwitch(paneID: string, currentEnabled: boolean): Promise<TopicsSwitched> {
-  const link = paneLink(paneID, currentOwnerLink());
-  let switched: { changed: boolean; topics_enabled: boolean; scheduled?: boolean };
-  try {
-   switched = await ownerCall("agent.topics.set_enabled", { target: paneID, enabled: currentEnabled }, "agent_topics_switched", { capability: "agent_topics_switch", link });
-  } catch (error) { throw new Error(topicsSwitchProblem(error)); }
-  link.relist();
-  return { changed: switched.changed, topicsEnabled: switched.topics_enabled, ...(switched.scheduled ? { scheduled: true } : {}) };
  },
 
  /** desk_agent_actions.go AlertAgentFailure: Go's warning, title and detail apart. */

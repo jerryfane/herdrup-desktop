@@ -7,7 +7,7 @@ import { searchField as wireSearch } from "./searchField";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
-import { closeAgentActionDialogs, initAgentActions } from "./agentActions";
+import { closeAgentActionDialogs, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
@@ -689,6 +689,7 @@ events.boardChanged.on((b) => {
   if (board && (board.machineID !== b.machineID || board.session !== b.session)) closeAgentActionDialogs();
   boardShown(b.session);
   board = b;
+  expireSwitchToast();
   interactionBoard(b);
   if (autoOpenShareID !== null && b.machineID === `guest:${autoOpenShareID}`) {
     const first = b.board.sections.find(sec => sec.rows.length > 0)?.rows[0] ?? b.board.archived[0];

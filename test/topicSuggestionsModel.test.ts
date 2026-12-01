@@ -82,13 +82,9 @@ test("Organise is over when new proposals arrive or its wait runs out, not only 
  expect(organiseOver([], [], Infinity, t0 + 10 * ORGANISE_WAIT_MS)).toBe(false);
 });
 
-test("when_idle and pending Topics switch copy matches herdrup #793", () => {
+test("when_idle scheduled Topics switch copy matches herdrup #793", () => {
  const busyOn = { paneID: "w1:p2", title: "docs", enable: true, busy: true, whenIdleSupported: true };
  expect(switchMessage(busyOn)).toBe("docs is working. herdr restarts it on the omp build with topics. Its conversation and name stay.\n\nSwitch now: Stops what it's doing");
  expect(switchStatusText({ kind: "scheduled", request: busyOn })).toBe("Topics will turn on when docs finishes");
  expect(switchStatusText({ kind: "scheduled", request: { ...busyOn, enable: false } })).toBe("Topics will turn off when docs finishes");
- const cancel = { paneID: "w1:p2", title: "docs", enable: false, cancelsPending: true };
- expect(switchStatusText({ kind: "working", request: cancel })).toBe("Cancelling the pending topics switch for docs…");
- expect(switchStatusText({ kind: "done", request: cancel, changed: false })).toBe("Pending topics switch cancelled for docs.");
- expect(switchStatusText({ kind: "failed", request: cancel, why: "gone" })).toBe("Couldn't cancel the pending switch: gone");
 });

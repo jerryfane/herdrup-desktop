@@ -10,7 +10,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import { Desk, events } from "./mygo";
-import type { AgentTarget, AgentTopicSuggestionInfo, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TopicsUpdate } from "./mygo";
+import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TopicsUpdate } from "./mygo";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { composerExpanded } from "./gramModel";
@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { isMine, previousMine, PromptSeeker, type LoggedPrompt } from "./chatJumpMine";
+import { isMine, previousMine, PromptSeeker, replyShown, type LoggedPrompt } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -219,9 +219,13 @@ events.stateChanged.on(state => {
 }
 export function interactionVisible() { return current !== null; }
 /** The agent whose Chat the page shows: an agent's page (not a plain terminal's) on Chat, the
- *  page not hidden; null otherwise. Prompt history marks its replies read (promptLog.ts). */
-export function shownChat(): AgentTarget | null {
- return current && !current.disposed && !current.plainTerminal && current.mode === "chat" && !root.hidden ? current.target : null;
+ *  page not hidden; null otherwise. Prompt history marks its replies read (promptLog.ts), and
+ *  only those the rendered transcript holds: `shows` is false for every reply until a read of
+ *  the chat has landed (a loading, timed-out or failed chat leaves them unread). */
+export function shownChat(): (AgentTarget & { shows: (entry: PromptLogListEntry) => boolean }) | null {
+ const detail = current;
+ if (!detail || detail.disposed || detail.plainTerminal || detail.mode !== "chat" || root.hidden) return null;
+ return { ...detail.target, shows: entry => detail.replyShown(entry) };
 }
 let shownChatListener = () => {};
 /** listener runs whenever what shownChat answers may have changed. */
@@ -392,6 +396,13 @@ class Detail {
  private readonly tail = new ChatTail();
  /** The last transcript load failed (ChatModel.failure): the working row waits for the next. */
  private chatFailed = false;
+ /** A live read of this chat has landed and been drawn since the last failure: the transcript
+  *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
+ private chatLanded = false;
+ /** Whether the transcript on screen holds the reply a prompt history entry logged (shownChat). */
+ replyShown(entry: PromptLogListEntry): boolean {
+  return this.chatLanded && !this.chatFailed && replyShown(this.entries, entry);
+ }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
  private chatError = "";
@@ -1799,12 +1810,15 @@ class Detail {
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
    rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
+   this.chatLanded = true;
+   if (this === current) shownChatListener();
   } catch(e) {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
     this.status.textContent = this.chatError;
     if (!this.chatFailed) { this.chatFailed = true; if (this.chat) this.drawChat(false); }
+    this.chatLanded = false;
     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
    }
   }
@@ -2617,13 +2631,14 @@ class Detail {
   if (item !== "Select Text") return;
   this.selectionSheet?.close();
   // An edge sheet at the sidebar's widest (overlay.ts): the text, selectable, under its close.
-  const shell = sheetShell({ title: "Select Text", cls: "chat-selection-sheet", wide: true });
+  // Its body scrolls, so it takes the focus (PageDown scrolls it) and the modal's Tab trap reaches it.
+  const shell = sheetShell({ title: "Select Text", cls: "chat-selection-sheet", wide: true, readable: "Message text" });
   const dialog = shell.dialog;
   shell.body.append(content); this.selectionSheet = dialog;
   dialog.addEventListener("close", () => {
    dialog.remove(); if (this.selectionSheet === dialog) this.selectionSheet = null;
   }, { once: true });
-  shell.show({ initial: shell.close });
+  shell.show({ initial: shell.body });
  }
  /** ChatView.dayLabel: "Today" 13 pt semibold and " 4:12 PM" regular, textFaint, centred, 4 pt above and below. */
  renderDay(ms: number): HTMLElement {

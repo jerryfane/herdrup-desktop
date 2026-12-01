@@ -840,14 +840,6 @@ func (d *Desk) TopicsSetEnabled(ctx context.Context, paneID string, enabled bool
 	return TopicsSwitched{Changed: switched.Changed, TopicsEnabled: switched.TopicsEnabled, Scheduled: switched.Scheduled}, nil
 }
 
-// TopicsCancelPendingSwitch cancels a pending when_idle Topics switch by
-// asking herdr for the state the agent currently runs (herdr #493:
-// agent.topics.set_enabled with the current enabled state drops the pending
-// switch without restarting).
-func (d *Desk) TopicsCancelPendingSwitch(ctx context.Context, paneID string, currentEnabled bool) (TopicsSwitched, error) {
-	return d.TopicsSetEnabled(ctx, paneID, currentEnabled, false)
-}
-
 // topicsSwitchProblem completes "Couldn't turn on topics: …"; agent.restart's
 // own refusals come through in herdr's words.
 func topicsSwitchProblem(err error) string {

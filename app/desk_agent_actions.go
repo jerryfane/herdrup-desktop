@@ -52,8 +52,6 @@ type AgentAction struct {
 	Busy bool `json:"busy,omitempty"`
 	// WhenIdleSupported: the server honours when_idle (agent_topics_switch_when_idle).
 	WhenIdleSupported bool `json:"whenIdleSupported,omitempty"`
-	// CancelsPending: "Cancel pending switch" — Enable is the agent's current state.
-	CancelsPending bool `json:"cancelsPending,omitempty"`
 }
 
 // AgentActionOrigin distinguishes even a reconnect to the same machine and a
@@ -169,10 +167,6 @@ func agentRowMenu(in agentMenuInput) []menuEntry {
 		whenIdle := herdrapi.CapabilityAgentTopicsSwitchWhenIdle.Supported(in.Caps)
 		if whenIdle && a.TopicsSwitchPending != nil && *a.TopicsSwitchPending {
 			out = append(out, menuEntry{Label: "Topics switch pending", Icon: "clock", Disabled: true})
-			cancel := action("topics")
-			cancel.Enable = *enabled
-			cancel.CancelsPending = true
-			out = append(out, menuEntry{Label: "Cancel pending switch", Icon: "xmark.circle", Action: cancel})
 		} else {
 			act, label := action("topics"), "Turn on topics"
 			act.Enable = !*enabled

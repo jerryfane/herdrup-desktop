@@ -30,6 +30,14 @@ export const PROMPT_STAMP_SLOP_MS = 60_000;
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author">;
+/** Whether the loaded transcript holds a reply to a logged prompt: a non-empty reply entry stamped
+ *  from the prompt's creation on (a terminal prompt's from the slop before it, as promptSpot).
+ *  Prompt history marks a reply read only once the chat shows it (interaction.ts shownChat). */
+export function replyShown(entries: readonly Entry[], prompt: Pick<PromptLogListEntry, "created_unix_ms" | "via">): boolean {
+  const from = prompt.via === "terminal" ? prompt.created_unix_ms - PROMPT_STAMP_SLOP_MS : prompt.created_unix_ms;
+  return entries.some(entry => entry.kind === "reply" && entry.ts_ms >= from && (entry.text ?? "").trim() !== "");
+}
+
 
 /** The transcript user entry a prompt history entry logged. The transcript carries no prompt log
  *  id, so it goes by author and text: not the other author's (an entry naming the owner is not a
