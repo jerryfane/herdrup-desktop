@@ -317,9 +317,6 @@ const STREAM_RECONNECT_MS = 30_000;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** The longest prompt history's Open waits for a chat read before it looks again (PromptSeeker):
- *  a paused share reads nothing. */
-const CHAT_READ_WAIT_MS = 15_000;
 class Detail {
  readonly token = crypto.randomUUID();
  view: AgentView | null = null;
@@ -1165,13 +1162,13 @@ class Detail {
   } finally { this.mineBusy = false; this.updateChatJump(); }
  }
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
- private readonly promptSeek = new PromptSeeker(PROMPT_PAGES, CHAT_READ_WAIT_MS);
+ private readonly promptSeek = new PromptSeeker(PROMPT_PAGES);
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
   *  choose it), glided to the prompt the row logged (PromptSeeker, promptSpot), loading older
   *  pages as the up arrow does; a prompt the transcript does not show (yet) leaves the chat at
-  *  its tail, where it is still looked for at each read (a finished one only at the read out).
-  *  A chat already shown is not read again for it, only scrolled; an agent without Chat stays on
-  *  its terminal. */
+  *  its tail, where it is still looked for at each read that settles (a finished one only while
+  *  the read out runs, however long), until the reader scrolls away. A chat already shown is not
+  *  read again for it, only scrolled; an agent without Chat stays on its terminal. */
  revealPrompt(prompt: LoggedPrompt): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
@@ -1182,14 +1179,22 @@ class Detail {
     generation = this.generation;
    },
    entries: () => this.chat ? this.entries : null,
+   session: () => this.chat?.session_id ?? null,
    hasOlder: () => !!this.oldestCursor,
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
+   current: () => this.chatLanded,
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
   }, prompt);
+ }
+ /** The reader's own scroll: the chat follows its tail again only at it; away from it, a prompt
+  *  history Open waiting there ends (PromptSeeker.readerMoved). */
+ private followReader() {
+  this.chatFollowing = this.chatAtBottom();
+  if (!this.chatFollowing) this.promptSeek.readerMoved();
  }
  /** Draws the window down to row `id` when it is above it, glides it to the top of the view with
   *  the up arrow's margin, and outlines it for a moment (.found). */
@@ -1690,15 +1695,15 @@ class Detail {
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap.
-  this.chatScroll.onscroll = () => { if (!this.chatGlide) this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); this.checkTop(); };
+  this.chatScroll.onscroll = () => { if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or drag ends a glide still running, rather than fighting it. A wheel up
   // at the top asks for earlier messages again (a page that left the top in view reveals only).
   this.chatScroll.onpointerdown = () => {
    if (!this.chatGlide) return;
-   this.stopChatGlide(); this.chatFollowing = this.chatAtBottom(); this.updateChatJump();
+   this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
   this.chatScroll.onwheel = (e: WheelEvent) => {
-   if (this.chatGlide) { this.stopChatGlide(); this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); }
+   if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
    if (e.deltaY < 0) this.checkTop(true);
   };
   this.chatResize = new ResizeObserver(() => this.followChat());

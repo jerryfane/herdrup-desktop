@@ -525,3 +525,19 @@ test("an entry on an unread older page that competes through a loaded one leaves
   expect(marked([i, b, lint, z], "cursor")).toEqual(["|i"]);
   expect(marked([i, b, lint, z, done("x", T - 200_000, T - 150_000, { read: true })], "")).toEqual(["|i"]);
 });
+
+test("many entries sharing one drawn turn are linked once each, not once per sharer", () => {
+  // 400 unread copies of a reply could own the one drawn turn, older pages unread: one connected
+  // set, linked by walking its sharer list once rather than once per member (160,000 lookups).
+  const copies = Array.from({ length: 400 }, (_, n) => entry({ id: `c${n}`, state: "replied", reply: "Done.", created_unix_ms: 1_000 + n, replied_unix_ms: 900_000 }));
+  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: () => ["u1"] };
+  const has = Set.prototype.has;
+  let lookups = 0;
+  Set.prototype.has = function (this: Set<unknown>, value: unknown) { lookups++; return has.call(this, value); };
+  try {
+    expect(ids(new PromptLogAutoRead().next(chat, scope, [batch(local, copies, { older: "cursor" })], chatRows))).toEqual([]);
+  } finally {
+    Set.prototype.has = has;
+  }
+  expect(lookups).toBeLessThan(20 * copies.length);
+});
