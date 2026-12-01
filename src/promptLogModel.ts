@@ -2,6 +2,7 @@
 // PromptLogBoard (HerdrKit/PromptLog.swift) and PromptLogStore (App/PromptLogView.swift) sort them.
 // No DOM here: promptLog.ts draws it.
 import { initial, nameFace, shownName } from "./agentPresentation";
+import { PROMPT_STAMP_SLOP_MS } from "./chatJumpMine";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
 
@@ -417,21 +418,25 @@ export class PromptLogAutoRead {
 }
 
 /** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
- *  (PromptLogChat.turns) are read at most once, and the log only when entries share a preview.
+ *  (PromptLogChat.turns) are read at most once, and the log at most once.
  *  A preview matching a drawn turn proves the text, not whose turn it is: the agent's entries
  *  with the same preview (two queued copies of a prompt both answered "Done.", or long replies
  *  that differ past herdr's cut) compete for the drawn turns, and each turn is one entry's. Such
  *  an entry is proven only when every largest assignment of alike entries (same machine, agent
  *  and preview, read or not) to distinct candidate turns gives it one, that is, when the turns
  *  can't be accounted for without it. A separate run of the prompt, outside the entry's turn
- *  window, shares no turn with it and does not compete. Only the log's loaded pages are known. */
+ *  window, shares no turn with it and does not compete. Only the log's loaded pages are known:
+ *  while a machine has older pages unread, an entry there could own the turn, unless a loaded
+ *  entry of the agent finished before the earliest the turn may start (an agent takes its
+ *  prompts in order, so every older one finished before that one did, and a turn after an
+ *  entry's completion is not its own); otherwise the reply stays unread. */
 class DrawnEvidence {
   private readonly turnsOf = new Map<string, readonly string[]>();
-  private alike: Map<string, PromptLogItem[]> | null = null;
+  private scanned: { alike: Map<string, PromptLogItem[]>; pages: Map<string, { older: boolean; firstDone: number }> } | null = null;
   /** Each alike group's proven entry keys, by group key. */
   private readonly provenOf = new Map<string, ReadonlySet<string>>();
 
-  /** batches: iterated at most once, when entries' previews are first compared. */
+  /** batches: iterated at most once, when a reply's turn is first weighed. */
   constructor(private readonly chat: PromptLogChat, private readonly batches: Iterable<PromptLogBatch>, private readonly agents: PromptLogAgents<{ id: string }>) {}
 
   /** Whether item is a reply of the chat's agent (promptAgent). */
@@ -441,7 +446,10 @@ class DrawnEvidence {
 
   proves(item: PromptLogItem): boolean {
     if (!this.turns(item).length) return false;
-    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = this.alikeGroups().get(key) ?? [item];
+    const { alike, pages } = this.scan(), loaded = pages.get(item.machine.alias);
+    const from = item.entry.via === "terminal" ? item.entry.created_unix_ms - PROMPT_STAMP_SLOP_MS : item.entry.created_unix_ms;
+    if (loaded?.older && !(loaded.firstDone < from)) return false;
+    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = alike.get(key) ?? [item];
     if (group.length < 2) return true;
     let proven = this.provenOf.get(key);
     if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
@@ -454,18 +462,25 @@ class DrawnEvidence {
     return turns;
   }
 
-  /** The chat agent's entries with a reply preview, by machine and preview. */
-  private alikeGroups(): Map<string, PromptLogItem[]> {
-    if (this.alike) return this.alike;
-    const groups = new Map<string, PromptLogItem[]>();
-    for (const batch of this.batches) for (const entry of batch.entries) {
-      if (!entry.reply) continue;
-      const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
-      if (!this.ofChat(item)) continue;
-      const key = `${batch.machine.alias}\n${entry.reply}`, group = groups.get(key);
-      if (group) group.push(item); else groups.set(key, [item]);
+  /** The chat agent's entries with a reply preview, by machine and preview; and per machine,
+   *  whether older pages are unread and the earliest recorded completion of the agent's loaded
+   *  entries. */
+  private scan(): NonNullable<DrawnEvidence["scanned"]> {
+    if (this.scanned) return this.scanned;
+    const alike = new Map<string, PromptLogItem[]>(), pages = new Map<string, { older: boolean; firstDone: number }>();
+    for (const batch of this.batches) {
+      const page = { older: batch.older !== "", firstDone: Infinity };
+      pages.set(batch.machine.alias, page);
+      for (const entry of batch.entries) {
+        const item = { key: `${batch.machine.alias}|${entry.id}`, machine: batch.machine, entry };
+        if (!this.ofChat(item)) continue;
+        if (entry.replied_unix_ms !== undefined) page.firstDone = Math.min(page.firstDone, entry.replied_unix_ms);
+        if (!entry.reply) continue;
+        const key = `${batch.machine.alias}\n${entry.reply}`, group = alike.get(key);
+        if (group) group.push(item); else alike.set(key, [item]);
+      }
     }
-    return this.alike = groups;
+    return this.scanned = { alike, pages };
   }
 
   /** The keys of group's entries every largest assignment to distinct candidate turns gives a
