@@ -371,9 +371,11 @@ test("auto-read only marks a reply whose content the chat shows, over 2000 seede
     }
     // A window of the transcript: older pages not loaded, newer turns not read yet (a log ahead).
     const from = rand(entries.length), loaded = entries.slice(from, from + 1 + rand(entries.length - from));
+    // Chat groups every loaded entry, then draws one window of those rows: the newest, or more
+    // revealed above them. Every prompt is checked against the same drawn replies.
+    const rows = groupTranscript([...loaded], null);
+    const drawn = new Set(rows.slice(rand(rows.length)).flatMap(row => row.kind === "entry" && row.entry.kind === "reply" ? [row.id] : []));
     for (const prompt of prompts) {
-      // Chat draws a window of the loaded rows: the newest, or more revealed above them.
-      const drawn = drawnOf(loaded.slice(rand(loaded.length)));
       if (!shown(loaded, prompt, drawn)) continue;
       marked++;
       // The proof: a rendered reply that is the preview, after a prompt with the entry's words (or,
