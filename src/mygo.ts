@@ -311,8 +311,10 @@ export interface AgentView {
   /**
    * TranscriptOwnerOrigin: the host marks the owner's app turns origin
    * "mine" (capabilities.transcript_owner_origin, herdr #630), so a turn
-   * is the owner's only when marked. False for a guest (herdr never tells
-   * guests) and for hosts whose ping does not advertise it.
+   * is the owner's app send only when marked. False for a guest (herdr never
+   * tells guests), for a federated peer's pane (the peer serves its
+   * transcript, and the host's ping does not describe the peer) and for
+   * hosts whose ping does not advertise it.
    */
   transcriptOwnerOrigin?: boolean;
   /**
