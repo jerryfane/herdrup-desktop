@@ -624,6 +624,40 @@ test("a touch scroll away from the tail after pointercancel ends a pending Open"
  } finally { undo(); }
 });
 
+// #792 review r7: a reader above the tail wheeling or keying down, or touch-scrolling toward the
+// tail, ends a pending Open as an upward scroll does; a scroll no reader input drove does not.
+test("a downward wheel, key or touch scroll ends a pending Open", async () => {
+ for (const how of ["wheel", "key", "touch"] as const) {
+  const now = Date.now(), newest = Promise.withResolvers<void>();
+  let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
+  emit("state:changed", { phase: "idle" });
+  await openPage("chat", topicPage(), async () => {
+   if (held) await newest.promise;
+   return topicPage({ session_id: `s792-down-${how}`, entries });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  held = true;
+  entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
+  await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+  await settle();
+  const undo = layOutDrawn();
+  try {
+   const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
+   // Off the tail with no reader input (a page's own adjustment): Open still waits.
+   scroll.scrollTop = 1000;
+   scroll.onscroll!(new Event("scroll"));
+   if (how === "wheel") scroll.onwheel!({ deltaY: 100 } as WheelEvent);
+   if (how === "key") scroll.onkeydown!({ key: "PageDown", shiftKey: false } as KeyboardEvent);
+   if (how === "touch") scroll.dispatchEvent(new Event("touchstart"));
+   scroll.scrollTop = 1100;
+   scroll.onscroll!(new Event("scroll"));
+   if (how === "touch") { scroll.dispatchEvent(new Event("touchend")); scroll.dispatchEvent(new Event("scrollend")); }
+   newest.resolve();
+   await settle();
+   expect([how, chatScrollTop()]).toEqual([how, 1100]);
+  } finally { undo(); page.closeInteraction(); }
+ }
+});
+
 test("the Inbox whose cursor herdr expired keeps an unsent answer to the question still pending", async () => {
  const session = { session_id: "s565-expired" };
  await openPage("chat", topicPage(), askPage(session), { askForm: true });
@@ -1475,7 +1509,7 @@ test("a topic herdr read from the session file (state unknown) claims neither Id
 // opens Chat (GuestChat.ownerOrigin, web/desk.ts guestChatAvailable, #575). Then the chat has the
 // arrow and lands on them; an owner link to an older herdr and a guest's never show it; the
 // desktop's is as before.
-const ownerPrompt = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ kind: "user", id, ts_ms: Date.now() - 500, text, author: "owner", ...extra });
+const ownerPrompt = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ kind: "user", id, ts_ms: Date.now() - 500, text, author: "owner", origin: "mine", ...extra });
 const GITMOOT = ownerPrompt("u0", "gitmoot: review PR 12", { origin: "other" });
 
 /** Opens the agent's chat once, as `view` (an AgentView's fields over a desktop owner's), for a

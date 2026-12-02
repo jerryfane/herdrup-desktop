@@ -46,11 +46,11 @@ const BOUNDS = Symbol("outline bounds");
  *  agent), and a later turn with its words be another send. A prompt typed in the terminal,
  *  which herdr logs on detecting it with no tie to one transcript turn, and an interrupted
  *  (stopped) or gone one, whose turn has no recorded end, are not outlined either, nor one with
- *  an indistinguishable twin (OpenedPrompt.twinned). Each opens the chat at its tail, searching
- *  nothing. With `twinned: false` it tells whether a prompt is eligible at all, before any twin
- *  lookup starts (PromptSeeker). */
-export function outlineTarget(prompt: LoggedPrompt & { twinned: boolean }): OutlineTarget | null {
-  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply || prompt.twinned) return null;
+ *  an indistinguishable twin (OpenedPrompt.twinned, which the seeker asks only once this target
+ *  exists, and which then decides whether it is used). Each opens the chat at its tail,
+ *  searching nothing. */
+export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
+  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
   const bounds = promptBounds(prompt);
   return bounds.text ? { [BOUNDS]: bounds } : null;
 }
@@ -213,16 +213,25 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  loaded reply, final, has the prompt's reply preview, and no other's is ("found"); else
  *  "unsure" (a progress row last, another reply, two alike). A twin with the same preview never
  *  gets here (OpenedPrompt.twinned). Unstamped entries
- *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not.
+ *  (ts_ms 0) are never it. An owner's prompt is only ever a turn herdr marks as the owner's own
+ *  request (origin "mine", #808): herdr does not log a CLI send, a script's or another agent's
+ *  (origin "other", whatever its author), so a retained anchor can't rule such a turn out; it is
+ *  never the owner's, and one whose origin herdr does not mark (a host without turn origins) can't
+ *  be told the owner's, so it is never outlined (owner 2026-12-02: never a wrong outline).
+ *  `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
   const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
   if (!bounds) return { kind: "absent" };
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  if (!turns.length) return { kind: "absent" };
-  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply));
-  return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
+  const owners = bounds.other === "guest";
+  // Another origin's turn can't be the owner's app send: not a candidate at all.
+  const candidates = owners ? turns.filter(({ start }) => start.origin !== "other") : turns;
+  if (!candidates.length) return { kind: "absent" };
+  const told = candidates.filter(({ last }) => endsWithReply(last, bounds.reply));
+  if (told.length !== 1 || (owners && told[0]!.start.origin !== "mine")) return { kind: "unsure" };
+  return { kind: "found", id: told[0]!.start.id };
 }
 
 /** What asking for an older page did, as the branch that settled it tells: "loaded" it;
@@ -292,7 +301,7 @@ export class PromptSeeker {
   private search = 0;
   /** Wakes the current search's wait. */
   private wake: (() => void) | null = null;
-  /** The reader's own scroll ends the current search (readerMoved): from the press until it pages. */
+  /** The reader's own scroll ends the current search (readerMoved): from the press until it ends. */
   private armed = false;
   constructor(private readonly pages: number) {}
 
@@ -312,13 +321,13 @@ export class PromptSeeker {
     await chat.prepare();
     if (ended()) return;
     // Ineligible whatever the log holds: the tail at once, no twin lookup (no log paging).
-    if (!outlineTarget({ ...prompt, twinned: false })) { chat.showTail(); return; }
+    const target = outlineTarget(prompt);
+    if (!target) { chat.showTail(); return; }
     // The twin verdict may wait on older log pages; a search ended meanwhile (the reader
     // scrolled, another Open, the chat left) moves nothing.
     const twinned = typeof prompt.twinned === "boolean" ? prompt.twinned : await Promise.resolve().then(prompt.twinned).catch(() => true);
     if (ended()) return;
-    const target = outlineTarget({ ...prompt, twinned });
-    if (!target) { chat.showTail(); return; }
+    if (twinned) { chat.showTail(); return; }
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
@@ -345,7 +354,9 @@ export class PromptSeeker {
       if (spot.kind === "older" && pages < this.pages) {
         pages++;
         // Paging moves the view off the tail (it keeps the rows in view): no longer waiting there.
-        waiting = this.armed = false;
+        // The search stays armed (#809): the page's own scroll adjustment is no reader input
+        // (PromptChat callers signal readerMoved from the reader's input alone).
+        waiting = false;
         const page = await chat.loadOlder();
         if (page === "loaded") continue;
         if (ended()) return;
@@ -372,8 +383,9 @@ export class PromptSeeker {
     this.rouse();
   }
 
-  /** The reader scrolled the chat away from its tail: the current search, armed (from the press
-   *  until it pages), ends, so a twin verdict or a read landing later moves nothing. */
+  /** The reader scrolled the chat (either way, #808 review): the current search, armed from the
+   *  press until it ends (paging and cursor recovery included, #809), ends, so a twin verdict, a
+   *  page or a read landing later moves nothing. */
   readerMoved() {
     if (this.armed) this.cancel();
   }

@@ -365,7 +365,11 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
  *  (maySayTheSame) and whose reply preview is entry's or unknown (none recorded, not replied): no
  *  stamp tells such a twin's turn from entry's (owner 2026-12-02: identical twins never get an
  *  outline). A twin replied with another preview stays apart: the preview tells their turns
- *  apart. Every later row is read (newest first). Earlier rows are checked back to the anchor:
+ *  apart. Every later row is read (newest first), but a later app send (via "chat", logged as
+ *  herdr sends it) made after entry's recorded completion is not one (#810): its turn starts
+ *  after entry's window closed, so it can't be the turn Open picks. A terminal prompt is logged
+ *  on detection, possibly after its turn started, so it stays twin evidence. Earlier rows are
+ *  checked back to the anchor:
  *  the newest same-agent row sent before entry whose completion was recorded before entry's
  *  send. One agent takes its input in order, so whatever was sent before the anchor ran (or was
  *  dropped) before the anchor completed, before entry was sent: its turn can't start in entry's
@@ -377,7 +381,8 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
  *  was sent before them (owner 2026-12-02: never a wrong outline). */
 export function twinned(entries: readonly PromptLogListEntry[], older: string, entry: PromptLogListEntry): boolean | "unbounded" {
   const agent = (row: PromptLogListEntry) => entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id;
-  const twin = (row: PromptLogListEntry) => maySayTheSame(row, entry) && (row.state !== "replied" || !row.reply || row.reply === entry.reply);
+  const twin = (row: PromptLogListEntry) => maySayTheSame(row, entry) && (row.state !== "replied" || !row.reply || row.reply === entry.reply)
+    && !(row.via === "chat" && entry.replied_unix_ms !== undefined && row.created_unix_ms > entry.replied_unix_ms);
   const rows = entries.filter(row => row.id !== entry.id && agent(row));
   let anchor: PromptLogListEntry | null = null;
   for (const row of rows) if (row.created_unix_ms < entry.created_unix_ms && row.replied_unix_ms !== undefined && row.replied_unix_ms < entry.created_unix_ms && (!anchor || row.created_unix_ms > anchor.created_unix_ms)) anchor = row;
