@@ -33,9 +33,10 @@ export function earliestTurnStart(prompt: Pick<PromptLogListEntry, "created_unix
 }
 
 /** What promptSpot matches by: a logged prompt Open outlines, made only by outlineTarget. Its
- *  bounds, its expected author among them, sit under a key this module alone holds, so no other
- *  value is one. */
-export type OutlineTarget = { readonly [BOUNDS]: PromptBounds };
+ *  bounds, its expected author among them, and whether the host marks the owner's app sends
+ *  "mine" (Open's alone: originMayBe) sit under a key this module alone holds, so no other value
+ *  is one. */
+export type OutlineTarget = { readonly [BOUNDS]: { readonly bounds: PromptBounds; readonly hostMarksOwner: boolean } };
 const BOUNDS = Symbol("outline bounds");
 
 /** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
@@ -52,8 +53,8 @@ const BOUNDS = Symbol("outline bounds");
  *  searching nothing. */
 export function outlineTarget(prompt: LoggedPrompt, hostMarksOwner: boolean): OutlineTarget | null {
   if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
-  const bounds = promptBounds(prompt, hostMarksOwner);
-  return bounds.text ? { [BOUNDS]: bounds } : null;
+  const bounds = promptBounds(prompt);
+  return bounds.text ? { [BOUNDS]: { bounds, hostMarksOwner } } : null;
 }
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
@@ -98,7 +99,7 @@ export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<bo
 export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>): string[] {
   const preview = prompt.reply ?? "";
   if (!preview) return [];
-  return turnsOf(entries, promptBounds(prompt, false)).turns
+  return turnsOf(entries, promptBounds(prompt)).turns
     .filter(({ last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview))
     .map(({ start }) => start.id);
 }
@@ -180,24 +181,24 @@ export function maySayTheSame(a: Pick<LoggedPrompt, "text" | "text_truncated">, 
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
  *  its user entry may have (earliestTurnStart), the latest (its recorded completion, once
  *  finished), its text with whitespace runs collapsed ("" when none is logged yet), its author
- *  (the one value Open's author predicate, couldBe, and origin predicate, originMayBe, read),
- *  whether the host marks the owner's app sends "mine" (originMayBe; auto-read, which weighs no
- *  origin, passes false) and herdr's preview of its turn's reply ("" with none). */
-interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; author: PromptLogAuthor; hostMarksOwner: boolean; reply: string }
+ *  (the one value Open's author predicate, couldBe, and origin predicate, originMayBe, read) and
+ *  herdr's preview of its turn's reply ("" with none). Open and auto-read share them: no origin
+ *  capability among them (OutlineTarget carries Open's). */
+interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; author: PromptLogAuthor; reply: string }
 
-function promptBounds(prompt: LoggedPrompt, hostMarksOwner: boolean): PromptBounds {
+function promptBounds(prompt: LoggedPrompt): PromptBounds {
   return {
     created: prompt.created_unix_ms, from: earliestTurnStart(prompt), completed: prompt.replied_unix_ms ?? Infinity,
-    text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated, author: prompt.author, hostMarksOwner, reply: prompt.reply ?? "",
+    text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated, author: prompt.author, reply: prompt.reply ?? "",
   };
 }
 
-/** Whether a turn's origin allows it to be a prompt `bounds.author` sent. A guest's prompt, which
- *  herdr brokers for the guest and marks `origin: "other"`, may carry any. An owner's app send is
- *  a turn marked "mine" where the host marks them (bounds.hostMarksOwner); elsewhere any turn not
- *  marked "other", which an owner's app send never is (#808). */
-function originMayBe(bounds: PromptBounds, entry: Entry): boolean {
-  return bounds.author === "guest" || (bounds.hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
+/** Whether a turn's origin allows it to be a prompt `author` sent. A guest's prompt, which herdr
+ *  brokers for the guest and marks `origin: "other"`, may carry any. An owner's app send is a
+ *  turn marked "mine" where the host marks them (`hostMarksOwner`, OutlineTarget's); elsewhere
+ *  any turn not marked "other", which an owner's app send never is (#808). */
+function originMayBe(author: PromptLogAuthor, hostMarksOwner: boolean, entry: Entry): boolean {
+  return author === "guest" || (hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
 }
 
 /** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt
@@ -236,11 +237,12 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
-  const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
-  if (!bounds) return { kind: "absent" };
+  const outline = (target as Partial<OutlineTarget>)[BOUNDS];
+  if (!outline) return { kind: "absent" };
+  const { bounds, hostMarksOwner } = outline;
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  const candidates = turns.filter(({ start }) => originMayBe(bounds, start));
+  const candidates = turns.filter(({ start }) => originMayBe(bounds.author, hostMarksOwner, start));
   if (!candidates.length) return { kind: "absent" };
   const told = candidates.filter(({ last }) => endsWithReply(last, bounds.reply));
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
@@ -299,12 +301,12 @@ export interface PromptChat {
  *  restored at once, a poll out from before), it waits at the tail, outlining nothing, never on
  *  a timer: it starts one read when none started since the press, and waits for the reads
  *  started since however long they run; every one settling without landing leaves it at the
- *  tail. The reader's own scroll (readerMoved, the reader's own input alone: a page loaded, by it
- *  or before, moves no reader) from the press on ends it: while it shows the chat, while the log
- *  is read for a twin (OpenedPrompt.twinned, looked up only once the prompt is eligible), and
- *  while it waits at the tail. It then loads older pages until the
- *  loaded history reaches back to the send: within `pages` older reads, else it shows the tail,
- *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
+ *  tail. The reader's own scroll (readerMoved: any offset the app did not write, #823; a page
+ *  loaded or a glide, by it or before, is the app's and moves no reader) from the press on ends
+ *  it: while it shows the chat, while the log is read for a twin (OpenedPrompt.twinned, looked up
+ *  only once the prompt is eligible), and while it waits at the tail. It then loads older pages
+ *  until the loaded history reaches back to the send: within `pages` older reads, else it shows
+ *  the tail, as it does when a page fails, and outlines nothing, as a match whose range was not wholly
  *  searched may be a repeat. Its own paging moving the view off the tail is no reader leaving. A
  *  page that started the chat over from its newest page has the current entries looked at again
  *  once the read out (if any) settles; one dropped for a history started over meanwhile, at once
@@ -369,8 +371,8 @@ export class PromptSeeker {
       if (spot.kind === "older" && pages < this.pages) {
         pages++;
         // Paging moves the view off the tail (it keeps the rows in view): no longer waiting there.
-        // The search stays armed (#809): the page's own scroll adjustment is no reader input
-        // (PromptChat callers signal readerMoved from the reader's input alone).
+        // The search stays armed (#809): the page's own scroll adjustment is the app's offset, no
+        // reader's (PromptChat callers signal readerMoved for offsets the app did not write).
         waiting = false;
         const page = await chat.loadOlder();
         if (page === "loaded") continue;

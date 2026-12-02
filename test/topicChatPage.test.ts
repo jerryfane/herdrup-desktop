@@ -592,163 +592,191 @@ test("an older page landing while Open waits does not end it", async () => {
  } finally { undo(); }
 });
 
-// #792: Chromium cancels the pointer (pointercancel) at the tail as it takes a touch over for
-// native scrolling, then scrolls away: that touch scroll is the reader's, and ends a pending Open.
-test("a touch scroll away from the tail after pointercancel ends a pending Open", async () => {
+/** Lays the chat out (layOutDrawn) as a browser's scroller: an offset written is clamped to the
+ *  content, and the app, following the tail, puts it there itself (2400). `height` makes the
+ *  content's height live (the rows an older page adds). */
+function layOutScroller(height?: () => number): { scroll: FakeElement; undo: () => void } {
+ const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
+ let top = 0, fixed = 0;
+ Object.defineProperty(scroll, "scrollHeight", { configurable: true, get: () => height?.() ?? fixed, set: (v: number) => { fixed = v; } });
+ Object.defineProperty(scroll, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = Math.max(0, Math.min(v, scroll.scrollHeight - scroll.clientHeight)); } });
+ const undo = layOutDrawn();
+ resized(scroll);
+ return { scroll, undo };
+}
+/** Opens the Inbox and presses Open on "Ship it", whose turn the newest read Open waits for
+ *  brings, that read held until `land()`; the chat laid out (layOutScroller) at its tail. */
+async function pendingOpen(session: string, over: Record<string, unknown> = {}, view: Record<string, unknown> = {}) {
  const now = Date.now(), newest = Promise.withResolvers<void>();
  let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
  emit("state:changed", { phase: "idle" });
  await openPage("chat", topicPage(), async () => {
   if (held) await newest.promise;
-  return topicPage({ session_id: "s792-touch", entries });
- }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  return topicPage({ session_id: session, entries, ...over });
+ }, { topicSessions: [], ...view }, { "Desk.TopicsAvailable": () => false });
  held = true;
  entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
  await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
  await settle();
- const undo = layOutDrawn();
- try {
-  const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
-  scroll.onpointerdown!(new Event("pointerdown") as PointerEvent);
-  scroll.dispatchEvent(touchAt("touchstart", 300));
-  scroll.dispatchEvent(touchAt("touchmove", 280));
-  window.dispatchEvent(new Event("pointercancel"));
-  scroll.scrollTop = 1000;
-  scroll.onscroll!(new Event("scroll"));
-  scroll.dispatchEvent(new Event("touchend"));
-  scroll.scrollTop = 900;
-  scroll.onscroll!(new Event("scroll"));
-  scroll.dispatchEvent(new Event("scrollend"));
-  newest.resolve();
-  await settle();
-  expect(chatScrollTop()).toBe(900);
- } finally { undo(); }
-});
-
-// #792 review r7: a reader above the tail wheeling or keying down, or touch-scrolling toward the
-// tail, ends a pending Open as an upward scroll does; a scroll no reader input drove does not.
-test("a downward wheel, key or touch scroll ends a pending Open", async () => {
- for (const how of ["wheel", "key", "touch"] as const) {
-  const now = Date.now(), newest = Promise.withResolvers<void>();
-  let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
-  emit("state:changed", { phase: "idle" });
-  await openPage("chat", topicPage(), async () => {
-   if (held) await newest.promise;
-   return topicPage({ session_id: `s792-down-${how}`, entries });
-  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
-  held = true;
-  entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
-  await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
-  await settle();
-  const undo = layOutDrawn();
-  try {
-   const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
-   // Off the tail with no reader input (a page's own adjustment): Open still waits.
-   scroll.scrollTop = 1000;
-   scroll.onscroll!(new Event("scroll"));
-   if (how === "wheel") scroll.onwheel!({ deltaY: 100 } as WheelEvent);
-   if (how === "key") scroll.onkeydown!({ key: "PageDown", shiftKey: false } as KeyboardEvent);
-   if (how === "touch") { scroll.dispatchEvent(touchAt("touchstart", 300)); scroll.dispatchEvent(touchAt("touchmove", 260)); }
-   scroll.scrollTop = 1100;
-   scroll.onscroll!(new Event("scroll"));
-   if (how === "touch") { scroll.dispatchEvent(new Event("touchend")); scroll.dispatchEvent(new Event("scrollend")); }
-   newest.resolve();
-   await settle();
-   expect([how, chatScrollTop()]).toEqual([how, 1100]);
-  } finally { undo(); page.closeInteraction(); }
- }
-});
-
+ return { ...layOutScroller(), land: async () => { newest.resolve(); await settle(); } };
+}
 /** A touch event with one finger at height y. */
 function touchAt(type: string, y: number): Event {
  return Object.assign(new Event(type), { touches: [{ clientX: 50, clientY: y }] });
 }
-/** A pointer event at (x, y), pressed on the chat's content, left of its scrollbar (the chat laid
- *  out 400 px wide; layOutDrawn puts its box from y 0 to 100). */
+/** A pointer event at (x, y) on the chat's content (laid out 400 px wide, its box from y 0 to
+ *  100). */
 function pointerAt(type: string, y: number, x = 50): PointerEvent {
  doc.body.all().find(n => n.className === "chat-scroll")!.clientWidth = 400;
  return Object.assign(new Event(type), { clientX: x, clientY: y, offsetX: x, offsetY: y }) as unknown as PointerEvent;
 }
 
-// #816, #818 review: a pointer held while an older page lands, still or moved across the content
-// (a 20 px horizontal drag), scrolls nothing: the page's own anchoring moves the offset, so Open
-// still outlines. A press on the scrollbar, a selection held past the chat's bottom edge
-// (autoscroll) and a touch that moved are the reader's scroll.
-test("a pointer or touch held still while an older page lands does not end a pending Open", async () => {
- for (const how of ["pointer", "pointer-moved", "scrollbar", "select-past-edge", "touch", "touch-moved"] as const) {
-  const moved = how === "scrollbar" || how === "select-past-edge" || how === "touch-moved";
-  const now = Date.now(), older = Promise.withResolvers<string>(), newest = Promise.withResolvers<void>();
-  let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
-  emit("state:changed", { phase: "idle" });
-  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
-   if (before) return older.promise;
-   if (held) await newest.promise;
-   return topicPage({ session_id: `s816-${how}-${moved}`, before: "b1", entries });
-  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
-  held = true;
-  entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
-  await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
-  await settle();
-  const undo = layOutDrawn();
+// #823: the chat reports where it is, not who moved it. An offset the app did not write is the
+// reader's and ends a pending Open, whatever drove it: a selection autoscrolling with the pointer
+// still inside the chat (#822 review P1), a wheel, a touch, or no input the page saw at all (the
+// scrollbar, a key).
+test("a scroll the app did not write ends a pending Open", async () => {
+ for (const how of ["no-input", "selection-inside", "wheel", "touch"] as const) {
+  const { scroll, undo, land } = await pendingOpen(`s823-reader-${how}`);
   try {
-   const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
-   if (how === "pointer" || how === "pointer-moved" || how === "select-past-edge") scroll.onpointerdown!(pointerAt("pointerdown", 50));
-   if (how === "pointer-moved") window.dispatchEvent(pointerAt("pointermove", 50, 70));
-   if (how === "select-past-edge") window.dispatchEvent(pointerAt("pointermove", 140));
-   if (how === "scrollbar") scroll.onpointerdown!(pointerAt("pointerdown", 50, 405));
-   if (how === "touch" || how === "touch-moved") { scroll.dispatchEvent(touchAt("touchstart", 300)); if (moved) scroll.dispatchEvent(touchAt("touchmove", 340)); }
-   older.resolve(topicPage({ session_id: `s816-${how}-${moved}`, before: "", entries: [ownerPrompt("o0", "older", { ts_ms: now - 120_000 }), { ...reply("o1", "fine"), ts_ms: now - 110_000 }] }));
-   await settle();
-   // The page's anchoring (or the moved press) shifts the offset, and the browser reports it.
-   scroll.scrollTop = 1000;
+   expect(chatScrollTop()).toBe(2400);
+   if (how === "selection-inside") { scroll.onpointerdown?.(pointerAt("pointerdown", 50)); window.dispatchEvent(pointerAt("pointermove", 96)); }
+   if (how === "wheel") scroll.onwheel?.({ deltaY: -100 } as WheelEvent);
+   if (how === "touch") { scroll.dispatchEvent(touchAt("touchstart", 300)); scroll.dispatchEvent(touchAt("touchmove", 340)); }
+   scroll.scrollTop = 2379;
    scroll.onscroll!(new Event("scroll"));
-   newest.resolve();
-   await settle();
-   expect([how, chatScrollTop()]).toEqual([how, moved ? 1000 : 1188]);
+   await land();
+   expect([how, chatScrollTop()]).toEqual([how, 2379]);
   } finally {
-   if (how.startsWith("touch")) doc.body.all().find(n => n.className === "chat-scroll")!.dispatchEvent(new Event("touchend"));
-   else window.dispatchEvent(new Event("pointerup"));
+   window.dispatchEvent(new Event("pointerup")); doc.body.all().find(n => n.className === "chat-scroll")!.dispatchEvent(new Event("touchend"));
    undo(); page.closeInteraction();
   }
  }
 });
 
-// #817, #815: a navigation key a control in the chat takes for itself (the inline question form's
-// radio arrows, which it consumes; a native radio's arrows or a text field's) scrolls no chat: a
-// pending Open still outlines. The same ArrowDown on the chat itself ends it, and so does PageUp
-// on either radio (#818 review): no radio handles it, so it scrolls the chat.
-const ASK_CHOICE = { id: "q2", answerable: true, questions: [], form_answerable: true, form: { fields: [{ name: "env", kind: "choice", title: "Where?", options: [{ value: "a", label: "Staging" }, { value: "b", label: "Production" }] }] } };
-test("ArrowDown or ArrowUp a form control consumed does not end a pending Open", async () => {
- for (const how of ["form-radio", "native-radio", "textarea", "chat", "form-radio-pageup", "native-radio-pageup"] as const) {
-  const now = Date.now(), newest = Promise.withResolvers<void>();
-  let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
+// #823 (#822 review P2): a press held on the chat, still, moved across it, or dragged off an
+// inline button past its edge with nothing scrolled, moves no reader: Open's own paging through
+// two older pages anchors the view (the app's offsets, which the browser reports), and the prompt
+// on the second is outlined. A scroll the app did not write between the pages ends it.
+test("Open's paging under a held or dragged press still outlines; a reader's scroll between pages ends it", async () => {
+ for (const how of ["none", "held", "drag-across", "drag-off-edge", "reader-scroll"] as const) {
+  const now = Date.now(), session = `s823-paging-${how}`;
+  const pages = { b1: Promise.withResolvers<string>(), b2: Promise.withResolvers<string>() };
+  const said = (id: string, text: string, ts_ms: number) => ownerPrompt(id, text, { ts_ms });
+  const answered = (id: string, text: string, ts_ms: number) => ({ ...reply(id, text), ts_ms });
   emit("state:changed", { phase: "idle" });
-  await openPage("chat", topicPage(), async () => {
-   if (held) await newest.promise;
-   return topicPage({ session_id: `s817-${how}`, after: "a2", pending_ask: ASK_CHOICE, entries });
-  }, { topicSessions: [], askForm: true }, { "Desk.TopicsAvailable": () => false });
+  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+   if (before === "b1" || before === "b2") return pages[before].promise;
+   return topicPage({ session_id: session, before: "b1", entries: [said("u2", "later", now - 400), answered("r2", "Done.", now - 300)] });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+  await settle();
+  // Each drawn row adds 300 px of content, so a page's rows move its anchoring.
+  const { scroll, undo } = layOutScroller(() => 2400 + 300 * inboxTranscript().children.filter(n => n.dataset.id).length);
+  try {
+   expect(chatScrollTop()).toBe(scroll.scrollHeight - 600);
+   if (how === "held" || how.startsWith("drag")) scroll.onpointerdown?.(pointerAt("pointerdown", 50));
+   if (how === "drag-across") window.dispatchEvent(pointerAt("pointermove", 50, 70));
+   if (how === "drag-off-edge") window.dispatchEvent(pointerAt("pointermove", 140));
+   const before = chatScrollTop();
+   pages.b1.resolve(topicPage({ session_id: session, before: "b2", entries: [said("o0", "middle", now - 600), answered("o1", "Fine.", now - 550)] }));
+   await settle();
+   // The first page's own anchoring moved the offset down by the rows it added; the browser
+   // reports it.
+   expect(chatScrollTop()).toBeGreaterThan(before);
+   scroll.onscroll!(new Event("scroll"));
+   if (how === "reader-scroll") { scroll.scrollTop -= 21; scroll.onscroll!(new Event("scroll")); }
+   pages.b2.resolve(topicPage({ session_id: session, before: "", entries: [said("u1", "Ship it", now - 800), answered("r1", "Shipped.", now - 700)] }));
+   await settle();
+   scroll.onscroll!(new Event("scroll"));
+   expect([how, chatScrollTop() === 1188]).toEqual([how, how !== "reader-scroll"]);
+  } finally { window.dispatchEvent(new Event("pointerup")); undo(); page.closeInteraction(); }
+ }
+});
+
+// #823 (#817, #815, #818 review): a key is the reader's only when it scrolls the chat. One a
+// control takes for itself (the inline form's radio arrows, which it consumes; a native radio's
+// arrows; a textarea's) scrolls nothing and fires no scroll: a pending Open still outlines.
+// PageUp, on the chat or on the form's radio, which leaves it unhandled, scrolls the chat (the
+// browser reports the offset) and ends it.
+const ASK_CHOICE = { id: "q2", answerable: true, questions: [], form_answerable: true, form: { fields: [{ name: "env", kind: "choice", title: "Where?", options: [{ value: "a", label: "Staging" }, { value: "b", label: "Production" }] }] } };
+test("a key that scrolls nothing leaves a pending Open; PageUp that scrolls the chat ends it", async () => {
+ for (const how of ["form-radio", "native-radio", "textarea", "chat-pageup", "form-radio-pageup"] as const) {
+  const { scroll, undo, land } = await pendingOpen(`s823-key-${how}`, { after: "a2", pending_ask: ASK_CHOICE }, { askForm: true });
+  try {
+   const radio = withClass(inboxTranscript(), "ask-form-option").find(n => n.getAttribute("role") === "radio")!;
+   const pageUp = how.endsWith("-pageup");
+   const on = how.startsWith("form-radio") ? radio : how === "chat-pageup" ? scroll : Object.assign(new FakeElement(how === "textarea" ? "textarea" : "input"), { type: "radio" });
+   const key = new Event("keydown", { bubbles: true, cancelable: true });
+   Object.defineProperties(key, { key: { value: pageUp ? "PageUp" : how === "textarea" ? "ArrowUp" : "ArrowDown" }, shiftKey: { value: false }, target: { value: on } });
+   // Bubbling: the control's own handler first, then the chat's (if any).
+   if (on === radio) radio.onkeydown!(key as KeyboardEvent);
+   scroll.onkeydown?.(key as KeyboardEvent);
+   if (pageUp) { scroll.scrollTop -= 540; scroll.onscroll!(new Event("scroll")); }
+   await land();
+   expect([how, chatScrollTop()]).toEqual([how, pageUp ? 1860 : 1188]);
+  } finally { undo(); page.closeInteraction(); }
+ }
+});
+
+// #823: output streaming in while Open waits at the tail grows the chat, and the app follows the
+// tail (its own offset, which the browser reports): no reader moved, so the prompt is outlined
+// once the read lands.
+test("the tail followed while output streams in leaves a pending Open", async () => {
+ const { scroll, undo, land } = await pendingOpen("s823-follow");
+ try {
+  for (const height of [3200, 3500]) {
+   scroll.scrollHeight = height; resized(inboxTranscript());
+   scroll.onscroll!(new Event("scroll"));
+  }
+  expect(chatScrollTop()).toBe(2900);
+  await land();
+  expect(chatScrollTop()).toBe(1188);
+ } finally { undo(); page.closeInteraction(); }
+});
+
+// #823: a glide writes the chat's offset a frame at a time and the browser reports each one: the
+// tail glide Open starts from a reader above the tail passes offsets the app wrote one frame at a
+// time, all its own, and ends nothing.
+test("a glide's passing offsets leave a pending Open", async () => {
+ const frames = new Map<number, (now: number) => void>(), saved = { raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame, style: globalThis.getComputedStyle };
+ let ids = 0;
+ const now = Date.now(), newest = Promise.withResolvers<void>();
+ let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async () => {
+  if (held) await newest.promise;
+  return topicPage({ session_id: "s823-glide", entries });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ const { scroll, undo } = layOutScroller();
+ Object.assign(globalThis, {
+  requestAnimationFrame: (run: (now: number) => void) => { frames.set(++ids, run); return ids; },
+  cancelAnimationFrame: (id: number) => { frames.delete(id); },
+  getComputedStyle: () => ({ getPropertyValue: (name: string) => name === "--motion-glide-duration" ? "300ms" : "" }),
+ });
+ // Runs the frames asked for, `ahead` ms past now.
+ const frame = (ahead: number) => { const run = [...frames.values()]; frames.clear(); for (const step of run) step(performance.now() + ahead); };
+ try {
+  // The reader scrolled above the tail before the press.
+  scroll.scrollTop = 1000; scroll.onscroll!(new Event("scroll"));
   held = true;
   entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
   await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
   await settle();
-  const undo = layOutDrawn();
-  try {
-   const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
-   // Above the tail with no reader input: a key down could scroll the chat.
-   scroll.scrollTop = 1000;
+  const passed: number[] = [];
+  for (const ahead of [75, 150, 225, 400]) {
+   frame(ahead); passed.push(chatScrollTop());
    scroll.onscroll!(new Event("scroll"));
-   const radio = withClass(inboxTranscript(), "ask-form-option").find(n => n.getAttribute("role") === "radio")!;
-   const formRadio = how.startsWith("form-radio"), pageUp = how.endsWith("-pageup");
-   const on = formRadio ? radio : how === "chat" ? scroll : Object.assign(new FakeElement(how === "textarea" ? "textarea" : "input"), { type: "radio" });
-   const key = new Event("keydown", { bubbles: true, cancelable: true });
-   Object.defineProperties(key, { key: { value: pageUp ? "PageUp" : how === "textarea" ? "ArrowUp" : "ArrowDown" }, shiftKey: { value: false }, target: { value: on } });
-   // Bubbling: the control's own handler first, then the chat's.
-   if (formRadio) radio.onkeydown!(key as KeyboardEvent);
-   scroll.onkeydown!(key as KeyboardEvent);
-   newest.resolve();
-   await settle();
-   expect([how, chatScrollTop()]).toEqual([how, how === "chat" || pageUp ? 1000 : 1188]);
-  } finally { undo(); page.closeInteraction(); }
+  }
+  expect(passed.at(-1)).toBe(2400);
+  expect(passed.slice(0, -1).every(top => top > 1000 && top < 2400)).toBe(true);
+  newest.resolve();
+  await settle();
+  for (let i = 0; frames.size && i < 20; i++) { frame(400); scroll.onscroll!(new Event("scroll")); }
+  expect(chatScrollTop()).toBe(1188);
+ } finally {
+  Object.assign(globalThis, { requestAnimationFrame: saved.raf, cancelAnimationFrame: saved.caf, getComputedStyle: saved.style });
+  undo(); page.closeInteraction();
  }
 });
 
