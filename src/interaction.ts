@@ -17,7 +17,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
+import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupByCount, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -27,7 +27,7 @@ import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, typ
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
-import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptSubagent, WorkRow } from "./interactionModel";
+import type { ByteFrame, ChatRow, ComposerReceipt, Entry, GroupMark, PlanItem, TranscriptPage, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
@@ -328,9 +328,9 @@ const PLACE_FALLBACKS = 3;
  *  the keys of the rows it is kept by and their tops less the view's top, the first reaching into
  *  the view, then up to PLACE_FALLBACKS stable rows under it. `end`: where the transcript's rows
  *  end, less the view's top (chatContentEnd). `group`: when the first is a work group reaching into
- *  the view or under its top, how many rows that keep a place stand at and under it (counting it);
- *  else null (keepChatPlace's group bound, #884 review). */
-interface ChatPlace { session: string | null; history: number; rows: { id: string; top: number }[]; end: number; group: number | null }
+ *  the view or under its top, its place among the rows that keep a place (GroupMark); else null
+ *  (keepChatPlace's group bound, #884, #892 reviews). */
+interface ChatPlace { session: string | null; history: number; rows: { id: string; top: number }[]; end: number; group: GroupMark | null }
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
@@ -1476,9 +1476,13 @@ class Detail {
   if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
   if (at < 0) { this.chatPlace = null; return; }
   // A work group in the view or under its top is also told by its place among the rows that keep
-  // one, counted from the end: an older page that rekeys it changes only the rows above it.
-  let group: number | null = null;
-  if (at >= low && rows[at]!.dataset.anchor === "loose") { group = 0; for (let i = at; i < rows.length; i++) if (rows[i]!.dataset.anchor) group++; }
+  // one, counted from the end, and the last of them: an older page that rekeys it changes only the
+  // rows above it (groupByCount).
+  let group: GroupMark | null = null;
+  if (at >= low && rows[at]!.dataset.anchor === "loose") {
+   group = { count: 0, last: null };
+   for (let i = at; i < rows.length; i++) if (rows[i]!.dataset.anchor) { group.count++; if (i > at) group.last = rows[i]!.dataset.id!; }
+  }
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
   this.chatPlace = {
@@ -1522,15 +1526,15 @@ class Detail {
  /** How far the offset moves for a place noted in or at a work group (ChatPlace.group) that is
   *  no longer drawn: an older page extending its run rekeyed it, and its disclosures, kept by the
   *  old key, closed (#884 review). The group's new row (the one standing as far from the end
-  *  among the rows that keep a place), else the first of them, comes to the view's top, or stays
-  *  as far under it as the group was: the rows' end would keep its distance, the height of what
-  *  the group showed open, and put the group screens below the view. Null for any other place. */
+  *  among the rows that keep a place, while nothing arrived after it: groupByCount) comes to the
+  *  view's top, or stays as far under it as the group was: the rows' end would keep its distance,
+  *  the height of what the group showed open, and put the group screens below the view. Null for
+  *  any other place, or when rows also arrived after the group (a live reread, #892 review). */
  private groupMoved(place: ChatPlace, viewTop: number): number | null {
   if (place.group === null) return null;
-  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>;
-  let row: HTMLElement | null = null;
-  for (let i = rows.length - 1, count = 0; i >= 0 && count < place.group; i--) if (rows[i]!.dataset.anchor) { row = rows[i]!; count++; }
-  return row && row.getBoundingClientRect().top - viewTop - Math.max(place.rows[0]!.top, 0);
+  const anchored = Array.from(this.transcript.children as HTMLCollectionOf<HTMLElement>).filter(row => row.dataset.anchor);
+  const at = groupByCount(anchored.map(row => ({ id: row.dataset.id!, loose: row.dataset.anchor === "loose" })), place.group);
+  return at === null ? null : anchored[at]!.getBoundingClientRect().top - viewTop - Math.max(place.rows[0]!.top, 0);
  }
  /** The drawn row that keeps `place`, and the top it was noted at: the first of the place's rows
   *  still drawn, looked for among the transcript's own rows (a work group's steps keep their own
