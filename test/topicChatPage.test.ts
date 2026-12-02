@@ -2288,7 +2288,7 @@ test("agent_prompt_unsubmitted shows Waiting for Enter in terminal with an inlin
  });
 });
 
-test("slow ChatPrompt RPC stamps outgoing until at RPC return time, and working agent keeps unmatched follow-up queued instead of notSeen", async () => {
+test("slow ChatPrompt RPC stamps outgoing until at RPC return time, and working-to-idle transition keeps Accepted by agent (#841)", async () => {
  const base = 1_800_000_000_000;
  setSystemTime(new Date(base));
  try {
@@ -2315,13 +2315,113 @@ test("slow ChatPrompt RPC stamps outgoing until at RPC return time, and working 
    const receipt = () => doc.body.all().find(n => n.className === "chat-send-receipt")!.textContent;
    expect(receipt()).toBe("Accepted by agent");
 
-   // While the agent is actively working, past the deadline it shows "Queued while agent is working" (never "Not seen in chat").
+   // While the agent is actively working, past the deadline it extends grace and keeps "Accepted by agent" (never "Queued" or "Not seen").
    working = { intent: "Running tests" };
    setSystemTime(new Date(base + 3 * CHAT_SEND_FOLLOW_MS));
    await poll();
-   expect(receipt()).toBe("Queued while agent is working");
+   expect(receipt()).toBe("Accepted by agent");
+
+   // After the agent goes idle, it still reads "Accepted by agent" during the extended grace window.
+   working = undefined;
+   setSystemTime(new Date(base + 3 * CHAT_SEND_FOLLOW_MS + 5_000));
+   await poll();
+   expect(receipt()).toBe("Accepted by agent");
   });
  } finally {
   setSystemTime();
  }
+});
+
+test("P1 #1: Press Enter clears when its own send matches despite an older unconfirmed send, and is suppressed if transcript matches before RPC returns", async () => {
+ await withHeldPoll(async poll => {
+  let entries: Record<string, unknown>[] = [];
+  await openChatMode(() => topicPage({ entries }));
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+
+  // Case A: Send #1 stays unconfirmed; Send #2 gets agent_prompt_unsubmitted (shows Press Enter).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" });
+  send("older unconfirmed");
+  await settle();
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  send("second prompt");
+  await settle();
+  expect(status().all().some(n => n.className === "interaction-status-action")).toBe(true);
+
+  // Transcript matches Send #2 while Send #1 is STILL unconfirmed in outgoing -> Send #2's Press Enter must clear!
+  entries = [{ kind: "user", id: "u-second", ts_ms: Date.now(), text: "second prompt", author: "owner" }];
+  await poll();
+  expect(status().text()).toBe("");
+  expect(status().all().some(n => n.className === "interaction-status-action")).toBe(false);
+
+  // Case B: Send #3's prompt lands in transcript BEFORE its RPC returns agent_prompt_unsubmitted -> suppress notice & Press Enter!
+  let resolveThird!: (v: string) => void;
+  answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveThird = r; });
+  send("already observed");
+  await settle();
+
+  entries = [...entries, { kind: "user", id: "u-third", ts_ms: Date.now(), text: "already observed", author: "owner" }];
+  await poll();
+  resolveThird(JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }));
+  await settle();
+  expect(status().text()).toBe("");
+  expect(status().all().some(n => n.className === "interaction-status-action")).toBe(false);
+ });
+});
+
+test("P1 #2: Press Enter serializes on the pane write queue with ChatPrompt, never erases a newer send's status, and bails if superseded before running", async () => {
+ await withHeldPoll(async () => {
+  await openChatMode(topicPage());
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  // Case A: Held Press Enter RPC serializes a subsequent ChatPrompt on inputQueue and never erases Send #2's Press Enter.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  let resolveEnter1!: () => void;
+  answers["Desk.TerminalInput"] = () => new Promise<void>(r => { resolveEnter1 = r; });
+
+  send("first prompt");
+  await settle();
+  const enter1Btn = pressBtn()!;
+  expect(enter1Btn).toBeDefined();
+
+  // Click Press Enter #1 -> Desk.TerminalInput is now in flight and holds the pane write queue.
+  enter1Btn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+  // Submit Send #2 while Enter #1 is still in flight -> ChatPrompt #2 MUST wait for Enter #1!
+  send("second prompt");
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
+
+  // Release Enter #1 -> now ChatPrompt #2 runs, returns unsubmitted, and shows Send #2's Press Enter intact!
+  resolveEnter1();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(2);
+  expect(pressBtn()).toBeDefined();
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+
+  // Case B: Superseded queued Enter does NOT write CR when a newer send supersedes it before its queue turn runs.
+  const beforeCalls = calls.filter(c => c.method === "Desk.TerminalInput").length;
+  answers["Desk.TerminalInput"] = () => undefined;
+  const enter2Btn = pressBtn()!;
+  // Queue Enter #2 and immediately supersede with Send #3 before Enter #2's queue microtask executes.
+  enter2Btn.click();
+  send("third prompt");
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(beforeCalls);
+ });
 });
