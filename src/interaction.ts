@@ -320,22 +320,39 @@ const STREAM_RECONNECT_MS = 30_000;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** How far a pointer or finger held on the chat moves before scrolls meanwhile are the reader's
- *  own rather than the app's (#816). */
+/** How far a finger held on the chat moves before scrolls meanwhile are the reader's own rather
+ *  than the app's (#816). */
 const READER_MOVE_PX = 4;
-/** Elements and roles that move within themselves on navigation keys: text fields, lists, radios. */
-const KEY_CONTROL_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
-const KEY_CONTROL_ROLES = new Set(["radio", "radiogroup", "listbox", "option", "combobox", "textbox", "slider", "spinbutton"]);
-/** A key a control in the chat takes for itself (#817, #815): one a handler already consumed (the
- *  inline question form's options), one on a text field, list, native radio or a control of such a
- *  role, or Space pressing a button. None scrolls the chat. */
+/** The scroll keys each native control handles itself, so the chat does not scroll on them: a
+ *  radio moves its choice on arrows; a select, a range and a multi-line text field (a textarea, an
+ *  editable element) also take Home, End, PageUp and PageDown; a single-line text field moves its
+ *  caret on arrows, Home and End and types Space; a button or checkbox presses on Space. */
+const ARROWS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+const RADIO_KEYS = new Set(ARROWS);
+const LIST_KEYS = new Set([...ARROWS, "Home", "End", "PageUp", "PageDown"]);
+const MULTILINE_KEYS = new Set([...LIST_KEYS, " "]);
+const LINE_KEYS = new Set([...ARROWS, "Home", "End", " "]);
+const PRESS_KEYS = new Set([" "]);
+const PRESSED_INPUTS = new Set(["button", "submit", "reset", "image", "checkbox", "color", "file"]);
+/** The scroll keys the focused native control `t` handles itself (none for anything else). */
+function controlKeys(t: Partial<HTMLElement> & { type?: string }, tag: string, role: string): ReadonlySet<string> | null {
+ if (tag === "TEXTAREA" || t.isContentEditable) return MULTILINE_KEYS;
+ if (tag === "SELECT") return MULTILINE_KEYS;
+ if (tag === "INPUT") {
+  const type = (t.type ?? "text").toLowerCase();
+  return type === "radio" ? RADIO_KEYS : type === "range" ? LIST_KEYS : PRESSED_INPUTS.has(type) ? PRESS_KEYS : LINE_KEYS;
+ }
+ return tag === "BUTTON" || role === "button" || role === "checkbox" ? PRESS_KEYS : null;
+}
+/** A key a control in the chat takes for itself (#817, #815): one a handler already consumed
+ *  (defaultPrevented: the inline question form's options consume their arrows), or one the
+ *  focused native control handles (controlKeys). An ARIA role alone exempts nothing: a key its
+ *  handler leaves unconsumed (PageUp on the form's radio) scrolls the chat. */
 function keyTakenByControl(e: KeyboardEvent): boolean {
  if (e.defaultPrevented) return true;
- const t = e.target as Partial<HTMLElement> | null;
+ const t = e.target as (Partial<HTMLElement> & { type?: string }) | null;
  if (typeof t?.tagName !== "string") return false;
- const tag = t.tagName.toUpperCase(), role = t.getAttribute?.("role") ?? "";
- if (KEY_CONTROL_TAGS.has(tag) || t.isContentEditable || KEY_CONTROL_ROLES.has(role)) return true;
- return e.key === " " && (tag === "BUTTON" || role === "button" || role === "checkbox");
+ return !!controlKeys(t, t.tagName.toUpperCase(), t.getAttribute?.("role") ?? "")?.has(e.key);
 }
 class Detail {
  readonly token = crypto.randomUUID();
@@ -1241,6 +1258,10 @@ class Detail {
    // Refresh's history superseded the page ("superseded").
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
+   // capabilities.transcript_owner_origin reaches the page once the herdr pin carries it
+   // (third_party/herdr, herdr feat/transcript-owner-origin); until then every host keeps the
+   // older rule.
+   hostMarksOwner: () => false,
    reading: () => this.chatReading !== null,
    readStarted: () => this.chatPoll,
    readLanded: () => this.chatLandedPoll,
@@ -1249,12 +1270,13 @@ class Detail {
    show: id => this.glideToPrompt(id),
   }, prompt, pressed);
  }
- /** A pointer (a drag of the scrollbar or of a selection) is down on the chat, from where it was
-  *  pressed; `moved` once it left that spot by READER_MOVE_PX, or from the press when it landed on
-  *  the scrollbar (a press there scrolls, and the drag that follows may report no moves). Scrolls
-  *  while it has moved are the reader's own; while it rests, they are the app's (a page's own
-  *  anchoring, #816). */
- private readerHolds: { x: number; y: number; moved: boolean } | null = null;
+ /** A pointer is down on the chat. Its displacement is no scroll: a pointer held and moved
+  *  across the content scrolls nothing itself, and the offset changes meanwhile are the app's (a
+  *  page's own anchoring, #816). Only two pointer scroll sources are the reader's: `bar`, a press
+  *  on the scrollbar (it scrolls, and the drag that follows may report no moves), and `outside`,
+  *  the pointer held beyond the chat's top or bottom edge, where a selection drag autoscrolls it
+  *  for as long as it stays there. */
+ private readerHolds: { bar: boolean; outside: boolean } | null = null;
  /** A touch on the chat, from touchstart until the native scroll it started (momentum included)
   *  settles (scrollend): the browser cancels the pointer (pointercancel) as it takes the touch
   *  over for scrolling, so the press's lifetime is not the scroll's. "down" while the finger
@@ -1265,12 +1287,13 @@ class Detail {
  /** The touch now down scrolled the chat while it moved. */
  private touchScrolled = false;
  /** The reader's own scroll: the chat follows its tail again only at it. A scroll the reader's
-  *  own input drives (a pointer or touch that moved), toward the tail or away from it, ends a
-  *  prompt history Open in progress (PromptSeeker.readerMoved): a page loaded or a glide, by Open
-  *  or before it, moves no reader, even under a pointer or finger held still. */
+  *  own input drives (the scrollbar, a selection autoscrolling, a touch that moved), toward the
+  *  tail or away from it, ends a prompt history Open in progress (PromptSeeker.readerMoved): a
+  *  page loaded or a glide, by Open or before it, moves no reader, even under a pointer held and
+  *  moved across the content or a finger held still. */
  private followReader() {
   this.chatFollowing = this.chatAtBottom();
-  if (this.readerHolds?.moved || (this.readerTouch && this.readerTouch.state !== "down")) this.promptSeek.readerMoved();
+  if (this.readerHolds?.bar || this.readerHolds?.outside || (this.readerTouch && this.readerTouch.state !== "down")) this.promptSeek.readerMoved();
  }
  /** A wheel or key the reader turned, up while the chat can scroll up or down while it can scroll
   *  down, ends a prompt history Open in progress. */
@@ -1847,13 +1870,13 @@ class Detail {
   this.chatScroll.onscroll = () => { if (this.readerTouch?.state === "moving") this.touchScrolled = true; if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or drag ends a glide still running, rather than fighting it. A wheel up
   // at the top asks for earlier messages again (a page that left the top in view reveals only).
-  // A pointer held down and moved, a touch that moved until its scroll settles, a wheel or a key
-  // are the reader's own scroll (followReader).
+  // The scrollbar pressed, a selection held past the chat's edge, a touch that moved until its
+  // scroll settles, a wheel or a key are the reader's own scroll (followReader).
   this.chatScroll.onpointerdown = (e: PointerEvent) => {
    if (!this.readerHolds) {
-    const s = this.chatScroll, held = { x: e.clientX, y: e.clientY, moved: e.offsetX >= s.clientWidth || e.offsetY >= s.clientHeight };
+    const s = this.chatScroll, held = { bar: e.offsetX >= s.clientWidth || e.offsetY >= s.clientHeight, outside: false };
     this.readerHolds = held;
-    const move = (m: PointerEvent) => { if (Math.hypot(m.clientX - held.x, m.clientY - held.y) >= READER_MOVE_PX) held.moved = true; };
+    const move = (m: PointerEvent) => { const r = s.getBoundingClientRect(); held.outside = m.clientY < r.top || m.clientY > r.bottom; };
     const up = () => { this.readerHolds = null; window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
    }

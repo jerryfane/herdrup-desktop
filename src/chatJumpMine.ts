@@ -3,7 +3,7 @@
 // as not the owner's own request (origin "other": gitmoot, a script, another agent). A host
 // without turn origins marks nothing, so the arrow then stops at every owner-authored prompt.
 // Prompt history's Open (promptLog.ts) jumps to one logged prompt the same way (promptSpot).
-import type { PromptLogListEntry } from "./mygo";
+import type { PromptLogAuthor, PromptLogListEntry } from "./mygo";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
 /** A prompt the owner sent: a user turn that is neither a guest's nor marked `origin: "other"`. */
@@ -33,13 +33,10 @@ export function earliestTurnStart(prompt: Pick<PromptLogListEntry, "created_unix
 }
 
 /** What promptSpot matches by: a logged prompt Open outlines, made only by outlineTarget. Its
- *  bounds and its origin rule sit under a key this module alone holds, so no other value is one. */
-export type OutlineTarget = { readonly [BOUNDS]: OutlineSpec };
+ *  bounds, its expected author among them, sit under a key this module alone holds, so no other
+ *  value is one. */
+export type OutlineTarget = { readonly [BOUNDS]: PromptBounds };
 const BOUNDS = Symbol("outline bounds");
-/** An outlined prompt's bounds, and whether a turn herdr marks `origin: "other"` is no candidate:
- *  an owner's app send is never one herdr brokered for someone else (#808); a guest's prompt,
- *  which herdr brokers for the guest and marks so, is. */
-interface OutlineSpec { readonly bounds: PromptBounds; readonly refusesOther: boolean }
 
 /** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
  *  2026-12-02: never a wrong outline): only a prompt sent from the app (via "chat", logged with
@@ -53,10 +50,10 @@ interface OutlineSpec { readonly bounds: PromptBounds; readonly refusesOther: bo
  *  an indistinguishable twin (OpenedPrompt.twinned, which the seeker asks only once this target
  *  exists, and which then decides whether it is used). Each opens the chat at its tail,
  *  searching nothing. */
-export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
+export function outlineTarget(prompt: LoggedPrompt, hostMarksOwner: boolean): OutlineTarget | null {
   if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
-  const bounds = promptBounds(prompt);
-  return bounds.text ? { [BOUNDS]: { bounds, refusesOther: prompt.author !== "guest" } } : null;
+  const bounds = promptBounds(prompt, hostMarksOwner);
+  return bounds.text ? { [BOUNDS]: bounds } : null;
 }
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
@@ -101,7 +98,7 @@ export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<bo
 export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>): string[] {
   const preview = prompt.reply ?? "";
   if (!preview) return [];
-  return turnsOf(entries, promptBounds(prompt)).turns
+  return turnsOf(entries, promptBounds(prompt, false)).turns
     .filter(({ last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview))
     .map(({ start }) => start.id);
 }
@@ -182,23 +179,33 @@ export function maySayTheSame(a: Pick<LoggedPrompt, "text" | "text_truncated">, 
 
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
  *  its user entry may have (earliestTurnStart), the latest (its recorded completion, once
- *  finished), its text with whitespace runs collapsed ("" when none is logged yet), the author
- *  it can't be, and herdr's preview of its turn's reply ("" with none). */
-interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; other: string; reply: string }
+ *  finished), its text with whitespace runs collapsed ("" when none is logged yet), its author
+ *  (the one value Open's author predicate, couldBe, and origin predicate, originMayBe, read),
+ *  whether the host marks the owner's app sends "mine" (originMayBe; auto-read, which weighs no
+ *  origin, passes false) and herdr's preview of its turn's reply ("" with none). */
+interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; author: PromptLogAuthor; hostMarksOwner: boolean; reply: string }
 
-function promptBounds(prompt: LoggedPrompt): PromptBounds {
+function promptBounds(prompt: LoggedPrompt, hostMarksOwner: boolean): PromptBounds {
   return {
     created: prompt.created_unix_ms, from: earliestTurnStart(prompt), completed: prompt.replied_unix_ms ?? Infinity,
-    text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated,
-    other: prompt.author === "guest" ? "owner" : "guest", reply: prompt.reply ?? "",
+    text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated, author: prompt.author, hostMarksOwner, reply: prompt.reply ?? "",
   };
 }
 
-/** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt,
- *  not the other author's, stamped from bounds.from on and by its recorded completion, with the
- *  prompt's text, or, with no text logged yet, within the slop of its creation. */
+/** Whether a turn's origin allows it to be a prompt `bounds.author` sent. A guest's prompt, which
+ *  herdr brokers for the guest and marks `origin: "other"`, may carry any. An owner's app send is
+ *  a turn marked "mine" where the host marks them (bounds.hostMarksOwner); elsewhere any turn not
+ *  marked "other", which an owner's app send never is (#808). */
+function originMayBe(bounds: PromptBounds, entry: Entry): boolean {
+  return bounds.author === "guest" || (bounds.hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
+}
+
+/** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt
+ *  naming the prompt's author or no author (a host that attributes none), stamped from
+ *  bounds.from on and by its recorded completion, with the prompt's text, or, with no text
+ *  logged yet, within the slop of its creation. */
 function couldBe(bounds: PromptBounds, entry: Entry): boolean {
-  if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === bounds.other || entry.ts_ms < bounds.from || entry.ts_ms > bounds.completed) return false;
+  if (entry.ts_ms <= 0 || entry.kind !== "user" || (entry.author !== undefined && entry.author !== bounds.author) || entry.ts_ms < bounds.from || entry.ts_ms > bounds.completed) return false;
   if (!bounds.text) return Math.abs(entry.ts_ms - bounds.created) <= PROMPT_STAMP_SLOP_MS;
   return saidAs(bounds.text, bounds.truncated, collapse(entry.text ?? ""));
 }
@@ -217,22 +224,23 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  loaded reply, final, has the prompt's reply preview, and no other's is ("found"); else
  *  "unsure" (a progress row last, another reply, two alike). A twin with the same preview never
  *  gets here (OpenedPrompt.twinned). Unstamped entries
- *  (ts_ms 0) are never it. An owner's prompt is never a turn herdr marks `origin: "other"` (#808):
- *  herdr brokered that one for someone else (the CLI, a script, another agent) and logs no such
- *  send, so a retained anchor can't rule it out; it is no candidate at all. herdr marks no
- *  transcript turn "mine": it leaves the owner's turns unmarked (herdr 1bc05a52
- *  agent_transcript/mod.rs mark_other_origins, user_entry), and its own owner prompt lookup takes
- *  an unmarked owner-authored turn as the owner's (app/api/prompt_log.rs owner_prompts), so an
- *  unmarked turn is the owner's when it alone tells the reply.
+ *  (ts_ms 0) are never it. Which origins a candidate may carry is originMayBe's: on a host that
+ *  marks the owner's app sends (capabilities.transcript_owner_origin, owner 2026-12-02
+ *  "host-mark") an owner's prompt is only a turn marked "mine", and an unmarked one is unknown
+ *  (typed in the pane, delivered late, evicted from the mark), never outlined; on an older host,
+ *  which marks no turn "mine" (herdr 1bc05a52 agent_transcript/mod.rs mark_other_origins), it is
+ *  any turn not marked `origin: "other"` (#808: herdr brokered that one for someone else and logs
+ *  no such send, so a retained anchor can't rule it out), and an unmarked turn is the owner's
+ *  when it alone tells the reply, as herdr's own owner prompt lookup takes it
+ *  (app/api/prompt_log.rs owner_prompts).
  *  `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
-  const spec = (target as Partial<OutlineTarget>)[BOUNDS];
-  if (!spec) return { kind: "absent" };
-  const { bounds, refusesOther } = spec;
+  const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
+  if (!bounds) return { kind: "absent" };
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  const candidates = refusesOther ? turns.filter(({ start }) => start.origin !== "other") : turns;
+  const candidates = turns.filter(({ start }) => originMayBe(bounds, start));
   if (!candidates.length) return { kind: "absent" };
   const told = candidates.filter(({ last }) => endsWithReply(last, bounds.reply));
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
@@ -260,6 +268,9 @@ export interface PromptChat {
   loadOlder(): Promise<OlderPage>;
   /** The chat a search began on is gone (closed, another surface, Terminal or Topics, Find). */
   stale(): boolean;
+  /** Whether the host marks the owner's app sends `origin: "mine"`
+   *  (capabilities.transcript_owner_origin): then an owner's prompt outlines only such a turn. */
+  hostMarksOwner(): boolean;
   /** Whether a chat read is out (the first after the chat as last read was restored at once, a
    *  poll, Refresh): it may bring entries the loaded ones lack. Its settling is readSettled. */
   reading(): boolean;
@@ -325,7 +336,7 @@ export class PromptSeeker {
     await chat.prepare();
     if (ended()) return;
     // Ineligible whatever the log holds: the tail at once, no twin lookup (no log paging).
-    const target = outlineTarget(prompt);
+    const target = outlineTarget(prompt, chat.hostMarksOwner());
     if (!target) { chat.showTail(); return; }
     // The twin verdict may wait on older log pages; a search ended meanwhile (the reader
     // scrolled, another Open, the chat left) moves nothing.

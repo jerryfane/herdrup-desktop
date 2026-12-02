@@ -628,7 +628,7 @@ test("reviewer eviction probe: the twin evicted by 499 newer rows, the opened ro
     let tails = 0, reads = 0;
     // A read the search asks for lands at once with the same entries.
     const chat: PromptChat = {
-      prepare: async () => {}, entries: () => transcript, hasOlder: () => false, loadOlder: async () => "none", stale: () => false,
+      prepare: async () => {}, entries: () => transcript, hasOlder: () => false, loadOlder: async () => "none", stale: () => false, hostMarksOwner: () => false,
       reading: () => false, readStarted: () => reads, readLanded: () => reads, read: () => { reads++; }, showTail: () => { tails++; }, show: id => { shown.push(id); },
     };
     await new PromptSeeker(10).seek(chat, { ...opened, twinned: twinnedVerdict }, 0);
