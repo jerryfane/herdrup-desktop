@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { guestName, guestOwnerName, inviteMachineLabel, shareableInviteURL } from "../src/guestInviteModel";
+import { GUEST_NAME_RULE, guestName, guestOwnerName, guestShareFormState, inviteGramState, inviteMachineLabel, shareableInviteURL } from "../src/guestInviteModel";
 
 test("invitation names preserve ASCII guest limits and Unicode owner graphemes", () => {
   expect(guestName(" alex.smith-2_ ")).toBe("alex.smith-2_");
@@ -26,4 +26,25 @@ test("the invite receipt names the machine as herdr created the invite", () => {
   expect(inviteMachineLabel({ invite_id: "i1", name: "alex", machine_label: "New" }, "Old")).toBe("New");
   expect(inviteMachineLabel({ invite_id: "i1", name: "alex" }, "Old")).toBe("Old");
   expect(inviteMachineLabel({ invite_id: "i1", name: "alex", machine_label: " " }, "Old")).toBe("Old");
+});
+
+test("the share form creates only once details load, both names are valid and nothing is in flight", () => {
+  const base = { owner: "Jerry", name: "alex", savedOwner: "", loaded: true, creating: false };
+  expect(guestShareFormState(base)).toEqual({ guest: "alex", ownerName: "Jerry", nameError: null, hint: { owner: "Jerry", shownAs: "alex (via HerdrUp)" }, canCreate: true });
+  expect(guestShareFormState({ ...base, loaded: false }).canCreate).toBe(false);
+  expect(guestShareFormState({ ...base, creating: true }).canCreate).toBe(false);
+  expect(guestShareFormState({ ...base, owner: " " }).canCreate).toBe(false);
+  expect(guestShareFormState({ ...base, owner: "", savedOwner: "Sam" })).toMatchObject({ ownerName: "Sam", canCreate: true, hint: { owner: "Sam" } });
+});
+
+test("the share hint previews the shown name until the name breaks its rule", () => {
+  const base = { owner: "", name: "", savedOwner: "", loaded: true, creating: false };
+  expect(guestShareFormState(base)).toMatchObject({ nameError: null, hint: { owner: "you", shownAs: "their-name (via HerdrUp)" }, canCreate: false });
+  expect(guestShareFormState({ ...base, name: "-bad" })).toMatchObject({ nameError: GUEST_NAME_RULE, hint: null, canCreate: false });
+});
+
+test("the receipt says when requested Gram sharing needs a newer herdr", () => {
+  expect(inviteGramState({ invite_id: "i", name: "a", share_gram: true }, true)).toBe("Shared");
+  expect(inviteGramState({ invite_id: "i", name: "a", share_gram: false }, true)).toBe("Not shared · update Herdr to share Gram");
+  expect(inviteGramState({ invite_id: "i", name: "a" }, false)).toBe("Not shared");
 });

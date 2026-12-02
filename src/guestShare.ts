@@ -1,119 +1,140 @@
 import qrcode from "qrcode-generator";
 import { Desk } from "./mygo";
-import { guestName, guestOwnerName, inviteMachineLabel, inviteValidity, shareableInviteURL, type CreatedGuestInvite } from "./guestInviteModel";
+import { guestOwnerName, guestShareFormState, inviteGramState, inviteMachineLabel, inviteValidity, shareableInviteURL, type CreatedGuestInvite } from "./guestInviteModel";
 import "./guestShare.css";
 import { errorText } from "./errors";
+import { formField } from "./formField";
+import { dialogShell, footerButton } from "./overlay";
 import { setBusy } from "./spinner";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
+  const node = document.createElement(tag); if (cls) node.className = cls; if (text) node.textContent = text; return node;
 }
-function button(text: string, run: () => void) {
-  const node = el("button", "guest-pill", text); node.type = "button"; node.onclick = run; return node;
+const ICON = {
+  check: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
+  off: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>`,
+  chevron: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`,
+};
+function icon(name: keyof typeof ICON, cls = "guest-share-icon"): HTMLSpanElement {
+  const node = el("span", cls); node.innerHTML = ICON[name]; return node;
 }
-function section(label: string, ...nodes: HTMLElement[]) {
-  const root = el("section", "guest-section"), card = el("div", "guest-card");
-  card.append(...nodes); root.append(el("h3", "guest-section-title", label), card); return root;
+function rowText(name: string, detail: string): HTMLSpanElement {
+  const text = el("span", "guest-share-row-text");
+  text.append(el("span", "guest-share-row-name", name));
+  if (detail) text.append(el("span", "guest-share-row-detail", detail));
+  return text;
 }
-function field(label: string, input: HTMLInputElement, hint: HTMLElement) {
-  const edit = el("span", "guest-edit-label", "EDIT"); edit.setAttribute("aria-hidden", "true");
-  const root = section(label, input, edit); root.children[1]!.classList.add("guest-edit-field");
-  root.append(hint); return root;
-}
+const ACCESS = [
+  ["Watch the live terminal", "", true],
+  ["Send messages and files", "Through the composer, always labeled", true],
+  ["Type into the terminal", "Off: keystrokes can't carry a name", false],
+] as const;
+const gramDetail = "They also see what it sends you from now on, files included.";
 
+/** Share one agent with someone: their name (and yours, the first time), the fixed access folded into
+ *  one row, Share Gram, Create invite; then the invite: QR beside the receipt, the link, Copy link. */
 export function openGuestShare(token: string, agentName: string): HTMLDialogElement {
-  const dialog = el("dialog", "guest-share-sheet"); dialog.setAttribute("aria-label", "Share with someone");
-  const header = el("header"), title = el("h2", "", "Share with someone");
-  header.append(title, button("Done", () => dialog.close()));
-  const content = el("div", "guest-share-content"), failure = el("p", "guest-failure"); failure.setAttribute("role", "alert"); failure.hidden = true;
+  const shell = dialogShell({ kind: "dialog", title: `Share ${agentName}`, description: "Only this agent. No SSH, no other agents.", form: true, cls: "guest-share" });
+  const { dialog } = shell, form = shell.form!, description = shell.description!;
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  const failure = el("p", "form-field-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
   const report = (error: unknown) => { if (dialog.isConnected) { failure.textContent = errorText(error); failure.hidden = false; } };
-  const heading = el("h2", "guest-share-heading", `Share ${agentName}`);
-  const subtitle = el("p", "guest-share-subtitle", "They see only this agent. No SSH, no other agents.");
-  const form = el("form"), name = el("input"); name.placeholder = "Their name"; name.autocomplete = "off"; name.setAttribute("aria-label", "Their name"); name.id = "guest-invite-name";
-  name.autocapitalize = "none"; name.spellcheck = false;
-  const nameHelp = el("p", "guest-field-hint", "Up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit."); nameHelp.hidden = true;
-  const owner = el("input"); owner.placeholder = "Jerry"; owner.autocomplete = "given-name"; owner.setAttribute("aria-label", "Your name"); owner.id = "guest-invite-owner";
+
   let savedOwner = "";
   try { savedOwner = guestOwnerName(localStorage.getItem("guest.ownerName") ?? "") ?? ""; } catch { /* First share asks for a name. */ }
   const askOwner = !savedOwner;
-  const ownerHint = el("p", "guest-field-hint");
-  const ownerSection = field("YOUR NAME", owner, ownerHint); ownerSection.hidden = !askOwner;
-  const preview = el("p", "guest-label-preview");
-  const access = [
-    ["Watch the live terminal", "", true],
-    ["Send messages and files", "Through the composer, always labeled", true],
-    ["Type into the terminal", "Off: keystrokes can't carry a name", false],
-  ] as const;
-  const accessRows = access.map(([text, detail, on]) => {
-    const row = el("div", `guest-access-row${on ? "" : " guest-access-off"}`), marker = el("span", `guest-access-marker${on ? " is-on" : ""}`);
-    marker.textContent = on ? "\u2713" : ""; marker.setAttribute("aria-hidden", "true");
-    const label = el("span"); label.append(el("strong", "", text));
-    if (detail) label.append(el("span", "guest-field-hint", detail));
-    row.setAttribute("aria-label", `${text}. ${detail}. ${on ? "On" : "Off, not available"}`);
-    row.append(marker, label); return row;
-  });
-  const shareRow = el("label", "guest-gram-row"), shareText = el("span");
-  shareText.append(el("strong", "", "Share Gram"), el("span", "guest-field-hint", `They also see what ${agentName} sends you from now on, files included, and get notified`));
+  const owner = el("input"); owner.id = "guest-invite-owner"; owner.placeholder = "Jerry"; owner.autocomplete = "given-name";
+  const name = el("input"); name.id = "guest-invite-name"; name.placeholder = "e.g. alex"; name.autocomplete = "off"; name.autocapitalize = "none"; name.spellcheck = false;
+  const ownerField = formField("Your name", owner), nameField = formField("Their name", name);
+  const names = el("div", `guest-share-names${askOwner ? "" : " is-single"}`);
+  names.append(...(askOwner ? [ownerField.root] : []), nameField.root);
+  // One full-width line under both names: who sees what, or the name rule once the name breaks it.
+  const hint = el("p", "form-field-hint guest-share-hint"); hint.id = "guest-invite-hint";
+  owner.setAttribute("aria-describedby", hint.id); name.setAttribute("aria-describedby", hint.id);
+
+  // Access: the fixed capabilities as one summary row that opens to the three lines, then Share Gram.
+  const toggle = el("button", "guest-share-row guest-share-disclosure"); toggle.type = "button"; toggle.setAttribute("aria-expanded", "false");
+  toggle.append(rowText("Watch and send messages", "Can't type into the terminal"), icon("chevron", "guest-share-icon guest-share-chevron"));
+  const lines = el("ul", "guest-share-lines"); lines.id = "guest-share-access-lines"; lines.hidden = true; toggle.setAttribute("aria-controls", lines.id);
+  for (const [text, detail, on] of ACCESS) {
+    const line = el("li", `guest-share-row${on ? "" : " is-off"}`);
+    line.setAttribute("aria-label", `${text}. ${detail}${detail ? ". " : ""}${on ? "Included" : "Not available"}`);
+    line.append(icon(on ? "check" : "off"), rowText(text, detail));
+    lines.append(line);
+  }
+  toggle.onclick = () => { const open = toggle.getAttribute("aria-expanded") !== "true"; toggle.setAttribute("aria-expanded", String(open)); lines.hidden = !open; };
+  const gramRow = el("label", "guest-share-row guest-share-switch-row");
   const shareGram = el("input", "settings-switch"); shareGram.type = "checkbox"; shareGram.id = "guest-share-gram"; shareGram.setAttribute("role", "switch");
-  shareRow.append(shareText, shareGram);
-  const create = el("button", "guest-create"); create.type = "submit";
-  const createLabel = el("span", "guest-create-label", "Create invite");
-  create.append(createLabel);
-  let loaded = false, creating = false;
+  gramRow.append(rowText("Share Gram", gramDetail), shareGram);
+  const accessGroup = el("div", "guest-share-group"); accessGroup.append(toggle, lines, gramRow);
+  const access = el("div", "guest-share-section"); access.append(el("p", "form-field-label", "Access"), accessGroup);
+
+  const create = el("button", "button-filled guest-create"); create.type = "submit";
+  const createLabel = el("span", "", "Create invite"); create.append(createLabel);
+  shell.add(names, hint, access, failure);
+  shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), create);
+
+  let loaded = false, creating = false, machineLabel = "";
+  const state = () => guestShareFormState({ owner: owner.value, name: name.value, savedOwner, loaded, creating });
   const validate = () => {
-    nameHelp.hidden = !name.value.trim() || guestName(name.value) !== null;
-    preview.textContent = `${agentName} will see:\n${guestName(name.value) ?? "their-name"} (via HerdrUp): <their message>`;
-    ownerHint.textContent = `They'll see “Shared by ${guestOwnerName(owner.value) ?? "you"}”. You can change it in Settings → Shared access.`;
-    create.disabled = !loaded || creating || !guestName(name.value) || !(askOwner ? guestOwnerName(owner.value) : savedOwner);
+    const s = state();
+    if (s.hint) hint.replaceChildren(`They see “Shared by ${s.hint.owner}”. ${agentName} sees them as `, el("span", "guest-share-mono", s.hint.shownAs), ".");
+    else hint.textContent = s.nameError;
+    hint.className = `${s.nameError ? "form-field-error" : "form-field-hint"} guest-share-hint`;
+    if (s.nameError) name.setAttribute("aria-invalid", "true"); else name.removeAttribute("aria-invalid");
+    create.disabled = !s.canCreate && !creating;
     setBusy(create, creating);
   };
   name.oninput = owner.oninput = validate;
-  form.append(ownerSection, field("THEIR NAME", name, nameHelp), preview, section("ACCESS", ...accessRows, shareRow), create);
-  content.append(heading, subtitle, form, failure); dialog.append(header, content);
-  document.body.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  validate(); dialog.showModal();
-  let machineLabel = "";
+  validate();
+  shell.show({ initial: askOwner ? owner : name });
   void Desk.guestShareDetails(token).then(details => {
     if (!dialog.isConnected) return;
     machineLabel = details.machineLabel;
     agentName = details.agentName;
-    heading.textContent = `Share ${agentName}`;
-    shareText.lastChild!.textContent = `They also see what ${agentName} sends you from now on, files included, and get notified`;
-    subtitle.textContent = `They see only this agent on ${details.machineLabel || "this machine"}. No SSH, no other agents.`;
+    shell.title.textContent = `Share ${agentName}`;
+    description.textContent = `Only this agent, on ${details.machineLabel || "this machine"}. No SSH, no other agents.`;
     loaded = true; validate();
   }).catch(report);
-  form.onsubmit = event => {
+
+  form.addEventListener("submit", event => {
     event.preventDefault();
-    const guest = guestName(name.value), ownerName = askOwner ? guestOwnerName(owner.value) : savedOwner;
-    if (!loaded || creating || !guest || !ownerName) return;
-    const requestedGram = shareGram.checked;
+    const s = state();
+    if (!s.canCreate || !s.guest || !s.ownerName) return;
+    const requestedGram = shareGram.checked, ownerName = s.ownerName;
     creating = true; failure.hidden = true; createLabel.textContent = "Creating…"; validate();
     void (async () => {
       if (askOwner) localStorage.setItem("guest.ownerName", ownerName);
-      const created: CreatedGuestInvite = JSON.parse(await Desk.createGuestInvite(token, guest, ownerName, requestedGram));
+      const created: CreatedGuestInvite = JSON.parse(await Desk.createGuestInvite(token, s.guest!, ownerName, requestedGram));
       if (!dialog.isConnected) return;
-      title.textContent = "Invite ready"; heading.textContent = `Invite for ${created.invite.name}`;
-      subtitle.textContent = inviteValidity(created.invite);
-      form.remove();
-      const link = shareableInviteURL(created.web_url);
-      const copy = button("Copy link", () => { void Desk.gramCopyText(link).then(() => { if (dialog.isConnected) copy.textContent = "Copied"; }).catch(report); });
-      copy.id = "guest-copy-invite";
-      const actions = el("div", "guest-invite-actions"); actions.append(copy);
-      const details = el("div", "guest-card guest-invite-details");
-      const gramState = created.invite.share_gram ? "Shared" : requestedGram ? "Not shared · update Herdr to share Gram" : "Not shared";
-      for (const [label, value] of [["Agent", agentName], ["Machine", inviteMachineLabel(created.invite, machineLabel)], ["Shown as", `${created.invite.name} (via HerdrUp)`], ["Gram", gramState]]) {
-        const row = el("div", "guest-invite-row"), text = el("span", label === "Agent" || label === "Shown as" ? "guest-machine-text" : "", value);
-        row.append(el("span", "guest-invite-key", label), text); details.append(row);
-      }
-      const qr = el("canvas", "guest-invite-qr"); qr.setAttribute("role", "img"); qr.setAttribute("aria-label", `One-use invitation for ${created.invite.name}`);
-      content.insertBefore(qr, failure); content.insertBefore(details, failure); content.insertBefore(actions, failure);
-      const code = qrcode(0, "M"); code.addData(created.url); code.make();
-      const size = code.getModuleCount(); qr.width = qr.height = size + 8;
-      const ctx = qr.getContext("2d"); if (!ctx) throw new Error("QR code drawing is unavailable. The invite link is ready to copy.");
-      ctx.fillStyle = "white"; ctx.fillRect(0, 0, qr.width, qr.height); ctx.fillStyle = "black";
-      for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) if (code.isDark(row, col)) ctx.fillRect(col + 4, row + 4, 1, 1);
-    })().catch(report).finally(() => { creating = false; createLabel.textContent = "Create invite"; validate(); });
+      showReady(created, requestedGram);
+    })().catch(report).finally(() => { creating = false; createLabel.textContent = "Create invite"; if (create.isConnected) validate(); });
+  });
+
+  const showReady = (created: CreatedGuestInvite, requestedGram: boolean) => {
+    const invite = created.invite;
+    shell.title.textContent = `Invite for ${invite.name}`;
+    description.textContent = inviteValidity(invite);
+    names.remove(); hint.remove(); access.remove();
+    const receipt = el("div", "guest-share-receipt"), facts = el("dl", "guest-share-facts");
+    for (const [label, value, mono] of [["Agent", agentName, true], ["Machine", inviteMachineLabel(invite, machineLabel), true], ["Shown as", `${invite.name} (via HerdrUp)`, true], ["Gram", inviteGramState(invite, requestedGram), false]] as const) {
+      const fact = el("div"); fact.append(el("dt", "", label), el("dd", mono ? "guest-share-mono" : "", value)); facts.append(fact);
+    }
+    const qr = el("canvas", "guest-invite-qr"); qr.setAttribute("role", "img"); qr.setAttribute("aria-label", `One-use invitation for ${invite.name}`);
+    receipt.append(qr, facts);
+    const linkText = shareableInviteURL(created.web_url);
+    const link = el("input", "text-input text-input--machine guest-share-link"); link.readOnly = true; link.value = linkText;
+    link.setAttribute("aria-label", "Invite link"); link.onfocus = () => link.select();
+    form.insertBefore(receipt, failure); form.insertBefore(link, failure);
+    const copy = footerButton("Copy link", "primary", () => { void Desk.gramCopyText(linkText).then(() => { if (dialog.isConnected) copy.textContent = "Copied"; }).catch(report); });
+    copy.id = "guest-copy-invite";
+    shell.footer.replaceChildren(footerButton("Done", "ghost", () => dialog.close()), copy);
+    copy.focus();
+    const code = qrcode(0, "M"); code.addData(created.url); code.make();
+    const size = code.getModuleCount(); qr.width = qr.height = size + 8;
+    const ctx = qr.getContext("2d"); if (!ctx) throw new Error("QR code drawing is unavailable. The invite link is ready to copy.");
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, qr.width, qr.height); ctx.fillStyle = "black";
+    for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) if (code.isDark(row, col)) ctx.fillRect(col + 4, row + 4, 1, 1);
   };
   return dialog;
 }
