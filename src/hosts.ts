@@ -11,7 +11,7 @@ import networkIcon from "../third_party/phosphor/web/network.svg?url";
 import lockOpenIcon from "../third_party/phosphor/web/lock-open.svg?url";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
-import { applyEdit, hostEditorView, keyPathOf, latestProfile, moreSummary, parsePort, profileKey, signInOf, type SignIn } from "./hostEditor";
+import { hostEditorView, keyPathOf, latestProfile, moreSummary, parsePort, patchOf, profileKey, signInOf, type HostFields, type SignIn } from "./hostEditor";
 
 // HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this computer"
 // (coordinator 379911); the rest of the copy is the native text.
@@ -372,21 +372,21 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  }
  events.pairingLinkOpened.on(() => { void openPendingPairing().catch(report); });
  void openPendingPairing().catch(report);
- /** The saved profile the open editor began from (its baseline): its save writes the fields the
-  *  form changed from it over the profile saved then (save). null for a new host. */
- let editing: SavedMachine | null = null;
+ /** The open editor's edit of a saved profile: the profile it began from, the form as it read
+  *  then (`opened`, formFields, as its save reads the form) and whether it began from a result
+  *  row's menu (its write is then the guarded one, Desk.editPairedMachine). Its save sends the
+  *  fields the form changed from `opened` (patchOf). null for a new host. */
+ let editing: { profile: SavedMachine; opened: HostFields; fromResult: boolean } | null = null;
  let editor: HTMLDialogElement | null = null; // the Add / Edit host dialog while it's open
- /** Whether that edit began from a result row's menu: its write is then the guarded one
-  *  (Desk.savePairedMachine), its target made from the profile saved at the save. */
- let editingFromResult = false;
  /** Edit's and Delete's writes; one refused for a result row whose profile changed since draws the
   *  list again, so that row is no longer offered. */
  const writes = machineWrites(() => void refresh());
  /** The editor whose save is pending: its own submit stays disabled, its scrim doesn't close it,
   *  and only it shows that save's error or closes on its success. */
  let savingIn: HTMLDialogElement | null = null;
- /** The last save per saved profile (profileKey), settled once its write answered. Go replaces
-  *  the whole profile, so a save of that profile waits for it, then reads the profile again. */
+ /** The last save per saved profile (profileKey), settled once its write answered. Go applies
+  *  each edit to the profile saved when it lands, and calls into Go may run in any order, so a
+  *  save of that profile waits for the one before it: the edits land in the order they were made. */
  const saves = new Map<string, Promise<void>>();
  let connecting = false;
  // ConnectView #377: after a connect starts, the machine list stays up with that row
@@ -414,8 +414,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  let menu: HTMLElement | null = null;
  const closeMenu = () => { menu?.remove(); menu = null; };
  /** A saved host's menu (Edit, Delete) at x, y: its SAVED row's (`at` its address id), and its
-  *  pairing result's (`at` the row's target, whose Edit and Delete Go makes only while the profile
-  *  is still the row's). */
+  *  pairing result's (`at` the row's target: Go edits the row's profile only while it is saved,
+  *  and deletes it only while it is still the row's). */
  const openMachineMenu = (machine: SavedMachine, x: number, y: number, at: MachineAt = machine.id) => {
   closeMenu(); menu = element("div", "host-context-menu"); menu.setAttribute("role", "menu");
   const editButton = action("Edit", () => edit(machine, undefined, typeof at !== "string")); editButton.setAttribute("role", "menuitem");
@@ -436,14 +436,21 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   }
   signIn = signInOf(from);
  }
+ /** The form's fields as a save reads them, and as an edit's baseline is read when its editor
+  *  opens, so a control left as it opened is never an edit: trimmed, the port parsePort's (null:
+  *  refused), and no key file for a password host (keyPathOf). */
+ function formFields(): HostFields {
+  const get = (key: string) => named(key).value.trim();
+  return { nickname: get("nickname"), host: get("host"), port: parsePort(portInput.value), user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
+ }
  /** `fromResult`: begun from a result row's menu. An edit opens at once on the profile as the
   *  list holds it now (a menu left open across a save opens what that save wrote). */
  function edit(machine?: SavedMachine, prefill?: Partial<Machine>, fromResult = false) {
   if (editor?.open) { editor.focus(); return; }
-  const listed = machine && savedList ? latestProfile(savedList, machine) : machine;
-  editing = typeof listed === "string" ? machine! : listed ?? null;
-  editingFromResult = !!machine && fromResult; error.hidden = true;
-  fill(editing ?? prefill);
+  const profile = machine && ((savedList && latestProfile(savedList, machine)) || machine);
+  error.hidden = true;
+  fill(profile ?? prefill);
+  editing = profile ? { profile, opened: formFields(), fromResult } : null;
   connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
@@ -452,17 +459,6 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   // While its save is pending the scrim keeps the editor open (Esc and Close still close it).
   shell.show({ initial: nickname, dismissible: () => savingIn !== shell.dialog });
  }
- /** An edit of a saved host: once that host's earlier save answered, the profile saved now
-  *  (one read), with the fields this editor changed from its baseline (applyEdit), written over
-  *  that profile's id (or, from a result row, its guarded target then). A host removed or no
-  *  longer told apart throws, the draft kept. */
- async function saveEdit(baseline: SavedMachine, fromResult: boolean, typed: Machine, before: Promise<void> | undefined) {
-  await before;
-  const latest = latestProfile(await Desk.machines(), baseline);
-  if (typeof latest === "string") throw new Error(latest);
-  const machine: Machine = applyEdit(baseline, typed, latest);
-  await writes.save(machine, fromResult ? { id: latest.id, profileId: latest.localId ?? "", user: latest.user, host: latest.host, port: latest.port } : latest.id);
- }
  async function save() {
   const mine = editor;
   if (!mine || savingIn === mine) return;
@@ -470,22 +466,23 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   // port is 22).
   keyInput.setCustomValidity(signIn === "key" && !keyPathOf(signIn, keyInput.value) ? "Enter the private key file." : "");
   if (!form.reportValidity()) return;
-  const port = parsePort(portInput.value);
+  const fields = formFields(), { port } = fields;
   if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
-  const baseline = editing, fromResult = editingFromResult;
+  const edited = editing;
   savingIn = mine; submit.disabled = true; error.hidden = true;
-  const key = baseline && profileKey(baseline), before = key ? saves.get(key) : undefined;
+  const key = edited && profileKey(edited.profile), before = key ? saves.get(key) : undefined;
   const settled = Promise.withResolvers<void>();
   if (key) saves.set(key, settled.promise);
-  const get = (key: string) => named(key).value.trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
-  const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
+  const machine: Machine = { ...fields, port };
   // The host key fields (paired, its key type and pin) are the saved profile's, kept by Go (keptKeys).
   try {
    if (connects) { beginAttempt(); await Desk.connect(machine, signIn === "password" ? passwordInput.value : ""); }
-   else if (baseline) await saveEdit(baseline, fromResult, machine, before);
-   else await writes.save(machine, "");
+   // An edit sends the fields it changed once that profile's earlier save answered; a profile
+   // removed or no longer told apart is refused, the draft kept.
+   else if (edited) { await before; await writes.edit(edited.profile, patchOf(edited.opened, machine), edited.fromResult); }
+   else await Desk.saveMachine(machine, "");
    // A success closes only the editor that saved, if still open; the list updates either way.
    if (editor === mine) mine.close();
    void refresh();

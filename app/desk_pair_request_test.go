@@ -1104,7 +1104,7 @@ func TestPairRequestOpensOnlyTheProfileItSaved(t *testing.T) {
 }
 
 // A result row's menu edits and removes its profile only while it is still
-// that profile, as Open opens it: once another profile is saved at the same
+// that profile (its profile id): once another profile is saved at the same
 // address (the same id), Edit and Delete change nothing, and the
 // replacement stays as it is. The replacement's own row edits and removes it.
 func TestPairRequestEditsAndRemovesOnlyTheProfileItSaved(t *testing.T) {
@@ -1122,10 +1122,9 @@ func TestPairRequestEditsAndRemovesOnlyTheProfileItSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement := w.machines(t)[0]
-	edited := replacement
-	edited.Nickname = "edited from the old row"
-	if saved, err := w.d.SavePairedMachine(edited, target); err != nil || saved {
+	rename := "edited from the old row"
+	edit := MachinePatch{Nickname: &rename}
+	if saved, err := w.d.EditPairedMachine(target.ProfileID, edit); err != nil || saved {
 		t.Fatalf("saved over the replacement: %v %v", saved, err)
 	}
 	if removed, err := w.d.RemovePairedMachine(target); err != nil || removed {
@@ -1134,14 +1133,9 @@ func TestPairRequestEditsAndRemovesOnlyTheProfileItSaved(t *testing.T) {
 	if now := w.machines(t); len(now) != 1 || now[0].Nickname != "replacement" || now[0].LocalID != "another-profile" {
 		t.Fatalf("replacement changed: %+v", now)
 	}
-	moved := target
-	moved.ProfileID, moved.Port = "another-profile", target.Port+1
-	if saved, err := w.d.SavePairedMachine(edited, moved); err != nil || saved {
-		t.Fatalf("saved at another address: %v %v", saved, err)
-	}
 	ok := target
 	ok.ProfileID = "another-profile"
-	if saved, err := w.d.SavePairedMachine(edited, ok); err != nil || !saved || w.machines(t)[0].Nickname != edited.Nickname {
+	if saved, err := w.d.EditPairedMachine(ok.ProfileID, edit); err != nil || !saved || w.machines(t)[0].Nickname != rename {
 		t.Fatalf("not saved: %v %v, %+v", saved, err, w.machines(t))
 	}
 	if removed, err := w.d.RemovePairedMachine(ok); err != nil || !removed || len(w.machines(t)) != 0 {
@@ -1152,6 +1146,9 @@ func TestPairRequestEditsAndRemovesOnlyTheProfileItSaved(t *testing.T) {
 	plain := Machine{Host: "plain.lan", Port: 22, User: "jerry", KeyPath: "/k"}
 	if err := w.d.SaveMachine(plain, ""); err != nil {
 		t.Fatal(err)
+	}
+	if saved, err := w.d.EditPairedMachine("", edit); err != nil || saved || w.machines(t)[0].Nickname != "" {
+		t.Fatalf("edited with no profile id: %v %v, %+v", saved, err, w.machines(t))
 	}
 	none := PairOpenTarget{ID: machineID(plain), User: plain.User, Host: plain.Host, Port: plain.Port}
 	if removed, err := w.d.RemovePairedMachine(none); err != nil || removed || len(w.machines(t)) != 1 {

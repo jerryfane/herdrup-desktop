@@ -491,9 +491,9 @@ func (d *Desk) tryPairedMachine(ctx context.Context, m Machine, approver string)
 	return PairUnreachable, ""
 }
 
-// PairOpenTarget is the saved profile a result row opens, edits or
-// removes, as the page drew it: its id, and the profile id and address the
-// row joined it by.
+// PairOpenTarget is the saved profile a result row opens or removes, as
+// the page drew it: its id, and the profile id and address the row joined
+// it by.
 type PairOpenTarget struct {
 	ID        string `json:"id"`
 	ProfileID string `json:"profileId"`
@@ -519,12 +519,18 @@ func (d *Desk) SelectPairedMachine(target PairOpenTarget, password string) (open
 	return d.selectMachine(target.ID, password, target.is())
 }
 
-// SavePairedMachine is SaveMachine for an edit begun from a result row's
-// menu: it saves m over target.ID only while that profile is still the
-// row's, as SelectPairedMachine opens it. saved is false, and nothing
-// changes, when it isn't.
-func (d *Desk) SavePairedMachine(m Machine, target PairOpenTarget) (saved bool, err error) {
-	return d.saveMachineIf(m, target.ID, true, target.is())
+// EditPairedMachine is EditMachine for an edit begun from a result row's
+// menu: it patches the profile the row saved (profileID, its local id)
+// wherever that profile is saved now, so an address change saved since
+// (an earlier edit's, another device's through the account) is kept, and
+// only while it is saved: saved is false, and nothing changes, when it was
+// removed or replaced since, or the row named none. The page then draws
+// its rows again.
+func (d *Desk) EditPairedMachine(profileID string, patch MachinePatch) (saved bool, err error) {
+	if profileID == "" {
+		return false, nil
+	}
+	return d.editMachine(profileID, "", patch, true)
 }
 
 // RemovePairedMachine is RemoveMachine for a result row's menu: it removes
