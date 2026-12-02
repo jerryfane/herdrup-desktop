@@ -1211,15 +1211,22 @@ class Detail {
    show: id => this.glideToPrompt(id),
   }, prompt, pressed);
  }
- /** A pointer (a touch, a drag of the scrollbar or of a selection) is down on the chat: scrolls
-  *  meanwhile are the reader's own. */
+ /** A pointer (a drag of the scrollbar or of a selection) is down on the chat: scrolls meanwhile
+  *  are the reader's own. */
  private readerHolds = false;
+ /** A touch on the chat, from touchstart until the native scroll it started (momentum included)
+  *  settles (scrollend): the browser cancels the pointer (pointercancel) as it takes the touch
+  *  over for scrolling, so the press's lifetime is not the scroll's. "down" while the finger is
+  *  on it, "flinging" once lifted after it scrolled; scrolls meanwhile are the reader's own. */
+ private readerTouch: "down" | "flinging" | null = null;
+ /** The touch now down scrolled the chat. */
+ private touchScrolled = false;
  /** The reader's own scroll: the chat follows its tail again only at it. Away from it, by the
   *  reader's own input alone (readerLeaves), a prompt history Open waiting there ends
   *  (PromptSeeker.readerMoved): a page loaded, by Open or before it, moves no reader. */
  private followReader() {
   this.chatFollowing = this.chatAtBottom();
-  if (!this.chatFollowing && this.readerHolds) this.promptSeek.readerMoved();
+  if (!this.chatFollowing && (this.readerHolds || this.readerTouch)) this.promptSeek.readerMoved();
  }
  /** A wheel or key the reader turned up while the chat can scroll up leaves the tail. */
  private readerLeaves() {
@@ -1725,10 +1732,11 @@ class Detail {
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap.
-  this.chatScroll.onscroll = () => { if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
+  this.chatScroll.onscroll = () => { if (this.readerTouch) this.touchScrolled = true; if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or drag ends a glide still running, rather than fighting it. A wheel up
   // at the top asks for earlier messages again (a page that left the top in view reveals only).
-  // A pointer held down, a wheel or a key up are the reader's own scroll (followReader).
+  // A pointer held down, a touch until its scroll settles, a wheel or a key up are the reader's
+  // own scroll (followReader).
   this.chatScroll.onpointerdown = () => {
    if (!this.readerHolds) {
     this.readerHolds = true;
@@ -1738,6 +1746,11 @@ class Detail {
    if (!this.chatGlide) return;
    this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
+  this.chatScroll.addEventListener("touchstart", () => { this.readerTouch = "down"; this.touchScrolled = false; }, { passive: true });
+  // Lifted without scrolling: no scroll of its own to settle, so the next (the app's) is not its.
+  const lift = () => { if (this.readerTouch === "down") this.readerTouch = this.touchScrolled ? "flinging" : null; };
+  this.chatScroll.addEventListener("touchend", lift); this.chatScroll.addEventListener("touchcancel", lift);
+  this.chatScroll.addEventListener("scrollend", () => { if (this.readerTouch === "flinging") this.readerTouch = null; });
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
    if (e.deltaY < 0) { this.readerLeaves(); this.checkTop(true); }

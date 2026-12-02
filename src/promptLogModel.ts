@@ -372,7 +372,9 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
  *  send..completion window. A restart drops the old process's pending input (those rows go Gone,
  *  #629), so it brings no later turn either. Rows past the anchor are not twin evidence and need
  *  no check. With no anchor read and older pages left, "unbounded": read older pages and ask
- *  again (twinnedReading); at the log's end no older row exists. */
+ *  again (twinnedReading). With no anchor at the log's end, true: herdr evicts rows (a 500-row
+ *  cap, an age limit), so an ended log proves only that the retained rows ended, not that no twin
+ *  was sent before them (owner 2026-12-02: never a wrong outline). */
 export function twinned(entries: readonly PromptLogListEntry[], older: string, entry: PromptLogListEntry): boolean | "unbounded" {
   const agent = (row: PromptLogListEntry) => entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id;
   const twin = (row: PromptLogListEntry) => maySayTheSame(row, entry) && (row.state !== "replied" || !row.reply || row.reply === entry.reply);
@@ -381,7 +383,7 @@ export function twinned(entries: readonly PromptLogListEntry[], older: string, e
   for (const row of rows) if (row.created_unix_ms < entry.created_unix_ms && row.replied_unix_ms !== undefined && row.replied_unix_ms < entry.created_unix_ms && (!anchor || row.created_unix_ms > anchor.created_unix_ms)) anchor = row;
   // A row sent in the anchor's millisecond may have been taken after it.
   if (rows.some(row => row !== anchor && (!anchor || row.created_unix_ms >= anchor.created_unix_ms) && twin(row))) return true;
-  return !anchor && older !== "" ? "unbounded" : false;
+  return anchor ? false : older !== "" ? "unbounded" : true;
 }
 
 /** twinned over the log read so far (batch), reading older pages (`read`, by cursor) while it is
@@ -563,24 +565,32 @@ class DrawnEvidence {
     const proven = new Set([...holders].filter(key => !reached.has(key)));
     const page = this.scan().pages.get(group[0]!.machine.alias);
     if (!page?.older) return proven;
-    const sharing = new Map<string, PromptLogItem[]>();
-    for (const item of group) for (const turn of this.turns(item)) {
-      const sharers = sharing.get(turn);
-      if (sharers) sharers.push(item); else sharing.set(turn, [item]);
-    }
-    // Each sharer list is walked once: a turn is in one connected set.
-    const linked = new Set<string>(), expanded = new Set<string>();
-    for (const first of group) {
-      if (linked.has(first.key)) continue;
-      linked.add(first.key);
-      const set = [first];
-      for (let i = 0; i < set.length; i++) for (const turn of this.turns(set[i]!)) {
-        if (expanded.has(turn)) continue;
-        expanded.add(turn);
-        for (const next of sharing.get(turn)!) if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
-      }
+    for (const set of sharedSets(group, item => this.turns(item)))
       if (set.some(item => !(page.firstDone < earliestTurnStart(item.entry)))) for (const item of set) proven.delete(item.key);
-    }
     return proven;
   }
+}
+
+/** group split into its connected sets: items linked through the turns they share (`turns`).
+ *  Each turn's sharer list is walked once, as a turn is in one connected set, so the walk is
+ *  linear in the links however many items share a turn. */
+export function sharedSets<T extends { readonly key: string }>(group: readonly T[], turns: (item: T) => Iterable<string>): T[][] {
+  const sharing = new Map<string, T[]>();
+  for (const item of group) for (const turn of turns(item)) {
+    const sharers = sharing.get(turn);
+    if (sharers) sharers.push(item); else sharing.set(turn, [item]);
+  }
+  const linked = new Set<string>(), expanded = new Set<string>(), sets: T[][] = [];
+  for (const first of group) {
+    if (linked.has(first.key)) continue;
+    linked.add(first.key);
+    const set = [first];
+    for (let i = 0; i < set.length; i++) for (const turn of turns(set[i]!)) {
+      if (expanded.has(turn)) continue;
+      expanded.add(turn);
+      for (const next of sharing.get(turn)!) if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
+    }
+    sets.push(set);
+  }
+  return sets;
 }

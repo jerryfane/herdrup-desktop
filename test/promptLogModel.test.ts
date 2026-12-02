@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, twinned, twinnedReading, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, sharedSets, shortAge, subtitle, twinned, twinnedReading, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
-import { drawnTurns } from "../src/chatJumpMine";
+import { drawnTurns, outlineTarget } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const entry = (over: Partial<PromptLogListEntry>): PromptLogListEntry => ({
@@ -528,18 +528,17 @@ test("an entry on an unread older page that competes through a loaded one leaves
 
 test("many entries sharing one drawn turn are linked once each, not once per sharer", () => {
   // 400 unread copies of a reply could own the one drawn turn, older pages unread: one connected
-  // set, linked by walking its sharer list once rather than once per member (160,000 lookups).
+  // set, none marked read.
   const copies = Array.from({ length: 400 }, (_, n) => entry({ id: `c${n}`, state: "replied", reply: "Done.", created_unix_ms: 1_000 + n, replied_unix_ms: 900_000 }));
   const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: () => ["u1"] };
-  const has = Set.prototype.has;
-  let lookups = 0;
-  Set.prototype.has = function (this: Set<unknown>, value: unknown) { lookups++; return has.call(this, value); };
-  try {
-    expect(ids(new PromptLogAutoRead().next(chat, scope, [batch(local, copies, { older: "cursor" })], chatRows))).toEqual([]);
-  } finally {
-    Set.prototype.has = has;
-  }
-  expect(lookups).toBeLessThan(20 * copies.length);
+  expect(ids(new PromptLogAutoRead().next(chat, scope, [batch(local, copies, { older: "cursor" })], chatRows))).toEqual([]);
+  // The linking walks the shared turn's sharer list once rather than once per member (160,000
+  // visits): counted by the items' own key reads.
+  let visits = 0;
+  const items = copies.map(({ id }) => ({ get key() { visits++; return id; } }));
+  const sets = sharedSets(items, () => ["u1"]);
+  expect(sets.map(set => set.length)).toEqual([copies.length]);
+  expect(visits).toBeLessThan(5 * copies.length);
 });
 
 test("Open's twin check: any same-agent prompt with its words and its reply preview, or none known, back to the anchor, leaves it unoutlined", () => {
@@ -568,10 +567,10 @@ test("Open's twin check: any same-agent prompt with its words and its reply prev
   // Past the anchor no row counts; one sent in the anchor's millisecond may have been taken after it.
   expect(at([opened, anchor, entry({ id: "a", text: "Say Done.", created_unix_ms: 1_000, state: "stopped" })])).toBe(false);
   expect(at([opened, anchor, entry({ id: "s", text: "Say Done.", created_unix_ms: 5_000, state: "stopped" })])).toBe(true);
-  // No anchor read: older pages to read, unless the log ended.
+  // No anchor read: older pages to read; at the log's end (rows may have been evicted), a twin.
   expect(at([opened, late])).toBe(true);
   expect(at([opened])).toBe("unbounded");
-  expect(at([opened], "")).toBe(false);
+  expect(at([opened], "")).toBe(true);
 });
 
 test("Open reads older log pages for the anchor, up to the automatic page limit", async () => {
@@ -584,8 +583,8 @@ test("Open reads older log pages for the anchor, up to the automatic page limit"
   expect(reads).toEqual(["c0", "c1"]);
   // A twin on the page read before the anchor.
   expect(await twinnedReading(batch(local, [opened], { older: "c0" }), opened, pages([page([entry({ id: "t", text: "Say Done.", created_unix_ms: 9_000, state: "stopped" }), anchor])]))).toBe(true);
-  // The log's end with no anchor: no older row exists.
-  expect(await twinnedReading(batch(local, [opened], { older: "c0" }), opened, pages([page([filler(1)])]))).toBe(false);
+  // The log's end with no anchor: herdr evicts rows, so a twin may have been sent before them.
+  expect(await twinnedReading(batch(local, [opened], { older: "c0" }), opened, pages([page([filler(1)])]))).toBe(true);
   // The limit reached first, a page failing or refused, nothing read: unoutlined.
   reads.length = 0;
   const endless = Array.from({ length: AUTO_PAGES }, (_, i) => page([filler(i)], { nextBeforeID: `c${i + 1}` }));
@@ -594,4 +593,19 @@ test("Open reads older log pages for the anchor, up to the automatic page limit"
   expect(await twinnedReading(batch(local, [opened], { older: "c0" }), opened, () => Promise.reject(new Error("down")))).toBe(true);
   expect(await twinnedReading(batch(local, [opened], { older: "c0" }), opened, () => Promise.resolve(page([], { error: "nope" })))).toBe(true);
   expect(await twinnedReading(undefined, opened, pages([]))).toBe(true);
+});
+
+test("reviewer eviction probe: the twin evicted by 499 newer rows, the opened row the oldest retained, is no outline", async () => {
+  // Two "Say Done." sends queued; the earlier (the twin) replied with the same preview. 499
+  // newer rows from another agent then pushed the twin out of herdr's 500-row log, leaving the
+  // opened row its oldest: the exhausted log holds no anchor, so nothing proves no twin.
+  const opened = entry({ id: "o", text: "Say Done.", created_unix_ms: 10_000, state: "replied", replied_unix_ms: 40_000, reply: "Done." });
+  const newer = Array.from({ length: 499 }, (_, n) => entry({ id: `n${n}`, terminal_id: "t2", pane_id: "w1:p2", text: `other ${n}`, created_unix_ms: 999_000 - n, state: "replied", replied_unix_ms: 999_500 - n, reply: "ok" }));
+  const retained = [...newer, opened];
+  const verdict = await twinnedReading(batch(local, retained.slice(0, 250), { older: "c0" }), opened, () => Promise.resolve(page(retained.slice(250))));
+  expect(verdict).toBe(true);
+  expect(outlineTarget({ ...opened, twinned: verdict })).toBeNull();
+  // Before eviction, the twin retained: the same verdict.
+  const twin = entry({ id: "t", text: "Say Done.", created_unix_ms: 9_000, state: "replied", replied_unix_ms: 20_000, reply: "Done." });
+  expect(twinned([...retained, twin], "", opened)).toBe(true);
 });

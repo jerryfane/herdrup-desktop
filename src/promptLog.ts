@@ -323,7 +323,7 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
     // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
     const shown = autoRead.open(shownChat(), scope, item, withMarks(batches, marks).values(), agents);
     const batch = batches.get(machine.alias), read = scope;
-    openAgent(target, { ...entry, twinned: twinnedReading(batch, entry, before => Desk.promptLog(read.machineID, read.session, machine.alias, batch?.guests ?? includeGuestPrompts(), before)) });
+    openAgent(target, { ...entry, twinned: () => twinnedReading(batch, entry, before => Desk.promptLog(read.machineID, read.session, machine.alias, batch?.guests ?? includeGuestPrompts(), before)) });
     if (shown.length) void markRead(shown, true);
   }), `open:${item.key}`) : el("div", "prompt-log-open");
   const face = el("div", "avatar prompt-log-avatar");

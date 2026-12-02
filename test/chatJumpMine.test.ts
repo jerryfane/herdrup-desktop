@@ -453,13 +453,41 @@ test("Open waits for the log's twin verdict, read from older pages, before it ou
     const seeker = new PromptSeeker(10), told = Promise.withResolvers<boolean>();
     const wanted = [said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")];
     const chat = new FakeChat(wanted);
-    const seeking = seeker.seek(chat, twin({ twinned: told.promise }));
+    const seeking = seeker.seek(chat, twin({ twinned: () => told.promise }));
     await ticks(5);
     expect(chat.shown).toEqual([]);
     told.resolve(verdict);
     await seeking;
     expect(chat.shown).toEqual(verdict ? [] : ["w"]);
   }
+});
+
+test("a prompt Open can't outline jumps to the tail at once: its twin lookup (log paging) never starts", async () => {
+  const wanted = [said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")];
+  let lookups = 0;
+  // An older log page held: the lookup would wait on it forever.
+  const held = () => { lookups++; return new Promise<boolean>(() => {}); };
+  for (const extra of [{ state: "working" }, { state: "gone" }, { state: "stopped" }, { state: "queued" }, { via: "terminal" }, { reply: undefined }, { replied_unix_ms: undefined }] as Partial<OpenedPrompt>[]) {
+    const chat = new FakeChat(wanted);
+    await new PromptSeeker(10).seek(chat, twin({ ...extra, twinned: held }));
+    expect([chat.tails, chat.shown, chat.asks]).toEqual([1, [], 0]);
+  }
+  expect(lookups).toBe(0);
+  // An eligible one looks its twin up, and outlines once the log clears it.
+  const chat = new FakeChat(wanted);
+  await new PromptSeeker(10).seek(chat, twin({ twinned: () => { lookups++; return Promise.resolve(false); } }));
+  expect([lookups, chat.shown]).toEqual([1, ["w"]]);
+});
+
+test("the reader scrolling while Open looks up the twin ends it: the verdict moves nothing", async () => {
+  const seeker = new PromptSeeker(10), told = Promise.withResolvers<boolean>();
+  const chat = new FakeChat([said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")]);
+  const seeking = seeker.seek(chat, twin({ twinned: () => told.promise }));
+  await ticks(5);
+  seeker.readerMoved();
+  told.resolve(false);
+  await seeking;
+  expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 0, 0]);
 });
 
 test("different-preview twins: the requested turn missing outlines nothing; both present outlines the requested", () => {

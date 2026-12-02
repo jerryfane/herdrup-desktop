@@ -47,7 +47,8 @@ const BOUNDS = Symbol("outline bounds");
  *  which herdr logs on detecting it with no tie to one transcript turn, and an interrupted
  *  (stopped) or gone one, whose turn has no recorded end, are not outlined either, nor one with
  *  an indistinguishable twin (OpenedPrompt.twinned). Each opens the chat at its tail, searching
- *  nothing. */
+ *  nothing. With `twinned: false` it tells whether a prompt is eligible at all, before any twin
+ *  lookup starts (PromptSeeker). */
 export function outlineTarget(prompt: LoggedPrompt & { twinned: boolean }): OutlineTarget | null {
   if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply || prompt.twinned) return null;
   const bounds = promptBounds(prompt);
@@ -72,10 +73,11 @@ export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { k
  *  preview of its turn's reply. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author" | "state" | "replied_unix_ms" | "reply">;
 /** A logged prompt as Open hands it, with whether the prompt log may hold an indistinguishable
- *  twin of it (promptLogModel twinnedReading, a promise while older log pages are read): owner
- *  2026-12-02, identical twins never get an outline, as no stamp tells which turn is whose (a
- *  rewound branch may keep only the twin's). */
-export type OpenedPrompt = LoggedPrompt & { twinned: boolean | Promise<boolean> };
+ *  twin of it: known, or a lookup (promptLogModel twinnedReading, which may read older log pages)
+ *  started only for an eligible prompt (outlineTarget). Owner 2026-12-02: identical twins never
+ *  get an outline, as no stamp tells which turn is whose (a rewound branch may keep only the
+ *  twin's). */
+export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<boolean>) };
 
 /** The turns the chat draws that could be a logged prompt's, by the id of the entry that starts
  *  each, for marking its reply read unasked. The transcript carries no prompt log id, and the log
@@ -158,13 +160,20 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** Whether two logged prompts may have the same words, as Open's match compares them (couldBe):
- *  equal once whitespace runs are collapsed, one starting with the other where herdr truncated
- *  it, or either not logged with its text yet (a terminal prompt herdr has not resolved). */
+/** Whether a prompt said `said` (whitespace runs collapsed) may be one logged as `text` (collapsed
+ *  too): the same, or starting with it where herdr truncated the logged text. The one text rule
+ *  Open's match (couldBe) and its twin check (maySayTheSame, both ways) share. */
+function saidAs(text: string, truncated: boolean, said: string): boolean {
+  return truncated ? said.startsWith(text) : said === text;
+}
+
+/** Whether two logged prompts may have the same words, as Open's match compares them (saidAs,
+ *  either way round), or either not logged with its text yet (a terminal prompt herdr has not
+ *  resolved). */
 export function maySayTheSame(a: Pick<LoggedPrompt, "text" | "text_truncated">, b: Pick<LoggedPrompt, "text" | "text_truncated">): boolean {
   if (a.text === undefined || b.text === undefined) return true;
   const x = collapse(a.text), y = collapse(b.text);
-  return x === y || (!!a.text_truncated && y.startsWith(x)) || (!!b.text_truncated && x.startsWith(y));
+  return saidAs(x, !!a.text_truncated, y) || saidAs(y, !!b.text_truncated, x);
 }
 
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
@@ -187,8 +196,7 @@ function promptBounds(prompt: LoggedPrompt): PromptBounds {
 function couldBe(bounds: PromptBounds, entry: Entry): boolean {
   if (entry.ts_ms <= 0 || entry.kind !== "user" || entry.author === bounds.other || entry.ts_ms < bounds.from || entry.ts_ms > bounds.completed) return false;
   if (!bounds.text) return Math.abs(entry.ts_ms - bounds.created) <= PROMPT_STAMP_SLOP_MS;
-  const said = collapse(entry.text ?? "");
-  return bounds.truncated ? said.startsWith(bounds.text) : said === bounds.text;
+  return saidAs(bounds.text, bounds.truncated, collapse(entry.text ?? ""));
 }
 
 /** The transcript user entry an outlined prompt (outlineTarget) logged. The transcript carries
@@ -267,9 +275,10 @@ export interface PromptChat {
  *  restored at once, a poll out from before), it waits at the tail, outlining nothing, never on
  *  a timer: it starts one read when none started since the press, and waits for the reads
  *  started since however long they run; every one settling without landing leaves it at the
- *  tail. The reader
- *  scrolling away from the tail while it waits ends it (readerMoved, the reader's own input
- *  alone: a page loaded, by it or before, moves no reader). It then loads older pages until the
+ *  tail. The reader's own scroll (readerMoved, the reader's own input alone: a page loaded, by it
+ *  or before, moves no reader) from the press on ends it: while it shows the chat, while the log
+ *  is read for a twin (OpenedPrompt.twinned, looked up only once the prompt is eligible), and
+ *  while it waits at the tail. It then loads older pages until the
  *  loaded history reaches back to the send: within `pages` older reads, else it shows the tail,
  *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
  *  searched may be a repeat. Its own paging moving the view off the tail is no reader leaving. A
@@ -283,8 +292,8 @@ export class PromptSeeker {
   private search = 0;
   /** Wakes the current search's wait. */
   private wake: (() => void) | null = null;
-  /** The current search waits at the tail (readerMoved). */
-  private atTail = false;
+  /** The reader's own scroll ends the current search (readerMoved): from the press until it pages. */
+  private armed = false;
   constructor(private readonly pages: number) {}
 
   /** `pressed`: the number of the newest chat read started before Open was pressed
@@ -293,18 +302,23 @@ export class PromptSeeker {
   async seek(chat: PromptChat, prompt: OpenedPrompt, pressed = chat.readStarted()): Promise<void> {
     this.cancel();
     const search = this.search;
+    this.armed = true;
     try { await this.find(search, chat, prompt, pressed); }
-    finally { if (search === this.search) this.atTail = false; }
+    finally { if (search === this.search) this.armed = false; }
   }
 
   private async find(search: number, chat: PromptChat, prompt: OpenedPrompt, pressed: number): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
     await chat.prepare();
-    // The twin verdict may wait on older log pages; a search ended meanwhile moves nothing.
-    const twinned = await Promise.resolve(prompt.twinned).catch(() => true);
+    if (ended()) return;
+    // Ineligible whatever the log holds: the tail at once, no twin lookup (no log paging).
+    if (!outlineTarget({ ...prompt, twinned: false })) { chat.showTail(); return; }
+    // The twin verdict may wait on older log pages; a search ended meanwhile (the reader
+    // scrolled, another Open, the chat left) moves nothing.
+    const twinned = typeof prompt.twinned === "boolean" ? prompt.twinned : await Promise.resolve().then(prompt.twinned).catch(() => true);
     if (ended()) return;
     const target = outlineTarget({ ...prompt, twinned });
-    if (!target) { if (!ended()) chat.showTail(); return; }
+    if (!target) { chat.showTail(); return; }
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
@@ -319,7 +333,7 @@ export class PromptSeeker {
           continue;
         }
         if (!chat.reading()) { tail(); return; }
-        if (!waiting && entries) { waiting = this.atTail = true; chat.showTail(); }
+        if (!waiting && entries) { waiting = true; chat.showTail(); }
         await this.nextWake();
         continue;
       }
@@ -331,7 +345,7 @@ export class PromptSeeker {
       if (spot.kind === "older" && pages < this.pages) {
         pages++;
         // Paging moves the view off the tail (it keeps the rows in view): no longer waiting there.
-        waiting = this.atTail = false;
+        waiting = this.armed = false;
         const page = await chat.loadOlder();
         if (page === "loaded") continue;
         if (ended()) return;
@@ -349,7 +363,7 @@ export class PromptSeeker {
   /** Ends the current search. */
   cancel() {
     this.search++;
-    this.atTail = false;
+    this.armed = false;
     this.rouse();
   }
 
@@ -358,10 +372,10 @@ export class PromptSeeker {
     this.rouse();
   }
 
-  /** The reader scrolled the chat away from its tail: a search waiting there ends, so a read
-   *  landing later moves nothing. */
+  /** The reader scrolled the chat away from its tail: the current search, armed (from the press
+   *  until it pages), ends, so a twin verdict or a read landing later moves nothing. */
   readerMoved() {
-    if (this.atTail) this.cancel();
+    if (this.armed) this.cancel();
   }
 
   private nextWake(): Promise<void> {

@@ -592,6 +592,38 @@ test("an older page landing while Open waits does not end it", async () => {
  } finally { undo(); }
 });
 
+// #792: Chromium cancels the pointer (pointercancel) at the tail as it takes a touch over for
+// native scrolling, then scrolls away: that touch scroll is the reader's, and ends a pending Open.
+test("a touch scroll away from the tail after pointercancel ends a pending Open", async () => {
+ const now = Date.now(), newest = Promise.withResolvers<void>();
+ let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async () => {
+  if (held) await newest.promise;
+  return topicPage({ session_id: "s792-touch", entries });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ held = true;
+ entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
+ await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+ await settle();
+ const undo = layOutDrawn();
+ try {
+  const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
+  scroll.onpointerdown!(new Event("pointerdown") as PointerEvent);
+  scroll.dispatchEvent(new Event("touchstart"));
+  window.dispatchEvent(new Event("pointercancel"));
+  scroll.scrollTop = 1000;
+  scroll.onscroll!(new Event("scroll"));
+  scroll.dispatchEvent(new Event("touchend"));
+  scroll.scrollTop = 900;
+  scroll.onscroll!(new Event("scroll"));
+  scroll.dispatchEvent(new Event("scrollend"));
+  newest.resolve();
+  await settle();
+  expect(chatScrollTop()).toBe(900);
+ } finally { undo(); }
+});
+
 test("the Inbox whose cursor herdr expired keeps an unsent answer to the question still pending", async () => {
  const session = { session_id: "s565-expired" };
  await openPage("chat", topicPage(), askPage(session), { askForm: true });
