@@ -462,6 +462,9 @@ class Detail {
   *  page), until it settles; null with none. chatRestart says the next read must be the newest
   *  page; this says one is being read now (#582). */
  private newestPoll: number | null = null;
+ /** The poll that owns the chat is reading its newest page now (Refresh, or a read that started
+  *  over): the chat starts over from that page when it lands. */
+ private get newestOwed(): boolean { return this.newestPoll === this.chatPoll; }
  /** The poll whose read is out, until it settles; null with none. Open on a finished prompt the
   *  loaded transcript lacks waits for it (PromptSeeker): the chat as last read draws at once and
   *  this read may bring the prompt. */
@@ -1164,11 +1167,13 @@ class Detail {
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
  private readonly promptSeek = new PromptSeeker(PROMPT_PAGES);
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
-  *  choose it), glided to the prompt the row logged (PromptSeeker, promptSpot), loading older
-  *  pages as the up arrow does; a prompt the transcript does not show (yet) leaves the chat at
-  *  its tail, where it is still looked for at each read that settles (a finished one only while
-  *  the read out runs, however long), until the reader scrolls away. A chat already shown is not
-  *  read again for it, only scrolled; an agent without Chat stays on its terminal. */
+  *  choose it), glided to the prompt the row logged when the app sent it (PromptSeeker,
+  *  promptSpot), loading older pages as the up arrow does; a prompt typed in the terminal, or
+  *  interrupted or gone, leaves the chat at its tail, outlined nowhere. A prompt the transcript
+  *  does not show (yet) leaves the chat at its tail, where it is still looked for at each read
+  *  that settles (a finished one only while the read out runs, however long), until the reader
+  *  scrolls away. A chat already shown is not read again for it, only scrolled; an agent without
+  *  Chat stays on its terminal. */
  revealPrompt(prompt: LoggedPrompt): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
@@ -1181,11 +1186,12 @@ class Detail {
    entries: () => this.chat ? this.entries : null,
    session: () => this.chat?.session_id ?? null,
    hasOlder: () => !!this.oldestCursor,
-   loadOlder: () => this.loadEarlier(generation),
+   // A page that did not load because the chat starts over from its newest page (its cursor
+   // expired, a Refresh owed) is looked at again once that read settles.
+   loadOlder: async () => (await this.loadEarlier(generation)) ? "loaded" : this.newestOwed ? "restarting" : "none",
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
-   current: () => this.chatLanded,
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
   }, prompt);
@@ -1955,7 +1961,7 @@ class Detail {
   *  over). A second poll would supersede that one, and Refresh's refusal reset with it (#581);
   *  once that read failed, the chat starts over at once (#582). */
  private olderPageInvalid(generation: number) {
-  const owed = this.newestPoll === this.chatPoll;
+  const owed = this.newestOwed;
   this.olderLoad = "idle"; this.setPaging(this.oldestCursor, true);
   if (!owed) void this.refreshChat(generation);
  }
