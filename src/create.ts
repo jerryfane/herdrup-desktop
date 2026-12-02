@@ -52,6 +52,16 @@ function kindTile(kind: string): HTMLSpanElement {
 }
 let popSerial = 0;
 
+/** Where a chip's list goes, in the panel's scrolled coordinates: below the chip (gap away) when
+ *  it fits there or there is at least as much room below as above, else above it; its height
+ *  capped to that room, in which it scrolls. view: the panel's visible span; height: the list's
+ *  natural height. */
+export function fitPop(o: { anchorTop: number; anchorBottom: number; viewTop: number; viewBottom: number; gap: number; height: number }): { top: number; maxHeight: number } {
+  const below = Math.max(0, o.viewBottom - o.anchorBottom - 2 * o.gap), above = Math.max(0, o.anchorTop - o.viewTop - 2 * o.gap);
+  if (o.height <= below || below >= above) return { top: o.anchorBottom + o.gap, maxHeight: below };
+  return { top: o.anchorTop - o.gap - Math.min(o.height, above), maxHeight: above };
+}
+
 /** The host's account list: still coming, listed, or failed (Start then waits for a retry or an
  *  explicit pick of the default account, kept here). The message only shows; a failure without
  *  one is still a failure. */
@@ -189,20 +199,32 @@ export async function showNewAgent(scope: Scope) {
     closePop(false);
     menu.classList.add("ui-menu", "new-agent-pop"); menu.setAttribute("role", role); menu.tabIndex = -1;
     menu.id = `new-agent-pop-${++popSerial}`;
-    const panel = shell.panel;
-    panel.append(menu); pop = { menu, anchor }; typing = { typed: "", typedAt: 0 };
+    shell.panel.append(menu); pop = { menu, anchor }; typing = { typed: "", typedAt: 0 };
     anchor.setAttribute("aria-expanded", "true"); anchor.setAttribute("aria-controls", menu.id);
-    // Under the chip, in the panel's padding box: the panel (overlay.ts dialogPanel) is the list's
-    // containing block and its scroller. Layout offsets, not client rects: the panel's open
-    // animation scales it, and the list with it. The list stays inside the panel's content edges:
-    // create.css caps its width to them.
+    placePop();
+    (initial ?? menu).focus({ preventScroll: true });
+  }
+  /** The open list in the panel's padding box: the panel (overlay.ts dialogPanel) is its
+   *  containing block and its scroller. Layout offsets, not client rects: the panel's open
+   *  animation scales it, and the list with it. Below its chip, or above when there is more room
+   *  there (fitPop), its height capped to the panel's visible room, its chosen item in view. Its
+   *  width stays inside the panel's content edges: create.css caps it. Run on open, on resize and
+   *  when the folder list's listing lands. */
+  function placePop() {
+    if (!pop) return;
+    const { menu, anchor } = pop, panel = shell.panel;
     const gap = tokenPx("--space-stack-small", 6), inset = parseFloat(getComputedStyle(panel).paddingLeft) || gap;
-    const top = anchor.offsetTop + anchor.offsetHeight + gap;
-    menu.style.top = `${top}px`;
-    menu.style.maxHeight = `${panel.clientHeight + panel.scrollTop - top - gap}px`;
+    menu.style.maxHeight = "";
+    const fit = fitPop({
+      anchorTop: anchor.offsetTop, anchorBottom: anchor.offsetTop + anchor.offsetHeight,
+      viewTop: panel.scrollTop, viewBottom: panel.scrollTop + panel.clientHeight, gap, height: menu.offsetHeight,
+    });
+    menu.style.top = `${fit.top}px`;
+    menu.style.maxHeight = `${fit.maxHeight}px`;
     const left = Math.min(anchor.offsetLeft, panel.clientWidth - inset - menu.offsetWidth);
     menu.style.left = `${Math.max(inset, left)}px`;
-    (initial ?? menu).focus({ preventScroll: true });
+    const chosen = menu.querySelector<HTMLElement>(".ui-menu-item[aria-checked=true]");
+    if (chosen) menu.scrollTop = Math.max(0, chosen.offsetTop + chosen.offsetHeight - menu.clientHeight);
   }
   function menuItem(kids: (Node | string)[], label: string, checked: boolean | null, choose: (event: MouseEvent) => void, tag = "") {
     const item = el("button", "ui-menu-item"); item.type = "button"; item.tabIndex = -1; item.dataset.label = label;
@@ -316,7 +338,7 @@ export async function showNewAgent(scope: Scope) {
           menuItem([icon("folder"), el("span", "ui-menu-text new-agent-mono", entry.name), icon("right")], entry.name, null,
             event => { void browse(childFolder(listing.path, entry.name), "down", event.detail === 0); })));
         if (!body.childElementCount) say("new-agent-pop-note", "No subfolders.");
-        animateSlide(body, dir);
+        placePop(); animateSlide(body, dir);
         if (focusFirst && document.activeElement === holder) (listItems(body)[0] ?? path).focus({ preventScroll: true });
       } catch (reason) {
         if (disposed || at !== directoryGeneration) return;
@@ -396,7 +418,7 @@ export async function showNewAgent(scope: Scope) {
     if (pop && event.target instanceof Node && !pop.menu.contains(event.target) && !pop.anchor.contains(event.target)) closePop(false);
   });
   modal.addEventListener("click", event => { if (busy && event.target === modal) event.stopImmediatePropagation(); });
-  addEventListener("resize", () => closePop(false), { signal: life.signal });
+  addEventListener("resize", placePop, { signal: life.signal });
 
   function animateSlide(target: HTMLElement, dir: "down" | "up" | "none") {
     if (dir === "none") return;

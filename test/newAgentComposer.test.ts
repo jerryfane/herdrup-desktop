@@ -38,6 +38,7 @@ let handlers: Record<string, Handler> = {};
 let created: unknown[][] = [];
 let opened: unknown[][] = [];
 let showNewAgent: typeof Create.showNewAgent;
+let fitPop: typeof Create.fitPop;
 let initInteraction: typeof Interaction.initInteraction;
 
 const store = new Map<string, string>();
@@ -54,7 +55,7 @@ beforeAll(async () => {
   globals.getComputedStyle = () => ({ paddingLeft: "16px", getPropertyValue: () => "" });
   globals.document = new GlyphDocument();
   // Not a static import: create.ts subscribes to the runtime's events as it loads, so mygo must be in place first.
-  ({ showNewAgent } = await import("../src/create"));
+  ({ showNewAgent, fitPop } = await import("../src/create"));
   ({ initInteraction } = await import("../src/interaction"));
 });
 afterAll(() => {
@@ -337,4 +338,17 @@ test("the start shortcut hint reads in the dim text colour", () => {
   postcss.parse(readFileSync(new URL("../src/create.css", import.meta.url), "utf8"))
     .walkRules(".new-agent-dialog .new-agent-keys", rule => rule.walkDecls("color", decl => { color = decl.value; }));
   expect(color).toBe("var(--color-text-dim)");
+});
+
+test("a chip's list fits the panel's visible room: below when it fits or has the most room, else above, scrolling inside", () => {
+  const chip = { anchorTop: 100, anchorBottom: 130, gap: 6 };
+  // Fits below: its own height, no flip.
+  expect(fitPop({ ...chip, viewTop: 0, viewBottom: 400, height: 200 })).toEqual({ top: 136, maxHeight: 258 });
+  // Too tall for either side, more room below: below, capped.
+  expect(fitPop({ ...chip, viewTop: 0, viewBottom: 400, height: 600 })).toEqual({ top: 136, maxHeight: 258 });
+  // A chip low in a short panel: above, ending a gap over the chip, capped to the room there.
+  expect(fitPop({ anchorTop: 300, anchorBottom: 330, gap: 6, viewTop: 0, viewBottom: 380, height: 500 })).toEqual({ top: 6, maxHeight: 288 });
+  expect(fitPop({ anchorTop: 300, anchorBottom: 330, gap: 6, viewTop: 0, viewBottom: 380, height: 120 })).toEqual({ top: 174, maxHeight: 288 });
+  // The panel scrolled: the room counts from what shows.
+  expect(fitPop({ ...chip, viewTop: 50, viewBottom: 250, height: 300 })).toEqual({ top: 136, maxHeight: 108 });
 });
