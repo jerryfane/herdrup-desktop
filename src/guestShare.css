@@ -4,7 +4,8 @@
 .guest-share [hidden] { display: none; }
 .guest-share p { margin: 0; }
 .guest-share .guest-share-mono { font-family: var(--font-machine); }
-.guest-share .form-field-hint .guest-share-mono { white-space: nowrap; }
+/* The shown-as preview wraps, inside a long 32-character handle too, so a phone hint never scrolls sideways. */
+.guest-share .form-field-hint .guest-share-mono { overflow-wrap: anywhere; }
 
 /* Your name and Their name side by side; one hint below says who sees what. */
 .guest-share-names { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-stack-large); align-items: start; }
@@ -37,5 +38,7 @@
 .guest-share-facts { flex: 1; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-stack-medium); }
 .guest-share-facts > div { display: flex; flex-direction: column; gap: var(--space-stack-tight); min-width: 0; }
 .guest-share-facts dt { color: var(--color-text-faint); font: var(--text-micro-label-weight) var(--text-micro-label-size) var(--text-micro-label-font); letter-spacing: var(--text-micro-label-tracking); text-transform: var(--text-micro-label-transform); }
-.guest-share-facts dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-pill-detail-size); }
+/* Facts wrap rather than clip: the Gram status can carry the recovery step ("Not shared · update …"),
+   and a 32-character shown-as name is wider than the phone cell. */
+.guest-share-facts dd { margin: 0; overflow-wrap: anywhere; font-size: var(--text-pill-detail-size); }
 .guest-share-link { color: var(--color-text-dim); text-overflow: ellipsis; }

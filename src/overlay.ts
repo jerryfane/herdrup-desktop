@@ -80,13 +80,17 @@ export function closeButton(dialog: HTMLDialogElement, cls: string): HTMLButtonE
 
 export interface DialogShell {
   dialog: HTMLDialogElement;
-  /** The form holding the parts, when asked for: a submit closes the dialog (method dialog). */
+  /** The form holding the parts, when asked for: a submit closes the dialog (method dialog).
+   *  Null once endForm has ended it. */
   form: HTMLFormElement | null;
   title: HTMLHeadingElement;
   description: HTMLParagraphElement | null;
   footer: HTMLDivElement;
   /** Puts nodes in the body, between the description and the footer. */
   add(...nodes: HTMLElement[]): void;
+  /** Ends the form: its parts move to a plain body of the same class, so nothing in the dialog can
+   *  submit any more (a result that replaces what the form asked for); add then puts nodes there. */
+  endForm(): void;
   /** Shows it (openModal) with its title and description. */
   show(o?: Omit<ModalOptions, "kind" | "title" | "description">): void;
 }
@@ -98,7 +102,7 @@ export function dialogShell(o: { kind: "dialog" | "alertdialog"; title: string; 
   dialog.className = `overlay-dialog${o.cls ? ` ${o.cls}` : ""}`;
   const form = o.form ? document.createElement("form") : null;
   if (form) { form.method = "dialog"; form.className = "overlay-dialog-form"; dialog.append(form); }
-  const box: HTMLElement = form ?? dialog;
+  let box: HTMLElement = form ?? dialog;
   const title = document.createElement("h2");
   title.className = "dialog-title"; title.textContent = o.title;
   box.append(title);
@@ -112,11 +116,20 @@ export function dialogShell(o: { kind: "dialog" | "alertdialog"; title: string; 
   footer.className = "dialog-footer";
   box.append(footer);
   if (o.kind === "dialog") dialog.append(closeButton(dialog, "dialog-close"));
-  return {
+  const shell: DialogShell = {
     dialog, form, title, description, footer,
     add: (...nodes) => { for (const n of nodes) box.insertBefore(n, footer); },
+    endForm: () => {
+      if (!shell.form) return;
+      const body = document.createElement("div");
+      body.className = shell.form.className;
+      body.append(...Array.from(shell.form.childNodes));
+      dialog.insertBefore(body, shell.form); shell.form.remove();
+      box = body; shell.form = null;
+    },
     show: (more = {}) => openModal(dialog, { kind: o.kind, title, description, ...more }),
   };
+  return shell;
 }
 
 export interface SheetShell {
