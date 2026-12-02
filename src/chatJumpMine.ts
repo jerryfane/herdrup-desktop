@@ -33,9 +33,13 @@ export function earliestTurnStart(prompt: Pick<PromptLogListEntry, "created_unix
 }
 
 /** What promptSpot matches by: a logged prompt Open outlines, made only by outlineTarget. Its
- *  bounds sit under a key this module alone holds, so no other value is one. */
-export type OutlineTarget = { readonly [BOUNDS]: PromptBounds };
+ *  bounds and its origin rule sit under a key this module alone holds, so no other value is one. */
+export type OutlineTarget = { readonly [BOUNDS]: OutlineSpec };
 const BOUNDS = Symbol("outline bounds");
+/** An outlined prompt's bounds, and whether a turn herdr marks `origin: "other"` is no candidate:
+ *  an owner's app send is never one herdr brokered for someone else (#808); a guest's prompt,
+ *  which herdr brokers for the guest and marks so, is. */
+interface OutlineSpec { readonly bounds: PromptBounds; readonly refusesOther: boolean }
 
 /** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
  *  2026-12-02: never a wrong outline): only a prompt sent from the app (via "chat", logged with
@@ -52,7 +56,7 @@ const BOUNDS = Symbol("outline bounds");
 export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
   if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
   const bounds = promptBounds(prompt);
-  return bounds.text ? { [BOUNDS]: bounds } : null;
+  return bounds.text ? { [BOUNDS]: { bounds, refusesOther: prompt.author !== "guest" } } : null;
 }
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
@@ -213,25 +217,25 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  loaded reply, final, has the prompt's reply preview, and no other's is ("found"); else
  *  "unsure" (a progress row last, another reply, two alike). A twin with the same preview never
  *  gets here (OpenedPrompt.twinned). Unstamped entries
- *  (ts_ms 0) are never it. An owner's prompt is only ever a turn herdr marks as the owner's own
- *  request (origin "mine", #808): herdr does not log a CLI send, a script's or another agent's
- *  (origin "other", whatever its author), so a retained anchor can't rule such a turn out; it is
- *  never the owner's, and one whose origin herdr does not mark (a host without turn origins) can't
- *  be told the owner's, so it is never outlined (owner 2026-12-02: never a wrong outline).
+ *  (ts_ms 0) are never it. An owner's prompt is never a turn herdr marks `origin: "other"` (#808):
+ *  herdr brokered that one for someone else (the CLI, a script, another agent) and logs no such
+ *  send, so a retained anchor can't rule it out; it is no candidate at all. herdr marks no
+ *  transcript turn "mine": it leaves the owner's turns unmarked (herdr 1bc05a52
+ *  agent_transcript/mod.rs mark_other_origins, user_entry), and its own owner prompt lookup takes
+ *  an unmarked owner-authored turn as the owner's (app/api/prompt_log.rs owner_prompts), so an
+ *  unmarked turn is the owner's when it alone tells the reply.
  *  `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
-  const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
-  if (!bounds) return { kind: "absent" };
+  const spec = (target as Partial<OutlineTarget>)[BOUNDS];
+  if (!spec) return { kind: "absent" };
+  const { bounds, refusesOther } = spec;
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  const owners = bounds.other === "guest";
-  // Another origin's turn can't be the owner's app send: not a candidate at all.
-  const candidates = owners ? turns.filter(({ start }) => start.origin !== "other") : turns;
+  const candidates = refusesOther ? turns.filter(({ start }) => start.origin !== "other") : turns;
   if (!candidates.length) return { kind: "absent" };
   const told = candidates.filter(({ last }) => endsWithReply(last, bounds.reply));
-  if (told.length !== 1 || (owners && told[0]!.start.origin !== "mine")) return { kind: "unsure" };
-  return { kind: "found", id: told[0]!.start.id };
+  return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
 }
 
 /** What asking for an older page did, as the branch that settled it tells: "loaded" it;
