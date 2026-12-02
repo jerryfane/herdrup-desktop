@@ -1242,16 +1242,19 @@ class Detail {
  private readerTouch: "down" | "flinging" | null = null;
  /** The touch now down scrolled the chat. */
  private touchScrolled = false;
- /** The reader's own scroll: the chat follows its tail again only at it. Away from it, by the
-  *  reader's own input alone (readerLeaves), a prompt history Open waiting there ends
-  *  (PromptSeeker.readerMoved): a page loaded, by Open or before it, moves no reader. */
+ /** The reader's own scroll: the chat follows its tail again only at it. A scroll the reader's
+  *  own input drives (a pointer held, a touch), toward the tail or away from it, ends a prompt
+  *  history Open in progress (PromptSeeker.readerMoved): a page loaded or a glide, by Open or
+  *  before it, moves no reader. */
  private followReader() {
   this.chatFollowing = this.chatAtBottom();
-  if (!this.chatFollowing && (this.readerHolds || this.readerTouch)) this.promptSeek.readerMoved();
+  if (this.readerHolds || this.readerTouch) this.promptSeek.readerMoved();
  }
- /** A wheel or key the reader turned up while the chat can scroll up leaves the tail. */
- private readerLeaves() {
-  if (this.chatScroll.scrollTop > 0) this.promptSeek.readerMoved();
+ /** A wheel or key the reader turned, up while the chat can scroll up or down while it can scroll
+  *  down, ends a prompt history Open in progress. */
+ private readerScrolls(up: boolean) {
+  const s = this.chatScroll;
+  if (up ? s.scrollTop > 0 : s.scrollTop + s.clientHeight < s.scrollHeight - 1) this.promptSeek.readerMoved();
  }
  /** Outlines row `id` for a moment with the arrival brand-ring pulse (.found) once the scroll lands. */
  private pulseFoundRow(id: string) {
@@ -1840,10 +1843,12 @@ class Detail {
   this.chatScroll.addEventListener("scrollend", () => { if (this.readerTouch === "flinging") this.readerTouch = null; });
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
-   if (e.deltaY < 0) { this.readerLeaves(); this.checkTop(true); }
+   if (e.deltaY < 0) { this.readerScrolls(true); this.checkTop(true); }
+   else if (e.deltaY > 0) this.readerScrolls(false);
   };
   this.chatScroll.onkeydown = (e: KeyboardEvent) => {
-   if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) this.readerLeaves();
+   if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) this.readerScrolls(true);
+   else if (e.key === "ArrowDown" || e.key === "PageDown" || e.key === "End" || e.key === " ") this.readerScrolls(false);
   };
   this.chatResize = new ResizeObserver(() => this.followChat());
   this.chatResize.observe(this.transcript); this.chatResize.observe(this.chatScroll);

@@ -573,6 +573,18 @@ test("Open's twin check: any same-agent prompt with its words and its reply prev
   expect(at([opened], "")).toBe(true);
 });
 
+// #810: an app send made after the opened prompt's recorded completion starts its turn after
+// that window closed: it can't be the turn Open picks, so it vetoes nothing. A terminal prompt
+// logged then may have started its turn before herdr detected it: still a twin.
+test("reviewer non-overlapping-repeat probe: a later app send past the completion is no twin", () => {
+  const opened = entry({ id: "o", text: "Say Done.", created_unix_ms: 10_000, state: "replied", replied_unix_ms: 40_000, reply: "Done." });
+  const anchor = entry({ id: "b", text: "build", created_unix_ms: 5_000, state: "replied", replied_unix_ms: 7_000, reply: "Built." });
+  const repeat = entry({ id: "r", text: "Say Done.", created_unix_ms: 60_000, state: "replied", replied_unix_ms: 70_000, reply: "Done." });
+  expect(twinned([repeat, opened, anchor], "more", opened)).toBe(false);
+  expect(twinned([{ ...repeat, created_unix_ms: 40_000 }, opened, anchor], "more", opened)).toBe(true);
+  expect(twinned([{ ...repeat, via: "terminal" }, opened, anchor], "more", opened)).toBe(true);
+});
+
 test("Open reads older log pages for the anchor, up to the automatic page limit", async () => {
   const opened = entry({ id: "o", text: "Say Done.", created_unix_ms: 10_000, state: "replied", replied_unix_ms: 40_000, reply: "Done." });
   const anchor = entry({ id: "b", text: "build", created_unix_ms: 5_000, state: "replied", replied_unix_ms: 7_000, reply: "Built." });
@@ -604,7 +616,7 @@ test("reviewer eviction probe: the twin evicted by 499 newer rows, the opened ro
   const retained = [...newer, opened];
   const verdict = await twinnedReading(batch(local, retained.slice(0, 250), { older: "c0" }), opened, () => Promise.resolve(page(retained.slice(250))));
   expect(verdict).toBe(true);
-  expect(outlineTarget({ ...opened, twinned: verdict })).toBeNull();
+  expect(outlineTarget(opened)).not.toBeNull();
   // Before eviction, the twin retained: the same verdict.
   const twin = entry({ id: "t", text: "Say Done.", created_unix_ms: 9_000, state: "replied", replied_unix_ms: 20_000, reply: "Done." });
   expect(twinned([...retained, twin], "", opened)).toBe(true);

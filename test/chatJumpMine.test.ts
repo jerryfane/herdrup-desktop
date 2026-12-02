@@ -26,7 +26,8 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
-const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
+// A user entry is the owner's own request (origin "mine") unless `extra` says otherwise.
+const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...(kind === "user" ? { origin: "mine" } : {}), ...extra });
 // A prompt sent from the app that replied: its completion, by default hours after any turn here,
 // herdr's preview of its turn's reply, "done" by default, and no earlier send with its words.
 const logged = (text: string | undefined, extra: Partial<OpenedPrompt> = {}): OpenedPrompt =>
@@ -35,7 +36,7 @@ const typed = (text: string | undefined, extra: Partial<OpenedPrompt> = {}) => l
 /** Sent from the app, no completion recorded yet. */
 const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
 /** promptSpot on the target Open outlines the prompt at. */
-const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget({ ...prompt, twinned: false })!, hasOlder);
+const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
 
 test("Open outlines only a prompt sent from the app that replied with its completion and reply preview recorded", () => {
   const replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
@@ -445,7 +446,23 @@ test("reviewer rewind probe: same-preview twins with the requested turn missing 
   expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 1, 0]);
   // Without the twin known, the same branch would outline the twin's turn: what the check prevents.
   expect(spot(branch, twin(), false)).toEqual({ kind: "found", id: "previous" });
-  expect(outlineTarget({ ...twin(), twinned: true })).toBeNull();
+});
+
+// #808: herdr logs no CLI send, yet its transcript row may name the owner as author with origin
+// "other"; a retained anchor can't rule such a turn out, so it is never the owner's app send.
+test("reviewer CLI-twin probe: an owner prompt never outlines another origin's turn, nor one of unknown origin", async () => {
+  const prompt = logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000 });
+  const cli = [said("prev", T - 5_000, "x"), said("cli-turn", T + 2_000, "Say Done.", "user", { author: "owner", origin: "other" }), said("cr", T + 30_000, "Done.", "reply")];
+  expect(spot(cli, prompt, false)).toEqual({ kind: "absent" });
+  const seeker = new PromptSeeker(10), chat = new FakeChat(cli);
+  await seeker.seek(chat, prompt, 0);
+  expect(chat.shown).toEqual([]);
+  // Next to the owner's own turn, the CLI turn is no candidate: the owner's is found.
+  const both = [...cli, said("mine", T + 31_000, "Say Done."), said("mr", T + 35_000, "Done.", "reply")];
+  expect(spot(both, prompt, false)).toEqual({ kind: "found", id: "mine" });
+  // No origin marked (a host without turn origins): it can't be told the owner's.
+  const unmarked = [said("prev", T - 5_000, "x"), said("u", T + 2_000, "Say Done.", "user", { author: "owner", origin: undefined }), said("ur", T + 30_000, "Done.", "reply")];
+  expect(spot(unmarked, prompt, false)).toEqual({ kind: "unsure" });
 });
 
 test("Open waits for the log's twin verdict, read from older pages, before it outlines", async () => {
@@ -692,16 +709,29 @@ test("the reader leaving the tail while Open waits ends it, even back at the tai
   seeker.readSettled();
   await ticks(20);
   expect([back.shown, back.tails]).toEqual([[], 1]);
-  // Not yet waiting at the tail (an older page loading): a scroll does not end it.
+  // An older page loading (#809): the reader's scroll still ends it, and the page landing with
+  // the prompt moves nothing.
   const page = Promise.withResolvers<OlderPage>();
   const loading = new FakeChat([said("z", T + 3_000_000, "zz")], () => page.promise);
   loading.older = true;
   const loadingLooked = loading.looked(), loadingSeeking = seeker.seek(loading, logged("a"));
   await loadingLooked;
+  await ticks(2);
+  expect(loading.loads).toBe(1);
   seeker.readerMoved();
   loading.loaded = [said("p", T - 1_000, "x"), said("a1", T + 1_000, "a"), said("ra", T + 2_000, "done", "reply"), ...loading.loaded!]; loading.older = false;
   page.resolve("loaded"); await loadingSeeking;
-  expect(loading.shown).toEqual(["a1"]);
+  expect([loading.shown, loading.tails]).toEqual([[], 0]);
+  // Cursor recovery (the page restarted the chat from its newest page): still armed.
+  const restarting = new FakeChat([said("z", T + 3_000_000, "zz")], async () => { restarting.reads = true; return "restarting"; });
+  restarting.older = true;
+  const restartLooked = restarting.looked(), restartSeeking = seeker.seek(restarting, logged("a"));
+  await restartLooked;
+  await ticks(5);
+  seeker.readerMoved();
+  restarting.land([said("p", T - 1_000, "x"), said("a1", T + 1_000, "a"), said("ra", T + 2_000, "done", "reply")]); restarting.older = false;
+  seeker.readSettled(); await restartSeeking;
+  expect(restarting.shown).toEqual([]);
 });
 
 // Prompt history's auto-read: a logged reply is shown once a reply row the chat draws has herdr's
