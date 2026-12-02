@@ -3,6 +3,9 @@ import { savedTerminalChanged, selectInteraction } from "./interaction";
 import "./terminals.css";
 import { errorText } from "./errors";
 import { deskOffers, ownerWrites } from "./shellModel";
+import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
+import { actionAsk, confirmCopy, escapeStep, manageOffer, type TerminalAction } from "./terminalManageModel";
 
 type Scope = Pick<BoardUpdate, "machineID" | "session">;
 type SymbolRenderer = (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -12,11 +15,13 @@ events.boardChanged.on(board => { if (active && (active.scope.machineID !== boar
 // Renaming and closing write on the machine: a web owner's link may only under a terminal-scope
 // grant (shellModel.ts ownerWrites); forgetting stays on this device. A sheet built for other
 // writes than the connection now has closes, its confirmation too.
-let writes = ownerWrites({});
+let writes = ownerWrites({}), machine = "";
 events.stateChanged.on(state => {
-  writes = ownerWrites(state);
+  writes = ownerWrites(state); machine = state.machine;
   if (active && (state.phase !== "connected" || active.writes !== writes)) active.close();
 });
+// The machine Manage terminal names: the boot state's (main.ts reads it with Desk.state()), then each change.
+void Desk.state().then(state => { machine ||= state.machine; }).catch(() => {});
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
 function button(text: string, action: () => void) { const node = el("button", "", text); node.type = "button"; node.onclick = action; return node; }
 
@@ -54,47 +59,81 @@ export async function terminalRows(scope: Scope, query: string, symbol: SymbolRe
   return section;
 }
 
+/** Manage terminal, a dialog (overlay.ts) as Rename agent: the Name field, quiet "Close
+ *  terminal…" and "Forget…" at the footer's start, the one violet Save at its end. Close or
+ *  Forget turns the same box into a confirm (Cancel, then the violet action); Esc goes back. */
 function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: () => Promise<void>) {
   active?.close();
-  let disposed = false, busy = false;
-  const modal = el("dialog", "settings-sheet terminal-manage-sheet");
-  const heading = el("h2", "", terminal.label); heading.id = "terminal-manage-title";
-  modal.setAttribute("aria-labelledby", heading.id);
-  const header = el("header", "settings-sheet-header"); header.append(heading, button("Close", () => { if (!busy) modal.close(); }));
-  const label = el("input", "terminal-label-input"); label.value = terminal.label; label.setAttribute("aria-label", "Terminal name");
-  const status = el("p", "terminal-manage-status"); status.hidden = true; status.setAttribute("role", "status");
-  const actions = el("div", "terminal-manage-actions"), confirmation = el("div", "terminal-confirmation"); confirmation.hidden = true;
-  const report = (error: unknown) => { status.textContent = errorText(error); status.hidden = false; };
-  async function perform(work: () => Promise<void>, nextLabel: string | null) {
+  let disposed = false, busy = false, step: "form" | "confirm" = "form";
+  const offer = manageOffer(writes), where = machine || "this machine";
+  const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}, saved on this device.`, form: true, cls: "terminal-manage-dialog" });
+  const { dialog } = shell, form = shell.form!;
+  const x = dialog.querySelector<HTMLButtonElement>(".dialog-close")!;
+  const input = el("input"); input.id = "terminal-manage-name"; input.value = terminal.label;
+  input.autocomplete = "off"; input.spellcheck = false; input.setAttribute("autocapitalize", "off");
+  const field = formField("Name", input, "Shown in the Agents list.");
+  if (offer.rename) shell.add(field.root);
+  const asks = offer.actions.map(action => footerButton(actionAsk(action), "ghost", () => ask(action)));
+  asks.at(-1)!.classList.add("terminal-manage-start");
+  shell.footer.append(...asks);
+  if (offer.rename) { const save = el("button", "button-filled", "Save"); save.type = "submit"; shell.footer.append(save); }
+
+  // The confirm, in the same box: the alert layout (no X), Cancel first and focused.
+  const confirm = el("div", "terminal-manage-confirm"); confirm.hidden = true;
+  const cTitle = el("h2", "dialog-title"), cText = el("p", "dialog-desc"), cFoot = el("div", "dialog-footer");
+  cTitle.id = "terminal-manage-confirm-title"; cText.id = "terminal-manage-confirm-desc";
+  const status = el("p", "form-field-error"); status.hidden = true; status.setAttribute("role", "alert");
+  const cancel = footerButton("Cancel", "secondary", () => back());
+  const go = footerButton("", "primary");
+  cFoot.append(cancel, go); confirm.append(cTitle, cText, status, cFoot); dialog.append(confirm);
+  const labelled = (title: HTMLElement, desc: HTMLElement | null) => {
+    dialog.setAttribute("aria-labelledby", title.id);
+    if (desc) dialog.setAttribute("aria-describedby", desc.id); else dialog.removeAttribute("aria-describedby");
+  };
+  function ask(action: TerminalAction) {
+    const copy = confirmCopy(action, terminal.label, where);
+    cTitle.textContent = copy.title; cText.textContent = copy.message; go.textContent = copy.go;
+    go.onclick = () => { void perform(() => action === "close" ? Desk.closeTerminal(target) : Desk.forgetTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; }); };
+    step = "confirm"; status.hidden = true; form.hidden = true; x.hidden = true; confirm.hidden = false;
+    dialog.setAttribute("role", "alertdialog"); labelled(cTitle, cText);
+    cancel.focus();
+  }
+  function back() {
+    step = "form"; confirm.hidden = true; form.hidden = false; x.hidden = false;
+    dialog.removeAttribute("role"); labelled(shell.title, shell.description);
+    asks[0]!.focus();
+  }
+  async function perform(work: () => Promise<void>, nextLabel: string | null, report: (error: unknown) => void) {
     if (busy || disposed) return;
-    busy = true; status.hidden = true; label.disabled = true;
-    modal.querySelectorAll("button").forEach(node => { node.disabled = true; });
+    busy = true; input.disabled = true;
+    dialog.querySelectorAll("button").forEach(node => { node.disabled = true; });
     try {
       await work(); if (disposed) return;
       savedTerminalChanged(target, nextLabel);
-      await changed(); if (!disposed) modal.close();
+      await changed(); if (!disposed) dialog.close();
     } catch (error) { if (!disposed) report(error); }
     finally {
-      busy = false; if (!disposed) { label.disabled = false; modal.querySelectorAll("button").forEach(node => { node.disabled = false; }); }
+      busy = false; if (!disposed) { input.disabled = false; dialog.querySelectorAll("button").forEach(node => { node.disabled = false; }); }
     }
   }
-  function confirm(closeRemote: boolean) {
-    label.hidden = true; actions.hidden = true; confirmation.hidden = false;
-    confirmation.replaceChildren(el("p", "", closeRemote ? "Close this terminal and end its shell and any running program?" : "Forget this terminal on this device? Its shell keeps running on the machine."),
-      button("Cancel", () => { confirmation.hidden = true; actions.hidden = false; label.hidden = false; }),
-      button(closeRemote ? "Close terminal" : "Forget terminal", () => { void perform(() => closeRemote ? Desk.closeTerminal(target) : Desk.forgetTerminal(target), null); }));
-  }
-  const rename = button("Save name", () => {
-    const name = label.value.trim(); if (!name) { report("Enter a terminal name."); label.focus(); return; }
-    void perform(() => Desk.renameTerminal(target, name), name);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name) { field.invalid("Enter a terminal name."); input.focus(); return; }
+    field.invalid(null);
+    void perform(() => Desk.renameTerminal(target, name), name, error => { field.invalid(errorText(error)); input.focus(); });
   });
-  actions.append(...(writes ? [rename, button("Close terminal…", () => confirm(true))] : []), button("Forget without closing…", () => confirm(false)));
-  modal.append(header, ...(writes ? [label] : []), actions, confirmation, status);
-  const owner = { scope: target, writes, close: () => modal.close() }; active = owner;
-  modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
-  modal.addEventListener("close", () => {
-    disposed = true; if (active === owner) active = null; modal.remove();
-    document.querySelector<HTMLElement>(`.saved-terminal-row[data-id="${CSS.escape(target.paneID)}"]`)?.focus();
-  }, { once: true });
-  document.body.append(modal); modal.showModal(); label.focus(); label.select();
+  input.addEventListener("input", () => field.invalid(null));
+  const owner = { scope: target, writes, close: () => dialog.close() }; active = owner;
+  dialog.addEventListener("cancel", event => {
+    const next = escapeStep(step, busy);
+    if (next === "close") return;
+    event.preventDefault(); if (next === "back") back();
+  });
+  // A change on its way finishes in the dialog: the scrim does not close it then.
+  dialog.addEventListener("click", event => { if (busy) event.stopImmediatePropagation(); }, { capture: true });
+  dialog.addEventListener("close", () => { disposed = true; if (active === owner) active = null; dialog.remove(); }, { once: true });
+  const row = document.querySelector<HTMLElement>(`.saved-terminal-row[data-id="${CSS.escape(target.paneID)}"]`);
+  shell.show({ initial: offer.rename ? input : asks[0], trigger: row });
+  if (offer.rename) input.select();
 }
