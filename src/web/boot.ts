@@ -19,8 +19,6 @@ import { pendingBindWaits } from "./start";
 import { startUsagePing } from "./usagePing";
 
 const marks = bootMarks();
-// The anonymous daily usage count, on either page (usagePing.ts: the release build only).
-startUsagePing();
 
 /** The plain screen's card (#welcome, the guest page's welcome), shown over everything. */
 function showCard(...parts: HTMLElement[]): HTMLElement {
@@ -64,6 +62,9 @@ async function run() {
    // index.html's html.desk: the desktop shell's own layout rules (style.css's phone layout).
    document.documentElement.classList.add("desk");
    await import("../main");
+   // The signed-in owner's shell, Settings and its usage count switch in reach: counting starts
+   // now (the guest page starts it once its shell shows, main.ts launchShell; never its welcome).
+   startUsagePing();
   }
  }, error => console.error("herdrup: the page didn't load", error));
  if (outcome === "reload") location.reload();

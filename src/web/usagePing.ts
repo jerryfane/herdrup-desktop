@@ -1,10 +1,14 @@
 // The browser guest's anonymous daily usage count (app "web"): app/usage_ping.go's rules with
-// localStorage in place of usage-ping.json. At most one accepted ping per UTC day, tried when the
-// page starts and when its window gains focus (boot.ts startUsagePing); a failed one waits for the
-// next of those. The request is POST /v1/ping on the page's own origin (the guest relay serving
-// it), body {"v":1,"install","app":"web","version","build"}, without cookies or referrer; nothing
-// else is sent. Settings' "Share anonymous usage count" (Desk.getShareUsageCount and
-// setShareUsageCount here) turns it off, which deletes the install ID.
+// localStorage in place of usage-ping.json. At most one accepted ping per UTC day, tried once the
+// shell with Settings shows (startUsagePing: web/main.ts launchShell, boot.ts's owner page; never
+// the welcome screen, where the switch can't be reached) and when its window gains focus; a failed
+// one waits for the next focus. The request is POST /v1/ping on the page's own origin (the guest
+// relay serving it), body {"v":1,"install","app":"web","version","build"}, without cookies,
+// referrer or redirects, and counts as accepted on the relay's 204 only; nothing else is sent.
+// Settings' "Share anonymous usage count" (Desk.getShareUsageCount and setShareUsageCount here)
+// turns it off, which deletes the install ID. Every read-modify-write of the setting (the switch,
+// the first ID, the accepted day) takes the state lock (withStorageLock), so Off saved in another
+// tab is never written over, and no ping goes out once it is.
 //
 // Only the release build pings: vite.web.config.ts defines __HERDRUP_USAGE_PING__ true for
 // `vite build` (`bun run build:guest-web`, the build the guest relay's vendor workflow copies)
@@ -13,6 +17,7 @@
 // tests, a reference run) never does.
 
 import type { Desk as GoDesk } from "../mygo";
+import { withStorageLock, type Locks } from "./locks";
 import { version } from "../../package.json";
 import relays from "../../internal/webrelay/relays.json";
 import { toB64url } from "../webguest/b64url";
@@ -42,15 +47,19 @@ export interface UsageStore {
   setItem(key: string, value: string): void;
 }
 
-/** Web Locks' ifAvailable request: a tab whose ping is out keeps the other tabs' from starting. */
-export interface UsagePingLocks {
+/** Web Locks: the plain request takes turns on the setting (STATE_LOCK); the ifAvailable one on
+ *  the network (PING_LOCK): a tab whose ping is out keeps the other tabs' from starting. */
+export interface UsagePingLocks extends Locks {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
   request<T>(name: string, options: { ifAvailable: true }, callback: (lock: unknown) => Promise<T>): Promise<T>;
 }
+const PING_LOCK = "herdrup.usagePing";
+const STATE_LOCK = "herdrup.usagePing.state";
 
 export interface UsagePingOptions {
   /** localStorage, asked on each use (reading it can throw where storage is refused). */
   storage: () => UsageStore;
-  fetch: (url: string, init: RequestInit) => Promise<Pick<Response, "ok">>;
+  fetch: (url: string, init: RequestInit) => Promise<Pick<Response, "status">>;
   /** The endpoint; "" never sends (any build but the release one, any origin but a relay's). */
   url: string;
   /** The app version, also the build: the browser build has no separate build number. */
@@ -65,8 +74,9 @@ export interface UsagePing {
    *  the relay accepted one. */
   ping(): Promise<boolean>;
   enabled(): boolean;
-  /** Off ends this page's ping in flight and forgets the install ID; on starts with a new ID. */
-  setEnabled(on: boolean): void;
+  /** Off ends this page's ping in flight and forgets the install ID; on starts with a new ID.
+   *  Rejects when the setting couldn't be saved. */
+  setEnabled(on: boolean): Promise<void>;
 }
 
 /** Where this page pings: the relay that serves it, in the release build only. */
@@ -85,6 +95,7 @@ const utcDay = (date: Date) => date.toISOString().slice(0, 10);
 export function createUsagePing(options: UsagePingOptions): UsagePing {
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? USAGE_PING_TIMEOUT_MS;
+  const locks = options.locks ?? null;
   // The ping in flight in this page; null when none is.
   let inFlight: AbortController | null = null;
   // The last ping the relay accepted in this page, so a refused write of its lastPing cannot let
@@ -104,15 +115,19 @@ export function createUsagePing(options: UsagePingOptions): UsagePing {
     };
   }
   const save = (state: UsagePingState) => options.storage().setItem(USAGE_PING_KEY, JSON.stringify(state));
+  /** Runs update (read, change, write) on the setting while no other tab does: false when the
+   *  lock was refused and update didn't run. */
+  const withState = (update: () => void) => withStorageLock(STATE_LOCK, update, locks);
 
   async function send(install: string, signal: AbortSignal): Promise<boolean> {
     const body = JSON.stringify({ v: 1, install, app: "web", version: options.version, build: options.version });
     try {
       const response = await options.fetch(options.url, {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
-        credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store",
+        credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", redirect: "error",
       });
-      return response.ok;
+      // The relay's contract answer; any other (a 200 from wherever else) is not a count.
+      return response.status === 204;
     } catch {
       return false;
     }
@@ -120,20 +135,26 @@ export function createUsagePing(options: UsagePingOptions): UsagePing {
 
   async function attempt(): Promise<boolean> {
     if (inFlight) return false;
-    const today = utcDay(now());
-    let install: string;
+    const abort = new AbortController();
+    let install = "", sent = null as Promise<boolean> | null, timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const state = load();
-      if (state.off || state.lastPing === today || (state.install === accepted.install && today === accepted.day)) return false;
-      install = state.install ?? newInstallID();
-      if (install !== state.install) save({ ...state, install });
+      // Decided and sent under the state lock, from the setting as it is then: Off saved in any
+      // tab before this runs means nothing goes out and no ID comes back.
+      await withState(() => {
+        const today = utcDay(now());
+        const state = load();
+        if (inFlight || state.off || state.lastPing === today || (state.install === accepted.install && today === accepted.day)) return;
+        install = state.install ?? newInstallID();
+        if (install !== state.install) save({ ...state, install });
+        inFlight = abort;
+        timer = setTimeout(() => abort.abort(), timeoutMs);
+        sent = send(install, abort.signal);
+      });
     } catch {
       return false;
     }
-    const abort = new AbortController();
-    inFlight = abort;
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
-    const ok = await send(install, abort.signal);
+    if (!sent) return false;
+    const ok = await sent;
     clearTimeout(timer);
     if (inFlight === abort) inFlight = null;
     if (!ok) return false;
@@ -141,37 +162,40 @@ export function createUsagePing(options: UsagePingOptions): UsagePing {
     // midnight passed while it was out.
     const day = utcDay(now());
     accepted = { install, day };
+    let recorded = false;
     try {
       // Switching off (or off and on, here or in another tab) while it was out keeps its outcome
       // from writing over the new setting.
-      const state = load();
-      if (state.off || state.install !== install) return false;
-      save({ ...state, lastPing: day });
-      return true;
+      await withState(() => {
+        const state = load();
+        if (state.off || state.install !== install) return;
+        save({ ...state, lastPing: day });
+        recorded = true;
+      });
     } catch {
       return false;
     }
+    return recorded;
   }
 
   return {
     async ping() {
       if (!options.url || !FIELD.test(options.version) || inFlight) return false;
-      const locks = options.locks;
       if (!locks) return attempt();
       try {
-        return await locks.request("herdrup.usagePing", { ifAvailable: true }, async lock => lock ? attempt() : false);
+        return await locks.request(PING_LOCK, { ifAvailable: true }, async lock => lock ? attempt() : false);
       } catch {
         return false;
       }
     },
     enabled: () => !load().off,
-    setEnabled(on) {
-      if (!on) {
+    async setEnabled(on) {
+      const saved = await withState(() => {
+        if (on) { save({ install: newInstallID() }); return; }
         inFlight?.abort();
         save({ off: true });
-        return;
-      }
-      save({ install: newInstallID() });
+      });
+      if (!saved) throw new Error("The usage count setting couldn't be saved.");
     },
   };
 }
@@ -188,8 +212,13 @@ function pagePing(): UsagePing {
   });
 }
 
-/** Pings now and whenever the window gains focus (app/usage_ping.go's trigger). */
+let started = false;
+/** Pings now and whenever the window gains focus (app/usage_ping.go's trigger), from the first
+ *  call on: the shell with Settings, where the switch is (web/main.ts launchShell, boot.ts's
+ *  owner page). Later calls do nothing. */
 export function startUsagePing(): void {
+  if (started) return;
+  started = true;
   const ping = pagePing();
   void ping.ping();
   window.addEventListener("focus", () => { void ping.ping(); });

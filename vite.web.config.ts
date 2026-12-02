@@ -99,17 +99,11 @@ function devServer(): Plugin {
   };
 }
 
-/** The anonymous usage count (src/web/usagePing.ts) is the release build's alone: `vite build`
- *  (`bun run build:guest-web`, the bundle the guest relay's vendor workflow copies) defines
- *  __HERDRUP_USAGE_PING__ true, the dev server false, and bun test runs without it. */
-function usagePing(): Plugin {
-  return {
-    name: "herdrup-guest-web-usage-ping",
-    config: (_, { command }) => ({ define: { __HERDRUP_USAGE_PING__: JSON.stringify(command === "build") } }),
-  };
-}
-
-export default defineConfig({
+// The anonymous usage count (src/web/usagePing.ts) is the release build's alone: `vite build`
+// (`bun run build:guest-web`, the bundle the guest relay's vendor workflow copies) defines
+// __HERDRUP_USAGE_PING__ true, the dev server false, and bun test runs without it.
+export default defineConfig(({ command }) => ({
+  define: { __HERDRUP_USAGE_PING__: JSON.stringify(command === "build") },
   root: resolve(root, "web"),
   base: "/web/",
   mode: "guest-web",
@@ -121,7 +115,7 @@ export default defineConfig({
     // interaction.css names the terminal symbols font (public/herdrup/fonts) the same way.
     { find: /^\/herdrup\/fonts\/(.+)$/, replacement: join(root, "public/herdrup/fonts/$1") },
   ] },
-  plugins: [browserBridge(), runtimeFiles(), relayOrigins(), devServer(), usagePing()],
+  plugins: [browserBridge(), runtimeFiles(), relayOrigins(), devServer()],
   server: { port: 24750, strictPort: true },
   build: {
     outDir: resolve(root, "dist-web"),
@@ -138,4 +132,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

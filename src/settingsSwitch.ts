@@ -9,6 +9,16 @@ export interface SavedSwitchOptions {
   save: (on: boolean) => Promise<void>;
 }
 
+/** Re-reads a switch whose preference this origin keeps in localStorage under key whenever another
+ *  tab changes it (a storage event; key null: the storage was cleared), so the row shows what the
+ *  page will act on. The desktop's webview keeps none there and never fires one for it. */
+export function refreshOnStorage(target: EventTarget, key: string, refresh: () => void): void {
+  target.addEventListener("storage", event => {
+    const changed = (event as StorageEvent).key;
+    if (changed === null || changed === key) refresh();
+  });
+}
+
 /** A Settings row whose switch is a preference Go keeps (desk_previews.go, usage_ping.go).
  *  Flips made while one is saving are saved after it, the last one winning. */
 export class SavedSwitch {

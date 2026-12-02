@@ -18,6 +18,7 @@ import { ACCOUNT_TITLE, AccountWelcome, HerdrUpAccountPanel } from "../herdrupAc
 import { ownerAccess, pageExit, signInEnded, signInReturned } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, signInFirst } from "./bootChoice";
 import { sharedMachines, sharedSection, syncedSharesNow } from "../sharedWithYou";
+import { startUsagePing } from "./usagePing";
 
 // The invitation leaves the address bar before anything else runs (contract Flow 3).
 const payload = takeFragment(location, history);
@@ -72,6 +73,8 @@ async function launchShell(bound?: { agentName: string; added: Parameters<typeof
    document.body.classList.remove("web-welcome-visible");
    if (bound !== undefined) showAccountNotice(boundNotice(bound.agentName, bound.added), bound.added.outcome === "added" ? "done" : null);
    if (ended) window.dispatchEvent(new CustomEvent("open-account-settings", { detail: { problem: ended.problem ?? "" } }));
+   // The shell is up, and Settings with the usage count switch in it: counting starts now.
+   startUsagePing();
   } catch (error) {
    console.error("herdrup: the shell didn't load", error);
    launched = false;
