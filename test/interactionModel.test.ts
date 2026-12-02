@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatDayLabel, chatReceipt, groupByCount, groupTranscript, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence, type WorkRow } from "../src/interactionModel";
+import { chatDayLabel, chatReceipt, groupByCount, groupTranscript, mergeNewest, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence, type Entry, type WorkRow } from "../src/interactionModel";
 import { relayLabel } from "../src/chatRelay";
 
 test("the Inbox's receipt is typed at its binding; one in another shape is an unconfirmed send, never a failure", () => {
@@ -149,20 +149,60 @@ test("a running command matched by the working snapshot stays live past a later 
  expect(unrelated.filter((r): r is WorkRow => r.kind === "work").map(w => w.live)).toEqual([false, false]);
 });
 
-// #892 review P1: a live reread (no resent metadata) that both extends and rekeys the work group
-// at the front and appends replies at the tail. The old group was the only row the place noted
-// (count 1): counting from the end would land on the last new reply, so the count is not used.
-test("a reread that rekeys the work group and appends replies after it does not count to a new reply", () => {
- const mark = { count: 1, last: null };
- const drawn = [{ id: "u0", loose: false }, { id: "k1", loose: true }, { id: "r1", loose: false }, { id: "r2", loose: false }];
- expect(groupByCount(drawn, mark)).toBeNull();
- // Rows after a group that was not last: one appended after the noted last row.
- expect(groupByCount([{ id: "k1", loose: true }, { id: "r1", loose: false }, { id: "r2", loose: false }], { count: 2, last: "r1" })).toBeNull();
+// #892/#900 review P1s: a live reread (no resent metadata) that extends and rekeys the work group
+// at the front and appends replies (or a new turn with its own work group) at the tail. Counting
+// from the end would land on a new row, so the count is not used once anything was appended.
+test("a reread that rekeys the work group and appends after it does not count to a new row", () => {
+ expect(groupByCount(4, { count: 1, tail: "k2" }, "r2")).toBeNull();
+ expect(groupByCount(6, { count: 1, tail: "k2" }, "k9")).toBeNull();
 });
 
 // #884/#892: an older page that extends and rekeys the group changes only the rows above it; the
 // group's new row is found by its count from the end.
 test("an older page that rekeys the work group finds its new row by its count from the end", () => {
- expect(groupByCount([{ id: "u0", loose: false }, { id: "k1", loose: true }], { count: 1, last: null })).toBe(1);
- expect(groupByCount([{ id: "u0", loose: false }, { id: "k1", loose: true }, { id: "r1", loose: false }], { count: 2, last: "r1" })).toBe(1);
+ expect(groupByCount(2, { count: 1, tail: "k2" }, "k2")).toBe(1);
+ expect(groupByCount(3, { count: 2, tail: "r1" }, "r1")).toBe(1);
+});
+
+// #900 review P1, over the model: random histories, a random work group marked, then random merges
+// (older pages, newest-page rereads, live pages) that prepend, rekey and extend the group at the
+// front or append replies and new turns with their own work groups. The count is used only when
+// nothing was appended, and then it finds the group's (possibly rekeyed) row.
+test("the work group count is used only when no merge appended and then finds the group", () => {
+ const seed0 = 0x900f1;
+ for (let c = 0; c < 300; c++) {
+  const seed = seed0 + c;
+  let s = seed;
+  const rand = (n: number) => { s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; s ^= s >>> 13; return (s >>> 0) % n; };
+  let n = 0, ts = 1_000_000;
+  const e = (kind: string): Entry => ({ kind, id: `${kind[0]}${n++}`, ts_ms: ts++, text: "x" } as Entry);
+  const turn = (): Entry[] => [e("user"), ...Array.from({ length: rand(3) }, () => e(rand(2) ? "thinking" : "step")), ...(rand(3) ? [e("reply")] : [])];
+  const older = (): Entry[] => [...(rand(3) ? [...turn(), ...turn()] : []), ...Array.from({ length: rand(3) }, () => e("thinking"))];
+  let entries: Entry[] = [];
+  while (!entries.length || !groupTranscript(entries, false).some(r => r.kind === "work")) entries = [...entries, ...turn()];
+  for (let i = rand(4); i > 0; i--) entries = [...entries, ...turn()];
+  const anchoredOf = (es: Entry[]) => groupTranscript(es, false).filter(r => r.kind !== "day");
+  const before = anchoredOf(entries), works = before.flatMap((r, i) => r.kind === "work" ? [i] : []);
+  const at = works[rand(works.length)]!, member = before[at]!.id;
+  const mark = { count: before.length - at, tail: entries.at(-1)!.id };
+  let appended = false;
+  for (let op = rand(3) + 1; op > 0; op--) {
+   // 0 an older page, 1 one ending in thoughts (extends and rekeys the group when it is first),
+   // 2 a reread bringing nothing new, 3 replies appended, 4 a new turn with its own work group.
+   const kind = rand(5);
+   const front = kind < 2 ? older() : [];
+   if (kind === 1) front.push(e("thinking"));
+   const back = kind === 3 ? [e("reply"), e("reply")] : kind === 4 ? [...turn(), e("user"), e("thinking"), e("step")] : [];
+   appended ||= back.length > 0;
+   const way = rand(3);
+   if (way === 0) entries = mergeNewest(entries, [...front, ...entries.slice(rand(entries.length)), ...back]) ?? entries;
+   else { entries = mergeTranscript(entries, front, { older: true }); entries = mergeTranscript(entries, back); }
+  }
+  const after = anchoredOf(entries), pos = new Map(entries.map((x, i) => [x.id, i]));
+  const got = groupByCount(after.length, mark, entries.at(-1)!.id);
+  // The row holding the group's first entry: the last row starting at or before it.
+  const want = after.findLastIndex(r => pos.get(r.id)! <= pos.get(member)!);
+  const res = appended ? got === null : got === want;
+  if (!res) throw new Error(`seed ${seed}: appended ${appended} got ${got} want ${want}`);
+ }
 });

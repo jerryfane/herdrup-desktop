@@ -913,6 +913,33 @@ test("a live reread that rekeys the work group and appends replies does not anch
  });
 });
 
+// #900 review P1: the group read was last. The newest page read again extends and rekeys it (k2 ->
+// k1) and appends its reply and a new prompt whose own work group (k3) is now last. The group's
+// count from the end (1) would bring k3 to the view's top; entries were appended, so the count is
+// not used and the rows' end keeps its distance (no end on these fake rows: the offset stays).
+test("a live reread that appends a new turn with its own work group does not anchor to the new group", async () => {
+ const session = "s900-reread", thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+ let newest = [thought("k2", NOON - 5_000)];
+ emit("state:changed", { phase: "idle" });
+ await withHeldPoll(async poll => {
+  await openPage("chat", topicPage(), async (_token: unknown, after: unknown, before: unknown) => {
+   if (before === "b1") return new Promise<string>(() => {});
+   if (after === "a1") return topicPage({ session_id: session, after: "a2", entries: [ownerPrompt("g0", "replayed", { origin: "other", ts_ms: NOON - 60_000 })] });
+   return topicPage({ session_id: session, before: "b1", entries: newest });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  // A work group 700 px high, every other keyed row 300.
+  const { scroll, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? 700 : node.className.includes("chat-day") ? 40 : 300);
+  try {
+   resized(scroll);
+   scroll.scrollTop = 24; scroll.onscroll!(new Event("scroll"));
+   expect(y("k2")).toBe(-24);
+   newest = [thought("k1", NOON - 9_000), thought("k2", NOON - 5_000), reply("r1", "one"), ownerPrompt("u2", "next", { ts_ms: NOON - 1_000 }), thought("k3", NOON - 900)];
+   await poll();
+   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 24, -24]);
+  } finally { undo(); page.closeInteraction(); }
+ });
+});
+
 // #852 review P1: a page of another session (a rollover) replaces the transcript. None of the old
 // session's place applies to its rows: the app writes no offset, the reader's stays. State only:
 // the rows' geometry is checked in Chromium and WebKit (open-anchor.mjs rollover).

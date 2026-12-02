@@ -131,19 +131,20 @@ export function replayUnknown(current: readonly Entry[], page: TranscriptPage, h
  return (page.entries ?? []).some(e => !held.has(e.id) && e.kind === "user" && e.origin === "other" && e.ts_ms > 0 && e.ts_ms < oldest);
 }
 /** A work group the reader's place was in, told by its place among the rows that keep one
- *  (herdrup #884, #892 reviews): `count`, how many stood at and under it (counting it); `last`, the
- *  key of the last of them when that was not the group itself, else null. */
-export interface GroupMark { count: number; last: string | null }
-/** The index in `anchored` (the drawn rows that keep a place, top to bottom, by key and kind) of
- *  the row standing where the group `mark` noted stood, counted from the end: an older page that
- *  extends and rekeys it changes only the rows above it. Only while nothing arrived after it: the
- *  last row is still the one noted, or, the group having been last, a work group still; a reread
- *  that also appended replies would count to one of them (#892 review). Else null. */
-export function groupByCount(anchored: readonly { id: string; loose: boolean }[], mark: GroupMark): number | null {
- const last = anchored[anchored.length - 1];
- if (!last || anchored.length < mark.count) return null;
- if (mark.last === null ? !last.loose : last.id !== mark.last) return null;
- return anchored.length - mark.count;
+ *  (herdrup #884, #892, #900 reviews): `count`, how many stood at and under it (counting it);
+ *  `tail`, the key of the chat's last entry then (null with none). */
+export interface GroupMark { count: number; tail: string | null }
+/** The index, among `anchored` drawn rows that keep a place, of the row standing where the group
+ *  `mark` noted stood, counted from the end: an older page that extends and rekeys it changes only
+ *  the rows above it. Only while the merges since appended nothing: every merge puts the entries
+ *  it adds either before the held ones (an older page, a reread's older part) or after them
+ *  (mergeTranscript), so the last entry still being `mark.tail` (`tail`, the chat's last entry
+ *  now) is exactly that. Anything appended, even after a reread rekeyed the group, can make the
+ *  count land on another row, a new reply or another turn's work group (#892, #900 reviews): null,
+ *  and the place falls back as for any other. */
+export function groupByCount(anchored: number, mark: GroupMark, tail: string | null): number | null {
+ if (tail !== mark.tail || anchored < mark.count) return null;
+ return anchored - mark.count;
 }
 /** The ambiguous after page (replayUnknown) replaced by the newest page read after it: first the
  *  ambiguous page's updates to entries the chat holds (a prompt newly marked, a changed step; no
