@@ -60,7 +60,7 @@ describe("host editor view", () => {
 
 describe("the Add host dialog on the host screen", () => {
   const G = globalThis as Record<string, unknown>;
-  const saved = { document: G.document, mygo: G.mygo, ResizeObserver: G.ResizeObserver, window: G.window, HTMLInputElement: G.HTMLInputElement };
+  const saved = { document: G.document, mygo: G.mygo, ResizeObserver: G.ResizeObserver, window: G.window, HTMLInputElement: G.HTMLInputElement, innerWidth: G.innerWidth, innerHeight: G.innerHeight };
   afterEach(() => { Object.assign(G, saved); });
   const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
@@ -69,7 +69,7 @@ describe("the Add host dialog on the host screen", () => {
     const doc = new FakeDocument();
     const calls: unknown[][] = [];
     Object.assign(G, {
-      document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} },
+      document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} }, innerWidth: 800, innerHeight: 600,
       HTMLInputElement: { [Symbol.hasInstance]: (n: unknown) => (n as FakeElement)?.tagName === "input" },
       // An answer that is a function is called per request (each its own reply).
       mygo: { on: () => () => {}, call: async (method: string, ...args: unknown[]) => {
@@ -218,5 +218,74 @@ describe("the Add host dialog on the host screen", () => {
     expect(open()[0]!.contains(s.button("Cancel"))).toBe(true);
     s.button("Cancel").click(); await settle();
     expect(s.doc.body.all().filter(n => n.tagName === "dialog")).toEqual([]);
+  });
+
+  /** A click on the dialog's scrim: pressed and released outside its box. */
+  const scrim = (dialog: FakeElement) => {
+    for (const type of ["pointerdown", "click"]) dialog.dispatchEvent(Object.assign(new Event(type), { clientX: -5, clientY: -5 }));
+  };
+  /** Desk.Connect answered later, per request, by the returned replies. */
+  const deferredConnect = () => {
+    const replies: PromiseWithResolvers<unknown>[] = [];
+    return { replies, answer: () => { const r = Promise.withResolvers(); replies.push(r); return r.promise; } };
+  };
+
+  test("a pending save keeps its editor on a scrim click, and once closed its reply leaves the next draft alone", async () => {
+    const { replies, answer } = deferredConnect();
+    const s = await adding({ "Desk.SharedConnections": [], "Desk.Connect": answer });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    s.type("keyPath", "~/.ssh/id");
+    s.button("Save & Connect").click(); await settle();
+    expect(replies).toHaveLength(1);
+    const first = open()[0]!;
+    scrim(first); await settle();
+    expect(open()).toEqual([first]);
+    expect(s.button("Save & Connect").disabled).toBe(true);
+    // Closed explicitly, then a new draft.
+    s.doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Close" && first.contains(n))!.click(); await settle();
+    expect(open()).toEqual([]);
+    s.button("Add host").click(); await settle();
+    const second = open()[0]!;
+    expect(second).not.toBe(first);
+    expect(s.button("Save & Connect").disabled).toBe(false);
+    s.type("nickname", "second");
+    replies[0]!.resolve(undefined); await settle();
+    expect(open()).toEqual([second]);
+    expect(s.field("nickname").value).toBe("second");
+    expect(s.button("Save & Connect").disabled).toBe(false);
+  });
+
+  test("a failed save shows its error only on its own editor while that is open", async () => {
+    const { replies, answer } = deferredConnect();
+    const s = await adding({ "Desk.SharedConnections": [], "Desk.Connect": answer });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    const shownError = () => s.doc.body.all().find(n => n.className === "form-field-error" && n.shown() && n.text() === "refused");
+    s.type("keyPath", "~/.ssh/id");
+    s.button("Save & Connect").click(); await settle();
+    open()[0]!.close(); await settle();
+    s.button("Add host").click(); await settle();
+    const second = open()[0]!;
+    replies[0]!.reject(new Error("refused")); await settle();
+    expect(open()).toEqual([second]);
+    expect(shownError()).toBeUndefined();
+    expect(s.button("Save & Connect").disabled).toBe(false);
+    // The second editor's own failed save shows there.
+    s.type("nickname", "box"); s.type("user", "u"); s.type("host", "h"); s.type("keyPath", "~/.ssh/id");
+    s.button("Save & Connect").click(); await settle();
+    replies[1]!.reject(new Error("refused")); await settle();
+    expect(open()).toEqual([second]);
+    expect(second.contains(shownError()!)).toBe(true);
+    expect(s.button("Save & Connect").disabled).toBe(false);
+  });
+
+  test("the remove alert of a connected host is described by its disconnect warning", async () => {
+    const s = await screen({ "Desk.Machines": [{ id: "m1", nickname: "box", host: "h", port: 22, user: "u", keyPath: "~/.ssh/id", session: "", active: true }], "Desk.SharedConnections": [], "Desk.AccountProviders": [] });
+    const row = s.doc.body.all().find(n => n.className.split(" ").includes("host-home-row"))! as FakeElement & { oncontextmenu: (e: unknown) => void };
+    row.oncontextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
+    s.button("Delete").click(); await settle();
+    const alert = s.doc.body.all().find(n => n.tagName === "dialog" && n.open && n.getAttribute("role") === "alertdialog")!;
+    const id = alert.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    expect(alert.all().find(n => n.id === id)?.text()).toBe("Removing it disconnects you. Remote data on it is not deleted.");
   });
 });
