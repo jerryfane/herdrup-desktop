@@ -39,23 +39,32 @@ const BOUNDS = Symbol("outline bounds");
 
 /** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
  *  2026-12-02: never a wrong outline): only a prompt sent from the app (via "chat", logged with
- *  its text as herdr sends it) that replied with its completion recorded. Its send and its
- *  completion bound its turn, so a repeat sent before or after is never it, and its reply
- *  preview picks its turn there (promptSpot). A queued or working
- *  one has no completion yet: its send may still be lost (dropped by the agent), and a later
- *  turn with its words be another send. A prompt typed in the terminal, which herdr logs on
- *  detecting it with no tie to one transcript turn, and an interrupted (stopped) or gone one,
- *  whose turn has no recorded end, are not outlined either. Each opens the chat at its tail. */
+ *  its text as herdr sends it) that replied with its completion and its reply preview recorded.
+ *  Its send and its completion bound its turn, so a repeat sent before or after is never it, and
+ *  its reply preview picks its turn there (promptSpot): with none, no turn can be told its. A
+ *  queued or working one has no completion yet: its send may still be lost (dropped by the
+ *  agent), and a later turn with its words be another send. A prompt typed in the terminal,
+ *  which herdr logs on detecting it with no tie to one transcript turn, and an interrupted
+ *  (stopped) or gone one, whose turn has no recorded end, are not outlined either. Each opens the
+ *  chat at its tail, searching nothing. */
 export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
-  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined) return null;
+  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
   const bounds = promptBounds(prompt);
   return bounds.text ? { [BOUNDS]: bounds } : null;
+}
+
+/** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
+ *  `preview` (PromptLogListEntry.reply, never empty here): an earlier reply of the turn is not
+ *  the message herdr previewed, nor a last loaded row herdr marks `final: false` (progress, the
+ *  turn's answer not loaded yet). Open (promptSpot) and auto-read (drawnTurns) both go by it. */
+function endsWithReply(last: Entry | null, preview: string): last is Entry {
+  return !!last && last.final !== false && replyPreview(last.text ?? "") === preview;
 }
 
 /** Where an outlined prompt is in the chat's loaded transcript (promptSpot): older pages to load
  *  first, the loaded entries not reaching back to its send ("older"); its user entry ("found");
  *  turns that could be its, none (or more than one) ending with its reply preview ("unsure");
- *  else not in it (yet: a read out may bring it, or bring the reply that tells its turn). */
+ *  else not in it. */
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "unsure" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by, and auto-read checks
  *  it by: its state, its recorded completion (a finished prompt's turn started by it) and herdr's
@@ -70,9 +79,8 @@ export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | 
  *  (PromptLogListEntry.reply, the turn's final message, trimmed and cut at 512 bytes) is the
  *  preview of the turn's last reply row, and the chat draws that row (`drawn`, entry ids: Chat
  *  draws a window of the loaded rows, chatWindow.ts), in a turn whose prompt could be the
- *  entry's (Open's bounds, and started by the entry's recorded completion). An earlier reply of
- *  the turn proves nothing: it is not the message herdr previewed; nor does a last loaded row
- *  herdr marks `final: false` (progress, the turn's answer not loaded yet). Turns are read from every
+ *  entry's (Open's bounds, and started by the entry's recorded completion), as its final message
+ *  (endsWithReply). Turns are read from every
  *  loaded entry, drawn or not; one ends at the next turn start (TURN_START_KINDS, as
  *  groupTranscript groups turns) or an explicit turn end. An entry without a preview (stopped, or
  *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
@@ -82,7 +90,7 @@ export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, draw
   const preview = prompt.reply ?? "";
   if (!preview) return [];
   return turnsOf(entries, promptBounds(prompt)).turns
-    .filter(({ last }) => last && last.final !== false && drawn.has(last.id) && replyPreview(last.text ?? "") === preview)
+    .filter(({ last }) => endsWithReply(last, preview) && drawn.has(last.id))
     .map(({ start }) => start.id);
 }
 
@@ -180,7 +188,7 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  lagging the log may hold the earlier alone), is never taken by position or by being the only
  *  one (owner 2026-12-02: never a wrong outline), only by the reply: the one turn whose last
  *  loaded reply, final, has the prompt's reply preview, and no other's has ("found"); else
- *  "unsure" (no preview, a progress row last, another reply, or two alike). Unstamped entries
+ *  "unsure" (a progress row last, another reply, or two alike). Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
@@ -189,7 +197,7 @@ export function promptSpot(entries: readonly Entry[], target: OutlineTarget, has
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
   if (!turns.length) return { kind: "absent" };
-  const told = bounds.reply ? turns.filter(({ last }) => last && last.final !== false && replyPreview(last.text ?? "") === bounds.reply) : [];
+  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply));
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
 }
 
@@ -220,6 +228,12 @@ export interface PromptChat {
   /** Whether a chat read is out (the first after the chat as last read was restored at once, a
    *  poll, Refresh): it may bring entries the loaded ones lack. Its settling is readSettled. */
   reading(): boolean;
+  /** When the newest chat read that landed started (Unix ms, this machine's clock, compared with
+   *  herdr's recorded completion); 0 before one lands (the chat as last read, restored at once,
+   *  is none). An older page loaded behind it is that read's history. */
+  readFrom(): number;
+  /** Starts a chat read now when none is out. */
+  read(): void;
   /** Glides to the tail; to the prompt's user entry, outlined. */
   showTail(): void;
   show(id: string): void;
@@ -228,21 +242,23 @@ export interface PromptChat {
 /** Prompt history's Open on one agent page: one search at a time for the logged prompt in the
  *  chat. A later search, or cancel (the chat left: closed, Terminal, Find), ends the one before
  *  wherever it waits, and it then moves nothing. A prompt Open does not outline (outlineTarget:
- *  queued, working, typed in the terminal, interrupted, gone) shows the chat's tail once and is
- *  not looked for or waited on. An outlined one is looked for again only when the loaded entries
- *  changed (a read landed, an older page) or a read settled (readSettled), never on a timer: a
- *  slow read is waited for as long as it runs. It loads older pages until the loaded history
- *  reaches back to the send: within `pages` older reads, else it shows the tail, as it does when
- *  a page fails, and outlines nothing, as a match whose range was not wholly searched may be a
- *  repeat. A page that started the chat over from its newest page has the current entries looked
- *  at again once the read out (if any) settles; one dropped for a history started over meanwhile,
- *  at once (the entries that history drew may hold the prompt, whatever poll runs next), and,
- *  were the entries left as they were, once the read out settles. A prompt the loaded transcript
- *  lacks, or holds in no turn its reply tells, waits at the tail only
- *  while a read is out (the chat as last read is restored at once and read again behind it; a
- *  Refresh may supersede that read), then is outlined or left at the tail. The reader leaving the
- *  tail while it waits ends it (readerMoved). Its completion bounds its stamp, so a later repeat
- *  is never it, whatever read brings it. */
+ *  queued, working, typed in the terminal, interrupted, gone, no reply preview) shows the chat's
+ *  tail once and is not looked for or waited on. An outlined one is looked for only in what a
+ *  read that started after its completion brought (owner 2026-12-02: a transcript read before
+ *  may lag the log, holding an earlier identical send alone): until such a read lands (the chat
+ *  as last read restored at once, a poll out from before), it waits at the tail, outlining
+ *  nothing, for the read out however long it runs, never on a timer, and asks for one when none
+ *  is out; one it asked for that settles without landing leaves it at the tail. The reader
+ *  leaving the tail while it waits ends it (readerMoved). It then loads older pages until the
+ *  loaded history reaches back to the send: within `pages` older reads, else it shows the tail,
+ *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
+ *  searched may be a repeat. Its own paging moving the view off the tail is no reader leaving. A
+ *  page that started the chat over from its newest page has the current entries looked at again
+ *  once the read out (if any) settles; one dropped for a history started over meanwhile, at once
+ *  (the entries that history drew may hold the prompt, whatever poll runs next), and, were the
+ *  entries left as they were, once the read out settles. That history outlines the one turn its
+ *  reply tells (promptSpot), else nothing, at the tail, waiting no further: none, or two turns
+ *  alike (identical sends with the same reply). */
 export class PromptSeeker {
   private search = 0;
   /** Wakes the current search's wait. */
@@ -263,36 +279,43 @@ export class PromptSeeker {
     await chat.prepare();
     const target = outlineTarget(prompt);
     if (!target) { if (!ended()) chat.showTail(); return; }
+    const { completed } = target[BOUNDS];
     // The spot is read again only from other entries or older history.
-    let pages = 0, waiting = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
+    let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
     for (;;) {
       if (ended() || (waiting && !chat.following())) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
+      // No read that started after its completion has landed: the loaded transcript may lag it.
+      if (chat.readFrom() <= completed) {
+        if (!chat.reading()) {
+          if (asked) { tail(); return; }
+          asked = true; chat.read();
+        }
+        if (!waiting && entries) { waiting = this.atTail = true; chat.showTail(); }
+        await this.nextWake();
+        continue;
+      }
       if (entries !== read || hasOlder !== older) {
         read = entries; older = hasOlder;
         spot = entries ? promptSpot(entries, target, hasOlder) : { kind: "absent" };
       }
       if (spot.kind === "found") { chat.show(spot.id); return; }
-      if (spot.kind === "older") {
-        if (pages < this.pages) {
-          pages++;
-          const page = await chat.loadOlder();
-          if (page === "loaded") continue;
-          if (ended()) return;
-          // The chat already started its history over: entries it drew are looked at at once.
-          if (page === "superseded" && (chat.entries() !== read || chat.hasOlder() !== older)) continue;
-          // The chat starts over from its newest page, or a dropped page left the entries as they
-          // were: they are looked at again once the read out (if any) settles.
-          if (page === "restarting" || page === "superseded") { if (chat.reading()) await this.nextWake(); continue; }
-        }
-        tail();
-        return;
+      if (spot.kind === "older" && pages < this.pages) {
+        pages++;
+        // Paging moves the view off the tail (it keeps the rows in view): no longer waiting there.
+        waiting = this.atTail = false;
+        const page = await chat.loadOlder();
+        if (page === "loaded") continue;
+        if (ended()) return;
+        // The chat already started its history over: entries it drew are looked at at once.
+        if (page === "superseded" && (chat.entries() !== read || chat.hasOlder() !== older)) continue;
+        // The chat starts over from its newest page, or a dropped page left the entries as they
+        // were: they are looked at again once the read out (if any) settles.
+        if (page === "restarting" || page === "superseded") { if (chat.reading()) await this.nextWake(); continue; }
       }
-      // Only a read out may bring it.
-      if (!chat.reading()) { tail(); return; }
-      if (entries && !waiting) { waiting = this.atTail = true; chat.showTail(); }
-      await this.nextWake();
+      tail();
+      return;
     }
   }
 

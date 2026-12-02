@@ -397,6 +397,10 @@ class Detail {
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
+ /** When the newest live read of this chat that landed started (Date.now() as refreshChat began
+  *  it), 0 before one lands (a chat remembered from an earlier visit is not read): prompt
+  *  history's Open outlines a prompt only from a read that started after its completion. */
+ private chatReadFrom = 0;
  /** The drawn turns that could be a prompt history entry's (shownChat): none until a read of
   *  the chat has landed; judged in the context of every loaded entry. */
  shownTurns(entry: PromptLogListEntry): readonly string[] {
@@ -465,9 +469,9 @@ class Detail {
  /** The poll that owns the chat is reading its newest page now (Refresh, or a read that started
   *  over): the chat starts over from that page when it lands. */
  private get newestOwed(): boolean { return this.newestPoll === this.chatPoll; }
- /** The poll whose read is out, until it settles; null with none. Open on a finished prompt the
-  *  loaded transcript lacks waits for it (PromptSeeker): the chat as last read draws at once and
-  *  this read may bring the prompt. */
+ /** The poll whose read is out, until it settles; null with none. Open on a replied prompt waits
+  *  for it until a read that started after the prompt's completion lands (PromptSeeker,
+  *  chatReadFrom): the chat as last read draws at once and may lag the prompt log. */
  private chatReading: number | null = null;
  // A guest's last send that has not shown up in the transcript: until when it keeps the poll fast
  // (ChatModel.hasPendingSend and fastPollUntil, chatPoll.ts).
@@ -1170,9 +1174,11 @@ class Detail {
   *  choose it), glided to the prompt the row logged when the app sent it once it replied
   *  (PromptSeeker, outlineTarget), loading older pages as the up arrow does; a prompt still
   *  queued or working, typed in the terminal, or interrupted or gone, leaves the chat at its
-  *  tail, outlined nowhere. A prompt the transcript does not show (yet) leaves the chat at its
-  *  tail, where it is still looked for while the read out runs, however long, until the reader
-  *  scrolls away. A chat already shown is not read again for it, only scrolled; an agent without
+  *  tail, outlined nowhere. A replied one is looked for only once a read that started after its
+  *  completion landed: until then the chat waits at its tail, outlined nowhere, for the read out
+  *  (one is started when none is), however long, until the reader scrolls away; a prompt that
+  *  read and the pages behind it do not show, or show in two turns alike, leaves the chat at its
+  *  tail. A chat already read since is not read again for it, only scrolled; an agent without
   *  Chat stays on its terminal. */
  revealPrompt(prompt: LoggedPrompt): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
@@ -1191,6 +1197,8 @@ class Detail {
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
+   readFrom: () => this.chatReadFrom,
+   read: () => { if (this.chatReading === null) void this.refreshChat(generation); },
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
   }, prompt);
@@ -1635,6 +1643,7 @@ class Detail {
  }
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
+  this.chatReadFrom = 0;
   this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
@@ -1780,7 +1789,7 @@ class Detail {
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
  // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page lands.
  async refreshChat(generation: number, refusal: AnswerProblem | null = null) {
-  const epoch = this.chatEpoch, poll = ++this.chatPoll;
+  const epoch = this.chatEpoch, poll = ++this.chatPoll, startedAt = Date.now();
   if (this.chatRestart) this.newestPoll = poll;
   this.chatReading = poll;
   clearTimeout(this.refreshTimer);
@@ -1815,6 +1824,7 @@ class Detail {
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
    this.entries = live.entries; this.chat = page; this.chatFailed = false;
+   this.chatReadFrom = startedAt;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
    // Only a guest of a host older than guest answers is ever withheld an answerable question
    // (ChatView.swift:262-263).
