@@ -30,7 +30,7 @@ import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFor
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
-import { drawnStart, pendingCardShown, revealedAbove, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
+import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
@@ -323,6 +323,13 @@ const TOUCH_SCROLL_PX = 4;
 /** Stable rows under the first that the reader's place also notes (noteChatPlace): one of them
  *  still keeps the place when an older page rekeys the first (#835 review). */
 const PLACE_FALLBACKS = 3;
+/** The reader's place (#824, #825, #835, #852 reviews), as the chat last stood (noteChatPlace).
+ *  `session` and `history`: the session and the history (historyEpoch) it was noted in. `rows`:
+ *  the keys of the rows it is kept by and their tops less the view's top, the first reaching into
+ *  the view, then up to PLACE_FALLBACKS stable rows under it; a work group's also lists the keys
+ *  of the thoughts and steps it groups (`members`, drawChat's data-members, as a JSON array).
+ *  `end`: where the transcript's rows end, less the view's top (chatContentEnd). */
+interface ChatPlace { session: string | null; history: number; rows: { id: string; members: string | undefined; top: number }[]; end: number }
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
@@ -531,6 +538,12 @@ class Detail {
  unfoldedRelays = new Set<string>();
  transcript = el("div", "chat-transcript");
  chatScroll = el("div", "chat-scroll");
+ /** Blank space under the transcript (#852 review), in the chat's scroll after it, so chatResize
+  *  never sees it change: the offset that keeps the reader's place lies past the chat's end when
+  *  an older page draws above rows that do not fill the view, and the trail lends what it lacks
+  *  (keepChatPlace). It never reaches below the view's bottom (fitChatTrail). */
+ private readonly chatTrail = el("div", "chat-trail");
+ private chatTrailPx = 0;
  chatFollowing = true;
  chatResize: ResizeObserver | null = null;
  private promptLayoutWidth = 0;
@@ -1339,14 +1352,8 @@ class Detail {
  }
  /** The offset the app last gave the chat (scrollChat), as the chat took it; null before any. */
  private chatAuthored: number | null = null;
- /** The reader's place (#824, #825, #835 reviews), as the chat last stood (noteChatPlace); null
-  *  with no row to keep it by. `rows`: keys of rows it is kept by and their tops less the view's
-  *  top, the first reaching into the view, then up to PLACE_FALLBACKS stable rows under it: the
-  *  first still drawn keeps the place (keepChatPlace). `end`: the content's extent below the
-  *  view's top, which keeps it when none of them is drawn any more. `earlier`: the paging
-  *  control's extent (earlierExtent) when the chat stood in the region that fetches older pages
-  *  (TOP_SLOP, checkTop), else null. */
- private chatPlace: { rows: { id: string; top: number }[]; end: number; earlier: number | null } | null = null;
+ /** The reader's place (ChatPlace), as the chat last stood; null with no row to keep it by. */
+ private chatPlace: ChatPlace | null = null;
  /** The transcript's children chatResize watches (watchChatRows). */
  private readonly chatWatched = new Set<Element>();
  /** Where a touch on the chat went down (client point), for the direction it then moves in; null
@@ -1365,14 +1372,16 @@ class Detail {
  /** Notes the reader's place: the first row reaching into the view that keeps it, else the last
   *  one above it, and the stable rows under it. Its renderer tells which rows keep it (drawChat's
   *  data-anchor, by the row's kind; keys stay opaque): a day's mark, Earlier messages, the plan,
-  *  the working dots and the lines below the rows never do; a work group does while its key
-  *  lasts. The rows stack top to bottom, so the one reaching into the view is found by halving: a
-  *  handful of layout reads, however many rows are drawn. The browser's own scroll anchoring is
-  *  off on the chat (interaction.css): the app keeps the place itself (keepChatPlace). */
+  *  the working dots and the lines below the rows never do; a work group does by its key, else by
+  *  the thoughts and steps it groups (data-members). The rows stack top to bottom, so the one
+  *  reaching into the view is found by halving: a handful of layout reads, however many rows are
+  *  drawn. The browser's own scroll anchoring is off on the chat (interaction.css): the app keeps
+  *  the place itself (keepChatPlace). */
  private noteChatPlace() {
   if (this.mode !== "chat") return;
+  this.fitChatTrail();
   // The transcript holds only the page's own elements (placeRows), all HTML.
-  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>, s = this.chatScroll, viewTop = s.getBoundingClientRect().top;
+  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>, viewTop = this.chatScroll.getBoundingClientRect().top;
   let low = 0, high = rows.length;
   while (low < high) {
    const mid = (low + high) >> 1;
@@ -1385,48 +1394,76 @@ class Detail {
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
   this.chatPlace = {
-   rows: kept.map(row => ({ id: row.dataset.id!, top: row.getBoundingClientRect().top - viewTop })),
-   end: s.scrollHeight - s.scrollTop,
-   earlier: s.scrollTop <= TOP_SLOP ? this.earlierExtent() : null,
+   session: this.chat?.session_id ?? null, history: this.historyEpoch,
+   rows: kept.map(row => ({ id: row.dataset.id!, members: row.dataset.members, top: row.getBoundingClientRect().top - viewTop })),
+   end: this.chatContentEnd(viewTop),
   };
  }
- /** How far Earlier messages (the transcript's first child, placeRows) pushes the rows under it
-  *  down: its own box with its margins while shown, none while hidden (#835 review). */
- private earlierExtent(): number {
-  const e = this.earlier;
-  if (e.hidden) return 0;
-  const style = getComputedStyle(e), margin = (side: string) => parseFloat(style.getPropertyValue(`margin-${side}`)) || 0;
-  return e.getBoundingClientRect().height + margin("top") + margin("bottom");
+ /** Where the transcript's rows end (the bottom of its last child laid out) less `viewTop`: not
+  *  the chat's scroll height, which the transcript's least height (a view's worth, interaction.css)
+  *  and the trail (chatTrail) pad past its rows (#852 review). */
+ private chatContentEnd(viewTop: number): number {
+  for (let node = this.transcript.lastElementChild; node; node = node.previousElementSibling) {
+   if (node.getClientRects().length) return node.getBoundingClientRect().bottom - viewTop;
+  }
+  return 0;
  }
  /** Keeps the reader's place (#824 review): rows above the noted row that grew or shrank since,
-  *  in a redraw (a reply streamed, a card answered, an older page drawn above) or later (an image
-  *  loaded, markdown reflowed, a block unfolded, the view narrowed), would move what the reader
-  *  reads; the offset moves by as much instead, the app's own write (scrollChat), never the
-  *  reader's. The first of the place's rows still drawn keeps it, looked for among the
-  *  transcript's own rows: an older page extending the run of thoughts and steps at the top of
-  *  the view rekeys its work group, whose steps keep their own keys inside it (#835 review). With
-  *  none of them drawn, the content below the view's top keeps its extent. Not while the chat
-  *  follows its tail (followChat keeps it there) or a glide owns the offset (it reads its target
-  *  every frame). */
+  *  in a redraw (a reply streamed, a card answered, an older page drawn above, the paging control
+  *  loading, failing or going) or later (an image loaded, markdown reflowed, a block unfolded, the
+  *  view narrowed), would move what the reader reads; the offset moves by as much instead, the
+  *  app's own write (scrollChat), never the reader's. The place's rows keep it (placeRow); with
+  *  none of them drawn, where the rows end keeps its distance from the view's top, in the history
+  *  the place was noted in only: a Refresh draws the newest page anew, rows that tell nothing of
+  *  where the reader was. A transcript of another session (a session rollover, #852 review) keeps
+  *  nothing of the old one's place: the offset stays as it was. An offset past the chat's end
+  *  (rows that do not fill the view, an older page drawn above them) lengthens the trail by what
+  *  it lacks, so the place holds. Not while the chat follows its tail (followChat keeps it there)
+  *  or a glide owns the offset (it reads its target every frame). */
  private keepChatPlace() {
   const place = this.chatPlace, s = this.chatScroll;
   if (place === null || this.chatFollowing || this.chatGlide || this.mode !== "chat") return;
-  const viewTop = s.getBoundingClientRect().top;
-  let kept: { row: HTMLElement; top: number } | null = null;
-  for (const row of this.transcript.children as HTMLCollectionOf<HTMLElement>) {
+  if (place.session !== (this.chat?.session_id ?? null)) return;
+  const viewTop = s.getBoundingClientRect().top, kept = this.placeRow(place);
+  if (!kept && place.history !== this.historyEpoch) return;
+  const moved = kept ? kept.row.getBoundingClientRect().top - viewTop - kept.top : this.chatContentEnd(viewTop) - place.end;
+  if (Math.abs(moved) < 0.5) return;
+  const to = s.scrollTop + moved, lacks = to - (s.scrollHeight - s.clientHeight);
+  if (lacks > 0) this.setChatTrail(this.chatTrailPx + lacks);
+  this.scrollChat(to);
+ }
+ /** The drawn row that keeps `place`, and the top it was noted at: the first of the place's rows
+  *  still drawn, looked for among the transcript's own rows (a work group's steps keep their own
+  *  keys inside it, #835 review); else the work group now holding a thought or step of a noted
+  *  one. A group is keyed by its first thought or step, so an older page extending its run rekeys
+  *  it (#852 review). */
+ private placeRow(place: ChatPlace): { row: HTMLElement; top: number } | null {
+  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>;
+  for (const row of rows) {
    const noted = row.dataset.id ? place.rows.find(n => n.id === row.dataset.id) : undefined;
-   if (noted) { kept = { row, top: noted.top }; break; }
+   if (noted) return { row, top: noted.top };
   }
-  let moved = kept ? kept.row.getBoundingClientRect().top - viewTop - kept.top : s.scrollHeight - s.scrollTop - place.end;
-  // In the region that fetches older pages, the paging control loading, failing or going moves
-  // the rows with it (#825, #835 reviews), and one that changed alone is brought into view: its
-  // loading line or Retry is never left above the view, clickable wherever the fetch started.
-  if (place.earlier !== null) {
-   const grew = this.earlierExtent() - place.earlier, alone = Math.abs(grew) >= 0.5 && Math.abs(moved - grew) < 0.5;
-   moved -= grew;
-   if (alone && !this.earlier.hidden) moved = Math.min(moved, this.earlier.getBoundingClientRect().top - viewTop);
+  const groups = place.rows.flatMap(n => n.members ? [{ top: n.top, members: new Set<string>(JSON.parse(n.members) as string[]) }] : []);
+  if (!groups.length) return null;
+  for (const row of rows) {
+   if (!row.dataset.members) continue;
+   const members = JSON.parse(row.dataset.members) as string[];
+   const noted = groups.find(group => members.some(id => group.members.has(id)));
+   if (noted) return { row, top: noted.top };
   }
-  if (Math.abs(moved) >= 0.5) this.scrollChat(s.scrollTop + moved);
+  return null;
+ }
+ /** Sets the trail (chatTrail) to `px`, none below zero. */
+ private setChatTrail(px: number) {
+  this.chatTrailPx = Math.max(0, px);
+  this.chatTrail.style.height = this.chatTrailPx ? `${this.chatTrailPx}px` : "";
+ }
+ /** Gives back the trail below the view's bottom: as the reader scrolls up, or rows arrive under
+  *  the place (followChat), it never holds the chat open past the view. */
+ private fitChatTrail() {
+  if (!this.chatTrailPx) return;
+  const s = this.chatScroll, below = s.scrollHeight - s.scrollTop - s.clientHeight;
+  if (below >= 1) this.setChatTrail(this.chatTrailPx - below);
  }
  /** chatResize watches every child of the transcript, so a row resizing after it was drawn keeps
   *  the reader's place (keepChatPlace): the ones this draw added, not the ones it removed. */
@@ -1504,7 +1541,11 @@ class Detail {
   this.updateChatJump();
  }
  followChat() {
-  if (this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") this.scrollChat(this.chatScroll.scrollHeight);
+  if (this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") {
+   // Rows arriving under a trail fill it before the chat moves.
+   this.fitChatTrail();
+   this.scrollChat(this.chatScroll.scrollHeight);
+  }
   this.updateChatJump();
  }
  /** The chat jump button's tap (ChatView.swift:636-639), ChatScrollPosition.animateToLatest
@@ -1941,6 +1982,7 @@ class Detail {
  }
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
+  this.chatPlace = null; this.setChatTrail(0);
   this.chatLandedPoll = 0;
   this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
@@ -2024,7 +2066,7 @@ class Detail {
   this.chatFollowing = true;
   setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
-  this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
+  this.chatScroll.append(this.transcript, this.chatTrail); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap. A scroll the
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
   // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, the reader's place
@@ -2283,7 +2325,7 @@ class Detail {
   const start = drawnStart(rows, this.drawFrom);
   if (start === 0) return;
   this.chatFollowing = false;
-  this.drawFrom = revealedAbove(rows, rows.slice(start));
+  this.drawFrom = revealedFrom(rows, start);
   this.drawChat(false);
  }
  /** The next window of rows already loaded, else the page before the oldest loaded one (the up
@@ -2388,6 +2430,11 @@ class Detail {
    e.replaceChildren(Object.assign(button("Earlier messages", () => { void this.loadEarlier(this.generation); }), { className: "button-plain button-compact" }));
    e.removeAttribute("role");
   } else e.replaceChildren();
+  // Loading, failing or offering in the region that fetches older pages (TOP_SLOP, checkTop), the
+  // control shows whole (#859): the chat goes to its top, which the control heads (placeRows),
+  // whatever the margins of the rows under it collapse with its own. Not while the chat follows
+  // its tail or a glide owns the offset.
+  if (state !== "idle" && this.mode === "chat" && !this.chatFollowing && !this.chatGlide && this.chatScroll.scrollTop <= TOP_SLOP) this.scrollChat(0);
  }
  /** Find closed: Find drew every loaded row, so the window now starts no lower than the row on
   *  screen, which stays where it is (drawChat keeps the reader's place). */
@@ -2527,8 +2574,10 @@ class Detail {
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key
    // (#835 review): a message, a suggestion, its mark keep their key whatever loads above them; a
    // work group is keyed by its first thought or step, which an older page extending the run
-   // replaces; a day's mark goes with the earliest prompt of its day, so it keeps none.
+   // replaces, so it also carries the keys of all of them (#852 review); a day's mark goes with
+   // the earliest prompt of its day, so it keeps none.
    if (row.kind !== "day") node.dataset.anchor = row.kind === "work" ? "loose" : "stable";
+   if (row.kind === "work") node.dataset.members = JSON.stringify(row.members);
    disclosures(node).forEach((d, i) => { d.open = opened.has(disclosureKey(d, row.id, i)); });
    return node;
   });

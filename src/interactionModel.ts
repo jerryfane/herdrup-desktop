@@ -243,6 +243,10 @@ export function remainingDraft(current: string, sent: string): string {
 }
 export interface WorkRow {
  kind: "work"; id: string; thoughts: string[]; steps: Entry[];
+ /** The keys of every thought and step it groups, oldest first: its own key is the first's, so
+  *  an older page extending its run rekeys it, and these tell it is the same group (interaction.ts
+  *  keepChatPlace, #852 review). */
+ members: string[];
  startMs: number; endMs: number; live: boolean;
  /** When a closed work group stays live because of an active background command matched by the
   *  current working snapshot, names only that matched step so historical steps left marked
@@ -340,7 +344,8 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
  };
  for (const entry of entries) {
   if (entry.kind === "thinking" || entry.kind === "step") {
-   work ??= { kind: "work", id: entry.id, thoughts: [], steps: [], startMs: entry.ts_ms, endMs: entry.ts_ms, live: false };
+   work ??= { kind: "work", id: entry.id, thoughts: [], steps: [], members: [], startMs: entry.ts_ms, endMs: entry.ts_ms, live: false };
+   work.members.push(entry.id);
    work.endMs = Math.max(work.endMs, entry.ts_ms);
    if (entry.kind === "thinking") { const text = (entry.text ?? "").trim(); if (text) work.thoughts.push(text); }
    else work.steps.push(entry);
