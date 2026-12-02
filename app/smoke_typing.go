@@ -11,7 +11,8 @@ import (
 // Exercise the production xterm input/SSH/echo path in the native webview.
 // Events are programmatically dispatched; this is not a physical keyboard test.
 func smokeTyping(win *mygo.Window, capture string) error {
-	value, err := win.Page().Eval(`return await (async () => {
+	// An expression, as smokeGuestInvite's: a statement is a "Script error." in WebKit's page.
+	value, err := win.Page().Eval(`(async () => {
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const until = async (read, label) => {
     const end = performance.now() + 10000;
