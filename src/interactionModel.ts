@@ -250,10 +250,6 @@ export interface WorkRow {
  activeStepIds?: string[];
 }
 export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number };
-const DAY_ROW = "day:";
-/** A day's mark's key: it goes with the earliest prompt of its day, so it does not survive an
- *  older page holding more of that day (#825 review); the reader's place is never kept by one. */
-export function isDayRowID(id: string): boolean { return id.startsWith(DAY_ROW); }
 
 /** ChatDay.needsSeparator (herdrup 9845ecf ChatView.swift 1948-1955): before the first prompt,
  *  a prompt on a new local day, or one an hour or more after the previous prompt. */
@@ -355,7 +351,7 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
   close(entry.ts_ms);
   if (TURN_START_KINDS.has(entry.kind)) plan = null;
   if (entry.kind === "user" && entry.ts_ms > 0) {
-   if (needsDaySeparator(previousPrompt, entry.ts_ms)) rows.push({ kind: "day", id: `${DAY_ROW}${entry.id}`, ms: entry.ts_ms });
+   if (needsDaySeparator(previousPrompt, entry.ts_ms)) rows.push({ kind: "day", id: `day:${entry.id}`, ms: entry.ts_ms });
    previousPrompt = entry.ts_ms;
   }
   if (entry.kind === "turn_end" && entry.status === "done") continue;

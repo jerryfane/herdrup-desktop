@@ -37,11 +37,18 @@ export function slidWindow(rows: readonly WindowRow[], from: string | null, foll
  return windowStarting(rows, rows.length - RENDER_WINDOW);
 }
 
-/** The window after revealing RENDER_WINDOW more rows above `top` (the row on top before older
- *  rows merged above it, if any): null when `top` is gone. */
-export function revealedAbove(rows: readonly WindowRow[], top: string | null): string | null {
- const index = top === null ? -1 : rows.findIndex(row => row.id === top);
- return index < 0 ? null : windowStarting(rows, index - RENDER_WINDOW);
+/** The window after revealing RENDER_WINDOW more rows above the drawn ones (`drawn`, top first,
+ *  as drawn before older rows merged above them, if any): above the first of them still loaded.
+ *  A merge can take the top's key away (#835 review): a work group is keyed by its first thought
+ *  or step, so older ones extending its run rekey it, and a day's mark goes with the earliest
+ *  prompt of its day (it is never the top here). Null when none of them is loaded. */
+export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
+ const index = new Map(rows.map((row, i) => [row.id, i]));
+ for (const row of drawn) {
+  const at = row.kind === "day" ? undefined : index.get(row.id);
+  if (at !== undefined) return windowStarting(rows, at - RENDER_WINDOW);
+ }
+ return null;
 }
 
 /** Whether the pending question shows as its own card: unless its transcript row is drawn (a row
