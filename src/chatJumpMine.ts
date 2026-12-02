@@ -6,11 +6,25 @@
 import type { PromptLogAuthor, PromptLogListEntry } from "./mygo";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
-/** A prompt the owner sent: a user turn that is not a guest's and, where the host marks the
- *  owner's app turns (`hostMarksOwner`, AgentView.transcriptOwnerOrigin), is marked
- *  `origin: "mine"`; elsewhere any not marked `origin: "other"`. */
+/** A prompt the owner sent: a user turn that is not a guest's and whose origin ownerOriginMayBe
+ *  allows, strictly where the host marks the owner's app turns (`hostMarksOwner`,
+ *  AgentView.transcriptOwnerOrigin). */
 export function isMine(entry: Entry, hostMarksOwner: boolean): boolean {
-  return entry.kind === "user" && entry.author !== "guest" && (hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
+  return entry.kind === "user" && entry.author !== "guest" && ownerOriginMayBe(entry.origin, hostMarksOwner);
+}
+
+/** The owner-origin rule Jump, Open and auto-read share. `strict`: only a turn herdr marks
+ *  `origin: "mine"`, which herdr guarantees only for the owner's brokered app sends on a host
+ *  that marks them (strictOwnerOrigin). Otherwise any turn not marked `origin: "other"`: an
+ *  owner's app send never is (#808), and text typed into the pane is unmarked. */
+function ownerOriginMayBe(origin: Entry["origin"], strict: boolean): boolean {
+  return strict ? origin === "mine" : origin !== "other";
+}
+
+/** Whether a logged prompt's turn must carry the "mine" mark: an app send (via "chat") on a host
+ *  that marks the owner's app turns. A prompt typed in the terminal is unmarked there too. */
+function strictOwnerOrigin(prompt: Pick<LoggedPrompt, "via">, hostMarksOwner: boolean): boolean {
+  return hostMarksOwner && prompt.via === "chat";
 }
 
 /** The owner's prompt closest above the view's top edge: the last of `rows` (in transcript
@@ -56,7 +70,7 @@ const BOUNDS = Symbol("outline bounds");
 export function outlineTarget(prompt: LoggedPrompt, hostMarksOwner: boolean): OutlineTarget | null {
   if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
   const bounds = promptBounds(prompt);
-  return bounds.text ? { [BOUNDS]: { bounds, hostMarksOwner } } : null;
+  return bounds.text ? { [BOUNDS]: { bounds, hostMarksOwner: strictOwnerOrigin(prompt, hostMarksOwner) } } : null;
 }
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
@@ -98,13 +112,14 @@ export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<bo
  *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
  *  draws its turn (interaction.ts shownChat), and only when no alike entry could own that turn
  *  instead (promptLogModel DrawnEvidence). Where the host marks the owner's app turns
- *  (`hostMarksOwner`), an owner's prompt owns only a turn marked "mine" (originMayBe). */
+ *  (`hostMarksOwner`), an owner's app send owns only a turn marked "mine", and an owner's
+ *  terminal prompt any turn not marked "other" (originMayBe, strictOwnerOrigin). */
 export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>, hostMarksOwner: boolean): string[] {
   const preview = prompt.reply ?? "";
   if (!preview) return [];
   const bounds = promptBounds(prompt);
   return turnsOf(entries, bounds).turns
-    .filter(({ start, last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview) && (!hostMarksOwner || originMayBe(bounds.author, true, start)))
+    .filter(({ start, last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview) && (!hostMarksOwner || originMayBe(bounds.author, strictOwnerOrigin(prompt, true), start)))
     .map(({ start }) => start.id);
 }
 
@@ -198,11 +213,10 @@ function promptBounds(prompt: LoggedPrompt): PromptBounds {
 }
 
 /** Whether a turn's origin allows it to be a prompt `author` sent. A guest's prompt, which herdr
- *  brokers for the guest and marks `origin: "other"`, may carry any. An owner's app send is a
- *  turn marked "mine" where the host marks them (`hostMarksOwner`, OutlineTarget's); elsewhere
- *  any turn not marked "other", which an owner's app send never is (#808). */
-function originMayBe(author: PromptLogAuthor, hostMarksOwner: boolean, entry: Entry): boolean {
-  return author === "guest" || (hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
+ *  brokers for the guest and marks `origin: "other"`, may carry any. An owner's follows
+ *  ownerOriginMayBe (`strict`: strictOwnerOrigin, OutlineTarget's for Open). */
+function originMayBe(author: PromptLogAuthor, strict: boolean, entry: Entry): boolean {
+  return author === "guest" || ownerOriginMayBe(entry.origin, strict);
 }
 
 /** Whether a transcript entry could be the user entry a logged prompt logged: a stamped prompt

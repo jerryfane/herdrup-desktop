@@ -824,6 +824,15 @@ test("auto-read on a host that marks the owner's turns takes an owner's prompt's
   expect(drawnTurns(unmarked, prompt, drawn, false)).toEqual(["u"]);
 });
 
+test("auto-read on a host that marks the owner's turns still takes a terminal prompt's unmarked turn, never one marked other", () => {
+  const replied = [said("r", T + 1_000, "done", "reply")];
+  const unmarked = [said("u", T + 500, "hi"), ...replied], other = [{ ...said("u", T + 500, "hi"), origin: "other" } as Entry, ...replied];
+  const drawn = new Set(["u", "r"]);
+  expect(drawnTurns(unmarked, typed("hi"), drawn, true)).toEqual(["u"]);
+  expect(drawnTurns(unmarked, logged("hi"), drawn, true)).toEqual([]);
+  expect(drawnTurns(other, typed("hi"), drawn, true)).toEqual([]);
+});
+
 test("a loaded reply above the drawn window shows once the window reveals it", () => {
   const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All green.", "reply"), said("next", T + 90_000, "now lint")];
   const prompt = done("run the tests", "All green.");
