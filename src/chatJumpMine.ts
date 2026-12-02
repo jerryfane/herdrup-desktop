@@ -45,20 +45,14 @@ const BOUNDS = Symbol("outline bounds");
  *  queued or working one has no completion yet: its send may still be lost (dropped by the
  *  agent), and a later turn with its words be another send. A prompt typed in the terminal,
  *  which herdr logs on detecting it with no tie to one transcript turn, and an interrupted
- *  (stopped) or gone one, whose turn has no recorded end, are not outlined either. Each opens the
- *  chat at its tail, searching nothing. */
-export function outlineTarget(prompt: OpenedPrompt): OutlineTarget | null {
-  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply || prompt.earlierReplied === null) return null;
-  const bounds = promptBounds(prompt, prompt.earlierReplied);
+ *  (stopped) or gone one, whose turn has no recorded end, are not outlined either, nor one with
+ *  an indistinguishable twin (OpenedPrompt.twinned). Each opens the chat at its tail, searching
+ *  nothing. */
+export function outlineTarget(prompt: LoggedPrompt & { twinned: boolean }): OutlineTarget | null {
+  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply || prompt.twinned) return null;
+  const bounds = promptBounds(prompt);
   return bounds.text ? { [BOUNDS]: bounds } : null;
 }
-
-/** How far a turn's final reply may be stamped after its prompt's recorded completion and still
- *  be its (promptSpot). Both stamps come from the herdr host (the transcript's stamp from the
- *  agent it runs, replied_unix_ms from herdr as it sees the turn end), so no desktop clock is
- *  involved; herdr records the completion once the final reply is written, so this covers only
- *  the transcript stamping that reply a moment after herdr saw the turn end. */
-export const REPLY_STAMP_SLACK_MS = 2_000;
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
  *  `preview` (PromptLogListEntry.reply, never empty here): an earlier reply of the turn is not
@@ -77,12 +71,11 @@ export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { k
  *  it by: its state, its recorded completion (a finished prompt's turn started by it) and herdr's
  *  preview of its turn's reply. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author" | "state" | "replied_unix_ms" | "reply">;
-/** A logged prompt as Open hands it, with what the prompt log tells of the same agent's earlier
- *  logged prompts that could have the same words (promptLogModel earlierReplied): the latest
- *  completion recorded among them (0 with none), or null where the log as read may not hold them
- *  all, or one of them has no completion recorded. A turn whose final reply was stamped by then
- *  is one of theirs, never this prompt's (promptSpot). */
-export type OpenedPrompt = LoggedPrompt & { earlierReplied: number | null };
+/** A logged prompt as Open hands it, with whether the prompt log may hold an indistinguishable
+ *  twin of it (promptLogModel twinnedReading, a promise while older log pages are read): owner
+ *  2026-12-02, identical twins never get an outline, as no stamp tells which turn is whose (a
+ *  rewound branch may keep only the twin's). */
+export type OpenedPrompt = LoggedPrompt & { twinned: boolean | Promise<boolean> };
 
 /** The turns the chat draws that could be a logged prompt's, by the id of the entry that starts
  *  each, for marking its reply read unasked. The transcript carries no prompt log id, and the log
@@ -178,11 +171,10 @@ export function maySayTheSame(a: Pick<LoggedPrompt, "text" | "text_truncated">, 
  *  its user entry may have (earliestTurnStart), the latest (its recorded completion, once
  *  finished), its text with whitespace runs collapsed ("" when none is logged yet), the author
  *  it can't be, and herdr's preview of its turn's reply ("" with none). */
-interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; other: string; reply: string; earlierReplied: number }
+interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; other: string; reply: string }
 
-/** `earlierReplied`: OpenedPrompt's, for Open; auto-read weighs alike entries itself (0). */
-function promptBounds(prompt: LoggedPrompt, earlierReplied = 0): PromptBounds {
-  return { earlierReplied,
+function promptBounds(prompt: LoggedPrompt): PromptBounds {
+  return {
     created: prompt.created_unix_ms, from: earliestTurnStart(prompt), completed: prompt.replied_unix_ms ?? Infinity,
     text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated,
     other: prompt.author === "guest" ? "owner" : "guest", reply: prompt.reply ?? "",
@@ -210,11 +202,9 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  while the agent worked: the earlier lands inside the later one's window, and a transcript
  *  lagging the log may hold the earlier alone), is never taken by position or by being the only
  *  one (owner 2026-12-02: never a wrong outline), only by the reply: the one turn whose last
- *  loaded reply, final, has the prompt's reply preview and was stamped after every earlier
- *  logged send with the same words had completed (OpenedPrompt.earlierReplied: a reply stamped
- *  by then is one of theirs, as when a rewound branch drops this prompt's turn and keeps an
- *  earlier twin's) and by the prompt's own completion (REPLY_STAMP_SLACK_MS), and no other's is
- *  ("found"); else "unsure" (a progress row last, another reply, two alike). Unstamped entries
+ *  loaded reply, final, has the prompt's reply preview, and no other's is ("found"); else
+ *  "unsure" (a progress row last, another reply, two alike). A twin with the same preview never
+ *  gets here (OpenedPrompt.twinned). Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
@@ -223,7 +213,7 @@ export function promptSpot(entries: readonly Entry[], target: OutlineTarget, has
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
   if (!turns.length) return { kind: "absent" };
-  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply) && last.ts_ms > bounds.earlierReplied && last.ts_ms <= bounds.completed + REPLY_STAMP_SLACK_MS);
+  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply));
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
 }
 
@@ -310,7 +300,10 @@ export class PromptSeeker {
   private async find(search: number, chat: PromptChat, prompt: OpenedPrompt, pressed: number): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
     await chat.prepare();
-    const target = outlineTarget(prompt);
+    // The twin verdict may wait on older log pages; a search ended meanwhile moves nothing.
+    const twinned = await Promise.resolve(prompt.twinned).catch(() => true);
+    if (ended()) return;
+    const target = outlineTarget({ ...prompt, twinned });
     if (!target) { if (!ended()) chat.showTail(); return; }
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };

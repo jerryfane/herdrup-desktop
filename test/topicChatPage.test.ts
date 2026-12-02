@@ -500,7 +500,7 @@ test("an older page that expires while Refresh reads leaves Refresh to drop the 
 /** A prompt history row sent from the app that replied (chatJumpMine OpenedPrompt), sent a
  *  second before `now`, no earlier send with its words. */
 function repliedRow(text: string, replyText: string, now: number) {
- return { text, created_unix_ms: now - 1_000, via: "chat", author: "owner", state: "replied", replied_unix_ms: now, reply: replyText, earlierReplied: 0 } as const;
+ return { text, created_unix_ms: now - 1_000, via: "chat", author: "owner", state: "replied", replied_unix_ms: now, reply: replyText, twinned: false } as const;
 }
 /** Lays out every row drawn from now on: row u1 at 1200 px in the chat's 3000 px of content, the
  *  rest at its top, in a 600 px view, scrolled to the end. Open's outline glides u1 to 1188 (the

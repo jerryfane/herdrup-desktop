@@ -358,29 +358,50 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
   return Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all }));
 }
 
-/** What Open hands for entry (chatJumpMine OpenedPrompt.earlierReplied), from its machine's log
- *  as read (batch): the latest completion recorded for the same agent's (same terminal, else
- *  pane) earlier logged prompts that may have its words (maySayTheSame), of any origin, 0 with
- *  none; null where one of them has no completion recorded (queued, working, stopped, gone: its
- *  turn has no known end), or the log as read may not hold them all. An agent works its prompts
- *  in the order they come, so one of its prompts that completed by entry's send bounds the
- *  search: every prompt sent before that one completed before it too, and the log, read from its
- *  newest, holds every row after it. Without such a row the log must be read to its oldest
- *  (batch.older ""). Prompts sent in the same millisecond as entry count as earlier. */
-export function earlierReplied(batch: PromptLogBatch | undefined, entry: PromptLogListEntry): number | null {
-  if (!batch) return null;
-  const earlier = batch.entries.filter(row => row.id !== entry.id && row.created_unix_ms <= entry.created_unix_ms
-    && (entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id));
-  let bound = -Infinity;
-  for (const row of earlier) if (row.replied_unix_ms !== undefined && row.replied_unix_ms <= entry.created_unix_ms) bound = Math.max(bound, row.created_unix_ms);
-  if (bound === -Infinity && batch.older !== "") return null;
-  let latest = 0;
-  for (const row of earlier) {
-    if (row.created_unix_ms <= bound || !maySayTheSame(row, entry)) continue;
-    if (row.replied_unix_ms === undefined) return null;
-    latest = Math.max(latest, row.replied_unix_ms);
+/** Whether Open must leave entry unoutlined for a twin (chatJumpMine OpenedPrompt.twinned), from
+ *  the same machine's log rows read from its newest (`entries`, `older` the cursor of the page
+ *  older than them, "" at the log's end): true where the log holds another prompt of the same
+ *  agent (same terminal, else pane), of any origin and state, that may have its words
+ *  (maySayTheSame) and whose reply preview is entry's or unknown (none recorded, not replied): no
+ *  stamp tells such a twin's turn from entry's (owner 2026-12-02: identical twins never get an
+ *  outline). A twin replied with another preview stays apart: the preview tells their turns
+ *  apart. Every later row is read (newest first). Earlier rows are checked back to the anchor:
+ *  the newest same-agent row sent before entry whose completion was recorded before entry's
+ *  send. One agent takes its input in order, so whatever was sent before the anchor ran (or was
+ *  dropped) before the anchor completed, before entry was sent: its turn can't start in entry's
+ *  send..completion window. A restart drops the old process's pending input (those rows go Gone,
+ *  #629), so it brings no later turn either. Rows past the anchor are not twin evidence and need
+ *  no check. With no anchor read and older pages left, "unbounded": read older pages and ask
+ *  again (twinnedReading); at the log's end no older row exists. */
+export function twinned(entries: readonly PromptLogListEntry[], older: string, entry: PromptLogListEntry): boolean | "unbounded" {
+  const agent = (row: PromptLogListEntry) => entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id;
+  const twin = (row: PromptLogListEntry) => maySayTheSame(row, entry) && (row.state !== "replied" || !row.reply || row.reply === entry.reply);
+  const rows = entries.filter(row => row.id !== entry.id && agent(row));
+  let anchor: PromptLogListEntry | null = null;
+  for (const row of rows) if (row.created_unix_ms < entry.created_unix_ms && row.replied_unix_ms !== undefined && row.replied_unix_ms < entry.created_unix_ms && (!anchor || row.created_unix_ms > anchor.created_unix_ms)) anchor = row;
+  // A row sent in the anchor's millisecond may have been taken after it.
+  if (rows.some(row => row !== anchor && (!anchor || row.created_unix_ms >= anchor.created_unix_ms) && twin(row))) return true;
+  return !anchor && older !== "" ? "unbounded" : false;
+}
+
+/** twinned over the log read so far (batch), reading older pages (`read`, by cursor) while it is
+ *  unbounded, up to AUTO_PAGES pages in all: true when the limit is reached first, when a page
+ *  fails or answers an error, and with no batch (nothing read: anything may be a twin). */
+export async function twinnedReading(batch: PromptLogBatch | undefined, entry: PromptLogListEntry, read: (before: string) => Promise<PromptLogPage>): Promise<boolean> {
+  if (!batch) return true;
+  const entries = [...batch.entries], seen = new Set(entries.map(row => row.id));
+  let older = batch.older;
+  for (let pages = batch.pages; ; pages++) {
+    const verdict = twinned(entries, older, entry);
+    if (verdict !== "unbounded") return verdict;
+    if (pages >= AUTO_PAGES) return true;
+    let page: PromptLogPage;
+    try { page = await read(older); }
+    catch { return true; }
+    if (page.error || page.missingFeature) return true;
+    for (const row of page.entries ?? []) if (!seen.has(row.id)) { seen.add(row.id); entries.push(row); }
+    older = page.nextBeforeID ?? "";
   }
-  return latest;
 }
 
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */

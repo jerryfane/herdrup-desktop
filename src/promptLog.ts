@@ -16,7 +16,7 @@ import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
 import { tooltip } from "./tooltip";
-import { badgeText, canMarkRead, displayPrompt, earlierReplied, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, twinnedReading, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { OpenedPrompt } from "./chatJumpMine";
 import { placeFloating, tokenPx } from "./menu";
@@ -322,7 +322,8 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
     const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
     // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
     const shown = autoRead.open(shownChat(), scope, item, withMarks(batches, marks).values(), agents);
-    openAgent(target, { ...entry, earlierReplied: earlierReplied(batches.get(machine.alias), entry) });
+    const batch = batches.get(machine.alias), read = scope;
+    openAgent(target, { ...entry, twinned: twinnedReading(batch, entry, before => Desk.promptLog(read.machineID, read.session, machine.alias, batch?.guests ?? includeGuestPrompts(), before)) });
     if (shown.length) void markRead(shown, true);
   }), `open:${item.key}`) : el("div", "prompt-log-open");
   const face = el("div", "avatar prompt-log-avatar");

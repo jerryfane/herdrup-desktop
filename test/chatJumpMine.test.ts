@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, REPLY_STAMP_SLACK_MS, replyPreview, type LoggedPrompt, type OlderPage, type OpenedPrompt, type PromptChat } from "../src/chatJumpMine";
+import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type OpenedPrompt, type PromptChat } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -30,12 +30,12 @@ const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Rec
 // A prompt sent from the app that replied: its completion, by default hours after any turn here,
 // herdr's preview of its turn's reply, "done" by default, and no earlier send with its words.
 const logged = (text: string | undefined, extra: Partial<OpenedPrompt> = {}): OpenedPrompt =>
-  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, reply: "done", earlierReplied: 0, ...extra });
+  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, reply: "done", twinned: false, ...extra });
 const typed = (text: string | undefined, extra: Partial<OpenedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
 /** Sent from the app, no completion recorded yet. */
 const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
 /** promptSpot on the target Open outlines the prompt at. */
-const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
+const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget({ ...prompt, twinned: false })!, hasOlder);
 
 test("Open outlines only a prompt sent from the app that replied with its completion and reply preview recorded", () => {
   const replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
@@ -429,36 +429,45 @@ test("a cold Open is served by the opened page's first read: no second read is a
   expect([chat.shown, chat.asks]).toEqual([["q"], 0]);
 });
 
-// Two "Say Done." sends queued while the agent worked, both answered "Done.": the earlier
-// completed at T + 20_000, the one opened (sent at T) at T + 40_000.
-const twin = (extra: Partial<OpenedPrompt> = {}) => logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000, earlierReplied: T + 20_000, ...extra });
+// Two "Say Done." sends queued while the agent worked: the earlier completed at T + 20_000, the
+// one opened (sent at T) at T + 40_000.
+const twin = (extra: Partial<OpenedPrompt> = {}) => logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000, ...extra });
 const previous = [said("previous", T + 2_000, "Say Done."), said("pr", T + 19_000, "Done.", "reply")];
 
-test("a rewound branch that keeps only the earlier identical send's turn outlines nothing", async () => {
+test("reviewer rewind probe: same-preview twins with the requested turn missing outline nothing", async () => {
   const seeker = new PromptSeeker(10);
-  // Rewound after the first reply onto another branch: herdr serves that branch alone (the old
-  // cursor expired), its newest page without the opened prompt's turn.
-  const branch = [...previous, said("b", T + 60_000, "try another way"), said("br", T + 70_000, "Done.", "reply")];
-  const chat = lagging([said("r", T - 5_000, "done", "reply")]);
-  const looked = chat.looked(), seeking = seeker.seek(chat, twin());
-  await looked;
-  chat.land(branch);
-  seeker.readSettled(); await seeking;
-  expect([chat.shown, chat.tails]).toEqual([[], 1]);
-  // Without the log's word on earlier sends, even the opened prompt's own turn is not outlined.
-  expect(outlineTarget(twin({ earlierReplied: null }))).toBeNull();
+  // Rewound after the first reply onto another branch: herdr serves that branch alone, without
+  // the opened prompt's turn; the earlier twin's reply is even stamped late. The log holds the
+  // twin, so Open shows the tail and looks at nothing.
+  const branch = [said("previous", T + 2_000, "Say Done."), said("pr", T + 39_000, "Done.", "reply"), said("b", T + 60_000, "try another way")];
+  const chat = new FakeChat(branch);
+  await seeker.seek(chat, twin({ twinned: true }));
+  expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 1, 0]);
+  // Without the twin known, the same branch would outline the twin's turn: what the check prevents.
+  expect(spot(branch, twin(), false)).toEqual({ kind: "found", id: "previous" });
+  expect(outlineTarget({ ...twin(), twinned: true })).toBeNull();
 });
 
-test("identical twins both loaded: the later is outlined only by a final reply after the earlier completed and by its own completion", () => {
+test("Open waits for the log's twin verdict, read from older pages, before it outlines", async () => {
+  for (const verdict of [true, false]) {
+    const seeker = new PromptSeeker(10), told = Promise.withResolvers<boolean>();
+    const wanted = [said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")];
+    const chat = new FakeChat(wanted);
+    const seeking = seeker.seek(chat, twin({ twinned: told.promise }));
+    await ticks(5);
+    expect(chat.shown).toEqual([]);
+    told.resolve(verdict);
+    await seeking;
+    expect(chat.shown).toEqual(verdict ? [] : ["w"]);
+  }
+});
+
+test("different-preview twins: the requested turn missing outlines nothing; both present outlines the requested", () => {
+  const other = [said("previous", T + 2_000, "Say Done."), said("pr", T + 19_000, "Finished.", "reply")];
+  expect(spot(other, twin(), false)).toEqual({ kind: "unsure" });
   const wanted = [said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")];
-  expect(spot([...previous, ...wanted], twin(), false)).toEqual({ kind: "found", id: "w" });
-  // Its reply stamped past its completion and the slack: nothing is its.
-  const late = [said("w", T + 21_000, "Say Done."), said("wr", T + 40_000 + REPLY_STAMP_SLACK_MS + 1, "Done.", "reply")];
-  expect(spot([...previous, ...late], twin(), false)).toEqual({ kind: "unsure" });
-  expect(spot([said("w", T + 21_000, "Say Done."), said("wr", T + 40_000 + REPLY_STAMP_SLACK_MS, "Done.", "reply")], twin(), false)).toEqual({ kind: "found", id: "w" });
-  // The earlier's reply stamped after its own recorded completion: both pass, neither is told.
-  const jittered = [said("previous", T + 2_000, "Say Done."), said("pr", T + 20_001, "Done.", "reply")];
-  expect(spot([...jittered, ...wanted], twin(), false)).toEqual({ kind: "unsure" });
+  expect(spot([...other, ...wanted], twin(), false)).toEqual({ kind: "found", id: "w" });
+  expect(spot([...other, ...wanted], twin({ reply: "Finished.", created_unix_ms: T - 1_000, replied_unix_ms: T + 20_000 }), false)).toEqual({ kind: "found", id: "previous" });
 });
 
 test("a later Open ends an earlier one still loading an older page", async () => {
