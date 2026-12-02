@@ -47,12 +47,17 @@ export function revealedFrom(rows: readonly WindowRow[], start: number): string 
  *  revealing RENDER_WINDOW more rows above the first of them still loaded. A merge can take the
  *  top's key away (#835 review): a work group is keyed by its first thought or step, so older ones
  *  extending its run rekey it, and a day's mark goes with the earliest prompt of its day (it is
- *  never the top here). Merged rows keep their order, so the first loaded row among the drawn
- *  ones is the first drawn one still loaded. Null when none of them is loaded. */
+ *  never the top here). The first drawn row still loaded, in the order drawn before, is looked up:
+ *  not the first loaded row among the drawn ones, as a row the merge moved (a suggestion that now
+ *  goes with an older prompt) would reveal above rows that were never on top. Null when none of
+ *  them is loaded. */
 export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
- const keys = new Set(drawn.flatMap(row => row.kind === "day" ? [] : [row.id]));
- const at = rows.findIndex(row => row.kind !== "day" && keys.has(row.id));
- return at < 0 ? null : windowStarting(rows, at - RENDER_WINDOW);
+ const index = new Map(rows.flatMap((row, i) => row.kind === "day" ? [] : [[row.id, i] as const]));
+ for (const row of drawn) {
+  const at = row.kind === "day" ? undefined : index.get(row.id);
+  if (at !== undefined) return windowStarting(rows, at - RENDER_WINDOW);
+ }
+ return null;
 }
 
 /** Whether the pending question shows as its own card: unless its transcript row is drawn (a row

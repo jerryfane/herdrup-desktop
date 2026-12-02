@@ -852,29 +852,6 @@ test("an older page that rekeys the work group topping the view keeps the reply 
  }
 });
 
-// #852 review P1: an older page extending the run of thoughts and steps that ends the chat rekeys
-// its work group (a group is keyed by its first entry), so no row the place noted is drawn by its
-// key. The group carries the keys of all its thoughts and steps (data-members), the place's rows'
-// too, by which keepChatPlace finds it again. State only: where the group lands is checked in
-// Chromium and WebKit (open-anchor.mjs rekey-short, trail-tail, trail-up).
-test("a work group carries the keys of all its thoughts and steps, the earlier ones too once an older page rekeys it", async () => {
- const older = Promise.withResolvers<string>(), session = "s852-work-alone";
- const thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
- const step = { kind: "step", id: "k4", ts_ms: NOON - 4_800, tool: "run_command", intent: "Run command", detail: "bun test", status: "done" };
- emit("state:changed", { phase: "idle" });
- await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
-  if (before === "b1") return older.promise;
-  return topicPage({ session_id: session, before: "b1", entries: [thought("k2", NOON - 5_000), thought("k3", NOON - 4_900), step] });
- }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
- const group = () => inboxTranscript().children.find(n => n.className.includes("chat-work"))!;
- try {
-  expect([group().dataset.id, JSON.parse(group().dataset.members!)]).toEqual(["k2", ["k2", "k3", "k4"]]);
-  older.resolve(topicPage({ session_id: session, before: "", entries: [ownerPrompt("u1", "earlier", { ts_ms: NOON - 10_000 }), thought("k1", NOON - 9_000)] }));
-  await settle();
-  expect([group().dataset.id, JSON.parse(group().dataset.members!)]).toEqual(["k1", ["k1", "k2", "k3", "k4"]]);
- } finally { page.closeInteraction(); }
-});
-
 // #852 review P1: a page of another session (a rollover) replaces the transcript. None of the old
 // session's place applies to its rows: the app writes no offset, the reader's stays. State only:
 // the rows' geometry is checked in Chromium and WebKit (open-anchor.mjs rollover).
