@@ -1476,12 +1476,12 @@ class Detail {
   if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
   if (at < 0) { this.chatPlace = null; return; }
   // A work group in the view or under its top is also told by its place among the rows that keep
-  // one, counted from the end, and the last of them: an older page that rekeys it changes only the
-  // rows above it (groupByCount).
+  // one, counted from the end, and the chat's last entry: an older page that rekeys it changes only
+  // the rows above it, while nothing merged after it (groupByCount).
   let group: GroupMark | null = null;
   if (at >= low && rows[at]!.dataset.anchor === "loose") {
-   group = { count: 0, last: null };
-   for (let i = at; i < rows.length; i++) if (rows[i]!.dataset.anchor) { group.count++; if (i > at) group.last = rows[i]!.dataset.id!; }
+   group = { count: 0, tail: this.entries.at(-1)?.id ?? null };
+   for (let i = at; i < rows.length; i++) if (rows[i]!.dataset.anchor) group.count++;
   }
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
@@ -1526,14 +1526,14 @@ class Detail {
  /** How far the offset moves for a place noted in or at a work group (ChatPlace.group) that is
   *  no longer drawn: an older page extending its run rekeyed it, and its disclosures, kept by the
   *  old key, closed (#884 review). The group's new row (the one standing as far from the end
-  *  among the rows that keep a place, while nothing arrived after it: groupByCount) comes to the
+  *  among the rows that keep a place, while no merge appended entries: groupByCount) comes to the
   *  view's top, or stays as far under it as the group was: the rows' end would keep its distance,
   *  the height of what the group showed open, and put the group screens below the view. Null for
-  *  any other place, or when rows also arrived after the group (a live reread, #892 review). */
+  *  any other place, or when entries were appended since (a live reread, #892, #900 reviews). */
  private groupMoved(place: ChatPlace, viewTop: number): number | null {
   if (place.group === null) return null;
   const anchored = Array.from(this.transcript.children as HTMLCollectionOf<HTMLElement>).filter(row => row.dataset.anchor);
-  const at = groupByCount(anchored.map(row => ({ id: row.dataset.id!, loose: row.dataset.anchor === "loose" })), place.group);
+  const at = groupByCount(anchored.length, place.group, this.entries.at(-1)?.id ?? null);
   return at === null ? null : anchored[at]!.getBoundingClientRect().top - viewTop - Math.max(place.rows[0]!.top, 0);
  }
  /** The drawn row that keeps `place`, and the top it was noted at: the first of the place's rows
