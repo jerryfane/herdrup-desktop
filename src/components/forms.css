@@ -39,7 +39,8 @@ textarea.text-input {
 .form-field-label { color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-detail-size) var(--font-app); }
 .form-field-hint { margin: 0; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); overflow-wrap: anywhere; }
 .form-field-error { display: flex; align-items: center; gap: var(--space-stack-small); margin: 0; color: var(--color-text); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); overflow-wrap: anywhere; }
-.form-field-error::before { content: ""; flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--status-died); }
+/* The error dot: before a field's error, and on its own (create.ts's failed account chip). */
+.form-field-error::before, .error-dot { content: ""; flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--status-died); }
 .form-field-error[hidden], .form-field-error:empty { display: none; }
 
 /* ---- Sidebar search (agents, Gram): raised field, hairline on hover, violet edge on focus ---- */
