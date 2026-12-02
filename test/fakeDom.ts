@@ -4,10 +4,17 @@
 // (webOwnerScreen.test.ts), and the agent's page with an open topic (topicChatPage.test.ts). It
 // behaves as a browser's does only where that code depends on it.
 
+/** What a listener stopped of an event being propagated (FakeElement.dispatchEvent). */
+const stops = new WeakMap<Event, { stopped: boolean; immediate: boolean }>();
+
 /** An event target that keeps the listeners it holds, to see a press stop being followed. A
- *  listener added with a signal goes when it aborts, and isn't added once it has. */
+ *  listener added with a signal goes when it aborts, and isn't added once it has. It also runs its
+ *  listeners for an event dispatched at an element inside it (relay), as a browser's capture and
+ *  bubble phases do: a capture listener on the window sees an element's blur. */
 export class Listened extends EventTarget {
  readonly held = new Map<string, Set<unknown>>();
+ /** The listeners by type, with their phase (capture) and once, for relay. */
+ private readonly phased = new Map<string, { listener: EventListenerOrEventListenerObject; capture: boolean; once: boolean }[]>();
  count(type: string) { return this.held.get(type)?.size ?? 0; }
  /** Every listener held, of any type. */
  total() { return [...this.held.values()].reduce((n, s) => n + s.size, 0); }
@@ -16,17 +23,38 @@ export class Listened extends EventTarget {
   if (signal?.aborted) return;
   if (!this.held.has(type)) this.held.set(type, new Set());
   this.held.get(type)!.add(l);
-  signal?.addEventListener("abort", () => this.held.get(type)?.delete(l), { once: true });
+  const capture = typeof o === "boolean" ? o : !!o?.capture;
+  if (l) {
+   const listeners = this.phased.get(type) ?? [];
+   this.phased.set(type, listeners);
+   if (!listeners.some(h => h.listener === l && h.capture === capture)) listeners.push({ listener: l, capture, once: typeof o === "object" && !!o.once });
+  }
+  signal?.addEventListener("abort", () => this.removeEventListener(type, l, { capture }), { once: true });
   super.addEventListener(type, l, o);
  }
  override removeEventListener(type: string, l: EventListenerOrEventListenerObject | null, o?: EventListenerOptions | boolean) {
   this.held.get(type)?.delete(l);
+  const capture = typeof o === "boolean" ? o : !!o?.capture;
+  const listeners = this.phased.get(type);
+  const at = listeners?.findIndex(h => h.listener === l && h.capture === capture) ?? -1;
+  if (at >= 0) listeners!.splice(at, 1);
   super.removeEventListener(type, l, o);
+ }
+ /** Runs the listeners of one phase (capture, else bubble) for an event at an element inside this
+  *  target, with this target as the event's currentTarget. */
+ relay(e: Event, capture: boolean) {
+  Object.defineProperty(e, "currentTarget", { value: this, configurable: true });
+  for (const h of [...this.phased.get(e.type) ?? []]) {
+   if (stops.get(e)?.immediate) break;
+   if (h.capture !== capture) continue;
+   if (h.once) this.removeEventListener(e.type, h.listener, { capture });
+   if (typeof h.listener === "function") h.listener.call(this, e); else h.listener.handleEvent(e);
+  }
  }
 }
 
 /** The document: its body, the element with focus, visibility, and its window (defaultView). */
-export class FakeDocument extends EventTarget {
+export class FakeDocument extends Listened {
  readonly body: FakeElement;
  readonly defaultView = new Listened();
  activeElement: FakeElement | null = null;
@@ -113,6 +141,8 @@ export class FakeElement extends Listened {
  get childElementCount(): number { return this.children.filter(c => c.tagName !== "#text").length; }
  get nextSibling(): FakeElement | null { const siblings = this.parent?.children; return siblings?.[siblings.indexOf(this) + 1] ?? null; }
  get parentElement(): FakeElement | null { return this.parent; }
+ get parentNode(): FakeElement | null { return this.parent; }
+ removeChild(n: FakeElement) { if (n.parent === this) n.remove(); return n; }
  select() {}
  replaceChildren(...nodes: (FakeElement | string)[]) {
   for (const c of [...this.children]) c.remove();
@@ -146,11 +176,38 @@ export class FakeElement extends Listened {
  /** Drawn: neither it nor anything it sits in is hidden. */
  shown(): boolean { return !this.hidden && (this.parent?.shown() ?? true); }
  connected(): boolean { return this === this.ownerDocument.body || (this.parent?.connected() ?? false); }
+ /** An event at this element, propagated as a browser's is: the capture phase from the window (when
+  *  in the document) down to its parent, its own listeners and on* handler, then, for an event that
+  *  bubbles, the bubble phase back up. A listener's stopPropagation ends it there. */
  override dispatchEvent(e: Event): boolean {
-  const ok = super.dispatchEvent(e);
-  ({ click: this.onclick, change: this.onchange, input: this.oninput, submit: this.onsubmit } as Record<string, ((e: Event) => void) | null>)[e.type]?.call(this, e);
+  const path: Listened[] = [];
+  for (let n = this.parent; n; n = n.parent) path.push(n);
+  if (this.connected()) path.push(this.ownerDocument, this.ownerDocument.defaultView);
+  const stop = { stopped: false, immediate: false };
+  stops.set(e, stop);
+  const stopPropagation = e.stopPropagation.bind(e), stopImmediate = e.stopImmediatePropagation.bind(e);
+  e.stopPropagation = () => { stop.stopped = true; stopPropagation(); };
+  e.stopImmediatePropagation = () => { stop.stopped = stop.immediate = true; stopImmediate(); };
+  // A test may have set the target already (a delegated listener's): it stays.
+  if (!Object.hasOwn(e, "target")) Object.defineProperty(e, "target", { value: this, configurable: true });
+  for (const n of path.toReversed()) { if (stop.stopped) break; n.relay(e, true); }
+  Reflect.deleteProperty(e, "currentTarget");
+  if (!stop.stopped) {
+   super.dispatchEvent(e);
+   if (!stop.immediate) this.handler(e);
+  }
+  if (e.bubbles) for (const n of path) { if (stop.stopped) break; n.relay(e, false); }
+  Reflect.deleteProperty(e, "currentTarget");
   if (e.type === "pointerup" || e.type === "pointercancel") this.holding.delete((e as PointerEvent).pointerId);
-  return ok;
+  return !e.defaultPrevented;
+ }
+ /** The bubble phase here runs the on* handler too, as a browser's does. */
+ override relay(e: Event, capture: boolean) {
+  super.relay(e, capture);
+  if (!capture && !stops.get(e)?.immediate) this.handler(e);
+ }
+ private handler(e: Event) {
+  ({ click: this.onclick, change: this.onchange, input: this.oninput, submit: this.onsubmit } as Record<string, ((e: Event) => void) | null>)[e.type]?.call(this, e);
  }
  click(): void {
   if (this.disabled || !this.shown()) return;
