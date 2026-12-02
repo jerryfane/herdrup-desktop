@@ -118,8 +118,11 @@
 .host-remove-host { display: flex; align-items: center; gap: var(--space-stack-large); padding: var(--space-stack-large) 0; border-block: var(--size-hairline) solid var(--color-hairline-quiet); }
 .host-remove-icon { flex: none; display: flex; color: var(--color-text-dim); }
 .host-remove-lines { display: flex; flex-direction: column; gap: var(--space-stack-tight); flex: 1; min-width: 0; }
-.host-remove-name { color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-name-size)/var(--leading-app) var(--font-app); }
-.host-remove-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size)/var(--leading-machine) var(--text-card-subtitle-font); }
+/* A long unbroken nickname wraps in its own column (and in the title) rather than widening the
+   dialog over the Connected status. */
+.host-remove .dialog-title, .host-password .dialog-title { overflow-wrap: anywhere; }
+.host-remove-name { overflow-wrap: anywhere; color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-name-size)/var(--leading-app) var(--font-app); }
+.host-remove-address { overflow-wrap: anywhere; color: var(--color-text-dim); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size)/var(--leading-machine) var(--text-card-subtitle-font); }
 .host-remove-state { flex: none; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); }
 .host-context-menu { position:fixed; z-index:100; min-width:180px; padding:6px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); }
 .host-context-menu button { display:block; width:100%; text-align:left; border:0; background:none; color:var(--color-text); font-size:15px; font-weight:400; padding:10px 12px; }

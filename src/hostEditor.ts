@@ -27,11 +27,13 @@ export function signInOf(host: { keyPath?: string } | undefined): SignIn {
   return host && !host.keyPath?.trim() ? "password" : "key";
 }
 
-/** The port field's value: an empty field is 22; else a whole number from 1 to 65535, or null. */
+/** The port field's one rule (the field, its read-back and the save): surrounding spaces trimmed,
+ *  an empty field is 22; else a whole number from 1 to 65535 (leading zeros don't change it:
+ *  "002222" is 2222), or null. */
 export function parsePort(text: string): number | null {
   const p = text.trim();
   if (!p) return 22;
-  if (!/^[0-9]{1,5}$/.test(p)) return null;
+  if (!/^[0-9]+$/.test(p)) return null;
   const n = Number(p);
   return n >= 1 && n <= 65535 ? n : null;
 }

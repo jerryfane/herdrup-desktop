@@ -83,8 +83,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  const portField = formField("Port", portInput);
  moreFields.append(formField("herdr session", sessionInput).root, portField.root);
  more.append(moreSummaryRow, moreFields);
- // A port the browser refuses (its pattern) opens the fold so the browser can point at it.
- portInput.addEventListener("invalid", () => { more.open = true; });
+ // The port has no browser rule (no pattern, no maxlength): parsePort is its one rule, so the
+ // field, the fold's read-back and the save agree on it.
  // A port out of range shows the field's error line until it reads as one (parsePort).
  portInput.addEventListener("input", () => { if (parsePort(portInput.value) !== null) portField.invalid(null); draw(); });
  sessionInput.addEventListener("input", () => draw());
@@ -103,8 +103,9 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  function draw() {
   const view = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
   for (const button of signInButtons) { const on = button.dataset.value === signIn; button.setAttribute("aria-checked", String(on)); button.tabIndex = on ? 0 : -1; }
-  keyInput.hidden = signIn !== "key"; keyInput.required = signIn === "key";
-  passwordInput.hidden = !view.passwordField; passwordInput.required = view.passwordField;
+  // The inactive sign-in field is disabled, so its value or error never blocks the other's submit.
+  keyInput.hidden = signIn !== "key"; keyInput.required = signIn === "key"; keyInput.disabled = signIn !== "key";
+  passwordInput.hidden = !view.passwordField; passwordInput.required = view.passwordField; passwordInput.disabled = !view.passwordField;
   passwordHint.hidden = signIn !== "password";
   connectRow.hidden = !view.connectSwitch;
   submit.textContent = view.submit;
@@ -436,7 +437,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
   saving = true; submit.disabled = true; error.hidden = true;
-  const data = new FormData(form), get = (key: string) => String(data.get(key) ?? "").trim();
+  const get = (key: string) => named(key).value.trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
   const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
   // The host key fields (paired, its key type and pin) are the saved profile's, kept by Go (keptKeys).
