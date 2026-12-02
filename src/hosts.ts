@@ -11,7 +11,7 @@ import networkIcon from "../third_party/phosphor/web/network.svg?url";
 import lockOpenIcon from "../third_party/phosphor/web/lock-open.svg?url";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
-import { hostEditorView, moreSummary, signInOf, type SignIn } from "./hostEditor";
+import { hostEditorView, keyPathOf, moreSummary, parsePort, signInOf, type SignIn } from "./hostEditor";
 
 // HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this computer"
 // (coordinator 379911); the rest of the copy is the native text.
@@ -80,17 +80,22 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  moreSummaryRow.innerHTML = `<svg class="host-editor-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`;
  moreSummaryRow.append(element("span", "", "More options"), moreEnd);
  const moreFields = element("div", "host-editor-pair");
- moreFields.append(formField("herdr session", sessionInput).root, formField("Port", portInput).root);
+ const portField = formField("Port", portInput);
+ moreFields.append(formField("herdr session", sessionInput).root, portField.root);
  more.append(moreSummaryRow, moreFields);
- // A refused port or session opens the fold so the browser can point at it.
- for (const input of [portInput, sessionInput]) { input.addEventListener("invalid", () => { more.open = true; }); input.addEventListener("input", () => draw()); }
+ // A port the browser refuses (its pattern) opens the fold so the browser can point at it.
+ portInput.addEventListener("invalid", () => { more.open = true; });
+ // A port out of range shows the field's error line until it reads as one (parsePort).
+ portInput.addEventListener("input", () => { if (parsePort(portInput.value) !== null) portField.invalid(null); draw(); });
+ sessionInput.addEventListener("input", () => draw());
+ keyInput.addEventListener("input", () => keyInput.setCustomValidity(""));
  const connectRow = element("label", "host-editor-switch-row");
  const connectSwitch = element("input", "settings-switch"); connectSwitch.type = "checkbox"; connectSwitch.setAttribute("role", "switch");
  connectSwitch.onchange = () => draw();
  connectRow.append(element("span", "", "Connect after saving"), connectSwitch);
  const fields = element("div", "host-editor-fields");
  fields.append(formField("Nickname", nickname).root, userHost, auth, more, connectRow);
- const error = element("p", "form-field-error host-editor-error"); error.setAttribute("role", "alert"); error.hidden = true;
+ const error = element("p", "form-field-error"); error.setAttribute("role", "alert"); error.hidden = true;
  form.className = "host-editor-form"; form.replaceChildren(fields, error);
  const cancel = footerButton("Cancel", "ghost", () => sheet?.close());
  const submit = footerButton("Save & Connect", "primary"); submit.type = "submit"; submit.setAttribute("form", form.id);
@@ -103,7 +108,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   passwordHint.hidden = signIn !== "password";
   connectRow.hidden = !view.connectSwitch;
   submit.textContent = view.submit;
-  moreEnd.textContent = moreSummary(portInput.value, sessionInput.value);
+  moreEnd.textContent = moreSummary(parsePort(portInput.value), sessionInput.value);
  }
  const add = action("Add host", () => edit()); add.className = "host-add button-secondary button-large";
  // The first-run smoke (app/smoke.go) finds the host actions and the welcome by these hooks.
@@ -415,19 +420,25 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    const input = form.elements.namedItem(key);
    if (input instanceof HTMLInputElement) input.value = key === "port" ? String(from.port ?? 22) : String(from[key as keyof Machine] ?? "");
   }
-  signIn = signInOf(from.keyPath, editing !== null); connectSwitch.checked = true; more.open = false;
+  signIn = signInOf(machine ?? prefill); connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
   shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; }, { once: true });
   sheet = shell.dialog; draw(); shell.show({ initial: nickname });
  }
  async function save() {
-  if (saving || !form.reportValidity()) return;
+  if (saving) return;
+  // The key path and port are validated as the save writes them: trimmed, and 1–65535 (an empty
+  // port is 22).
+  keyInput.setCustomValidity(signIn === "key" && !keyPathOf(signIn, keyInput.value) ? "Enter the private key file." : "");
+  if (!form.reportValidity()) return;
+  const port = parsePort(portInput.value);
+  if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
   saving = true; submit.disabled = true; error.hidden = true;
   const data = new FormData(form), get = (key: string) => String(data.get(key) ?? "").trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
-  const machine: Machine = { nickname: get("nickname"), host: get("host"), port: Number(get("port")) || 22, user: get("user"), keyPath: signIn === "key" ? get("keyPath") : "", session: get("session") };
+  const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
   // The host key fields (paired, its key type and pin) are the saved profile's, kept by Go (keptKeys).
   try {
    if (connects) { beginAttempt(); await Desk.connect(machine, signIn === "password" ? passwordInput.value : ""); }
@@ -442,10 +453,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const { promise, resolve } = Promise.withResolvers<string | null>();
   const shell = dialogShell({ kind: "dialog", title: `Connect to ${machine.nickname || machine.host}`, cls: "host-password", form: true });
   const input = element("input", ""); input.type = "password"; input.autocomplete = "current-password";
-  const field = formField("Password", input, "Never saved.").root;
-  const labelRow = element("div", "host-password-label-row");
-  labelRow.append(field.querySelector(".form-field-label")!, element("span", "host-password-address", labelOf(machine)));
-  field.prepend(labelRow); shell.add(field);
+  const field = formField("Password", input, "Never saved.", [], element("span", "host-password-address", labelOf(machine))).root;
+  shell.add(field);
   const connect = footerButton("Connect", "primary"); connect.type = "submit"; connect.value = "connect";
   shell.footer.append(footerButton("Cancel", "ghost", () => shell.dialog.close()), connect);
   shell.dialog.addEventListener("close", () => { resolve(shell.dialog.returnValue === "connect" ? input.value : null); input.value = ""; shell.dialog.remove(); }, { once: true });

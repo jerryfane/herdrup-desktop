@@ -90,7 +90,7 @@
 .host-editor-form { display: flex; flex-direction: column; gap: var(--space-stack-large); margin: 0; }
 .host-editor-fields { display: flex; flex-direction: column; }
 .host-editor-fields > :is(.host-editor-pair, .host-editor-auth, .host-editor-more) { margin-top: var(--space-row-trail); }
-.host-editor-pair { display: grid; grid-template-columns: minmax(0, 1fr) calc(2 * var(--size-disclosure-row)); gap: var(--space-stack-large); }
+.host-editor-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-stack-large); }
 .host-editor-pair.host-editor-pair--wide { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .host-editor-auth { display: flex; flex-direction: column; gap: var(--space-stack-small); }
 .host-editor-segmented { display: flex; gap: var(--space-stack-tight); box-sizing: border-box; height: var(--size-control); padding: var(--space-stack-tight); background: var(--color-surface); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-tile); }
@@ -112,7 +112,7 @@
 .host-editor-more[open] > .host-editor-pair { padding-bottom: var(--space-row-trail); }
 .host-editor-switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-stack-large); min-height: var(--size-disclosure-row); border-top: var(--size-hairline) solid var(--color-hairline-quiet); color: var(--color-text); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); cursor: pointer; }
 /* The password prompt (hosts.ts password): the host's address at the end of the label row. */
-.host-password-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-stack-medium); min-width: 0; }
+.host-password .form-field-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-stack-medium); min-width: 0; }
 .host-password-address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size) var(--font-machine); }
 /* The remove confirm (hosts.ts remove): the host as a list row between hairlines. */
 .host-remove-host { display: flex; align-items: center; gap: var(--space-stack-large); padding: var(--space-stack-large) 0; border-block: var(--size-hairline) solid var(--color-hairline-quiet); }
