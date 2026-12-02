@@ -222,14 +222,19 @@ export function mergeTranscript(current: Entry[], page: Entry[], opts: { older?:
  return older ? [...added, ...merged] : [...merged, ...added];
 }
 /** A composer send's receipt, as the page settles it: how it went (submitted, unconfirmed, a plain
- *  terminal's written) and what to say about it. */
-export interface ComposerReceipt { delivery: string; note?: string }
+ *  terminal's written), what to say about it, and whether it is waiting for Enter in the terminal. */
+export interface ComposerReceipt { delivery: string; note?: string; needsEnter?: boolean }
 /** Desk.chatPrompt's receipt, JSON at that binding. The text already went out, so a reply in
  *  another shape is an unconfirmed send, never a failed one (which would put the text back). */
 export function chatReceipt(raw: string): ComposerReceipt {
  try {
-  const r = JSON.parse(raw) as { delivery?: unknown; note?: unknown } | null;
-  if (typeof r?.delivery === "string") return typeof r.note === "string" ? { delivery: r.delivery, note: r.note } : { delivery: r.delivery };
+  const r = JSON.parse(raw) as { delivery?: unknown; note?: unknown; needsEnter?: unknown } | null;
+  if (typeof r?.delivery === "string") {
+   const out: ComposerReceipt = { delivery: r.delivery };
+   if (typeof r.note === "string") out.note = r.note;
+   if (r.needsEnter === true) out.needsEnter = true;
+   return out;
+  }
  } catch { /* below */ }
  return { delivery: "unconfirmed" };
 }

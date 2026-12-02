@@ -201,7 +201,7 @@ export async function promptLogButton(): Promise<HTMLElement> {
   b.setAttribute("type", "button");
   tooltip(b, "Prompt history");
   b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-expanded", "false");
-  b.addEventListener("click", () => openDialog(b));
+  b.addEventListener("click", (event) => openDialog(b, event.detail === 0));
   if (appleSymbols()) b.append(await symbol("clock", 15, "medium"));
   else { const mask = el("span", "prompt-log-glyph"); mask.style.setProperty("--prompt-log-icon", `url("${clockIcon}")`); b.append(mask); }
   b.append(el("span", "prompt-log-badge"));
@@ -227,7 +227,7 @@ function paint() {
 
 // ---- Waiting on agents ----
 
-function openDialog(anchor: HTMLElement) {
+function openDialog(anchor: HTMLElement, keyboard = false) {
   dialog?.close();
   if (!scope || !supported) return;
   const popover = !matchMedia("(max-width: 700px)").matches;
@@ -235,10 +235,11 @@ function openDialog(anchor: HTMLElement) {
   dialog = d;
   d.setAttribute("aria-label", "Prompt history");
   // The sheet's showModal focuses the dialog, not its first button: a ring on Mark all read at
-  // every open. The popover focuses its first control (anchoredDialog.ts).
+  // every open. A pointer-opened popover focuses the dialog container too (no phantom focus ring
+  // on row 1), while keyboard open focuses its first control (anchoredDialog.ts).
   d.autofocus = !popover;
   paintDialog();
-  showAnchoredDialog(d, anchor, popover, () => { if (dialog === d) dialog = null; });
+  showAnchoredDialog(d, anchor, popover, () => { if (dialog === d) dialog = null; }, { focusFirst: keyboard });
   if (popover) {
     const a = anchor.getBoundingClientRect(), gap = tokenPx("--space-stack-medium", 8);
     d.style.maxHeight = `${Math.max(200, innerHeight - a.bottom - 3 * gap)}px`;
@@ -342,12 +343,28 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
       return tile;
     }));
   }
+  const markable = canMarkRead(entry);
   const lines = el("div", "prompt-log-lines");
   const first = el("div", "prompt-log-line");
-  first.append(el("span", "prompt-log-prompt", displayPrompt(entry)), el("span", "prompt-log-age", shortAge(entry, now)));
+  first.append(el("span", "prompt-log-prompt", displayPrompt(entry)));
+  if (markable) {
+    const ageSlot = el("span", "prompt-log-age-slot");
+    const dot = el("span", "prompt-log-unread-dot");
+    dot.setAttribute("aria-hidden", "true");
+    ageSlot.append(dot, el("span", "prompt-log-age", shortAge(entry, now)));
+    first.append(ageSlot);
+  } else {
+    first.append(el("span", "prompt-log-age", shortAge(entry, now)));
+  }
   lines.append(first, el("div", "prompt-log-subtitle", subtitle(entry, name)));
   main.append(face, lines);
   row.append(main);
-  if (canMarkRead(entry)) row.append(focusable(button("Mark read", "prompt-log-action", () => void markRead([item])), `read:${item.key}`));
+  if (markable) {
+    const action = focusable(button("", "prompt-log-action", () => void markRead([item])), `read:${item.key}`);
+    action.setAttribute("aria-label", "Mark read");
+    action.title = "Mark read";
+    action.append(symbolNow("checkmark", 12, "semibold", "prompt-log-check"));
+    row.append(action);
+  }
   return row;
 }

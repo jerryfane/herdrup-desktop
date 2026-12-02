@@ -192,8 +192,8 @@ events.stateChanged.on(state => {
   if (current.guestModes) current.guestModes.hidden = !current.guestChat && !view.guestGram;
   // The relay refuses this network's connects for now (429): the page stays and says so until
   // a list goes through (desk_guest.go runGuest).
-  if (state.guest?.availability === "reconnecting") current.status.textContent = RELAY_RECONNECTING;
-  else if (current.status.textContent === RELAY_RECONNECTING) current.status.textContent = "";
+  if (state.guest?.availability === "reconnecting") current.setStatus(RELAY_RECONNECTING);
+  else if (current.status.textContent === RELAY_RECONNECTING) current.setStatus("");
   // Paused or running again once a list goes through (desk_guest.go runGuest); offline, lost and
   // reconnecting leave the page as it was.
   if (state.phase === "connected" && state.guest?.availability !== "reconnecting") current.applyGuestAvailability(state.guest?.availability);
@@ -370,6 +370,8 @@ class Detail {
  findMatches: HTMLElement[][] = [];
  more: HTMLButtonElement | null = null;
  status = el("div", "interaction-status");
+ /** Whether `status` currently holds a send delivery notice (auto-cleared when the prompt lands in transcript). */
+ statusIsSendNotice = false;
  body = el("div", "interaction-body");
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
@@ -607,6 +609,7 @@ class Detail {
  olderCopy = el("button", "composer-line-action", "Copy");
  olderDismiss = el("button", "composer-line-action", "Dismiss");
  constructor(readonly target: AgentTarget, initialDraft?: string, readonly plainTerminal = false) {
+  this.status.setAttribute("role", "status");
   this.draftKey = JSON.stringify(target);
   this.draft = composerDrafts.pane(this.draftKey);
   this.input.rows = 1; this.input.placeholder = plainTerminal ? "Write text without running it" : "Type a reply…"; this.input.autocapitalize = "off"; this.input.spellcheck = false;
@@ -647,8 +650,58 @@ class Detail {
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
  /** A note for one destination: under that topic (shown again when it is), else the page's line. */
- private noteTo(topic: TopicComposer | null, text: string) {
-  if (topic) topic.note(text); else this.status.textContent = text;
+ private noteTo(topic: TopicComposer | null, text: string, opts?: { sendNotice?: boolean; pressEnter?: boolean }) {
+  if (topic) topic.note(text); else this.setStatus(text, opts);
+ }
+ /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
+ private canPressEnter(): boolean {
+  return this.terminalTyping && !this.inputFailed && !this.guestPaused;
+ }
+ /** Writes the footer status caption (Notice=N3). Tracks send-delivery notices so transcript
+  *  reconciliation clears them automatically without erasing unrelated errors. */
+ setStatus(text: string, opts: { sendNotice?: boolean; pressEnter?: boolean } = {}) {
+  this.statusIsSendNotice = Boolean(text && opts.sendNotice);
+  if (!text) {
+   this.status.replaceChildren();
+   this.relayout();
+   return;
+  }
+  if (opts.pressEnter && this.canPressEnter()) {
+   const label = el("span", "interaction-status-text", text);
+   const press = button("Press Enter", () => { void this.pressTerminalEnter(press); });
+   press.className = "interaction-status-action";
+   this.status.replaceChildren(label, press);
+  } else {
+   this.status.textContent = text;
+  }
+  this.relayout();
+ }
+ /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
+  *  unsubmitted in the PTY input buffer, without forcing a mode switch to Terminal. */
+ private async pressTerminalEnter(trigger?: HTMLButtonElement) {
+  if (this.disposed || !this.canPressEnter()) return;
+  if (trigger) trigger.disabled = true;
+  const generation = this.generation;
+  try {
+   if (this.terminalReady) {
+    this.queueTerminalInput("\r");
+    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
+    if (this.statusIsSendNotice) this.setStatus("");
+    void this.inputQueue.then(() => {
+     if (!this.disposed && generation === this.generation && !this.inputFailed && this.mode === "chat") void this.refreshChat(generation);
+    });
+    return;
+   }
+   await Desk.terminalInput(this.token, "", "\r");
+   if (this.disposed || generation !== this.generation) return;
+   this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
+   if (this.statusIsSendNotice) this.setStatus("");
+   if (this.mode === "chat") void this.refreshChat(generation);
+  } catch (e) {
+   if (!this.disposed && generation === this.generation) this.setStatus(errorText(e));
+  } finally {
+   if (trigger && !this.disposed) trigger.disabled = false;
+  }
  }
  /** The field's prompt: the topic's (Message <title>, or Closed) where it writes to one. */
  private composerPlaceholder(): string {
@@ -715,10 +768,10 @@ class Detail {
   this.olderCopy.onclick = older === null ? null : () => {
    navigator.clipboard.writeText(older).then(
     () => { if (!this.disposed) this.olderCopy.textContent = "Copied"; },
-    () => { if (!this.disposed) this.status.textContent = "Couldn't copy the older draft."; });
+    () => { if (!this.disposed) this.setStatus("Couldn't copy the older draft."); });
   };
   this.olderDismiss.onclick = older === null ? null : () => {
-   if (this.draft.dismissOlder(older) === "refused") { this.status.textContent = "Couldn't dismiss the older draft: local storage is unavailable."; return; }
+   if (this.draft.dismissOlder(older) === "refused") { this.setStatus("Couldn't dismiss the older draft: local storage is unavailable."); return; }
    this.drawOlder();
   };
   this.drawLines();
@@ -750,7 +803,7 @@ class Detail {
    }
    catch(e) {
     if (batch !== undefined) prediction?.acked(batch, true);
-    if (streamID === this.terminalID && !this.disposed) { this.inputFailed = true; this.status.textContent = errorText(e) + " Reconnect before typing again."; }
+    if (streamID === this.terminalID && !this.disposed) { this.inputFailed = true; this.setStatus(errorText(e) + " Reconnect before typing again."); }
    }
   });
  }
@@ -812,9 +865,9 @@ class Detail {
    try {
     const reply = await Desk.guestMenuKey(this.token, key);
     if (this.disposed || generation !== this.generation) return;
-    this.status.textContent = "";
+    this.setStatus("");
     if (reply.ownerAnswers) this.refuseAnswers();
-   } catch (error) { if (!this.disposed) this.status.textContent = errorText(error); }
+   } catch (error) { if (!this.disposed) this.setStatus(errorText(error)); }
   });
  }
  refuseAnswers() {
@@ -913,7 +966,7 @@ class Detail {
    }
    await this.acceptChat(view, chat, modes);
    if (view.guest) this.showGuestPaused();
-  } catch (e) { if (!this.disposed) this.status.textContent = errorText(e); }
+  } catch (e) { if (!this.disposed) this.setStatus(errorText(e)); }
  }
  /** A web owner's grant scope as last admitted (GuestConnection.ownerScope). */
  ownerScope: string | undefined;
@@ -975,7 +1028,7 @@ class Detail {
  }
  changeTextSize(surface: TextSurface, delta: number | "reset") {
   try { changeTextSize(surface, delta); }
-  catch (error) { this.status.textContent = errorText(error); }
+  catch (error) { this.setStatus(errorText(error)); }
  }
  showPaneMenu() {
   const view = this.view;
@@ -984,7 +1037,7 @@ class Detail {
    paneID: view.paneID, plain: this.plainTerminal,
    hasSelection: this.mode === "terminal" && !!this.terminal?.hasSelection(),
    canShare: !this.plainTerminal && sharesAgent(view.guest, this.ownerScope),
-  }).catch(error => { if (!this.disposed) this.status.textContent = errorText(error); });
+  }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
  }
  /** Carries out the ••• item Go reports (HerdrApp.swift 6227-6281); the sheet an item opens is
   *  opened with its event (in the browser, with the selection the menu made). */
@@ -995,7 +1048,7 @@ class Detail {
   switch (action) {
    case "copy-screen": case "copy-recent":
     // PaneHeaderControls.swift 80-101: agent.read (visible / recent) onto the pasteboard.
-    void Desk.readAgentText(this.token, action === "copy-recent").then(text => { if (!this.disposed) return Desk.gramCopyText(text); }).catch(error => { if (!this.disposed) this.status.textContent = errorText(error); });
+    void Desk.readAgentText(this.token, action === "copy-recent").then(text => { if (!this.disposed) return Desk.gramCopyText(text); }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
     break;
    case "copy-selection": void Desk.gramCopyText(this.terminal?.getSelection() ?? ""); break;
    // Section "Text size" (PaneHeaderControls.swift 105-119).
@@ -1484,7 +1537,7 @@ class Detail {
   this.listedSuggestions = update.suggestions ?? []; this.suggestionsServed = update.suggestionsServed;
   this.settledSuggestions = yieldSettled(this.settledSuggestions, this.listedSuggestions, update.requestedMs);
   if (this.mode === "chat" && this.chat) this.drawChat(false);
-  if (update.startFailed?.problem && this.mode === "chat") this.status.textContent = update.startFailed.problem;
+  if (update.startFailed?.problem && this.mode === "chat") this.setStatus(update.startFailed.problem);
   this.topicsButton.hidden = !this.topicsAvailable();
   this.positionModeThumb(true);
   if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
@@ -1521,7 +1574,7 @@ class Detail {
   const prevMode = this.mode;
   this.prediction?.reset();
   if (mode !== "chat") this.promptSeek.cancel();
-  this.mode = mode; this.status.textContent = "";
+  this.mode = mode; this.setStatus("");
   if (this === current) shownChatListener();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
@@ -1646,12 +1699,12 @@ class Detail {
   // SearchAddon decorations require xterm's proposed decoration API.
   const term = new Terminal({ fontFamily: terminalFontFamily(styles.getPropertyValue("--font-machine")), fontSize: textSize("terminal"), scrollback: HISTORY_ROWS, allowProposedApi: true, theme: terminalTheme, disableStdin: !this.terminalTyping });
   this.terminal = term; this.fit = new FitAddon(); this.search = new SearchAddon(); this.sequence = new TerminalSequence(); this.inputFailed = false; this.streamGrid = null;
-  term.options.linkHandler = { activate: (_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.status.textContent = errorText(e); }); } };
+  term.options.linkHandler = { activate: (_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); } };
   term.loadAddon(this.fit); term.loadAddon(this.search);
   this.search.onDidChangeResults(result => {
    if (this.mode === "terminal" && this.findOpen) this.findCount.textContent = result.resultCount ? `${result.resultIndex + 1} of ${result.resultCount}` : "No matches";
   });
-  term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.status.textContent = errorText(e); }); }));
+  term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
   this.prediction = new TerminalPrediction(term, this.target.machineID);
   const armHistory = () => { this.historyArmed = true; this.updateHistoryPaging(true); };
@@ -1688,7 +1741,7 @@ class Detail {
     if (generation !== this.generation || streamID !== this.terminalID || scopeAsked !== this.scopeGeneration) return;
     if (this.view?.guest && refusesResize(String(e))) { this.resizeRefused = true; this.keepStreamGrid(); this.updateGuestQuestion(); return; }
     const message = errorText(e);
-    this.status.textContent = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Resize: " + message;
+    this.setStatus(this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Resize: " + message);
    });
   };
   this.fitTerminal = fit;
@@ -1700,7 +1753,7 @@ class Detail {
    // Refused at the start because the agent isn't running (guest_paused, a chat-scope owner's
    // owner_paused): paused, as when the stream ends for it (frame), not an error line.
    if (this.view?.guest && isGuestPaused(errorText(e))) this.applyGuestAvailability("paused");
-   else this.status.textContent = errorText(e);
+   else this.setStatus(errorText(e));
   }
  }
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; reconnect?: boolean }) {
@@ -1713,9 +1766,9 @@ class Detail {
    void this.reconnectTerminal();
    return;
   }
-  if (event.error) { this.prediction?.reset(); this.status.textContent = "Terminal disconnected: " + event.error; this.terminalReady = false; this.updateHistoryPaging(true); return; }
+  if (event.error) { this.prediction?.reset(); this.setStatus("Terminal disconnected: " + event.error); this.terminalReady = false; this.updateHistoryPaging(true); return; }
   const f = event.frame; if (!f) return;
-  if (!this.sequence.accept(f)) { this.prediction?.reset(); this.status.textContent = "Terminal stream changed. Reconnect to obtain a fresh screen."; this.terminalReady = false; this.updateHistoryPaging(true); return; }
+  if (!this.sequence.accept(f)) { this.prediction?.reset(); this.setStatus("Terminal stream changed. Reconnect to obtain a fresh screen."); this.terminalReady = false; this.updateHistoryPaging(true); return; }
   try {
    if (f.frame === "reset") {
     this.lastScreen?.remove(); this.lastScreen = null; this.terminalShown = true;
@@ -1732,8 +1785,8 @@ class Detail {
     this.terminal.write(data, () => { if (data.length) prediction?.outputParsed(); });
    }
    else if (f.frame === "resize" && f.cols && f.rows) { this.streamGrid = { cols: f.cols, rows: f.rows }; this.terminal.resize(f.cols, f.rows); }
-   else if (f.frame === "exited") { this.prediction?.reset(); this.status.textContent = "Pane exited."; this.terminalReady = false; }
-  } catch(e) { this.prediction?.reset(); this.status.textContent = "Invalid terminal frame: " + errorText(e); this.terminalReady = false; }
+   else if (f.frame === "exited") { this.prediction?.reset(); this.setStatus("Pane exited."); this.terminalReady = false; }
+  } catch(e) { this.prediction?.reset(); this.setStatus("Invalid terminal frame: " + errorText(e)); this.terminalReady = false; }
   this.updateHistoryPaging(); this.updateTerminalJump();
  }
  /** A refused guest's terminal back on the host's grid, whatever the window fitted it to. */
@@ -1762,7 +1815,7 @@ class Detail {
   try {
    const result = await Desk.terminalHistory(this.token, cursor);
    if (!current()) return;
-   if (result.unavailable) { this.historyCursor = null; this.status.textContent = `Earlier output: ${result.unavailable}`; return; }
+   if (result.unavailable) { this.historyCursor = null; this.setStatus(`Earlier output: ${result.unavailable}`); return; }
    const page = result.page;
    if (!page) throw new Error("The history response contained no page.");
    this.prediction?.reset();
@@ -1770,7 +1823,7 @@ class Detail {
    if (inserted === null) return;
    this.historyCursor = inserted === 0 && page.history_b64 ? null : page.cursor ?? null;
   } catch(error) {
-   if (current()) { this.status.textContent = `Earlier output: ${errorText(error)}`; this.historyRetryAt = Date.now() + 2000; }
+   if (current()) { this.setStatus(`Earlier output: ${errorText(error)}`); this.historyRetryAt = Date.now() + 2000; }
   } finally {
    if (request === this.historyRequest) { this.historyLoading = false; this.updateHistoryPaging(true); }
   }
@@ -1868,13 +1921,16 @@ class Detail {
    this.input.style.height = `${this.editor!.update(lines, room, lineHeight)}px`;
    // Under a topic the composer and its lines sit in the topic's column, in flow.
    if (topic) { composer.style.bottom = ""; this.fitPromptBubbles(); return; }
-   // The lines under the composer: the composer and what stands on it move up by them.
+   // The status caption (Notice=N3) and draft lines sit below the composer: the composer and
+   // everything stacked above it rise by their combined height so they never overlap chat or each other.
+   const noteHeight = this.status.offsetHeight;
    const unsentHeight = this.composerLines.hidden ? 0 : this.composerLines.offsetHeight;
-   composer.style.bottom = `${unsentHeight}px`;
-   const composerHeight = composer.offsetHeight + 12 + unsentHeight;
+   const footerHeight = unsentHeight + noteHeight;
+   composer.style.bottom = `${footerHeight}px`;
+   const composerHeight = composer.offsetHeight + 12 + footerHeight;
    this.body.style.setProperty("--composer-height", `${composerHeight}px`);
-   // The note takes layout height, as in herdrup (it is part of bottomChromeHeight there).
-   this.body.style.setProperty("--note-height", `${this.status.offsetHeight}px`);
+   this.body.style.setProperty("--note-height", `${noteHeight}px`);
+   this.body.style.setProperty("--footer-height", `${footerHeight}px`);
    this.fitPromptBubbles();
   };
   this.editor = new ComposerEditor(composer, this.input, layout);
@@ -1885,6 +1941,7 @@ class Detail {
   this.composerResize.observe(this.body);
   this.composerResize.observe(this.chatSurface);
   this.composerResize.observe(this.status);
+  this.composerResize.observe(this.composerLines);
   this.chatFollowing = true;
   setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
@@ -2041,8 +2098,16 @@ class Detail {
     if (entry.form_answer || entry.form_status) { this.localFormAnswers.delete(entry.id); this.formStates.delete(entry.id); this.localDismissed.delete(entry.id); }
    }
    if (this.sendFollow && sendShown(held, this.entries)) this.sendFollow = null;
-   this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now());
-   if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.status.textContent = "";
+   const working = this.agentWorking();
+   const prevOutgoing = this.outgoing;
+   this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
+   if (working && this.sendFollow && this.outgoing.length) {
+    this.sendFollow = { until: Math.max(this.sendFollow.until, Date.now() + CHAT_SEND_FOLLOW_MS) };
+   }
+   if (this.statusIsSendNotice && prevOutgoing.length > this.outgoing.length && !this.outgoing.some(o => o.state === "unconfirmed")) {
+    this.setStatus("");
+   }
+   if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.setStatus("");
    this.chatError = "";
    this.drawChat(true, false);
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
@@ -2054,7 +2119,7 @@ class Detail {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
-    this.status.textContent = this.chatError;
+    this.setStatus(this.chatError);
     if (!this.chatFailed) { this.chatFailed = true; if (this.chat) this.drawChat(false); }
     this.chatLanded = false;
     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
@@ -2414,11 +2479,14 @@ class Detail {
  private chatLive(): boolean {
   return !this.guestPaused && !this.chatFailed && this.shownStatus[0] !== "stopped";
  }
+ /** Whether the agent is actively working on a turn (board status or transcript working turn). */
+ private agentWorking(): boolean {
+  return this.chatLive() && (this.shownStatus[0] === "working" || !!this.chat?.working);
+ }
  /** ChatView.sessionFooter's ChatWorkingDots (ChatWorkingDots.swift): while the agent works —
   * its board status, or the transcript's working turn unless the pane is definitively stopped. */
  private renderWorking(): HTMLElement | null {
-  const group = this.shownStatus[0];
-  return this.tail.working(this.chatLive() && (group === "working" || !!this.chat?.working), this.chat?.working?.intent || "");
+  return this.tail.working(this.agentWorking(), this.chat?.working?.intent || "");
  }
  /** ChatView.outgoingBubble: a prompt sent from here, at the tail until the transcript shows it,
   *  with its receipt under it. It enters once (motion spec §1.3: from opacity 0, 14 px down and
@@ -2975,7 +3043,7 @@ class Detail {
   const open = () => {
    const id = crypto.randomUUID(); this.messageMenu = { id, text, markdown };
    void Desk.chatMenu(id, offersMarkdown).catch(error => {
-    if (!this.disposed && this.messageMenu?.id === id) { this.messageMenu = null; this.status.textContent = errorText(error); }
+    if (!this.disposed && this.messageMenu?.id === id) { this.messageMenu = null; this.setStatus(errorText(error)); }
    });
   };
   element.addEventListener("contextmenu", event => { event.preventDefault(); open(); });
@@ -3143,8 +3211,10 @@ class Detail {
   const staged = outgoing && topic ? topic.stage(outgoing) : null;
   const setOutgoing = (state: Outgoing["state"] | null) => {
    if (!outgoing || this.disposed) return;
-   if (staged) { staged(state); return; }
-   this.outgoing = state ? this.outgoing.map(o => o.id === outgoing.id ? { ...o, state } : o) : this.outgoing.filter(o => o.id !== outgoing.id);
+   const until = state === "submitted" || state === "unconfirmed" ? Date.now() + CHAT_SEND_FOLLOW_MS : outgoing.until;
+   if (staged) { staged(state, until); return; }
+   this.outgoing = state ? this.outgoing.map(o => o.id === outgoing.id ? { ...o, state, until } : o) : this.outgoing.filter(o => o.id !== outgoing.id);
+   if (state === "submitted" || state === "unconfirmed") this.sendFollow = { until };
    if (this.mode === "chat") this.drawChat(false);
   };
   if (outgoing && !staged) {
@@ -3193,7 +3263,8 @@ class Detail {
     if (!this.disposed && this.draftKey === draftKey) { this.input.value = left; this.input.dispatchEvent(new Event("input")); }
     else this.stored(draft.saveDraft(left));
    }
-   if (!this.disposed) note(result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again."));
+   const deliveryNote = result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+   if (!this.disposed) this.noteTo(topic, deliveryNote, { sendNotice: true, pressEnter: !!result.needsEnter });
    if (!this.disposed && this.plainTerminal && result.delivery === "written") this.terminal?.focus();
    // A guest has no events: look for the prompt now rather than at the next poll (GuestPaneView.swift:882-886).
    if (!this.disposed && this.view?.guest && this.mode === "chat") void this.refreshChat(this.generation);

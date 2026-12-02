@@ -118,6 +118,37 @@ func TestTerminalSurfaceRejectsStaleInputAndResize(t *testing.T) {
 	}
 }
 
+func TestTerminalInputDirectEnterWithoutStream(t *testing.T) {
+	var sent []string
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "pane.send_text" {
+				var p struct {
+					PaneID string `json:"pane_id"`
+					Text   string `json:"text"`
+				}
+				if err := json.Unmarshal(raw, &p); err == nil {
+					sent = append(sent, p.PaneID+":"+p.Text)
+				}
+				return map[string]any{"type": "ok"}, nil
+			}
+			return inner(method, raw)
+		}
+	})
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	defer d.CloseAgentView("view")
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err != nil {
+		t.Fatalf("direct pane Enter without stream failed: %v", err)
+	}
+	if len(sent) != 1 || sent[0] != "w1:p1:\r" {
+		t.Fatalf("pane.send_text calls = %v, want [w1:p1:\\r]", sent)
+	}
+}
+
 func TestAgentViewAcceptsExplicitDefaultSession(t *testing.T) {
 	d, _ := federatedDesk(t, nil)
 	machine, err := d.Machine()
@@ -171,13 +202,22 @@ func TestPanePromptUncertaintyDoesNotOfferDuplicateSend(t *testing.T) {
 				t.Fatalf("possibly delivered prompt offered as retryable: %v", err)
 			}
 			var receipt struct {
-				Delivery string `json:"delivery"`
+				Delivery   string `json:"delivery"`
+				Note       string `json:"note"`
+				NeedsEnter bool   `json:"needsEnter"`
 			}
 			if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
 				t.Fatal(err)
 			}
 			if receipt.Delivery != "unconfirmed" {
 				t.Fatalf("false confirmed delivery: %s", raw)
+			}
+			if code == "agent_prompt_unsubmitted" {
+				if !receipt.NeedsEnter || receipt.Note != "Waiting for Enter in terminal" {
+					t.Fatalf("agent_prompt_unsubmitted should signal needsEnter with waiting note, got: %s", raw)
+				}
+			} else if receipt.NeedsEnter {
+				t.Fatalf("%s unexpectedly set needsEnter: %s", code, raw)
 			}
 		})
 	}

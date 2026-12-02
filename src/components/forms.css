@@ -75,7 +75,7 @@ textarea.text-input {
    while the field has the focus ---- */
 :is(.chat-composer, .gcard) {
   border: var(--size-hairline) solid var(--color-hairline);
-  border-radius: var(--radius-card);
+  border-radius: 24px;
   background: var(--color-surface);
   transition: border-color .12s, box-shadow .12s;
 }

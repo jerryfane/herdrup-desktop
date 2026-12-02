@@ -22,7 +22,7 @@ dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 
 .prompt-log > header button:is(.prompt-log-mark-all, .prompt-log-done):hover { color: var(--color-text); }
 .prompt-log > header button.prompt-log-done { color: var(--color-text); font-weight: 600; font-size: 15px; }
 .prompt-log-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 0 8px 12px; overflow: auto; }
-.prompt-log-section { display: flex; flex-direction: column; }
+.prompt-log-section { display: flex; flex-direction: column; gap: var(--space-stack-tight); }
 .prompt-log-section-head, .prompt-log-earlier { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font: 600 12px var(--font-app); }
 .prompt-log-section-head { justify-content: space-between; }
 .prompt-log-section-title { color: var(--color-text-dim); }
@@ -31,11 +31,16 @@ dialog.subagent-sheet.prompt-log-sheet { height: auto; max-height: calc(100vh - 
 .prompt-log-earlier:hover { background: var(--color-surface); }
 .prompt-log-spacer { flex: 1; }
 .prompt-log-chev { color: var(--color-text-faint); }
-/* The prompt opens its agent (button.prompt-log-open); Mark read trails it, always shown. */
-.prompt-log-row { display: flex; align-items: center; gap: var(--space-stack-tight); border-radius: var(--radius-tile); }
-.prompt-log-open { display: flex; flex: 1; align-items: center; gap: var(--space-stack-medium); min-width: 0; margin: 0; padding: var(--space-stack-small) var(--space-stack-medium); border: 0; border-radius: var(--radius-tile); background: none; color: inherit; font: inherit; text-align: left; }
+/* Full-width prompt row (MarkRead=P3): unread rows show a brand dot beside the age, swapping to a
+   circular checkmark action on hover or focus-within so the card never splits horizontally. */
+.prompt-log-row { position: relative; display: flex; align-items: center; border-radius: var(--radius-tile); }
+.prompt-log-open { display: flex; flex: 1; width: 100%; align-items: center; gap: var(--space-stack-medium); min-width: 0; margin: 0; padding: var(--space-stack-small) var(--space-stack-medium); border: 0; border-radius: var(--radius-tile); background: none; color: inherit; font: inherit; text-align: left; }
 button.prompt-log-open { cursor: pointer; }
-button.prompt-log-open:hover { background: var(--color-surface); }
+.prompt-log-row:has(> button.prompt-log-open):hover > button.prompt-log-open, button.prompt-log-open:hover { background: var(--color-surface); }
+/* Focus=F1: inset keyboard ring so adjacent hovered rows never clip the outline. */
+.prompt-log :is(.prompt-log-open, .prompt-log-action, .prompt-log-earlier, .prompt-log-older):focus-visible { outline: var(--size-focus-ring) solid var(--color-brand); outline-offset: calc(-1 * var(--size-focus-ring)); z-index: 2; }
+.prompt-log :is(.prompt-log-open, .prompt-log-earlier, .prompt-log-older):focus-visible { position: relative; }
+.prompt-log .prompt-log-action:focus-visible { z-index: 3; }
 .avatar.prompt-log-avatar { width: 28px; height: 28px; }
 .avatar.prompt-log-avatar .tile { font-size: 13px; }
 /* An agent gone from the board with no name to tint by: its initial on the row's own neutral. */
@@ -43,10 +48,27 @@ button.prompt-log-open:hover { background: var(--color-surface); }
 .prompt-log-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .prompt-log-line { display: flex; align-items: baseline; gap: 8px; }
 .prompt-log-prompt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text); font: 500 13px var(--font-app); }
+.prompt-log-age-slot { flex: none; display: inline-flex; align-items: center; gap: 5px; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
+.prompt-log-unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-brand); }
 .prompt-log-age { flex: none; color: var(--color-text-faint); font: 400 12px var(--font-app); font-variant-numeric: tabular-nums; }
 .prompt-log-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: 400 12px var(--font-app); }
-.prompt-log-action { flex: none; margin: 0; padding: var(--space-stack-small) var(--space-stack-medium); border: 0; border-radius: var(--radius-badge-square); background: none; color: var(--color-text-dim); font: 500 var(--text-card-subtitle-size) var(--font-app); white-space: nowrap; cursor: pointer; }
-.prompt-log-action:hover { background: var(--color-surface); color: var(--color-text); }
+.prompt-log-action { position: absolute; top: 50%; right: 8px; z-index: 2; display: grid; place-items: center; width: 26px; height: 26px; margin: 0; padding: 0; border: var(--size-hairline) solid var(--color-hairline); border-radius: 999px; background: var(--color-surface-raised); color: var(--color-text-dim); cursor: pointer; opacity: 0; pointer-events: none; transform: translateY(-50%) scale(0.86); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease), border-color var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease); }
+.prompt-log-row:hover .prompt-log-age-slot, .prompt-log-row:focus-within .prompt-log-age-slot { opacity: 0; transform: scale(0.85); }
+.prompt-log-row:hover .prompt-log-action, .prompt-log-row:focus-within .prompt-log-action { opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1); }
+.prompt-log-action:hover { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-on-accent); }
+@media (hover: none) {
+  .prompt-log-row:has(.prompt-log-action) .prompt-log-open { padding-right: 40px; }
+  .prompt-log-action { opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1); }
+  .prompt-log-row:hover .prompt-log-age-slot, .prompt-log-row:focus-within .prompt-log-age-slot { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prompt-log-age-slot, .prompt-log-action { transition: none; }
+  .prompt-log-row:hover .prompt-log-age-slot, .prompt-log-row:focus-within .prompt-log-age-slot { transform: none; }
+  .prompt-log-action, .prompt-log-row:hover .prompt-log-action, .prompt-log-row:focus-within .prompt-log-action { transform: translateY(-50%); }
+}
+.holds-still .prompt-log-age-slot, .holds-still .prompt-log-action { transition: none; }
+.holds-still .prompt-log-row:hover .prompt-log-age-slot, .holds-still .prompt-log-row:focus-within .prompt-log-age-slot { transform: none; }
+.holds-still .prompt-log-action, .holds-still .prompt-log-row:hover .prompt-log-action, .holds-still .prompt-log-row:focus-within .prompt-log-action { transform: translateY(-50%); }
 .prompt-log-empty { margin: 16px 8px; color: var(--color-text-dim); font: 400 13px var(--font-app); text-align: center; }
 .prompt-log-note { margin: 0 8px; color: var(--color-text-dim); font: 400 12px var(--font-app); }
 .prompt-log-older { align-self: center; margin: 2px auto; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--color-text-dim); font: 500 12px var(--font-app); cursor: pointer; }

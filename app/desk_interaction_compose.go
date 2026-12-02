@@ -269,6 +269,7 @@ func writeKept(err error) error {
 // resending a timeout or a lost response can duplicate a PTY write.
 func submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
 	delivery, note := "submitted", ""
+	needsEnter := false
 	var err error
 	if v.PlainTerminal {
 		err = writeToTerminal(ctx, v, text)
@@ -290,17 +291,22 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 		var api *bridge.APIError
 		if errors.As(err, &api) {
 			switch api.Code {
-			case "timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit", "agent_prompt_unsubmitted":
+			case "agent_prompt_unsubmitted":
+				delivery, note, needsEnter = "unconfirmed", "Waiting for Enter in terminal", true
+			case "timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit":
+				delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."
 			default:
 				return "", err
 			}
+		} else {
+			delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."
 		}
-		delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."
 	}
 	raw, err := json.Marshal(struct {
-		Delivery string `json:"delivery"`
-		Note     string `json:"note,omitempty"`
-	}{delivery, note})
+		Delivery   string `json:"delivery"`
+		Note       string `json:"note,omitempty"`
+		NeedsEnter bool   `json:"needsEnter,omitempty"`
+	}{delivery, note, needsEnter})
 	return string(raw), err
 }
 
