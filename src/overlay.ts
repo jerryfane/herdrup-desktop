@@ -80,6 +80,8 @@ export function closeButton(dialog: HTMLDialogElement, cls: string): HTMLButtonE
 
 export interface DialogShell {
   dialog: HTMLDialogElement;
+  /** The dialog's box (dialogPanel): the parts and the close are in it. */
+  panel: HTMLDivElement;
   /** The form holding the parts, when asked for: a submit closes the dialog (method dialog).
    *  Null once endForm has ended it. */
   form: HTMLFormElement | null;
@@ -95,14 +97,25 @@ export interface DialogShell {
   show(o?: Omit<ModalOptions, "kind" | "title" | "description">): void;
 }
 
+/** The visible box of an .overlay-dialog, its one child: the surface, hairline, corner and padding
+ *  are the panel's, and so is the open animation. The dialog itself never carries a transform, so
+ *  a fixed list in it (selectPicker's) is placed in the window's coordinates even as it comes in. */
+export function dialogPanel(dialog: HTMLDialogElement): HTMLDivElement {
+  const panel = document.createElement("div");
+  panel.className = "overlay-dialog-panel";
+  dialog.append(panel);
+  return panel;
+}
+
 /** A dialog or alert dialog in the one layout: the title (bar-title role), its description, the
  *  body, then the footer's buttons at the end; a dialog also has the close (X) in its corner. */
 export function dialogShell(o: { kind: "dialog" | "alertdialog"; title: string; description?: string; cls?: string; form?: boolean }): DialogShell {
   const dialog = document.createElement("dialog");
   dialog.className = `overlay-dialog${o.cls ? ` ${o.cls}` : ""}`;
+  const panel = dialogPanel(dialog);
   const form = o.form ? document.createElement("form") : null;
-  if (form) { form.method = "dialog"; form.className = "overlay-dialog-form"; dialog.append(form); }
-  let box: HTMLElement = form ?? dialog;
+  if (form) { form.method = "dialog"; form.className = "overlay-dialog-form"; panel.append(form); }
+  let box: HTMLElement = form ?? panel;
   const title = document.createElement("h2");
   title.className = "dialog-title"; title.textContent = o.title;
   box.append(title);
@@ -115,16 +128,16 @@ export function dialogShell(o: { kind: "dialog" | "alertdialog"; title: string; 
   const footer = document.createElement("div");
   footer.className = "dialog-footer";
   box.append(footer);
-  if (o.kind === "dialog") dialog.append(closeButton(dialog, "dialog-close"));
+  if (o.kind === "dialog") panel.append(closeButton(dialog, "dialog-close"));
   const shell: DialogShell = {
-    dialog, form, title, description, footer,
+    dialog, panel, form, title, description, footer,
     add: (...nodes) => { for (const n of nodes) box.insertBefore(n, footer); },
     endForm: () => {
       if (!shell.form) return;
       const body = document.createElement("div");
       body.className = shell.form.className;
       body.append(...Array.from(shell.form.childNodes));
-      dialog.insertBefore(body, shell.form); shell.form.remove();
+      panel.insertBefore(body, shell.form); shell.form.remove();
       box = body; shell.form = null;
     },
     show: (more = {}) => openModal(dialog, { kind: o.kind, title, description, ...more }),

@@ -1,9 +1,9 @@
 /* "Approve a browser?" (webAccess.ts), proposal D's compact sheet: the code first, then Machines,
    Access and For as rows that open in place. The dialog's floating panel (components/overlays.css
-   .overlay-dialog) in its own block flow; no coloured panels or status pills, only the app's
+   .overlay-dialog-panel) in its own block flow; no coloured panels or status pills, only the app's
    hairlines and plain dim text. */
-dialog.overlay-dialog.web-access { width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; box-sizing: border-box; padding-bottom: 16px; }
-dialog.overlay-dialog.web-access[open] { display: block; }
+dialog.overlay-dialog.web-access { width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+dialog.overlay-dialog.web-access > .overlay-dialog-panel { display: block; padding-bottom: 16px; }
 dialog.overlay-dialog.web-access h2 { margin: 0 0 6px; font: 600 19px var(--font-app); text-align: center; }
 .web-access-lead, .web-access-status { margin: 0; color: var(--color-text-dim); font: 400 14px/1.45 var(--font-app); text-align: center; }
 .web-access-status { margin-top: 12px; font-size: 13px; }

@@ -108,11 +108,9 @@
   font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
 }
 .new-agent-dialog .new-agent-note .new-agent-mono { color: var(--color-text); }
-.new-agent-dialog > .form-field-error { overflow-wrap: anywhere; }
+.new-agent-dialog .form-field-error { overflow-wrap: anywhere; }
 
-/* A chip's list, under it inside the dialog (the dialog is the top layer it sits in). */
-/* The dialog is the lists' containing block on purpose (not through its open animation's transform). */
-.new-agent-dialog { position: fixed; }
+/* A chip's list, under it inside the dialog's panel (its containing block, overlays.css). */
 .new-agent-dialog .new-agent-pop {
   position: absolute;
   min-width: min(var(--size-menu-min), calc(100% - 2 * var(--space-row-lead)));

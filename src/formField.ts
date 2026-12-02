@@ -6,7 +6,8 @@ let serial = 0;
 
 export interface FormField {
   root: HTMLElement;
-  /** Shows the error line (announced) and marks the control aria-invalid; null clears both. */
+  /** Shows the error line (announced) and marks the control aria-invalid; null clears both. The
+   *  message already shown is left as it is, so a caller repeating it (a poll) doesn't announce it again. */
   invalid(message: string | null): void;
 }
 
@@ -41,7 +42,9 @@ export function formField(label: string, control: HTMLInputElement | HTMLTextAre
           error = document.createElement("p"); error.className = "form-field-error"; error.id = `${id}-error`; error.setAttribute("role", "alert");
           root.append(error);
         }
-        error.textContent = message; error.hidden = false;
+        // Rewriting the same text is a change to the live region: an assistive reader says it again.
+        if (error.textContent !== message) error.textContent = message;
+        error.hidden = false;
         control.setAttribute("aria-invalid", "true");
       } else {
         if (error) { error.textContent = ""; error.hidden = true; }

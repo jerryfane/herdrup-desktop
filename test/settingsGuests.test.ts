@@ -446,7 +446,7 @@ test("a recheck that comes back changed after the page moved on asks nothing ove
       act(root);
       hold.release();
       await settle();
-      expect([move, removals(calls), body.having("settings-guest-confirm").map(d => d.children[0]!.textContent)]).toEqual([move, [], dialogs]);
+      expect([move, removals(calls), body.having("settings-guest-confirm").map(d => d.all().find(e => e.tagName === "h2")!.textContent)]).toEqual([move, [], dialogs]);
     }, { settingsGuestList: (token, machine) => hold.answer(token, machine) });
   }
 });

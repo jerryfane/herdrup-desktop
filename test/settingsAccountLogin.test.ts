@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import postcss from "postcss";
 import { AccountSettings } from "../src/settingsAccounts";
@@ -105,7 +105,12 @@ async function openLogin() {
 
 test("the account menu's Log in; a code the form submits and Go refuses is the code field's announced error line", async () => {
   const { d } = await openLogin();
-  expect(find(d, n => n.tagName === "h2")?.textContent).toBe("Log in to Claude");
+  // The title and the account line it names are one header, ahead of the body.
+  const head = find(d, n => n.tagName === "header")!;
+  expect(head.children.map(n => n.tagName)).toEqual(["h2", "p"]);
+  expect(head.children[0]!.textContent).toBe("Log in to Claude");
+  expect(head.children[1]!.text()).toBe(`${ACCOUNT.label}${ACCOUNT.config_dir}`);
+  expect(head.parent?.children[0]).toBe(head);
   expect(find(d, n => n.className === "dialog-note")!.hidden).toBe(true);
   expect(errorLine(d)).toBeUndefined();
   answers["Desk.PollAccountLogin"] = { ...URL_STATE, phase: "rejected", message: REFUSED };
@@ -159,6 +164,9 @@ test("Add account: Kind's label names the picker's button, whose list opens insi
   expect(kind.id).not.toBe("");
   caption.click();
   const list = find(doc.body, n => n.getAttribute("role") === "listbox")!;
+  // Named as its button is, by the visible label.
+  expect(caption.id).not.toBe("");
+  expect(list.getAttribute("aria-labelledby")).toBe(caption.id);
   // In the modal's top layer: in the page behind it, the list would sit under the dialog, out of the pointer's reach.
   expect(list.closest("dialog")).toBe(d);
   find(list, n => n.getAttribute("role") === "option" && n.dataset.label === "Codex")!.click();
@@ -171,22 +179,108 @@ test("Add account: Kind's label names the picker's button, whose list opens insi
   expect(called("Desk.CreateSettingsAccount").map(c => c.slice(2))).toEqual([["codex", "team"]]);
 });
 
-test("an open dialog keeps no transform once it has come in, so the Kind list inside it is placed and drawn in the window", () => {
-  // A transform left by a forwards-filled entry (even the identity) makes the dialog the containing
-  // block of the fixed list inside it: the list is placed from the dialog's corner and clipped to its box.
-  const css = postcss.parse(readFileSync(new URL("../src/components/overlays.css", import.meta.url), "utf8"));
-  const animations: string[] = [];
-  css.walkRules(rule => {
-    if (rule.selectors.includes(".overlay-dialog[open]")) rule.walkDecls(/^animation/, decl => { animations.push(decl.value); });
-  });
-  // Reduced motion's motion-fade is opacity only; the transforming entry is the one that must not fill forwards.
-  const entries = animations.filter(value => value.startsWith("overlay-dialog-in"));
-  expect(entries.length).toBeGreaterThan(0);
-  for (const value of entries) expect(value).not.toMatch(/\b(both|forwards)\b/);
-  // Its entry only says where it comes from, so it ends on the dialog's own style: no jump when it stops.
-  const steps: string[] = [];
-  css.walkAtRules("keyframes", rule => { if (rule.params === "overlay-dialog-in") rule.walkRules(step => { steps.push(step.selector); }); });
-  expect(steps).toEqual(["from"]);
+test("Add account comes in by its panel: the dialog holding the Kind list never carries an animation or transform", async () => {
+  // A transform on the dialog, even for a frame of its entry, makes it the containing block of the
+  // fixed list in it: the list is placed from the dialog's corner, away from its button, and clipped.
+  const { root } = await openAccounts();
+  named(root, "Add account").click();
+  const d = accountDialog()!;
+  const panel = d.children[0]!;
+  expect(d.children).toEqual([panel]);
+  expect(panel.className).toBe("overlay-dialog-panel");
+  expect(panel.contains(find(d, n => n.tagName === "h2")!)).toBe(true);
+  expect(panel.contains(find(d, n => n.getAttribute("aria-label") === "Close")!)).toBe(true);
+  find(d, n => n.getAttribute("role") === "combobox")!.click();
+  const list = find(d, n => n.getAttribute("role") === "listbox")!;
+  // The list is the dialog's, beside the panel that animates, not in it.
+  expect(list.parent).toBe(d);
+  expect(panel.contains(list)).toBe(false);
+  // No rule anywhere draws the dialog element itself (its backdrop aside) with motion.
+  const src = new URL("../src/", import.meta.url);
+  const sheets = (readdirSync(src, { recursive: true }) as string[]).filter(path => path.endsWith(".css"));
+  const moving: string[] = [];
+  for (const path of sheets) {
+    postcss.parse(readFileSync(new URL(path, src), "utf8")).walkRules(rule => {
+      for (const selector of rule.selectors) {
+        let flat = selector;
+        while (/\([^()]*\)/.test(flat)) flat = flat.replace(/\([^()]*\)/g, "");
+        const subject = flat.split(/\s*[\s>+~]\s*/).at(-1)!;
+        if (!/\.overlay-dialog(?![\w-])/.test(subject) || subject.includes("::backdrop")) continue;
+        rule.walkDecls(/^(animation|transform|translate|scale|rotate)/, decl => { moving.push(`${path}: ${selector} { ${decl.prop}: ${decl.value} }`); });
+      }
+    });
+  }
+  expect(sheets).toContain("components/overlays.css");
+  expect(moving).toEqual([]);
+});
+
+test("Kind opened while the panel is still coming in: the list follows its button until the panel lands", async () => {
+  const { root } = await openAccounts();
+  named(root, "Add account").click();
+  const d = accountDialog()!;
+  const panel = d.children[0]!;
+  const kind = find(d, n => n.getAttribute("role") === "combobox")!;
+  // Mid-entry the panel is scaled down, so its button sits lower than where it lands.
+  const entry = { playState: "running", effect: { target: panel } };
+  let bottom = 377;
+  kind.getBoundingClientRect = () => ({ left: 700, top: bottom - 30, right: 821, bottom, width: 121, height: 30 });
+  Object.assign(d, { getAnimations: () => [entry] });
+  const frames: (() => void)[] = [], cancelled: number[] = [];
+  Object.assign(globals, { requestAnimationFrame: (f: () => void) => frames.push(f), cancelAnimationFrame: (id: number) => { cancelled.push(id); } });
+  try {
+    // Picked before the panel lands: closing drops the pending frame.
+    kind.click();
+    let list = find(d, n => n.getAttribute("role") === "listbox")!;
+    expect(list.style.top).toBe("383px");
+    expect(frames.length).toBe(1);
+    find(list, n => n.getAttribute("role") === "option" && n.dataset.label === "Codex")!.click();
+    expect(cancelled).toEqual([1]);
+    frames.length = 0;
+
+    kind.click();
+    list = find(d, n => n.getAttribute("role") === "listbox")!;
+    expect(list.style.top).toBe("383px");
+    bottom = 375;
+    frames.shift()!();
+    expect(list.style.top).toBe("381px");
+    // Landed: placed once more under the button where it now is, and no frame after that.
+    bottom = 372; entry.playState = "finished";
+    frames.shift()!();
+    expect(list.style.top).toBe("378px");
+    expect(frames).toEqual([]);
+    // Nothing left pending to drop when it closes.
+    find(list, n => n.getAttribute("role") === "option" && n.dataset.label === "Kimi")!.click();
+    expect(list.isConnected).toBe(false);
+    expect(cancelled).toEqual([1]);
+  } finally {
+    Reflect.deleteProperty(globals, "requestAnimationFrame"); Reflect.deleteProperty(globals, "cancelAnimationFrame");
+  }
+});
+
+test("a refusal the poll repeats isn't written to the alert again; a new one is", async () => {
+  const pending: (() => void)[] = [];
+  globals.window = { setTimeout: (run: () => void) => { pending.push(run); return pending.length; }, clearTimeout: () => undefined };
+  const { d } = await openLogin();
+  answers["Desk.PollAccountLogin"] = { ...URL_STATE, phase: "rejected", message: REFUSED };
+  type(find(d, n => n.tagName === "input")!, "bad-code");
+  named(d, "Sign in").click();
+  await until(() => errorLine(d), "the refused code's error line");
+  const error = errorLine(d)!;
+  // Each write to the live region's text, as a browser would announce it.
+  let text = error.textContent, writes = 0;
+  Object.defineProperty(error, "textContent", { get: () => text, set: (value: string) => { writes++; text = value; } });
+  const poll = async () => {
+    const polls = called("Desk.PollAccountLogin").length;
+    pending.splice(0).forEach(run => run());
+    await until(() => called("Desk.PollAccountLogin").length > polls && pending.length > 0, "the next poll");
+  };
+  await poll();
+  expect(writes).toBe(0);
+  expect(errorLine(d)?.textContent).toBe(REFUSED);
+  answers["Desk.PollAccountLogin"] = { ...URL_STATE, phase: "rejected", message: "That code has expired." };
+  await poll();
+  expect(writes).toBe(1);
+  expect(errorLine(d)?.textContent).toBe("That code has expired.");
 });
 
 test("a refused Add account is Label's error line, announced and named by the field", async () => {

@@ -305,8 +305,8 @@ function page() {
   body,
   menu,
   labels: () => items().map((b) => b.dataset.label),
-  /** The warnings shown (warning.ts): title and detail. */
-  warnings: () => body.children.filter((c) => c.tagName === "dialog" && !c.className.includes("agent-sheet")).map((d) => d.children.filter((c) => c.tagName !== "div").map((c) => c.textContent)),
+  /** The warnings shown (warning.ts): title and detail, in the dialog's panel (overlay.ts). */
+  warnings: () => body.children.filter((c) => c.tagName === "dialog" && !c.className.includes("agent-sheet")).map((d) => d.children.find((c) => c.className === "overlay-dialog-panel")!.children.filter((c) => c.tagName !== "div").map((c) => c.textContent)),
   /** Clicks the nth (0-based) item labelled label. */
   click(label: string, nth = 0) { const b = items().filter((x) => x.dataset.label === label)[nth]; if (!b) throw new Error("no item " + label); b.click(); },
   /** The next menu, once the one clicked has opened it. */
