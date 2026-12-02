@@ -103,7 +103,7 @@ export function reconcileOutgoing(
  held: ReadonlySet<string>,
  page: readonly Entry[],
  now: number,
- options: { working?: boolean } = {},
+ options: { working?: boolean; onMatched?: (id: string) => void } = {},
 ): Outgoing[] {
  const left = [...outgoing];
  for (const entry of page) {
@@ -112,7 +112,10 @@ export function reconcileOutgoing(
   const author = entry.author === "guest" ? `guest:${guest}` : "owner";
   const text = normalized(entry.text ?? "");
   const index = left.findIndex(o => (o.guest ? `guest:${o.guest}` : "owner") === author && sentAs(o, text));
-  if (index >= 0) left.splice(index, 1);
+  if (index >= 0) {
+   const [matched] = left.splice(index, 1);
+   options.onMatched?.(matched!.id);
+  }
  }
  const working = !!options.working;
  return left.map(o => {

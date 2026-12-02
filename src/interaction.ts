@@ -326,12 +326,13 @@ const PLACE_FALLBACKS = 3;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** Tracks one non-topic pane send so transcript matching, session rollovers, and cold-view sends
- *  are distinguished explicitly rather than inferred from `this.outgoing` absence. */
+/** Tracks one non-topic pane send with explicit outbox/transcript tracking and delivery receipt
+ *  state so rollovers, cold Chat views, and one-shot Press Enter transitions stay unambiguous. */
 interface PaneSendRecord {
  id: string;
- trackedInOutbox: boolean;
- matchedInTranscript: boolean;
+ tracking: "outbox" | "matched" | "detached";
+ receipt: "pending" | "needsEnter" | "unconfirmed" | "submitted";
+ enterDispatched: boolean;
 }
 class Detail {
  readonly token = crypto.randomUUID();
@@ -673,7 +674,7 @@ class Detail {
  }
  /** Whether `send` is still the active, outbox-tracked, unmatched pane send that owns Press Enter. */
  private isActiveEnterTarget(send: PaneSendRecord): boolean {
-  if (!send.trackedInOutbox || send.matchedInTranscript) return false;
+  if (send.tracking !== "outbox" || send.enterDispatched) return false;
   if (this.statusSend !== send) return false;
   if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
   return this.outgoing.some(o => o.id === send.id);
@@ -687,7 +688,7 @@ class Detail {
    this.relayout();
    return;
   }
-  if (opts.pressEnter && opts.send && opts.send.trackedInOutbox && this.canPressEnter()) {
+  if (opts.pressEnter && opts.send && opts.send.tracking === "outbox" && !opts.send.enterDispatched && this.canPressEnter()) {
    const targetSend = opts.send;
    const label = el("span", "interaction-status-text", text);
    const press = button("Press Enter", () => { void this.pressTerminalEnter(targetSend, press); });
@@ -698,9 +699,26 @@ class Detail {
   }
   this.relayout();
  }
+ /** Shared failure transition for terminal key writes and inline Press Enter writes.
+  *  Current active stream (`streamID === this.terminalID`) or streamless (`streamID === ""`) marks
+  *  `this.inputFailed = true` and surfaces the reconnect error. An older replaced stream leaves
+  *  the replacement stream healthy and withdraws any live Press Enter button with Terminal guidance. */
+ private handleTerminalInputFailure(generation: number, streamID: string, error: unknown, send?: PaneSendRecord) {
+  if (this.disposed || generation !== this.generation) return;
+  if (streamID === "" || streamID === this.terminalID) {
+   this.inputFailed = true;
+   if (send) send.receipt = "unconfirmed";
+   this.setStatus(errorText(error) + " Reconnect before typing again.");
+   return;
+  }
+  if (send && this.statusSend === send) {
+   send.receipt = "unconfirmed";
+   this.setStatus("Couldn't confirm Enter — check Terminal before sending again.", { send, pressEnter: false });
+  }
+ }
  /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
   *  unsubmitted in the PTY input buffer, serialized on `inputQueue` with ChatPrompt and terminal
-  *  writes so they never overlap at the same input line. */
+  *  writes so they never overlap at the same input line. Strictly one-shot once dispatched. */
  private async pressTerminalEnter(send: PaneSendRecord, trigger?: HTMLButtonElement) {
   if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(send)) return;
   if (trigger) trigger.disabled = true;
@@ -708,6 +726,7 @@ class Detail {
   const run = this.inputQueue.then(async () => {
    if (this.disposed || generation !== this.generation || !this.canPressEnter()) return;
    if (!this.isActiveEnterTarget(send)) return;
+   send.enterDispatched = true;
    const useStream = this.terminalReady;
    const streamID = useStream ? this.terminalID : "";
    const prediction = useStream ? this.prediction : null;
@@ -718,13 +737,7 @@ class Detail {
     if (batch !== undefined) prediction?.acked(batch);
    } catch (e) {
     if (batch !== undefined) prediction?.acked(batch, true);
-    if (this.disposed || generation !== this.generation) return;
-    // Any failed pane write (streamed or streamless) leaves the terminal input line unknown:
-    // mark inputFailed so a subsequent queued ChatPrompt refuses cleanly instead of racing it (#845).
-    if (!useStream || streamID === this.terminalID) {
-     this.inputFailed = true;
-     this.setStatus(errorText(e) + " Reconnect before typing again.");
-    }
+    this.handleTerminalInputFailure(generation, streamID, e, send);
     return;
    }
    if (this.disposed || generation !== this.generation) return;
@@ -733,11 +746,7 @@ class Detail {
    if (this.mode === "chat") void this.refreshChat(generation);
   });
   this.inputQueue = run;
-  try {
-   await run;
-  } finally {
-   if (trigger && !this.disposed) trigger.disabled = false;
-  }
+  await run;
  }
  /** The field's prompt: the topic's (Message <title>, or Closed) where it writes to one. */
  private composerPlaceholder(): string {
@@ -839,7 +848,7 @@ class Detail {
    }
    catch(e) {
     if (batch !== undefined) prediction?.acked(batch, true);
-    if (streamID === this.terminalID && !this.disposed) { this.inputFailed = true; this.setStatus(errorText(e) + " Reconnect before typing again."); }
+    this.handleTerminalInputFailure(generation, streamID, e);
    }
   });
  }
@@ -2152,15 +2161,26 @@ class Detail {
    const held = new Set(this.entries.map(entry => entry.id));
    if (live.reset) {
     if (this.chat && this.chat.session_id !== page.session_id) {
-     // A session rollover drops old-session outbox tracking without marking any send matched in
-     // transcript: an in-flight ChatPrompt returning needsEnter must still surface Terminal guidance.
+     // A session rollover detaches old-session outbox tracking without marking any send matched in
+     // transcript or erasing its footer receipt: downgrade any live Press Enter button in place to
+     // quiet Terminal guidance while preserving already-shown or submitted receipts.
+     let detachedSubmitted: PaneSendRecord | null = null;
      for (const o of this.outgoing) {
       const rec = this.paneSends.get(o.id);
-      if (rec) rec.trackedInOutbox = false;
+      if (rec && rec.tracking === "outbox") {
+       rec.tracking = "detached";
+       if (rec.receipt === "submitted") detachedSubmitted = rec;
+      }
       this.paneSends.delete(o.id);
      }
      this.outgoing = [];
-     if (this.statusSend) this.setStatus("");
+     if (this.statusSend && this.statusSend.tracking === "outbox") this.statusSend.tracking = "detached";
+     if (this.statusSend && this.statusSend.receipt === "needsEnter") {
+      this.statusSend.receipt = "unconfirmed";
+      this.setStatus("Waiting for Enter in terminal — check Terminal", { send: this.statusSend, pressEnter: false });
+     } else if (!this.statusSend && detachedSubmitted && detachedSubmitted === this.latestPaneSend && !this.status.textContent && this.mode === "chat" && !this.plainTerminal) {
+      this.setStatus("Accepted by agent", { send: detachedSubmitted, pressEnter: false });
+     }
     }
     // The ask still pending in the same session keeps its unsent answer and where its form
     // stands (#565): Refresh or an expired cursor drops history, not the owner's draft.
@@ -2185,24 +2205,20 @@ class Detail {
    }
    if (this.sendFollow && sendShown(held, this.entries)) this.sendFollow = null;
    const working = this.agentWorking();
-   const prevOutgoing = this.outgoing;
-   this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
-   if (prevOutgoing.length > this.outgoing.length) {
-    const remaining = new Set(this.outgoing.map(o => o.id));
-    for (const o of prevOutgoing) {
-     if (remaining.has(o.id)) continue;
-     const rec = this.paneSends.get(o.id);
+   this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), {
+    working,
+    onMatched: id => {
+     const rec = this.paneSends.get(id);
      if (rec) {
-      rec.matchedInTranscript = true;
-      rec.trackedInOutbox = false;
-      this.paneSends.delete(o.id);
+      rec.tracking = "matched";
+      this.paneSends.delete(id);
      }
-    }
-   }
+    },
+   });
    if (working && this.sendFollow && this.outgoing.length) {
     this.sendFollow = { until: Math.max(this.sendFollow.until, Date.now() + CHAT_SEND_FOLLOW_MS) };
    }
-   if (this.statusSend?.matchedInTranscript) {
+   if (this.statusSend?.tracking === "matched") {
     this.setStatus("");
    }
    if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.setStatus("");
@@ -3314,12 +3330,13 @@ class Detail {
   const staged = outgoing && topic ? topic.stage(outgoing) : null;
   const record: PaneSendRecord = {
    id: outgoing?.id ?? `send:${++this.outgoingCount}`,
-   trackedInOutbox: outgoing !== null && !staged,
-   matchedInTranscript: false,
+   tracking: outgoing !== null && !staged ? "outbox" : "detached",
+   receipt: "pending",
+   enterDispatched: false,
   };
   if (!topic) {
    this.latestPaneSend = record;
-   if (record.trackedInOutbox) this.paneSends.set(record.id, record);
+   if (record.tracking === "outbox") this.paneSends.set(record.id, record);
    if (this.statusSend && this.statusSend !== record) this.setStatus("");
   }
   const setOutgoing = (state: Outgoing["state"] | null) => {
@@ -3327,7 +3344,7 @@ class Detail {
    const until = state === "submitted" || state === "unconfirmed" ? Date.now() + CHAT_SEND_FOLLOW_MS : outgoing.until;
    if (staged) { staged(state, until); return; }
    if (!state) {
-    record.trackedInOutbox = false;
+    if (record.tracking === "outbox") record.tracking = "detached";
     this.paneSends.delete(outgoing.id);
    }
    this.outgoing = state ? this.outgoing.map(o => o.id === outgoing.id ? { ...o, state, until } : o) : this.outgoing.filter(o => o.id !== outgoing.id);
@@ -3381,8 +3398,8 @@ class Detail {
    dispatched = true;
    const ownerSend = this.view?.guest === false;
    const result = outcome.value;
-   const matched = !topic && record.matchedInTranscript;
-   if (!matched && (topic || record.trackedInOutbox)) setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
+   const matched = !topic && record.tracking === "matched";
+   if (!matched && (topic || record.tracking === "outbox")) setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
    // Only a confirmed owner prompt counts: not a guest's, not a plain-terminal write, not unconfirmed.
    if (result.delivery === "submitted" && ownerSend) recordOwnerSend();
    if (hasAttachments) {
@@ -3394,10 +3411,14 @@ class Detail {
    // Offer the raw pane Press Enter action only while this send is tracked in the outbox and can
    // positively auto-clear when the prompt appears in the transcript; cold Chat views and session
    // rollovers fall back to quiet Terminal guidance without a blind duplicate Enter button.
-   const canOfferPressEnter = !topic && !!result.needsEnter && record.trackedInOutbox && this.mode === "chat" && !this.plainTerminal;
+   const canOfferPressEnter = !topic && !!result.needsEnter && record.tracking === "outbox" && !record.enterDispatched && this.mode === "chat" && !this.plainTerminal;
+   record.receipt = canOfferPressEnter ? "needsEnter" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
+   const detachedSubmitted = !topic && !result.needsEnter && result.delivery === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal;
    const deliveryNote = !topic && result.needsEnter && !canOfferPressEnter
     ? "Waiting for Enter in terminal — check Terminal"
-    : result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    : detachedSubmitted
+     ? (result.note || "Accepted by agent")
+     : result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
    if (!this.disposed) {
     if (matched) {
      if (this.statusSend === record) this.setStatus("");

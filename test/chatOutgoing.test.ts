@@ -74,6 +74,8 @@ test("while the agent is actively working, an unmatched follow-up keeps Accepted
  // After the grace window elapses while idle, unmatched sends demote to notSeen.
  const timedOut = reconcileOutgoing(duringWork, new Set(), [], 90_000 + CHAT_SEND_FOLLOW_MS, { working: false });
  expect(timedOut.map(o => o.state)).toEqual(["notSeen", "notSeen"]);
- // Matching the prompt in the live tail removes it.
- expect(ids(reconcileOutgoing(duringWork, new Set(), [user("u10", "follow-up")], 95_000, { working: true }))).toEqual(["pending"]);
+ // Matching the prompt in the live tail removes it and notifies onMatched with its exact id.
+ const matched: string[] = [];
+ expect(ids(reconcileOutgoing(duringWork, new Set(), [user("u10", "follow-up")], 95_000, { working: true, onMatched: id => matched.push(id) }))).toEqual(["pending"]);
+ expect(matched).toEqual(["follow-up"]);
 });
