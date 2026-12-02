@@ -37,16 +37,16 @@ const typed = (text: string | undefined, extra: Partial<OpenedPrompt> = {}) => l
 /** Sent from the app, no completion recorded yet. */
 const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
 /** promptSpot on the target Open outlines the prompt at. */
-const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
+const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean, hostMarksOwner = false) => promptSpot(entries, outlineTarget(prompt, hostMarksOwner)!, hasOlder);
 
 test("Open outlines only a prompt sent from the app that replied with its completion and reply preview recorded", () => {
   const replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
-  for (const prompt of [logged("hi"), logged("hi", replied), logged("hi", { author: "guest", ...replied })]) expect(outlineTarget(prompt)).not.toBeNull();
+  for (const prompt of [logged("hi"), logged("hi", replied), logged("hi", { author: "guest", ...replied })]) expect(outlineTarget(prompt, false)).not.toBeNull();
   // Queued or working (no completion yet), typed in the terminal (resolved or not), interrupted,
   // gone, a completion not recorded, no reply preview, no words.
   for (const prompt of [open("hi", "queued"), open("hi", "working"), typed("hi"), typed("hi", replied), typed(undefined), logged("hi", { state: "stopped", replied_unix_ms: T + 60_000 }),
     logged("hi", { state: "stopped" }), logged("hi", { state: "gone" }), logged("hi", { replied_unix_ms: undefined }), logged("hi", { reply: undefined }), logged("hi", { reply: "" }),
-    logged(undefined), logged(" \n ")]) expect(outlineTarget(prompt)).toBeNull();
+    logged(undefined), logged(" \n ")]) expect(outlineTarget(prompt, false)).toBeNull();
 });
 
 test("a logged prompt is the prompt with its words stamped from its send to its completion", () => {
@@ -106,7 +106,7 @@ test("Open's matcher finds nothing for a prompt that is not an outline target, w
   const entries = [said("before", T - 60_000, "x"), said("u", T + 1_000, "deploy"), said("r", T + 5_000, "done", "reply"), said("again", T + 600_000, "deploy")];
   for (const prompt of [open("deploy", "queued"), open("deploy", "working"), typed("deploy"), logged("deploy", { state: "gone" }), logged("deploy", { state: "stopped" })]) {
     expect(promptSpot(entries, prompt as never, false)).toEqual({ kind: "absent" });
-    expect(outlineTarget(prompt)).toBeNull();
+    expect(outlineTarget(prompt, false)).toBeNull();
   }
   expect(spot(entries, logged("deploy", { replied_unix_ms: T + 5_000 }), false)).toEqual({ kind: "found", id: "u" });
 });
@@ -138,7 +138,7 @@ test("two identical queued sends outline the requested one only when its reply p
   // Its turn alone, though, is outlined only by its reply too: another one leaves it unsure, and
   // with no preview it is no outline target.
   expect(spot(queuedTwice, firstSend("Deployed to prod."), false)).toEqual({ kind: "unsure" });
-  expect(outlineTarget(firstSend())).toBeNull();
+  expect(outlineTarget(firstSend(), false)).toBeNull();
   // The second's holds both turns: the one whose final reply is its preview is it.
   expect(spot(queuedTwice, secondSend("Deployed to prod."), false)).toEqual({ kind: "found", id: "b" });
   // One neither turn ends with, a progress row as b's last loaded reply, or both turns ending
@@ -280,6 +280,9 @@ class FakeChat implements PromptChat {
   /** Reads the search asked for (PromptChat.read). */
   asks = 0;
   private look: (() => void) | null = null;
+  /** The host marks the owner's app sends "mine" (PromptChat.hostMarksOwner). */
+  marks = false;
+  hostMarksOwner() { return this.marks; }
   constructor(public loaded: Entry[] | null, private readonly load: () => Promise<OlderPage> = async () => "none") {}
   /** Settles once the search next reads the entries; it then goes on, without awaiting, to its
    *  next wait (a chat read or an older page) or its end. */
@@ -486,6 +489,34 @@ test("reviewer pinned-owner probe: an owner turn without origin, the only match,
   // Two unmarked turns telling the reply can't be told apart: still no outline.
   const two = [...pinned, said("again", T + 31_000, "Say Done.", "user", { author: "owner" }), said("ar", T + 35_000, "Done.", "reply")];
   expect(spot(two, prompt, false)).toEqual({ kind: "unsure" });
+});
+
+// #818 post-merge review P1, owner 2026-12-02 "host-mark": on a host that marks the owner's app
+// sends (capabilities.transcript_owner_origin), an unmarked turn is unknown, so the reviewer's
+// late CLI turn (its "other" mark expired) outlines nothing there; only a turn marked "mine"
+// does. A guest's prompt still matches its "other" turn. On an older host the unmarked turn
+// outlines as before (the pinned-owner probe above).
+test("on a host that marks owner turns, Open outlines only a turn marked mine", async () => {
+  const prompt = logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000 });
+  const turn = (origin?: "mine" | "other", author = "owner") => [said("prev", T - 5_000, "x", "user", { author: "owner" }),
+    said("own", T + 2_000, "Say Done.", "user", origin ? { author, origin } : { author }), said("or", T + 30_000, "Done.", "reply")];
+  const late = turn();
+  expect(spot(late, prompt, false, true)).toEqual({ kind: "absent" });
+  const lateChat = new FakeChat(late);
+  lateChat.marks = true;
+  await new PromptSeeker(10).seek(lateChat, prompt, 0);
+  expect([lateChat.shown, lateChat.tails]).toEqual([[], 1]);
+  expect(spot(turn("other"), prompt, false, true)).toEqual({ kind: "absent" });
+  expect(spot(turn("mine"), prompt, false, true)).toEqual({ kind: "found", id: "own" });
+  const mineChat = new FakeChat(turn("mine"));
+  mineChat.marks = true;
+  await new PromptSeeker(10).seek(mineChat, prompt, 0);
+  expect(mineChat.shown).toEqual(["own"]);
+  const guest = logged("Say Done.", { author: "guest", reply: "Done.", replied_unix_ms: T + 40_000 });
+  expect(spot(turn("other", "guest"), guest, false, true)).toEqual({ kind: "found", id: "own" });
+  // An older host: the same unmarked turn outlines, "other" still refused.
+  expect(spot(late, prompt, false, false)).toEqual({ kind: "found", id: "own" });
+  expect(spot(turn("other"), prompt, false, false)).toEqual({ kind: "absent" });
 });
 
 test("Open waits for the log's twin verdict, read from older pages, before it outlines", async () => {
