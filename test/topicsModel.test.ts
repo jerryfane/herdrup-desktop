@@ -83,6 +83,9 @@ test("search matches the title or the newest step, ignoring case; a blank query 
  const list = [topic("1", { title: "Q4 board pack" }), topic("2", { title: "Diokan", last_activity: "Read the BOARD minutes" }), topic("3", { title: "Trip" })];
  expect(searchTopics(list, "  board ").map(t => t.topic_id)).toEqual(["1", "2"]);
  expect(searchTopics(list, "").length).toBe(3);
+ // A topic being renamed stays in its place whether it matches or not.
+ expect(searchTopics(list, "board", "3").map(t => t.topic_id)).toEqual(["1", "2", "3"]);
+ expect(searchTopics(list, "trip", "1").map(t => t.topic_id)).toEqual(["1", "3"]);
  expect(topicTitle(topic("x", { title: "  " }))).toBe("Untitled topic");
 });
 
