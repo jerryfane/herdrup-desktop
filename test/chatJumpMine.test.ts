@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { drawnTurns, isMine, outlined, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type PromptChat } from "../src/chatJumpMine";
+import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type PromptChat } from "../src/chatJumpMine";
 import { groupTranscript, readLive, type Entry, type TranscriptPage } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -27,15 +27,22 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
 const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
-const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt => ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "working", ...extra });
+// A prompt sent from the app that replied: its completion, by default hours after any turn here.
+const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt =>
+  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, ...extra });
 const typed = (text: string | undefined, extra: Partial<LoggedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
+/** Sent from the app, no completion recorded yet. */
+const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
+/** promptSpot on the target Open outlines the prompt at. */
+const spot = (entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
 
-test("Open outlines only a prompt sent from the app, open or replied with its completion recorded", () => {
+test("Open outlines only a prompt sent from the app that replied with its completion recorded", () => {
   const replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
-  for (const prompt of [logged("hi"), logged("hi", { state: "queued" }), logged("hi", replied), logged("hi", { author: "guest", ...replied })]) expect(outlined(prompt)).toBe(true);
-  // Typed in the terminal (resolved or not), interrupted, gone, a completion not recorded, no words.
-  for (const prompt of [typed("hi"), typed("hi", replied), typed(undefined), logged("hi", { state: "stopped", replied_unix_ms: T + 60_000 }), logged("hi", { state: "stopped" }),
-    logged("hi", { state: "gone" }), logged("hi", { state: "replied" }), logged(undefined), logged(" \n ")]) expect(outlined(prompt)).toBe(false);
+  for (const prompt of [logged("hi"), logged("hi", replied), logged("hi", { author: "guest", ...replied })]) expect(outlineTarget(prompt)).not.toBeNull();
+  // Queued or working (no completion yet), typed in the terminal (resolved or not), interrupted,
+  // gone, a completion not recorded, no words.
+  for (const prompt of [open("hi", "queued"), open("hi", "working"), typed("hi"), typed("hi", replied), typed(undefined), logged("hi", { state: "stopped", replied_unix_ms: T + 60_000 }),
+    logged("hi", { state: "stopped" }), logged("hi", { state: "gone" }), logged("hi", { replied_unix_ms: undefined }), logged(undefined), logged(" \n ")]) expect(outlineTarget(prompt)).toBeNull();
 });
 
 test("a logged prompt is the first prompt with its words stamped from its creation on", () => {
@@ -44,73 +51,69 @@ test("a logged prompt is the first prompt with its words stamped from its creati
     said("it", T + 2_000, "run the tests"), said("r1", T + 30_000, "done", "reply"),
     said("again", T + 10 * 60_000, "run the tests"),
   ];
-  expect(promptSpot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "it" });
+  expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "it" });
   // Whitespace runs collapse on both sides; another prompt's words are not it.
-  expect(promptSpot(entries, logged("  run the\n\ttests "), false)).toEqual({ kind: "found", id: "it" });
-  expect(promptSpot(entries, logged("run the test"), false)).toEqual({ kind: "absent" });
+  expect(spot(entries, logged("  run the\n\ttests "), false)).toEqual({ kind: "found", id: "it" });
+  expect(spot(entries, logged("run the test"), false)).toEqual({ kind: "absent" });
   // A prompt queued while the agent worked lands when the agent takes it.
-  expect(promptSpot([said("prev", T - 60_000, "x"), said("late", T + 9 * 60_000, "next")], logged("next"), false)).toEqual({ kind: "found", id: "late" });
+  expect(spot([said("prev", T - 60_000, "x"), said("late", T + 9 * 60_000, "next")], logged("next"), false)).toEqual({ kind: "found", id: "late" });
 });
 
 test("a sent prompt is never an earlier turn with its words", () => {
   // herdr logs a chat prompt as it sends it: the same words sent 20 s before are another turn.
   const entries = [said("first", T - 20_000, "run the tests"), said("r0", T - 10_000, "done", "reply"), said("second", T + 1_000, "run the tests")];
-  expect(promptSpot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "second" });
-  expect(promptSpot(entries.slice(0, 2), logged("run the tests"), false)).toEqual({ kind: "absent" });
+  expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "second" });
+  expect(spot(entries.slice(0, 2), logged("run the tests"), false)).toEqual({ kind: "absent" });
   // Its history reaches back far enough once it reaches its creation.
-  expect(promptSpot([said("before", T, "x"), said("second", T + 1_000, "run the tests")], logged("run the tests"), true)).toEqual({ kind: "found", id: "second" });
+  expect(spot([said("before", T, "x"), said("second", T + 1_000, "run the tests")], logged("run the tests"), true)).toEqual({ kind: "found", id: "second" });
 });
 
 test("a logged prompt is never the other author's prompt with its words", () => {
   const prev = said("prev", T - 60_000, "x", "reply");
   const entries = [prev, said("theirs", T + 1_000, "hi", "user", { author: "guest", author_name: "nike" }), said("mine", T + 2_000, "hi", "user", { author: "owner" })];
-  expect(promptSpot(entries, logged("hi"), false)).toEqual({ kind: "found", id: "mine" });
-  expect(promptSpot(entries, logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "theirs" });
+  expect(spot(entries, logged("hi"), false)).toEqual({ kind: "found", id: "mine" });
+  expect(spot(entries, logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "theirs" });
   // A transcript without authors names neither.
-  expect(promptSpot([prev, said("plain", T + 1_000, "hi")], logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "plain" });
+  expect(spot([prev, said("plain", T + 1_000, "hi")], logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "plain" });
 });
 
 test("a truncated logged prompt matches the prompt its text starts", () => {
   const prev = said("prev", T - 60_000, "x", "reply"), long = said("long", T + 1_000, `${"a".repeat(40)} tail`);
-  expect(promptSpot([prev, long], logged("a".repeat(40), { text_truncated: true }), false)).toEqual({ kind: "found", id: "long" });
-  expect(promptSpot([prev, long], logged("a".repeat(40)), false)).toEqual({ kind: "absent" });
+  expect(spot([prev, long], logged("a".repeat(40), { text_truncated: true }), false)).toEqual({ kind: "found", id: "long" });
+  expect(spot([prev, long], logged("a".repeat(40)), false)).toEqual({ kind: "absent" });
 });
 
 test("history not reaching back to the prompt loads older pages first, a later match or not", () => {
   const later = [said("again", T + 10 * 60_000, "run the tests"), said("r", T + 11 * 60_000, "done", "reply")];
-  expect(promptSpot(later, logged("run the tests"), true)).toEqual({ kind: "older" });
-  expect(promptSpot([], logged("run the tests"), true)).toEqual({ kind: "older" });
-  // Nothing older left: a finished prompt's match loaded is taken (an open one's: below).
-  expect(promptSpot(later, logged("run the tests", { state: "replied", replied_unix_ms: T + 20 * 60_000 }), false)).toEqual({ kind: "found", id: "again" });
+  expect(spot(later, logged("run the tests"), true)).toEqual({ kind: "older" });
+  expect(spot([], logged("run the tests"), true)).toEqual({ kind: "older" });
+  // Nothing older left: its match loaded, by its completion, is taken.
+  expect(spot(later, logged("run the tests", { replied_unix_ms: T + 20 * 60_000 }), false)).toEqual({ kind: "found", id: "again" });
   // Loaded back past the send: no older page is needed.
-  expect(promptSpot([said("before", T - 1, "x"), ...later], logged("other"), true)).toEqual({ kind: "absent" });
+  expect(spot([said("before", T - 1, "x"), ...later], logged("other"), true)).toEqual({ kind: "absent" });
 });
 
-test("an open prompt is its match only in a session shown running before it was sent", () => {
-  const deploy = logged("deploy"), sent = [said("hello", T + 600_000, "hi"), said("again", T + 660_000, "deploy")];
-  // A session whose first entry postdates the send began after it (the agent ran again): its
-  // match may be the words sent again there.
-  expect(promptSpot(sent, deploy, false)).toEqual({ kind: "unowned" });
-  expect(promptSpot(sent, logged("deploy", { state: "queued" }), false)).toEqual({ kind: "unowned" });
-  expect(promptSpot([said("q", T, "deploy")], deploy, false)).toEqual({ kind: "unowned" });
-  // Older history of the session, or an entry stamped before the send: the session it was sent to.
-  expect(promptSpot([said("before", T, "x"), ...sent], deploy, true)).toEqual({ kind: "found", id: "again" });
-  expect(promptSpot([said("before", T - 1, "x"), ...sent], deploy, false)).toEqual({ kind: "found", id: "again" });
-  // A finished prompt's completion bounds its match instead.
-  expect(promptSpot(sent, logged("deploy", { state: "replied", replied_unix_ms: T + 700_000 }), false)).toEqual({ kind: "found", id: "again" });
+test("Open's matcher finds nothing for a prompt that is not an outline target, whatever the caller checked", () => {
+  // Each could be matched by its words and stamp: the session ran before the send.
+  const entries = [said("before", T - 60_000, "x"), said("u", T + 1_000, "deploy"), said("r", T + 5_000, "done", "reply"), said("again", T + 600_000, "deploy")];
+  for (const prompt of [open("deploy", "queued"), open("deploy", "working"), typed("deploy"), logged("deploy", { state: "gone" }), logged("deploy", { state: "stopped" })]) {
+    expect(promptSpot(entries, prompt as never, false)).toEqual({ kind: "absent" });
+    expect(outlineTarget(prompt)).toBeNull();
+  }
+  expect(spot(entries, logged("deploy", { replied_unix_ms: T + 5_000 }), false)).toEqual({ kind: "found", id: "u" });
 });
 
 test("a prompt not in the transcript is absent; unstamped entries never count", () => {
-  expect(promptSpot([said("u", T - 2 * 60_000, "x"), said("r", T - 60_000, "y", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
-  expect(promptSpot([], logged("hello"), false)).toEqual({ kind: "absent" });
-  expect(promptSpot([said("u", 0, "hello")], logged("hello"), false)).toEqual({ kind: "absent" });
-  expect(promptSpot([said("u", 0, "hello"), said("r", T + 5_000, "hi", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
+  expect(spot([said("u", T - 2 * 60_000, "x"), said("r", T - 60_000, "y", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
+  expect(spot([], logged("hello"), false)).toEqual({ kind: "absent" });
+  expect(spot([said("u", 0, "hello")], logged("hello"), false)).toEqual({ kind: "absent" });
+  expect(spot([said("u", 0, "hello"), said("r", T + 5_000, "hi", "reply")], logged("hello"), false)).toEqual({ kind: "absent" });
 });
 
 test("a finished prompt is never a repeat sent after its completion", () => {
   const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests")];
-  expect(promptSpot(entries, logged("run the tests", { state: "replied", replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
-  expect(promptSpot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
+  expect(spot(entries, logged("run the tests", { replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
+  expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
 });
 
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
@@ -123,8 +126,6 @@ class FakeChat implements PromptChat {
   gone = false;
   /** Whether a chat read is out (PromptChat.reading). */
   reads = false;
-  /** The loaded transcript's session (PromptChat.session). */
-  sid = "s1";
   private look: (() => void) | null = null;
   constructor(public loaded: Entry[] | null, private readonly load: () => Promise<OlderPage> = async () => "none") {}
   /** Settles once the search next reads the entries; it then goes on, without awaiting, to its
@@ -136,7 +137,6 @@ class FakeChat implements PromptChat {
   }
   async prepare() {}
   entries() { this.look?.(); this.look = null; return this.loaded; }
-  session() { return this.loaded ? this.sid : null; }
   hasOlder() { return this.older; }
   loadOlder() { this.loads++; return this.load(); }
   stale() { return this.gone; }
@@ -151,13 +151,13 @@ const counted = (entries: Entry[], scans: { n: number }): Entry[] =>
 /** Lets n microtasks run: a search still waiting has not moved by then. */
 const ticks = async (n: number) => { for (let i = 0; i < n; i++) await null; };
 
-test("Open on a prompt typed in the terminal, interrupted or gone shows the tail once, looking for nothing", async () => {
+test("Open on a prompt still queued or working, typed in the terminal, interrupted or gone shows the tail once, looking for nothing", async () => {
   const seeker = new PromptSeeker(10), replied = { state: "replied", replied_unix_ms: T + 5_000 } as const;
   // Each could be matched: a terminal run before the detection, a chat run after the send.
   const entries = [said("prev", T - 60_000, "lint"), said("u", T - 500, "run the tests"), said("r", T + 400, "All pass.", "reply"), said("end", T + 500, "", "turn_end"),
     said("c", T + 1_000, "run the tests"), said("r2", T + 4_000, "All pass.", "reply")];
-  for (const prompt of [typed("run the tests", replied), typed("run the tests"), typed(undefined), logged("run the tests", { state: "stopped", replied_unix_ms: T + 5_000 }),
-    logged("run the tests", { state: "gone" }), logged(undefined)]) {
+  for (const prompt of [open("run the tests", "queued"), open("run the tests", "working"), typed("run the tests", replied), typed("run the tests"), typed(undefined),
+    logged("run the tests", { state: "stopped", replied_unix_ms: T + 5_000 }), logged("run the tests", { state: "gone" }), logged(undefined)]) {
     // A read out and older history: neither is waited for nor loaded.
     const chat = new FakeChat(entries, async () => "loaded");
     chat.reads = true; chat.older = true;
@@ -166,44 +166,37 @@ test("Open on a prompt typed in the terminal, interrupted or gone shows the tail
   }
 });
 
-test("a queued prompt that enters after a reply to the turn before it is still found", async () => {
+test("a queued send the agent drops is never outlined at a later repeat in the same session", async () => {
+  const seeker = new PromptSeeker(10);
+  // The row as clicked, queued; the session resumed with its pre-send history and the same words
+  // sent again later, the selected turn absent.
+  const chat = new FakeChat([said("old", T - 50_000, "lint"), said("r", T - 40_000, "done", "reply"), said("again", T + 600_000, "deploy")]);
+  chat.reads = true;
+  await seeker.seek(chat, open("deploy", "queued"));
+  expect([chat.shown, chat.tails]).toEqual([[], 1]);
+  // Nothing waits on: a read that lands later moves nothing.
+  chat.loaded = [...chat.loaded!, said("more", T + 700_000, "deploy")]; chat.reads = false;
+  seeker.readSettled();
+  await ticks(20);
+  expect([chat.shown, chat.tails]).toEqual([[], 1]);
+});
+
+test("a replied prompt queued while the agent worked, entering after a reply to the turn before it, is found", async () => {
   const seeker = new PromptSeeker(10);
   // Sent at T while the agent worked: the reply to the turn before lands first, past T.
   const chat = new FakeChat([said("prev", T - 30_000, "first"), said("r", T + 5_000, "done", "reply")]);
+  chat.reads = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   expect(chat.tails).toBe(1);
   expect(chat.shown).toEqual([]);
-  // A read without it keeps the search on; the one that brings it shows it.
+  // A read settling while another is out keeps the search on; the one that brings it shows it.
   const relooked = chat.looked(); seeker.readSettled();
   expect(await Promise.race([relooked.then(() => "looked"), seeking.then(() => "ended")])).toBe("looked");
-  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next")];
+  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next")]; chat.reads = false;
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual(["q"]);
   expect(chat.tails).toBe(1);
-});
-
-test("an open prompt is outlined only in the session it was first looked for in, one running before its send", async () => {
-  const seeker = new PromptSeeker(10), deploy = logged("deploy");
-  // The chat as last read (session s1) lacks the prompt; the read out lands session s2, the agent
-  // run again with its history resumed, holding the words sent again.
-  const restored = () => { const chat = new FakeChat([said("old", T - 50_000, "lint"), said("r", T + 5_000, "done", "reply")]); chat.reads = true; return chat; };
-  const replaced = restored(), looked = replaced.looked(), seeking = seeker.seek(replaced, deploy);
-  await looked;
-  replaced.sid = "s2"; replaced.loaded = [said("old", T - 50_000, "lint"), said("again", T + 600_000, "deploy")]; replaced.reads = false;
-  seeker.readSettled(); await seeking;
-  expect([replaced.shown, replaced.tails]).toEqual([[], 1]);
-  // The same session brings it: outlined.
-  const kept = restored(), keptLooked = kept.looked(), keptSeeking = seeker.seek(kept, deploy);
-  await keptLooked;
-  kept.loaded = [...kept.loaded!, said("q", T + 10_000, "deploy")]; kept.reads = false;
-  seeker.readSettled(); await keptSeeking;
-  expect([kept.shown, kept.tails]).toEqual([["q"], 1]);
-  // First looked for in a session begun after the send: the tail, no read waited for.
-  const cold = new FakeChat([said("hello", T + 600_000, "hi"), said("again", T + 660_000, "deploy")]);
-  cold.sid = "s2"; cold.reads = true;
-  await seeker.seek(cold, deploy);
-  expect([cold.shown, cold.tails]).toEqual([[], 1]);
 });
 
 test("a finished prompt the transcript lacks shows the tail and is not sought on", async () => {
@@ -240,6 +233,7 @@ test("Open on a finished prompt the restored chat lacks waits at the tail for th
 test("a prompt sought at the tail stops being sought once the reader scrolls away", async () => {
   const seeker = new PromptSeeker(10);
   const chat = new FakeChat([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
+  chat.reads = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   chat.follows = false;
@@ -301,9 +295,30 @@ test("an older page whose cursor expired is looked at again once the newest page
   expect([chat.loads, chat.shown, chat.tails]).toEqual([2, ["it"], 0]);
 });
 
-test("a search waiting on a read ends on cancel; with no read at all (a paused share) it waits, with no timer, for one", async () => {
+test("an older page a Refresh superseded has the current transcript looked at again, the Refresh already landed or not", async () => {
+  const seeker = new PromptSeeker(10);
+  const later = [said("again", T + 3_600_000, "run the tests"), said("r", T + 3_700_000, "done", "reply")];
+  const refreshed = [said("prev", T - 60_000, "lint"), said("it", T + 1_000, "run the tests"), said("a", T + 50_000, "ok", "reply"), ...later];
+  // Refresh drew the prompt and settled before the older page returned, dropped: no read is out.
+  const landed = new FakeChat(later, async () => { landed.loaded = refreshed; landed.older = false; return "superseded"; });
+  landed.older = true;
+  await seeker.seek(landed, logged("run the tests"));
+  expect([landed.loads, landed.shown, landed.tails]).toEqual([1, ["it"], 0]);
+  // Refresh's read still out when the page was dropped: looked at again once it settles.
+  const pending = new FakeChat(later, async () => { pending.reads = true; return "superseded"; });
+  pending.older = true;
+  const seeking = seeker.seek(pending, logged("run the tests"));
+  expect(await Promise.race([seeking.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("waiting");
+  expect([pending.loads, pending.shown, pending.tails]).toEqual([1, [], 0]);
+  pending.loaded = refreshed; pending.older = false; pending.reads = false;
+  seeker.readSettled(); await seeking;
+  expect([pending.loads, pending.shown, pending.tails]).toEqual([1, ["it"], 0]);
+});
+
+test("a search waiting on a read ends on cancel; before the chat's first read lands it waits, with no timer, for it", async () => {
   const seeker = new PromptSeeker(10);
   const chat = new FakeChat([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
+  chat.reads = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   seeker.cancel();
@@ -313,6 +328,7 @@ test("a search waiting on a read ends on cancel; with no read at all (a paused s
   vi.useFakeTimers();
   try {
     const paused = new FakeChat(null);
+    paused.reads = true;
     const pausedLooked = paused.looked(), waiting = seeker.seek(paused, logged("next"));
     await pausedLooked;
     expect(vi.getTimerCount()).toBe(0);
@@ -363,6 +379,7 @@ test("Open waits for the read out however long it runs, with no timer of its own
 test("a waiting Open scans the chat again only when its entries changed", async () => {
   const seeker = new PromptSeeker(10), scans = { n: 0 };
   const chat = new FakeChat(counted([said("r", T - 5_000, "done", "reply")], scans));
+  chat.reads = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   // Reads that bring nothing (one that failed keeps the entries as they were) wake it, unscanned.
@@ -385,6 +402,7 @@ test("a successful empty poll keeps the chat's entries, so a waiting Open does n
     chat.loaded = live!.entries;
     seeker.readSettled();
   };
+  chat.reads = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   const scanned = kinds.n;
@@ -411,8 +429,8 @@ test("a completed prompt is never outlined at a repeat sent after its completion
   expect(chat.shown).toEqual([]);
 });
 
-test("the reader leaving the tail while Open waits ends it, a finished prompt's wait as an open one's", async () => {
-  const seeker = new PromptSeeker(10), finished = logged("next", { state: "replied", replied_unix_ms: T + 60_000 });
+test("the reader leaving the tail while Open waits ends it, even back at the tail when the prompt enters", async () => {
+  const seeker = new PromptSeeker(10), finished = logged("next", { replied_unix_ms: T + 60_000 });
   // Finished: the reader scrolled up while the read out ran; its arrival with the prompt moves nothing.
   const chat = new FakeChat([said("r", T - 5_000, "done", "reply")]);
   chat.reads = true;
@@ -422,16 +440,17 @@ test("the reader leaving the tail while Open waits ends it, a finished prompt's 
   chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next")]; chat.reads = false;
   seeker.readSettled(); await seeking;
   expect([chat.shown, chat.tails]).toEqual([[], 1]);
-  // Open: the reader's scroll away ends it at once, even if they are back at the tail when the
-  // prompt enters.
-  const open = new FakeChat([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
-  const openLooked = open.looked(), openSeeking = seeker.seek(open, logged("next"));
-  await openLooked;
-  seeker.readerMoved(); await openSeeking;
-  open.loaded = [...open.loaded!, said("q", T + 10_000, "next")];
+  // The reader's scroll away ends it at once, even if they are back at the tail when the prompt
+  // enters.
+  const back = new FakeChat([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
+  back.reads = true;
+  const backLooked = back.looked(), backSeeking = seeker.seek(back, logged("next"));
+  await backLooked;
+  seeker.readerMoved(); await backSeeking;
+  back.loaded = [...back.loaded!, said("q", T + 10_000, "next")]; back.reads = false;
   seeker.readSettled();
   await ticks(20);
-  expect([open.shown, open.tails]).toEqual([[], 1]);
+  expect([back.shown, back.tails]).toEqual([[], 1]);
   // Not yet waiting at the tail (an older page loading): a scroll does not end it.
   const page = Promise.withResolvers<OlderPage>();
   const loading = new FakeChat([said("z", T + 3_000_000, "zz")], () => page.promise);

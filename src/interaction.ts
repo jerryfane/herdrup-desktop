@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt } from "./chatJumpMine";
+import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt, type OlderRead } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -1167,11 +1167,11 @@ class Detail {
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
  private readonly promptSeek = new PromptSeeker(PROMPT_PAGES);
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
-  *  choose it), glided to the prompt the row logged when the app sent it (PromptSeeker,
-  *  promptSpot), loading older pages as the up arrow does; a prompt typed in the terminal, or
-  *  interrupted or gone, leaves the chat at its tail, outlined nowhere. A prompt the transcript
-  *  does not show (yet) leaves the chat at its tail, where it is still looked for at each read
-  *  that settles (a finished one only while the read out runs, however long), until the reader
+  *  choose it), glided to the prompt the row logged when the app sent it once it replied
+  *  (PromptSeeker, outlineTarget), loading older pages as the up arrow does; a prompt still
+  *  queued or working, typed in the terminal, or interrupted or gone, leaves the chat at its
+  *  tail, outlined nowhere. A prompt the transcript does not show (yet) leaves the chat at its
+  *  tail, where it is still looked for while the read out runs, however long, until the reader
   *  scrolls away. A chat already shown is not read again for it, only scrolled; an agent without
   *  Chat stays on its terminal. */
  revealPrompt(prompt: LoggedPrompt): Promise<void> {
@@ -1184,11 +1184,14 @@ class Detail {
     generation = this.generation;
    },
    entries: () => this.chat ? this.entries : null,
-   session: () => this.chat?.session_id ?? null,
    hasOlder: () => !!this.oldestCursor,
    // A page that did not load because the chat starts over from its newest page (its cursor
-   // expired, a Refresh owed) is looked at again once that read settles.
-   loadOlder: async () => (await this.loadEarlier(generation)) ? "loaded" : this.newestOwed ? "restarting" : "none",
+   // expired, a Refresh owed) is looked at again once that read settles; one a Refresh's newest
+   // page superseded, at once.
+   loadOlder: async () => {
+    const page = await this.loadEarlier(generation);
+    return page === "none" && this.newestOwed ? "restarting" : page;
+   },
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
@@ -1897,35 +1900,36 @@ class Detail {
   const rows = this.chatRows();
   // Find draws every loaded row: only the older page adds any.
   const start = this.findOpen ? 0 : drawnStart(rows, this.drawFrom);
-  if (start === 0) return this.loadEarlier(generation);
+  if (start === 0) return (await this.loadEarlier(generation)) === "loaded";
   this.revealEarlier();
   return true;
  }
  /** The older page being read and the generation it was asked for. */
- private olderRead: { generation: number; read: Promise<boolean> } | null = null;
- /** Loads the page before the oldest one shown and draws a window more of it; true when it did.
-  *  The top shows "Loading earlier messages" meanwhile, and a Retry when it failed. A page that
-  *  lands after the chat started its history over (historyEpoch) belongs to history it no longer
-  *  holds, and is dropped (#241). Asked again for the same generation while that page is read,
-  *  it answers with that read: a second Open waits for the page the first asked for. */
- loadEarlier(generation: number): Promise<boolean> {
-  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve(false);
-  if (!this.chat || !this.paging) return Promise.resolve(false);
+ private olderRead: { generation: number; read: Promise<OlderRead> } | null = null;
+ /** Loads the page before the oldest one shown and draws a window more of it: "loaded" when it
+  *  did, "superseded" when the chat started its history over (or left) while the page was read,
+  *  else "none". The top shows "Loading earlier messages" meanwhile, and a Retry when it failed.
+  *  A page that lands after the chat started its history over (historyEpoch) belongs to history
+  *  it no longer holds, and is dropped (#241). Asked again for the same generation while that
+  *  page is read, it answers with that read: a second Open waits for the page the first asked for. */
+ loadEarlier(generation: number): Promise<OlderRead> {
+  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
+  if (!this.chat || !this.paging) return Promise.resolve("none");
   const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
   return held.read;
  }
- private async readEarlier(generation: number, session: string): Promise<boolean> {
+ private async readEarlier(generation: number, session: string): Promise<OlderRead> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
   this.olderLoad = "loading"; this.renderEarlier();
   try {
    const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
-   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return false; }
+   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return current() ? "none" : "superseded"; }
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
-   if (!merged) { this.olderPageInvalid(generation); return false; }
+   if (!merged) { this.olderPageInvalid(generation); return "none"; }
    const oldHeight = this.chatScroll.scrollHeight;
    this.chatFollowing = false;
    const before = this.chatRows();
@@ -1937,14 +1941,15 @@ class Detail {
    this.drawChat(false); this.chatScroll.scrollTop += this.chatScroll.scrollHeight - oldHeight;
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
    requestAnimationFrame(() => this.checkTop());
-   return true;
+   return "loaded";
   } catch (error) {
-   if (epoch !== this.chatEpoch) return false;
+   if (epoch !== this.chatEpoch) return "superseded";
    // herdr expired the older page's cursor: paging stops, and the chat starts over from its
    // newest page.
-   if (cursorExpired(error) && current()) { this.olderPageInvalid(generation); return false; }
-   this.olderLoad = current() ? "failed" : "idle"; this.renderEarlier();
-   return false;
+   if (cursorExpired(error) && current()) { this.olderPageInvalid(generation); return "none"; }
+   const now = current();
+   this.olderLoad = now ? "failed" : "idle"; this.renderEarlier();
+   return now ? "none" : "superseded";
   }
  }
  /** The chat's paging state: the oldest page's cursor and whether a restart made it unusable

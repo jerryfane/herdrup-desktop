@@ -32,27 +32,29 @@ export function earliestTurnStart(prompt: Pick<PromptLogListEntry, "created_unix
   return prompt.via === "terminal" ? prompt.created_unix_ms - PROMPT_STAMP_SLOP_MS : prompt.created_unix_ms;
 }
 
-/** Whether Open outlines a logged prompt's turn at all (owner 2026-12-02): only a prompt sent
- *  from the app (via "chat", logged with its text as herdr sends it) that is open (queued or
- *  working) or replied with its completion recorded. A prompt typed in the terminal, which herdr
- *  logs on detecting it with no tie to one transcript turn, and an interrupted (stopped) or gone
- *  one, whose turn has no recorded end, open the chat at its tail with nothing outlined. */
-export function outlined(prompt: LoggedPrompt): boolean {
-  if (prompt.via !== "chat" || !collapse(prompt.text ?? "")) return false;
-  return isOpen(prompt) || (prompt.state === "replied" && prompt.replied_unix_ms !== undefined);
-}
+/** What promptSpot matches by: a logged prompt Open outlines, made only by outlineTarget. Its
+ *  bounds sit under a key this module alone holds, so no other value is one. */
+export type OutlineTarget = { readonly [BOUNDS]: PromptBounds };
+const BOUNDS = Symbol("outline bounds");
 
-/** A logged prompt still queued or working: no completion bounds its turn yet. */
-function isOpen(prompt: LoggedPrompt): boolean {
-  return prompt.state === "queued" || prompt.state === "working";
+/** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
+ *  2026-12-02: never a wrong outline): only a prompt sent from the app (via "chat", logged with
+ *  its text as herdr sends it) that replied with its completion recorded. Its send and its
+ *  completion bound its turn, so a repeat sent before or after is never it. A queued or working
+ *  one has no completion yet: its send may still be lost (dropped by the agent), and a later
+ *  turn with its words be another send. A prompt typed in the terminal, which herdr logs on
+ *  detecting it with no tie to one transcript turn, and an interrupted (stopped) or gone one,
+ *  whose turn has no recorded end, are not outlined either. Each opens the chat at its tail. */
+export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
+  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined) return null;
+  const bounds = promptBounds(prompt);
+  return bounds.text ? { [BOUNDS]: bounds } : null;
 }
 
 /** Where an outlined prompt is in the chat's loaded transcript (promptSpot): older pages to load
  *  first, the loaded entries not reaching back to its send ("older"); its user entry ("found");
- *  a user entry with its words in a session the loaded transcript does not show running before
- *  the send, so an open prompt's turn can't be told from a repeat sent to a session begun since
- *  ("unowned"); else not in it (yet: a queued prompt enters it when the agent takes it). */
-export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "unowned" } | { kind: "absent" };
+ *  else not in it (yet: a read out may bring it). */
+export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by, and auto-read checks
  *  it by: its state, its recorded completion (a finished prompt's turn started by it) and herdr's
  *  preview of its turn's reply. */
@@ -158,22 +160,20 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
   return bounds.truncated ? said.startsWith(bounds.text) : said === bounds.text;
 }
 
-/** The transcript user entry an outlined prompt (outlined) logged. The transcript carries no
- *  prompt log id, so it goes by author and text: not the other author's (an entry naming the
+/** The transcript user entry an outlined prompt (outlineTarget) logged. The transcript carries
+ *  no prompt log id, so it goes by author and text: not the other author's (an entry naming the
  *  owner is not a guest's prompt, one naming a guest not the owner's), the same text once
  *  whitespace runs are collapsed, or text that starts with the logged text when herdr truncated
  *  it (4 KiB). Of those, the first stamped at or after the entry's creation: herdr logs a chat
  *  prompt as it sends it, and a prompt sent while the agent worked lands when the agent takes it;
  *  an older prompt with the same words is another. So it is chosen only once the loaded entries
- *  reach back to the send (or nothing older is left): a later prompt with the same words is not
- *  it either. A finished prompt's user entry is stamped by its recorded completion: a later
- *  repeat is not it. An open prompt has no such bound: its match is it only in a session shown
- *  running before the send (older history, or an entry stamped before it), the one herdr sent it
- *  to; a session that began after it (the agent ran again) holds only repeats ("unowned").
- *  Unstamped entries (ts_ms 0) are never it. `hasOlder`: history older than the entries exists,
- *  loadable or not. */
-export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean): PromptSpot {
-  const bounds = promptBounds(prompt);
+ *  reach back to the send (or nothing older is left). Its user entry is stamped by its recorded
+ *  completion: a later repeat is not it. Unstamped entries (ts_ms 0) are never it. `hasOlder`:
+ *  history older than the entries exists, loadable or not. Anything but an outlineTarget (a
+ *  logged prompt passed as one) is found nowhere. */
+export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
+  const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
+  if (!bounds) return { kind: "absent" };
   let oldest = Infinity, match: Entry | null = null;
   for (const entry of entries) {
     if (entry.ts_ms <= 0) continue;
@@ -181,16 +181,18 @@ export function promptSpot(entries: readonly Entry[], prompt: LoggedPrompt, hasO
     if (couldBe(bounds, entry) && !(match && match.ts_ms <= entry.ts_ms)) match = entry;
   }
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  if (!match) return { kind: "absent" };
-  if (isOpen(prompt) && !hasOlder && !(oldest < bounds.created)) return { kind: "unowned" };
-  return { kind: "found", id: match.id };
+  return match ? { kind: "found", id: match.id } : { kind: "absent" };
 }
 
 /** What asking for an older page did: "loaded" it; "restarting" when it did not but the chat
  *  starts over from its newest page instead (the page's cursor expired, or a Refresh's newest
- *  page is owed), a read out that settles (PromptSeeker.readSettled) with other entries; "none"
- *  when no page was loaded and none is coming (nothing older to read, a failed page). */
-export type OlderPage = "loaded" | "restarting" | "none";
+ *  page is owed), a read out that settles (PromptSeeker.readSettled) with other entries;
+ *  "superseded" when the page was dropped because the chat started its history over meanwhile
+ *  (a Refresh landed first), whose read may have settled already; "none" when no page was loaded
+ *  and none is coming (nothing older to read, a failed page). */
+export type OlderPage = OlderRead | "restarting";
+/** What reading an older page itself did (OlderPage less a restart, which the chat tells). */
+export type OlderRead = "loaded" | "superseded" | "none";
 
 /** The agent page's chat a PromptSeeker searches (interaction.ts Detail). */
 export interface PromptChat {
@@ -198,8 +200,6 @@ export interface PromptChat {
   prepare(): Promise<void>;
   /** The loaded transcript, a new array whenever it changes; null before the chat's first read. */
   entries(): readonly Entry[] | null;
-  /** The loaded transcript's session (TranscriptPage.session_id); null before the first read. */
-  session(): string | null;
   /** Whether history older than the loaded entries exists, whether or not it can be read now. */
   hasOlder(): boolean;
   /** Loads the next older page (OlderPage). */
@@ -218,22 +218,20 @@ export interface PromptChat {
 
 /** Prompt history's Open on one agent page: one search at a time for the logged prompt in the
  *  chat. A later search, or cancel (the chat left: closed, Terminal, Find), ends the one before
- *  wherever it waits, and it then moves nothing. A prompt Open does not outline (outlined: typed
- *  in the terminal, interrupted, gone) shows the chat's tail once and is not looked for. An
- *  outlined one is looked for again only when the loaded entries changed (a read landed, an older
- *  page) or a read settled (readSettled), never on a timer: a slow read is waited for as long as
- *  it runs. It loads older pages until the loaded history reaches back to the send: within
- *  `pages` older reads, else it shows the tail, as it does when a page fails, and outlines
- *  nothing, as a match whose range was not wholly searched may be a repeat; a page that started
- *  the chat over from its newest page is looked at again once that read settles. A prompt the
- *  loaded transcript lacks waits at the tail for a read: an open one through every read, until it
- *  enters (a queued prompt, when the agent takes it); a finished one only while a read is out
- *  (the chat as last read is restored at once and read again behind it; a Refresh may supersede
- *  that read), then is outlined or left at the tail. The reader leaving the tail while it waits
- *  ends it (readerMoved). A finished prompt's completion bounds its stamp, so a later repeat is
- *  never it, whatever read brings it. An open one has no bound: it is outlined only in the session
- *  the chat showed when it was first looked for, one shown running before the send (promptSpot
- *  "unowned"); another session in its place since (the agent ran again) ends it at the tail. */
+ *  wherever it waits, and it then moves nothing. A prompt Open does not outline (outlineTarget:
+ *  queued, working, typed in the terminal, interrupted, gone) shows the chat's tail once and is
+ *  not looked for or waited on. An outlined one is looked for again only when the loaded entries
+ *  changed (a read landed, an older page) or a read settled (readSettled), never on a timer: a
+ *  slow read is waited for as long as it runs. It loads older pages until the loaded history
+ *  reaches back to the send: within `pages` older reads, else it shows the tail, as it does when
+ *  a page fails, and outlines nothing, as a match whose range was not wholly searched may be a
+ *  repeat. A page that started the chat over from its newest page, or was dropped for a history
+ *  started over meanwhile, has the current entries looked at again, once the read out (if any)
+ *  settles. A prompt the loaded transcript lacks waits at the tail only while a read is out (the
+ *  chat as last read is restored at once and read again behind it; a Refresh may supersede that
+ *  read), then is outlined or left at the tail. The reader leaving the tail while it waits ends
+ *  it (readerMoved). Its completion bounds its stamp, so a later repeat is never it, whatever
+ *  read brings it. */
 export class PromptSeeker {
   private search = 0;
   /** Wakes the current search's wait. */
@@ -252,41 +250,34 @@ export class PromptSeeker {
   private async find(search: number, chat: PromptChat, prompt: LoggedPrompt): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
     await chat.prepare();
-    if (!outlined(prompt)) { if (!ended()) chat.showTail(); return; }
-    const open = isOpen(prompt);
-    // The spot is read again only from other entries or older history; session: the one an open
-    // prompt was first looked for in.
-    let pages = 0, waiting = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" }, session: string | null | undefined;
+    const target = outlineTarget(prompt);
+    if (!target) { if (!ended()) chat.showTail(); return; }
+    // The spot is read again only from other entries or older history.
+    let pages = 0, waiting = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
     for (;;) {
       if (ended() || (waiting && !chat.following())) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
       if (entries !== read || hasOlder !== older) {
         read = entries; older = hasOlder;
-        spot = entries ? promptSpot(entries, prompt, hasOlder) : { kind: "absent" };
-      }
-      // Another session in the place of the one an open prompt was first looked for in: the agent
-      // ran again since, and a match there may be a repeat sent to it.
-      if (open && entries) {
-        if (session === undefined) session = chat.session();
-        else if (chat.session() !== session) { tail(); return; }
+        spot = entries ? promptSpot(entries, target, hasOlder) : { kind: "absent" };
       }
       if (spot.kind === "found") { chat.show(spot.id); return; }
-      if (spot.kind === "unowned") { tail(); return; }
       if (spot.kind === "older") {
         if (pages < this.pages) {
           pages++;
           const page = await chat.loadOlder();
           if (page === "loaded") continue;
           if (ended()) return;
-          // The chat starts over from its newest page: looked at again once that read settles.
-          if (page === "restarting") { if (chat.reading()) await this.nextWake(); continue; }
+          // The chat starts over from its newest page, or already did: the current entries are
+          // looked at again, once the read out (if any) settles.
+          if (page === "restarting" || page === "superseded") { if (chat.reading()) await this.nextWake(); continue; }
         }
         tail();
         return;
       }
-      // Finished: only a read out may bring it.
-      if (!open && !chat.reading()) { tail(); return; }
+      // Only a read out may bring it.
+      if (!chat.reading()) { tail(); return; }
       if (entries && !waiting) { waiting = this.atTail = true; chat.showTail(); }
       await this.nextWake();
     }
