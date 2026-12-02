@@ -397,7 +397,7 @@ test("replies with the same preview stay unread unless the chat's drawn turns ca
   const chatOver = (transcript: Entry[], first?: string, last?: string): PromptLogChat => {
     const rows = groupTranscript([...transcript], null), at = (id: string | undefined, or: number) => id ? rows.findIndex(row => row.id === id) : or;
     const drawn = new Set(rows.slice(at(first, 0), at(last, rows.length - 1) + 1).flatMap(row => row.kind === "entry" ? [row.id] : []));
-    return { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, drawn) };
+    return { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, drawn, false) };
   };
   const reply = (id: string, created: number, replied: number, over: Partial<PromptLogListEntry> = {}) =>
     entry({ id, state: "replied", reply: cut, created_unix_ms: created, replied_unix_ms: replied, ...over });
@@ -478,7 +478,7 @@ test("read once seen waits for the chat to show the reply: a chat that has not l
 test("a reply whose drawn turn an entry on an unread older page could own stays unread", () => {
   const T = 1_700_000_000_000;
   const transcript: Entry[] = [{ kind: "user", id: "u1", ts_ms: T + 2_000, text: "fix the build" }, { kind: "reply", id: "r1", ts_ms: T + 30_000, text: "Done." }];
-  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1"])) };
+  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1"]), false) };
   const b = entry({ id: "b", state: "replied", reply: "Done.", created_unix_ms: T + 1_000, replied_unix_ms: T + 120_000 });
   const next = (entries: PromptLogListEntry[], older: string) => ids(new PromptLogAutoRead().next(chat, scope, [batch(local, entries, { older })], chatRows));
   const open = (entries: PromptLogListEntry[], older: string) =>
@@ -504,7 +504,7 @@ test("an entry on an unread older page that competes through a loaded one leaves
   const said = (kind: string, id: string, ts_ms: number, text: string): Entry => ({ kind, id, ts_ms, text });
   const transcript = [said("user", "u1", T + 2_000, "fix the build"), said("reply", "r1", T + 30_000, "Done."), said("user", "ul", T + 31_000, "lint"),
     said("reply", "rl", T + 40_000, "Clean."), said("user", "u2", T + 50_000, "fix the build"), said("reply", "r2", T + 60_000, "Done.")];
-  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1", "rl", "r2"])) };
+  const chat: PromptLogChat = { machineID: "m", session: "", paneID: "w1:p1", turns: shown => drawnTurns(transcript, shown, new Set(["r1", "rl", "r2"]), false) };
   const done = (id: string, created: number, replied: number, over: Partial<PromptLogListEntry> = {}) =>
     entry({ id, state: "replied", reply: "Done.", created_unix_ms: created, replied_unix_ms: replied, ...over });
   const x = done("x", T, T + 30_000, { read: true }), lint = done("l", T + 500, T + 40_000, { read: true, text: "lint", reply: "Clean." });

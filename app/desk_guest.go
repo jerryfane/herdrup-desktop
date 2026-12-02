@@ -488,6 +488,10 @@ type GuestChat struct {
 	OwnerOrigin                bool `json:"ownerOrigin"`
 	TranscriptAgy              bool `json:"transcriptAgy,omitempty"`
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
+	// TranscriptOwnerOrigin: an owner link's pong advertises
+	// transcript_owner_origin (herdr #630, told to owner browsers, never to
+	// guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
+	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.

@@ -1017,6 +1017,7 @@ export function createGuestDesk(env: DeskEnv) {
     ownerOrigin: !!v.active.owner && caps?.[OWNER_BROWSER_ORIGIN] === true,
     ...(caps?.transcript_agy === true ? { transcriptAgy: true } : {}),
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
+    ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
    };
   },
 
