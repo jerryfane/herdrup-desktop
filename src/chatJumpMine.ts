@@ -335,21 +335,22 @@ export class PromptSeeker {
 
   private async find(search: number, chat: PromptChat, prompt: OpenedPrompt, pressed: number): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
+    // Every viewport move checks first that nothing ended the search (#824, #825 review: a wheel the
+    // chat can move ends it from the event on, before its scroll lands), so a reader never loses.
+    const showTail = () => { if (!ended()) chat.showTail(); };
     await chat.prepare();
     if (ended()) return;
     // Ineligible whatever the log holds: the tail at once, no twin lookup (no log paging).
     const target = outlineTarget(prompt, chat.hostMarksOwner());
-    if (!target) { chat.showTail(); return; }
+    if (!target) { showTail(); return; }
     // The twin verdict may wait on older log pages; a search ended meanwhile (the reader
     // scrolled, another Open, the chat left) moves nothing.
     const twinned = typeof prompt.twinned === "boolean" ? prompt.twinned : await Promise.resolve().then(prompt.twinned).catch(() => true);
     if (ended()) return;
-    if (twinned) { chat.showTail(); return; }
+    if (twinned) { showTail(); return; }
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
-    // Every write checks first that nothing ended the search (#824 review: a wheel the chat can
-    // move ends it from the event on, before its scroll lands), so a reader never loses to it.
-    const tail = () => { if (!waiting && !ended()) chat.showTail(); };
+    const tail = () => { if (!waiting) showTail(); };
     for (;;) {
       if (ended()) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
@@ -361,7 +362,7 @@ export class PromptSeeker {
           continue;
         }
         if (!chat.reading()) { tail(); return; }
-        if (!waiting && entries) { waiting = true; chat.showTail(); }
+        if (!waiting && entries) { waiting = true; showTail(); }
         await this.nextWake();
         continue;
       }
