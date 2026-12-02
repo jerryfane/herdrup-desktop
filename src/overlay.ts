@@ -30,9 +30,10 @@ function named(node: HTMLElement): string {
   return node.id;
 }
 
-/** The controls Tab moves between: enabled and drawn. */
+/** The controls Tab moves between: enabled (a disabled one with a tabindex too), drawn, and not
+ *  in an inert subtree (a browser skips it while it is still drawn). */
 function focusables(dialog: HTMLElement): HTMLElement[] {
-  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(n => n.getClientRects().length > 0);
+  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(n => n.getClientRects().length > 0 && !n.closest("[inert]") && !n.matches(":disabled"));
 }
 
 /** Shows dialog modally with the behaviour above, in the page if it isn't yet. */

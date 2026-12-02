@@ -11,7 +11,7 @@ import networkIcon from "../third_party/phosphor/web/network.svg?url";
 import lockOpenIcon from "../third_party/phosphor/web/lock-open.svg?url";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
-import { hostEditorView, keyPathOf, moreSummary, parsePort, signInOf, type SignIn } from "./hostEditor";
+import { applyEdit, hostEditorView, keyPathOf, latestProfile, moreSummary, parsePort, profileKey, signInOf, type SignIn } from "./hostEditor";
 
 // HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this computer"
 // (coordinator 379911); the rest of the copy is the native text.
@@ -108,7 +108,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   passwordInput.hidden = !view.passwordField; passwordInput.required = view.passwordField; passwordInput.disabled = !view.passwordField;
   passwordHint.hidden = signIn !== "password";
   connectRow.hidden = !view.connectSwitch;
-  submit.textContent = waitingIn !== null && waitingIn === editor ? "Saving…" : view.submit;
+  submit.textContent = view.submit;
   moreEnd.textContent = moreSummary(parsePort(portInput.value), sessionInput.value);
  }
  const add = action("Add host", () => edit()); add.className = "host-add button-secondary button-large";
@@ -372,25 +372,22 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  }
  events.pairingLinkOpened.on(() => { void openPendingPairing().catch(report); });
  void openPendingPairing().catch(report);
+ /** The saved profile the open editor began from (its baseline): its save writes the fields the
+  *  form changed from it over the profile saved then (save). null for a new host. */
  let editing: SavedMachine | null = null;
  let editor: HTMLDialogElement | null = null; // the Add / Edit host dialog while it's open
- /** The profile an edit saves over (MachineAt): its address id, or the result row's target it
-  *  began from. "" saves a new one. */
- let editingAt: MachineAt = "";
+ /** Whether that edit began from a result row's menu: its write is then the guarded one
+  *  (Desk.savePairedMachine), its target made from the profile saved at the save. */
+ let editingFromResult = false;
  /** Edit's and Delete's writes; one refused for a result row whose profile changed since draws the
   *  list again, so that row is no longer offered. */
  const writes = machineWrites(() => void refresh());
  /** The editor whose save is pending: its own submit stays disabled, its scrim doesn't close it,
   *  and only it shows that save's error or closes on its success. */
-let savingIn: HTMLDialogElement | null = null;
-/** The saves pending per saved profile (profileKey), each settled once the list has been read
- *  again. Go replaces the whole profile, so an Edit of that profile waits for its save and starts
- *  from what it saved; other hosts' and new hosts' drafts don't wait. */
-const pendingSaves = new Map<string, Promise<void>>();
-/** A profile's own id (localId), which an edit of its address keeps; else its address id. */
-const profileKey = (m: SavedMachine) => m.localId || m.id;
-/** The editor waiting for its profile's pending save: its fields inert, its submit "Saving…". */
-let waitingIn: HTMLDialogElement | null = null;
+ let savingIn: HTMLDialogElement | null = null;
+ /** The last save per saved profile (profileKey), settled once its write answered. Go replaces
+  *  the whole profile, so a save of that profile waits for it, then reads the profile again. */
+ const saves = new Map<string, Promise<void>>();
  let connecting = false;
  // ConnectView #377: after a connect starts, the machine list stays up with that row
  // held and "Connecting…" until the first agent list arrives or fails, or 10 s pass.
@@ -421,7 +418,7 @@ let waitingIn: HTMLDialogElement | null = null;
   *  is still the row's). */
  const openMachineMenu = (machine: SavedMachine, x: number, y: number, at: MachineAt = machine.id) => {
   closeMenu(); menu = element("div", "host-context-menu"); menu.setAttribute("role", "menu");
-  const editButton = action("Edit", () => edit(machine, undefined, at)); editButton.setAttribute("role", "menuitem");
+  const editButton = action("Edit", () => edit(machine, undefined, typeof at !== "string")); editButton.setAttribute("role", "menuitem");
   const deleteButton = action("Delete", () => remove(machine, at)); deleteButton.setAttribute("role", "menuitem");
   menu.append(editButton, deleteButton); document.body.append(menu);
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
@@ -439,38 +436,36 @@ let waitingIn: HTMLDialogElement | null = null;
   }
   signIn = signInOf(from);
  }
- function edit(machine?: SavedMachine, prefill?: Partial<Machine>, at: MachineAt = machine?.id ?? "") {
+ /** `fromResult`: begun from a result row's menu. An edit opens at once on the profile as the
+  *  list holds it now (a menu left open across a save opens what that save wrote). */
+ function edit(machine?: SavedMachine, prefill?: Partial<Machine>, fromResult = false) {
   if (editor?.open) { editor.focus(); return; }
-  editing = machine ?? null; editingAt = machine ? at : ""; error.hidden = true;
-  fill(machine ?? prefill);
+  const listed = machine && savedList ? latestProfile(savedList, machine) : machine;
+  editing = typeof listed === "string" ? machine! : listed ?? null;
+  editingFromResult = !!machine && fromResult; error.hidden = true;
+  fill(editing ?? prefill);
   connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
   shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; if (editor === shell.dialog) editor = null; }, { once: true });
-  // An Edit of a profile whose save is pending waits for it, then loads what it saved: the
-  // whole profile its own save writes then holds the earlier change.
-  const pending = machine && pendingSaves.get(profileKey(machine));
-  waitingIn = pending ? shell.dialog : null; fields.inert = !!pending;
-  sheet = editor = shell.dialog; submit.disabled = !!pending; draw();
+  sheet = editor = shell.dialog; submit.disabled = false; draw();
   // While its save is pending the scrim keeps the editor open (Esc and Close still close it).
   shell.show({ initial: nickname, dismissible: () => savingIn !== shell.dialog });
-  if (machine && pending) void reload(shell.dialog, machine, pending, document.activeElement);
  }
- /** An Edit opened while its profile's save was pending: once that save settles, the profile as
-  *  saved now. One no longer listed keeps its draft; Go refuses to save over it. */
- async function reload(mine: HTMLDialogElement, machine: SavedMachine, pending: Promise<void>, landed: Element | null) {
-  await pending;
-  let fresh: SavedMachine | undefined;
-  try { fresh = (await Desk.machines()).find(m => profileKey(m) === profileKey(machine)); }
-  catch (failure) { if (editor === mine) { error.textContent = errorText(failure); error.hidden = false; } return; }
-  if (editor !== mine) return;
-  if (fresh) { editing = fresh; if (typeof editingAt === "string") editingAt = fresh.id; fill(fresh); }
-  waitingIn = null; fields.inert = false; submit.disabled = false; draw();
-  if (document.activeElement === landed) nickname.focus();
+ /** An edit of a saved host: once that host's earlier save answered, the profile saved now
+  *  (one read), with the fields this editor changed from its baseline (applyEdit), written over
+  *  that profile's id (or, from a result row, its guarded target then). A host removed or no
+  *  longer told apart throws, the draft kept. */
+ async function saveEdit(baseline: SavedMachine, fromResult: boolean, typed: Machine, before: Promise<void> | undefined) {
+  await before;
+  const latest = latestProfile(await Desk.machines(), baseline);
+  if (typeof latest === "string") throw new Error(latest);
+  const machine: Machine = applyEdit(baseline, typed, latest);
+  await writes.save(machine, fromResult ? { id: latest.id, profileId: latest.localId ?? "", user: latest.user, host: latest.host, port: latest.port } : latest.id);
  }
  async function save() {
   const mine = editor;
-  if (!mine || savingIn === mine || waitingIn === mine) return;
+  if (!mine || savingIn === mine) return;
   // The key path and port are validated as the save writes them: trimmed, and 1–65535 (an empty
   // port is 22).
   keyInput.setCustomValidity(signIn === "key" && !keyPathOf(signIn, keyInput.value) ? "Enter the private key file." : "");
@@ -478,23 +473,25 @@ let waitingIn: HTMLDialogElement | null = null;
   const port = parsePort(portInput.value);
   if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
+  const baseline = editing, fromResult = editingFromResult;
   savingIn = mine; submit.disabled = true; error.hidden = true;
-  const key = editing && profileKey(editing);
+  const key = baseline && profileKey(baseline), before = key ? saves.get(key) : undefined;
   const settled = Promise.withResolvers<void>();
-  if (key) pendingSaves.set(key, settled.promise);
+  if (key) saves.set(key, settled.promise);
   const get = (key: string) => named(key).value.trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
   const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
   // The host key fields (paired, its key type and pin) are the saved profile's, kept by Go (keptKeys).
   try {
    if (connects) { beginAttempt(); await Desk.connect(machine, signIn === "password" ? passwordInput.value : ""); }
-   else await writes.save(machine, editingAt);
+   else if (baseline) await saveEdit(baseline, fromResult, machine, before);
+   else await writes.save(machine, "");
    // A success closes only the editor that saved, if still open; the list updates either way.
    if (editor === mine) mine.close();
-   await refresh();
+   void refresh();
   } catch (failure) { if (editor === mine) { error.textContent = errorText(failure); error.hidden = false; } }
   finally {
-   if (key && pendingSaves.get(key) === settled.promise) pendingSaves.delete(key);
+   if (key && saves.get(key) === settled.promise) saves.delete(key);
    settled.resolve();
    if (savingIn === mine) savingIn = null; if (editor === mine) submit.disabled = false;
   }

@@ -2,8 +2,9 @@
 // (hosts.ts initHosts) on test/fakeDom.ts, its form validated as a browser does (a disabled
 // control is left out; a hidden one is not).
 import { afterEach, describe, expect, test } from "bun:test";
-import { hostEditorView, keyPathOf, moreSummary, parsePort, signInOf } from "../src/hostEditor";
+import { applyEdit, hostAmbiguous, hostEditorView, hostGone, keyPathOf, latestProfile, moreSummary, parsePort, signInOf } from "../src/hostEditor";
 import { initHosts } from "../src/hosts";
+import { openModal } from "../src/overlay";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 
 describe("host editor view", () => {
@@ -67,6 +68,9 @@ describe("the Add host dialog on the host screen", () => {
   /** The host screen on a fake document and bridge; `answers` by Desk method. */
   async function screen(answers: Record<string, unknown>) {
     const doc = new FakeDocument();
+    // The rows clone their glyphs (hosts.ts glyphs): an element's copy is one of its tag and class.
+    const create = doc.createElement.bind(doc);
+    doc.createElement = (tag: string) => Object.assign(create(tag), { cloneNode(this: FakeElement) { const copy = create(tag); copy.className = this.className; return copy; } });
     const calls: unknown[][] = [];
     Object.assign(G, {
       document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} }, innerWidth: 800, innerHeight: 600,
@@ -131,7 +135,7 @@ describe("the Add host dialog on the host screen", () => {
       return b;
     };
     const submit = async () => { form.dispatchEvent(new Event("submit")); await settle(); };
-    const sent = () => calls.filter(c => c[0] === "Desk.Connect" || c[0] === "Desk.SaveMachine");
+    const sent = () => calls.filter(c => c[0] === "Desk.Connect" || c[0] === "Desk.SaveMachine" || c[0] === "Desk.SavePairedMachine");
     return { doc, container, field, type, button, submit, sent };
   }
 
@@ -299,14 +303,20 @@ describe("the Add host dialog on the host screen", () => {
 
   /** A saved host as Desk.Machines lists it. */
   const host = (nickname: string, user: string) => ({ id: `${user}@h:22`, localId: `local-${user}`, nickname, host: "h", port: 22, user, keyPath: "~/.ssh/id", session: "", active: false });
+  /** The row named `nickname`: a saved host's, or a pairing result's. */
+  const rowOf = (s: { doc: FakeDocument }, nickname: string, cls = "host-home-row") =>
+    s.doc.body.all().find(n => n.className.split(" ").includes(cls) && n.text().includes(nickname)) as (FakeElement & { oncontextmenu: (e: unknown) => void }) | undefined;
+  /** The menu of that row, left open. */
+  const menuOf = (s: { doc: FakeDocument }, nickname: string, cls?: string) => rowOf(s, nickname, cls)!.oncontextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
   /** Edit from the menu of the saved host's row named `nickname`. */
   const editHost = async (s: { doc: FakeDocument; button(text: string): FakeElement }, nickname: string) => {
-    const row = s.doc.body.all().find(n => n.className.split(" ").includes("host-home-row") && n.text().includes(nickname))! as FakeElement & { oncontextmenu: (e: unknown) => void };
-    row.oncontextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
+    menuOf(s, nickname);
     s.button("Edit").click(); await settle();
   };
+  const editorFields = (s: { doc: FakeDocument }) => s.doc.body.all().find(n => n.className === "host-editor-fields")!;
+  const shownError = (s: { doc: FakeDocument }) => s.doc.body.all().find(n => n.className === "form-field-error" && n.shown())?.text();
 
-  test("an Edit of a host whose save is pending waits for it, then saves over what it saved", async () => {
+  test("an Edit of a host whose save is pending opens at once and editable, and its save keeps both changes", async () => {
     const { replies, answer } = deferred();
     let list = [host("box", "u")];
     const s = await screen({ "Desk.Machines": () => list, "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": answer });
@@ -315,26 +325,124 @@ describe("the Add host dialog on the host screen", () => {
     s.type("nickname", "renamed");
     s.button("Save").click(); await settle();
     expect(replies).toHaveLength(1);
-    // Escape, then Edit of the same host again while that save is pending: it waits.
+    // Escape, then Edit of the same host again while that save is pending: it opens at once.
     open()[0]!.close(); await settle();
     await editHost(s, "box");
     const second = open()[0]!;
-    expect(s.button("Saving…").disabled).toBe(true);
-    await s.submit();
-    expect(replies).toHaveLength(1);
-    // The first save lands: the editor shows the profile as saved, and its own save keeps that.
-    list = [host("renamed", "u")];
-    replies[0]!.resolve(undefined); await settle();
-    expect(open()).toEqual([second]);
-    expect(s.field("nickname").value).toBe("renamed");
+    expect(editorFields(s).inert).toBeFalsy();
     expect(s.button("Save").disabled).toBe(false);
     s.type("keyPath", "~/.ssh/other");
+    // Its save waits for the pending one, then writes its own change over what that saved.
     s.button("Save").click(); await settle();
+    expect(replies).toHaveLength(1);
+    list = [host("renamed", "u")];
+    replies[0]!.resolve(undefined); await settle();
+    expect(replies).toHaveLength(2);
+    replies[1]!.resolve(undefined); await settle();
+    expect(open()).not.toContain(second);
     const saved = { nickname: "renamed", host: "h", port: 22, user: "u", session: "" };
     expect(s.sent()).toEqual([["Desk.SaveMachine", { ...saved, keyPath: "~/.ssh/id" }, "u@h:22"], ["Desk.SaveMachine", { ...saved, keyPath: "~/.ssh/other" }, "u@h:22"]]);
   });
 
-  test("while one host's save is pending, an Edit of another host opens at once and keeps its draft", async () => {
+  test("Edit from a menu left open across a save opens what it saved, and the next save keeps it", async () => {
+    const { replies, answer } = deferred();
+    let list = [host("box", "u")];
+    const s = await screen({ "Desk.Machines": () => list, "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": answer });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    await editHost(s, "box");
+    s.type("nickname", "renamed");
+    s.button("Save").click(); await settle();
+    open()[0]!.close(); await settle();
+    // The old row's menu, opened while the save is pending and left open until the rename shows.
+    menuOf(s, "box");
+    list = [host("renamed", "u")];
+    replies[0]!.resolve(undefined); await settle();
+    expect(rowOf(s, "renamed")).toBeDefined();
+    s.button("Edit").click(); await settle();
+    const shown = s.field("nickname").value;
+    s.type("keyPath", "~/.ssh/other");
+    s.button("Save").click(); await settle();
+    replies[1]?.resolve(undefined); await settle();
+    expect(s.sent()[1]).toEqual(["Desk.SaveMachine", { nickname: "renamed", host: "h", port: 22, user: "u", keyPath: "~/.ssh/other", session: "" }, "u@h:22"]);
+    expect(shown).toBe("renamed");
+  });
+
+  test("a pairing result's editor reopened while its address change is pending saves at the new address", async () => {
+    let list = [host("box", "u")];
+    // Go's SavePairedMachine: it saves only while the target is still the profile (id, profile id
+    // and address), as checked when it is asked; each reply held.
+    const held: { m: Record<string, unknown>; at: Record<string, unknown>; release(): void }[] = [];
+    const view = { id: "p1", phase: "done", expiresIn: 0, device: "this Mac", approver: "iPhone", retryOpen: false,
+      machines: [{ id: "u@h:22", profileId: "local-u", label: "box", host: "h", port: 22, user: "u", result: "saved", reach: "online" }] };
+    const s = await screen({
+      "Desk.Machines": () => list, "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.PairRequestCurrent": view,
+      "Desk.SavePairedMachine": (m: Record<string, unknown>, at: Record<string, unknown>) => {
+        const ok = list.some(p => p.id === at.id && p.localId === at.profileId && p.user === at.user && p.host === at.host && p.port === at.port);
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        held.push({ m, at, release: () => resolve(ok) }); return promise;
+      },
+    });
+    await settle();
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    const editResult = async () => { menuOf(s, "box", "host-home-paired-body"); s.button("Edit").click(); await settle(); };
+    await editResult();
+    s.type("host", "h2");
+    s.button("Save").click(); await settle();
+    expect(held).toHaveLength(1);
+    open()[0]!.close(); await settle();
+    // Reopened from the result row while that save is pending; the first save then lands.
+    await editResult();
+    const second = open()[0]!;
+    list = [{ ...host("box", "u"), id: "u@h2:22", host: "h2" }];
+    held[0]!.release(); await settle();
+    s.type("keyPath", "~/.ssh/other");
+    s.button("Save").click(); await settle();
+    expect(held).toHaveLength(2);
+    held[1]!.release(); await settle();
+    expect(held[1]!.m).toEqual({ nickname: "box", host: "h2", port: 22, user: "u", keyPath: "~/.ssh/other", session: "" });
+    expect(held[1]!.at).toEqual({ id: "u@h2:22", profileId: "local-u", user: "u", host: "h2", port: 22 });
+    expect(shownError(s)).toBeUndefined();
+    expect(open()).not.toContain(second);
+  });
+
+  test("a failed read of the saved profile shows its error and keeps the draft editable", async () => {
+    let failing = false;
+    const s = await screen({
+      "Desk.Machines": () => { if (failing) throw new Error("store unreadable"); return [host("box", "u")]; },
+      "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": undefined,
+    });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    await editHost(s, "box");
+    s.type("keyPath", "~/.ssh/other");
+    failing = true;
+    s.button("Save").click(); await settle();
+    expect(s.sent()).toEqual([]);
+    expect(shownError(s)).toBe("store unreadable");
+    expect(open()).toHaveLength(1);
+    expect(editorFields(s).inert).toBeFalsy();
+    expect(s.field("keyPath").value).toBe("~/.ssh/other");
+    expect(s.button("Save").disabled).toBe(false);
+    // Once reads work again, the same draft saves.
+    failing = false;
+    s.button("Save").click(); await settle();
+    expect(s.sent()).toEqual([["Desk.SaveMachine", { nickname: "box", host: "h", port: 22, user: "u", keyPath: "~/.ssh/other", session: "" }, "u@h:22"]]);
+    expect(open()).toEqual([]);
+  });
+
+  test("a save of a host removed meanwhile says so on its editor and keeps the draft", async () => {
+    let list = [host("box", "u")];
+    const s = await screen({ "Desk.Machines": () => list, "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": undefined });
+    await editHost(s, "box");
+    s.type("nickname", "renamed");
+    list = [];
+    s.button("Save").click(); await settle();
+    expect(s.sent()).toEqual([]);
+    expect(shownError(s)).toBe(hostGone);
+    expect(s.field("nickname").value).toBe("renamed");
+    expect(s.button("Save").disabled).toBe(false);
+  });
+
+  test("while one host's save is pending, another host's Edit opens at once, keeps its draft and saves without waiting", async () => {
     const { replies, answer } = deferred();
     const s = await screen({ "Desk.Machines": [host("alpha", "a"), host("beta", "b")], "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": answer });
     const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
@@ -350,5 +458,64 @@ describe("the Add host dialog on the host screen", () => {
     replies[0]!.resolve(undefined); await settle();
     expect(open()).toEqual([second]);
     expect(s.field("nickname").value).toBe("beta2");
+    s.button("Save").click(); await settle();
+    expect(replies).toHaveLength(2);
+    replies[1]!.resolve(undefined); await settle();
+    const saved = { host: "h", port: 22, keyPath: "~/.ssh/id", session: "" };
+    expect(s.sent()).toEqual([["Desk.SaveMachine", { ...saved, nickname: "alpha2", user: "a" }, "a@h:22"], ["Desk.SaveMachine", { ...saved, nickname: "beta2", user: "b" }, "b@h:22"]]);
+  });
+});
+
+describe("a saved host's edit over the profile saved now", () => {
+  const opened = { id: "u@h:22", localId: "l1", nickname: "box", host: "h", port: 22, user: "u", keyPath: "~/.ssh/id", session: "" };
+
+  test("only the fields the editor changed replace the latest profile's", () => {
+    const latest = { ...opened, nickname: "renamed", host: "h2" };
+    const fields = { nickname: "renamed", host: "h2", port: 22, user: "u", keyPath: "~/.ssh/id", session: "" };
+    expect(applyEdit(opened, { ...opened, keyPath: "~/.ssh/other" }, latest)).toEqual({ ...fields, keyPath: "~/.ssh/other" });
+    // A field the editor changed wins over a change landed since.
+    expect(applyEdit(opened, { ...opened, nickname: "mine" }, latest).nickname).toBe("mine");
+    // A port 0 reads as 22 and spaces as none: unchanged, not a change.
+    expect(applyEdit({ ...opened, port: 0, nickname: " box " }, opened, latest)).toEqual(fields);
+  });
+
+  test("the latest profile is found by its own id across an address change; gone or ambiguous says why", () => {
+    const moved = { ...opened, id: "u@h2:22", host: "h2" };
+    expect(latestProfile([moved], opened)).toBe(moved);
+    expect(latestProfile([], opened)).toBe(hostGone);
+    expect(latestProfile([moved, { ...moved, id: "x" }], opened)).toBe(hostAmbiguous);
+    const legacy = { ...opened, localId: undefined };
+    expect(latestProfile([opened], legacy)).toBe(opened);
+    expect(latestProfile([moved], legacy)).toBe(hostAmbiguous);
+  });
+});
+
+describe("the modal focus trap", () => {
+  test("Tab wraps past controls in an inert subtree or disabled ones", () => {
+    const G = globalThis as Record<string, unknown>;
+    const was = G.document;
+    let focused: unknown = null;
+    const keydown: ((event: unknown) => void)[] = [];
+    /** A drawn control the FOCUSABLE query returns; `inert`: inside an inert subtree. */
+    const control = (o: { inert?: boolean; disabled?: boolean } = {}) => ({
+      getClientRects: () => [{}], closest: (s: string) => (s === "[inert]" && o.inert ? {} : null),
+      matches: (s: string) => s === ":disabled" && !!o.disabled, focus() { focused = this; },
+    });
+    const close = control(), nickname = control({ inert: true }), radio = control({ disabled: true }), cancel = control(), save = control({ inert: true });
+    const dialog = {
+      isConnected: true, setAttribute() {}, showModal() {}, querySelectorAll: () => [close, nickname, radio, cancel, save],
+      addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === "keydown") keydown.push(listener); },
+    };
+    G.document = { get activeElement() { return focused; }, body: { append() {} } };
+    try {
+      openModal(dialog as unknown as HTMLDialogElement, { kind: "dialog" });
+      expect(focused).toBe(close);
+      const tab = (shiftKey: boolean) => { let prevented = false; for (const l of keydown) l({ key: "Tab", shiftKey, preventDefault: () => { prevented = true; } }); return prevented; };
+      focused = cancel;
+      expect(tab(false)).toBe(true);
+      expect(focused).toBe(close);
+      expect(tab(true)).toBe(true);
+      expect(focused).toBe(cancel);
+    } finally { G.document = was; }
   });
 });
