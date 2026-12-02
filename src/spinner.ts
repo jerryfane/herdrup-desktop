@@ -34,6 +34,22 @@ export function setBusy(button: HTMLButtonElement, busy: boolean): void {
   }
 }
 
+/** Updates a progress bar in place so CSS width transitions and indeterminate sweeps continue
+ *  smoothly across progress ticks without recreating the bar DOM. */
+export function updateProgressBar(bar: HTMLElement, fraction: number | null): void {
+  const fill = bar.firstElementChild as HTMLElement | null;
+  if (fraction === null) {
+    bar.classList?.add("progress-indeterminate");
+    bar.removeAttribute?.("aria-valuenow");
+    if (fill?.style) fill.style.width = "";
+  } else {
+    bar.classList?.remove("progress-indeterminate");
+    const percent = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+    bar.setAttribute("aria-valuenow", String(percent));
+    if (fill?.style) fill.style.width = `${percent}%`;
+  }
+}
+
 /** A progress bar named by `label`: `fraction` 0…1, or null while the total is unknown
  *  (indeterminate: no aria-valuenow, a sliding fill). */
 export function progressBar(label: string, fraction: number | null): HTMLElement {
@@ -41,12 +57,7 @@ export function progressBar(label: string, fraction: number | null): HTMLElement
   bar.className = "progress"; fill.className = "progress-fill";
   bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", label);
   bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
-  if (fraction === null) bar.classList.add("progress-indeterminate");
-  else {
-    const percent = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
-    bar.setAttribute("aria-valuenow", String(percent));
-    fill.style.width = `${percent}%`;
-  }
   bar.append(fill);
+  updateProgressBar(bar, fraction);
   return bar;
 }

@@ -2,6 +2,7 @@
 // (webAccess.ts) and "Pair ‹device›?" (pairApproval.ts). Four boxes drawn under one input, which takes
 // the typing (webAccess.css .web-access-codebox).
 
+import { motionMode, motionSeconds, SPEC } from "./motion";
 import { CodePress, codeSlots, slotSelection } from "./webAccessModel";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
@@ -20,18 +21,56 @@ export function codeField(caption: string, label: string) {
  const code = el("input", "web-access-code"); code.inputMode = "numeric"; code.autocomplete = "one-time-code";
  code.maxLength = 4; code.disabled = true; code.setAttribute("aria-label", label);
  const boxes = el("span", "web-access-boxes"); boxes.setAttribute("aria-hidden", "true");
- const digits = [0, 1, 2, 3].map(() => boxes.appendChild(el("span", "web-access-box")));
+ const digits = [0, 1, 2, 3].map(() => {
+  const box = boxes.appendChild(el("span", "web-access-box"));
+  const glyph = box.appendChild(el("span", "web-access-digit"));
+  return { box, glyph };
+ });
+ const prevDigits = ["", "", "", ""];
  const codeBox = el("span", "web-access-codebox"); codeBox.append(boxes, code);
  const field = el("label", "web-access-field");
  if (caption) field.append(el("span", "", caption));
  field.append(codeBox);
  const slots = () => {
   const n = code.value.length;
+  const mode = motionMode();
   codeSlots(n, code.selectionStart ?? n, code.selectionEnd ?? n).forEach((s, i) => {
-   const d = digits[i]!;
-   d.textContent = code.value[i] ?? "";
-   d.classList.toggle("filled", s.filled); d.classList.toggle("selected", s.selected); d.classList.toggle("active", s.active);
+   const { box, glyph } = digits[i]!;
+   const nextChar = code.value[i] ?? "";
+   const entered = nextChar !== "" && nextChar !== prevDigits[i];
+   prevDigits[i] = nextChar;
+   glyph.textContent = nextChar;
+   box.classList.toggle("filled", s.filled); box.classList.toggle("selected", s.selected); box.classList.toggle("active", s.active);
+   if (entered && mode !== "still") {
+    if (mode === "reduced") {
+     glyph.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+    } else {
+     glyph.animate?.(
+      [{ transform: "scale(0.68)", opacity: 0.35 }, { transform: "scale(1.06)", opacity: 1, offset: 0.68 }, { transform: "scale(1)", opacity: 1 }],
+      { duration: Math.round((motionSeconds("quick") || 0.16) * 1000), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+     );
+    }
+   }
   });
+ };
+ const shake = () => {
+  const mode = motionMode();
+  if (mode === "still") return;
+  if (mode === "reduced") {
+   boxes.animate?.([{ opacity: 0.5 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+   return;
+  }
+  boxes.animate?.(
+   [
+    { transform: "translateX(0)" },
+    { transform: "translateX(-7px)", offset: 0.2 },
+    { transform: "translateX(7px)", offset: 0.4 },
+    { transform: "translateX(-4px)", offset: 0.65 },
+    { transform: "translateX(4px)", offset: 0.82 },
+    { transform: "translateX(0)" },
+   ],
+   { duration: 320, easing: "ease-out" },
+  );
  };
  // A plain click on a box takes its digit; a drag (even one that came back to its start), a
  // double click or a shift-click keeps the selection the field made (followPresses). The second
@@ -43,14 +82,14 @@ export function codeField(caption: string, label: string) {
  });
  code.addEventListener("click", event => {
   if (presses.plainClick(event)) {
-   const slot = digits.findIndex(d => event.clientX < d.getBoundingClientRect().right);
+   const slot = digits.findIndex(({ box }) => event.clientX < box.getBoundingClientRect().right);
    code.setSelectionRange(...slotSelection(slot < 0 ? 3 : slot, code.value.length));
   }
   slots();
  });
  // Typing renders through oninput (the sheet's), after the value is cleaned; these follow the caret.
  for (const type of ["keyup", "select", "focus"]) code.addEventListener(type, slots);
- return { field, input: code, slots, close: () => presses.close() };
+ return { field, input: code, slots, shake, close: () => presses.close() };
 }
 
 /** Follows one primary-pointer press on input, the code field. Its pointerdown starts the press and

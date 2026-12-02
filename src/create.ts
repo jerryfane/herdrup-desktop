@@ -2,6 +2,8 @@ import { Desk, events, type BoardUpdate } from "./mygo";
 import { selectInteraction } from "./interaction";
 import "./create.css";
 import { errorText } from "./errors";
+import { motionMode, motionSeconds, SPEC } from "./motion";
+import { setBusy } from "./spinner";
 
 type Scope = Pick<BoardUpdate, "machineID" | "session">;
 let active: { scope: Scope; close(): void } | null = null;
@@ -30,7 +32,9 @@ export async function showNewAgent(scope: Scope) {
   const folder = el("input"); folder.type = "text"; folder.placeholder = "Current remote folder"; folder.autocomplete = "off"; folder.spellcheck = false;
   const kind = el("select");
   const task = el("textarea"); task.rows = 5; task.placeholder = "What should the agent do?";
-  const start = el("button", "new-agent-start button-filled button-large", "Start agent"); start.type = "submit";
+  const start = el("button", "new-agent-start button-filled button-large"); start.type = "submit";
+  const startLabel = el("span", "new-agent-start-label", "Start agent");
+  start.append(startLabel);
   const fields = [folder, kind, task];
   function field(label: string, control: HTMLElement) { const wrapper = el("label", "new-agent-field"); wrapper.append(el("span", "new-agent-label", label), control); return wrapper; }
   function error(reason: unknown) { status.textContent = String(reason); status.hidden = false; }
@@ -41,15 +45,34 @@ export async function showNewAgent(scope: Scope) {
     cancel.disabled = busy;
     for (const field of fields) field.disabled = busy;
     browse.disabled = busy || !ready;
-    start.textContent = busy ? "Starting…" : "Start agent";
+    startLabel.textContent = busy ? "Starting…" : "Start agent";
+    setBusy(start, busy);
   }
-  const browse = button("Browse…", () => { void browseDirectory(folder.value.trim() || ""); });
+  const browse = button("Browse…", () => { void browseDirectory(folder.value.trim() || "", "down"); });
   const folderControl = el("div", "new-agent-folder"); folderControl.append(folder, browse);
   form.append(field("Folder", folderControl), field("Agent", kind), field("Task", task), el("p", "new-agent-hint", "The task will be ready in the composer. Send it when the agent is ready."), status, start);
   modal.append(header, form);
   let browser: HTMLElement | null = null;
-  function leaveBrowser() { directoryGeneration++; browser?.remove(); browser = null; form.hidden = false; folder.focus(); }
-  async function browseDirectory(path: string) {
+  function animateSlide(target: HTMLElement, dir: "down" | "up" | "none") {
+    if (dir === "none") return;
+    const mode = motionMode();
+    if (mode === "still") return;
+    if (mode === "reduced") {
+      target.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+      return;
+    }
+    const dx = dir === "down" ? 18 : -18;
+    target.animate?.(
+      [{ opacity: 0, transform: `translateX(${dx}px)` }, { opacity: 1, transform: "none" }],
+      { duration: Math.round((motionSeconds("quick") || 0.18) * 1000), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+  function leaveBrowser() {
+    directoryGeneration++; browser?.remove(); browser = null; form.hidden = false;
+    animateSlide(form, "up");
+    folder.focus();
+  }
+  async function browseDirectory(path: string, dir: "down" | "up" | "none" = "none") {
     const at = ++directoryGeneration;
     if (!browser) { browser = el("section", "new-agent-browser"); modal.append(browser); form.hidden = true; }
     const page = browser; page.replaceChildren(el("p", "new-agent-hint", "Loading folders…"));
@@ -58,14 +81,16 @@ export async function showNewAgent(scope: Scope) {
       if (disposed || at !== directoryGeneration || page !== browser) return;
       const toolbar = el("div", "new-agent-folder-actions");
       const parent = listing.path.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
-      const up = button("Up", () => { void browseDirectory(parent); }); up.disabled = listing.path === "/";
+      const up = button("Up", () => { void browseDirectory(parent, "up"); }); up.disabled = listing.path === "/";
       toolbar.append(button("Back", leaveBrowser), up, button("Use this folder", () => { folder.value = listing.path; leaveBrowser(); update(); }));
       const heading = el("p", "new-agent-path", listing.path), list = el("div", "new-agent-directories");
       for (const entry of listing.entries.filter(entry => entry.is_dir)) {
-        list.append(button(entry.name, () => { void browseDirectory(`${listing.path.replace(/\/+$/, "")}/${entry.name}`); }));
+        list.append(button(entry.name, () => { void browseDirectory(`${listing.path.replace(/\/+$/, "")}/${entry.name}`, "down"); }));
       }
       if (!list.childElementCount) list.append(el("p", "new-agent-hint", "No subfolders."));
-      page.replaceChildren(toolbar, heading, list); toolbar.querySelector<HTMLButtonElement>("button")!.focus();
+      page.replaceChildren(toolbar, heading, list);
+      animateSlide(list, dir);
+      toolbar.querySelector<HTMLButtonElement>("button")!.focus();
     } catch (reason) {
       if (disposed || at !== directoryGeneration || page !== browser) return;
       page.replaceChildren(button("Back to manual path entry", leaveBrowser), el("p", "new-agent-status", String(reason)));

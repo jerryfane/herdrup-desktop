@@ -3,6 +3,7 @@ import { Desk } from "./mygo";
 import { guestName, guestOwnerName, inviteMachineLabel, inviteValidity, shareableInviteURL, type CreatedGuestInvite } from "./guestInviteModel";
 import "./guestShare.css";
 import { errorText } from "./errors";
+import { setBusy } from "./spinner";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
@@ -55,13 +56,16 @@ export function openGuestShare(token: string, agentName: string): HTMLDialogElem
   shareText.append(el("strong", "", "Share Gram"), el("span", "guest-field-hint", `They also see what ${agentName} sends you from now on, files included, and get notified`));
   const shareGram = el("input", "settings-switch"); shareGram.type = "checkbox"; shareGram.id = "guest-share-gram"; shareGram.setAttribute("role", "switch");
   shareRow.append(shareText, shareGram);
-  const create = el("button", "guest-create", "Create invite"); create.type = "submit";
+  const create = el("button", "guest-create"); create.type = "submit";
+  const createLabel = el("span", "guest-create-label", "Create invite");
+  create.append(createLabel);
   let loaded = false, creating = false;
   const validate = () => {
     nameHelp.hidden = !name.value.trim() || guestName(name.value) !== null;
     preview.textContent = `${agentName} will see:\n${guestName(name.value) ?? "their-name"} (via HerdrUp): <their message>`;
     ownerHint.textContent = `They'll see “Shared by ${guestOwnerName(owner.value) ?? "you"}”. You can change it in Settings → Shared access.`;
     create.disabled = !loaded || creating || !guestName(name.value) || !(askOwner ? guestOwnerName(owner.value) : savedOwner);
+    setBusy(create, creating);
   };
   name.oninput = owner.oninput = validate;
   form.append(ownerSection, field("THEIR NAME", name, nameHelp), preview, section("ACCESS", ...accessRows, shareRow), create);
@@ -84,7 +88,7 @@ export function openGuestShare(token: string, agentName: string): HTMLDialogElem
     const guest = guestName(name.value), ownerName = askOwner ? guestOwnerName(owner.value) : savedOwner;
     if (!loaded || creating || !guest || !ownerName) return;
     const requestedGram = shareGram.checked;
-    creating = true; failure.hidden = true; create.textContent = "Creating…"; validate();
+    creating = true; failure.hidden = true; createLabel.textContent = "Creating…"; validate();
     void (async () => {
       if (askOwner) localStorage.setItem("guest.ownerName", ownerName);
       const created: CreatedGuestInvite = JSON.parse(await Desk.createGuestInvite(token, guest, ownerName, requestedGram));
@@ -109,7 +113,7 @@ export function openGuestShare(token: string, agentName: string): HTMLDialogElem
       const ctx = qr.getContext("2d"); if (!ctx) throw new Error("QR code drawing is unavailable. The invite link is ready to copy.");
       ctx.fillStyle = "white"; ctx.fillRect(0, 0, qr.width, qr.height); ctx.fillStyle = "black";
       for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) if (code.isDark(row, col)) ctx.fillRect(col + 4, row + 4, 1, 1);
-    })().catch(report).finally(() => { creating = false; create.textContent = "Create invite"; validate(); });
+    })().catch(report).finally(() => { creating = false; createLabel.textContent = "Create invite"; validate(); });
   };
   return dialog;
 }

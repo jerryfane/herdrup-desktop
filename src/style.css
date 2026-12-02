@@ -561,12 +561,45 @@ html, body {
   height: 56px;
   display: flex;
   align-items: center;
+  overflow: hidden;
   border: 1px solid var(--color-hairline);
   border-radius: 28px;
   background: var(--color-surface-raised);
   box-shadow: 0 10px 30px var(--star-ask-shadow); /* starAsk.ts */
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
+  pointer-events: none;
+  transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease);
 }
+.star-ask[data-shown="true"] { opacity: 1; transform: none; pointer-events: auto; }
 .star-ask[hidden] { display: none; }
+.app-update-progress {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-brand) 22%, transparent);
+  pointer-events: none;
+}
+.app-update-progress[hidden] { display: none; }
+.app-update-progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--color-brand);
+  transition: width var(--motion-quick-duration) var(--motion-quick-ease);
+}
+.app-update-progress-indeterminate .app-update-progress-fill {
+  width: 36%;
+  animation: app-update-progress-sweep 1.2s ease-in-out infinite;
+}
+@keyframes app-update-progress-sweep {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(300%); }
+}
 .sidebar.star-asking .roster {
   padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px) + 12px + 56px);
   scroll-padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px) + 12px + 56px);
@@ -770,18 +803,36 @@ code { font-family: var(--font-machine); font-size: 12px; }
    (HerdrApp.swift rosterTitleBlock). The search field's own bottom margin
    then follows the pills instead. */
 .session-pills {
+  position: relative;
   display: flex;
   gap: 8px;
   padding: 0 var(--space-screen-inset);
   margin: calc(4px - var(--space-stack-small)) 0 calc(6px + var(--space-stack-small));
   overflow-x: auto;
   scrollbar-width: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease);
 }
+.session-pills[data-shown="true"] { opacity: 1; transform: none; }
 .session-pills::-webkit-scrollbar { display: none; }
 .session-pills[hidden] { display: none; }
+.session-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  background: var(--color-text);
+  pointer-events: none;
+  z-index: 1;
+  transition: transform var(--motion-tab-duration) var(--motion-tab-ease), width var(--motion-tab-duration) var(--motion-tab-ease);
+}
+.session-thumb[hidden] { display: none; }
 /* A pill: capsule, at least 34 high, 13 pt side padding, 7 pt to the
    count; surface, or text with ground ink when selected. */
 .session-pill {
+  position: relative;
+  z-index: 2;
   flex: none;
   display: flex;
   align-items: center;
@@ -796,6 +847,7 @@ code { font-family: var(--font-machine); font-size: 12px; }
   transition: background-color var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .session-pill.selected { background: var(--color-text); color: var(--color-ground); cursor: default; }
+.session-pills:has(> .session-thumb:not([hidden])) .session-pill.selected { background: transparent; }
 .t-session-pill { font: 500 15px/var(--leading-app) var(--font-app); white-space: nowrap; } /* app(15, medium), SessionPills.swift */
 .t-session-count { font: 700 12px/var(--leading-app) var(--font-app); } /* app(12, bold), SessionPills.swift */
 .session-pill .count {
@@ -872,22 +924,28 @@ code { font-family: var(--font-machine); font-size: 12px; }
    duration is 0 under Reduce Motion). ==== */
 /* Minimising the sidebar slides the columns (HerdrApp.swift toggleSidebar); only a toggle
    (sidebar.ts adds .sidebar-moving), not the column hiding for the host home. */
-.sidebar-minimized .sidebar { transform: translateX(-100%); }
+.sidebar-minimized .sidebar { transform: translateX(-100%); opacity: 0; }
 .sidebar-moving .detail { transition: left var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
-.sidebar-moving .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s; }
-.sidebar-moving.sidebar-minimized .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
+.sidebar-moving .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s; }
+.sidebar-moving.sidebar-minimized .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
 .sidebar-moving .sidebar-rail:not([hidden]) { animation: motion-fade var(--motion-sidebar-duration) var(--motion-sidebar-ease) both; }
-/* The machine's home and the host list push in from the trailing edge
-   (.push(from: .trailing), HerdrApp.swift 229-233, 637). */
+/* Opening a machine pushes in from the trailing edge; returning to the host list slides back
+   from the leading edge (popping). */
 .pushing > .sidebar, .pushing > .detail, .pushing > .sidebar-rail:not([hidden]) { animation: motion-push var(--motion-home-duration) var(--motion-home-ease) both; }
+.popping > .detail { animation: motion-pop var(--motion-home-duration) var(--motion-home-ease) both; }
 @keyframes motion-fade { from { opacity: 0; } }
 @keyframes motion-push { from { transform: translateX(100vw); } }
+@keyframes motion-pop { from { transform: translateX(-100vw); } }
 @media (prefers-reduced-motion: reduce) {
-  .row-selection, .tab .icon, .session-pill { transition: none; }
+  .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill { transition: none; }
   .tab:active .icon { transform: none; }
+  .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
+  .pushing > .sidebar, .pushing > .detail, .pushing > .sidebar-rail:not([hidden]), .popping > .detail { animation: motion-fade var(--motion-fade-duration) ease-out both; }
 }
-.holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill { transition: none; }
+.holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill, .holds-still .session-thumb, .holds-still .session-pills, .holds-still .star-ask, .holds-still .app-update-progress-fill { transition: none; }
 .holds-still .tab:active .icon { transform: none; }
+.holds-still .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
+.holds-still .pushing > .sidebar, .holds-still .pushing > .detail, .holds-still .pushing > .sidebar-rail:not([hidden]), .holds-still .popping > .detail { animation: none; }
 
 /* ==== Phone layout (rover, gitmoot 456087: RoverOS boots a phone into herdrup): at 700 px
    and narrower, herdrup's iPhone navigation (HerdrApp.swift, the compact TabView). One

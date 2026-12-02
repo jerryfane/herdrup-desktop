@@ -110,12 +110,38 @@ export async function placeInitials(root: ParentNode) {
   }
 }
 
+function avatarFaceKey(r: Row): string {
+  return JSON.stringify([r.avatar ?? null, r.tint, r.initial]);
+}
+
 /** An agent row's avatar: its face with its status badge (herdrup AgentAvatarView), in the
  *  owner's roster and the guest's list alike. */
 export function rowAvatar(r: Row): HTMLElement {
   const a = el("div", "avatar");
+  a.dataset.avatarKey = avatarFaceKey(r);
+  a.dataset.badge = r.badge;
   a.append(avatarFace(r.avatar, () => initialTile(r)));
   const b = badge(r.badge);
   if (b) a.append(b);
   return a;
+}
+
+/** Updates an existing `.avatar` node in place without recreating an unchanged status badge (so a
+ *  working ring's CSS rotation phase survives polls). Returns true when the badge kind changed. */
+export function updateRowAvatar(avatar: HTMLElement, r: Row): boolean {
+  const nextFaceKey = avatarFaceKey(r);
+  const existingBadge = avatar.querySelector<HTMLElement>(":scope > .badge");
+  if (avatar.dataset.avatarKey !== nextFaceKey) {
+    const face = avatarFace(r.avatar, () => initialTile(r));
+    const first = avatar.firstElementChild;
+    if (first && first !== existingBadge) first.replaceWith(face);
+    else avatar.prepend(face);
+    avatar.dataset.avatarKey = nextFaceKey;
+  }
+  if (avatar.dataset.badge === r.badge) return false;
+  existingBadge?.remove();
+  avatar.dataset.badge = r.badge;
+  const nextBadge = badge(r.badge);
+  if (nextBadge) avatar.append(nextBadge);
+  return true;
 }

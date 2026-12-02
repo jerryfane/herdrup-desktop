@@ -2,7 +2,7 @@ import { Desk, events } from "./mygo";
 import type { AppUpdateState } from "./mygo";
 import { version as packageVersion } from "../package.json";
 import { parts } from "./shellModel";
-import { progressBar, setBusy } from "./spinner";
+import { progressBar, setBusy, updateProgressBar } from "./spinner";
 
 // Herdrup Desktop updating itself (desk_updates_app.go). The herdr server's
 // update is settingsUpdates.ts.
@@ -85,6 +85,7 @@ export class AppUpdateSettings {
   readonly root = node("section", "", "settings-update-card");
   private state: AppUpdateState | null = null;
   private pending = false;
+  private installView: { version: string; bar: HTMLElement; status: HTMLElement; installBtn: HTMLButtonElement; notesBtn: HTMLButtonElement } | null = null;
 
   constructor(private report: (error: unknown) => void) {
     this.root.id = "app-update-card";
@@ -92,7 +93,7 @@ export class AppUpdateSettings {
     watchAppUpdate(s => { this.state = s; this.render(); });
     this.render();
   }
-  private text(text: string, className = "") { this.root.append(node("p", text, className)); }
+  private text(text: string, className = "") { const p = node("p", text, className); this.root.append(p); return p; }
   /** `busy`: what it does is under way (its loading state, spinner.ts setBusy). */
   private button(label: string, action: () => Promise<unknown>, id: string, busy = false) {
     const b = node("button", label); b.type = "button"; b.id = id; b.disabled = this.pending;
@@ -104,7 +105,19 @@ export class AppUpdateSettings {
     return b;
   }
   render() {
-    const s = this.state; this.root.replaceChildren();
+    const s = this.state;
+    // Progress ticks while installing update the bar and status text in place so CSS width
+    // transitions and indeterminate sweeps continue smoothly without recreating the card DOM.
+    if (s?.phase === "installing" && this.installView && this.installView.version === s.version && this.root.dataset.phase === "installing") {
+      const p = appUpdatePercent(s);
+      updateProgressBar(this.installView.bar, p === null ? null : p / 100);
+      this.installView.status.textContent = appUpdateProgress(s);
+      this.installView.installBtn.disabled = this.pending;
+      this.installView.notesBtn.disabled = this.pending;
+      return;
+    }
+    this.installView = null;
+    this.root.replaceChildren();
     this.root.dataset.phase = s?.phase ?? "";
     this.root.setAttribute("aria-busy", String(!s));
     const current = s?.current || packageVersion;
@@ -145,20 +158,26 @@ export class AppUpdateSettings {
         header(`Version ${s.version} is available`);
         this.text(`You have ${current}.`);
         if (s.notes.trim()) this.text(s.notes.trim(), "settings-update-notes");
+        let bar: HTMLElement | null = null, status: HTMLElement | null = null;
         if (s.phase === "installing") {
           const steps = node("div", "", "settings-update-steps"), item = node("div");
           const p = appUpdatePercent(s); // indeterminate until the size is known
-          item.append(progressBar("Download", p === null ? null : p / 100), node("span", "Download")); steps.append(item); this.root.append(steps);
-          this.text(appUpdateProgress(s));
+          bar = progressBar("Download", p === null ? null : p / 100);
+          item.append(bar, node("span", "Download")); steps.append(item); this.root.append(steps);
+          status = this.text(appUpdateProgress(s));
         } else if (s.phase === "restarting") {
           this.text(`Restarting into ${s.version}…`);
         } else if (s.error) {
           this.text(`The update didn't install: ${s.error}`);
         }
         const busy = s.phase !== "available";
-        actions.append(this.button("Update and restart", () => Desk.installAppUpdate(), "app-update-install", busy));
-        actions.append(this.button("Release notes", () => Desk.openExternalURL(appReleaseURL(s.version)), "app-update-notes"));
+        const installBtn = this.button("Update and restart", () => Desk.installAppUpdate(), "app-update-install", busy);
+        const notesBtn = this.button("Release notes", () => Desk.openExternalURL(appReleaseURL(s.version)), "app-update-notes");
+        actions.append(installBtn, notesBtn);
         this.root.append(actions);
+        if (s.phase === "installing" && bar && status) {
+          this.installView = { version: s.version, bar, status, installBtn, notesBtn };
+        }
         if (!busy) this.text("herdrup quits and opens the new version. Your agents keep running on their machines.", "settings-update-faint");
         return;
       }

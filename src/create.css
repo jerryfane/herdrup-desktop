@@ -12,5 +12,11 @@
 .new-agent-browser { display:flex; flex-direction:column; gap:12px; }
 .new-agent-folder-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .new-agent-sheet .new-agent-path { margin:0; color:var(--color-text-dim); font:400 calc(13px * var(--ui-font-scale, 1)) var(--font-machine); overflow-wrap:anywhere; }
+.new-agent-start { display:inline-flex; align-items:center; justify-content:center; gap:8px; }
 .new-agent-directories { display:flex; flex-direction:column; gap:8px; }
-.new-agent-directories button { text-align:left; border-radius:12px; padding:12px; }
+.new-agent-directories button { text-align:left; border-radius:12px; padding:12px; cursor:pointer; transition:background-color var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
+.new-agent-directories button:hover { background:var(--color-surface-raised); }
+.new-agent-directories button:active { transform:scale(0.98); }
+@media (prefers-reduced-motion: reduce) { .new-agent-directories button { transition:none; } .new-agent-directories button:active { transform:none; } }
+.holds-still .new-agent-directories button { transition:none; }
+.holds-still .new-agent-directories button:active { transform:none; }

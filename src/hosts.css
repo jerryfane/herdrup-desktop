@@ -36,12 +36,16 @@
 .host-home-address { font-size:calc(14px * var(--ui-font-scale, 1)); line-height:var(--leading-system); color:var(--color-text-dim); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 /* Swift's intrinsic text boxes reserve full device pixels of the native font metrics. */
 .host-home h1, .host-home-header p, .host-home-saved h2, .host-home-name, .host-home-address { min-height:round(up,1lh,var(--pixel)); }
-.host-home-chevron { display:flex; align-items:center; justify-content:center; width:20px; color:var(--color-text-faint); flex:none; }
-/* ConnectRowButtonStyle(held:) and connectRow(connecting:): raised fill, text-ink
+.host-home-chevron { display:flex; align-items:center; justify-content:center; width:20px; color:var(--color-text-faint); flex:none; transition:transform var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease); }
+.host-home .host-home-row:hover:not(:disabled):not(.host-shared-machine) .host-home-chevron { transform:translateX(3px); color:var(--color-text-dim); }
+/* ConnectRowButtonStyle(held:) and connectRow(connecting:): raised fill, brand active ring, text-ink
    "Connecting…", small progress view in the chevron's 20 pt slot. */
-.host-home .host-home-row.connecting { background:var(--color-surface-raised); transition:background-color .2s ease-out; }
+.host-home .host-home-row.connecting { background:var(--color-surface-raised); box-shadow:inset 0 0 0 1.5px var(--color-brand); transition:background-color .2s ease-out, box-shadow var(--motion-quick-duration) var(--motion-quick-ease); }
 .host-home-row.connecting .host-home-address { color:var(--color-text); }
 .host-home-spinner { display:grid; place-items:center; color:var(--color-text-dim); }
+@media (prefers-reduced-motion: reduce) { .host-home-chevron { transition:none; } .host-home .host-home-row:hover:not(:disabled):not(.host-shared-machine) .host-home-chevron { transform:none; } }
+.holds-still .host-home-chevron { transition:none; }
+.holds-still .host-home .host-home-row:hover:not(:disabled):not(.host-shared-machine) .host-home-chevron { transform:none; }
 /* A row's focus ring sits inside the card, which clips what goes past its corners. */
 .host-home .host-home-row:focus-visible { outline-offset:-2px; }
 /* The browser's approved machines (web/ownerScreen.ts machineSection): a short status at the row's

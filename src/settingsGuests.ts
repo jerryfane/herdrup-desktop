@@ -7,6 +7,7 @@ import type { Glyph } from "./herdrupAccount";
 import { federatedMachines } from "./shellModel";
 import { dialogShell, footerButton } from "./overlay";
 import { openMenu } from "./menu";
+import { motionMode, motionSeconds, SPEC } from "./motion";
 
 type Machine = { alias: string; label: string };
 type Grant = { terminal_id?: string; agent_name?: string };
@@ -152,6 +153,7 @@ export class GuestSettings {
   private revoking = new Set<string>();
   /** The person page open (o2): a person on one machine. */
   private open: { alias: string; person: string } | null = null;
+  private slide: "push" | "pop" | null = null;
   /** The page settings.ts was last told (paged): a person's name, or null for the list. */
   private shown: string | null = null;
   /** Closes the device menu this view opened (and its listeners); null while none is open. */
@@ -191,7 +193,23 @@ export class GuestSettings {
   }
   closeDialogs() { this.attempt++; this.modal?.close(); this.closeMenu?.(); }
   /** Back to the list from a person's page; false when the list shows already. */
-  back(): boolean { if (!this.open) return false; this.open = null; this.closeDialogs(); this.render(); return true; }
+  back(): boolean { if (!this.open) return false; this.open = null; this.slide = "pop"; this.closeDialogs(); this.render(); return true; }
+  private playSlide() {
+    const dir = this.slide;
+    if (!dir) return;
+    this.slide = null;
+    const mode = motionMode();
+    if (mode === "still") return;
+    if (mode === "reduced") {
+      this.content.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+      return;
+    }
+    const dx = dir === "push" ? 18 : -18;
+    this.content.animate?.(
+      [{ opacity: 0, transform: `translateX(${dx}px)` }, { opacity: 1, transform: "none" }],
+      { duration: Math.round((motionSeconds("quick") || 0.18) * 1000), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
   /** Tells settings.ts the page shown when it changes. */
   private title(name: string | null) { if (name !== this.shown) { this.shown = name; this.paged(name); } }
   private async refresh() {
@@ -247,12 +265,13 @@ export class GuestSettings {
     if (!logRows.length) logRows.push(note(!this.token ? "Connect to load the activity log." : !this.loaded ? "Loading…" : failures.length ? "The activity log is unavailable for machines whose shared access could not be loaded." : "Nothing yet. Every message and file a guest sends is recorded here."));
     this.content.append(group("ACTIVITY LOG", logRows));
     const refresh = button("Refresh", () => { if (this.token) void this.refresh(); }); refresh.disabled = !this.token; this.content.append(refresh);
+    this.playSlide();
   }
   /** o1: one person on one machine, opening their page. */
   private personRow(machine: Machine, person: Person) {
     const row = el("button", "settings-guest-person settings-guest-top settings-guest-open"); row.type = "button";
     row.setAttribute("aria-label", `${person.name}, ${person.guests.map(agentName).join(", ")} on ${machine.label}`);
-    row.onclick = () => { this.open = { alias: machine.alias, person: person.id }; this.closeDialogs(); this.render(); };
+    row.onclick = () => { this.open = { alias: machine.alias, person: person.id }; this.slide = "push"; this.closeDialogs(); this.render(); };
     const lines = el("div", "settings-row-lines");
     lines.append(el("div", "settings-row-label", person.name), el("div", "settings-row-subtitle", `${person.guests.map(agentName).join(", ")} on ${machine.label}`),
       el("div", "settings-row-subtitle", person.accountBound ? `HerdrUp account · ${person.devices.map(d => d.name).join(", ") || "no devices"}` : `Only this device · ${person.devices[0]?.name || "A device"}`),
@@ -280,6 +299,7 @@ export class GuestSettings {
     this.content.replaceChildren(head, group("AGENTS", agents), group("DEVICES", devices));
     if (person.accountBound) this.content.append(note(`A device is added when ${person.name} signs in to HerdrUp there and opens a share.`));
     this.content.append(remove, note(person.accountBound ? `Removes every agent ${person.name} has on ${machine.label}, on all ${person.devices.length === 1 ? "their device" : `${person.devices.length} devices`}.` : `Removes every agent ${person.name} has on ${machine.label}.`));
+    this.playSlide();
   }
   private agentRow(machine: Machine, person: Person, guest: Guest) {
     const key = this.key(machine, guest.guest_id), sharing = this.pending.get(key)?.value ?? guest.share_gram ?? false;

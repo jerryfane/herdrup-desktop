@@ -52,6 +52,7 @@ import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts, prom
 import type { BrowserAccess } from "./hostHome";
 import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
 import { selectPicker } from "./selectPicker";
+import { motionMode, motionSeconds, SPEC } from "./motion";
 
 /** The machine's pages this build's Desk serves (shellModel.ts): all on the desktop; in the
  *  browser, each once its method group is registered. A page not served has no row. */
@@ -132,6 +133,11 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   const administers = () => state !== null && ownerWrites(state);
   let settingsToken = "";
   const accountSummary = el("span", "settings-row-value"), guestSummary = el("span", "settings-row-value"), notificationSummary = el("span", "settings-row-value");
+  const textSizeSummary = el("span", "settings-row-value");
+  const indexRows: Partial<Record<Page, HTMLElement>> = {};
+  let textSizeUpdater: (() => void) | null = null;
+  const formatTextSizeSummary = () => `${Math.round(uiFontScale() * 100)}% · ${textSize("terminal")} pt`;
+  textSizeSummary.textContent = formatTextSizeSummary();
   const headers: Partial<Record<Page, { text: string; warn: boolean }>> = {};
   // Declared before the page models: their constructors report a first summary at once.
   let exhausted: string[] = [], update: UpdateSuggestion | null = null, appUpdate: AppUpdateState | null = null, suggestionsKey = "";
@@ -306,16 +312,24 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const card = el("div", "settings-group"); card.append(...rows);
     suggestions.replaceChildren(...(rows.length ? [card] : [])); suggestions.hidden = !rows.length;
   }
+  function syncIndexSelection() {
+    for (const [key, node] of Object.entries(indexRows) as [Page, HTMLElement | undefined][]) {
+      node?.setAttribute("aria-current", key === selected ? "page" : "false");
+    }
+  }
   function choose(next: Page) {
     if (next !== "accounts") accounts.closeDialogs();
     if (next !== "sharedAccess") { guests.closeDialogs(); guests.back(); }
-    selected = next; message.hidden = true; renderIndex(); renderPage(); opened();
+    const changed = next !== selected;
+    selected = next; message.hidden = true; syncIndexSelection(); renderPage(changed); opened();
   }
   function renderIndex() {
     machineNameNodes = []; connectionNodes = [];
     versionNodes = [];
+    for (const key of Object.keys(indexRows) as Page[]) delete indexRows[key];
     const card = button("", () => choose("machines")); card.className = "settings-machine-card";
     card.setAttribute("aria-current", selected === "machines" ? "page" : "false");
+    indexRows.machines = card;
     const lines = el("span", "settings-machine-card-lines");
     if (share) {
       // The share's card in place of the machine's: the agent, who shared it, its machine.
@@ -331,14 +345,20 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     herdrupAccountSummary.textContent = herdrupAccount.summary();
     const herdrupAccountRow = row(ACCOUNT_TITLE, "person.crop.circle", () => choose("herdrupAccount"), "", herdrupAccountSummary);
     herdrupAccountRow.setAttribute("aria-current", selected === "herdrupAccount" ? "page" : "false");
+    indexRows.herdrupAccount = herdrupAccountRow;
     const accountRow = row("Accounts", "key.horizontal", () => choose("accounts"), "", accountSummary);
     accountRow.setAttribute("aria-current", selected === "accounts" ? "page" : "false");
+    indexRows.accounts = accountRow;
     const sharedRow = row("Shared access", "person.2", () => choose("sharedAccess"), "", guestSummary);
     sharedRow.setAttribute("aria-current", selected === "sharedAccess" ? "page" : "false");
-    const sizing = row("Text size", "textformat.size", () => choose("textSize"), "", `${Math.round(uiFontScale() * 100)}% · ${textSize("terminal")} pt`);
+    indexRows.sharedAccess = sharedRow;
+    textSizeSummary.textContent = formatTextSizeSummary();
+    const sizing = row("Text size", "textformat.size", () => choose("textSize"), "", textSizeSummary);
     sizing.setAttribute("aria-current", selected === "textSize" ? "page" : "false");
+    indexRows.textSize = sizing;
     const notificationRow = row("Notifications", "bell", () => choose("notifications"), "", notificationSummary);
     notificationRow.setAttribute("aria-current", selected === "notifications" ? "page" : "false");
+    indexRows.notifications = notificationRow;
     const chatChoice = el("select", "settings-choice");
     chatChoice.setAttribute("aria-label", "omp agents open in");
     for (const [value, label] of [["topics", "Topics"], ["chat", "Chat"], ["terminal", "Terminal"]] as const) {
@@ -364,9 +384,11 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     typingRow.append(glyph("keyboard", 18), typingLines, menuPicker(typingChoice));
     const latencyRow = row("Typing latency", "gauge.with.needle", () => choose("typingLatency"));
     latencyRow.setAttribute("aria-current", selected === "typingLatency" ? "page" : "false");
+    indexRows.typingLatency = latencyRow;
     const appUpdatesRow = row("App updates", "arrow.down.circle", () => choose("appUpdates"), "", appUpdateValue);
     appUpdatesRow.id = "settings-app-updates";
     appUpdatesRow.setAttribute("aria-current", selected === "appUpdates" ? "page" : "false");
+    indexRows.appUpdates = appUpdatesRow;
     const footer = el("div", "settings-version");
     footer.append(el("span", "", `herdrup ${version}`), el("span", "settings-version-stance", "dark only, on purpose"));
     suggestionsKey = ""; renderSuggestions();
@@ -420,15 +442,28 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       reach.textContent = `${plural(peers.length + 1, "machine")} · ${plural(board?.board.total ?? 0, "agent")} · ${text}`;
     }
   }
-  function renderPage() {
+  function animatePageSettle() {
+    const mode = motionMode();
+    if (mode === "still") return;
+    if (mode === "reduced") {
+      body.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+      return;
+    }
+    body.animate?.(
+      [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+      { duration: Math.round((motionSeconds("quick") || 0.16) * 1000), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+  function renderPage(animate = false) {
     clearInterval(latencyTimer);
-    reconnectButton = null; reconnectNote = null; reach = null; accessView = null;
+    reconnectButton = null; reconnectNote = null; reach = null; accessView = null; textSizeUpdater = null;
     machineNameNodes = machineNameNodes.filter(node => index.contains(node));
     connectionNodes = connectionNodes.filter(node => index.contains(node));
     versionNodes = versionNodes.filter(node => index.contains(node));
     showSubtitle();
     title.textContent = selected === "machines" ? "Machines" : selected === "herdrupAccount" ? ACCOUNT_TITLE : selected === "accounts" ? "Accounts" : selected === "sharedAccess" ? guestPage ?? "Shared access" : selected === "notifications" ? "Notifications" : selected === "typingLatency" ? "Typing latency" : selected === "appUpdates" ? "App updates" : "Text size";
     body.replaceChildren();
+    if (animate) animatePageSettle();
     if (share && selected === "machines") { title.textContent = "Shared with you"; body.append(share.details()); return; }
     if (selected === "herdrupAccount") { body.append(herdrupAccount.root); void herdrupAccount.refresh(true); return; }
     if (selected === "accounts") { body.append(accounts.root); return; }
@@ -458,23 +493,56 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       return;
     }
     if (selected === "textSize") {
+      const updaters: Array<() => void> = [];
       for (const size of [
-        { key:"app", title:"App text — lists, menus & settings", sample:"The quick brown fox", value:uiFontScale(), label:`${Math.round(uiFontScale() * 100)}%`, min:0.9, max:1.4, default:1, step:0.1, change:changeUIFontScale },
-        { key:"terminal", title:"Terminal text — agent output", sample:"~ $ herdr", value:textSize("terminal"), label:`${textSize("terminal")} pt`, min:9, max:24, default:12.5, step:1, change:(delta: number | "reset") => changeTextSize("terminal", delta) },
+        { key: "app" as const, title: "App text — lists, menus & settings", sample: "The quick brown fox", read: uiFontScale, format: (v: number) => `${Math.round(v * 100)}%`, min: 0.9, max: 1.4, default: 1, step: 0.1, sliderStep: 0.1, change: changeUIFontScale },
+        { key: "terminal" as const, title: "Terminal text — agent output", sample: "~ $ herdr", read: () => textSize("terminal"), format: (v: number) => `${v} pt`, min: 9, max: 24, default: 12.5, step: 1, sliderStep: 0.5, change: (delta: number | "reset") => changeTextSize("terminal", delta) },
       ]) {
         const preview = el("div", "settings-size-preview"), text = el("span", `settings-${size.key}-preview`, size.sample);
-        if (size.key === "terminal") text.style.fontSize = `${size.value}px`;
-        preview.append(text, el("span", "", size.label));
+        const readout = el("span", "settings-size-readout");
+        preview.append(text, readout);
+        const sliderRow = el("div", "settings-size-slider-row");
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.className = "settings-size-slider";
+        slider.min = String(size.min);
+        slider.max = String(size.max);
+        slider.step = String(size.sliderStep);
+        slider.dataset.textControl = `${size.key}-slider`;
+        slider.setAttribute("aria-label", size.title);
+        slider.oninput = () => {
+          const target = Number(slider.value);
+          const current = size.read();
+          const delta = size.key === "app" ? Math.round((target - current) * 10) / 10 : target - current;
+          if (delta !== 0) {
+            try { size.change(delta); } catch (error) { report(error); }
+          }
+        };
+        sliderRow.append(slider);
         const controls = el("div", "settings-size-controls");
+        const buttons: Array<{ btn: HTMLButtonElement; delta: number | "reset" }> = [];
         for (const [label, delta] of [["A−", -size.step], ["Reset", "reset"], ["A+", size.step]] as const) {
           const control = button(label, () => { try { size.change(delta); } catch (error) { report(error); } });
           control.classList.add("button-secondary");
           control.dataset.textControl = `${size.key}-${label}`;
-          control.disabled = delta === "reset" ? size.value === size.default : delta < 0 ? size.value <= size.min : size.value >= size.max;
           controls.append(control);
+          buttons.push({ btn: control, delta });
         }
-        body.append(group(size.title, [preview, controls]));
+        const sync = () => {
+          const val = size.read();
+          readout.textContent = size.format(val);
+          slider.value = String(val);
+          if (size.key === "terminal") text.style.fontSize = `${val}px`;
+          else text.style.fontSize = `${Math.round(val * 150) / 10}px`;
+          for (const { btn, delta } of buttons) {
+            btn.disabled = delta === "reset" ? val === size.default : delta < 0 ? val <= size.min : val >= size.max;
+          }
+        };
+        sync();
+        updaters.push(sync);
+        body.append(group(size.title, [preview, sliderRow, controls]));
       }
+      textSizeUpdater = () => { for (const sync of updaters) sync(); };
       return;
     }
     const hero = el("div", "settings-machine-hero"), label = el("h2", "settings-machine-hero-name", name());
@@ -608,9 +676,14 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     }).catch(error => { if (at === generation) report(error); });
   });
   onTextSizeChanged(() => {
+    textSizeSummary.textContent = formatTextSizeSummary();
     if (!visible) return;
+    if (selected === "textSize" && textSizeUpdater) {
+      textSizeUpdater();
+      return;
+    }
     const focused = (document.activeElement as HTMLElement | null)?.dataset.textControl;
-    renderIndex(); renderPage();
+    renderPage();
     if (focused) body.querySelector<HTMLButtonElement>(`[data-text-control="${focused}"]`)?.focus();
   });
   renderIndex(); renderPage();
