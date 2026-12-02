@@ -108,7 +108,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   passwordInput.hidden = !view.passwordField; passwordInput.required = view.passwordField; passwordInput.disabled = !view.passwordField;
   passwordHint.hidden = signIn !== "password";
   connectRow.hidden = !view.connectSwitch;
-  submit.textContent = view.submit;
+  submit.textContent = waitingIn !== null && waitingIn === editor ? "Saving…" : view.submit;
   moreEnd.textContent = moreSummary(parsePort(portInput.value), sessionInput.value);
  }
  const add = action("Add host", () => edit()); add.className = "host-add button-secondary button-large";
@@ -382,7 +382,15 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  const writes = machineWrites(() => void refresh());
  /** The editor whose save is pending: its own submit stays disabled, its scrim doesn't close it,
   *  and only it shows that save's error or closes on its success. */
- let savingIn: HTMLDialogElement | null = null;
+let savingIn: HTMLDialogElement | null = null;
+/** The saves pending per saved profile (profileKey), each settled once the list has been read
+ *  again. Go replaces the whole profile, so an Edit of that profile waits for its save and starts
+ *  from what it saved; other hosts' and new hosts' drafts don't wait. */
+const pendingSaves = new Map<string, Promise<void>>();
+/** A profile's own id (localId), which an edit of its address keeps; else its address id. */
+const profileKey = (m: SavedMachine) => m.localId || m.id;
+/** The editor waiting for its profile's pending save: its fields inert, its submit "Saving…". */
+let waitingIn: HTMLDialogElement | null = null;
  let connecting = false;
  // ConnectView #377: after a connect starts, the machine list stays up with that row
  // held and "Connecting…" until the first agent list arrives or fails, or 10 s pass.
@@ -423,25 +431,46 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  document.addEventListener("keydown", event => { if (event.key === "Escape") closeMenu(); });
  /** `prefill`: a new host's fields, as an account machine to pair (1B) brings them. One editor at
   *  a time: with it open, it's focused, its draft kept (the form and footer are its own). */
+ /** Puts a saved profile, or a new host's prefill, in the form. */
+ function fill(from: Partial<Machine> | undefined) {
+  for (const key of ["nickname", "host", "port", "user", "keyPath", "session", "password"]) {
+   const input = form.elements.namedItem(key);
+   if (input instanceof HTMLInputElement) input.value = key === "port" ? String(from?.port ?? 22) : String(from?.[key as keyof Machine] ?? "");
+  }
+  signIn = signInOf(from);
+ }
  function edit(machine?: SavedMachine, prefill?: Partial<Machine>, at: MachineAt = machine?.id ?? "") {
   if (editor?.open) { editor.focus(); return; }
   editing = machine ?? null; editingAt = machine ? at : ""; error.hidden = true;
-  const from: Partial<Machine> = machine ?? prefill ?? {};
-  for (const key of ["nickname", "host", "port", "user", "keyPath", "session", "password"]) {
-   const input = form.elements.namedItem(key);
-   if (input instanceof HTMLInputElement) input.value = key === "port" ? String(from.port ?? 22) : String(from[key as keyof Machine] ?? "");
-  }
-  signIn = signInOf(machine ?? prefill); connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
+  fill(machine ?? prefill);
+  connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
   shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; if (editor === shell.dialog) editor = null; }, { once: true });
-  sheet = editor = shell.dialog; submit.disabled = false; draw();
+  // An Edit of a profile whose save is pending waits for it, then loads what it saved: the
+  // whole profile its own save writes then holds the earlier change.
+  const pending = machine && pendingSaves.get(profileKey(machine));
+  waitingIn = pending ? shell.dialog : null; fields.inert = !!pending;
+  sheet = editor = shell.dialog; submit.disabled = !!pending; draw();
   // While its save is pending the scrim keeps the editor open (Esc and Close still close it).
   shell.show({ initial: nickname, dismissible: () => savingIn !== shell.dialog });
+  if (machine && pending) void reload(shell.dialog, machine, pending, document.activeElement);
+ }
+ /** An Edit opened while its profile's save was pending: once that save settles, the profile as
+  *  saved now. One no longer listed keeps its draft; Go refuses to save over it. */
+ async function reload(mine: HTMLDialogElement, machine: SavedMachine, pending: Promise<void>, landed: Element | null) {
+  await pending;
+  let fresh: SavedMachine | undefined;
+  try { fresh = (await Desk.machines()).find(m => profileKey(m) === profileKey(machine)); }
+  catch (failure) { if (editor === mine) { error.textContent = errorText(failure); error.hidden = false; } return; }
+  if (editor !== mine) return;
+  if (fresh) { editing = fresh; if (typeof editingAt === "string") editingAt = fresh.id; fill(fresh); }
+  waitingIn = null; fields.inert = false; submit.disabled = false; draw();
+  if (document.activeElement === landed) nickname.focus();
  }
  async function save() {
   const mine = editor;
-  if (!mine || savingIn === mine) return;
+  if (!mine || savingIn === mine || waitingIn === mine) return;
   // The key path and port are validated as the save writes them: trimmed, and 1–65535 (an empty
   // port is 22).
   keyInput.setCustomValidity(signIn === "key" && !keyPathOf(signIn, keyInput.value) ? "Enter the private key file." : "");
@@ -450,6 +479,9 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
   savingIn = mine; submit.disabled = true; error.hidden = true;
+  const key = editing && profileKey(editing);
+  const settled = Promise.withResolvers<void>();
+  if (key) pendingSaves.set(key, settled.promise);
   const get = (key: string) => named(key).value.trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
   const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
@@ -461,7 +493,11 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    if (editor === mine) mine.close();
    await refresh();
   } catch (failure) { if (editor === mine) { error.textContent = errorText(failure); error.hidden = false; } }
-  finally { if (savingIn === mine) savingIn = null; if (editor === mine) submit.disabled = false; }
+  finally {
+   if (key && pendingSaves.get(key) === settled.promise) pendingSaves.delete(key);
+   settled.resolve();
+   if (savingIn === mine) savingIn = null; if (editor === mine) submit.disabled = false;
+  }
  }
  form.addEventListener("submit", event => { event.preventDefault(); void save(); });
  /** The password a password host connects with: its address at the end of the label row. */
@@ -487,13 +523,12 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   if (machine.active) listed.append(element("span", "host-remove-state", "Connected"));
   void hostGlyph(symbol, "desktopcomputer", desktopIcon).then(glyph => { const icon = element("span", "host-remove-icon"); icon.append(glyph); listed.prepend(icon); });
   const note = element("p", "dialog-note", machine.active ? "Removing it disconnects you. Remote data on it is not deleted." : "Remote data on it is not deleted.");
-  note.id = "host-remove-note"; // one alert at a time: it's modal
   shell.add(listed, note);
   let confirmed = false;
   const keep = footerButton("Cancel", "ghost", () => shell.dialog.close());
   shell.footer.append(keep, footerButton("Remove host", "primary", () => { confirmed = true; shell.dialog.close(); }));
   shell.dialog.addEventListener("close", () => { if (confirmed) void writes.remove(at).then(refresh).catch(report); shell.dialog.remove(); }, { once: true });
-  shell.show({ initial: keep }); shell.dialog.setAttribute("aria-describedby", note.id);
+  shell.show({ initial: keep, description: note });
  }
  let version = 0;
  async function refresh() {
