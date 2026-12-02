@@ -2691,3 +2691,140 @@ test("P1 #2: Press Enter serializes on the pane write queue with ChatPrompt, nev
   expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(beforeCalls);
  });
 });
+
+test("P1 #1 cold Chat view never offers Press Enter when prompt is sent before first transcript snapshot", async () => {
+ await withHeldPoll(async () => {
+  let resolveFirstTranscript!: (v: string) => void;
+  let resolvePrompt!: (v: string) => void;
+  stored.set("chat.ompOpensIn", "chat");
+  answers = {
+   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-cold-842", name: "herdr-app", harness: "omp", heading: "herdr-app", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [TOPIC] }),
+   "Desk.TopicsAvailable": () => true,
+   "Desk.PaneMuted": () => false,
+   "Desk.TopicTranscript": () => topicPage(),
+   "Desk.ChatTranscript": () => new Promise<string>(r => { resolveFirstTranscript = r; }),
+   "Desk.SavedPrompts": () => [{ id: "p1", nickname: "Standup", text: "Post the daily standup" }],
+   "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
+   "Desk.TerminalInput": () => undefined,
+  };
+  const coldTarget = { machineID: "m1", session: "", paneID: "p-cold-842" } as unknown as AgentTarget;
+  await page.selectInteraction(coldTarget);
+  await settle();
+
+  // Send while the initial transcript snapshot has not landed yet (this.chat === null).
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "cold prompt";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(0);
+
+  // First transcript snapshot lands already containing the prompt, then ChatPrompt returns needsEnter.
+  resolveFirstTranscript(topicPage({ entries: [{ kind: "user", id: "u-cold", ts_ms: Date.now(), text: "cold prompt", author: "owner" }] }));
+  await settle();
+  resolvePrompt(JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }));
+  await settle();
+
+  const status = doc.body.all().find(n => n.className === "interaction-status")!;
+  expect(status.text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(status.all().some(n => n.className === "interaction-status-action")).toBe(false);
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ });
+});
+
+test("P1 #2 session rollover during in-flight ChatPrompt does not suppress delivery receipt", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  await openChatMode(() => topicPage({ session_id: sessionID }));
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+
+  // Case A: Session rollover during in-flight ChatPrompt returning needsEnter shows quiet Terminal guidance (never suppressed, never blind Press Enter).
+  let resolveNeedsEnter!: (v: string) => void;
+  answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveNeedsEnter = r; });
+  send("rollover enter prompt");
+  await settle();
+
+  sessionID = "s2";
+  await poll();
+  resolveNeedsEnter(JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }));
+  await settle();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(status().all().some(n => n.className === "interaction-status-action")).toBe(false);
+
+  // Case B: Session rollover during in-flight ChatPrompt returning written_to_pty still surfaces its unconfirmed notice.
+  let resolveWritten!: (v: string) => void;
+  answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveWritten = r; });
+  send("rollover written prompt");
+  await settle();
+
+  sessionID = "s3";
+  await poll();
+  resolveWritten(JSON.stringify({ delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" }));
+  await settle();
+  expect(status().text()).toBe("Sent to terminal; agent submission not verified");
+ });
+});
+
+test("P2 #845 streamless Enter failure blocks queued subsequent ChatPrompt and surfaces error", async () => {
+ await withHeldPoll(async () => {
+  await openChatMode(topicPage());
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  // Case A: Held streamless Enter rejects while Send #2 is queued behind it on inputQueue.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  let rejectEnter!: (err: Error) => void;
+  answers["Desk.TerminalInput"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
+
+  send("first prompt");
+  await settle();
+  const enterBtn = pressBtn()!;
+  expect(enterBtn).toBeDefined();
+
+  enterBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+  // Start Send #2 while streamless Enter #1 is still in flight (clears Send #1's status and waits on inputQueue).
+  send("queued after failed enter");
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
+
+  // Reject streamless Enter #1 -> must mark inputFailed and refuse queued Send #2 cleanly, restoring its draft!
+  rejectEnter(new Error("relay down"));
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
+  expect(status().text()).toBe("An earlier key send failed. Reconnect before sending again.");
+  expect(doc.body.all().find(n => n.tagName === "textarea")!.value).toBe("queued after failed enter");
+
+  // Case B: Standalone streamless Enter rejection surfaces the error immediately and blocks a later send.
+  page.closeInteraction();
+  calls = [];
+  await openChatMode(topicPage());
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => Promise.reject(new Error("relay down"));
+
+  send("solo prompt");
+  await settle();
+  pressBtn()!.click();
+  await settle();
+  expect(status().text()).toBe("relay down Reconnect before typing again.");
+
+  send("blocked follow-up");
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
+  expect(status().text()).toBe("An earlier key send failed. Reconnect before sending again.");
+ });
+});
