@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import postcss from "postcss";
 import { askFormCard, askFormState } from "../src/askFormCard";
 import type { AskForm } from "../src/askFormModel";
@@ -68,35 +68,53 @@ test("ChatTail.working preserves the 3 pulsing dots node across intent updates",
 });
 
 test("selfCopyingCodeBlock mutates Copy button in place, preserving DOM, scrollLeft and focus", () => {
-  const block = selfCopyingCodeBlock("const a = 1;\nconst b = 2;", "ts", true) as unknown as FakeElement;
-  doc.body.append(block);
-  const scroll = block.querySelector(".gcode-scroll")! as FakeElement & { scrollLeft?: number };
-  scroll.scrollLeft = 140;
-  const btn = block.querySelector("button")!;
-  btn.focus();
-  expect(doc.activeElement).toBe(btn);
-  expect(btn.getAttribute("aria-label")).toBe("Copy code");
+  // The Copied state's reset is a timer: run here, on this test's document, not in a later file's.
+  jest.useFakeTimers();
+  try {
+    const block = selfCopyingCodeBlock("const a = 1;\nconst b = 2;", "ts", true) as unknown as FakeElement;
+    doc.body.append(block);
+    const scroll = block.querySelector(".gcode-scroll")! as FakeElement & { scrollLeft?: number };
+    scroll.scrollLeft = 140;
+    const btn = block.querySelector("button")!;
+    btn.focus();
+    expect(doc.activeElement).toBe(btn);
+    expect(btn.getAttribute("aria-label")).toBe("Copy code");
 
-  btn.click();
+    btn.click();
 
-  expect(doc.body.children[0]).toBe(block);
-  expect(block.querySelector(".gcode-scroll")).toBe(scroll);
-  expect(scroll.scrollLeft).toBe(140);
-  expect(block.querySelector("button")).toBe(btn);
-  expect(doc.activeElement).toBe(btn);
-  expect(btn.classList.contains("copied")).toBe(true);
-  expect(btn.getAttribute("aria-label")).toBe("Copied");
-  expect(btn.text()).toContain("Copied");
+    expect(doc.body.children[0]).toBe(block);
+    expect(block.querySelector(".gcode-scroll")).toBe(scroll);
+    expect(scroll.scrollLeft).toBe(140);
+    expect(block.querySelector("button")).toBe(btn);
+    expect(doc.activeElement).toBe(btn);
+    expect(btn.classList.contains("copied")).toBe(true);
+    expect(btn.getAttribute("aria-label")).toBe("Copied");
+    expect(btn.text()).toContain("Copied");
 
-  const oneLine = selfCopyingCodeBlock("echo hi", null, false) as unknown as FakeElement;
-  doc.body.append(oneLine);
-  const glyphBtn = oneLine.querySelector("button")!;
-  glyphBtn.focus();
-  glyphBtn.click();
-  expect(doc.body.children[1]).toBe(oneLine);
-  expect(doc.activeElement).toBe(glyphBtn);
-  expect(glyphBtn.classList.contains("copied")).toBe(true);
-  expect(glyphBtn.getAttribute("aria-label")).toBe("Copied");
+    const oneLine = selfCopyingCodeBlock("echo hi", null, false) as unknown as FakeElement;
+    doc.body.append(oneLine);
+    const glyphBtn = oneLine.querySelector("button")!;
+    glyphBtn.focus();
+    glyphBtn.click();
+    expect(doc.body.children[1]).toBe(oneLine);
+    expect(doc.activeElement).toBe(glyphBtn);
+    expect(glyphBtn.classList.contains("copied")).toBe(true);
+    expect(glyphBtn.getAttribute("aria-label")).toBe("Copied");
+
+    // 1.6s on, both buttons read Copy code again, still the same buttons with the focus kept.
+    jest.advanceTimersByTime(1600);
+    expect(block.querySelector("button")).toBe(btn);
+    expect(btn.classList.contains("copied")).toBe(false);
+    expect(btn.getAttribute("aria-label")).toBe("Copy code");
+    expect(btn.text()).toContain("Copy");
+    expect(btn.text()).not.toContain("Copied");
+    expect(oneLine.querySelector("button")).toBe(glyphBtn);
+    expect(glyphBtn.classList.contains("copied")).toBe(false);
+    expect(glyphBtn.getAttribute("aria-label")).toBe("Copy code");
+    expect(doc.activeElement).toBe(glyphBtn);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("animateDisclosures captures pre-toggle height on keyboard Enter/Space and deduplicates binding", () => {
