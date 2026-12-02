@@ -107,7 +107,7 @@ dialog.subagent-sheet.topics-sheet { height: auto; max-height: calc(100vh - 32px
 
 /* New topic drafted in the pane and Rename in the row (topics-new D "Draft in the pane", owner pick
    2026-12-02): no sheet. Tokens only (herdrup design/STYLE.md). */
-.topics-key-hint { margin-right: auto; color: var(--color-text-faint); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); white-space: nowrap; }
+.topics-key-hint { margin-right: auto; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); white-space: nowrap; }
 /* A narrow page is a phone's: no keyboard to name a shortcut for. */
 .topics-surface[data-layout="narrow"] .topics-key-hint { display: none; }
 .topic-draft { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
@@ -165,7 +165,7 @@ dialog.subagent-sheet.topics-sheet { height: auto; max-height: calc(100vh - 32px
 }
 .agent-detail textarea.topic-draft-input::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
 .topic-draft-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-stack-medium); padding: var(--space-stack-medium) var(--space-stack-medium) var(--space-stack-medium) var(--space-stack-large); }
-/* Rename in the row: the row becomes its title's field with Save under it. */
+/* Rename in the row: the row becomes its title's field with Cancel and Save under it. */
 .agent-detail .topic-rename { display: flex; flex-direction: column; gap: var(--space-stack-small); padding: var(--space-stack-medium); border-radius: var(--radius-tile); background: var(--color-surface-raised); }
 .topic-rename-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-stack-medium); }
 .topic-rename-bar .topics-key-hint { padding-left: var(--space-stack-tight); }

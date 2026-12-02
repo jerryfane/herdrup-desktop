@@ -171,6 +171,10 @@ export class TopicsPane {
  private drafting = false;
  /** Rename… in a topic's row: the row is its title's field with Save until saved or cancelled. */
  private renaming: { topicID: string; root: HTMLElement; field: HTMLInputElement } | null = null;
+ /** The rename field holds an IME composition: the list waits for it to end (redrawOwed), since a
+  *  redraw then would break the composition. */
+ private composing = false;
+ private redrawOwed = false;
  // Organise (herdrup #788, TopicsView.swift proposal 3): the agent proposes topics from its Inbox.
  private readonly organiseButton = button("", "topics-organise button-compact", () => void this.organise());
  private readonly bar = el("div", "topics-proposals-bar");
@@ -356,6 +360,7 @@ export class TopicsPane {
   this.foldButton.hidden = !foldable;
   // The hint names the shortcut only where it acts (a narrow page has no column to fold).
   this.chat?.setListButton(!shown.list, foldable);
+  this.draft?.setListButton(!shown.list);
   if (this.wide && !this.chat && !this.drafting) this.drawPlaceholder();
   this.drawList();
   if (shown.list) this.rows.scrollTop = this.listScroll;
@@ -465,6 +470,7 @@ export class TopicsPane {
  }
 
  private drawList() {
+  if (this.composing) { this.redrawOwed = true; return; }
   const query = this.searchInput.value;
   this.drawNotice();
   this.drawOrganise();
@@ -475,7 +481,13 @@ export class TopicsPane {
    heading.dataset.proposals = "";
    nodes.push(heading, ...suggestions.map(s => this.proposalRow(s)));
   }
-  const shown = searchTopics(this.topics(), query);
+  const topics = this.topics();
+  // A row being renamed is its field, kept until saved or cancelled while its topic is listed,
+  // matching the search or not (its activity may change under the search).
+  if (this.renaming && !topics.some(t => t.topic_id === this.renaming!.topicID)) this.renaming = null;
+  const renaming = this.renaming;
+  const matched = new Set(searchTopics(topics, query));
+  const shown = topics.filter(t => matched.has(t) || t.topic_id === renaming?.topicID);
   const sections = topicSections(shown, new Date());
   // The draft's row leads Today (selected while the pane shows it), its title as typed.
   const draft = this.draft?.matches(query) ? this.draft : null;
@@ -483,24 +495,30 @@ export class TopicsPane {
    draft.setCurrent(this.wide && this.drafting);
    if (sections[0]?.id !== "Today") sections.unshift({ id: "Today", topics: [] });
   }
-  // A row being renamed is its field, kept across redraws with what was typed and the caret.
-  const renaming = this.renaming;
-  const typing = renaming && document.activeElement === renaming.field ? [renaming.field.selectionStart, renaming.field.selectionEnd] as const : null;
-  let renamed = false;
   for (const [i, section] of sections.entries()) {
    nodes.push(el("h3", "topics-section", section.id));
    if (draft && i === 0) nodes.push(draft.row);
-   for (const topic of section.topics) {
-    if (renaming?.topicID === topic.topic_id) { renamed = true; nodes.push(renaming.root); }
-    else nodes.push(this.row(topic));
-   }
+   for (const topic of section.topics) nodes.push(renaming?.topicID === topic.topic_id ? renaming.root : this.row(topic));
   }
-  if (renaming && !renamed) this.renaming = null;
   // The draft is a row: neither empty line applies beside it.
-  if (!draft && this.update?.loaded && !this.topics().length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
+  if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
   else if (!draft && query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
-  this.rows.replaceChildren(...nodes);
-  if (renaming && typing && this.renaming === renaming) { renaming.field.focus(); renaming.field.setSelectionRange(typing[0], typing[1]); }
+  // The row with the focus keeps it, by topic id: its element is drawn again.
+  const active = document.activeElement as HTMLElement | null;
+  const held = active && this.rows.contains(active) ? active : null;
+  // The rename editor stays attached where it is (a detached field loses its IME composition and
+  // its focus); the other rows are drawn around it.
+  const kept = renaming && renaming.root.parentElement === this.rows ? renaming.root : null;
+  if (kept) {
+   for (const child of [...this.rows.children]) if (child !== kept) child.remove();
+   const at = nodes.indexOf(kept);
+   for (const node of nodes.slice(0, at)) this.rows.insertBefore(node, kept);
+   this.rows.append(...nodes.slice(at + 1));
+  } else this.rows.replaceChildren(...nodes);
+  if (held && (document.activeElement !== held || !held.isConnected)) {
+   const topicID = held.dataset.topic;
+   (held.isConnected ? held : topicID ? nodes.find(n => n.dataset.topic === topicID) : undefined)?.focus();
+  }
   this.drawBar();
  }
 
@@ -706,10 +724,12 @@ export class TopicsPane {
  /** New topic and the draft's row: the pane shows the draft, the one already begun if there is one. */
  private openDraft() {
   if (!this.draft) {
-   const draft: TopicDraft = new TopicDraft(this.host.agentName, {
+   const draft: TopicDraft = new TopicDraft(this.host, {
     open: () => this.openDraft(),
     discard: () => void this.discardDraft(draft),
     start: (title, message) => this.startDraft(draft, title, message),
+    list: () => this.leaveDraft(draft),
+    edited: () => { if (this.searchInput.value.trim() !== "") this.drawList(); },
    });
    this.draft = draft;
   }
@@ -719,6 +739,14 @@ export class TopicsPane {
   this.side.replaceChildren(this.draft.root);
   this.layout();
   this.draft.focus();
+ }
+
+ /** The draft's "Topics" on a narrow page: the list comes back and the draft stays, its row
+  *  focused (the row opens it again). */
+ private leaveDraft(draft: TopicDraft) {
+  if (this.draft !== draft || !this.drafting) return;
+  this.select(null);
+  draft.row.focus();
  }
 
  /** The draft's X or Esc: it goes, after asking when it holds a title or a message; the focus goes
@@ -734,12 +762,14 @@ export class TopicsPane {
   this.create.focus();
  }
 
- /** The draft's Start: the topic starts with its first message and opens; a refusal is the draft's
-  *  to show (TopicDraft.go). */
+ /** The draft's Start: the topic starts with its first message and opens while the pane still shows
+  *  that draft; a refusal is the draft's to show (TopicDraft.go). */
  private async startDraft(draft: TopicDraft, title: string, message: string) {
   if (messageTooLong(message.trim())) throw new Error(TOO_LONG);
   const id = await Desk.topicsNew(this.host.token, title, message);
   if (this.disposed) return;
+  // A topic chosen or the list shown while Start was out keeps the screen: the new row joins the list.
+  const current = this.drafting && this.draft === draft;
   if (this.draft === draft) this.draft = null;
   // Its row arrives with the list the start publishes; the chat opens on it now.
   if (!this.topics().some(t => t.topic_id === id)) {
@@ -748,18 +778,20 @@ export class TopicsPane {
     offered: true, stale: false,
     topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
   }
-  this.select(id);
+  if (current) this.select(id); else this.drawList();
  }
 
  /** Rename… from a row's menu, in the row itself (topics-new D, owner pick 2026-12-02): its title's
-  *  field and Save, which waits for a changed title; Enter saves, Esc cancels, and the row comes
-  *  back with the focus. */
+  *  field, Cancel and Save, which waits for a changed title; Enter saves, Esc (anywhere in the
+  *  editor) cancels, and the row comes back with the focus. */
  private openRename(topic: TopicInfo) {
   const field = el("input", "text-input topic-rename-field");
   field.value = topic.title; field.maxLength = 200; field.autocomplete = "off"; field.placeholder = "Title"; field.setAttribute("aria-label", "Title");
+  // Cancel names Esc in its tooltip: beside Cancel and Save the 320 px column holds only "↩ saves".
+  const cancel = button("Cancel", "button-secondary topic-rename-cancel", () => done(false)); tooltip(cancel, "Cancel", "Esc");
   const save = button("Save", "button-filled topic-rename-save", () => done(true));
   const bar = el("div", "topic-rename-bar");
-  bar.append(el("span", "topics-key-hint", "↩ saves · Esc cancels"), save);
+  bar.append(el("span", "topics-key-hint", "↩ saves"), cancel, save);
   const root = el("div", "topic-rename");
   root.setAttribute("role", "group"); root.setAttribute("aria-label", "Rename topic");
   root.append(field, bar);
@@ -767,15 +799,24 @@ export class TopicsPane {
   const done = (keep: boolean) => {
    if (this.renaming?.root !== root) return;
    const title = field.value.trim();
-   this.renaming = null;
+   this.renaming = null; this.composing = false; this.redrawOwed = false;
    this.drawList();
    ([...this.rows.children] as HTMLElement[]).find(n => n.dataset.topic === topic.topic_id)?.focus();
    if (keep && renameSavable(title, topic.title)) void this.act(() => Desk.topicsRename(this.host.token, topic.topic_id, title));
   };
+  // A redraw owed while the IME composed comes once the composition ends (or the field is left).
+  const compose = (on: boolean) => {
+   if (this.renaming?.root !== root) return;
+   this.composing = on;
+   if (!on && this.redrawOwed) { this.redrawOwed = false; this.drawList(); }
+  };
+  field.addEventListener("compositionstart", () => compose(true));
+  field.addEventListener("compositionend", () => compose(false));
+  field.addEventListener("blur", () => compose(false));
   field.addEventListener("input", ready);
-  field.addEventListener("keydown", event => {
-   if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); done(true); }
-   else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); done(false); }
+  field.addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); done(true); } });
+  root.addEventListener("keydown", event => {
+   if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); done(false); }
   });
   ready();
   this.renaming = { topicID: topic.topic_id, root, field };
@@ -786,9 +827,11 @@ export class TopicsPane {
 
 /** New topic as a draft where its conversation will live (topics-new D "Draft in the pane", owner
  *  pick 2026-12-02): no sheet. Its row leads the list ("Draft", its title as typed); the pane holds
- *  the title at the top with an X that discards the draft, and at the bottom a composer with the
- *  first message and the one violet Start. Enter in the title goes to the message, ⌘↩ (Ctrl+↩)
- *  starts, Esc discards (TopicsPane.discardDraft asks first when the draft holds something). */
+ *  the title at the top with an X that discards the draft (and "Topics" back to the list where the
+ *  list is hidden, keeping the draft), and at the bottom a composer with the first message and the
+ *  one violet Start. Enter in the title goes to the message, ⌘↩ (Ctrl+↩) starts, Esc discards
+ *  (TopicsPane.discardDraft asks first when the draft holds something). While Start is out, the
+ *  title and message are read-only and the draft can't be discarded: the request can't be taken back. */
 class TopicDraft {
  readonly root = el("section", "topic-draft");
  readonly row = button("", "topic-row topic-draft-row", () => this.o.open());
@@ -798,17 +841,25 @@ class TopicDraft {
  private readonly start = button("", "button-filled topic-draft-start", () => void this.go());
  private readonly label = document.createTextNode("Start");
  private readonly problem = el("p", "form-field-error topic-draft-problem");
+ private readonly discard = button("", "icon-button topic-draft-close", () => this.o.discard());
+ /** "Topics" wherever the list is not shown (a narrow page), as an open topic's header has it. */
+ private readonly list = el("span", "topic-list-button");
  private starting = false;
- constructor(agentName: string, private readonly o: { open(): void; discard(): void; start(title: string, message: string): Promise<void> }) {
+ constructor(host: Pick<TopicsHost, "agentName" | "symbol">, private readonly o: { open(): void; discard(): void; start(title: string, message: string): Promise<void>; list(): void; edited(): void }) {
+  const agentName = host.agentName;
   const rowTop = el("span", "topic-row-top");
   rowTop.append(this.rowTitle);
   this.row.append(rowTop, el("span", "topic-row-line", "Draft"));
   this.row.setAttribute("aria-label", this.rowTitle.textContent ?? ""); this.row.setAttribute("aria-description", "Draft");
   this.title.autocomplete = "off"; this.title.maxLength = 200; this.title.placeholder = "Topic title"; this.title.setAttribute("aria-label", "Title");
-  const discard = button("", "icon-button topic-draft-close", () => o.discard());
+  const discard = this.discard;
   discard.setAttribute("aria-label", "Discard draft"); discard.innerHTML = CLOSE_GLYPH; tooltip(discard, "Discard draft", "Esc");
+  const listButton = button("Topics", "topic-list-open button-compact", () => o.list());
+  listButton.title = "Show topics";
+  void host.symbol("sidebar.leading", 16, "medium").then(icon => { icon.setAttribute("aria-hidden", "true"); listButton.prepend(icon); });
+  this.list.append(listButton); this.list.hidden = true;
   const head = el("div", "topic-draft-head");
-  head.append(this.title, discard);
+  head.append(this.list, this.title, discard);
   const empty = el("div", "topic-draft-empty");
   empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"), el("p", "", "Its own conversation beside the Inbox. The first message starts its first turn."));
   const body = el("div", "topic-draft-body");
@@ -828,11 +879,15 @@ class TopicDraft {
    const shown = draftRowTitle(this.title.value);
    this.rowTitle.textContent = shown; this.row.setAttribute("aria-label", shown);
    this.ready();
+   o.edited();
   });
   this.message.addEventListener("input", () => this.ready());
   this.title.addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); this.message.focus(); } });
   this.message.addEventListener("keydown", event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void this.go(); } });
-  this.root.addEventListener("keydown", event => { if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) { event.preventDefault(); o.discard(); } });
+  this.root.addEventListener("keydown", event => {
+   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+   event.preventDefault(); if (!this.starting) o.discard();
+  });
   this.ready();
  }
 
@@ -841,16 +896,24 @@ class TopicDraft {
  hasContent(): boolean { return draftHasContent(this.title.value, this.message.value); }
  matches(query: string): boolean { return draftMatches(this.title.value, query); }
  setCurrent(current: boolean) { if (current) this.row.setAttribute("aria-current", "true"); else this.row.removeAttribute("aria-current"); }
+ setListButton(shown: boolean) { this.list.hidden = !shown; }
 
  /** Start waits for a title and a message; while it works it keeps the focus (setBusy). */
  private ready() { this.start.disabled = !this.starting && !draftStartable(this.title.value, this.message.value); }
 
+ /** Starting: what was sent can't change under the request, nor go with a discard. */
+ private setStarting(starting: boolean) {
+  this.starting = starting; setBusy(this.start, starting); this.label.textContent = starting ? "Starting…" : "Start";
+  this.title.readOnly = starting; this.message.readOnly = starting; this.discard.disabled = starting;
+  this.ready();
+ }
+
  private async go() {
   if (this.starting || !draftStartable(this.title.value, this.message.value)) return;
-  this.starting = true; setBusy(this.start, true); this.label.textContent = "Starting…"; this.problem.hidden = true; this.ready();
+  this.problem.hidden = true; this.setStarting(true);
   try { await this.o.start(this.title.value, this.message.value); }
   catch (error) { this.problem.textContent = errorText(error); this.problem.hidden = false; }
-  finally { this.starting = false; setBusy(this.start, false); this.label.textContent = "Start"; this.ready(); }
+  finally { this.setStarting(false); }
  }
 }
 
