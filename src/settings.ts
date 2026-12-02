@@ -12,7 +12,8 @@ import { GuestSettings } from "./settingsGuests";
 import guestsIcon from "../third_party/phosphor/web/users.svg?url";
 import herdrupAccountIcon from "../third_party/phosphor/web/user-circle.svg?url";
 import { NotificationsSettings } from "./settingsNotifications";
-import { refreshOnStorage, SavedSwitch } from "./settingsSwitch";
+import { SavedSwitch } from "./settingsSwitch";
+import { subscribeUsagePing } from "./web/usagePing";
 import { ServerUpdateSettings, type UpdateSuggestion } from "./settingsUpdates";
 import { AppUpdateSettings, appUpdateNewer, appUpdateSummary, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import notificationIcon from "../third_party/phosphor/web/bell.svg?url";
@@ -170,9 +171,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";
-  // The browser's setting is shared by its tabs (web/usagePing.ts USAGE_PING_KEY): one changed in
-  // another tab shows here at once, as it is what this tab's next ping goes by.
-  refreshOnStorage(window, "herdrup.usagePing", () => { void usageCount.refresh(); });
+  // The browser's setting is shared by its tabs: one changed in another tab shows here at once,
+  // as it is what this tab's next ping goes by (the desktop's never changes that way).
+  subscribeUsagePing(() => { void usageCount.refresh(); });
   // Prompt history's guest toggle (herdrup's "Include guest prompts"): off by default, kept on this device.
   const guestPrompts = new SavedSwitch(glyph("person.2", 18), {
     title: "Include guest prompts", fallback: false,

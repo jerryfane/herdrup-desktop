@@ -16,7 +16,8 @@ import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";
 import { pendingBindWaits } from "./start";
-import { startUsagePing } from "./usagePing";
+import { firstRender } from "../shellRendered";
+import { ownerReady, startUsagePing } from "./usagePing";
 
 const marks = bootMarks();
 
@@ -62,9 +63,11 @@ async function run() {
    // index.html's html.desk: the desktop shell's own layout rules (style.css's phone layout).
    document.documentElement.classList.add("desk");
    await import("../main");
-   // The signed-in owner's shell, Settings and its usage count switch in reach: counting starts
-   // now (the guest page starts it once its shell shows, main.ts launchShell; never its welcome).
-   startUsagePing();
+   // Counting starts once the owner's shell has drawn its first screen (Settings and its usage
+   // count switch in reach) and the account service has confirmed the session: a page opened on
+   // the last load's handoff (bootChoice.ts) that the service signs out never counts. The guest
+   // page starts it from its own shell (main.ts launchShell; never its welcome).
+   startUsagePing(ownerReady(firstRender, ownerAccess.account));
   }
  }, error => console.error("herdrup: the page didn't load", error));
  if (outcome === "reload") location.reload();

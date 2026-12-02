@@ -9,18 +9,10 @@ export interface SavedSwitchOptions {
   save: (on: boolean) => Promise<void>;
 }
 
-/** Re-reads a switch whose preference this origin keeps in localStorage under key whenever another
- *  tab changes it (a storage event; key null: the storage was cleared), so the row shows what the
- *  page will act on. The desktop's webview keeps none there and never fires one for it. */
-export function refreshOnStorage(target: EventTarget, key: string, refresh: () => void): void {
-  target.addEventListener("storage", event => {
-    const changed = (event as StorageEvent).key;
-    if (changed === null || changed === key) refresh();
-  });
-}
-
 /** A Settings row whose switch is a preference Go keeps (desk_previews.go, usage_ping.go).
- *  Flips made while one is saving are saved after it, the last one winning. */
+ *  Flips made while one is saving are saved after it, the last one winning. A refresh asked for
+ *  meanwhile (another tab changed the preference) reads it once the saves are done: what is
+ *  stored then, not this row's last save, is what the row shows. */
 export class SavedSwitch {
   readonly root = document.createElement("label");
   private input = document.createElement("input");
@@ -29,6 +21,8 @@ export class SavedSwitch {
   private saved: boolean | undefined;
   private pending: boolean | undefined;
   private running = false;
+  /** A refresh came while saving: it runs once the saves are done. */
+  private refreshAfterSave = false;
   private revision = 0;
 
   constructor(icon: HTMLElement, private options: SavedSwitchOptions) {
@@ -50,7 +44,7 @@ export class SavedSwitch {
     this.root.append(icon, lines, this.input); this.render();
   }
   async refresh() {
-    if (this.running) return;
+    if (this.running) { this.refreshAfterSave = true; return; }
     const revision = ++this.revision;
     try {
       const saved = await this.options.load();
@@ -75,6 +69,9 @@ export class SavedSwitch {
         if (this.pending === value) this.pending = undefined;
       }
     } catch (error) { this.pending = undefined; this.report(error); }
-    finally { this.running = false; this.render(); }
+    finally {
+      this.running = false; this.render();
+      if (this.refreshAfterSave) { this.refreshAfterSave = false; void this.refresh(); }
+    }
   }
 }

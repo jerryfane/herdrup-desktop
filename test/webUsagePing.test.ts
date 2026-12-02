@@ -1,13 +1,16 @@
 // The browser guest's anonymous daily usage count (src/web/usagePing.ts): app/usage_ping.go's rules
-// with localStorage, and only the release build pinging, only from a relay's origin.
+// with localStorage, and only the release build pinging, only from a relay's origin; counting only
+// from a rendered shell; Settings' switch (settingsSwitch.ts) showing what the page acts on.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveConfig } from "vite";
-import { refreshOnStorage } from "../src/settingsSwitch";
-import { createUsagePing, releaseBuild, USAGE_PING_KEY, USAGE_PING_TIMEOUT_MS, usagePingURL, type UsagePingLocks, type UsagePingOptions } from "../src/web/usagePing";
-
-const source = (path: string) => readFileSync(resolve(import.meta.dir, "../src", path), "utf8");
+import { SavedSwitch } from "../src/settingsSwitch";
+import { firstRender, markFirstRender } from "../src/shellRendered";
+import { WebAccount, type SessionChange } from "../src/web/account";
+import {
+  countFrom, createUsagePing, ownerReady, releaseBuild, subscribeUsagePing, USAGE_PING_KEY, USAGE_PING_TIMEOUT_MS, usagePingURL,
+  type UsagePing, type UsageStore, type UsagePingLocks, type UsagePingOptions,
+} from "../src/web/usagePing";
 
 const relay = "https://guest.herdrup.themartian.app";
 const url = `${relay}/v1/ping`;
@@ -234,10 +237,69 @@ test("only the relay's 204 counts, with redirects refused: anything else is trie
   expect(store.state().lastPing).toBe("2026-12-02");
 });
 
-test("an open Settings row re-reads the setting when another tab changes it", () => {
+/** Lets everything already started run to its end (every promise job, before the next turn). */
+const settle = () => new Promise<void>(done => setImmediate(done));
+
+/** One tab of an origin: its window (storage and focus events), its usage count, the install IDs
+ *  it sent. */
+interface Tab { win: EventTarget; ping: UsagePing; sent: string[] }
+
+/** One origin's tabs: one localStorage, whose writes reach every other tab's window as a storage
+ *  event (as browsers send them), and one set of Web Locks. Each tab has its usage count. */
+function origin() {
+  const items = new Map<string, string>(), locks = tabLocks(), windows: EventTarget[] = [];
+  function tab(): Tab {
+    const win = new EventTarget(), sent: string[] = [];
+    windows.push(win);
+    const storage: UsageStore = {
+      getItem: key => items.get(key) ?? null,
+      setItem: (key, value) => {
+        items.set(key, value);
+        for (const other of windows) if (other !== win) other.dispatchEvent(Object.assign(new Event("storage"), { key }));
+      },
+    };
+    const ping = createUsagePing({
+      storage: () => storage, url, version: "0.1.0-preview.44", locks, now: () => new Date("2026-12-02T10:00:00Z"),
+      fetch: async (_to, init) => { sent.push(JSON.parse(String(init.body)).install); return { status: 204 }; },
+    });
+    return { win, ping, sent };
+  }
+  return { items, tab, state: () => JSON.parse(items.get(USAGE_PING_KEY) ?? "null") };
+}
+
+/** The few element parts SavedSwitch uses, without a DOM. */
+class FakeElement {
+  className = ""; textContent = ""; id = ""; type = ""; hidden = false; checked = false; disabled = false;
+  onchange: (() => void) | null = null;
+  children: FakeElement[] = [];
+  setAttribute() {}
+  append(...children: FakeElement[]) { this.children.push(...children); }
+}
+
+/** Settings' usage count row in tab: SavedSwitch on its Desk calls (getShareUsageCount,
+ *  setShareUsageCount), following other tabs' changes as settings.ts does (subscribeUsagePing).
+ *  saved holds each save's end after the setting is written (and its lock let go). */
+function settingsRow(tab: Tab, saved: () => Promise<void> = async () => {}) {
+  const globals = globalThis as { document?: unknown };
+  const before = globals.document;
+  globals.document = { createElement: () => new FakeElement() };
+  let row: SavedSwitch;
+  try {
+    row = new SavedSwitch(new FakeElement() as unknown as HTMLElement, {
+      title: "Share anonymous usage count", subtitle: () => "", fallback: true,
+      load: async () => tab.ping.enabled(),
+      save: async on => { await tab.ping.setEnabled(on); await saved(); },
+    });
+  } finally { globals.document = before; }
+  subscribeUsagePing(() => { void row.refresh(); }, tab.win);
+  const input = (row.root as unknown as FakeElement).children.at(-1)!;
+  return { row, shows: () => input.checked, flip: (on: boolean) => { input.checked = on; input.onchange!(); } };
+}
+
+test("Settings follows only the setting's own key (or the storage cleared), until it stops", () => {
   const target = new EventTarget();
   let reads = 0;
-  refreshOnStorage(target, USAGE_PING_KEY, () => { reads++; });
+  const stop = subscribeUsagePing(() => { reads++; }, target);
   const changed = (key: string | null) => target.dispatchEvent(Object.assign(new Event("storage"), { key }));
   changed("herdrup.other");
   expect(reads).toBe(0);
@@ -245,25 +307,136 @@ test("an open Settings row re-reads the setting when another tab changes it", ()
   expect(reads).toBe(1);
   changed(null);
   expect(reads).toBe(2);
-  // Settings' usage count row follows that key.
-  expect(source("settings.ts")).toContain(`refreshOnStorage(window, ${JSON.stringify(USAGE_PING_KEY)}, () => { void usageCount.refresh(); });`);
+  stop();
+  changed(USAGE_PING_KEY);
+  expect(reads).toBe(2);
 });
 
-test("counting starts once the shell with Settings shows, never on the welcome screen", () => {
-  // boot.ts: not as the page loads (the welcome or the account check may be all there is), only
-  // once the signed-in owner's shell has loaded.
-  const boot = source("web/boot.ts");
-  expect(boot.match(/startUsagePing\(\)/g)).toHaveLength(1);
-  const owner = boot.slice(boot.indexOf("  else {", boot.indexOf('if (page === "guest")')));
-  expect(owner.indexOf("startUsagePing();")).toBeGreaterThan(owner.indexOf('await import("../main");'));
-  expect(owner.indexOf("startUsagePing();")).toBeLessThan(owner.indexOf("\n  }"));
-  // The guest page: in launchShell, after the shell loaded and the welcome went; nowhere else.
-  const main = source("web/main.ts");
-  expect(main.match(/startUsagePing\(\)/g)).toHaveLength(1);
-  const start = main.indexOf("async function launchShell");
-  const shell = main.slice(start, main.indexOf("} catch (error) {", start));
-  expect(shell.indexOf("welcomeView.hidden = true;")).toBeGreaterThan(shell.indexOf('await import("../main");'));
-  expect(shell.indexOf("startUsagePing();")).toBeGreaterThan(shell.indexOf("welcomeView.hidden = true;"));
+test("another tab's On, saved while this row was saving Off, is what the row ends showing and the page sends", async () => {
+  const site = origin(), a = site.tab(), b = site.tab();
+  site.items.set(USAGE_PING_KEY, JSON.stringify({ install: "AAAAAAAAAAAAAAAAAAAAAA" }));
+  const held = Promise.withResolvers<void>();
+  const row = settingsRow(a, () => held.promise);
+  await row.row.refresh();
+  expect(row.shows()).toBe(true);
+  row.flip(false);
+  await settle();
+  // A's Off is written; its save hasn't ended yet. B, showing Off, turns it on: A hears it now.
+  expect(site.state()).toEqual({ off: true });
+  await b.ping.setEnabled(true);
+  const install = site.state().install;
+  held.resolve();
+  await settle();
+  expect(row.shows()).toBe(true);
+  expect(await a.ping.ping()).toBe(true);
+  expect(a.sent).toEqual([install]);
+});
+
+test("another tab's Off, saved while this row was saving On, is what the row ends showing: nothing is sent", async () => {
+  const site = origin(), a = site.tab(), b = site.tab();
+  site.items.set(USAGE_PING_KEY, JSON.stringify({ off: true }));
+  const held = Promise.withResolvers<void>();
+  const row = settingsRow(a, () => held.promise);
+  await row.row.refresh();
+  expect(row.shows()).toBe(false);
+  row.flip(true);
+  await settle();
+  expect(site.state().install).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  await b.ping.setEnabled(false);
+  held.resolve();
+  await settle();
+  expect(row.shows()).toBe(false);
+  countFrom(Promise.resolve(), a.ping, a.win);
+  a.win.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(a.sent).toEqual([]);
+  expect(site.state()).toEqual({ off: true });
+});
+
+test("On saved when it is on already keeps the install ID and the day's acceptance; only Off to On makes a new ID", async () => {
+  const site = origin(), a = site.tab(), b = site.tab();
+  site.items.set(USAGE_PING_KEY, JSON.stringify({ off: true }));
+  // Both tabs showed Off; both save On, A first.
+  await a.ping.setEnabled(true);
+  const install = site.state().install;
+  expect(await a.ping.ping()).toBe(true);
+  await b.ping.setEnabled(true);
+  expect(site.state()).toEqual({ install, lastPing: "2026-12-02" });
+  expect(await b.ping.ping()).toBe(false);
+  expect([...a.sent, ...b.sent]).toEqual([install]);
+  // Off, then On: a new ID.
+  await b.ping.setEnabled(false);
+  await a.ping.setEnabled(true);
+  expect(site.state().install).not.toBe(install);
+  expect(site.state().lastPing).toBeUndefined();
+});
+
+const accessToken = `a1.${"s".repeat(22)}.${"0".repeat(43)}`;
+/** The account service's refresh: a session for acct-1, or (signedOut) its 401. */
+function accountService(signedOut: boolean): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    if (!String(input).endsWith("/v1/auth/refresh")) return new Response(null, { status: 404 });
+    return signedOut
+      ? Response.json({ error: "no_session" }, { status: 401 })
+      : Response.json({ account_id: "acct-1", access_token: accessToken, access_expires_in: 3600 });
+  }) as unknown as typeof fetch;
+}
+
+test("an owner page opened on a stale handoff, which the service signs out, never counts", async () => {
+  // The last load's handoff (bootChoice.ts): no lookup before the page, so it has no session yet.
+  const account = new WebAccount(accountService(true), undefined, undefined, null);
+  const changes: SessionChange[] = [];
+  account.onSessionChange(change => { changes.push(change); });
+  const { sent, ping } = bench(), win = new EventTarget(), rendered = Promise.withResolvers<void>();
+  countFrom(ownerReady(rendered.promise, account), ping, win);
+  rendered.resolve();
+  await settle();
+  expect(sent).toHaveLength(0);
+  // The shell's own session check: 401, and the page starts over.
+  expect(await account.check()).toBeNull();
+  expect(changes).toEqual(["no-session"]);
+  win.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(sent).toHaveLength(0);
+});
+
+test("an owner page counts once its shell has rendered and the service has confirmed its session, in either order", async () => {
+  // The lookup confirmed the session before the page: counting waits for the render.
+  const looked = new WebAccount(accountService(false), undefined, undefined, null);
+  expect(await looked.check()).toEqual({ accountID: "acct-1" });
+  const first = bench(), rendered = Promise.withResolvers<void>();
+  countFrom(ownerReady(rendered.promise, looked), first.ping, new EventTarget());
+  await settle();
+  expect(first.sent).toHaveLength(0);
+  rendered.resolve();
+  await settle();
+  expect(first.sent).toHaveLength(1);
+
+  // A handoff: rendered first, counting waits for the shell's session check to confirm it.
+  const handedOff = new WebAccount(accountService(false), undefined, undefined, null);
+  const second = bench();
+  countFrom(ownerReady(Promise.resolve(), handedOff), second.ping, new EventTarget());
+  await settle();
+  expect(second.sent).toHaveLength(0);
+  await handedOff.check();
+  await settle();
+  expect(second.sent).toHaveLength(1);
+});
+
+test("the guest page counts from the shell's first render (not its import), then at each focus", async () => {
+  const { sent, ping, setClock } = bench(), win = new EventTarget();
+  countFrom(firstRender, ping, win);
+  win.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(sent).toHaveLength(0);
+  // main.ts init, once it has drawn the host screen.
+  markFirstRender();
+  await settle();
+  expect(sent).toHaveLength(1);
+  setClock("2026-12-03T09:00:00Z");
+  win.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(sent).toHaveLength(2);
 });
 
 test("no ping outside the release build or a relay's origin", async () => {

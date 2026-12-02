@@ -872,16 +872,21 @@ is not offered.
   `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
   and `web/index.html` repeats it as a meta policy (without `frame-ancestors`).
 - The anonymous usage count is the desktop's (`src/web/usagePing.ts` follows `usage_ping.go`):
-  once a UTC day, when the page starts or its window regains focus, it POSTs
+  once a UTC day, once the shell has drawn its first screen with Settings in reach (the shell's
+  `firstRender`, `src/shellRendered.ts`; on the signed-in owner's page also once the account
+  service has confirmed its session, so a stale owner handoff the service signs out never counts;
+  never the welcome screen) and when its window regains focus, it POSTs
   `{"v":1,"install":…,"app":"web","version":…,"build":…}` to `/v1/ping` on its own origin (the
-  relay serving it), without cookies or referrer; `version` and `build` are both the
-  `package.json` version. The install ID is 16 random bytes from `crypto.getRandomValues`
-  (base64url), kept with the date of the last accepted ping in localStorage
-  `herdrup.usagePing`. A failed ping (refused, unreachable, or no answer within 10 s) waits for
-  the next start or focus; one tab's ping out keeps the others' from starting (Web Locks). The
+  relay serving it), without cookies, referrer or redirects, and only the relay's 204 counts;
+  `version` and `build` are both the `package.json` version. The install ID is 16 random bytes
+  from `crypto.getRandomValues` (base64url), kept with the date of the last accepted ping in
+  localStorage `herdrup.usagePing`. A failed ping (refused, unreachable, or no answer within
+  10 s) waits for the next focus; one tab's ping out keeps the others' from starting (Web Locks),
+  and every change to the setting takes a cross-tab state lock, so Off saved in any tab wins. The
   switch is Settings › About's “Share anonymous usage count”, the same row as the desktop's
-  (without its crash sentence: the browser sends no crash reports); off ends this page's ping in
-  flight and deletes the ID, on makes a new one. Only the release build pings:
+  (without its crash sentence: the browser sends no crash reports), and follows other tabs'
+  changes, also those that come while it is saving; off ends this page's ping in flight and
+  deletes the ID, on (from off) makes a new one. Only the release build pings:
   `vite.web.config.ts` defines `__HERDRUP_USAGE_PING__` true for `vite build`
   (`bun run build:guest-web`, the build the guest relay's vendor workflow copies) and false for
   the dev server, and bun test runs without it; even that build pings only when served from an

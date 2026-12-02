@@ -1,14 +1,17 @@
 // The browser guest's anonymous daily usage count (app "web"): app/usage_ping.go's rules with
 // localStorage in place of usage-ping.json. At most one accepted ping per UTC day, tried once the
-// shell with Settings shows (startUsagePing: web/main.ts launchShell, boot.ts's owner page; never
-// the welcome screen, where the switch can't be reached) and when its window gains focus; a failed
-// one waits for the next focus. The request is POST /v1/ping on the page's own origin (the guest
-// relay serving it), body {"v":1,"install","app":"web","version","build"}, without cookies,
-// referrer or redirects, and counts as accepted on the relay's 204 only; nothing else is sent.
-// Settings' "Share anonymous usage count" (Desk.getShareUsageCount and setShareUsageCount here)
-// turns it off, which deletes the install ID. Every read-modify-write of the setting (the switch,
-// the first ID, the accepted day) takes the state lock (withStorageLock), so Off saved in another
-// tab is never written over, and no ping goes out once it is.
+// shell has drawn its first screen, Settings in reach (shellRendered.ts firstRender; on the
+// signed-in owner's page also once the account service has confirmed its session: ownerReady),
+// and then when its window gains focus; never before (the welcome, the account check, a stale
+// owner handoff that the service signs out). A failed one waits for the next focus. The request
+// is POST /v1/ping on the page's own origin (the guest relay serving it), body
+// {"v":1,"install","app":"web","version","build"}, without cookies, referrer or redirects, and
+// counts as accepted on the relay's 204 only; nothing else is sent.
+// Settings' "Share anonymous usage count" (Desk.getShareUsageCount and setShareUsageCount here,
+// subscribeUsagePing for other tabs' changes) turns it off, which deletes the install ID. Every
+// read-modify-write of the setting (the switch, the first ID, the accepted day) takes the state
+// lock (withStorageLock), so Off saved in another tab is never written over, and no ping goes out
+// once it is.
 //
 // Only the release build pings: vite.web.config.ts defines __HERDRUP_USAGE_PING__ true for
 // `vite build` (`bun run build:guest-web`, the build the guest relay's vendor workflow copies)
@@ -17,6 +20,7 @@
 // tests, a reference run) never does.
 
 import type { Desk as GoDesk } from "../mygo";
+import type { WebAccount } from "./account";
 import { withStorageLock, type Locks } from "./locks";
 import { version } from "../../package.json";
 import relays from "../../internal/webrelay/relays.json";
@@ -74,8 +78,8 @@ export interface UsagePing {
    *  the relay accepted one. */
   ping(): Promise<boolean>;
   enabled(): boolean;
-  /** Off ends this page's ping in flight and forgets the install ID; on starts with a new ID.
-   *  Rejects when the setting couldn't be saved. */
+  /** Off ends this page's ping in flight and forgets the install ID; on, from off, starts with a
+   *  new ID (already on, it keeps its ID and day). Rejects when the setting couldn't be saved. */
   setEnabled(on: boolean): Promise<void>;
 }
 
@@ -191,7 +195,15 @@ export function createUsagePing(options: UsagePingOptions): UsagePing {
     enabled: () => !load().off,
     async setEnabled(on) {
       const saved = await withState(() => {
-        if (on) { save({ install: newInstallID() }); return; }
+        if (on) {
+          // Only off to on starts a new ID: an On from a tab that still showed Off, saved after
+          // another tab's, keeps the ID and the day already accepted. An unreadable setting is
+          // written anew.
+          let off = true;
+          try { off = load().off === true; } catch { /* written anew */ }
+          if (off) save({ install: newInstallID() });
+          return;
+        }
         inFlight?.abort();
         save({ off: true });
       });
@@ -212,16 +224,54 @@ function pagePing(): UsagePing {
   });
 }
 
+/** Calls onChange whenever another tab of this origin changes the setting (a storage event for
+ *  USAGE_PING_KEY; key null: that tab cleared the storage), so Settings' row shows what this
+ *  page's next ping goes by. The desktop keeps no such key and never fires one. Returns what
+ *  stops it. */
+export function subscribeUsagePing(onChange: () => void, target: EventTarget = window): () => void {
+  const changed = (event: Event) => {
+    const key = (event as StorageEvent).key;
+    if (key === null || key === USAGE_PING_KEY) onChange();
+  };
+  target.addEventListener("storage", changed);
+  return () => target.removeEventListener("storage", changed);
+}
+
+/** What counting waits for on the signed-in owner's page: its account session (web/account.ts). */
+export type OwnerSession = Pick<WebAccount, "current" | "onSessionChange">;
+
+/** The owner's page is ready to count once the shell has rendered (rendered: shellRendered.ts
+ *  firstRender) and then the account service has confirmed a session: at once when the page
+ *  already has one (boot.ts's lookup found it), else when its first one comes in (the shell's
+ *  own session check, for a page opened on the last load's handoff, bootChoice.ts). A handoff the
+ *  service no longer honours (401, "no-session": the page starts over) never resolves it. */
+export async function ownerReady(rendered: Promise<void>, account: OwnerSession): Promise<void> {
+  await rendered;
+  if (account.current !== null) return;
+  const confirmed = Promise.withResolvers<void>();
+  const stop = account.onSessionChange(() => {
+    if (account.current === null) return;
+    stop(); confirmed.resolve();
+  });
+  return confirmed.promise;
+}
+
+/** Pings once ready resolves, then whenever target (the window) gains focus: app/usage_ping.go's
+ *  trigger. Nothing before ready, nor ever when it never resolves or rejects. */
+export function countFrom(ready: Promise<unknown>, usage: Pick<UsagePing, "ping">, target: EventTarget): void {
+  void ready.then(() => {
+    void usage.ping();
+    target.addEventListener("focus", () => { void usage.ping(); });
+  }, () => {});
+}
+
 let started = false;
-/** Pings now and whenever the window gains focus (app/usage_ping.go's trigger), from the first
- *  call on: the shell with Settings, where the switch is (web/main.ts launchShell, boot.ts's
- *  owner page). Later calls do nothing. */
-export function startUsagePing(): void {
+/** This page's counting, from ready on (countFrom): the guest page's firstRender (web/main.ts
+ *  launchShell), the owner page's ownerReady (boot.ts). Later calls do nothing. */
+export function startUsagePing(ready: Promise<unknown>): void {
   if (started) return;
   started = true;
-  const ping = pagePing();
-  void ping.ping();
-  window.addEventListener("focus", () => { void ping.ping(); });
+  countFrom(ready, pagePing(), window);
 }
 
 /** Settings' "Share anonymous usage count": on by default. */
