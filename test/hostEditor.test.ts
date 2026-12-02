@@ -224,14 +224,14 @@ describe("the Add host dialog on the host screen", () => {
   const scrim = (dialog: FakeElement) => {
     for (const type of ["pointerdown", "click"]) dialog.dispatchEvent(Object.assign(new Event(type), { clientX: -5, clientY: -5 }));
   };
-  /** Desk.Connect answered later, per request, by the returned replies. */
-  const deferredConnect = () => {
+  /** A Desk method answered later, per request, by the returned replies. */
+  const deferred = () => {
     const replies: PromiseWithResolvers<unknown>[] = [];
     return { replies, answer: () => { const r = Promise.withResolvers(); replies.push(r); return r.promise; } };
   };
 
   test("a pending save keeps its editor on a scrim click, and once closed its reply leaves the next draft alone", async () => {
-    const { replies, answer } = deferredConnect();
+    const { replies, answer } = deferred();
     const s = await adding({ "Desk.SharedConnections": [], "Desk.Connect": answer });
     const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
     s.type("keyPath", "~/.ssh/id");
@@ -256,7 +256,7 @@ describe("the Add host dialog on the host screen", () => {
   });
 
   test("a failed save shows its error only on its own editor while that is open", async () => {
-    const { replies, answer } = deferredConnect();
+    const { replies, answer } = deferred();
     const s = await adding({ "Desk.SharedConnections": [], "Desk.Connect": answer });
     const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
     const shownError = () => s.doc.body.all().find(n => n.className === "form-field-error" && n.shown() && n.text() === "refused");
@@ -278,14 +278,77 @@ describe("the Add host dialog on the host screen", () => {
     expect(s.button("Save & Connect").disabled).toBe(false);
   });
 
-  test("the remove alert of a connected host is described by its disconnect warning", async () => {
+  test("the remove alert of a connected host is described by its disconnect warning when the focus first enters it", async () => {
     const s = await screen({ "Desk.Machines": [{ id: "m1", nickname: "box", host: "h", port: 22, user: "u", keyPath: "~/.ssh/id", session: "", active: true }], "Desk.SharedConnections": [], "Desk.AccountProviders": [] });
+    // The alert's aria-describedby as the focus first moves into it (showModal's, then Cancel's).
+    let focused = s.doc.activeElement, atEntry: string | null | undefined;
+    Object.defineProperty(s.doc, "activeElement", { get: () => focused, set: (n: FakeElement | null) => {
+      focused = n;
+      const alert = s.doc.body.all().find(d => d.getAttribute("role") === "alertdialog" && (d === n || d.contains(n!)));
+      if (alert && atEntry === undefined) atEntry = alert.getAttribute("aria-describedby");
+    } });
     const row = s.doc.body.all().find(n => n.className.split(" ").includes("host-home-row"))! as FakeElement & { oncontextmenu: (e: unknown) => void };
     row.oncontextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
     s.button("Delete").click(); await settle();
     const alert = s.doc.body.all().find(n => n.tagName === "dialog" && n.open && n.getAttribute("role") === "alertdialog")!;
     const id = alert.getAttribute("aria-describedby");
     expect(id).toBeTruthy();
+    expect(atEntry).toBe(id);
     expect(alert.all().find(n => n.id === id)?.text()).toBe("Removing it disconnects you. Remote data on it is not deleted.");
+  });
+
+  /** A saved host as Desk.Machines lists it. */
+  const host = (nickname: string, user: string) => ({ id: `${user}@h:22`, localId: `local-${user}`, nickname, host: "h", port: 22, user, keyPath: "~/.ssh/id", session: "", active: false });
+  /** Edit from the menu of the saved host's row named `nickname`. */
+  const editHost = async (s: { doc: FakeDocument; button(text: string): FakeElement }, nickname: string) => {
+    const row = s.doc.body.all().find(n => n.className.split(" ").includes("host-home-row") && n.text().includes(nickname))! as FakeElement & { oncontextmenu: (e: unknown) => void };
+    row.oncontextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
+    s.button("Edit").click(); await settle();
+  };
+
+  test("an Edit of a host whose save is pending waits for it, then saves over what it saved", async () => {
+    const { replies, answer } = deferred();
+    let list = [host("box", "u")];
+    const s = await screen({ "Desk.Machines": () => list, "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": answer });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    await editHost(s, "box");
+    s.type("nickname", "renamed");
+    s.button("Save").click(); await settle();
+    expect(replies).toHaveLength(1);
+    // Escape, then Edit of the same host again while that save is pending: it waits.
+    open()[0]!.close(); await settle();
+    await editHost(s, "box");
+    const second = open()[0]!;
+    expect(s.button("Saving…").disabled).toBe(true);
+    await s.submit();
+    expect(replies).toHaveLength(1);
+    // The first save lands: the editor shows the profile as saved, and its own save keeps that.
+    list = [host("renamed", "u")];
+    replies[0]!.resolve(undefined); await settle();
+    expect(open()).toEqual([second]);
+    expect(s.field("nickname").value).toBe("renamed");
+    expect(s.button("Save").disabled).toBe(false);
+    s.type("keyPath", "~/.ssh/other");
+    s.button("Save").click(); await settle();
+    const saved = { nickname: "renamed", host: "h", port: 22, user: "u", session: "" };
+    expect(s.sent()).toEqual([["Desk.SaveMachine", { ...saved, keyPath: "~/.ssh/id" }, "u@h:22"], ["Desk.SaveMachine", { ...saved, keyPath: "~/.ssh/other" }, "u@h:22"]]);
+  });
+
+  test("while one host's save is pending, an Edit of another host opens at once and keeps its draft", async () => {
+    const { replies, answer } = deferred();
+    const s = await screen({ "Desk.Machines": [host("alpha", "a"), host("beta", "b")], "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SaveMachine": answer });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    await editHost(s, "alpha");
+    s.type("nickname", "alpha2");
+    s.button("Save").click(); await settle();
+    open()[0]!.close(); await settle();
+    await editHost(s, "beta");
+    const second = open()[0]!;
+    expect(s.field("nickname").value).toBe("beta");
+    expect(s.button("Save").disabled).toBe(false);
+    s.type("nickname", "beta2");
+    replies[0]!.resolve(undefined); await settle();
+    expect(open()).toEqual([second]);
+    expect(s.field("nickname").value).toBe("beta2");
   });
 });

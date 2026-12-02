@@ -10,6 +10,8 @@ export interface ModalOptions {
   kind: ModalKind;
   /** Names the modal (aria-labelledby); a modal without one keeps its aria-label. */
   title?: HTMLElement | null;
+  /** Describes the modal (aria-describedby): it gets an id if it has none, and the modal its
+   *  description before it's shown and anything in it is focused. */
   description?: HTMLElement | null;
   /** Takes the focus once shown; else the first control inside does. */
   initial?: HTMLElement | null;
@@ -95,8 +97,9 @@ export interface DialogShell {
   /** Ends the form: its parts move to a plain body of the same class, so nothing in the dialog can
    *  submit any more (a result that replaces what the form asked for); add then puts nodes there. */
   endForm(): void;
-  /** Shows it (openModal) with its title and description. */
-  show(o?: Omit<ModalOptions, "kind" | "title" | "description">): void;
+  /** Shows it (openModal) with its title and description; `description` names another node of
+   *  the body that describes it instead (a warning the body holds). */
+  show(o?: Omit<ModalOptions, "kind" | "title">): void;
 }
 
 /** The visible box of an .overlay-dialog, its one child: the surface, hairline, corner and padding
