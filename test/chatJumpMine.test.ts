@@ -27,9 +27,10 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
 const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
-// A prompt sent from the app that replied: its completion, by default hours after any turn here.
+// A prompt sent from the app that replied: its completion, by default hours after any turn here,
+// and herdr's preview of its turn's reply, "done" by default.
 const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt =>
-  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, ...extra });
+  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, reply: "done", ...extra });
 const typed = (text: string | undefined, extra: Partial<LoggedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
 /** Sent from the app, no completion recorded yet. */
 const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
@@ -54,36 +55,37 @@ test("a logged prompt is the prompt with its words stamped from its send to its 
   const finished = { replied_unix_ms: T + 60_000 };
   expect(spot(entries, logged("run the tests", finished), false)).toEqual({ kind: "found", id: "it" });
   // With the repeat inside its window too, its reply tells them apart: the repeat has none loaded.
-  expect(spot(entries, logged("run the tests", { reply: "done" }), false)).toEqual({ kind: "found", id: "it" });
+  expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "it" });
   // Whitespace runs collapse on both sides; another prompt's words are not it.
   expect(spot(entries, logged("  run the\n\ttests ", finished), false)).toEqual({ kind: "found", id: "it" });
   expect(spot(entries, logged("run the test"), false)).toEqual({ kind: "absent" });
   // A prompt queued while the agent worked lands when the agent takes it.
-  expect(spot([said("prev", T - 60_000, "x"), said("late", T + 9 * 60_000, "next")], logged("next"), false)).toEqual({ kind: "found", id: "late" });
+  expect(spot([said("prev", T - 60_000, "x"), said("late", T + 9 * 60_000, "next"), said("lr", T + 10 * 60_000, "done", "reply")], logged("next"), false)).toEqual({ kind: "found", id: "late" });
 });
 
 test("a sent prompt is never an earlier turn with its words", () => {
   // herdr logs a chat prompt as it sends it: the same words sent 20 s before are another turn.
-  const entries = [said("first", T - 20_000, "run the tests"), said("r0", T - 10_000, "done", "reply"), said("second", T + 1_000, "run the tests")];
+  const entries = [said("first", T - 20_000, "run the tests"), said("r0", T - 10_000, "done", "reply"), said("second", T + 1_000, "run the tests"), said("r1", T + 9_000, "done", "reply")];
   expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "second" });
   expect(spot(entries.slice(0, 2), logged("run the tests"), false)).toEqual({ kind: "absent" });
   // Its history reaches back far enough once it reaches its creation.
-  expect(spot([said("before", T, "x"), said("second", T + 1_000, "run the tests")], logged("run the tests"), true)).toEqual({ kind: "found", id: "second" });
+  expect(spot([said("before", T, "x"), said("second", T + 1_000, "run the tests"), said("r1", T + 9_000, "done", "reply")], logged("run the tests"), true)).toEqual({ kind: "found", id: "second" });
 });
 
 test("a logged prompt is never the other author's prompt with its words", () => {
   const prev = said("prev", T - 60_000, "x", "reply");
-  const entries = [prev, said("theirs", T + 1_000, "hi", "user", { author: "guest", author_name: "nike" }), said("mine", T + 2_000, "hi", "user", { author: "owner" })];
+  const entries = [prev, said("theirs", T + 1_000, "hi", "user", { author: "guest", author_name: "nike" }), said("rt", T + 1_500, "done", "reply"),
+    said("mine", T + 2_000, "hi", "user", { author: "owner" }), said("rm", T + 3_000, "done", "reply")];
   expect(spot(entries, logged("hi"), false)).toEqual({ kind: "found", id: "mine" });
   expect(spot(entries, logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "theirs" });
   // A transcript without authors names neither.
-  expect(spot([prev, said("plain", T + 1_000, "hi")], logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "plain" });
+  expect(spot([prev, said("plain", T + 1_000, "hi"), said("rp", T + 2_000, "done", "reply")], logged("hi", { author: "guest" }), false)).toEqual({ kind: "found", id: "plain" });
 });
 
 test("a truncated logged prompt matches the prompt its text starts", () => {
-  const prev = said("prev", T - 60_000, "x", "reply"), long = said("long", T + 1_000, `${"a".repeat(40)} tail`);
-  expect(spot([prev, long], logged("a".repeat(40), { text_truncated: true }), false)).toEqual({ kind: "found", id: "long" });
-  expect(spot([prev, long], logged("a".repeat(40)), false)).toEqual({ kind: "absent" });
+  const prev = said("prev", T - 60_000, "x", "reply"), long = said("long", T + 1_000, `${"a".repeat(40)} tail`), reply = said("rl", T + 2_000, "done", "reply");
+  expect(spot([prev, long, reply], logged("a".repeat(40), { text_truncated: true }), false)).toEqual({ kind: "found", id: "long" });
+  expect(spot([prev, long, reply], logged("a".repeat(40)), false)).toEqual({ kind: "absent" });
 });
 
 test("history not reaching back to the prompt loads older pages first, a later match or not", () => {
@@ -114,7 +116,7 @@ test("a prompt not in the transcript is absent; unstamped entries never count", 
 });
 
 test("a finished prompt is never a repeat sent after its completion", () => {
-  const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests")];
+  const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests"), said("ra", T + 130_000, "done", "reply")];
   expect(spot(entries, logged("run the tests", { replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
   expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
 });
@@ -129,7 +131,10 @@ const secondSend = (reply?: string) => logged("deploy", { created_unix_ms: T + 1
 
 test("two identical queued sends outline the requested one only when its reply preview tells it apart", () => {
   // The first send's window holds its turn alone.
-  expect(spot(queuedTwice, firstSend(), false)).toEqual({ kind: "found", id: "a" });
+  expect(spot(queuedTwice, firstSend("Deployed to staging."), false)).toEqual({ kind: "found", id: "a" });
+  // Its turn alone, though, is outlined only by its reply too: no preview or another one.
+  expect(spot(queuedTwice, firstSend(), false)).toEqual({ kind: "unsure" });
+  expect(spot(queuedTwice, firstSend("Deployed to prod."), false)).toEqual({ kind: "unsure" });
   // The second's holds both turns: the one whose final reply is its preview is it.
   expect(spot(queuedTwice, secondSend("Deployed to prod."), false)).toEqual({ kind: "found", id: "b" });
   // No preview, one neither turn ends with, a progress row as b's last loaded reply, or both
@@ -150,6 +155,20 @@ test("Open on the later of two identical queued sends outlines it by its reply, 
     await seeker.seek(chat, prompt);
     expect([chat.shown, chat.tails]).toEqual([shown, tails]);
   }
+});
+
+test("a transcript lagging the log, holding only the earlier identical send, outlines nothing until the requested turn lands", async () => {
+  const seeker = new PromptSeeker(10);
+  // The log already has the second send replied; the transcript holds the first send's turn alone.
+  const chat = new FakeChat(queuedTwice.slice(0, 4));
+  chat.reads = true;
+  const looked = chat.looked(), seeking = seeker.seek(chat, secondSend("Deployed to prod."));
+  await looked;
+  expect([chat.shown, chat.tails]).toEqual([[], 1]);
+  // The read brings the requested turn and its reply: it is outlined.
+  chat.loaded = queuedTwice; chat.reads = false;
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.tails]).toEqual([["b"], 1]);
 });
 
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
@@ -229,7 +248,7 @@ test("a replied prompt queued while the agent worked, entering after a reply to 
   // A read settling while another is out keeps the search on; the one that brings it shows it.
   const relooked = chat.looked(); seeker.readSettled();
   expect(await Promise.race([relooked.then(() => "looked"), seeking.then(() => "ended")])).toBe("looked");
-  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next")]; chat.reads = false;
+  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")]; chat.reads = false;
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual(["q"]);
   expect(chat.tails).toBe(1);
@@ -249,7 +268,7 @@ test("Open on a finished prompt the restored chat lacks waits at the tail for th
   const chat = restored(), looked = chat.looked(), seeking = seeker.seek(chat, finished);
   await looked;
   expect([chat.shown, chat.tails]).toEqual([[], 1]);
-  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "ok", "reply")]; chat.reads = false;
+  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "done", "reply")]; chat.reads = false;
   seeker.readSettled(); await seeking;
   expect([chat.shown, chat.tails]).toEqual([["q"], 1]);
   // A read that brings only a later repeat: past its completion, it is not the prompt; the tail.
@@ -273,7 +292,7 @@ test("a prompt sought at the tail stops being sought once the reader scrolls awa
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   chat.follows = false;
-  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next")];
+  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")];
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual([]);
 });
@@ -281,7 +300,7 @@ test("a prompt sought at the tail stops being sought once the reader scrolls awa
 test("a later Open ends an earlier one still loading an older page", async () => {
   const seeker = new PromptSeeker(10);
   const page = Promise.withResolvers<OlderPage>();
-  const chat = new FakeChat([said("z", T + 3_000_000, "zz"), said("b1", T + 3_600_000, "b")], () => page.promise);
+  const chat = new FakeChat([said("z", T + 3_000_000, "zz"), said("b1", T + 3_600_000, "b"), said("rb", T + 3_700_000, "done", "reply")], () => page.promise);
   chat.older = true;
   const looked = chat.looked(), first = seeker.seek(chat, logged("a"));
   await looked;
@@ -289,7 +308,7 @@ test("a later Open ends an earlier one still loading an older page", async () =>
   await seeker.seek(chat, logged("b", { created_unix_ms: T + 3_600_000 }));
   expect(chat.shown).toEqual(["b1"]);
   // The older page lands with A's prompt on it: B stays shown.
-  chat.loaded = [said("a1", T + 1_000, "a"), ...chat.loaded!]; chat.older = false;
+  chat.loaded = [said("a1", T + 1_000, "a"), said("ra", T + 2_000, "done", "reply"), ...chat.loaded!]; chat.older = false;
   page.resolve("loaded"); await first;
   expect(chat.shown).toEqual(["b1"]);
 });
@@ -318,7 +337,7 @@ test("an older page whose cursor expired is looked at again once the newest page
   const chat = new FakeChat([said("again", T + 3_600_000, "run the tests")], async () => {
     if (!restarted) { restarted = true; chat.reads = true; return "restarting"; }
     if (chat.reads) return "restarting";
-    chat.loaded = [said("prev", T - 60_000, "lint"), said("it", T + 1_000, "run the tests"), ...chat.loaded!]; chat.older = false;
+    chat.loaded = [said("prev", T - 60_000, "lint"), said("it", T + 1_000, "run the tests"), said("ri", T + 30_000, "done", "reply"), ...chat.loaded!]; chat.older = false;
     return "loaded";
   });
   chat.older = true;
@@ -338,12 +357,12 @@ test("an older page a Refresh superseded has the current transcript looked at ag
   // Refresh drew the prompt and settled before the older page returned, dropped: no read is out.
   const landed = new FakeChat(later, async () => { landed.loaded = refreshed; landed.older = false; return "superseded"; });
   landed.older = true;
-  await seeker.seek(landed, logged("run the tests", { replied_unix_ms: T + 60_000 }));
+  await seeker.seek(landed, logged("run the tests", { replied_unix_ms: T + 60_000, reply: "ok" }));
   expect([landed.loads, landed.shown, landed.tails]).toEqual([1, ["it"], 0]);
   // Refresh's read still out when the page was dropped: looked at again once it settles.
   const pending = new FakeChat(later, async () => { pending.reads = true; return "superseded"; });
   pending.older = true;
-  const seeking = seeker.seek(pending, logged("run the tests", { replied_unix_ms: T + 60_000 }));
+  const seeking = seeker.seek(pending, logged("run the tests", { replied_unix_ms: T + 60_000, reply: "ok" }));
   expect(await Promise.race([seeking.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("waiting");
   expect([pending.loads, pending.shown, pending.tails]).toEqual([1, [], 0]);
   pending.loaded = refreshed; pending.older = false; pending.reads = false;
@@ -370,7 +389,7 @@ test("a search waiting on a read ends on cancel; before the chat's first read la
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
   seeker.cancel();
-  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next")];
+  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")];
   await seeking;
   expect(chat.shown).toEqual([]);
   vi.useFakeTimers();
@@ -383,7 +402,7 @@ test("a search waiting on a read ends on cancel; before the chat's first read la
     const relooked = paused.looked();
     vi.advanceTimersByTime(600_000);
     expect(await Promise.race([relooked.then(() => "looked"), waiting.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("waiting");
-    paused.loaded = [said("prev", T - 5_000, "x"), said("q", T + 10_000, "next")];
+    paused.loaded = [said("prev", T - 5_000, "x"), said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")];
     seeker.readSettled(); await waiting;
     expect([paused.shown, paused.tails]).toEqual([["q"], 0]);
   } finally {
@@ -398,7 +417,7 @@ test("the chat leaving ends the search after the page it waited on", async () =>
   chat.older = true;
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("a"));
   await looked;
-  chat.gone = true; chat.loaded = [said("a1", T + 1_000, "a")]; chat.older = false;
+  chat.gone = true; chat.loaded = [said("a1", T + 1_000, "a"), said("ra", T + 2_000, "done", "reply")]; chat.older = false;
   page.resolve("loaded"); await seeking;
   expect([chat.shown.length, chat.tails]).toEqual([0, 0]);
 });
@@ -416,7 +435,7 @@ test("Open waits for the read out however long it runs, with no timer of its own
     const relooked = chat.looked();
     vi.advanceTimersByTime(61_000);
     expect(await Promise.race([relooked.then(() => "looked"), seeking.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("waiting");
-    chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "ok", "reply")]; chat.reads = false;
+    chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("a", T + 50_000, "done", "reply")]; chat.reads = false;
     seeker.readSettled(); await seeking;
     expect([chat.shown, chat.tails]).toEqual([["q"], 1]);
   } finally {
@@ -433,7 +452,7 @@ test("a waiting Open scans the chat again only when its entries changed", async 
   // Reads that bring nothing (one that failed keeps the entries as they were) wake it, unscanned.
   for (let i = 0; i < 3; i++) { const relooked = chat.looked(); seeker.readSettled(); await relooked; }
   expect([scans.n, chat.tails]).toEqual([1, 1]);
-  chat.loaded = counted([said("r", T - 5_000, "done", "reply"), said("q", T + 10_000, "next")], scans);
+  chat.loaded = counted([said("r", T - 5_000, "done", "reply"), said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")], scans);
   seeker.readSettled(); await seeking;
   expect([chat.shown, scans.n]).toEqual([["q"], 2]);
 });
@@ -457,7 +476,7 @@ test("a successful empty poll keeps the chat's entries, so a waiting Open does n
   expect(scanned).toBeGreaterThan(0);
   for (let i = 0; i < 3; i++) { const relooked = chat.looked(); await poll({ after: "a1", session_id: "s1", entries: [], resent: [] }); await relooked; }
   expect([kinds.n, chat.tails, chat.shown]).toEqual([scanned, 1, []]);
-  await poll({ after: "a2", session_id: "s1", entries: [said("q", T + 10_000, "next")], resent: [] }); await seeking;
+  await poll({ after: "a2", session_id: "s1", entries: [said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")], resent: [] }); await seeking;
   expect(chat.shown).toEqual(["q"]);
 });
 
@@ -485,7 +504,7 @@ test("the reader leaving the tail while Open waits ends it, even back at the tai
   const looked = chat.looked(), seeking = seeker.seek(chat, finished);
   await looked;
   chat.follows = false;
-  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next")]; chat.reads = false;
+  chat.loaded = [...chat.loaded!, said("q", T + 1_000, "next"), said("qr", T + 2_000, "done", "reply")]; chat.reads = false;
   seeker.readSettled(); await seeking;
   expect([chat.shown, chat.tails]).toEqual([[], 1]);
   // The reader's scroll away ends it at once, even if they are back at the tail when the prompt
@@ -495,7 +514,7 @@ test("the reader leaving the tail while Open waits ends it, even back at the tai
   const backLooked = back.looked(), backSeeking = seeker.seek(back, logged("next"));
   await backLooked;
   seeker.readerMoved(); await backSeeking;
-  back.loaded = [...back.loaded!, said("q", T + 10_000, "next")]; back.reads = false;
+  back.loaded = [...back.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")]; back.reads = false;
   seeker.readSettled();
   await ticks(20);
   expect([back.shown, back.tails]).toEqual([[], 1]);
@@ -506,7 +525,7 @@ test("the reader leaving the tail while Open waits ends it, even back at the tai
   const loadingLooked = loading.looked(), loadingSeeking = seeker.seek(loading, logged("a"));
   await loadingLooked;
   seeker.readerMoved();
-  loading.loaded = [said("p", T - 1_000, "x"), said("a1", T + 1_000, "a"), ...loading.loaded!]; loading.older = false;
+  loading.loaded = [said("p", T - 1_000, "x"), said("a1", T + 1_000, "a"), said("ra", T + 2_000, "done", "reply"), ...loading.loaded!]; loading.older = false;
   page.resolve("loaded"); await loadingSeeking;
   expect(loading.shown).toEqual(["a1"]);
 });

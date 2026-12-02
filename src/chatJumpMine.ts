@@ -40,7 +40,8 @@ const BOUNDS = Symbol("outline bounds");
 /** The prompt Open outlines a logged prompt's turn at, or null where it outlines none (owner
  *  2026-12-02: never a wrong outline): only a prompt sent from the app (via "chat", logged with
  *  its text as herdr sends it) that replied with its completion recorded. Its send and its
- *  completion bound its turn, so a repeat sent before or after is never it. A queued or working
+ *  completion bound its turn, so a repeat sent before or after is never it, and its reply
+ *  preview picks its turn there (promptSpot). A queued or working
  *  one has no completion yet: its send may still be lost (dropped by the agent), and a later
  *  turn with its words be another send. A prompt typed in the terminal, which herdr logs on
  *  detecting it with no tie to one transcript turn, and an interrupted (stopped) or gone one,
@@ -53,8 +54,8 @@ export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
 
 /** Where an outlined prompt is in the chat's loaded transcript (promptSpot): older pages to load
  *  first, the loaded entries not reaching back to its send ("older"); its user entry ("found");
- *  more than one turn that could be its, none told apart by its reply ("unsure"); else not in it
- *  (yet: a read out may bring it, or bring the reply that tells the turns apart). */
+ *  turns that could be its, none (or more than one) ending with its reply preview ("unsure");
+ *  else not in it (yet: a read out may bring it, or bring the reply that tells its turn). */
 export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { kind: "unsure" } | { kind: "absent" };
 /** What Open on a prompt history row hands the agent's page to find it by, and auto-read checks
  *  it by: its state, its recorded completion (a finished prompt's turn started by it) and herdr's
@@ -174,19 +175,20 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  it (4 KiB). Of those, only one stamped between its send (herdr logs a chat prompt as it sends
  *  it: an older prompt with the same words is another) and its recorded completion (a later
  *  repeat is not it), so it is chosen only once the loaded entries reach back to the send (or
- *  nothing older is left). More than one there (two sends with the same words queued while the
- *  agent worked: the earlier lands inside the later one's window) is never told apart by
- *  position (owner 2026-12-02: never a wrong outline), only by the reply: the one turn whose last
+ *  nothing older is left). Any turn there, one or more (two sends with the same words queued
+ *  while the agent worked: the earlier lands inside the later one's window, and a transcript
+ *  lagging the log may hold the earlier alone), is never taken by position or by being the only
+ *  one (owner 2026-12-02: never a wrong outline), only by the reply: the one turn whose last
  *  loaded reply, final, has the prompt's reply preview, and no other's has ("found"); else
- *  "unsure". Unstamped entries (ts_ms 0) are never it. `hasOlder`: history older than the
- *  entries exists, loadable or not. Anything but an outlineTarget (a logged prompt passed as one)
- *  is found nowhere. */
+ *  "unsure" (no preview, a progress row last, another reply, or two alike). Unstamped entries
+ *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not.
+ *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
   const bounds = (target as Partial<OutlineTarget>)[BOUNDS];
   if (!bounds) return { kind: "absent" };
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
-  if (turns.length <= 1) return turns[0] ? { kind: "found", id: turns[0].start.id } : { kind: "absent" };
+  if (!turns.length) return { kind: "absent" };
   const told = bounds.reply ? turns.filter(({ last }) => last && last.final !== false && replyPreview(last.text ?? "") === bounds.reply) : [];
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
 }
@@ -236,7 +238,7 @@ export interface PromptChat {
  *  at again once the read out (if any) settles; one dropped for a history started over meanwhile,
  *  at once (the entries that history drew may hold the prompt, whatever poll runs next), and,
  *  were the entries left as they were, once the read out settles. A prompt the loaded transcript
- *  lacks, or holds in more than one turn its reply does not tell apart, waits at the tail only
+ *  lacks, or holds in no turn its reply tells, waits at the tail only
  *  while a read is out (the chat as last read is restored at once and read again behind it; a
  *  Refresh may supersede that read), then is outlined or left at the tail. The reader leaving the
  *  tail while it waits ends it (readerMoved). Its completion bounds its stamp, so a later repeat
