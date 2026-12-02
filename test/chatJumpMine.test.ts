@@ -189,12 +189,12 @@ test("two identical queued sends with the same reply outline neither, whichever 
   // A later poll, started after the completion, brings both turns: neither is told apart.
   chat.land(sayDone);
   seeker.readSettled(); await seeking;
-  expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 1, 0]);
+  expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 1, 1]);
   seeker.readSettled(); await ticks(20);
   expect(chat.shown).toEqual([]);
 });
 
-test("Open asks for a read when none is out, and outlines the send once a read started after its completion lands", async () => {
+test("Open asks for a read when none started since the press, and outlines the send once that read lands", async () => {
   const seeker = new PromptSeeker(10), prompt = secondDone("Done again.");
   const both = sayDone.map(entry => entry.id === "rw" ? { ...entry, text: "Done again." } : entry);
   // The chat as last read holds the earlier send's turn alone, and no read is out.
@@ -218,7 +218,7 @@ test("Open on a replied prompt with no reply preview pages, asks and waits for n
   const seeker = new PromptSeeker(10);
   for (const reply of [undefined, ""]) {
     const chat = new FakeChat([said("later", T + 3_600_000, "run the tests")], async () => "loaded");
-    chat.older = true; chat.from = 0;
+    chat.older = true; chat.autoLand = false;
     await seeker.seek(chat, logged("run the tests", { reply }));
     expect([chat.shown, chat.tails, chat.loads, chat.asks]).toEqual([[], 1, 0, 0]);
   }
@@ -242,8 +242,21 @@ test("Open waiting at the tail pages the history a Refresh started over back to 
   expect([chat.shown, chat.tails, chat.loads]).toEqual([["it"], 1, 1]);
 });
 
-/** A read start after every completion here (PromptChat.readFrom). */
-const FRESH = T + 5 * 3_600_000;
+test("a read that started before the press never counts, though a desktop clock ahead of herdr's stamps it after the completion", async () => {
+  const seeker = new PromptSeeker(10);
+  // herdr runs on another host, its clock behind the desktop's: the read that landed the earlier
+  // send's turn alone started before the press, yet by the desktop's clock after the second
+  // send's completion. Open goes by no clock.
+  const chat = Object.assign(lagging(sayDone.slice(0, 4)), { readFrom: () => T + 5 * 3_600_000 });
+  chat.landed = 1; chat.reads = false;
+  const looked = chat.looked(), seeking = seeker.seek(chat, secondDone("Done."));
+  await looked;
+  expect([chat.shown, chat.tails, chat.asks]).toEqual([[], 1, 1]);
+  // The read it asked for lands both turns, alike: neither is outlined.
+  chat.land(sayDone);
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.tails]).toEqual([[], 1]);
+});
 
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
 class FakeChat implements PromptChat {
@@ -255,8 +268,12 @@ class FakeChat implements PromptChat {
   gone = false;
   /** Whether a chat read is out (PromptChat.reading). */
   reads = false;
-  /** When the newest read that landed started (PromptChat.readFrom): after every completion here. */
-  from = FRESH;
+  /** The newest read started, and the newest that landed (PromptChat.readStarted, readLanded). */
+  started = 0;
+  landed = 0;
+  /** A read the search asks for lands at once with the entries held (a poll that brings nothing
+   *  new); off, it stays out (reads) until land. */
+  autoLand = true;
   /** Reads the search asked for (PromptChat.read). */
   asks = 0;
   private look: (() => void) | null = null;
@@ -275,17 +292,18 @@ class FakeChat implements PromptChat {
   stale() { return this.gone; }
   following() { return this.follows; }
   reading() { return this.reads; }
-  readFrom() { return this.from; }
-  read() { this.asks++; this.reads = true; }
-  /** A read started after every completion here lands with `entries` (by default the ones held). */
-  land(entries = this.loaded) { this.loaded = entries; this.reads = false; this.from = FRESH; }
+  readStarted() { return this.started; }
+  readLanded() { return this.landed; }
+  read() { this.asks++; this.started++; if (this.autoLand) this.landed = this.started; else this.reads = true; }
+  /** The newest read started lands with `entries` (by default the ones held). */
+  land(entries = this.loaded) { this.loaded = entries; this.reads = false; this.landed = this.started; }
   showTail() { this.tails++; }
   show(id: string) { this.shown.push(id); }
 }
-/** The chat as last read, restored at once, its read out: no read since a completion here landed. */
+/** The chat as last read, restored at once, its read (started before any press) out. */
 const lagging = (entries: Entry[] | null, load?: () => Promise<OlderPage>) => {
   const chat = new FakeChat(entries, load);
-  chat.from = 0; chat.reads = true;
+  chat.started = 1; chat.reads = true; chat.autoLand = false;
   return chat;
 };
 /** A copy of entries that counts each scan of it (promptSpot's for…of); never spread it. */
@@ -364,11 +382,9 @@ test("Open on a finished prompt the restored chat lacks waits at the tail for th
   later.land([...later.loaded!, said("again", T + 120_000, "next")]);
   seeker.readSettled(); await laterSeeking;
   expect([later.shown, later.tails]).toEqual([[], 1]);
-  // A read that fails (the entries kept): Open asks for one; that one failing too, the tail.
+  // A read that fails (the entries kept), past the one Open asked for: the tail.
   const failed = restored(), failedLooked = failed.looked(), failedSeeking = seeker.seek(failed, finished);
   await failedLooked;
-  failed.reads = false;
-  const relooked = failed.looked(); seeker.readSettled(); await relooked;
   expect([failed.asks, failed.reads, failed.tails]).toEqual([1, true, 1]);
   failed.reads = false;
   seeker.readSettled(); await failedSeeking;

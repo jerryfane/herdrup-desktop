@@ -228,11 +228,13 @@ export interface PromptChat {
   /** Whether a chat read is out (the first after the chat as last read was restored at once, a
    *  poll, Refresh): it may bring entries the loaded ones lack. Its settling is readSettled. */
   reading(): boolean;
-  /** When the newest chat read that landed started (Unix ms, this machine's clock, compared with
-   *  herdr's recorded completion); 0 before one lands (the chat as last read, restored at once,
-   *  is none). An older page loaded behind it is that read's history. */
-  readFrom(): number;
-  /** Starts a chat read now when none is out. */
+  /** The number of the newest chat read started (numbers only grow; 0 with none). */
+  readStarted(): number;
+  /** The number of the newest chat read that landed (readStarted's numbering); 0 before one
+   *  lands (the chat as last read, restored at once, is none). An older page loaded behind it is
+   *  that read's history. */
+  readLanded(): number;
+  /** Starts a chat read now, superseding one out. */
   read(): void;
   /** Glides to the tail; to the prompt's user entry, outlined. */
   showTail(): void;
@@ -244,11 +246,14 @@ export interface PromptChat {
  *  wherever it waits, and it then moves nothing. A prompt Open does not outline (outlineTarget:
  *  queued, working, typed in the terminal, interrupted, gone, no reply preview) shows the chat's
  *  tail once and is not looked for or waited on. An outlined one is looked for only in what a
- *  read that started after its completion brought (owner 2026-12-02: a transcript read before
- *  may lag the log, holding an earlier identical send alone): until such a read lands (the chat
- *  as last read restored at once, a poll out from before), it waits at the tail, outlining
- *  nothing, for the read out however long it runs, never on a timer, and asks for one when none
- *  is out; one it asked for that settles without landing leaves it at the tail. The reader
+ *  read started after Open was pressed brought (owner 2026-12-02: a transcript read before may
+ *  lag the log, holding an earlier identical send alone). Reads are told apart by their order on
+ *  this machine alone, never by a clock compared with herdr's recorded completion (herdr may run
+ *  on another host, its clock behind or ahead). Until such a read lands (the chat as last read
+ *  restored at once, a poll out from before), it waits at the tail, outlining nothing, never on
+ *  a timer: it starts one read when none started since the press, and waits for the reads
+ *  started since however long they run; every one settling without landing leaves it at the
+ *  tail. The reader
  *  leaving the tail while it waits ends it (readerMoved). It then loads older pages until the
  *  loaded history reaches back to the send: within `pages` older reads, else it shows the tail,
  *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
@@ -276,22 +281,25 @@ export class PromptSeeker {
 
   private async find(search: number, chat: PromptChat, prompt: LoggedPrompt): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
+    // Reads numbered up to this one started before the press.
+    const pressed = chat.readStarted();
     await chat.prepare();
     const target = outlineTarget(prompt);
     if (!target) { if (!ended()) chat.showTail(); return; }
-    const { completed } = target[BOUNDS];
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
     for (;;) {
       if (ended() || (waiting && !chat.following())) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
-      // No read that started after its completion has landed: the loaded transcript may lag it.
-      if (chat.readFrom() <= completed) {
-        if (!chat.reading()) {
+      // No read started since the press has landed: the loaded transcript may lag the log.
+      if (chat.readLanded() <= pressed) {
+        if (chat.readStarted() <= pressed) {
           if (asked) { tail(); return; }
           asked = true; chat.read();
+          continue;
         }
+        if (!chat.reading()) { tail(); return; }
         if (!waiting && entries) { waiting = this.atTail = true; chat.showTail(); }
         await this.nextWake();
         continue;
