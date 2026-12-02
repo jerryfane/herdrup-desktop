@@ -9,6 +9,9 @@ import desktopIcon from "../third_party/phosphor/web/desktop.svg?url";
 import { sharedMachines, sharedSection, syncedSharesNow } from "./sharedWithYou";
 import networkIcon from "../third_party/phosphor/web/network.svg?url";
 import lockOpenIcon from "../third_party/phosphor/web/lock-open.svg?url";
+import { dialogShell, footerButton } from "./overlay";
+import { formField } from "./formField";
+import { hostEditorView, moreSummary, signInOf, type SignIn } from "./hostEditor";
 
 // HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this computer"
 // (coordinator 379911); the rest of the copy is the native text.
@@ -42,19 +45,66 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  const { root: section, rows } = hostSection("SAVED");
  const message = element("p", "host-home-message"); message.setAttribute("role", "status"); message.hidden = true;
  const report = (error: unknown) => { message.textContent = errorText(error); message.hidden = false; };
- const sheet = element("dialog", "host-editor");
- const sheetHeader = element("header", "host-editor-header");
- const title = element("strong", "");
- const cancel = action("Cancel", () => sheet.close()); cancel.className = "button-plain button-compact"; sheetHeader.append(cancel, title);
- const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
- const saveOnly = action("Save without connecting", () => { void save(false); });
- saveOnly.className = "host-save-only button-plain button-large";
- const error = element("p", "host-editor-error"); error.setAttribute("role", "alert"); error.hidden = true;
- const nicknameLabel = element("label", "", "Nickname");
+ // The Add / Edit host dialog (modal review 3B, edit below): Nickname, User and Host, the "Sign
+ // in with" choice over the one field it needs, port and session folded under More options, and
+ // "Connect after saving" picking the one primary's label. main.ts fills the index.html inputs by
+ // name too, so they stay in this form; each edit puts it in a fresh overlay.ts dialog.
+ let sheet: HTMLDialogElement | null = null;
+ const named = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+ const hostInput = named("host"), portInput = named("port"), userInput = named("user");
+ const keyInput = named("keyPath"), passwordInput = named("password"), sessionInput = named("session");
  const nickname = element("input", ""); nickname.name = "nickname"; nickname.placeholder = "My Mac"; nickname.autocomplete = "off";
- nicknameLabel.append(nickname); form.prepend(nicknameLabel);
- form.append(saveOnly, error);
- sheet.append(sheetHeader, form); document.body.append(sheet);
+ const userHost = element("div", "host-editor-pair host-editor-pair--wide");
+ userHost.append(formField("User", userInput).root, formField("Host", hostInput).root);
+ let signIn: SignIn = "key";
+ const signInCaption = element("span", "form-field-label", "Sign in with"); signInCaption.id = "host-editor-sign-in";
+ const signInChoice = element("div", "host-editor-segmented"); signInChoice.setAttribute("role", "radiogroup"); signInChoice.setAttribute("aria-labelledby", signInCaption.id);
+ const choose = (value: SignIn) => { signIn = value; draw(); signInChoice.querySelector<HTMLElement>('[aria-checked="true"]')?.focus(); };
+ const signInButtons = (["key", "password"] as const).map(value => {
+  const button = action(value === "key" ? "Key file" : "Password", () => choose(value));
+  button.className = "button-plain"; button.setAttribute("role", "radio"); button.dataset.value = value; return button;
+ });
+ signInChoice.append(...signInButtons);
+ // A radio group moves with the arrows: either one picks the other choice.
+ signInChoice.addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+  event.preventDefault(); choose(signIn === "key" ? "password" : "key");
+ });
+ keyInput.setAttribute("aria-label", "Private key file"); passwordInput.setAttribute("aria-label", "Password");
+ const passwordHint = element("p", "form-field-hint", "Asked each time you connect. Never saved."); passwordHint.id = "host-editor-password-hint";
+ passwordInput.setAttribute("aria-describedby", passwordHint.id);
+ const auth = element("div", "host-editor-auth"); auth.append(signInCaption, signInChoice, keyInput, passwordInput, passwordHint);
+ const more = element("details", "host-editor-more");
+ const moreSummaryRow = element("summary", "");
+ const moreEnd = element("span", "host-editor-more-end");
+ moreSummaryRow.innerHTML = `<svg class="host-editor-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`;
+ moreSummaryRow.append(element("span", "", "More options"), moreEnd);
+ const moreFields = element("div", "host-editor-pair");
+ moreFields.append(formField("herdr session", sessionInput).root, formField("Port", portInput).root);
+ more.append(moreSummaryRow, moreFields);
+ // A refused port or session opens the fold so the browser can point at it.
+ for (const input of [portInput, sessionInput]) { input.addEventListener("invalid", () => { more.open = true; }); input.addEventListener("input", () => draw()); }
+ const connectRow = element("label", "host-editor-switch-row");
+ const connectSwitch = element("input", "settings-switch"); connectSwitch.type = "checkbox"; connectSwitch.setAttribute("role", "switch");
+ connectSwitch.onchange = () => draw();
+ connectRow.append(element("span", "", "Connect after saving"), connectSwitch);
+ const fields = element("div", "host-editor-fields");
+ fields.append(formField("Nickname", nickname).root, userHost, auth, more, connectRow);
+ const error = element("p", "form-field-error host-editor-error"); error.setAttribute("role", "alert"); error.hidden = true;
+ form.className = "host-editor-form"; form.replaceChildren(fields, error);
+ const cancel = footerButton("Cancel", "ghost", () => sheet?.close());
+ const submit = footerButton("Save & Connect", "primary"); submit.type = "submit"; submit.setAttribute("form", form.id);
+ /** Shows what the sign-in choice and the switch ask for (hostEditorView). */
+ function draw() {
+  const view = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
+  for (const button of signInButtons) { const on = button.dataset.value === signIn; button.setAttribute("aria-checked", String(on)); button.tabIndex = on ? 0 : -1; }
+  keyInput.hidden = signIn !== "key"; keyInput.required = signIn === "key";
+  passwordInput.hidden = !view.passwordField; passwordInput.required = view.passwordField;
+  passwordHint.hidden = signIn !== "password";
+  connectRow.hidden = !view.connectSwitch;
+  submit.textContent = view.submit;
+  moreEnd.textContent = moreSummary(portInput.value, sessionInput.value);
+ }
  const add = action("Add host", () => edit()); add.className = "host-add button-secondary button-large";
  // The first-run smoke (app/smoke.go) finds the host actions and the welcome by these hooks.
  add.dataset.smoke = "host-action";
@@ -357,7 +407,6 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  };
  document.addEventListener("click", closeMenu);
  document.addEventListener("keydown", event => { if (event.key === "Escape") closeMenu(); });
- sheet.addEventListener("close", () => { (form.elements.namedItem("password") as HTMLInputElement).value = ""; });
  /** `prefill`: a new host's fields, as an account machine to pair (1B) brings them. */
  function edit(machine?: SavedMachine, prefill?: Partial<Machine>, at: MachineAt = machine?.id ?? "") {
   editing = machine ?? null; editingAt = machine ? at : ""; error.hidden = true;
@@ -366,47 +415,58 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    const input = form.elements.namedItem(key);
    if (input instanceof HTMLInputElement) input.value = key === "port" ? String(from.port ?? 22) : String(from[key as keyof Machine] ?? "");
   }
-  title.textContent = machine ? "Edit host" : "Add host";
-  submit.textContent = machine ? "Save" : "Save & Connect"; saveOnly.hidden = !!machine;
-  sheet.showModal(); nickname.focus();
+  signIn = signInOf(from.keyPath, editing !== null); connectSwitch.checked = true; more.open = false;
+  const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
+  shell.add(form); shell.footer.append(cancel, submit);
+  shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; }, { once: true });
+  sheet = shell.dialog; draw(); shell.show({ initial: nickname });
  }
- async function save(connect: boolean) {
+ async function save() {
   if (saving || !form.reportValidity()) return;
-  saving = true; submit.disabled = true; saveOnly.disabled = true; error.hidden = true;
+  const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
+  saving = true; submit.disabled = true; error.hidden = true;
   const data = new FormData(form), get = (key: string) => String(data.get(key) ?? "").trim();
-  const machine: Machine = { nickname: get("nickname"), host: get("host"), port: Number(get("port")) || 22, user: get("user"), keyPath: get("keyPath"), session: get("session") };
+  // A password host keeps no key file; its password is asked at each connect, never saved.
+  const machine: Machine = { nickname: get("nickname"), host: get("host"), port: Number(get("port")) || 22, user: get("user"), keyPath: signIn === "key" ? get("keyPath") : "", session: get("session") };
   // The host key fields (paired, its key type and pin) are the saved profile's, kept by Go (keptKeys).
   try {
-   if (!editing && !machine.keyPath && !String(data.get("password") ?? "")) throw new Error("Add a private key file or password.");
-   if (connect) { beginAttempt(); await Desk.connect(machine, String(data.get("password") ?? "")); }
+   if (connects) { beginAttempt(); await Desk.connect(machine, signIn === "password" ? passwordInput.value : ""); }
    else await writes.save(machine, editingAt);
-   sheet.close(); await refresh();
-  } catch (failure) { error.textContent = String(failure); error.hidden = false; }
-  finally { saving = false; submit.disabled = false; saveOnly.disabled = false; }
+   sheet?.close(); await refresh();
+  } catch (failure) { error.textContent = errorText(failure); error.hidden = false; }
+  finally { saving = false; submit.disabled = false; }
  }
- form.addEventListener("submit", event => { event.preventDefault(); void save(editing === null); });
+ form.addEventListener("submit", event => { event.preventDefault(); void save(); });
+ /** The password a password host connects with: its address at the end of the label row. */
  function password(machine: SavedMachine): Promise<string | null> {
   const { promise, resolve } = Promise.withResolvers<string | null>();
-  const dialog = element("dialog", "host-password");
-  const title = element("h2", "", `Connect to ${machine.nickname || machine.host}`);
-  const label = element("label", "", "SSH password (not saved)");
-  const input = element("input", ""); input.type = "password"; input.autocomplete = "current-password"; label.append(input);
-  const controls = element("form", ""); controls.method = "dialog";
-  const cancel = element("button", "", "Cancel"); cancel.value = "cancel";
-  const connect = element("button", "", "Connect"); connect.value = "connect";
-  controls.append(cancel, connect); dialog.append(title, label, controls); document.body.append(dialog);
-  dialog.addEventListener("close", () => { resolve(dialog.returnValue === "connect" ? input.value : null); input.value = ""; dialog.remove(); }, { once: true });
-  dialog.showModal(); input.focus(); return promise;
+  const shell = dialogShell({ kind: "dialog", title: `Connect to ${machine.nickname || machine.host}`, cls: "host-password", form: true });
+  const input = element("input", ""); input.type = "password"; input.autocomplete = "current-password";
+  const field = formField("Password", input, "Never saved.").root;
+  const labelRow = element("div", "host-password-label-row");
+  labelRow.append(field.querySelector(".form-field-label")!, element("span", "host-password-address", labelOf(machine)));
+  field.prepend(labelRow); shell.add(field);
+  const connect = footerButton("Connect", "primary"); connect.type = "submit"; connect.value = "connect";
+  shell.footer.append(footerButton("Cancel", "ghost", () => shell.dialog.close()), connect);
+  shell.dialog.addEventListener("close", () => { resolve(shell.dialog.returnValue === "connect" ? input.value : null); input.value = ""; shell.dialog.remove(); }, { once: true });
+  shell.show({ initial: input }); return promise;
  }
+ /** The remove confirm: the host as a list row ("Connected" when active), Cancel focused. */
  function remove(machine: SavedMachine, at: MachineAt = machine.id) {
-  const dialog = element("dialog", "host-password");
-  const question = element("p", "", `Remove ${machine.nickname || machine.host}?${machine.active ? " This disconnects the active host." : ""} Remote data is not deleted.`);
-  const controls = element("form", ""); controls.method = "dialog";
-  const cancel = element("button", "", "Cancel");
-  const confirm = element("button", "", "Remove host"); confirm.value = "remove"; controls.append(cancel, confirm);
-  dialog.append(question, controls); document.body.append(dialog);
-  dialog.addEventListener("close", () => { if (dialog.returnValue === "remove") void writes.remove(at).then(refresh).catch(report); dialog.remove(); }, { once: true });
-  dialog.showModal();
+  const name = machine.nickname || machine.host;
+  const shell = dialogShell({ kind: "alertdialog", title: `Remove ${name}?`, cls: "host-remove" });
+  const listed = element("div", "host-remove-host");
+  const lines = element("span", "host-remove-lines");
+  lines.append(element("span", "host-remove-name", name), element("span", "host-remove-address", labelOf(machine)));
+  listed.append(lines);
+  if (machine.active) listed.append(element("span", "host-remove-state", "Connected"));
+  void hostGlyph(symbol, "desktopcomputer", desktopIcon).then(glyph => { const icon = element("span", "host-remove-icon"); icon.append(glyph); listed.prepend(icon); });
+  shell.add(listed, element("p", "dialog-note", machine.active ? "Removing it disconnects you. Remote data on it is not deleted." : "Remote data on it is not deleted."));
+  let confirmed = false;
+  const keep = footerButton("Cancel", "ghost", () => shell.dialog.close());
+  shell.footer.append(keep, footerButton("Remove host", "primary", () => { confirmed = true; shell.dialog.close(); }));
+  shell.dialog.addEventListener("close", () => { if (confirmed) void writes.remove(at).then(refresh).catch(report); shell.dialog.remove(); }, { once: true });
+  shell.show({ initial: keep });
  }
  let version = 0;
  async function refresh() {

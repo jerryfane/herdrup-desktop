@@ -37,9 +37,9 @@ button {
     color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease),
     transform var(--motion-quick-duration) var(--motion-quick-ease);
 }
-/* Secondary. The agent pane, the hosts list, the host password row, Settings' sheets, the update
-   card and the agent sheets' Done default to it. */
-button.button-secondary, .agent-detail button, .host-list button, .host-password button,
+/* Secondary. The agent pane, the hosts list, Settings' sheets, the update card and the agent
+   sheets' Done default to it. */
+button.button-secondary, .agent-detail button, .host-list button,
 .settings-sheet button, .settings-update-card button, .subagent-sheet > header button {
   --button-fill: var(--color-surface-raised);
   --button-fill-hover: var(--color-hairline);
@@ -91,7 +91,7 @@ button.button-text {
 /* A variant keeps the system's look under a place's reset (Gram's .gram button draws its own
    controls bare), and so do the places that default to secondary. */
 button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact),
-.agent-detail button, .host-list button, .host-password button, .settings-sheet button, .settings-update-card button,
+.agent-detail button, .host-list button, .settings-sheet button, .settings-update-card button,
 .subagent-sheet > header button {
   color: var(--button-ink-now, var(--button-ink));
   background: var(--button-now, var(--button-fill));
@@ -184,7 +184,7 @@ button:disabled, button[aria-disabled="true"] {
 /* The system's buttons show disabled by their fills alone (proposed/button.html). */
 button:not([class]):is(:disabled, [aria-disabled="true"]),
 button:is(.button-secondary, .button-filled, .button-plain, .button-text, .button-large, .button-compact, .icon-button):is(:disabled, [aria-disabled="true"]),
-:is(.agent-detail, .host-list, .host-password, .settings-sheet, .settings-update-card) button:is(:disabled, [aria-disabled="true"]),
+:is(.agent-detail, .host-list, .settings-sheet, .settings-update-card) button:is(:disabled, [aria-disabled="true"]),
 .subagent-sheet > header button:is(:disabled, [aria-disabled="true"]),
 dialog .buttons > button:is(:disabled, [aria-disabled="true"]) {
   --button-opacity-now: 1;

@@ -22,16 +22,15 @@
       <canvas id="field" class="field"></canvas>
       <p id="select" class="select">Select an agent</p>
       <section id="connect" class="connect" hidden>
-        <form id="connect-form" class="form">
-          <label>Host<input class="text-input" name="host" required autocomplete="off" placeholder="my-server.example" /></label>
-          <label class="short">Port<input class="text-input" name="port" type="number" min="1" max="65535" value="22" /></label>
-          <label>User<input class="text-input" name="user" required autocomplete="off" /></label>
-          <label>Private key file<input class="text-input" name="keyPath" autocomplete="off" placeholder="~/.ssh/id_ed25519" /></label>
-          <label>Password <span class="faint">(if no key, never saved)</span><input class="text-input" name="password" type="password" /></label>
-          <label>herdr session <span class="faint">(optional)</span><input class="text-input" name="session" autocomplete="off" placeholder="default" /></label>
-          <div class="form-actions">
-            <button type="submit" class="button-filled button-large">Connect</button>
-          </div>
+        <!-- The host fields main.ts fills by name; initHosts (hosts.ts) lays them out in the
+             Add / Edit host dialog. -->
+        <form id="connect-form">
+          <input class="text-input text-input--machine" name="user" required autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <input class="text-input text-input--machine" name="host" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="my-server.example" />
+          <input class="text-input text-input--machine" name="keyPath" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="~/.ssh/id_ed25519" />
+          <input class="text-input" name="password" type="password" />
+          <input class="text-input text-input--machine" name="session" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="default" />
+          <input class="text-input text-input--machine" name="port" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" placeholder="22" value="22" />
         </form>
       </section>
     </main>
