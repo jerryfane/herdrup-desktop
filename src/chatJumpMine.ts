@@ -112,14 +112,15 @@ export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<bo
  *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
  *  draws its turn (interaction.ts shownChat), and only when no alike entry could own that turn
  *  instead (promptLogModel DrawnEvidence). Where the host marks the owner's app turns
- *  (`hostMarksOwner`), an owner's app send owns only a turn marked "mine", and an owner's
- *  terminal prompt any turn not marked "other" (originMayBe, strictOwnerOrigin). */
+ *  (`hostMarksOwner`), an owner's app send owns only a turn marked "mine"; an owner's terminal
+ *  prompt, or any prompt elsewhere, any turn not marked "other" (originMayBe, strictOwnerOrigin):
+ *  an explicit "other" is never the owner's, on any path. */
 export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>, hostMarksOwner: boolean): string[] {
   const preview = prompt.reply ?? "";
   if (!preview) return [];
   const bounds = promptBounds(prompt);
   return turnsOf(entries, bounds).turns
-    .filter(({ start, last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview) && (!hostMarksOwner || originMayBe(bounds.author, strictOwnerOrigin(prompt, true), start)))
+    .filter(({ start, last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview) && originMayBe(bounds.author, strictOwnerOrigin(prompt, hostMarksOwner), start))
     .map(({ start }) => start.id);
 }
 

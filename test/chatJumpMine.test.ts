@@ -833,6 +833,19 @@ test("auto-read on a host that marks the owner's turns still takes a terminal pr
   expect(drawnTurns(other, typed("hi"), drawn, true)).toEqual([]);
 });
 
+test("auto-read never takes an other-origin turn as the owner reply on any path", () => {
+  // The review probe: a script ran `run lint`, the owner typed it within 15 s; the log has the
+  // owner's completion, the drawn transcript only the script's turn, explicitly "other".
+  const script = [{ ...said("s", T + 500, "run lint"), origin: "other" } as Entry, said("r", T + 1_000, "ok", "reply")];
+  const drawn = new Set(["s", "r"]), prompt = { ...logged("run lint"), reply: "ok" };
+  expect(drawnTurns(script, prompt, drawn, false)).toEqual([]);
+  expect(drawnTurns(script, prompt, drawn, true)).toEqual([]);
+  const unmarked = [said("s", T + 500, "run lint"), script[1]], mine = [{ ...unmarked[0], origin: "mine" } as Entry, script[1]];
+  expect(drawnTurns(unmarked, prompt, drawn, false)).toEqual(["s"]);
+  expect(drawnTurns(mine, prompt, drawn, false)).toEqual(["s"]);
+  expect(drawnTurns(mine, prompt, drawn, true)).toEqual(["s"]);
+});
+
 test("a loaded reply above the drawn window shows once the window reveals it", () => {
   const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All green.", "reply"), said("next", T + 90_000, "now lint")];
   const prompt = done("run the tests", "All green.");
