@@ -36,7 +36,7 @@ import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type Shar
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
 import { initPromptLog, promptLogButton, promptLogChatChanged, updatePromptLog } from "./promptLog";
-import type { LoggedPrompt } from "./chatJumpMine";
+import type { OpenedPrompt } from "./chatJumpMine";
 import { focusedKey, rovingList } from "./listNav";
 import { rosterSkeleton } from "./skeleton";
 
@@ -135,7 +135,7 @@ function placeOwnerDetail(showConnect: boolean) {
 }
 /** The agent to open once its board is listed, with the prompt to show it at when prompt
  *  history's Open asked for one (promptLog.ts; interaction.ts selectInteraction). */
-let pendingAgent: { target: AgentTarget; prompt?: LoggedPrompt } | null = null;
+let pendingAgent: { target: AgentTarget; prompt?: OpenedPrompt } | null = null;
 let selectedAgent: AgentTarget | null = null;
 let activationVersion = 0;
 let activationWork = Promise.resolve();
@@ -924,7 +924,7 @@ events.appUpdateOpen.on(showAppUpdates);
 
 /** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
  *  page then shows in Chat (revealPendingAgent). */
-function openAgent(target: AgentTarget, prompt?: LoggedPrompt) {
+function openAgent(target: AgentTarget, prompt?: OpenedPrompt) {
   // A notification or prompt-log activation can switch the owner while a
   // menu's dialog still names an agent from the previous connection.
   closeAgentActionDialogs();

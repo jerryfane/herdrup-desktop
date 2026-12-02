@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt } from "./chatJumpMine";
+import { drawnTurns, isMine, previousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -283,14 +283,16 @@ export function interactionBoard(board: BoardUpdate | null) {
  }
 }
 /** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
- *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt). */
-export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: LoggedPrompt) {
+ *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt).
+ *  The chat reads that page's chat started before the press are told by number from the press,
+ *  before the page opens: a page opened by the press has none, so its first read serves Open. */
+export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt) {
  if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
   root.hidden = false; shownChatListener();
   // Shown already: its chat is not read again, only scrolled to the prompt.
-  const shown = current;
+  const shown = current, pressed = shown.chatPoll;
   await opening;
-  if (prompt) revealPromptOn(shown, prompt);
+  if (prompt) revealPromptOn(shown, prompt, pressed);
   return;
  }
  closeInteraction();
@@ -300,11 +302,12 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
  selectionChanged?.(target);
  opening = opening.then(async () => { if (!next.disposed) await next.open(); });
  await opening;
- if (prompt) revealPromptOn(next, prompt);
+ if (prompt) revealPromptOn(next, prompt, 0);
 }
-/** The selected page shows Chat at prompt, unless another page replaced it meanwhile. */
-function revealPromptOn(page: Detail, prompt: LoggedPrompt) {
- if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt);
+/** The selected page shows Chat at prompt, unless another page replaced it meanwhile. `pressed`:
+ *  its newest chat read started before the press (PromptSeeker.seek). */
+function revealPromptOn(page: Detail, prompt: OpenedPrompt, pressed: number) {
+ if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt, pressed);
 }
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
@@ -317,9 +320,6 @@ const STREAM_RECONNECT_MS = 30_000;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** The longest prompt history's Open waits for a chat read before it looks again (PromptSeeker):
- *  a paused share reads nothing. */
-const CHAT_READ_WAIT_MS = 15_000;
 class Detail {
  readonly token = crypto.randomUUID();
  view: AgentView | null = null;
@@ -400,6 +400,14 @@ class Detail {
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
+ /** The poll (chatPoll's number) whose live read of this chat landed last, 0 before one lands (a
+  *  chat remembered from an earlier visit is not read): prompt history's Open outlines a prompt
+  *  only from a read started after it was pressed. */
+ private chatLandedPoll = 0;
+ /** The refusal the chat's current read drops once its page lands (refreshChat): a Refresh's,
+  *  carried by any read that supersedes it before it settles (Open's, a restart's); null with
+  *  none. */
+ private readRefusal: AnswerProblem | null = null;
  /** The drawn turns that could be a prompt history entry's (shownChat): none until a read of
   *  the chat has landed; judged in the context of every loaded entry. */
  shownTurns(entry: PromptLogListEntry): readonly string[] {
@@ -466,9 +474,12 @@ class Detail {
   *  page), until it settles; null with none. chatRestart says the next read must be the newest
   *  page; this says one is being read now (#582). */
  private newestPoll: number | null = null;
- /** The poll whose read is out, until it settles; null with none. Open on a finished prompt the
-  *  loaded transcript lacks waits for it (PromptSeeker): the chat as last read draws at once and
-  *  this read may bring the prompt. */
+ /** The poll that owns the chat is reading its newest page now (Refresh, or a read that started
+  *  over): the chat starts over from that page when it lands. */
+ private get newestOwed(): boolean { return this.newestPoll === this.chatPoll; }
+ /** The poll whose read is out, until it settles; null with none. Open on a replied prompt waits
+  *  for it until a read started since the press lands (PromptSeeker, chatLandedPoll): the chat as
+  *  last read draws at once and may lag the prompt log. */
  private chatReading: number | null = null;
  // A guest's last send that has not shown up in the transcript: until when it keeps the poll fast
  // (ChatModel.hasPendingSend and fastPollUntil, chatPoll.ts).
@@ -1186,14 +1197,19 @@ class Detail {
   } finally { this.mineBusy = false; this.updateChatJump(); }
  }
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
- private readonly promptSeek = new PromptSeeker(PROMPT_PAGES, CHAT_READ_WAIT_MS);
+ private readonly promptSeek = new PromptSeeker(PROMPT_PAGES);
  /** Prompt history's Open (promptLog.ts): Chat (from Terminal or Topics, as the switch would
-  *  choose it), glided to the prompt the row logged (PromptSeeker, promptSpot), loading older
-  *  pages as the up arrow does; a prompt the transcript does not show (yet) leaves the chat at
-  *  its tail, where it is still looked for at each read (a finished one only at the read out).
-  *  A chat already shown is not read again for it, only scrolled; an agent without Chat stays on
-  *  its terminal. */
- revealPrompt(prompt: LoggedPrompt): Promise<void> {
+  *  choose it), glided to the prompt the row logged when the app sent it once it replied
+  *  (PromptSeeker, outlineTarget), loading older pages as the up arrow does; a prompt still
+  *  queued or working, typed in the terminal, or interrupted or gone, leaves the chat at its
+  *  tail, outlined nowhere. A replied one is looked for only once a read started after the press
+  *  landed: the chat starts one unless one started since, and waits at its tail, outlined
+  *  nowhere, for the reads started since, however long, until the reader scrolls away; a prompt
+  *  that read and the pages behind it do not show, or show in two turns alike, leaves the chat at
+  *  its tail. Its read over a pending Refresh carries that Refresh's refusal reset (refreshChat).
+  *  An agent without Chat stays on its terminal. `pressed`: the newest chat read started before
+  *  the press (selectInteraction). */
+ revealPrompt(prompt: OpenedPrompt, pressed: number): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
   return this.promptSeek.seek({
@@ -1204,13 +1220,38 @@ class Detail {
    },
    entries: () => this.chat ? this.entries : null,
    hasOlder: () => !!this.oldestCursor,
+   // loadEarlier tells whether the chat starts over from its newest page ("restarting") or a
+   // Refresh's history superseded the page ("superseded").
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
-   following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
+   readStarted: () => this.chatPoll,
+   readLanded: () => this.chatLandedPoll,
+   read: () => { void this.refreshChat(generation); },
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
-  }, prompt);
+  }, prompt, pressed);
+ }
+ /** A pointer (a drag of the scrollbar or of a selection) is down on the chat: scrolls meanwhile
+  *  are the reader's own. */
+ private readerHolds = false;
+ /** A touch on the chat, from touchstart until the native scroll it started (momentum included)
+  *  settles (scrollend): the browser cancels the pointer (pointercancel) as it takes the touch
+  *  over for scrolling, so the press's lifetime is not the scroll's. "down" while the finger is
+  *  on it, "flinging" once lifted after it scrolled; scrolls meanwhile are the reader's own. */
+ private readerTouch: "down" | "flinging" | null = null;
+ /** The touch now down scrolled the chat. */
+ private touchScrolled = false;
+ /** The reader's own scroll: the chat follows its tail again only at it. Away from it, by the
+  *  reader's own input alone (readerLeaves), a prompt history Open waiting there ends
+  *  (PromptSeeker.readerMoved): a page loaded, by Open or before it, moves no reader. */
+ private followReader() {
+  this.chatFollowing = this.chatAtBottom();
+  if (!this.chatFollowing && (this.readerHolds || this.readerTouch)) this.promptSeek.readerMoved();
+ }
+ /** A wheel or key the reader turned up while the chat can scroll up leaves the tail. */
+ private readerLeaves() {
+  if (this.chatScroll.scrollTop > 0) this.promptSeek.readerMoved();
  }
  /** Outlines row `id` for a moment with the arrival brand-ring pulse (.found) once the scroll lands. */
  private pulseFoundRow(id: string) {
@@ -1697,6 +1738,7 @@ class Detail {
  }
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
+  this.chatLandedPoll = 0;
   this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
@@ -1777,16 +1819,31 @@ class Detail {
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap.
-  this.chatScroll.onscroll = () => { if (!this.chatGlide) this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); this.checkTop(); };
+  this.chatScroll.onscroll = () => { if (this.readerTouch) this.touchScrolled = true; if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or drag ends a glide still running, rather than fighting it. A wheel up
   // at the top asks for earlier messages again (a page that left the top in view reveals only).
+  // A pointer held down, a touch until its scroll settles, a wheel or a key up are the reader's
+  // own scroll (followReader).
   this.chatScroll.onpointerdown = () => {
+   if (!this.readerHolds) {
+    this.readerHolds = true;
+    const up = () => { this.readerHolds = false; window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+    window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+   }
    if (!this.chatGlide) return;
-   this.stopChatGlide(); this.chatFollowing = this.chatAtBottom(); this.updateChatJump();
+   this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
+  this.chatScroll.addEventListener("touchstart", () => { this.readerTouch = "down"; this.touchScrolled = false; }, { passive: true });
+  // Lifted without scrolling: no scroll of its own to settle, so the next (the app's) is not its.
+  const lift = () => { if (this.readerTouch === "down") this.readerTouch = this.touchScrolled ? "flinging" : null; };
+  this.chatScroll.addEventListener("touchend", lift); this.chatScroll.addEventListener("touchcancel", lift);
+  this.chatScroll.addEventListener("scrollend", () => { if (this.readerTouch === "flinging") this.readerTouch = null; });
   this.chatScroll.onwheel = (e: WheelEvent) => {
-   if (this.chatGlide) { this.stopChatGlide(); this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); }
-   if (e.deltaY < 0) this.checkTop(true);
+   if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
+   if (e.deltaY < 0) { this.readerLeaves(); this.checkTop(true); }
+  };
+  this.chatScroll.onkeydown = (e: KeyboardEvent) => {
+   if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) this.readerLeaves();
   };
   this.chatResize = new ResizeObserver(() => this.followChat());
   this.chatResize.observe(this.transcript); this.chatResize.observe(this.chatScroll);
@@ -1859,8 +1916,11 @@ class Detail {
   if (this.topicsCapable && this.mode !== "topics") void Desk.topicsRefresh(this.token).catch(() => undefined);
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
- // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page lands.
+ // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
+ // lands. A read that supersedes one still out carrying one (Open's over a pending Refresh)
+ // carries it on, so only that same refusal goes once a page lands.
  async refreshChat(generation: number, refusal: AnswerProblem | null = null) {
+  if (refusal) this.readRefusal = refusal; else refusal = this.readRefusal;
   const epoch = this.chatEpoch, poll = ++this.chatPoll;
   if (this.chatRestart) this.newestPoll = poll;
   this.chatReading = poll;
@@ -1896,6 +1956,7 @@ class Detail {
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
    this.entries = live.entries; this.chat = page; this.chatFailed = false;
+   this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
    // Only a guest of a host older than guest answers is ever withheld an answerable question
    // (ChatView.swift:262-263).
@@ -1928,6 +1989,8 @@ class Detail {
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
    if (this.chatReading === poll) this.chatReading = null;
+   // The chat's current read settled: what it carried is done (landed) or kept shown (failed).
+   if (poll === this.chatPoll) this.readRefusal = null;
    // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
    if (!this.disposed && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) this.promptSeek.readSettled();
    if (!this.disposed && !this.guestPaused && this.mode === "chat" && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) {
@@ -1977,35 +2040,39 @@ class Detail {
   const rows = this.chatRows();
   // Find draws every loaded row: only the older page adds any.
   const start = this.findOpen ? 0 : drawnStart(rows, this.drawFrom);
-  if (start === 0) return this.loadEarlier(generation);
+  if (start === 0) return (await this.loadEarlier(generation)) === "loaded";
   this.revealEarlier();
   return true;
  }
  /** The older page being read and the generation it was asked for. */
- private olderRead: { generation: number; read: Promise<boolean> } | null = null;
- /** Loads the page before the oldest one shown and draws a window more of it; true when it did.
-  *  The top shows "Loading earlier messages" meanwhile, and a Retry when it failed. A page that
-  *  lands after the chat started its history over (historyEpoch) belongs to history it no longer
-  *  holds, and is dropped (#241). Asked again for the same generation while that page is read,
-  *  it answers with that read: a second Open waits for the page the first asked for. */
- loadEarlier(generation: number): Promise<boolean> {
-  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve(false);
-  if (!this.chat || !this.paging) return Promise.resolve(false);
+ private olderRead: { generation: number; read: Promise<OlderPage> } | null = null;
+ /** Loads the page before the oldest one shown and draws a window more of it (OlderPage, told by
+  *  the branch that settles it): "loaded" when it did, "restarting" when the chat starts over
+  *  from its newest page instead (olderPageInvalid starts or joins that read, or one is owed),
+  *  "superseded" when the chat started its history over (or left) while the page was read, else
+  *  "none". The top shows "Loading earlier messages" meanwhile, and a Retry when it failed.
+  *  A page that lands after the chat started its history over (historyEpoch) belongs to history
+  *  it no longer holds, and is dropped (#241). Asked again for the same generation while that
+  *  page is read, it answers with that read: a second Open waits for the page the first asked for. */
+ loadEarlier(generation: number): Promise<OlderPage> {
+  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
+  if (!this.chat) return Promise.resolve("none");
+  if (!this.paging) return Promise.resolve(this.noPage);
   const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
   return held.read;
  }
- private async readEarlier(generation: number, session: string): Promise<boolean> {
+ private async readEarlier(generation: number, session: string): Promise<OlderPage> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
   this.olderLoad = "loading"; this.renderEarlier();
   try {
    const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
-   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return false; }
+   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return current() ? this.noPage : "superseded"; }
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
-   if (!merged) { this.olderPageInvalid(generation); return false; }
+   if (!merged) return this.olderPageInvalid(generation);
    const oldHeight = this.chatScroll.scrollHeight;
    this.chatFollowing = false;
    const before = this.chatRows();
@@ -2017,14 +2084,15 @@ class Detail {
    this.drawChat(false); this.chatScroll.scrollTop += this.chatScroll.scrollHeight - oldHeight;
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
    requestAnimationFrame(() => this.checkTop());
-   return true;
+   return "loaded";
   } catch (error) {
-   if (epoch !== this.chatEpoch) return false;
+   if (epoch !== this.chatEpoch) return "superseded";
    // herdr expired the older page's cursor: paging stops, and the chat starts over from its
    // newest page.
-   if (cursorExpired(error) && current()) { this.olderPageInvalid(generation); return false; }
-   this.olderLoad = current() ? "failed" : "idle"; this.renderEarlier();
-   return false;
+   if (cursorExpired(error) && current()) return this.olderPageInvalid(generation);
+   const now = current();
+   this.olderLoad = now ? "failed" : "idle"; this.renderEarlier();
+   return now ? this.noPage : "superseded";
   }
  }
  /** The chat's paging state: the oldest page's cursor and whether a restart made it unusable
@@ -2035,15 +2103,21 @@ class Detail {
  }
  /** An older page can be read: a cursor is held and no restart has made it unusable. */
  private get paging(): boolean { return !!this.oldestCursor && !this.chatRestart; }
+ /** What a page that did not load tells: "restarting" while the poll that owns the chat reads its
+  *  newest page (Refresh, or a read that started over), from which the chat starts over; else
+  *  "none". */
+ private get noPage(): OlderPage { return this.newestOwed ? "restarting" : "none"; }
  /** An older page showed the history can't be paged on (its cursor expired, or it shows
   *  handovers otherwise): paging stops and the chat starts over from its newest page, unless the
   *  poll that owns the chat is reading the newest page now (Refresh, or a live read that started
   *  over). A second poll would supersede that one, and Refresh's refusal reset with it (#581);
-  *  once that read failed, the chat starts over at once (#582). */
- private olderPageInvalid(generation: number) {
-  const owed = this.newestPoll === this.chatPoll;
+  *  once that read failed, the chat starts over at once (#582). Either way the chat starts over
+  *  from its newest page: "restarting". */
+ private olderPageInvalid(generation: number): "restarting" {
+  const owed = this.newestOwed;
   this.olderLoad = "idle"; this.setPaging(this.oldestCursor, true);
   if (!owed) void this.refreshChat(generation);
+  return "restarting";
  }
  /** The top of the chat as olderLoad says: nothing while idle, the loading line, or the Retry;
   *  idle at the top with older pages left that no scroll will reach, "Earlier messages". */

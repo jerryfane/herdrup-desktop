@@ -209,10 +209,12 @@ export function mergeOlder(held: TranscriptPage, entries: Entry[], older: Transc
  return sameHandovers(held, older) ? mergeTranscript(entries, older.entries ?? [], { older: true }) : null;
 }
 /** Merges a transcript page into the held entries: an older page before them, a live page after
- *  (liveEntries; resent is the page's list). */
+ *  (liveEntries; resent is the page's list). A page that brings nothing (an empty poll) leaves the
+ *  held array itself: its identity says the transcript is unchanged (PromptSeeker). */
 export function mergeTranscript(current: Entry[], page: Entry[], opts: { older?: boolean; resent?: readonly string[] } = {}): Entry[] {
  const older = opts.older ?? false;
  if (!older) page = liveEntries(current, page, opts.resent);
+ if (!page.length) return current;
  const updates = new Map(page.map(e => [e.id, e]));
  const oldIDs = new Set(current.map(e => e.id));
  const merged = current.map(e => updates.get(e.id) ?? e);

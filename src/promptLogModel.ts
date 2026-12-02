@@ -2,7 +2,7 @@
 // PromptLogBoard (HerdrKit/PromptLog.swift) and PromptLogStore (App/PromptLogView.swift) sort them.
 // No DOM here: promptLog.ts draws it.
 import { initial, nameFace, shownName } from "./agentPresentation";
-import { earliestTurnStart } from "./chatJumpMine";
+import { earliestTurnStart, maySayTheSame } from "./chatJumpMine";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
 
@@ -358,6 +358,54 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
   return Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all }));
 }
 
+/** Whether Open must leave entry unoutlined for a twin (chatJumpMine OpenedPrompt.twinned), from
+ *  the same machine's log rows read from its newest (`entries`, `older` the cursor of the page
+ *  older than them, "" at the log's end): true where the log holds another prompt of the same
+ *  agent (same terminal, else pane), of any origin and state, that may have its words
+ *  (maySayTheSame) and whose reply preview is entry's or unknown (none recorded, not replied): no
+ *  stamp tells such a twin's turn from entry's (owner 2026-12-02: identical twins never get an
+ *  outline). A twin replied with another preview stays apart: the preview tells their turns
+ *  apart. Every later row is read (newest first). Earlier rows are checked back to the anchor:
+ *  the newest same-agent row sent before entry whose completion was recorded before entry's
+ *  send. One agent takes its input in order, so whatever was sent before the anchor ran (or was
+ *  dropped) before the anchor completed, before entry was sent: its turn can't start in entry's
+ *  send..completion window. A restart drops the old process's pending input (those rows go Gone,
+ *  #629), so it brings no later turn either. Rows past the anchor are not twin evidence and need
+ *  no check. With no anchor read and older pages left, "unbounded": read older pages and ask
+ *  again (twinnedReading). With no anchor at the log's end, true: herdr evicts rows (a 500-row
+ *  cap, an age limit), so an ended log proves only that the retained rows ended, not that no twin
+ *  was sent before them (owner 2026-12-02: never a wrong outline). */
+export function twinned(entries: readonly PromptLogListEntry[], older: string, entry: PromptLogListEntry): boolean | "unbounded" {
+  const agent = (row: PromptLogListEntry) => entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id;
+  const twin = (row: PromptLogListEntry) => maySayTheSame(row, entry) && (row.state !== "replied" || !row.reply || row.reply === entry.reply);
+  const rows = entries.filter(row => row.id !== entry.id && agent(row));
+  let anchor: PromptLogListEntry | null = null;
+  for (const row of rows) if (row.created_unix_ms < entry.created_unix_ms && row.replied_unix_ms !== undefined && row.replied_unix_ms < entry.created_unix_ms && (!anchor || row.created_unix_ms > anchor.created_unix_ms)) anchor = row;
+  // A row sent in the anchor's millisecond may have been taken after it.
+  if (rows.some(row => row !== anchor && (!anchor || row.created_unix_ms >= anchor.created_unix_ms) && twin(row))) return true;
+  return anchor ? false : older !== "" ? "unbounded" : true;
+}
+
+/** twinned over the log read so far (batch), reading older pages (`read`, by cursor) while it is
+ *  unbounded, up to AUTO_PAGES pages in all: true when the limit is reached first, when a page
+ *  fails or answers an error, and with no batch (nothing read: anything may be a twin). */
+export async function twinnedReading(batch: PromptLogBatch | undefined, entry: PromptLogListEntry, read: (before: string) => Promise<PromptLogPage>): Promise<boolean> {
+  if (!batch) return true;
+  const entries = [...batch.entries], seen = new Set(entries.map(row => row.id));
+  let older = batch.older;
+  for (let pages = batch.pages; ; pages++) {
+    const verdict = twinned(entries, older, entry);
+    if (verdict !== "unbounded") return verdict;
+    if (pages >= AUTO_PAGES) return true;
+    let page: PromptLogPage;
+    try { page = await read(older); }
+    catch { return true; }
+    if (page.error || page.missingFeature) return true;
+    for (const row of page.entries ?? []) if (!seen.has(row.id)) { seen.add(row.id); entries.push(row); }
+    older = page.nextBeforeID ?? "";
+  }
+}
+
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */
 export interface PromptLogChat {
   machineID: string; session: string; paneID: string;
@@ -417,6 +465,12 @@ export class PromptLogAutoRead {
   }
 }
 
+/** An alike group's key (DrawnEvidence), its index's and its lookup's: the machine and herdr's
+ *  preview of the reply. */
+function alikeKey(item: PromptLogItem): string {
+  return `${item.machine.alias}\n${item.entry.reply ?? ""}`;
+}
+
 /** What one auto-read decision knows of the chat's drawn turns: each entry's candidate turns
  *  (PromptLogChat.turns) are read at most once, and the log at most once.
  *  A preview matching a drawn turn proves the text, not whose turn it is: the agent's entries
@@ -448,7 +502,7 @@ class DrawnEvidence {
 
   proves(item: PromptLogItem): boolean {
     if (!this.turns(item).length) return false;
-    const key = `${item.machine.alias}\n${item.entry.reply ?? ""}`, group = this.scan().alike.get(key);
+    const key = alikeKey(item), group = this.scan().alike.get(key);
     if (!group) return this.provenIn([item]).has(item.key);
     let proven = this.provenOf.get(key);
     if (!proven) this.provenOf.set(key, proven = this.provenIn(group));
@@ -475,7 +529,7 @@ class DrawnEvidence {
         if (!this.ofChat(item)) continue;
         if (entry.replied_unix_ms !== undefined) page.firstDone = Math.min(page.firstDone, entry.replied_unix_ms);
         if (!entry.reply) continue;
-        const key = `${batch.machine.alias}\n${entry.reply}`, group = alike.get(key);
+        const key = alikeKey(item), group = alike.get(key);
         if (group) group.push(item); else alike.set(key, [item]);
       }
     }
@@ -511,21 +565,32 @@ class DrawnEvidence {
     const proven = new Set([...holders].filter(key => !reached.has(key)));
     const page = this.scan().pages.get(group[0]!.machine.alias);
     if (!page?.older) return proven;
-    const sharing = new Map<string, PromptLogItem[]>();
-    for (const item of group) for (const turn of this.turns(item)) {
-      const sharers = sharing.get(turn);
-      if (sharers) sharers.push(item); else sharing.set(turn, [item]);
-    }
-    const linked = new Set<string>();
-    for (const first of group) {
-      if (linked.has(first.key)) continue;
-      linked.add(first.key);
-      const set = [first];
-      for (let i = 0; i < set.length; i++) for (const turn of this.turns(set[i]!)) for (const next of sharing.get(turn)!) {
-        if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
-      }
+    for (const set of sharedSets(group, item => this.turns(item)))
       if (set.some(item => !(page.firstDone < earliestTurnStart(item.entry)))) for (const item of set) proven.delete(item.key);
-    }
     return proven;
   }
+}
+
+/** group split into its connected sets: items linked through the turns they share (`turns`).
+ *  Each turn's sharer list is walked once, as a turn is in one connected set, so the walk is
+ *  linear in the links however many items share a turn. */
+export function sharedSets<T extends { readonly key: string }>(group: readonly T[], turns: (item: T) => Iterable<string>): T[][] {
+  const sharing = new Map<string, T[]>();
+  for (const item of group) for (const turn of turns(item)) {
+    const sharers = sharing.get(turn);
+    if (sharers) sharers.push(item); else sharing.set(turn, [item]);
+  }
+  const linked = new Set<string>(), expanded = new Set<string>(), sets: T[][] = [];
+  for (const first of group) {
+    if (linked.has(first.key)) continue;
+    linked.add(first.key);
+    const set = [first];
+    for (let i = 0; i < set.length; i++) for (const turn of turns(set[i]!)) {
+      if (expanded.has(turn)) continue;
+      expanded.add(turn);
+      for (const next of sharing.get(turn)!) if (!linked.has(next.key)) { linked.add(next.key); set.push(next); }
+    }
+    sets.push(set);
+  }
+  return sets;
 }
