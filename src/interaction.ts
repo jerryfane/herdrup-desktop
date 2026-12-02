@@ -370,8 +370,10 @@ class Detail {
  findMatches: HTMLElement[][] = [];
  more: HTMLButtonElement | null = null;
  status = el("div", "interaction-status");
- /** Whether `status` currently holds a send delivery notice (auto-cleared when the prompt lands in transcript). */
- statusIsSendNotice = false;
+ /** The send ID owning the current footer send notice / Press Enter button, or null for non-send statuses. */
+ statusSendID: string | null = null;
+ /** The most recent non-topic pane send ID, so a superseded queued Enter never writes CR for an older send. */
+ latestPaneSendID: string | null = null;
  body = el("div", "interaction-body");
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
@@ -650,25 +652,33 @@ class Detail {
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
  /** A note for one destination: under that topic (shown again when it is), else the page's line. */
- private noteTo(topic: TopicComposer | null, text: string, opts?: { sendNotice?: boolean; pressEnter?: boolean }) {
+ private noteTo(topic: TopicComposer | null, text: string, opts?: { sendID?: string; pressEnter?: boolean }) {
   if (topic) topic.note(text); else this.setStatus(text, opts);
  }
  /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
  private canPressEnter(): boolean {
   return this.terminalTyping && !this.inputFailed && !this.guestPaused;
  }
- /** Writes the footer status caption (Notice=N3). Tracks send-delivery notices so transcript
-  *  reconciliation clears them automatically without erasing unrelated errors. */
- setStatus(text: string, opts: { sendNotice?: boolean; pressEnter?: boolean } = {}) {
-  this.statusIsSendNotice = Boolean(text && opts.sendNotice);
+ /** Whether `sendID` is still the active, unmatched pane send that owns the Press Enter action. */
+ private isActiveEnterTarget(sendID: string): boolean {
+  if (this.statusSendID !== sendID) return false;
+  if (this.latestPaneSendID !== null && this.latestPaneSendID !== sendID) return false;
+  if (sendID.startsWith("outgoing:") && !this.outgoing.some(o => o.id === sendID)) return false;
+  return true;
+ }
+ /** Writes the footer status caption (Notice=N3). Tracks the owning send ID so transcript
+  *  reconciliation clears only that send's notice/Press Enter without erasing unrelated errors. */
+ setStatus(text: string, opts: { sendID?: string; pressEnter?: boolean } = {}) {
+  this.statusSendID = text && opts.sendID ? opts.sendID : null;
   if (!text) {
    this.status.replaceChildren();
    this.relayout();
    return;
   }
-  if (opts.pressEnter && this.canPressEnter()) {
+  if (opts.pressEnter && opts.sendID && this.canPressEnter()) {
+   const targetSendID = opts.sendID;
    const label = el("span", "interaction-status-text", text);
-   const press = button("Press Enter", () => { void this.pressTerminalEnter(press); });
+   const press = button("Press Enter", () => { void this.pressTerminalEnter(targetSendID, press); });
    press.className = "interaction-status-action";
    this.status.replaceChildren(label, press);
   } else {
@@ -677,28 +687,42 @@ class Detail {
   this.relayout();
  }
  /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
-  *  unsubmitted in the PTY input buffer, without forcing a mode switch to Terminal. */
- private async pressTerminalEnter(trigger?: HTMLButtonElement) {
-  if (this.disposed || !this.canPressEnter()) return;
+  *  unsubmitted in the PTY input buffer, serialized on `inputQueue` with ChatPrompt and terminal
+  *  writes so they never overlap at the same input line. */
+ private async pressTerminalEnter(sendID: string, trigger?: HTMLButtonElement) {
+  if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(sendID)) return;
   if (trigger) trigger.disabled = true;
   const generation = this.generation;
-  try {
-   if (this.terminalReady) {
-    this.queueTerminalInput("\r");
-    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
-    if (this.statusIsSendNotice) this.setStatus("");
-    void this.inputQueue.then(() => {
-     if (!this.disposed && generation === this.generation && !this.inputFailed && this.mode === "chat") void this.refreshChat(generation);
-    });
+  const run = this.inputQueue.then(async () => {
+   if (this.disposed || generation !== this.generation || !this.canPressEnter()) return;
+   if (!this.isActiveEnterTarget(sendID)) return;
+   const useStream = this.terminalReady;
+   const streamID = useStream ? this.terminalID : "";
+   const prediction = useStream ? this.prediction : null;
+   const batch = prediction?.userBytes("\r");
+   if (batch !== undefined) prediction?.sent(batch);
+   try {
+    await Desk.terminalInput(this.token, streamID, "\r");
+    if (batch !== undefined) prediction?.acked(batch);
+   } catch (e) {
+    if (batch !== undefined) prediction?.acked(batch, true);
+    if (this.disposed || generation !== this.generation) return;
+    if (useStream && streamID === this.terminalID) {
+     this.inputFailed = true;
+     this.setStatus(errorText(e) + " Reconnect before typing again.");
+    } else if (this.statusSendID === sendID) {
+     this.setStatus(errorText(e));
+    }
     return;
    }
-   await Desk.terminalInput(this.token, "", "\r");
    if (this.disposed || generation !== this.generation) return;
    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
-   if (this.statusIsSendNotice) this.setStatus("");
+   if (this.statusSendID === sendID) this.setStatus("");
    if (this.mode === "chat") void this.refreshChat(generation);
-  } catch (e) {
-   if (!this.disposed && generation === this.generation) this.setStatus(errorText(e));
+  });
+  this.inputQueue = run;
+  try {
+   await run;
   } finally {
    if (trigger && !this.disposed) trigger.disabled = false;
   }
@@ -2097,7 +2121,10 @@ class Detail {
    // entries can be the send.
    const held = new Set(this.entries.map(entry => entry.id));
    if (live.reset) {
-    if (this.chat && this.chat.session_id !== page.session_id) this.outgoing = [];
+    if (this.chat && this.chat.session_id !== page.session_id) {
+     this.outgoing = [];
+     if (this.statusSendID) this.setStatus("");
+    }
     // The ask still pending in the same session keeps its unsent answer and where its form
     // stands (#565): Refresh or an expired cursor drops history, not the owner's draft.
     const pending = this.chat?.pending_ask?.id;
@@ -2126,7 +2153,7 @@ class Detail {
    if (working && this.sendFollow && this.outgoing.length) {
     this.sendFollow = { until: Math.max(this.sendFollow.until, Date.now() + CHAT_SEND_FOLLOW_MS) };
    }
-   if (this.statusIsSendNotice && prevOutgoing.length > this.outgoing.length && !this.outgoing.some(o => o.state === "unconfirmed")) {
+   if (this.statusSendID && prevOutgoing.some(o => o.id === this.statusSendID) && !this.outgoing.some(o => o.id === this.statusSendID)) {
     this.setStatus("");
    }
    if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.setStatus("");
@@ -3230,6 +3257,11 @@ class Detail {
   // topic's bubble is the topic's to draw (TopicComposer.stage).
   const outgoing: Outgoing | null = topic || (this.mode === "chat" && !this.plainTerminal && this.chat)
    ? { id: `outgoing:${++this.outgoingCount}`, text: text.trim(), files: this.attachments.map(a => ({ name: a.name, isImage: a.isImage })), guest: this.view?.guest ? this.view.guestSelf ?? "" : "", state: "sending", until: Date.now() + CHAT_SEND_FOLLOW_MS } : null;
+  const sendID = outgoing?.id ?? `send:${++this.outgoingCount}`;
+  if (!topic) {
+   this.latestPaneSendID = sendID;
+   if (this.statusSendID && this.statusSendID !== sendID) this.setStatus("");
+  }
   const staged = outgoing && topic ? topic.stage(outgoing) : null;
   const setOutgoing = (state: Outgoing["state"] | null) => {
    if (!outgoing || this.disposed) return;
@@ -3246,18 +3278,28 @@ class Detail {
    else { this.chatFollowing = true; this.followChat(); }
   }
   this.sending = true; this.dictation.button.disabled = true; this.send.disabled = true; this.attach.disabled = true; this.prompts.button.disabled = true; this.renderAttachments();
+  let releaseQueue = () => {};
   try {
-   // The send's turn, behind earlier terminal input (a topic's send skips it: it writes no
-   // terminal); or its end, when its page gave it up (back from the back/forward cache: its text
-   // is back), which frees the composer at once.
-   const queue = topic ? Promise.resolve() : this.inputQueue;
-   const turn = await (send ? Promise.race([queue.then(() => true), send.gaveUp.then(() => false)]) : queue.then(() => true));
-   if (!turn) { setOutgoing(null); return; }
-   // Closed while queued: dispose released the reservation.
-   if (this.disposed) return;
-   if (!topic && this.inputFailed) {
-    send?.cancel();
-    throw new Error("An earlier key send failed. Reconnect before sending again.");
+   // The send's turn, behind earlier terminal input and Press Enter writes (a topic's send skips
+   // it: it writes no terminal); holds `inputQueue` while ChatPrompt is in flight so a Press Enter
+   // or key write never overlaps it at the terminal input line.
+   if (!topic) {
+    while (true) {
+     const queue = this.inputQueue;
+     const turn = await (send ? Promise.race([queue.then(() => true), send.gaveUp.then(() => false)]) : queue.then(() => true));
+     if (!turn) { setOutgoing(null); return; }
+     // Closed while queued: dispose released the reservation.
+     if (this.disposed) return;
+     if (this.inputQueue === queue) {
+      const hold = new Promise<void>(resolve => { releaseQueue = resolve; });
+      this.inputQueue = queue.then(() => hold);
+      break;
+     }
+    }
+    if (this.inputFailed) {
+     send?.cancel();
+     throw new Error("An earlier key send failed. Reconnect before sending again.");
+    }
    }
    // The dispatch (rule 3): from here closing the composer doesn't cancel the send.
    this.queuedSend = null;
@@ -3276,7 +3318,8 @@ class Detail {
    dispatched = true;
    const ownerSend = this.view?.guest === false;
    const result = outcome.value;
-   setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
+   const alreadyMatched = !topic && outgoing !== null && !this.outgoing.some(o => o.id === outgoing.id);
+   if (!alreadyMatched) setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
    // Only a confirmed owner prompt counts: not a guest's, not a plain-terminal write, not unconfirmed.
    if (result.delivery === "submitted" && ownerSend) recordOwnerSend();
    if (hasAttachments) {
@@ -3286,7 +3329,13 @@ class Detail {
     else this.stored(draft.saveDraft(left));
    }
    const deliveryNote = result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
-   if (!this.disposed) this.noteTo(topic, deliveryNote, { sendNotice: true, pressEnter: !!result.needsEnter });
+   if (!this.disposed) {
+    if (alreadyMatched) {
+     if (this.statusSendID === sendID) this.setStatus("");
+    } else {
+     this.noteTo(topic, deliveryNote, { sendID, pressEnter: !!result.needsEnter });
+    }
+   }
    if (!this.disposed && this.plainTerminal && result.delivery === "written") this.terminal?.focus();
    // A guest has no events: look for the prompt now rather than at the next poll (GuestPaneView.swift:882-886).
    if (!this.disposed && this.view?.guest && this.mode === "chat") void this.refreshChat(this.generation);
@@ -3308,6 +3357,7 @@ class Detail {
    }
   }
   finally {
+   releaseQueue();
    send?.cancel();
    if (this.queuedSend === send) this.queuedSend = null;
    const paused = !!this.guestPaused;
