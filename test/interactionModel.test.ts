@@ -5,6 +5,7 @@ import { relayLabel } from "../src/chatRelay";
 test("the Inbox's receipt is typed at its binding; one in another shape is an unconfirmed send, never a failure", () => {
  expect(chatReceipt(`{"delivery":"submitted"}`)).toEqual({ delivery: "submitted" });
  expect(chatReceipt(`{"delivery":"unconfirmed","note":"Check the terminal."}`)).toEqual({ delivery: "unconfirmed", note: "Check the terminal." });
+ expect(chatReceipt(`{"delivery":"unconfirmed","note":"Waiting for Enter in terminal","needsEnter":true}`)).toEqual({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
  expect([chatReceipt("not json"), chatReceipt("null"), chatReceipt(`{"delivery":1}`)]).toEqual([{ delivery: "unconfirmed" }, { delivery: "unconfirmed" }, { delivery: "unconfirmed" }]);
 });
 

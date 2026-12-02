@@ -64,7 +64,8 @@ export const TOPICS_GUEST_POLL_MS = 15_000;
 export const TOPICS_RETRY_MS: readonly number[] = topicsRetrySeconds.map((s) => s * 1000);
 const TOPIC_TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
 export const PROMPT_WAIT = { timeout_ms: 6000, until: ["working", "idle", "blocked", "done", "unknown"] };
-const UNCONFIRMED_CODES = ["timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit", "agent_prompt_unsubmitted"];
+const UNCONFIRMED_CODES = ["timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit"];
+const UNSUBMITTED_CODE = "agent_prompt_unsubmitted";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -136,19 +137,21 @@ export function ownerConnection(m: EnvelopeMachine, identity: StaticKey, stateme
  *  or the request never left this page (NotSentError). Anything else may have reached the host:
  *  "unconfirmed", never resent. Agent prompts and terminal writes alike. */
 function sendFailed(error: unknown): boolean {
- return error instanceof NotSentError || error instanceof ErrUnsupported || (error instanceof HerdrAPIError && !UNCONFIRMED_CODES.includes(error.code));
+ return error instanceof NotSentError || error instanceof ErrUnsupported || (error instanceof HerdrAPIError && !UNCONFIRMED_CODES.includes(error.code) && error.code !== UNSUBMITTED_CODE);
 }
 
 /** submitPanePrompt's receipt (desk_interaction_compose.go:200) for a write, agent prompt or
  *  terminal text alike, whose outcome a resend could duplicate. */
 const UNCONFIRMED_RECEIPT = JSON.stringify({ delivery: "unconfirmed", note: "Couldn't confirm delivery — check the terminal before sending again." });
+const UNSUBMITTED_RECEIPT = JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
 
 /** submitPanePrompt's receipt (desk_interaction_compose.go:117-159) for an agent prompt: the
  *  delivery herdr reports, the error of a prompt that definitely didn't deliver (sendFailed), else
- *  unconfirmed (UNCONFIRMED_RECEIPT). */
+ *  unsubmitted (UNSUBMITTED_RECEIPT) or unconfirmed (UNCONFIRMED_RECEIPT). */
 export function promptReceipt(result: { delivery?: string | null } | null, error: unknown): string {
  if (error !== null) {
   if (sendFailed(error)) throw error;
+  if (error instanceof HerdrAPIError && error.code === UNSUBMITTED_CODE) return UNSUBMITTED_RECEIPT;
   return UNCONFIRMED_RECEIPT;
  }
  const delivery = result?.delivery ?? "submitted";
@@ -1452,6 +1455,10 @@ export function createGuestDesk(env: DeskEnv) {
   async terminalInput(token: string, streamID: string, text: string): Promise<void> {
    const v = viewOf(token);
    if (new TextEncoder().encode(text).length > 256 * 1024) throw new Error("paste exceeds 256 KiB; paste smaller sections");
+   if (streamID === "") {
+    await v.active.link.call("pane.send_text", { pane_id: v.paneID, text }, within(v, AbortSignal.timeout(30_000)));
+    return;
+   }
    const terminal = v.terminal?.id === streamID ? v.terminal : null;
    if (!terminal) throw new Error("terminal input is not connected");
    const send = terminal.input.then(async () => {

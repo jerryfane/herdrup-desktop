@@ -315,6 +315,18 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 	if len(text) > 256*1024 {
 		return errors.New("paste exceeds 256 KiB; paste smaller sections")
 	}
+	// streamID == "" lets ChatView send a single key (e.g. Press Enter for an unsubmitted prompt)
+	// directly to the pane without opening a terminal stream or resizing the PTY.
+	if streamID == "" {
+		if v.Guest {
+			return errors.New("terminal input is not available")
+		}
+		ctx, cancel := viewRequest(ctx, v.ctx)
+		defer cancel()
+		ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+		defer timeout()
+		return v.client.PaneSendText(ctx, v.PaneID, text)
+	}
 	v.mu.Lock()
 	input := v.input
 	terminalCtx := v.terminalCtx

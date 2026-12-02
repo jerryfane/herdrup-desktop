@@ -54,7 +54,7 @@ export function sendShown(held: ReadonlySet<string>, page: readonly Entry[]): bo
 
 /** A prompt the reader sent that the transcript does not show yet (TranscriptOutbox.swift),
  *  drawn at the chat's tail the moment it is sent. */
-export type OutgoingState = "sending" | "submitted" | "unconfirmed" | "notSeen";
+export type OutgoingState = "sending" | "submitted" | "unconfirmed" | "queued" | "notSeen";
 /** `guest` is the sender's guest name, "" for the owner: herdr records a guest's prompt with
  *  author "guest" and that name (normalize.rs user_author), the owner's as "owner". */
 /** `files` are the attached files' names and kinds, empty for text alone; shown folded under the
@@ -68,6 +68,7 @@ export function outgoingReceipt(state: OutgoingState): string {
   case "sending": return "Sending…";
   case "submitted": return "Accepted by agent";
   case "unconfirmed": return "Confirmation pending";
+  case "queued": return "Queued while agent is working";
   case "notSeen": return "Not seen in chat · check Terminal";
  }
 }
@@ -93,9 +94,17 @@ function sentAs(o: Outgoing, recorded: string): boolean {
 
 /** After a transcript read (TranscriptOutbox.reconcile): a new user entry in the live tail
  *  removes the oldest outgoing prompt with the same author and the text it was sent as.
- *  Another person's prompt, or another prompt of the same author, removes nothing. One still
- *  unseen after its minute reads "Not seen in chat" (TranscriptOutbox.unseenAfter). */
-export function reconcileOutgoing(outgoing: readonly Outgoing[], held: ReadonlySet<string>, page: readonly Entry[], now: number): Outgoing[] {
+ *  Another person's prompt, or another prompt of the same author, removes nothing. While the
+ *  agent is actively working (`working`), an unmatched follow-up stays queued with an extended
+ *  deadline instead of prematurely demoting to "Not seen in chat"; once idle, one still unseen
+ *  after its minute reads "Not seen in chat" (TranscriptOutbox.unseenAfter). */
+export function reconcileOutgoing(
+ outgoing: readonly Outgoing[],
+ held: ReadonlySet<string>,
+ page: readonly Entry[],
+ now: number,
+ options: { working?: boolean } = {},
+): Outgoing[] {
  const left = [...outgoing];
  for (const entry of page) {
   if (entry.kind !== "user" || held.has(entry.id)) continue;
@@ -105,5 +114,13 @@ export function reconcileOutgoing(outgoing: readonly Outgoing[], held: ReadonlyS
   const index = left.findIndex(o => (o.guest ? `guest:${o.guest}` : "owner") === author && sentAs(o, text));
   if (index >= 0) left.splice(index, 1);
  }
- return left.map(o => o.state !== "sending" && o.state !== "notSeen" && now >= o.until ? { ...o, state: "notSeen" } : o);
+ const working = !!options.working;
+ return left.map(o => {
+  if (o.state === "sending" || o.state === "notSeen") return o;
+  if (working) {
+   const until = Math.max(o.until, now + CHAT_SEND_FOLLOW_MS);
+   return o.state === "submitted" ? { ...o, state: "queued", until } : { ...o, until };
+  }
+  return now >= o.until ? { ...o, state: "notSeen" } : o;
+ });
 }

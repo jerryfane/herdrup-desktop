@@ -8,7 +8,7 @@ import { FakeDocument, FakeElement } from "./fakeDom";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
-import { CHAT_POLL_OWNER_MS } from "../src/chatPoll";
+import { CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
 
 // DOMPurify needs a real DOM, which Bun lacks: a message's markdown is its text here.
 mock.module("../src/chatMarkdown", () => ({
@@ -2170,4 +2170,102 @@ test("topicTranscriptUnsupported pre-check shows clean unavailable state without
  expect(calls.filter(c => c.method === "Desk.TopicTranscript")).toHaveLength(0);
  const notice = doc.body.all().find(n => n.className.includes("topic-notice"))!;
  expect(notice.textContent).toBe("This server can't show a topic's conversation.");
+});
+
+async function openChatMode(inbox: string | ((...args: unknown[]) => string | Promise<string>) = topicPage()) {
+ await openPage("chat", topicPage(), inbox);
+ const body = doc.body.all().find(n => n.className === "interaction-body")!;
+ if (body.dataset.mode !== "chat") {
+  doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+  await settle();
+ }
+}
+
+test("Notice=N3 send delivery notice auto-clears once reconcileOutgoing matches the sent prompt, without clearing unrelated errors", async () => {
+ await withHeldPoll(async poll => {
+  let entries: Record<string, unknown>[] = [];
+  await openChatMode(() => topicPage({ entries }));
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" });
+
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "check deploy";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+
+  expect(statusText()).toBe("Sent to terminal; agent submission not verified");
+
+  // Once the sent prompt appears in the transcript, the send-delivery notice auto-clears.
+  entries = [{ kind: "user", id: "u-deploy", ts_ms: Date.now(), text: "check deploy", author: "owner" }];
+  await poll();
+  expect(statusText()).toBe("");
+ });
+});
+
+test("agent_prompt_unsubmitted shows Waiting for Enter in terminal with an inline Press Enter button that sends CR right from ChatView", async () => {
+ await withHeldPoll(async () => {
+  await openChatMode(topicPage());
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "ship it";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+
+  const status = doc.body.all().find(n => n.className === "interaction-status")!;
+  expect(status.text()).toContain("Waiting for Enter in terminal");
+  const pressEnter = status.all().find(n => n.tagName === "button" && n.className === "interaction-status-action")!;
+  expect(pressEnter).toBeDefined();
+  expect(pressEnter.textContent).toBe("Press Enter");
+
+  pressEnter.click();
+  await settle();
+
+  const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+  expect(inputCalls).toHaveLength(1);
+  expect(inputCalls[0]!.args.slice(1)).toEqual(["", "\r"]);
+  // Stays in ChatView and clears the send notice.
+  expect(doc.body.all().find(n => n.className === "interaction-body")!.dataset.mode).toBe("chat");
+  expect(status.text()).toBe("");
+ });
+});
+
+test("slow ChatPrompt RPC stamps outgoing until at RPC return time, and working agent keeps unmatched follow-up queued instead of notSeen", async () => {
+ const base = 1_800_000_000_000;
+ setSystemTime(new Date(base));
+ try {
+  await withHeldPoll(async poll => {
+   let working: { intent: string } | undefined;
+   await openChatMode(() => topicPage({ working }));
+   let resolveSend!: (v: string) => void;
+   answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveSend = r; });
+
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = "slow upload prompt";
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+   await settle();
+
+   // Simulate a 70s upload / RPC duration before Desk.ChatPrompt resolves.
+   setSystemTime(new Date(base + CHAT_SEND_FOLLOW_MS + 7_000));
+   resolveSend(JSON.stringify({ delivery: "submitted" }));
+   await settle();
+
+   // 1s after RPC return: until was stamped at RPC return time, so it must NOT flip to notSeen!
+   setSystemTime(new Date(base + CHAT_SEND_FOLLOW_MS + 8_000));
+   await poll();
+   const receipt = () => doc.body.all().find(n => n.className === "chat-send-receipt")!.textContent;
+   expect(receipt()).toBe("Accepted by agent");
+
+   // While the agent is actively working, past the deadline it shows "Queued while agent is working" (never "Not seen in chat").
+   working = { intent: "Running tests" };
+   setSystemTime(new Date(base + 3 * CHAT_SEND_FOLLOW_MS));
+   await poll();
+   expect(receipt()).toBe("Queued while agent is working");
+  });
+ } finally {
+  setSystemTime();
+ }
 });

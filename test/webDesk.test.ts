@@ -92,7 +92,15 @@ test("a prompt waits as the native submitPrompt does, and its receipt is Go's", 
  expect(promptReceipt({}, null)).toBe(`{"delivery":"submitted"}`);
  expect(promptReceipt({ delivery: "written_to_pty" }, null)).toBe(`{"delivery":"written_to_pty","note":"Sent to terminal; agent submission not verified"}`);
  // A timeout or a lost reply could duplicate a resend: the draft is consumed, unconfirmed.
- expect(JSON.parse(promptReceipt(null, new HerdrAPIError("agent_prompt_stalled", "", {}))).delivery).toBe("unconfirmed");
+ const stalled = JSON.parse(promptReceipt(null, new HerdrAPIError("agent_prompt_stalled", "", {})));
+ expect(stalled.delivery).toBe("unconfirmed");
+ expect(stalled.needsEnter).toBeUndefined();
+ // agent_prompt_unsubmitted splits out from generic unconfirmed codes so ChatView can offer Press Enter.
+ expect(JSON.parse(promptReceipt(null, new HerdrAPIError("agent_prompt_unsubmitted", "", {})))).toEqual({
+  delivery: "unconfirmed",
+  note: "Waiting for Enter in terminal",
+  needsEnter: true,
+ });
  expect(JSON.parse(promptReceipt(null, rateLimited())).delivery).toBe("unconfirmed");
  expect(() => promptReceipt(null, new HerdrAPIError("guest_paused", "the agent is paused", {}))).toThrow("herdr: guest_paused: the agent is paused");
 });

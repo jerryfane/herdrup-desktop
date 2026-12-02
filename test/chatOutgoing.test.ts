@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reconcileOutgoing, type Outgoing } from "../src/chatPoll";
+import { CHAT_SEND_FOLLOW_MS, outgoingReceipt, reconcileOutgoing, type Outgoing } from "../src/chatPoll";
 
 // Owner report 2026-11-03: sending in Chat did not feel responsive. A sent prompt shows at the
 // tail at once and stays until the transcript shows that prompt (motion spec §1,
@@ -56,4 +56,22 @@ test("an accepted prompt still unseen after its minute says so; one still sendin
  expect(reconcileOutgoing([sent("a")], new Set(), [], 59_999)[0]!.state).toBe("submitted");
  // Seen late, it still leaves.
  expect(ids(reconcileOutgoing([sent("a", { state: "notSeen" })], new Set(), [user("u9", "a")], 70_000))).toEqual([]);
+});
+
+test("while the agent is actively working, an unmatched follow-up shows queued and extends its deadline instead of demoting to notSeen", () => {
+ const initial = [sent("follow-up", { until: 63_000 }), sent("pending", { state: "unconfirmed", until: 63_000 })];
+ // Past the original deadline while working: submitted becomes queued, unconfirmed stays unconfirmed, both extend until.
+ const duringWork = reconcileOutgoing(initial, new Set(), [], 90_000, { working: true });
+ expect(duringWork.map(o => o.state)).toEqual(["queued", "unconfirmed"]);
+ expect(outgoingReceipt(duringWork[0]!.state)).toBe("Queued while agent is working");
+ expect(duringWork[0]!.until).toBe(90_000 + CHAT_SEND_FOLLOW_MS);
+ expect(duringWork[1]!.until).toBe(90_000 + CHAT_SEND_FOLLOW_MS);
+ // Once the agent stops working, the extended grace window still holds before demoting to notSeen.
+ const rightAfterWork = reconcileOutgoing(duringWork, new Set(), [], 90_000 + CHAT_SEND_FOLLOW_MS - 1, { working: false });
+ expect(rightAfterWork.map(o => o.state)).toEqual(["queued", "unconfirmed"]);
+ // After the grace window elapses while idle, unmatched sends demote to notSeen.
+ const timedOut = reconcileOutgoing(duringWork, new Set(), [], 90_000 + CHAT_SEND_FOLLOW_MS, { working: false });
+ expect(timedOut.map(o => o.state)).toEqual(["notSeen", "notSeen"]);
+ // Matching the queued prompt in the live tail removes it.
+ expect(ids(reconcileOutgoing(duringWork, new Set(), [user("u10", "follow-up")], 95_000, { working: true }))).toEqual(["pending"]);
 });

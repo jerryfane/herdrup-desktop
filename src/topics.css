@@ -93,7 +93,7 @@
 .topic-notice:empty { display: none; }
 .topic-messages-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .topic-transcript { width: min(var(--gram-column, 720px), 100%); margin: 0 auto; }
-.topic-send-note { margin: 0; padding: 4px 16px; color: var(--color-text-dim); font: 400 12px var(--font-app); }
+.topic-send-note { width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); margin: 0 auto; padding: 4px 16px 6px; box-sizing: border-box; color: var(--color-text-dim); font: 400 12px/var(--leading-app) var(--font-app); text-align: center; }
 .topic-send-note[hidden] { display: none; }
 /* The page's one composer (the Inbox's, interaction.ts) and its draft lines, lent to the open
    topic: in flow under the conversation, in the conversation's column as in Chat. */

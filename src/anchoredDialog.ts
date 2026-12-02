@@ -9,7 +9,13 @@ import { tooltipVisible } from "./tooltip";
  *  closes it and focus goes back to anchor; a press on anchor itself only closes it. It is placed
  *  once, so a resize closes it too (iPad drops a popover when the size changes). Closing takes the
  *  dialog out of the page, then calls closed. */
-export function showAnchoredDialog(dialog: HTMLDialogElement, anchor: HTMLElement, popover: boolean, closed: () => void) {
+export function showAnchoredDialog(
+  dialog: HTMLDialogElement,
+  anchor: HTMLElement,
+  popover: boolean,
+  closed: () => void,
+  options?: { focusFirst?: boolean },
+) {
   const resized = () => dialog.close();
   const escape = (event: KeyboardEvent) => {
     // A menu opened from inside the popover (or any handler ahead of us) takes the Escape first.
@@ -40,7 +46,9 @@ export function showAnchoredDialog(dialog: HTMLDialogElement, anchor: HTMLElemen
   if (!popover) { dialog.showModal(); return; }
   addEventListener("resize", resized); addEventListener("keydown", escape, true); addEventListener("pointerdown", outside, true);
   dialog.show();
-  const first = dialog.querySelector<HTMLElement>("button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])");
+  const first = options?.focusFirst === false
+    ? null
+    : dialog.querySelector<HTMLElement>("button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])");
   if (first) first.focus({ preventScroll: true });
   else { dialog.tabIndex = -1; dialog.focus({ preventScroll: true }); }
 }

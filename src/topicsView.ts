@@ -8,7 +8,7 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
-import { chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
+import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
 import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptPage, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, canFold, foldShortcutLabel, listedTopics, messageTooLong, searchTopics, seededTopics, statusDot, statusText, topicSections, topicsLayout, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
@@ -92,7 +92,7 @@ export interface TopicComposer {
  /** What the composer has to say (a send's note, a file's problem), under the topic. */
  note(text: string): void;
  /** A send's bubble at the topic's tail; it settles with the receipt, or goes (null). */
- stage(message: Outgoing): (state: Outgoing["state"] | null) => void;
+ stage(message: Outgoing): (state: Outgoing["state"] | null, until?: number) => void;
 }
 
 // Menus go through the native popup (Desk.gramMenu): its choice comes back as a gramMenu event.
@@ -859,7 +859,7 @@ class TopicChat {
   }
   this.messages.addEventListener("scroll", () => this.updateJump());
   this.messagesWrap.append(this.messages, this.jumpLatest);
-  this.root.append(header, this.notice, this.messagesWrap, this.note, this.actionNote, this.composerSlot, ...this.column.handles, this.column.readout);
+  this.root.append(header, this.notice, this.messagesWrap, this.composerSlot, this.note, this.actionNote, ...this.column.handles, this.column.readout);
   this.drawNote("send", notes.read("send"));
   this.drawNote("lifecycle", notes.read("lifecycle"));
   this.setTopic(topic);
@@ -946,12 +946,14 @@ class TopicChat {
 
  /** A send from the page's composer: its bubble at the topic's tail until the transcript shows it
   *  (reconcileOutgoing), and its settling: the receipt it ends with, or gone (refused). */
- private stage(message: Outgoing): (state: Outgoing["state"] | null) => void {
+ private stage(message: Outgoing): (state: Outgoing["state"] | null, until?: number) => void {
   this.outgoing = [...this.outgoing, message];
   this.followUntil = message.until;
   this.draw(true);
-  return state => {
-   this.outgoing = state ? this.outgoing.map(o => o.id === message.id ? { ...o, state } : o) : this.outgoing.filter(o => o.id !== message.id);
+  return (state, until) => {
+   const nextUntil = until ?? message.until;
+   this.outgoing = state ? this.outgoing.map(o => o.id === message.id ? { ...o, state, until: nextUntil } : o) : this.outgoing.filter(o => o.id !== message.id);
+   if (state === "submitted" || state === "unconfirmed") this.followUntil = Math.max(this.followUntil, nextUntil);
    if (this.disposed) return;
    this.draw(false);
    if (state) void this.load(false);
@@ -1004,7 +1006,9 @@ class TopicChat {
     measure();
     if (live.reset) this.setPaging(live.page.before, false);
     this.entries = live.entries; this.page = live.page;
-    this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now());
+    const working = !!this.page?.working;
+    this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
+    if (working && this.outgoing.length) this.followUntil = Math.max(this.followUntil, Date.now() + CHAT_SEND_FOLLOW_MS);
    }
    if (!older) {
     this.readFailed = false;
