@@ -1,7 +1,7 @@
 // The Topics view's decisions (src/topicsModel.ts), against herdrup #745: TopicsView.swift
 // (sections, pill, search), HerdrKit AgentTopics.swift (ordering) and ChatPreference.swift.
 import { expect, test } from "bun:test";
-import { canFold, foldKey, foldShortcutLabel, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, seededTopics, topicSendDelivery, topicsLayout, topicsShown, resolvedMode, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
+import { canFold, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, renameSavable, seededTopics, topicSendDelivery, topicsLayout, topicsShown, resolvedMode, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
 
 const topic = (id: string, over: Partial<TopicInfo> = {}): TopicInfo => ({
  topic_id: id, title: id, state: "idle", turns: 1, queued: 0, created_unix_ms: 0, last_activity_unix_ms: 0, ...over,
@@ -150,4 +150,15 @@ test("seed_too_large copy matches iOS and topics_disabled is non-retryable and r
  expect(topicsProblem("seed_too_large")).toBe("The earlier messages are too long to copy into a new topic. Try again, or start the topic without them.");
  expect(topicsNotOffered("topics_disabled")).toBe(true);
  expect(topicSendDelivery("topics_disabled")).toBe("refused");
+});
+
+test("New topic's draft: Start needs both fields, Esc asks once either holds text, its row and search use the title", () => {
+ expect([draftStartable("Q4", "Draft it"), draftStartable(" ", "Draft it"), draftStartable("Q4", "\n")]).toEqual([true, false, false]);
+ expect([draftHasContent("", " "), draftHasContent("Q4", ""), draftHasContent("", "Draft it")]).toEqual([false, true, true]);
+ expect([draftRowTitle("  "), draftRowTitle(" Q4 pack ")]).toEqual(["New topic", "Q4 pack"]);
+ expect([draftMatches("", ""), draftMatches("", "q4"), draftMatches("Q4 pack", " q4 "), draftMatches("Q4 pack", "beta")]).toEqual([true, false, true, false]);
+});
+
+test("Rename in the row saves only a changed, non-empty title", () => {
+ expect([renameSavable("Board pack", "Board pack"), renameSavable(" Board pack ", "Board pack"), renameSavable("  ", "Board pack"), renameSavable("Board pack 2", "Board pack")]).toEqual([false, false, false, true]);
 });

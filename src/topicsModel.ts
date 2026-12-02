@@ -144,6 +144,33 @@ export function messageTooLong(text: string): boolean {
  return new TextEncoder().encode(text).length > TOPIC_MESSAGE_BYTES;
 }
 
+/** New topic's draft (topics-new D, owner pick 2026-12-02): Start needs a title and a first message. */
+export function draftStartable(title: string, message: string): boolean {
+ return title.trim() !== "" && message.trim() !== "";
+}
+
+/** A draft holds something worth asking about before it is discarded: a title or a message. */
+export function draftHasContent(title: string, message: string): boolean {
+ return title.trim() !== "" || message.trim() !== "";
+}
+
+/** The draft's row in the list: its title as typed, "New topic" until there is one. */
+export function draftRowTitle(title: string): string {
+ return title.trim() || "New topic";
+}
+
+/** The draft's row shows under a search that its title holds (an untitled draft only without one). */
+export function draftMatches(title: string, query: string): boolean {
+ const q = query.trim().toLocaleLowerCase();
+ return q === "" || title.toLocaleLowerCase().includes(q);
+}
+
+/** Rename in the row: Save once the title changed and is not empty. */
+export function renameSavable(value: string, current: string): boolean {
+ const title = value.trim();
+ return title !== "" && title !== current;
+}
+
 /** The Topics view's order (AgentTopicList.ordered, desk_topics.go orderedTopics): open topics by
  *  last activity, newest first, then the closed ones the same way; rows without an id dropped. */
 export function orderedTopics(topics: readonly TopicInfo[]): TopicInfo[] {

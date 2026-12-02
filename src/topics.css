@@ -104,15 +104,83 @@
 .topic-chat[data-closed="true"] .topic-composer-slot > .chat-composer { opacity: 0.45; }
 
 dialog.subagent-sheet.topics-sheet { height: auto; max-height: calc(100vh - 32px); }
-.topics-sheet > header { justify-content: space-between; }
-.topics-sheet > header button { position: static; }
-.topics-sheet-body { display: flex; flex-direction: column; gap: 14px; padding: 0 16px 16px; }
-.topics-field { display: flex; flex-direction: column; gap: 6px; }
-.topics-field > span { color: var(--color-text-faint); font: 600 11px var(--font-app); letter-spacing: 1px; }
-.topics-sheet :is(input, textarea) { padding: 10px 12px; border: 1px solid var(--color-hairline); border-radius: 12px; background: var(--color-surface); color: var(--color-text); font: 400 16px var(--font-app); resize: vertical; }
-.topics-sheet-problem { margin: 0; color: var(--color-text-dim); font: 400 13px var(--font-app); }
-.topics-sheet-problem[hidden] { display: none; }
-.topics-sheet button:disabled { opacity: 0.45; }
+
+/* New topic drafted in the pane and Rename in the row (topics-new D "Draft in the pane", owner pick
+   2026-12-02): no sheet. Tokens only (herdrup design/STYLE.md). */
+.topics-key-hint { margin-right: auto; color: var(--color-text-faint); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); white-space: nowrap; }
+/* A narrow page is a phone's: no keyboard to name a shortcut for. */
+.topics-surface[data-layout="narrow"] .topics-key-hint { display: none; }
+.topic-draft { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.topic-draft-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  flex: none;
+  min-height: var(--size-top-bar);
+  box-sizing: border-box;
+  padding: var(--space-stack-small) var(--space-stack-small) var(--space-stack-small) var(--space-screen-inset);
+  border-bottom: var(--size-hairline) solid var(--color-hairline-quiet);
+}
+/* The title is the pane's heading, editable: a quiet hairline at rest so it reads as a field, the
+   full hairline under the pointer, the violet edge while it has the focus. */
+.agent-detail .topic-draft-head input.topic-draft-title {
+  flex: 1;
+  height: var(--size-control);
+  padding: 0 calc(var(--space-stack-medium) - var(--size-hairline));
+  border: var(--size-hairline) solid var(--color-hairline-quiet);
+  border-radius: var(--radius-tile);
+  background: none;
+  color: var(--color-text);
+  font: var(--text-card-title-weight) var(--text-card-title-size) var(--font-app);
+}
+.agent-detail .topic-draft-head input.topic-draft-title:hover { border-color: var(--color-hairline); }
+.agent-detail .topic-draft-head input.topic-draft-title:focus { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+/* Discard: the overlay close glyph (overlays.css) on an icon button. */
+.topic-draft-close svg { width: var(--size-icon); height: var(--size-icon); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.topic-draft-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--space-row-lead); }
+.topic-draft-empty { display: flex; flex-direction: column; gap: var(--space-stack-small); max-width: var(--size-sidebar-min); text-align: center; }
+.topic-draft-empty strong { color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-name-size) var(--font-app); }
+.topic-draft-empty p { margin: 0; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); line-height: var(--leading-app); }
+.topic-draft-foot { flex: none; display: flex; flex-direction: column; gap: var(--space-stack-medium); padding: 0 var(--space-screen-inset) var(--space-screen-inset); }
+/* The refusal (forms.css .form-field-error) above the composer; when it wraps, the dot stays on the
+   first line. */
+.topic-draft-problem { align-items: flex-start; padding-left: var(--space-stack-large); line-height: var(--leading-app); }
+.topic-draft-problem::before { margin-top: calc((1lh - var(--size-status-dot)) / 2); }
+/* The composer's card: a hairline at rest, the violet edge while the message has the focus. */
+.topic-draft-composer { border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); }
+.topic-draft-composer:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.agent-detail textarea.topic-draft-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: var(--space-stack-large) var(--space-stack-large) 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: var(--text-search-weight) var(--text-empty-size) var(--font-app);
+  line-height: var(--leading-app);
+  resize: none;
+  outline: none;
+}
+.agent-detail textarea.topic-draft-input::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
+.topic-draft-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-stack-medium); padding: var(--space-stack-medium) var(--space-stack-medium) var(--space-stack-medium) var(--space-stack-large); }
+/* Rename in the row: the row becomes its title's field with Save under it. */
+.agent-detail .topic-rename { display: flex; flex-direction: column; gap: var(--space-stack-small); padding: var(--space-stack-medium); border-radius: var(--radius-tile); background: var(--color-surface-raised); }
+.topic-rename-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-stack-medium); }
+.topic-rename-bar .topics-key-hint { padding-left: var(--space-stack-tight); }
+.agent-detail .topic-rename input.topic-rename-field {
+  flex: none;
+  height: var(--size-control);
+  padding: 0 var(--space-stack-large);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: var(--text-pill-name-weight) var(--text-pill-name-size) var(--font-app);
+}
+.agent-detail .topic-rename input.topic-rename-field:focus { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.agent-detail .topic-rename button { flex: none; height: var(--size-control); }
 
 /* About topics: neutral surfaces and a hairline only; the same text as a sheet or a popover. */
 .topics-sheet.topics-about > header { justify-content: center; }
