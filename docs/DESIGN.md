@@ -292,6 +292,9 @@ The Agents section's New agent action browses remote folders and installed
 harnesses, creates a pane, and starts the chosen agent. Its task is placed in the
 composer without sending it; press Send when ready. A blank folder retains the
 daemon's current folder. Creation stays on the host/session where the sheet opened.
+The account a harness last started under is remembered per machine (herdr account
+IDs are unique only within one machine); a failed account list holds Start until a
+retry lists the accounts or the default account is picked explicitly.
 Only a definitive busy response while the shell still owns the foreground group
 is retried, for at most two seconds. A definite start refusal closes the new empty
 pane; an uncertain start is not repeated or closed automatically.

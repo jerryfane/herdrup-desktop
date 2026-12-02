@@ -41,7 +41,21 @@ test("a kind starts only under its own accounts; the last one comes back while i
   expect(initialAccount(claude, "codex-default")).toBe("");
   expect(initialAccount(claude, null)).toBe("");
   expect(accountLabel(claude, "claude-work")).toBe("work");
-  expect(accountLabel(claude, "")).toBe("Default");
+  expect(accountLabel(claude, "")).toBe("Default account");
+});
+
+test("an account labelled Default isn't named as the harness's default, and accounts sharing a label show their IDs", () => {
+  const accounts: AccountInfo[] = [
+    { id: "claude-default", kind: "claude", label: "Default" },
+    { id: "claude-work", kind: "claude", label: "work" },
+    { id: "claude-work-2", kind: "claude", label: "Work" },
+    { id: "claude-da", kind: "claude", label: "default account" },
+  ];
+  expect(accountLabel(accounts, "")).toBe("Default account");
+  expect(accountLabel(accounts, "claude-default")).toBe("Default");
+  expect(accountLabel(accounts, "claude-work")).toBe("work (claude-work)");
+  expect(accountLabel(accounts, "claude-work-2")).toBe("Work (claude-work-2)");
+  expect(accountLabel(accounts, "claude-da")).toBe("default account (claude-da)");
 });
 
 test("the folder takes an absolute path or nothing, and walks up and down by name", () => {
@@ -72,17 +86,27 @@ test("Cmd+Enter starts on a Mac and Ctrl+Enter elsewhere, never mid-composition,
 
 test("a start remembers its kind and that kind's account; a store that throws forgets quietly", () => {
   const data = new Map<string, string>();
-  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
+  const store = () => ({ getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } });
   expect(lastKind(store)).toBeNull();
-  rememberStart(store, "claude", "claude-work");
-  rememberStart(store, "codex", "");
+  rememberStart(store, "dev@a:22", "claude", "claude-work");
+  rememberStart(store, "dev@a:22", "codex", "");
   expect(lastKind(store)).toBe("codex");
-  expect(lastAccount(store, "claude")).toBe("claude-work");
-  expect(lastAccount(store, "codex")).toBe("");
-  const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
-  expect(() => rememberStart(broken, "claude", "")).not.toThrow();
+  expect(lastAccount(store, "dev@a:22", "claude")).toBe("claude-work");
+  expect(lastAccount(store, "dev@a:22", "codex")).toBe("");
+  // Another machine's registry may hold a different "claude-work": nothing is remembered for it.
+  expect(lastAccount(store, "dev@b:22", "claude")).toBeNull();
+  // A machine ID holding the separator can't reach another machine's key.
+  rememberStart(store, "a/claude", "codex", "codex-x");
+  expect(lastAccount(store, "a", "claude/codex")).toBeNull();
+  const broken = () => ({ getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } });
+  expect(() => rememberStart(broken, "dev@a:22", "claude", "")).not.toThrow();
   expect(lastKind(broken)).toBeNull();
-  expect(lastAccount(broken, "claude")).toBeNull();
+  expect(lastAccount(broken, "dev@a:22", "claude")).toBeNull();
+  // A page denied storage throws on the localStorage getter itself.
+  const denied = (): Storage => { throw new DOMException("The operation is insecure.", "SecurityError"); };
+  expect(() => rememberStart(denied, "dev@a:22", "claude", "")).not.toThrow();
+  expect(lastKind(denied)).toBeNull();
+  expect(lastAccount(denied, "dev@a:22", "claude")).toBeNull();
 });
 
 test("the agent menu's tiles match the agent sheet's badges", () => {

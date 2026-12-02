@@ -39,16 +39,25 @@ export function initialKind(offered: readonly string[], last: string | null): st
 export function kindAccounts(accounts: readonly AccountInfo[], kind: string): AccountInfo[] {
   return accounts.filter(a => a.kind === kind);
 }
-
-/** The account a kind opens with: the last one it started under if it still exists, else ""
- *  (the harness's default credentials). */
+/** The account a kind opens with on a machine: the last one it started under there if it still
+ *  exists, else "" (the harness's default credentials). */
 export function initialAccount(accounts: readonly AccountInfo[], last: string | null): string {
   return last !== null && accounts.some(a => a.id === last) ? last : "";
 }
 
-/** The account chip's label: the account's own, or Default for the harness's credentials. */
+/** The harness's own credentials, as the account chip and list name them. */
+const DEFAULT_ACCOUNT = "Default account";
+
+/** The account chip's and item's name: the account's own label, with its ID when another of the
+ *  kind's accounts or the default account shares that label (so an account labelled "Default
+ *  account" isn't taken for the harness's credentials, and the plainer "Default" reads apart). */
 export function accountLabel(accounts: readonly AccountInfo[], id: string): string {
-  return accounts.find(a => a.id === id)?.label || (id === "" ? "Default" : id);
+  if (id === "") return DEFAULT_ACCOUNT;
+  const own = accounts.find(a => a.id === id);
+  if (!own?.label) return id;
+  const same = (label: string) => label.toLowerCase() === own.label.toLowerCase();
+  const twin = same(DEFAULT_ACCOUNT) || accounts.some(a => a.id !== id && same(a.label));
+  return twin ? `${own.label} (${id})` : own.label;
 }
 
 /** Why a typed folder can't be used, or "" when it can (empty: herdr's default folder). */
@@ -77,16 +86,21 @@ export function startShortcutLabel(mac: boolean): string {
 }
 
 const KIND_KEY = "newAgent.kind";
-const accountKey = (kind: string) => `newAgent.account.${kind}`;
+// Account IDs are unique only within one machine's registry (herdr makes them from labels), so
+// the account a kind last started under is kept per machine: another machine's "work" is never
+// picked for it. The machine ID can't hold a "/" once encoded.
+const accountKey = (machine: string, kind: string) => `newAgent.account.${encodeURIComponent(machine)}/${kind}`;
 type Store = Pick<Storage, "getItem" | "setItem">;
 
-/** The last kind started, and the account it last started under. */
-export function lastKind(store: Store): string | null {
-  try { return store.getItem(KIND_KEY); } catch { return null; }
+/** The page's storage is fetched inside each guard: a page denied it throws on the getter
+ *  itself (localStorage), and then the composer opens on the first kind and the default. */
+export function lastKind(store: () => Store): string | null {
+  try { return store().getItem(KIND_KEY); } catch { return null; }
 }
-export function lastAccount(store: Store, kind: string): string | null {
-  try { return store.getItem(accountKey(kind)); } catch { return null; }
+/** The account kind last started under on machine (a board's machineID). */
+export function lastAccount(store: () => Store, machine: string, kind: string): string | null {
+  try { return store().getItem(accountKey(machine, kind)); } catch { return null; }
 }
-export function rememberStart(store: Store, kind: string, account: string): void {
-  try { store.setItem(KIND_KEY, kind); store.setItem(accountKey(kind), account); } catch { /* the next one opens with the first kind */ }
+export function rememberStart(store: () => Store, machine: string, kind: string, account: string): void {
+  try { const s = store(); s.setItem(KIND_KEY, kind); s.setItem(accountKey(machine, kind), account); } catch { /* the next one opens with the first kind */ }
 }
