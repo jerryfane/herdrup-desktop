@@ -85,7 +85,7 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
   const status = el("p", "form-field-error"); status.hidden = true; status.setAttribute("role", "alert");
   const cancel = footerButton("Cancel", "secondary", () => back());
   const go = footerButton("", "primary");
-  cFoot.append(cancel, go); confirm.append(cTitle, cText, status, cFoot); dialog.append(confirm);
+  cFoot.append(cancel, go); confirm.append(cTitle, cText, status, cFoot); shell.panel.append(confirm);
   const labelled = (title: HTMLElement, desc: HTMLElement | null) => {
     dialog.setAttribute("aria-labelledby", title.id);
     if (desc) dialog.setAttribute("aria-describedby", desc.id); else dialog.removeAttribute("aria-describedby");

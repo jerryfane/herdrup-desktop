@@ -140,16 +140,18 @@ export async function showNewAgent(scope: Scope) {
     closePop(false);
     menu.classList.add("ui-menu", "new-agent-pop"); menu.setAttribute("role", role); menu.tabIndex = -1;
     menu.id = `new-agent-pop-${++popSerial}`;
-    modal.append(menu); pop = { menu, anchor }; typing = { typed: "", typedAt: 0 };
+    const panel = shell.panel;
+    panel.append(menu); pop = { menu, anchor }; typing = { typed: "", typedAt: 0 };
     anchor.setAttribute("aria-expanded", "true"); anchor.setAttribute("aria-controls", menu.id);
-    // Under the chip, in the dialog's padding box (create.css makes the dialog the list's
-    // containing block). Layout offsets, not client rects: the dialog's open animation scales it.
-    // The list stays inside the dialog's content edges: create.css caps its width to them.
-    const gap = tokenPx("--space-stack-small", 6), inset = parseFloat(getComputedStyle(modal).paddingLeft) || gap;
+    // Under the chip, in the panel's padding box: the panel (overlay.ts dialogPanel) is the list's
+    // containing block and its scroller. Layout offsets, not client rects: the panel's open
+    // animation scales it, and the list with it. The list stays inside the panel's content edges:
+    // create.css caps its width to them.
+    const gap = tokenPx("--space-stack-small", 6), inset = parseFloat(getComputedStyle(panel).paddingLeft) || gap;
     const top = anchor.offsetTop + anchor.offsetHeight + gap;
     menu.style.top = `${top}px`;
-    menu.style.maxHeight = `${modal.clientHeight + modal.scrollTop - top - gap}px`;
-    const left = Math.min(anchor.offsetLeft, modal.clientWidth - inset - menu.offsetWidth);
+    menu.style.maxHeight = `${panel.clientHeight + panel.scrollTop - top - gap}px`;
+    const left = Math.min(anchor.offsetLeft, panel.clientWidth - inset - menu.offsetWidth);
     menu.style.left = `${Math.max(inset, left)}px`;
     (initial ?? menu).focus({ preventScroll: true });
   }
