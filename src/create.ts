@@ -1,11 +1,19 @@
 import { Desk, events, type BoardUpdate } from "./mygo";
 import { selectInteraction } from "./interaction";
 import "./create.css";
+import { harnessTile } from "./agentActionsModel";
+import {
+  accountLabel, childFolder, folderProblem, initialAccount, initialKind, isStartShortcut, kindAccounts, kindName, lastAccount, lastKind,
+  offeredKinds, parentFolder, rememberStart, startShortcutLabel, type AccountInfo, type KindInfo,
+} from "./createModel";
 import { errorText } from "./errors";
+import { roveKey, tokenPx } from "./menu";
 import { motionMode, motionSeconds, SPEC } from "./motion";
-import { setBusy } from "./spinner";
+import { dialogShell } from "./overlay";
+import { setBusy, spinner } from "./spinner";
 
-type Scope = Pick<BoardUpdate, "machineID" | "session">;
+/** The board a creation belongs to, and the connected machine's name the New agent dialog shows. */
+type Scope = Pick<BoardUpdate, "machineID" | "session"> & { machine?: string };
 let active: { scope: Scope; close(): void } | null = null;
 const session = (value: string) => value === "default" ? "" : value;
 events.boardChanged.on(board => {
@@ -20,39 +28,279 @@ function button(text: string, action: () => void) {
   const node = el("button", "", text); node.type = "button"; node.onclick = action; return node;
 }
 
+// The composer's glyphs, stroked like overlay.ts CLOSE_GLYPH (create.css .new-agent-glyph).
+const ICONS = {
+  folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/>',
+  machine: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+};
+function icon(name: keyof typeof ICONS): SVGSVGElement {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg class="new-agent-glyph" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  return wrap.firstElementChild as SVGSVGElement;
+}
+/** The harness's identity tile, as the agent sheet draws it (agentActions.ts harnessBadge). */
+function kindTile(kind: string): HTMLSpanElement {
+  const { tint, glyph } = harnessTile(kind);
+  const tile = el("span", `new-agent-kind tint-${tint}`, glyph); tile.setAttribute("aria-hidden", "true");
+  return tile;
+}
+let popSerial = 0;
+
+/** New agent, a composer like the chat's: where it starts (machine and folder) above, the agent,
+ *  its account and the task in one box, Start at its foot. The folder, agent and account are
+ *  chips that open lists inside the dialog (a modal dialog's page is inert, so menu.ts's menus
+ *  in the page can't serve it). */
 export async function showNewAgent(scope: Scope) {
   active?.close();
   const token = crypto.randomUUID();
-  let disposed = false, busy = false, ready = false, attempted = false, directoryGeneration = 0;
-  const modal = el("dialog", "settings-sheet new-agent-sheet");
-  modal.setAttribute("aria-labelledby", "new-agent-title");
-  const header = el("header", "settings-sheet-header"), title = el("h2", "", "New agent"); title.id = "new-agent-title";
-  const cancel = button("Cancel", () => { if (!busy) modal.close(); }); header.append(title, cancel);
-  const form = el("form", "new-agent-form"), status = el("p", "new-agent-status"); status.setAttribute("role", "status"); status.hidden = true;
-  const folder = el("input"); folder.type = "text"; folder.placeholder = "Current remote folder"; folder.autocomplete = "off"; folder.spellcheck = false;
-  const kind = el("select");
-  const task = el("textarea"); task.rows = 5; task.placeholder = "What should the agent do?";
-  const start = el("button", "new-agent-start button-filled button-large"); start.type = "submit";
-  const startLabel = el("span", "new-agent-start-label", "Start agent");
-  start.append(startLabel);
-  const fields = [folder, kind, task];
-  function field(label: string, control: HTMLElement) { const wrapper = el("label", "new-agent-field"); wrapper.append(el("span", "new-agent-label", label), control); return wrapper; }
-  function error(reason: unknown) { status.textContent = String(reason); status.hidden = false; }
+  const machine = scope.machine?.trim() ?? "";
+  const mac = navigator.platform.startsWith("Mac");
+  const life = new AbortController();
+  let disposed = false, busy = false, ready = false, failed = false, attempted = false, directoryGeneration = 0;
+  let offered: string[] = [], accounts: AccountInfo[] = [], kind = "", account = "", folder = "", problem = "";
+  const shell = dialogShell({ kind: "dialog", title: "New agent", cls: "new-agent-dialog" });
+  const modal = shell.dialog;
+  const closeX = modal.querySelector<HTMLButtonElement>(".dialog-close")!;
+  const chip = (cls = "") => {
+    const node = el("button", `button-plain button-compact new-agent-chip ${cls}`.trim()); node.type = "button";
+    node.setAttribute("aria-haspopup", "menu"); node.setAttribute("aria-expanded", "false");
+    return node;
+  };
+  const context = el("div", "new-agent-context");
+  if (machine) {
+    const where = el("p", "new-agent-machine"); where.append(icon("machine"), el("span", "new-agent-mono", machine));
+    context.append(where, el("span", "new-agent-sep", "/"));
+  }
+  const folderChip = chip(); folderChip.setAttribute("aria-haspopup", "dialog");
+  context.append(folderChip);
+  const agentChip = chip(), accountChip = chip();
+  const chips = el("div", "new-agent-chips"); chips.append(agentChip, accountChip);
+  const task = el("textarea"); task.rows = 5; task.placeholder = "What should the agent do?"; task.setAttribute("aria-label", "Task");
+  const start = el("button", "button-filled"); start.type = "button";
+  const startLabel = el("span", "", "Start agent"); start.append(startLabel);
+  const foot = el("div", "new-agent-composer-foot"); foot.append(el("span", "new-agent-keys", startShortcutLabel(mac)), start);
+  const composer = el("div", "new-agent-composer"); composer.append(chips, task, foot);
+  const note = el("p"); note.setAttribute("role", "status");
+  shell.add(context, composer, note);
+  shell.footer.remove();
+
+  /** The chips' faces: the folder (or the machine's current one), the agent, its account. */
+  function renderChips() {
+    folderChip.replaceChildren(icon("folder"), el("span", folder ? "new-agent-mono" : "new-agent-dim", folder || "Current folder"), icon("down"));
+    folderChip.setAttribute("aria-label", `Folder: ${folder || "current folder"}`);
+    if (ready && kind) agentChip.replaceChildren(kindTile(kind), el("span", "", kindName(kind)), icon("down"));
+    else if (!ready && !failed) agentChip.replaceChildren(spinner(), el("span", "", "Loading…"), icon("down"));
+    else agentChip.replaceChildren(el("span", "", ready ? "No agent installed" : "Agent"), icon("down"));
+    agentChip.setAttribute("aria-label", `Agent: ${kind ? kindName(kind) : ready ? "none installed" : "loading"}`);
+    const own = kindAccounts(accounts, kind), label = accountLabel(own, account);
+    accountChip.hidden = !ready || own.length === 0;
+    accountChip.replaceChildren(icon("person"), el("span", account ? "new-agent-mono" : "", label), icon("down"));
+    accountChip.setAttribute("aria-label", `Account: ${label}`);
+  }
+  function renderNote() {
+    note.className = problem ? "form-field-error" : "new-agent-note";
+    // An error is announced at once; the progress and hints politely.
+    note.setAttribute("role", problem ? "alert" : "status");
+    if (problem) note.textContent = problem;
+    else if (busy) note.replaceChildren("Starting ", kindName(kind), ...(folder ? [" in ", el("span", "new-agent-mono", folder)] : [" in the current folder"]), "…");
+    else if (!ready) note.textContent = `Connecting to ${machine || "the machine"}…`;
+    else if (!offered.length) note.textContent = `No agent is installed on ${machine || "this machine"}. Install one there, then open New agent again.`;
+    else if (!task.value.trim()) note.textContent = "Write a task to start.";
+    else note.textContent = "The task waits in the composer until you send it.";
+  }
   function update() {
-    const path = folder.value.trim(), valid = !path || path.startsWith("/");
-    folder.setCustomValidity(valid ? "" : "Use an absolute path on the remote machine, or leave this empty.");
-    start.disabled = !ready || busy || attempted || !valid || !task.value.trim() || !kind.value;
-    cancel.disabled = busy;
-    for (const field of fields) field.disabled = busy;
-    browse.disabled = busy || !ready;
+    folderChip.disabled = busy || !ready;
+    agentChip.disabled = busy || !ready || !offered.length;
+    accountChip.disabled = busy; task.disabled = busy; closeX.disabled = busy;
+    composer.classList.toggle("busy", busy);
+    // A busy Start keeps the focus (setBusy); it is disabled only while it can't start.
+    start.disabled = !busy && (!ready || attempted || !kind || !task.value.trim());
     startLabel.textContent = busy ? "Starting…" : "Start agent";
     setBusy(start, busy);
+    renderNote();
   }
-  const browse = button("Browse…", () => { void browseDirectory(folder.value.trim() || "", "down"); });
-  const folderControl = el("div", "new-agent-folder"); folderControl.append(folder, browse);
-  form.append(field("Folder", folderControl), field("Agent", kind), field("Task", task), el("p", "new-agent-hint", "The task will be ready in the composer. Send it when the agent is ready."), status, start);
-  modal.append(header, form);
-  let browser: HTMLElement | null = null;
+
+  // ---- The chips' lists: inside the dialog, under their chip ----
+  let pop: { menu: HTMLElement; anchor: HTMLButtonElement } | null = null;
+  let typing = { typed: "", typedAt: 0 };
+  let escaped = false;
+  const listItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>(".ui-menu-item:not(:disabled)")];
+  function closePop(refocus: boolean) {
+    if (!pop) return;
+    const { menu, anchor } = pop; pop = null; directoryGeneration++;
+    anchor.setAttribute("aria-expanded", "false"); anchor.removeAttribute("aria-controls");
+    menu.remove();
+    if (refocus && !anchor.disabled) anchor.focus();
+  }
+  function openPop(anchor: HTMLButtonElement, menu: HTMLElement, role: "menu" | "dialog", initial: HTMLElement | null) {
+    closePop(false);
+    menu.classList.add("ui-menu", "new-agent-pop"); menu.setAttribute("role", role); menu.tabIndex = -1;
+    menu.id = `new-agent-pop-${++popSerial}`;
+    modal.append(menu); pop = { menu, anchor }; typing = { typed: "", typedAt: 0 };
+    anchor.setAttribute("aria-expanded", "true"); anchor.setAttribute("aria-controls", menu.id);
+    // Under the chip, in the dialog's padding box (create.css makes the dialog the list's
+    // containing block). Layout offsets, not client rects: the dialog's open animation scales it.
+    // The list stays inside the dialog's content edges: create.css caps its width to them.
+    const gap = tokenPx("--space-stack-small", 6), inset = parseFloat(getComputedStyle(modal).paddingLeft) || gap;
+    const top = anchor.offsetTop + anchor.offsetHeight + gap;
+    menu.style.top = `${top}px`;
+    menu.style.maxHeight = `${modal.clientHeight + modal.scrollTop - top - gap}px`;
+    const left = Math.min(anchor.offsetLeft, modal.clientWidth - inset - menu.offsetWidth);
+    menu.style.left = `${Math.max(inset, left)}px`;
+    (initial ?? menu).focus({ preventScroll: true });
+  }
+  function menuItem(kids: (Node | string)[], label: string, checked: boolean | null, choose: (event: MouseEvent) => void, tag = "") {
+    const item = el("button", "ui-menu-item"); item.type = "button"; item.tabIndex = -1; item.dataset.label = label;
+    item.setAttribute("role", checked === null ? "menuitem" : "menuitemradio");
+    item.append(...kids);
+    if (tag) item.append(el("span", "new-agent-tag", tag));
+    if (checked !== null) {
+      item.setAttribute("aria-checked", String(checked));
+      const check = el("span", "ui-menu-check", checked ? "✓" : ""); check.setAttribute("aria-hidden", "true");
+      item.append(check);
+    }
+    item.onclick = choose;
+    return item;
+  }
+  /** From the keyboard a list opens on its chosen item (or its first); from the pointer on itself. */
+  const firstChoice = (menu: HTMLElement, keyboard: boolean) =>
+    keyboard ? menu.querySelector<HTMLButtonElement>(".ui-menu-item[aria-checked=true]") ?? listItems(menu)[0] ?? null : null;
+  function chooseKind(next: string) {
+    kind = next;
+    account = initialAccount(kindAccounts(accounts, kind), lastAccount(localStorage, kind));
+    renderChips(); update();
+  }
+  function agentMenu(keyboard: boolean) {
+    const menu = el("div"); menu.setAttribute("aria-label", "Agent");
+    for (const k of offered) {
+      menu.append(menuItem([kindTile(k), el("span", "ui-menu-text", kindName(k))], kindName(k), k === kind, () => { chooseKind(k); closePop(true); }));
+    }
+    openPop(agentChip, menu, "menu", firstChoice(menu, keyboard));
+  }
+  function accountMenu(keyboard: boolean) {
+    const menu = el("div"); menu.setAttribute("aria-label", "Account");
+    const pick = (id: string) => () => { account = id; renderChips(); closePop(true); };
+    menu.append(menuItem([el("span", "ui-menu-text", "Default")], "Default", account === "", pick("")));
+    for (const a of kindAccounts(accounts, kind)) {
+      menu.append(menuItem([el("span", "ui-menu-text new-agent-mono", a.label)], a.label, account === a.id, pick(a.id), a.active === false ? "Exhausted" : ""));
+    }
+    openPop(accountChip, menu, "menu", firstChoice(menu, keyboard));
+  }
+  /** The folder list: Up, the path (typed and Enter lists it), Use; then the subfolders. */
+  function folderMenu(keyboard: boolean) {
+    const menu = el("div"); menu.setAttribute("aria-label", "Folder");
+    const up = el("button", "icon-button"); up.type = "button"; up.setAttribute("aria-label", "Up one folder"); up.append(icon("up"));
+    const path = el("input", "new-agent-path"); path.type = "text"; path.spellcheck = false; path.autocomplete = "off";
+    path.placeholder = "Absolute path"; path.setAttribute("aria-label", "Folder path");
+    const use = el("button", "button-text button-compact", "Use"); use.type = "button";
+    const head = el("div", "new-agent-pop-head"); head.append(up, path, use);
+    const body = el("div", "new-agent-menu-scroll");
+    menu.append(head, el("hr"), body);
+    let listed = "";
+    const say = (cls: string, text: string) => {
+      const line = el("p", cls, text); line.setAttribute("role", cls === "form-field-error" ? "alert" : "status");
+      body.replaceChildren(line);
+    };
+    async function browse(target: string, dir: "down" | "up" | "none", focusFirst: boolean) {
+      const at = ++directoryGeneration;
+      listed = ""; path.value = target; up.disabled = true;
+      // The focused subfolder goes: the list keeps the focus.
+      if (body.contains(document.activeElement)) menu.focus({ preventScroll: true });
+      say("new-agent-pop-note", "Loading folders…");
+      try {
+        const listing = JSON.parse(await Desk.creationDirectory(token, target)) as { path: string; entries: { name: string; is_dir: boolean }[] };
+        if (disposed || at !== directoryGeneration) return;
+        listed = listing.path; path.value = listing.path; up.disabled = listing.path === "/";
+        use.setAttribute("aria-label", `Use ${listing.path}`);
+        body.replaceChildren(...listing.entries.filter(entry => entry.is_dir).map(entry =>
+          menuItem([icon("folder"), el("span", "ui-menu-text new-agent-mono", entry.name), icon("right")], entry.name, null,
+            event => { void browse(childFolder(listing.path, entry.name), "down", event.detail === 0); })));
+        if (!body.childElementCount) say("new-agent-pop-note", "No subfolders.");
+        animateSlide(body, dir);
+        if (focusFirst) (listItems(body)[0] ?? path).focus({ preventScroll: true });
+      } catch (reason) {
+        if (disposed || at !== directoryGeneration) return;
+        up.disabled = !target.startsWith("/") || target === "/";
+        say("form-field-error", errorText(reason));
+      }
+    }
+    up.onclick = event => { void browse(parentFolder(listed || path.value.trim()), "up", event.detail === 0); };
+    path.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      const wanted = path.value.trim(), why = folderProblem(wanted);
+      if (why) say("form-field-error", why); else void browse(wanted, "none", false);
+    });
+    use.onclick = () => {
+      const wanted = path.value.trim(), why = folderProblem(wanted);
+      if (why) { say("form-field-error", why); return; }
+      folder = wanted; closePop(true); renderChips(); update();
+    };
+    openPop(folderChip, menu, "dialog", keyboard ? path : null);
+    void browse(folder, "none", false);
+  }
+  for (const [anchor, open] of [[folderChip, folderMenu], [agentChip, agentMenu], [accountChip, accountMenu]] as const) {
+    anchor.addEventListener("click", event => { if (pop?.anchor === anchor) closePop(true); else open(event.detail === 0); });
+    anchor.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault(); if (pop?.anchor !== anchor) open(true);
+    });
+  }
+  // Registered before the shell shows, so they run before openModal's own (Tab trap, scrim).
+  modal.addEventListener("keydown", event => {
+    if (!pop || !(event.target instanceof HTMLElement) || !pop.menu.contains(event.target)) return;
+    const { menu } = pop, target = event.target;
+    if (event.key === "Escape") {
+      // Closes the list only: the dialog's cancel that follows is swallowed.
+      event.preventDefault(); event.stopImmediatePropagation();
+      escaped = true; setTimeout(() => { escaped = false; });
+      closePop(true); return;
+    }
+    if (event.key === "Tab") {
+      event.stopImmediatePropagation();
+      const stops = [...menu.querySelectorAll<HTMLElement>("button:not(:disabled), input")].filter(node => node.tabIndex >= 0);
+      const at = stops.indexOf(target), next = at + (event.shiftKey ? -1 : 1);
+      if (at < 0 || next < 0 || next >= stops.length) { event.preventDefault(); closePop(true); }
+      return;
+    }
+    if (target instanceof HTMLInputElement) {
+      const first = listItems(menu)[0];
+      if (event.key === "ArrowDown" && first) { event.preventDefault(); first.focus(); }
+      return;
+    }
+    const items = listItems(menu), current = items.find(item => item === target) ?? null;
+    const next = roveKey(items, current, event, typing);
+    if (next) { event.preventDefault(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
+  });
+  // The highlight follows the focus, and the pointer moves the focus (menu.ts's model).
+  modal.addEventListener("focusin", event => {
+    if (event.target instanceof HTMLElement && event.target.classList.contains("ui-menu-item")) event.target.setAttribute("data-highlighted", "");
+  });
+  modal.addEventListener("focusout", event => {
+    if (event.target instanceof HTMLElement && event.target.classList.contains("ui-menu-item")) event.target.removeAttribute("data-highlighted");
+    const to = event.relatedTarget;
+    if (pop && to instanceof Node && !pop.menu.contains(to) && to !== pop.anchor) closePop(false);
+  });
+  modal.addEventListener("pointermove", event => {
+    const item = event.target instanceof Element ? event.target.closest<HTMLButtonElement>(".new-agent-pop .ui-menu-item:not(:disabled)") : null;
+    if (item && document.activeElement !== item) item.focus({ preventScroll: true });
+  });
+  modal.addEventListener("pointerout", event => {
+    const item = event.target instanceof Element ? event.target.closest(".new-agent-pop .ui-menu-item") : null;
+    if (pop && item && !(event.relatedTarget instanceof Node && item.contains(event.relatedTarget)) && document.activeElement === item) pop.menu.focus({ preventScroll: true });
+  });
+  modal.addEventListener("pointerdown", event => {
+    // A press on the scrim doesn't close the dialog while the agent starts.
+    if (busy && event.target === modal) { event.stopImmediatePropagation(); return; }
+    if (pop && event.target instanceof Node && !pop.menu.contains(event.target) && !pop.anchor.contains(event.target)) closePop(false);
+  });
+  modal.addEventListener("click", event => { if (busy && event.target === modal) event.stopImmediatePropagation(); });
+  addEventListener("resize", () => closePop(false), { signal: life.signal });
+
   function animateSlide(target: HTMLElement, dir: "down" | "up" | "none") {
     if (dir === "none") return;
     const mode = motionMode();
@@ -67,73 +315,52 @@ export async function showNewAgent(scope: Scope) {
       { duration: Math.round((motionSeconds("quick") || 0.18) * 1000), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     );
   }
-  function leaveBrowser() {
-    directoryGeneration++; browser?.remove(); browser = null; form.hidden = false;
-    animateSlide(form, "up");
-    folder.focus();
-  }
-  async function browseDirectory(path: string, dir: "down" | "up" | "none" = "none") {
-    const at = ++directoryGeneration;
-    if (!browser) { browser = el("section", "new-agent-browser"); modal.append(browser); form.hidden = true; }
-    const page = browser; page.replaceChildren(el("p", "new-agent-hint", "Loading folders…"));
+
+  async function submit() {
+    if (busy || start.disabled) return;
+    closePop(false);
+    busy = true; problem = "";
+    start.focus(); update();
     try {
-      const listing = JSON.parse(await Desk.creationDirectory(token, path)) as { path: string; entries: { name: string; is_dir: boolean }[] };
-      if (disposed || at !== directoryGeneration || page !== browser) return;
-      const toolbar = el("div", "new-agent-folder-actions");
-      const parent = listing.path.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
-      const up = button("Up", () => { void browseDirectory(parent, "up"); }); up.disabled = listing.path === "/";
-      toolbar.append(button("Back", leaveBrowser), up, button("Use this folder", () => { folder.value = listing.path; leaveBrowser(); update(); }));
-      const heading = el("p", "new-agent-path", listing.path), list = el("div", "new-agent-directories");
-      for (const entry of listing.entries.filter(entry => entry.is_dir)) {
-        list.append(button(entry.name, () => { void browseDirectory(`${listing.path.replace(/\/+$/, "")}/${entry.name}`, "down"); }));
-      }
-      if (!list.childElementCount) list.append(el("p", "new-agent-hint", "No subfolders."));
-      page.replaceChildren(toolbar, heading, list);
-      animateSlide(list, dir);
-      toolbar.querySelector<HTMLButtonElement>("button")!.focus();
-    } catch (reason) {
-      if (disposed || at !== directoryGeneration || page !== browser) return;
-      page.replaceChildren(button("Back to manual path entry", leaveBrowser), el("p", "new-agent-status", String(reason)));
-    }
+      const draft = task.value.trim();
+      const result = await Desk.createAgent(token, folder, kind, account);
+      if (disposed) return;
+      if (result.phase !== "started") { attempted = result.phase === "uncertain"; problem = result.message; return; }
+      attempted = true;
+      rememberStart(localStorage, kind, account);
+      await selectInteraction({ machineID: scope.machineID, session: session(scope.session), paneID: result.paneID }, draft);
+      if (!disposed) { document.getElementById("select")!.hidden = true; modal.close(); }
+    } catch (reason) { if (!disposed) problem = errorText(reason); }
+    finally { if (!disposed) { busy = false; update(); } }
   }
-  form.addEventListener("input", update);
-  form.addEventListener("submit", event => {
-    event.preventDefault(); if (start.disabled) return;
-    busy = true; status.hidden = true; update();
-    void (async () => {
-      try {
-        const draft = task.value.trim();
-        const result = await Desk.createAgent(token, folder.value, kind.value);
-        if (disposed) return;
-        if (result.phase !== "started") {
-          attempted = result.phase === "uncertain"; error(result.message); return;
-        }
-        attempted = true;
-        await selectInteraction({ machineID: scope.machineID, session: session(scope.session), paneID: result.paneID }, draft);
-        if (!disposed) { document.getElementById("select")!.hidden = true; modal.close(); }
-      } catch (reason) { if (!disposed) error(reason); }
-      finally { if (!disposed) { busy = false; update(); } }
-    })();
-  });
-  modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  start.addEventListener("click", () => { void submit(); });
+  task.addEventListener("input", update);
+  task.addEventListener("keydown", event => { if (isStartShortcut(event, mac)) { event.preventDefault(); void submit(); } });
+  modal.addEventListener("cancel", event => { if (busy || escaped) event.preventDefault(); });
   const owner = { scope, close: () => { if (!disposed) modal.close(); } };
   active = owner;
   modal.addEventListener("close", () => {
-    disposed = true; directoryGeneration++;
+    disposed = true; directoryGeneration++; life.abort();
     if (active === owner) active = null;
     modal.remove(); void Desk.closeCreation(token).catch(console.error);
   }, { once: true });
-  document.body.append(modal); modal.showModal(); update();
+  renderChips(); update();
+  shell.show({ initial: task });
   try {
     await Desk.openCreation(scope.machineID, scope.session, token);
     if (disposed) { await Desk.closeCreation(token); return; }
-    const kinds = JSON.parse(await Desk.creationKinds(token)) as { kind: string; installed: boolean }[];
+    // No accounts (an older host, a list that fails) only hides the account chip.
+    const [kinds, listed] = await Promise.all([
+      Desk.creationKinds(token).then(text => JSON.parse(text) as KindInfo[]),
+      Desk.creationAccounts(token)
+        .then(text => (JSON.parse(text) as { accounts?: AccountInfo[] }).accounts ?? [])
+        .catch(() => [] as AccountInfo[]),
+    ]);
     if (disposed) return;
-    const available = kinds.filter(item => item.installed).map(item => item.kind);
-    for (const value of available.length ? available : ["claude", "codex", "gemini"]) { const option = el("option", "", value); option.value = value; kind.append(option); }
-    kind.value = available.includes("claude") || !available.length ? "claude" : available[0]!;
-    ready = true; update(); task.focus();
-  } catch (reason) { if (!disposed) { error(reason); update(); } }
+    offered = offeredKinds(kinds); accounts = listed;
+    ready = true;
+    chooseKind(initialKind(offered, lastKind(localStorage)));
+  } catch (reason) { if (!disposed) { failed = true; problem = errorText(reason); renderChips(); update(); } }
 }
 
 export async function showNewTerminal(scope: Scope, changed: () => Promise<void>) {

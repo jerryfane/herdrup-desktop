@@ -124,6 +124,15 @@ export function harnessDisplayName(harness: string): string {
   return harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : harness === "omp" ? "Oh My Pi" : harness;
 }
 
+/** harnessBadge's identity tile (agentActions.ts): the avatar tint (style.css .tint-N) and the
+ *  glyph a harness is drawn with; another harness gets tint 0 and its first letter. */
+export function harnessTile(harness: string): { tint: number; glyph: string } {
+  if (harness.includes("claude")) return { tint: 1, glyph: "\u2731" };
+  if (harness.includes("codex")) return { tint: 2, glyph: "C" };
+  if (harness.includes("gemini")) return { tint: 3, glyph: "\u2726" };
+  return { tint: 0, glyph: harness.trim().charAt(0).toUpperCase() || "?" };
+}
+
 /** AgentSessionTransferPhase (Wire.swift 165-211): isTerminal stops polling
  * (an unknown phase too); isConclusive makes a new transfer safe to start. */
 export const KNOWN_TRANSFER_PHASES = ["preparing", "ready", "verifying_cutover", "launching_target", "awaiting_target",

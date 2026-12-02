@@ -2109,8 +2109,13 @@ export const Desk = {
   connectGuest(id: string): Promise<void> {
     return call("Desk.ConnectGuest", id);
   },
-  createAgent(token: string, folder: string, kind: string): Promise<AgentCreationResult> {
-    return call("Desk.CreateAgent", token, folder, kind);
+  /**
+   * CreateAgent starts kind in a new pane at folder (empty: herdr's default).
+   * A non-empty account names the credential account of that kind to start
+   * under; empty keeps the harness default.
+   */
+  createAgent(token: string, folder: string, kind: string, account: string): Promise<AgentCreationResult> {
+    return call("Desk.CreateAgent", token, folder, kind, account);
   },
   /**
    * CreateGuestInvite follows the same session lifetime as terminal/chat writes.
@@ -2124,6 +2129,14 @@ export const Desk = {
   },
   createTerminal(token: string): Promise<TerminalCreationResult> {
     return call("Desk.CreateTerminal", token);
+  },
+  /**
+   * CreationAccounts lists the credential accounts an agent can start under.
+   * A host without accounts.list offers none, so the dialog starts every kind
+   * with its default credentials.
+   */
+  creationAccounts(token: string): Promise<string> {
+    return call("Desk.CreationAccounts", token);
   },
   creationDirectory(token: string, folder: string): Promise<string> {
     return call("Desk.CreationDirectory", token, folder);

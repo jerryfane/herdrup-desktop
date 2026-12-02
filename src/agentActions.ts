@@ -8,7 +8,7 @@
 import { Desk, events, type AgentAction, type AvatarChoice, type Row } from "./mygo";
 import { avatarFace, MASCOTS, mascotName, mascotURL } from "./avatars";
 import {
-  agentFrom, AVATAR_PIXEL_SIZE, clampZoom, CROP_VIEWPORT, dragOffset, encodeWithinLimit, existingTransfer, harnessDisplayName,
+  agentFrom, AVATAR_PIXEL_SIZE, clampZoom, CROP_VIEWPORT, dragOffset, encodeWithinLimit, existingTransfer, harnessDisplayName, harnessTile,
   confirmedStep, integralCropRect, renameField, sheetFailure, SheetStaleError, stopArchiveConfirm, topicsSwitch, transferPhaseIsConclusive, transferPhaseIsTerminal, transferSheetOpening, workingSize,
   type TransferAgent, type TransferInfo,
 } from "./agentActionsModel";
@@ -484,8 +484,7 @@ async function switchHarness(action: AgentAction) {
   // harnessBadge (129-147): the harness's identity tile and its name.
   const harnessBadge = (harness: string) => {
     const badge = el("span", "agent-harness");
-    const tint = harness.includes("claude") ? 1 : harness.includes("codex") ? 2 : harness.includes("gemini") ? 3 : 0;
-    const glyph = harness.includes("claude") ? "\u2731" : harness.includes("codex") ? "C" : harness.includes("gemini") ? "\u2726" : harness.trim().charAt(0).toUpperCase() || "?";
+    const { tint, glyph } = harnessTile(harness);
     badge.append(el("span", `glyph tint-${tint}`, glyph), harnessDisplayName(harness));
     return badge;
   };

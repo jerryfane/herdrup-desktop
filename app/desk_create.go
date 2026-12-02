@@ -95,6 +95,24 @@ func (d *Desk) CreationKinds(ctx context.Context, token string) (string, error) 
 	return string(data), err
 }
 
+// CreationAccounts lists the credential accounts an agent can start under.
+// A host without accounts.list offers none, so the dialog starts every kind
+// with its default credentials.
+func (d *Desk) CreationAccounts(ctx context.Context, token string) (string, error) {
+	v, err := d.creationView(token)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := viewRequest(ctx, v.ctx)
+	defer cancel()
+	result, err := v.client.AccountsList(ctx)
+	var old *engine.ErrUnsupported
+	if errors.As(err, &old) {
+		return `{"accounts":[]}`, nil
+	}
+	return accountJSON(result, err)
+}
+
 func (d *Desk) CreationDirectory(ctx context.Context, token, folder string) (string, error) {
 	v, err := d.creationView(token)
 	if err != nil {
@@ -114,7 +132,10 @@ func (d *Desk) CreationDirectory(ctx context.Context, token, folder string) (str
 	return string(data), err
 }
 
-func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind string) (AgentCreationResult, error) {
+// CreateAgent starts kind in a new pane at folder (empty: herdr's default).
+// A non-empty account names the credential account of that kind to start
+// under; empty keeps the harness default.
+func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account string) (AgentCreationResult, error) {
 	v, err := d.creationView(token)
 	if err != nil {
 		return AgentCreationResult{}, err
@@ -129,7 +150,7 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind string) (Age
 	if v.used {
 		return AgentCreationResult{}, errors.New("this creation already started or has an uncertain result; inspect the board before creating another agent")
 	}
-	folder, kind = strings.TrimSpace(folder), strings.TrimSpace(kind)
+	folder, kind, account = strings.TrimSpace(folder), strings.TrimSpace(kind), strings.TrimSpace(account)
 	if kind == "" || (folder != "" && !strings.HasPrefix(folder, "/")) {
 		return AgentCreationResult{}, errors.New("choose an agent kind and an absolute folder path, or leave the folder empty")
 	}
@@ -160,7 +181,11 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind string) (Age
 	if err := ctx.Err(); err != nil {
 		return cleanupCreatedPane(v, pane.PaneID, err), nil
 	}
-	agent, startErr := v.client.StartAgentWhenShellReady(ctx, name, kind, pane.PaneID)
+	start := herdrapi.AgentStartParams{Name: name, Kind: kind, PaneID: pane.PaneID}
+	if account != "" {
+		start.Account = &account
+	}
+	agent, startErr := v.client.StartAgentWhenShellReady(ctx, start)
 	if startErr != nil {
 		var refused *bridge.APIError
 		var unsupported *engine.ErrUnsupported

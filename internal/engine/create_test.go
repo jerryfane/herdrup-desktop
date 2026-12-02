@@ -10,6 +10,7 @@ import (
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 func TestAgentStartWaitsOnlyForInitializingShell(t *testing.T) {
@@ -38,7 +39,7 @@ func TestAgentStartWaitsOnlyForInitializingShell(t *testing.T) {
 			}, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			agent, err := client.StartAgentWhenShellReady(ctx, "worker", "claude", "new-pane")
+			agent, err := client.StartAgentWhenShellReady(ctx, herdrapi.AgentStartParams{Name: "worker", Kind: "claude", PaneID: "new-pane"})
 			if owned {
 				if err != nil || agent.PaneID != "new-pane" || starts.Load() != 2 {
 					t.Fatalf("shell readiness: %+v %v starts=%d", agent, err, starts.Load())
@@ -71,7 +72,7 @@ func TestAgentStartRechecksForegroundBeforeRetry(t *testing.T) {
 	}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, err := client.StartAgentWhenShellReady(ctx, "worker", "claude", "new-pane")
+	_, err := client.StartAgentWhenShellReady(ctx, herdrapi.AgentStartParams{Name: "worker", Kind: "claude", PaneID: "new-pane"})
 	var busy *bridge.APIError
 	if !errors.As(err, &busy) || busy.Code != "agent_pane_busy" || starts.Load() != 1 || checks.Load() != 2 {
 		t.Fatalf("ownership change not respected: %v starts=%d checks=%d", err, starts.Load(), checks.Load())
