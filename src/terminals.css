@@ -5,9 +5,12 @@
 .saved-terminal-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--color-text); }
 .saved-terminal-kind { color:var(--color-text-faint); }
 .saved-terminal-row button { flex:none; color:var(--color-text-dim); background:transparent; border:0; font-size:22px; cursor:pointer; }
-.new-terminal-sheet, .terminal-manage-sheet { width:min(480px, calc(100vw - 32px)); color:var(--color-text); }
-.terminal-manage-actions, .terminal-confirmation { display:flex; flex-wrap:wrap; gap:12px; margin-top:16px; }
-.terminal-manage-actions[hidden], .terminal-confirmation[hidden] { display:none; }
-.terminal-confirmation p { flex-basis:100%; }
-.terminal-label-input { box-sizing:border-box; width:100%; padding:12px; color:var(--color-text); background:var(--color-surface); border:1px solid var(--color-hairline); border-radius:12px; font:400 calc(15px * var(--ui-font-scale, 1)) var(--font-app); }
-.terminal-manage-status, .new-terminal-status { color:var(--color-text-dim); overflow-wrap:anywhere; }
+.new-terminal-sheet { width:min(480px, calc(100vw - 32px)); color:var(--color-text); }
+.new-terminal-status { color:var(--color-text-dim); overflow-wrap:anywhere; }
+/* Manage terminal (terminals.ts manageTerminal): Close terminal… and Forget… quiet at the
+   footer's start, the first one's label on the field's edge (its hover fill runs into the
+   padding); Save at the end. The confirm takes the form's place in the same box. */
+.terminal-manage-dialog .dialog-footer > :first-child { margin-left:calc(-1 * var(--space-row-trail)); }
+.terminal-manage-dialog .dialog-footer .terminal-manage-start { margin-right:auto; }
+.terminal-manage-confirm { display:flex; flex-direction:column; gap:var(--space-stack-large); }
+.terminal-manage-confirm .dialog-footer > :first-child { margin-left:0; }
