@@ -380,7 +380,9 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  /** Edit's and Delete's writes; one refused for a result row whose profile changed since draws the
   *  list again, so that row is no longer offered. */
  const writes = machineWrites(() => void refresh());
- let saving = false;
+ /** The editor whose save is pending: its own submit stays disabled, its scrim doesn't close it,
+  *  and only it shows that save's error or closes on its success. */
+ let savingIn: HTMLDialogElement | null = null;
  let connecting = false;
  // ConnectView #377: after a connect starts, the machine list stays up with that row
  // held and "Connecting…" until the first agent list arrives or fails, or 10 s pass.
@@ -433,10 +435,13 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
   shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; if (editor === shell.dialog) editor = null; }, { once: true });
-  sheet = editor = shell.dialog; draw(); shell.show({ initial: nickname });
+  sheet = editor = shell.dialog; submit.disabled = false; draw();
+  // While its save is pending the scrim keeps the editor open (Esc and Close still close it).
+  shell.show({ initial: nickname, dismissible: () => savingIn !== shell.dialog });
  }
  async function save() {
-  if (saving) return;
+  const mine = editor;
+  if (!mine || savingIn === mine) return;
   // The key path and port are validated as the save writes them: trimmed, and 1–65535 (an empty
   // port is 22).
   keyInput.setCustomValidity(signIn === "key" && !keyPathOf(signIn, keyInput.value) ? "Enter the private key file." : "");
@@ -444,7 +449,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const port = parsePort(portInput.value);
   if (port === null) { more.open = true; portField.invalid("Use 1 to 65535."); portInput.focus(); return; }
   const { connects } = hostEditorView({ editing: editing !== null, signIn, connect: connectSwitch.checked });
-  saving = true; submit.disabled = true; error.hidden = true;
+  savingIn = mine; submit.disabled = true; error.hidden = true;
   const get = (key: string) => named(key).value.trim();
   // A password host keeps no key file; its password is asked at each connect, never saved.
   const machine: Machine = { nickname: get("nickname"), host: get("host"), port, user: get("user"), keyPath: keyPathOf(signIn, keyInput.value), session: get("session") };
@@ -452,9 +457,11 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   try {
    if (connects) { beginAttempt(); await Desk.connect(machine, signIn === "password" ? passwordInput.value : ""); }
    else await writes.save(machine, editingAt);
-   sheet?.close(); await refresh();
-  } catch (failure) { error.textContent = errorText(failure); error.hidden = false; }
-  finally { saving = false; submit.disabled = false; }
+   // A success closes only the editor that saved, if still open; the list updates either way.
+   if (editor === mine) mine.close();
+   await refresh();
+  } catch (failure) { if (editor === mine) { error.textContent = errorText(failure); error.hidden = false; } }
+  finally { if (savingIn === mine) savingIn = null; if (editor === mine) submit.disabled = false; }
  }
  form.addEventListener("submit", event => { event.preventDefault(); void save(); });
  /** The password a password host connects with: its address at the end of the label row. */
@@ -479,12 +486,14 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   listed.append(lines);
   if (machine.active) listed.append(element("span", "host-remove-state", "Connected"));
   void hostGlyph(symbol, "desktopcomputer", desktopIcon).then(glyph => { const icon = element("span", "host-remove-icon"); icon.append(glyph); listed.prepend(icon); });
-  shell.add(listed, element("p", "dialog-note", machine.active ? "Removing it disconnects you. Remote data on it is not deleted." : "Remote data on it is not deleted."));
+  const note = element("p", "dialog-note", machine.active ? "Removing it disconnects you. Remote data on it is not deleted." : "Remote data on it is not deleted.");
+  note.id = "host-remove-note"; // one alert at a time: it's modal
+  shell.add(listed, note);
   let confirmed = false;
   const keep = footerButton("Cancel", "ghost", () => shell.dialog.close());
   shell.footer.append(keep, footerButton("Remove host", "primary", () => { confirmed = true; shell.dialog.close(); }));
   shell.dialog.addEventListener("close", () => { if (confirmed) void writes.remove(at).then(refresh).catch(report); shell.dialog.remove(); }, { once: true });
-  shell.show({ initial: keep });
+  shell.show({ initial: keep }); shell.dialog.setAttribute("aria-describedby", note.id);
  }
  let version = 0;
  async function refresh() {

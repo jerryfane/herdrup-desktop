@@ -15,6 +15,8 @@ export interface ModalOptions {
   initial?: HTMLElement | null;
   /** Gets the focus back once closed; by default whatever held it when the modal opened. */
   trigger?: HTMLElement | null;
+  /** Whether a click on the scrim closes it now; by default always (never for an alert dialog). */
+  dismissible?: () => boolean;
 }
 
 const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex=\"-1\"])";
@@ -58,7 +60,7 @@ export function openModal(dialog: HTMLDialogElement, o: ModalOptions): void {
     };
     let pressed = false;
     dialog.addEventListener("pointerdown", event => { pressed = outside(event); });
-    dialog.addEventListener("click", event => { if (pressed && outside(event)) dialog.close(); pressed = false; });
+    dialog.addEventListener("click", event => { if (pressed && outside(event) && (o.dismissible?.() ?? true)) dialog.close(); pressed = false; });
   }
   dialog.addEventListener("close", () => { if (back?.isConnected) back.focus(); }, { once: true });
 
