@@ -332,13 +332,15 @@ interface ChatPlace { session: string | null; history: number; rows: { id: strin
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
-/** Tracks one non-topic pane send with explicit outbox/transcript tracking and delivery receipt
- *  state so rollovers, cold Chat views, and one-shot Press Enter transitions stay unambiguous. */
+/** Tracks one non-topic pane send with explicit outbox/transcript tracking, delivery receipt,
+ *  and one-shot Press Enter dispatch state so rollovers, transient read errors, and stream
+ *  reconnects stay unambiguous. */
 interface PaneSendRecord {
  id: string;
  tracking: "outbox" | "matched" | "detached";
  receipt: "pending" | "needsEnter" | "unconfirmed" | "submitted";
- enterDispatched: boolean;
+ enterState: "none" | "sending" | "sent";
+ note: string;
 }
 class Detail {
  readonly token = crypto.randomUUID();
@@ -391,7 +393,10 @@ class Detail {
  findMatches: HTMLElement[][] = [];
  more: HTMLButtonElement | null = null;
  status = el("div", "interaction-status");
- /** The pane send record owning the current footer send notice / Press Enter button, or null for non-send statuses. */
+ /** Explicit non-send footer status message (errors, reconnect, copy notices), separate from
+  *  transient `chatError` and structured pane send receipts (`statusSend`). */
+ statusText = "";
+ /** The pane send record owning the current footer send notice / Press Enter button, or null. */
  statusSend: PaneSendRecord | null = null;
  /** The most recent non-topic pane send record, so a superseded queued Enter never writes CR for an older send. */
  latestPaneSend: PaneSendRecord | null = null;
@@ -675,7 +680,7 @@ class Detail {
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
  /** A note for one destination: under that topic (shown again when it is), else the page's line. */
- private noteTo(topic: TopicComposer | null, text: string, opts?: { send?: PaneSendRecord; pressEnter?: boolean }) {
+ private noteTo(topic: TopicComposer | null, text: string, opts?: { send?: PaneSendRecord }) {
   if (topic) topic.note(text); else this.setStatus(text, opts);
  }
  /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
@@ -684,28 +689,86 @@ class Detail {
  }
  /** Whether `send` is still the active, outbox-tracked, unmatched pane send that owns Press Enter. */
  private isActiveEnterTarget(send: PaneSendRecord): boolean {
-  if (send.tracking !== "outbox" || send.enterDispatched) return false;
+  if (send.tracking !== "outbox" || send.enterState !== "none") return false;
   if (this.statusSend !== send) return false;
   if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
   return this.outgoing.some(o => o.id === send.id);
  }
- /** Writes the footer status caption (Notice=N3). Tracks the owning send record so transcript
-  *  reconciliation clears only that send's notice/Press Enter without erasing unrelated errors. */
- setStatus(text: string, opts: { send?: PaneSendRecord; pressEnter?: boolean } = {}) {
-  this.statusSend = text && opts.send ? opts.send : null;
-  if (!text) {
+ /** Writes the footer status caption (Notice=N3). Keeps general status (`statusText`), transient
+  *  transcript read errors (`chatError`), and pane send receipts (`statusSend`) cleanly separated
+  *  so a brief read failure never suppresses or erases an active delivery receipt. */
+ setStatus(text: string, opts: { send?: PaneSendRecord } = {}) {
+  if (opts.send) {
+   this.statusText = "";
+   this.statusSend = text ? opts.send : null;
+   if (text) opts.send.note = text;
+  } else {
+   this.statusText = text;
+   this.statusSend = null;
+  }
+  this.renderStatus();
+ }
+ /** Renders the footer status from its three independent layers:
+  *  1. Explicit general status (`statusText`)
+  *  2. Transient transcript read error (`chatError`, while in Chat mode)
+  *  3. Active pane send delivery receipt (`statusSend`, derived from tracking/receipt/enterState) */
+ private renderStatus() {
+  if (this.statusText) {
+   this.status.replaceChildren(this.statusText);
+   this.relayout();
+   return;
+  }
+  if (this.chatError && this.mode === "chat") {
+   this.status.replaceChildren(this.chatError);
+   this.relayout();
+   return;
+  }
+  const send = this.statusSend;
+  if (!send || send.tracking === "matched") {
+   this.statusSend = null;
    this.status.replaceChildren();
    this.relayout();
    return;
   }
-  if (opts.pressEnter && opts.send && opts.send.tracking === "outbox" && !opts.send.enterDispatched && this.canPressEnter()) {
-   const targetSend = opts.send;
-   const label = el("span", "interaction-status-text", text);
-   const press = button("Press Enter", () => { void this.pressTerminalEnter(targetSend, press); });
-   press.className = "interaction-status-action";
-   this.status.replaceChildren(label, press);
+  if (send.receipt === "needsEnter") {
+   if (send.tracking === "outbox") {
+    if (send.enterState === "sending") {
+     this.status.replaceChildren("Sending Enter…");
+    } else if (send.enterState === "sent") {
+     this.statusSend = null;
+     this.status.replaceChildren();
+    } else if (this.canPressEnter() && this.mode === "chat" && !this.plainTerminal) {
+     const label = el("span", "interaction-status-text", send.note || "Waiting for Enter in terminal");
+     const press = button("Press Enter", () => { void this.pressTerminalEnter(send, press); });
+     press.className = "interaction-status-action";
+     this.status.replaceChildren(label, press);
+    } else {
+     this.status.replaceChildren("Waiting for Enter in terminal — check Terminal");
+    }
+   } else {
+    // Detached (session rollover or cold Chat view): reflect exact Enter state without offering a blind button.
+    const text = send.enterState === "sending"
+     ? "Sending Enter — check Terminal"
+     : send.enterState === "sent"
+      ? "Enter sent to terminal — check Terminal"
+      : "Waiting for Enter in terminal — check Terminal";
+    this.status.replaceChildren(text);
+   }
+   this.relayout();
+   return;
+  }
+  if (send.receipt === "submitted") {
+   const text = send.note || (send.tracking === "detached" && this.mode === "chat" && !this.plainTerminal ? "Accepted by agent" : "");
+   if (!text) this.statusSend = null;
+   this.status.replaceChildren(...(text ? [text] : []));
+   this.relayout();
+   return;
+  }
+  if (!send.note) {
+   this.statusSend = null;
+   this.status.replaceChildren();
   } else {
-   this.status.replaceChildren(text);
+   this.status.replaceChildren(send.note);
   }
   this.relayout();
  }
@@ -723,20 +786,25 @@ class Detail {
   }
   if (send && this.statusSend === send) {
    send.receipt = "unconfirmed";
-   this.setStatus("Couldn't confirm Enter — check Terminal before sending again.", { send, pressEnter: false });
+   send.note = "Couldn't confirm Enter — check Terminal before sending again.";
+   this.renderStatus();
   }
  }
  /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
   *  unsubmitted in the PTY input buffer, serialized on `inputQueue` with ChatPrompt and terminal
-  *  writes so they never overlap at the same input line. Strictly one-shot once dispatched. */
+  *  writes so they never overlap at the same input line. Strictly one-shot once dispatched; if
+  *  canceled before dispatch, re-enables the button cleanly (#880). */
  private async pressTerminalEnter(send: PaneSendRecord, trigger?: HTMLButtonElement) {
   if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(send)) return;
   if (trigger) trigger.disabled = true;
   const generation = this.generation;
+  let dispatched = false;
   const run = this.inputQueue.then(async () => {
    if (this.disposed || generation !== this.generation || !this.canPressEnter()) return;
    if (!this.isActiveEnterTarget(send)) return;
-   send.enterDispatched = true;
+   dispatched = true;
+   send.enterState = "sending";
+   if (this.statusSend === send) this.renderStatus();
    const useStream = this.terminalReady;
    const streamID = useStream ? this.terminalID : "";
    const prediction = useStream ? this.prediction : null;
@@ -751,12 +819,19 @@ class Detail {
     return;
    }
    if (this.disposed || generation !== this.generation) return;
+   send.enterState = "sent";
    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
-   if (this.statusSend === send) this.setStatus("");
+   if (this.statusSend === send) this.renderStatus();
    if (this.mode === "chat") void this.refreshChat(generation);
   });
   this.inputQueue = run;
-  await run;
+  try {
+   await run;
+  } finally {
+   if (!dispatched && trigger && !this.disposed && this.statusSend === send && this.isActiveEnterTarget(send)) {
+    trigger.disabled = false;
+   }
+  }
  }
  /** The field's prompt: the topic's (Message <title>, or Closed) where it writes to one. */
  private composerPlaceholder(): string {
@@ -1045,6 +1120,7 @@ class Detail {
   this.terminalTyping = typing;
   if (this.terminal) this.terminal.options.disableStdin = !typing;
   this.updateGuestQuestion();
+  this.renderStatus();
  }
  /** The share paused or resumed (GuestPaneView.setAvailability, GuestPaneView.swift:757-762). */
  applyGuestAvailability(availability: string | undefined) {
@@ -1054,6 +1130,7 @@ class Detail {
   if (!next === !this.guestPaused) return;
   this.guestPaused = next;
   this.showGuestPaused();
+  this.renderStatus();
   if (!this.mounted) return;
   // The terminal is unmounted while paused and remounted fresh on resume (:441-445, streamGen).
   void this.reconnectTerminal();
@@ -1584,7 +1661,7 @@ class Detail {
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
- dispose() { this.disposed = true; this.paneSends.clear(); this.statusSend = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
+ dispose() { this.disposed = true; this.paneSends.clear(); this.statusText = ""; this.chatError = ""; this.statusSend = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface { return this.mode === "terminal" ? "terminal" : "chat"; }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
@@ -1660,7 +1737,7 @@ class Detail {
   const prevMode = this.mode;
   this.prediction?.reset();
   if (mode !== "chat") this.promptSeek.cancel();
-  this.mode = mode; this.setStatus("");
+  this.mode = mode; this.chatError = ""; this.setStatus("");
   if (this === current) shownChatListener();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
@@ -2171,24 +2248,24 @@ class Detail {
    if (live.reset) {
     if (this.chat && this.chat.session_id !== page.session_id) {
      // A session rollover detaches old-session outbox tracking without marking any send matched in
-     // transcript or erasing its footer receipt: downgrade any live Press Enter button in place to
-     // quiet Terminal guidance while preserving already-shown or submitted receipts.
-     let detachedSubmitted: PaneSendRecord | null = null;
+     // transcript or erasing its footer receipt: `renderStatus()` downgrades any live Press Enter
+     // button in place according to `enterState` and preserves detached `submitted` receipts even
+     // if a transient `chatError` was showing on the previous poll.
+     let detachedFallback: PaneSendRecord | null = null;
      for (const o of this.outgoing) {
       const rec = this.paneSends.get(o.id);
       if (rec && rec.tracking === "outbox") {
        rec.tracking = "detached";
-       if (rec.receipt === "submitted") detachedSubmitted = rec;
+       if (rec.receipt === "submitted" || (rec.receipt === "needsEnter" && rec.enterState === "sent")) {
+        detachedFallback = rec;
+       }
       }
       this.paneSends.delete(o.id);
      }
      this.outgoing = [];
      if (this.statusSend && this.statusSend.tracking === "outbox") this.statusSend.tracking = "detached";
-     if (this.statusSend && this.statusSend.receipt === "needsEnter") {
-      this.statusSend.receipt = "unconfirmed";
-      this.setStatus("Waiting for Enter in terminal — check Terminal", { send: this.statusSend, pressEnter: false });
-     } else if (!this.statusSend && detachedSubmitted && detachedSubmitted === this.latestPaneSend && !this.status.textContent && this.mode === "chat" && !this.plainTerminal) {
-      this.setStatus("Accepted by agent", { send: detachedSubmitted, pressEnter: false });
+     if (!this.statusSend && detachedFallback && detachedFallback === this.latestPaneSend && !this.statusText && this.mode === "chat" && !this.plainTerminal) {
+      this.statusSend = detachedFallback;
      }
     }
     // The ask still pending in the same session keeps its unsent answer and where its form
@@ -2228,10 +2305,11 @@ class Detail {
     this.sendFollow = { until: Math.max(this.sendFollow.until, Date.now() + CHAT_SEND_FOLLOW_MS) };
    }
    if (this.statusSend?.tracking === "matched") {
-    this.setStatus("");
+    this.statusSend = null;
    }
-   if (this.status.textContent === RELAY_RECONNECTING || (this.chatError && this.status.textContent === this.chatError)) this.setStatus("");
+   if (this.statusText === RELAY_RECONNECTING) this.statusText = "";
    this.chatError = "";
+   this.renderStatus();
    this.drawChat(true, false);
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
@@ -2242,7 +2320,7 @@ class Detail {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
-    this.setStatus(this.chatError);
+    this.renderStatus();
     if (!this.chatFailed) { this.chatFailed = true; if (this.chat) this.drawChat(false); }
     this.chatLanded = false;
     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
@@ -3352,12 +3430,13 @@ class Detail {
    id: outgoing?.id ?? `send:${++this.outgoingCount}`,
    tracking: outgoing !== null && !staged ? "outbox" : "detached",
    receipt: "pending",
-   enterDispatched: false,
+   enterState: "none",
+   note: "",
   };
   if (!topic) {
    this.latestPaneSend = record;
    if (record.tracking === "outbox") this.paneSends.set(record.id, record);
-   if (this.statusSend && this.statusSend !== record) this.setStatus("");
+   if (this.statusSend && this.statusSend !== record) { this.statusSend = null; this.renderStatus(); }
   }
   const setOutgoing = (state: Outgoing["state"] | null) => {
    if (!outgoing || this.disposed) return;
@@ -3428,23 +3507,23 @@ class Detail {
     if (!this.disposed && this.draftKey === draftKey) { this.input.value = left; this.input.dispatchEvent(new Event("input")); }
     else this.stored(draft.saveDraft(left));
    }
-   // Offer the raw pane Press Enter action only while this send is tracked in the outbox and can
-   // positively auto-clear when the prompt appears in the transcript; cold Chat views and session
-   // rollovers fall back to quiet Terminal guidance without a blind duplicate Enter button.
-   const canOfferPressEnter = !topic && !!result.needsEnter && record.tracking === "outbox" && !record.enterDispatched && this.mode === "chat" && !this.plainTerminal;
-   record.receipt = canOfferPressEnter ? "needsEnter" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
-   const detachedSubmitted = !topic && !result.needsEnter && result.delivery === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal;
-   const deliveryNote = !topic && result.needsEnter && !canOfferPressEnter
-    ? "Waiting for Enter in terminal — check Terminal"
-    : detachedSubmitted
-     ? (result.note || "Accepted by agent")
-     : result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
-   if (!this.disposed) {
-    if (matched) {
-     if (this.statusSend === record) this.setStatus("");
-    } else {
-     this.noteTo(topic, deliveryNote, { send: record, pressEnter: canOfferPressEnter });
+   if (!topic) {
+    record.receipt = result.needsEnter ? "needsEnter" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
+    record.note = result.note ?? (result.delivery === "submitted" ? "" : result.needsEnter ? "Waiting for Enter in terminal" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    if (!this.disposed) {
+     if (matched) {
+      if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
+     } else if (record.receipt === "needsEnter" || record.receipt === "unconfirmed" || record.note || (record.receipt === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal)) {
+      this.statusText = "";
+      this.statusSend = record;
+      this.renderStatus();
+     } else {
+      this.setStatus("");
+     }
     }
+   } else if (!this.disposed) {
+    const deliveryNote = result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    topic.note(deliveryNote);
    }
    if (!this.disposed && this.plainTerminal && result.delivery === "written") this.terminal?.focus();
    // A guest has no events: look for the prompt now rather than at the next poll (GuestPaneView.swift:882-886).
