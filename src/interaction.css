@@ -124,9 +124,10 @@
 .interaction-body:has(> .interaction-status:empty):has(> .guest-question-banner:not([hidden])) > .chat-surface { bottom: calc(68px + 26px); }
 .interaction-body:has(> .interaction-status:empty):has(> .guest-question-banner:not([hidden]):not([data-keys="false"])) > .terminal-surface { bottom: calc(118px + 26px); }
 .chat-transcript { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px 12px; scroll-behavior: auto; }
-/* The app anchors the chat itself (older pages, revealed rows, the window pinned to the view):
-   the browser's own anchoring would move it with no app write, which reads as the reader's
-   scroll and ends a prompt history Open (interaction.ts readerScrolled, #823). */
+/* The app anchors the chat itself: the row the reader reads stays put as rows above it are drawn
+   anew, paged or revealed, or resize later (interaction.ts keepChatPlace, #824 review). The
+   browser's own anchoring would move it with no app write, which reads as the reader's scroll and
+   ends a prompt history Open (interaction.ts readerScrolled, #823). */
 .chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; }
 .chat-scroll > .chat-transcript { min-height:100%; overflow:visible; }
 /* ChatView's fixed viewport fades; neither layer owns pointer interaction. */
