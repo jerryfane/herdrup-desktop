@@ -778,49 +778,114 @@ test("an earlier reply redrawn taller or shorter keeps the reader's row where it
  });
 });
 
+/** Local midday on a fixed day: fixture times a few seconds apart fall on one day, whenever the
+ *  test runs (#835 review). */
+const NOON = new Date(2026, 5, 15, 12).getTime();
+/** The Inbox transcript's row drawn just above row `id` is a day's mark (told by its class: the
+ *  keys stay opaque). */
+function markAbove(id: string): boolean {
+ const rows = inboxTranscript().children, at = rows.findIndex(n => n.dataset.id === id);
+ return at > 0 && rows[at - 1]!.className.includes("chat-day");
+}
+
 // #825 review P1: a day's mark goes with the earliest prompt of its day, so an older page holding
 // more of that day removes the mark the reader saw first. The place is kept by the first message
 // row in view instead (the prompt under the mark), which stays at the same height whether the
 // page's prompts fall on the same day (the mark moves up) or the day before (it stays).
 test("an older page keeps the first message in view where it was when a day's mark tops the view", async () => {
  for (const day of ["same-day", "previous-day"] as const) {
-  const now = Date.now(), older = Promise.withResolvers<string>(), session = `s825-day-${day}`;
+  const older = Promise.withResolvers<string>(), session = `s825-day-${day}`;
   const at = (id: string, text: string, ts_ms: number) => ownerPrompt(id, text, { ts_ms });
   const answered = (id: string, ts_ms: number) => ({ ...reply(id, "ok"), ts_ms });
   emit("state:changed", { phase: "idle" });
   await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
    if (before === "b1") return older.promise;
-   return topicPage({ session_id: session, before: "b1", entries: [answered("r0", now - 2_000), at("u2", "later", now - 1_000), answered("r2", now - 900)] });
+   return topicPage({ session_id: session, before: "b1", entries: [answered("r0", NOON - 2_000), at("u2", "later", NOON - 1_000), answered("r2", NOON - 900)] });
   }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
   // A day's mark 40 px high, every other keyed row 300; Earlier messages takes no room here.
-  const { scroll, y, row, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.dataset.id.startsWith("day:") ? 40 : 300);
+  const { scroll, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-day") ? 40 : 300);
   try {
    resized(scroll);
    // u2's mark tops the view, u2 under it.
    scroll.scrollTop = 300; scroll.onscroll!(new Event("scroll"));
-   expect([y("day:u2"), y("u2")]).toEqual([0, 40]);
-   const sent = day === "same-day" ? now - 3_000 : now - 86_400_000 * 2;
+   expect([markAbove("u2"), y("u2")]).toEqual([true, 40]);
+   const sent = day === "same-day" ? NOON - 3_000 : NOON - 86_400_000 * 2;
    older.resolve(topicPage({ session_id: session, before: "", entries: [at("u1", "earlier", sent), answered("r1", sent + 100)] }));
    await settle();
-   expect([day, !!row("day:u2"), y("u2")]).toEqual([day, day === "previous-day", 40]);
+   expect([day, markAbove("u2"), y("u2")]).toEqual([day, day === "previous-day", 40]);
   } finally { undo(); page.closeInteraction(); }
  }
+});
+
+// #835 review P1: an older page extending the run of thoughts and steps that tops the view takes
+// over its work group's key (a group is keyed by its first entry), so the group the reader saw
+// first is gone. The next message row under it (noted with it) keeps the place, matched among the
+// transcript's own rows only: the group shows a step under the step's own key, which is not the
+// group's row. The reply under the group stays where it was.
+test("an older page that rekeys the work group topping the view keeps the reply under it where it was", async () => {
+ for (const first of ["thinking", "step"] as const) {
+  const older = Promise.withResolvers<string>(), session = `s835-work-${first}`;
+  const thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+  const at = (ms: number, entry: Record<string, unknown>) => ({ ...entry, ts_ms: ms });
+  const opening = first === "step" ? { kind: "step", id: "k2", ts_ms: NOON - 5_000, tool: "run_command", intent: "Run command", detail: "bun test", status: "done" } : thought("k2", NOON - 5_000);
+  emit("state:changed", { phase: "idle" });
+  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+   if (before === "b1") return older.promise;
+   return topicPage({ session_id: session, before: "b1", entries: [opening, thought("k3", NOON - 4_900), at(NOON - 4_800, reply("r2", "Done.")), ownerPrompt("u3", "next", { ts_ms: NOON - 1_000 }), at(NOON - 900, reply("r3", "ok"))] });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  // A work group 100 px high, a day's mark 40, every other keyed row 300; Earlier messages takes
+  // no room here.
+  const { scroll, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? 100 : node.className.includes("chat-day") ? 40 : 300);
+  try {
+   resized(scroll);
+   // The work group tops the view, r2 under it.
+   scroll.scrollTop = 0; scroll.onscroll!(new Event("scroll"));
+   expect(y("r2")).toBe(100);
+   // The page's thought k1 extends the run: the group is now k1's.
+   older.resolve(topicPage({ session_id: session, before: "", entries: [ownerPrompt("u1", "earlier", { ts_ms: NOON - 10_000 }), thought("k1", NOON - 9_000)] }));
+   await settle();
+   expect([first, inboxTranscript().children.some(n => n.dataset.id === "k2"), y("r2")]).toEqual([first, false, 100]);
+  } finally { undo(); page.closeInteraction(); }
+ }
+});
+
+// #835 review P1: with no message row under the work group the reader reads (an agent at work for
+// longer than the page holds), an older page rekeying that group leaves none of the rows the place
+// noted drawn: the content below the view's top keeps its extent, so the group stays where it was.
+test("an older page that rekeys the work group ending the chat keeps the group where it was", async () => {
+ const older = Promise.withResolvers<string>(), session = "s835-work-alone";
+ const thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+  if (before === "b1") return older.promise;
+  return topicPage({ session_id: session, before: "b1", entries: [thought("k2", NOON - 5_000), thought("k3", NOON - 4_900)] });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ // The work group 900 px high, a day's mark 40, every other keyed row 300; Earlier messages takes
+ // no room here.
+ const { scroll, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? 900 : node.className.includes("chat-day") ? 40 : 300);
+ const group = () => inboxTranscript().children.find(n => n.className.includes("chat-work"))!;
+ try {
+  resized(scroll);
+  scroll.scrollTop = 0; scroll.onscroll!(new Event("scroll"));
+  expect([group().dataset.id, group().getBoundingClientRect().top]).toEqual(["k2", 0]);
+  older.resolve(topicPage({ session_id: session, before: "", entries: [ownerPrompt("u1", "earlier", { ts_ms: NOON - 10_000 }), thought("k1", NOON - 9_000)] }));
+  await settle();
+  expect([group().dataset.id, group().getBoundingClientRect().top]).toEqual(["k1", 0]);
+ } finally { undo(); page.closeInteraction(); }
 });
 
 // #825 review P2: at the top, the paging control loading and then failing moves the rows with it
 // rather than being scrolled out of view: its Retry stays in the scrollport, clickable.
 test("an older page failing at the top leaves Retry in view", async () => {
- const older = Promise.withResolvers<string>(), now = Date.now();
+ const older = Promise.withResolvers<string>();
  emit("state:changed", { phase: "idle" });
  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
   if (before === "b1") return older.promise;
-  return topicPage({ session_id: "s825-retry", before: "b1", entries: [ownerPrompt("u0", "one", { ts_ms: now - 2_000 }), reply("r0", "ok"), ownerPrompt("u1", "two", { ts_ms: now - 1_000 }), reply("r1", "done")] });
+  return topicPage({ session_id: "s825-retry", before: "b1", entries: [ownerPrompt("u0", "one", { ts_ms: NOON - 2_000 }), reply("r0", "ok"), ownerPrompt("u1", "two", { ts_ms: NOON - 1_000 }), reply("r1", "done")] });
  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
- // Earlier messages: 32 px loading, 40 px with its Retry.
- const control = (node: FakeElement) => node.hidden ? 0 : node.dataset.state === "loading" ? 32 : node.dataset.state === "failed" ? 40 : 0;
- const { scroll, undo } = layOutColumn(node => node.className.includes("chat-earlier") ? control(node) : node.dataset.id ? 300 : 0);
+ const { scroll, undo } = layOutColumn(earlierSized(node => node.dataset.id ? 300 : 0));
  try {
-  const earlier = inboxTranscript().children.find(n => n.className.includes("chat-earlier"))!;
+  const earlier = earlierControl();
   expect(earlier.dataset.state).toBe("loading");
   resized(scroll);
   scroll.scrollTop = 0; scroll.onscroll!(new Event("scroll"));
@@ -831,6 +896,68 @@ test("an older page failing at the top leaves Retry in view", async () => {
   const box = earlier.getBoundingClientRect();
   expect([chatScrollTop(), box.top >= 0 && box.bottom <= 600]).toEqual([0, true]);
  } finally { undo(); page.closeInteraction(); }
+});
+
+/** The Inbox chat's Earlier messages. */
+const earlierControl = () => inboxTranscript().children.find(n => n.className.includes("chat-earlier"))!;
+/** A layOutColumn height with Earlier messages 32 px high loading, 40 px with its Retry, none hidden. */
+function earlierSized(rest: (node: FakeElement) => number): (node: FakeElement) => number {
+ return node => !node.className.includes("chat-earlier") ? rest(node) : node.hidden ? 0 : node.dataset.state === "loading" ? 32 : node.dataset.state === "failed" ? 40 : 0;
+}
+
+// #835 review P2 (#844): a page is fetched anywhere in the top's slop (TOP_SLOP), not just at the
+// top. There too Earlier messages loading and then failing is not compensated, and is brought into
+// the view: its Retry stays in the scrollport, clickable.
+test("an older page fetched short of the top and failing leaves Retry in view", async () => {
+ const older = Promise.withResolvers<string>(), newest = Promise.withResolvers<void>(), reads: unknown[] = [];
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+  if (before) { reads.push(before); return older.promise; }
+  await newest.promise;
+  return topicPage({ session_id: "s835-retry", before: "b1", entries: [ownerPrompt("u0", "one", { ts_ms: NOON - 2_000 }), reply("r0", "ok"), ownerPrompt("u1", "two", { ts_ms: NOON - 1_000 }), reply("r1", "done")] });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ const { scroll, undo } = layOutColumn(earlierSized(node => node.dataset.id ? 300 : 0));
+ try {
+  // The chat lands at its tail, its rows overflowing the view: no page is read.
+  newest.resolve();
+  await settle();
+  expect([reads, chatScrollTop()]).toEqual([[], scroll.scrollHeight - 600]);
+  // The reader stops 35 px short of the top: the page is read.
+  scroll.scrollTop = 35; scroll.onscroll!(new Event("scroll"));
+  await settle();
+  const earlier = earlierControl();
+  expect([reads, earlier.dataset.state]).toEqual([["b1"], "loading"]);
+  resized(earlier);
+  older.reject(new Error("offline"));
+  await settle();
+  resized(earlier);
+  expect(earlier.dataset.state).toBe("failed");
+  const box = earlier.getBoundingClientRect();
+  expect([chatScrollTop(), box.top >= 0 && box.bottom <= 600]).toEqual([0, true]);
+ } finally { undo(); page.closeInteraction(); }
+});
+
+// #835 review P3: a Shift wheel or a sideways one at the top scrolls a table or code block, not the
+// chat: it asks for no older page, as it ends no pending Open. A vertical wheel up there asks again.
+test("a Shift or sideways wheel at the top asks for no older page; a vertical one does", async () => {
+ for (const how of ["shift-wheel", "wheel-sideways", "wheel-up"] as const) {
+  const reads: unknown[] = [], session = `s835-wheel-${how}`;
+  emit("state:changed", { phase: "idle" });
+  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+   if (before) { reads.push(before); return topicPage({ session_id: session, before: `${before}+`, entries: [] }); }
+   return topicPage({ session_id: session, before: "b1", entries: [ownerPrompt("u0", "one"), reply("r0", "ok")] });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
+  try {
+   // The chat's top is in view as it lands: the first older page was read, and the next is offered.
+   expect([reads, earlierControl().dataset.state]).toEqual([["b1"], "offer"]);
+   if (how === "shift-wheel") scroll.onwheel!({ deltaY: -100, deltaX: 0, shiftKey: true } as WheelEvent);
+   if (how === "wheel-sideways") scroll.onwheel!({ deltaY: -10, deltaX: -100, shiftKey: false } as WheelEvent);
+   if (how === "wheel-up") scroll.onwheel!({ deltaY: -100, deltaX: 0, shiftKey: false } as WheelEvent);
+   await settle();
+   expect([how, reads]).toEqual([how, how === "wheel-up" ? ["b1", "b1+"] : ["b1"]]);
+  } finally { page.closeInteraction(); }
+ }
 });
 
 // #824 review P1: a row resizing after it was drawn (an image loading, markdown reflowing, a block

@@ -37,12 +37,21 @@ test("a day label draws with the row under it and is never the window's top", ()
 
 test("Earlier messages reveals one window above the row on top, also after older rows merged above it", () => {
  const all = rows(200);
- expect(drawnStart(all, revealedAbove(all, "e150"))).toBe(150 - RENDER_WINDOW);
- expect(drawnStart(all, revealedAbove(all, "e10"))).toBe(0);
+ expect(drawnStart(all, revealedAbove(all, all.slice(150)))).toBe(150 - RENDER_WINDOW);
+ expect(drawnStart(all, revealedAbove(all, all.slice(10)))).toBe(0);
  // A page of 100 older rows merged above e0.
  const merged = [...rows(100, -100), ...all];
- expect(revealedAbove(merged, "e0")).toBe(`e${-RENDER_WINDOW}`);
- expect(revealedAbove(merged, "gone")).toBeNull();
+ expect(revealedAbove(merged, all)).toBe(`e${-RENDER_WINDOW}`);
+ expect(revealedAbove(merged, [{ kind: "entry", id: "gone" }])).toBeNull();
+});
+
+// #835 review P1: older thoughts merged into the work group on top of the window rekey it (a group
+// is keyed by its first entry), and a day's mark over it goes with the earliest prompt of its day:
+// the window reveals above the first drawn row still loaded instead of falling back to the newest.
+test("Earlier messages reveals above the next drawn row when the merge rekeyed the work group on top", () => {
+ const drawn: WindowRow[] = [{ kind: "day", id: "day:u5" }, { kind: "work", id: "k100" }, ...rows(50, 100)];
+ const merged: WindowRow[] = [...rows(100), { kind: "work", id: "k99" }, ...rows(50, 100)];
+ expect(revealedAbove(merged, drawn)).toBe(`e${101 - RENDER_WINDOW}`);
 });
 
 // Review of #205: an unanswered question whose row slid above the window lost its card.
