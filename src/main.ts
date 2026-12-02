@@ -1,6 +1,7 @@
 import "core-js/actual/promise/with-resolvers";
 import { initGlass } from "@themartianapp/glass";
 import { errorDetail, startWithFallback } from "./startup";
+import { markFirstRender } from "./shellRendered";
 import { symbol, symbolNow } from "./symbol";
 import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
 import { paintShape } from "./continuous";
@@ -1141,6 +1142,7 @@ async function init(rendered: () => void) {
   drawField();
   showHostScreen();
   rendered();
+  markFirstRender();
   startupStep("rendered");
   if (pendingAccountOpen) {
     const req = pendingAccountOpen;

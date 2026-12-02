@@ -27,15 +27,13 @@ export interface ShellParts {
   appUpdates: boolean;
   /** The ask to star the repository over the agents list. */
   starAsk: boolean;
-  /** "Share anonymous usage count" (Go keeps the install ID). */
-  usageCount: boolean;
   /** Settings' federation of saved SSH machines. */
   federation: boolean;
 }
 
 export function shellParts(browser: boolean): ShellParts {
   const desktop = !browser;
-  return { sessionPills: desktop, appUpdates: desktop, starAsk: desktop, usageCount: desktop, federation: desktop };
+  return { sessionPills: desktop, appUpdates: desktop, starAsk: desktop, federation: desktop };
 }
 
 /** This build's parts. */

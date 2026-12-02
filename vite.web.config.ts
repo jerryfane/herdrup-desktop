@@ -99,7 +99,11 @@ function devServer(): Plugin {
   };
 }
 
-export default defineConfig({
+// The anonymous usage count (src/web/usagePing.ts) is the release build's alone: `vite build`
+// (`bun run build:guest-web`, the bundle the guest relay's vendor workflow copies) defines
+// __HERDRUP_USAGE_PING__ true, the dev server false, and bun test runs without it.
+export default defineConfig(({ command }) => ({
+  define: { __HERDRUP_USAGE_PING__: JSON.stringify(command === "build") },
   root: resolve(root, "web"),
   base: "/web/",
   mode: "guest-web",
@@ -128,4 +132,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
