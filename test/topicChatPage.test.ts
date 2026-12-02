@@ -882,6 +882,37 @@ test("an older page that rekeys and closes the open work group the reader is in 
  } finally { undo(); page.closeInteraction(); }
 });
 
+// #892 review P1: a live after page without `resent` that may replay unloaded history makes the
+// chat read its newest page again, which both extends and rekeys the work group (k2 -> k1) at the
+// front and appends replies after it. The old group was the only row the place noted (one row
+// from the end): counting from the end would bring the last new reply to the view's top. Rows
+// arrived after the group, so the count tells nothing; the rows' end keeps its distance instead.
+test("a live reread that rekeys the work group and appends replies does not anchor to the last reply", async () => {
+ const session = "s892-reread", thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+ let newest = [thought("k2", NOON - 5_000)];
+ emit("state:changed", { phase: "idle" });
+ await withHeldPoll(async poll => {
+  await openPage("chat", topicPage(), async (_token: unknown, after: unknown, before: unknown) => {
+   if (before === "b1") return new Promise<string>(() => {});
+   if (after === "a1") return topicPage({ session_id: session, after: "a2", entries: [ownerPrompt("g0", "replayed", { origin: "other", ts_ms: NOON - 60_000 })] });
+   return topicPage({ session_id: session, before: "b1", entries: newest });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  // A work group 700 px high, every other keyed row 300.
+  const { scroll, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? 700 : node.className.includes("chat-day") ? 40 : 300);
+  try {
+   resized(scroll);
+   scroll.scrollTop = 24; scroll.onscroll!(new Event("scroll"));
+   expect(y("k2")).toBe(-24);
+   newest = [thought("k1", NOON - 9_000), thought("k2", NOON - 5_000), reply("r1", "one"), reply("r2", "two")];
+   await poll();
+   // Not r2 at the top (the offset stopped at the chat's end, 700, group 700 px above the view):
+   // the rows' end keeps its distance. These fake rows report no end (chatContentEnd 0 before and
+   // after), so the offset stays; the geometry is checked in Chromium and WebKit (open-anchor.mjs).
+   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 24, -24]);
+  } finally { undo(); page.closeInteraction(); }
+ });
+});
+
 // #852 review P1: a page of another session (a rollover) replaces the transcript. None of the old
 // session's place applies to its rows: the app writes no offset, the reader's stays. State only:
 // the rows' geometry is checked in Chromium and WebKit (open-anchor.mjs rollover).

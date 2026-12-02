@@ -130,6 +130,21 @@ export function replayUnknown(current: readonly Entry[], page: TranscriptPage, h
  const held = new Set(current.map(e => e.id));
  return (page.entries ?? []).some(e => !held.has(e.id) && e.kind === "user" && e.origin === "other" && e.ts_ms > 0 && e.ts_ms < oldest);
 }
+/** A work group the reader's place was in, told by its place among the rows that keep one
+ *  (herdrup #884, #892 reviews): `count`, how many stood at and under it (counting it); `last`, the
+ *  key of the last of them when that was not the group itself, else null. */
+export interface GroupMark { count: number; last: string | null }
+/** The index in `anchored` (the drawn rows that keep a place, top to bottom, by key and kind) of
+ *  the row standing where the group `mark` noted stood, counted from the end: an older page that
+ *  extends and rekeys it changes only the rows above it. Only while nothing arrived after it: the
+ *  last row is still the one noted, or, the group having been last, a work group still; a reread
+ *  that also appended replies would count to one of them (#892 review). Else null. */
+export function groupByCount(anchored: readonly { id: string; loose: boolean }[], mark: GroupMark): number | null {
+ const last = anchored[anchored.length - 1];
+ if (!last || anchored.length < mark.count) return null;
+ if (mark.last === null ? !last.loose : last.id !== mark.last) return null;
+ return anchored.length - mark.count;
+}
 /** The ambiguous after page (replayUnknown) replaced by the newest page read after it: first the
  *  ambiguous page's updates to entries the chat holds (a prompt newly marked, a changed step; no
  *  later poll sends them again, herdrup-desktop #242), then the newest page by position

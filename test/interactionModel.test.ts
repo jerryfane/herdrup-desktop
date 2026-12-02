@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatDayLabel, chatReceipt, groupTranscript, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence, type WorkRow } from "../src/interactionModel";
+import { chatDayLabel, chatReceipt, groupByCount, groupTranscript, mergeTranscript, needsDaySeparator, remainingDraft, TerminalSequence, type WorkRow } from "../src/interactionModel";
 import { relayLabel } from "../src/chatRelay";
 
 test("the Inbox's receipt is typed at its binding; one in another shape is an unconfirmed send, never a failure", () => {
@@ -147,4 +147,22 @@ test("a running command matched by the working snapshot stays live past a later 
  // An unrelated working snapshot never resurrects historical running steps.
  const unrelated = groupTranscript(entries, { tool: "read_file", intent: "Reading", since_ms: 2000 });
  expect(unrelated.filter((r): r is WorkRow => r.kind === "work").map(w => w.live)).toEqual([false, false]);
+});
+
+// #892 review P1: a live reread (no resent metadata) that both extends and rekeys the work group
+// at the front and appends replies at the tail. The old group was the only row the place noted
+// (count 1): counting from the end would land on the last new reply, so the count is not used.
+test("a reread that rekeys the work group and appends replies after it does not count to a new reply", () => {
+ const mark = { count: 1, last: null };
+ const drawn = [{ id: "u0", loose: false }, { id: "k1", loose: true }, { id: "r1", loose: false }, { id: "r2", loose: false }];
+ expect(groupByCount(drawn, mark)).toBeNull();
+ // Rows after a group that was not last: one appended after the noted last row.
+ expect(groupByCount([{ id: "k1", loose: true }, { id: "r1", loose: false }, { id: "r2", loose: false }], { count: 2, last: "r1" })).toBeNull();
+});
+
+// #884/#892: an older page that extends and rekeys the group changes only the rows above it; the
+// group's new row is found by its count from the end.
+test("an older page that rekeys the work group finds its new row by its count from the end", () => {
+ expect(groupByCount([{ id: "u0", loose: false }, { id: "k1", loose: true }], { count: 1, last: null })).toBe(1);
+ expect(groupByCount([{ id: "u0", loose: false }, { id: "k1", loose: true }, { id: "r1", loose: false }], { count: 2, last: "r1" })).toBe(1);
 });
