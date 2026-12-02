@@ -852,6 +852,36 @@ test("an older page that rekeys the work group topping the view keeps the reply 
  }
 });
 
+// #884 review P1: a work-only newest page, its Thought opened while the older page is read and the
+// reader 24 px into it. The page extends the run, which rekeys the group (k2 -> k1) and closes it:
+// no row the place noted is drawn. The group's new row comes to the view's top as far as the rows
+// reach (the offset stops at their end), not screens below it, where keeping the old group's
+// distance to the rows' end (the height it showed open) would put it.
+test("an older page that rekeys and closes the open work group the reader is in keeps the group in view", async () => {
+ const older = Promise.withResolvers<string>(), session = "s884-open-group";
+ const thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+  if (before === "b1") return older.promise;
+  return topicPage({ session_id: session, before: "b1", entries: [thought("k2", NOON - 5_000), thought("k3", NOON - 4_900)] });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ // A work group 2000 px high while a disclosure in it is open, else 100; a day's mark 40; every
+ // other keyed row 300. Earlier messages takes no room here.
+ const open = (node: FakeElement) => node.querySelectorAll("details").some(d => d.open);
+ const { scroll, row, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? (open(node) ? 2000 : 100) : node.className.includes("chat-day") ? 40 : 300);
+ try {
+  resized(scroll);
+  row("k2").querySelectorAll("details")[0]!.open = true; resized(row("k2"));
+  scroll.scrollTop = 24; scroll.onscroll!(new Event("scroll"));
+  expect(y("k2")).toBe(-24);
+  const talk = Array.from({ length: 10 }, (_, i) => i % 2 ? { ...reply(`o${i}`, "ok"), ts_ms: NOON - 20_000 + i * 100 } : ownerPrompt(`o${i}`, `ask ${i}`, { ts_ms: NOON - 20_000 + i * 100 }));
+  older.resolve(topicPage({ session_id: session, before: "", entries: [...talk, thought("k1", NOON - 9_000)] }));
+  await settle();
+  // The rows end at the view's bottom, the closed group (100 px) last.
+  expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), open(row("k1")), y("k1")]).toEqual([false, false, 500]);
+ } finally { undo(); page.closeInteraction(); }
+});
+
 // #852 review P1: a page of another session (a rollover) replaces the transcript. None of the old
 // session's place applies to its rows: the app writes no offset, the reader's stays. State only:
 // the rows' geometry is checked in Chromium and WebKit (open-anchor.mjs rollover).
@@ -897,6 +927,33 @@ test("an older page failing at the top shows Retry with the chat at its top", as
 
 /** The Inbox chat's Earlier messages. */
 const earlierControl = () => inboxTranscript().children.find(n => n.className.includes("chat-earlier"))!;
+
+// #890 (#884 review P2): after an older page failed, the reader scrolls 39 px down, within the
+// top's region, and presses Refresh. The newest page restores paging and the Retry, which shows
+// whole: the chat goes to its top. State only: the Retry's geometry is checked in Chromium and
+// WebKit (open-anchor.mjs refresh-retry-clipped).
+test("Refresh restoring a failed older page's Retry shows it whole to a reader in the top's region", async () => {
+ const older = Promise.withResolvers<string>();
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+  if (before === "b1") return older.promise;
+  return topicPage({ session_id: "s890-retry", before: "b1", entries: [ownerPrompt("u0", "one", { ts_ms: NOON - 2_000 }), reply("r0", "ok"), ownerPrompt("u1", "two", { ts_ms: NOON - 1_000 }), reply("r1", "done")] });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ // Earlier messages 44 px high while shown, a day's mark 40, every other keyed row 300.
+ const { scroll, undo } = layOutColumn(node => node.className.includes("chat-earlier") ? (node.hidden ? 0 : 44) : !node.dataset.id ? 0 : node.className.includes("chat-day") ? 40 : 300);
+ try {
+  const earlier = earlierControl();
+  resized(scroll);
+  scroll.scrollTop = 0; scroll.onscroll!(new Event("scroll"));
+  older.reject(new Error("offline"));
+  await settle();
+  expect([earlier.dataset.state, chatScrollTop()]).toEqual(["failed", 0]);
+  scroll.scrollTop = 39; scroll.onscroll!(new Event("scroll"));
+  refreshButton().click();
+  await settle();
+  expect([earlier.dataset.state, earlier.hidden, chatScrollTop()]).toEqual(["failed", false, 0]);
+ } finally { undo(); page.closeInteraction(); }
+});
 
 // #835 review P2 (#844, #859): a page is fetched anywhere in the top's slop (TOP_SLOP), not just
 // at the top. The control loading there takes the chat to its top, so it shows whole whatever the

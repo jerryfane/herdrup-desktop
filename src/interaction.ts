@@ -327,8 +327,10 @@ const PLACE_FALLBACKS = 3;
  *  `session` and `history`: the session and the history (historyEpoch) it was noted in. `rows`:
  *  the keys of the rows it is kept by and their tops less the view's top, the first reaching into
  *  the view, then up to PLACE_FALLBACKS stable rows under it. `end`: where the transcript's rows
- *  end, less the view's top (chatContentEnd). */
-interface ChatPlace { session: string | null; history: number; rows: { id: string; top: number }[]; end: number }
+ *  end, less the view's top (chatContentEnd). `group`: when the first is a work group reaching into
+ *  the view or under its top, how many rows that keep a place stand at and under it (counting it);
+ *  else null (keepChatPlace's group bound, #884 review). */
+interface ChatPlace { session: string | null; history: number; rows: { id: string; top: number }[]; end: number; group: number | null }
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
@@ -1444,9 +1446,9 @@ class Detail {
  private chatTouch: { x: number; y: number } | null = null;
  /** Every offset the app gives the chat goes through here (#823): older-page and reveal
   *  anchoring, the reader's place kept, the tail followed, each frame of a glide, Find's reveal.
-  *  The offset the chat took (clamped, rounded) is recorded, so the scroll it fires is told
-  *  from the reader's (readerScrolled), and the reader's place is noted where it now stands.
-  *  `to`: the offset, or a write that moves it. */
+  *  The offset the chat took (the browser clamps it to the content and rounds it) is recorded, so
+  *  the scroll it fires is told from the reader's (readerScrolled), and the reader's place is
+  *  noted where it now stands. `to`: the offset, or a write that moves it. */
  private scrollChat(to: number | (() => void)) {
   if (typeof to === "number") this.chatScroll.scrollTop = to; else to();
   this.chatAuthored = this.chatScroll.scrollTop;
@@ -1473,12 +1475,16 @@ class Detail {
   while (at < rows.length && !rows[at]!.dataset.anchor) at++;
   if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
   if (at < 0) { this.chatPlace = null; return; }
+  // A work group in the view or under its top is also told by its place among the rows that keep
+  // one, counted from the end: an older page that rekeys it changes only the rows above it.
+  let group: number | null = null;
+  if (at >= low && rows[at]!.dataset.anchor === "loose") { group = 0; for (let i = at; i < rows.length; i++) if (rows[i]!.dataset.anchor) group++; }
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
   this.chatPlace = {
    session: this.chat?.session_id ?? null, history: this.historyEpoch,
    rows: kept.map(row => ({ id: row.dataset.id!, top: row.getBoundingClientRect().top - viewTop })),
-   end: this.chatContentEnd(viewTop),
+   end: this.chatContentEnd(viewTop), group,
   };
  }
  /** Where the transcript's rows end (the bottom of its last child laid out) less `viewTop`: not
@@ -1495,22 +1501,36 @@ class Detail {
   *  loading, failing or going) or later (an image loaded, markdown reflowed, a block unfolded, the
   *  view narrowed), would move what the reader reads; the offset moves by as much instead, the
   *  app's own write (scrollChat), never the reader's. The place's rows keep it (placeRow); with
-  *  none of them drawn, where the rows end keeps its distance from the view's top, in the history
+  *  none of them drawn, a place in or at a work group is kept by the group's new row (groupMoved),
+  *  and any other by where the rows end keeping its distance from the view's top, in the history
   *  the place was noted in only: a Refresh draws the newest page anew, rows that tell nothing of
   *  where the reader was. A transcript of another session (a session rollover, #852 review) keeps
-  *  nothing of the old one's place: the offset stays as it was. The offset never goes past the
-  *  chat's end: rows that do not fill the view, an older page drawn above them, may shift a little.
-  *  Not while the chat follows its tail (followChat keeps it there) or a glide owns the offset (it
-  *  reads its target every frame). */
+  *  nothing of the old one's place: the offset stays as it was. The browser stops the offset at
+  *  the chat's end: rows that do not fill the view, an older page drawn above them, may shift a
+  *  little. Not while the chat follows its tail (followChat keeps it there) or a glide owns the
+  *  offset (it reads its target every frame). */
  private keepChatPlace() {
   const place = this.chatPlace, s = this.chatScroll;
   if (place === null || this.chatFollowing || this.chatGlide || this.mode !== "chat") return;
   if (place.session !== (this.chat?.session_id ?? null)) return;
   const viewTop = s.getBoundingClientRect().top, kept = this.placeRow(place);
   if (!kept && place.history !== this.historyEpoch) return;
-  const moved = kept ? kept.row.getBoundingClientRect().top - viewTop - kept.top : this.chatContentEnd(viewTop) - place.end;
+  const moved = kept ? kept.row.getBoundingClientRect().top - viewTop - kept.top : this.groupMoved(place, viewTop) ?? this.chatContentEnd(viewTop) - place.end;
   if (Math.abs(moved) < 0.5) return;
-  this.scrollChat(Math.min(s.scrollTop + moved, s.scrollHeight - s.clientHeight));
+  this.scrollChat(s.scrollTop + moved);
+ }
+ /** How far the offset moves for a place noted in or at a work group (ChatPlace.group) that is
+  *  no longer drawn: an older page extending its run rekeyed it, and its disclosures, kept by the
+  *  old key, closed (#884 review). The group's new row (the one standing as far from the end
+  *  among the rows that keep a place), else the first of them, comes to the view's top, or stays
+  *  as far under it as the group was: the rows' end would keep its distance, the height of what
+  *  the group showed open, and put the group screens below the view. Null for any other place. */
+ private groupMoved(place: ChatPlace, viewTop: number): number | null {
+  if (place.group === null) return null;
+  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>;
+  let row: HTMLElement | null = null;
+  for (let i = rows.length - 1, count = 0; i >= 0 && count < place.group; i--) if (rows[i]!.dataset.anchor) { row = rows[i]!; count++; }
+  return row && row.getBoundingClientRect().top - viewTop - Math.max(place.rows[0]!.top, 0);
  }
  /** The drawn row that keeps `place`, and the top it was noted at: the first of the place's rows
   *  still drawn, looked for among the transcript's own rows (a work group's steps keep their own
@@ -2287,7 +2307,11 @@ class Detail {
     const kept = pending !== undefined && this.chat?.session_id === page.session_id && page.pending_ask?.id === pending ? pending : null;
     if (this.answerProblem?.askID !== kept) this.answerProblem = null;
     for (const drafts of [this.localAnswers, this.formStates, this.localFormAnswers, this.localDismissed]) for (const id of drafts.keys()) if (id !== kept) drafts.delete(id);
-    this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.historyEpoch++; this.setPaging(page.before, false);
+    this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear();
+    // The page restores paging, and a failed older page's Retry with it: a reader still in the
+    // top's region sees it whole (#890), at a place noted in the history it was read in.
+    if (this.setPaging(page.before, false)) this.showEarlierWhole();
+    this.historyEpoch++;
    }
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
@@ -2447,10 +2471,11 @@ class Detail {
   }
  }
  /** The chat's paging state: the oldest page's cursor and whether a restart made it unusable
-  *  (chatRestart). Both change only here, and the top's Earlier messages follows at once. */
- private setPaging(cursor: string | undefined, restart: boolean) {
+  *  (chatRestart). Both change only here, and the top's Earlier messages follows at once. True
+  *  when the control changed (renderEarlier). */
+ private setPaging(cursor: string | undefined, restart: boolean): boolean {
   this.oldestCursor = cursor; this.chatRestart = restart;
-  this.renderEarlier();
+  return this.renderEarlier();
  }
  /** An older page can be read: a cursor is held and no restart has made it unusable. */
  private get paging(): boolean { return !!this.oldestCursor && !this.chatRestart; }
