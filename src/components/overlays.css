@@ -8,26 +8,38 @@
 }
 
 /* Dialog and alert dialog: 420 at most, 16 from the window's sides, 20 inside, the group's
-   corner. Title in the bar-title role, its description dim; the buttons end the footer. */
+   corner. Title in the bar-title role, its description dim; the buttons end the footer. The
+   dialog is only the frame (size and place); its box is the panel inside it (overlay.ts
+   dialogPanel), and the panel is what comes in. A transform on the dialog, even mid-animation,
+   would make it the containing block of a fixed list inside it (selectPicker's): placed from the
+   dialog's corner instead of the window's, clipped to its box. */
 .overlay-dialog {
   box-sizing: border-box;
   width: min(var(--size-dialog), calc(100% - 2 * var(--space-screen-inset)));
   max-width: none;
   max-height: calc(100% - 2 * var(--space-screen-inset));
   margin: auto;
+  padding: 0;
+  overflow: visible;
+  color: var(--color-text);
+  background: none;
+  border: 0;
+  font-family: var(--font-app);
+}
+.overlay-dialog[open] { display: flex; flex-direction: column; }
+.overlay-dialog-panel {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 0;
   padding: var(--space-row-lead);
   overflow: auto;
-  color: var(--color-text);
   background: var(--color-surface-raised);
   border: var(--size-hairline) solid var(--color-hairline);
   border-radius: var(--radius-group);
-  font-family: var(--font-app);
 }
-.overlay-dialog[open],
+.overlay-dialog-panel,
 .overlay-dialog-form { display: flex; flex-direction: column; gap: var(--space-stack-large); }
-/* backwards, not both: a finished animation keeps no transform on the dialog, which would make it
-   the containing block of a fixed list inside it (selectPicker's) and clip it to its box. */
-.overlay-dialog[open] { animation: overlay-dialog-in var(--motion-quick-duration) var(--motion-quick-ease) backwards; }
+.overlay-dialog[open] > .overlay-dialog-panel { animation: overlay-dialog-in var(--motion-quick-duration) var(--motion-quick-ease) backwards; }
 .overlay-dialog[open]::backdrop,
 .overlay-sheet[open]::backdrop { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
 @keyframes overlay-dialog-in { from { opacity: 0; transform: scale(0.96) translateY(4px); } }
@@ -205,12 +217,12 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
 .gsheet .gsheet-spin { display: flex; color: var(--color-text-dim); }
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay-dialog[open],
+  .overlay-dialog[open] > .overlay-dialog-panel,
   .overlay-sheet[open],
   .toast { animation: motion-fade 120ms ease-out both; }
   .gsheet button.gsheet-row { transition: none; }
 }
-.holds-still .overlay-dialog[open],
+.holds-still .overlay-dialog[open] > .overlay-dialog-panel,
 .holds-still .overlay-dialog[open]::backdrop,
 .holds-still .overlay-sheet[open],
 .holds-still .overlay-sheet[open]::backdrop,

@@ -193,9 +193,12 @@ export class AccountSettings {
   }
   private login(account: Account) {
     const token = this.token, loginID = crypto.randomUUID(), shell = this.shell(`Log in to ${KINDS[account.kind] ?? account.kind}`), modal = shell.dialog, form = shell.form!;
-    // Which account, and the config home its credentials go to, in mono under the title.
+    // Which account, and the config home its credentials go to, in mono under the title: the two
+    // are the dialog's header, spaced by their own gap rather than the body's.
     const who = el("p", "settings-account-who");
     who.append(el("span", "settings-account-who-label", account.label), el("span", "settings-account-who-dir", account.config_dir));
+    const head = el("header", "settings-account-head");
+    form.insertBefore(head, shell.title); head.append(shell.title, who);
     const link = button("Open sign-in link", () => { if (current?.url) void Desk.openExternalURL(current.url).catch(error => { say(errorText(error), true); }); });
     link.className = "button-secondary settings-account-link"; link.append(this.glyph("arrow.up.right", 13, "semibold")); link.disabled = true;
     const again = footerButton("Get a new link", "ghost", () => { void start(false); });
@@ -204,7 +207,13 @@ export class AccountSettings {
     const codeField = formField("Authorization code", code);
     // Progress (getting a link, signing in, signed in) as a dim note; a refused code or a failed call as the field's red-dot error line.
     const note = el("p", "dialog-note"); note.setAttribute("aria-live", "polite");
-    const say = (message: string, problem = false) => { codeField.invalid(problem ? message : null); note.textContent = problem ? "" : message; note.hidden = problem || !message; };
+    // A text already shown isn't written again: each poll repeats it, and a live region would say it again.
+    const say = (message: string, problem = false) => {
+      codeField.invalid(problem ? message : null);
+      const text = problem ? "" : message;
+      if (note.textContent !== text) note.textContent = text;
+      note.hidden = problem || !message;
+    };
     // The setup-token question goes with this login: whatever closes the login (a scope change, signing in) closes it too.
     const asking = new AbortController();
     const setup = footerButton("Use a setup token…", "ghost", () => {
@@ -212,7 +221,7 @@ export class AccountSettings {
     });
     setup.classList.add("settings-account-footer-start");
     const submit = footerButton("Sign in", "primary"); submit.type = "submit"; submit.disabled = true;
-    shell.add(who, el("p", "dialog-desc", "Open the sign-in link, approve access in your browser, then paste the code it shows."), links, codeField.root, note);
+    shell.add(el("p", "dialog-desc", "Open the sign-in link, approve access in your browser, then paste the code it shows."), links, codeField.root, note);
     shell.footer.append(setup, submit);
     let current: AccountLoginState | null = null, timer = 0, serial = 0, closed = false, sending = false, starting = false;
     const valid = () => !closed && token === this.token && modal.open;

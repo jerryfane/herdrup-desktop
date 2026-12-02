@@ -12,6 +12,7 @@ import type { PairApproveResult, WebAccessMachine } from "./mygo";
 import { errorText } from "./errors";
 import { symbolNow } from "./symbol";
 import { codeField } from "./codeField";
+import { dialogPanel } from "./overlay";
 import type { SheetClock } from "./webAccess";
 import { codeInput, wrongCode } from "./webAccessModel";
 import {
@@ -97,7 +98,7 @@ export async function showPairSheet(req: PairRequestView, machines: readonly Web
  const retry = el("button", "button-secondary"); retry.type = "button"; retry.hidden = true;
  const primary = el("button", "", "Continue"); primary.type = "button";
  const buttons = el("div", "buttons"); buttons.append(deny, retry, primary);
- dialog.append(title, lead, field, status, list, note, problem, buttons);
+ dialogPanel(dialog).append(title, lead, field, status, list, note, problem, buttons);
 
  const say = (text: string) => { problem.textContent = text; problem.hidden = !text; };
  // Try again is for the failed machines a retry may mend, and only those.

@@ -36,8 +36,11 @@
 }
 
 /* Select (selectPicker.ts): a combobox trigger with the value and a caret, its listbox of
-   options with a tick on the chosen one. */
-.ui-select-trigger { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+   options with a tick on the chosen one. The bare trigger's reset leaves a trigger drawn as a
+   text field (forms.css .text-input) alone, whatever the stylesheets' order; :where keeps it at
+   one class's weight, so an owner's rules for its picker still win. */
+:where(.ui-select-trigger):not(.text-input) { margin: 0; padding: 0; border: 0; background: none; }
+.ui-select-trigger { cursor: pointer; }
 .ui-option .ui-menu-check { margin-left: auto; visibility: hidden; }
 .ui-option[aria-selected=true] .ui-menu-check { visibility: visible; }
 @media (prefers-reduced-motion: reduce) {

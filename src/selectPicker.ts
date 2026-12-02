@@ -36,7 +36,8 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
  const enabled = () => [...select.options].filter((option) => !option.disabled);
 
  const id = `ui-listbox-${++listID}`;
- let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null; modal: Element | null } | null = null;
+ // frame: the pending animation frame of the list following its button (0: none).
+ let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null; modal: Element | null; frame: number } | null = null;
  const typing = { typed: "", typedAt: 0 };
  const resetTyping = () => { typing.typed = ""; typing.typedAt = 0; };
  const highlight = (item: HTMLElement) => {
@@ -51,7 +52,12 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
   const element = document.createElement("div");
   element.className = "ui-listbox"; element.id = id; element.tabIndex = -1;
   element.setAttribute("role", "listbox");
+  // Named as its button is: the select's aria-label, else the visible label(s) of the button.
   if (label) element.setAttribute("aria-label", label);
+  else {
+   const names = [...(trigger.labels ?? [])].map((caption, i) => caption.id ||= `${id}-label-${i}`);
+   if (names.length) element.setAttribute("aria-labelledby", names.join(" "));
+  }
   const items: HTMLElement[] = [], options = new Map<HTMLElement, HTMLOptionElement>();
   let selected: HTMLElement | null = null;
   [...select.options].forEach((option, i) => {
@@ -75,11 +81,21 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
   });
   // In the open modal dialog holding the button, so the list is in its top layer: in the page
   // behind it the list would be inert under the dialog, out of the pointer's reach. It closes with
-  // the dialog. placeFloating's viewport coordinates hold there: the dialog is fixed, untransformed.
+  // the dialog. placeFloating's viewport coordinates hold there: the dialog is fixed and never
+  // transformed (its panel is what animates in, components/overlays.css).
   const modal = trigger.closest("dialog[open]");
-  list = { element, items, options, highlighted: null, modal };
+  list = { element, items, options, highlighted: null, modal, frame: 0 };
   (modal ?? document.body).append(element);
-  placeFloating(element, trigger.getBoundingClientRect(), "bottom", "end", tokenPx("--space-stack-small", 6));
+  // Under the button. While what holds the button still moves (the panel coming in), the list
+  // follows it frame by frame, so the two land together.
+  const gap = tokenPx("--space-stack-small", 6);
+  const place = () => {
+   if (list?.element !== element) return;
+   placeFloating(element, trigger.getBoundingClientRect(), "bottom", "end", gap);
+   const moving = modal?.getAnimations?.({ subtree: true }).some(a => a.playState === "running" && (a.effect as KeyframeEffect | null)?.target?.contains(trigger));
+   list.frame = moving ? requestAnimationFrame(place) : 0;
+  };
+  place();
   modal?.addEventListener("close", close);
   trigger.setAttribute("aria-expanded", "true"); trigger.setAttribute("aria-controls", id);
   addEventListener("keydown", keys, true); addEventListener("pointerdown", dismiss, true); addEventListener("blur", blur);
@@ -91,6 +107,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
   resetTyping();
   removeEventListener("keydown", keys, true); removeEventListener("pointerdown", dismiss, true); removeEventListener("blur", blur);
   list.modal?.removeEventListener("close", close);
+  if (list.frame) cancelAnimationFrame(list.frame);
   const active = document.activeElement;
   const refocus = !active || active === document.body || list.element.contains(active);
   list.element.remove(); list = null;

@@ -16,6 +16,7 @@ import { webGuest } from "./platform";
 import { showToast } from "./notices";
 import { animateHeight } from "./motion";
 import { codeField } from "./codeField";
+import { dialogPanel } from "./overlay";
 import { showPairSheet } from "./pairApproval";
 import { pairNotice } from "./pairApprovalModel";
 import { ACCESS_CHOICES, APPROVAL_POLL_MS, approvalPollDelay, askOffered, canApprove, choiceLabel, codeInput, isApprovalRateLimited, lengthLabel, machinesNote, machinesSummary, nextRequest, resultLines, skipReason,
@@ -299,7 +300,7 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
   const close = el("button", "button-secondary", "Close"); close.type = "button"; close.hidden = true;
   const approve = el("button", "", "Approve"); approve.type = "button";
   const buttons = el("div", "buttons"); buttons.append(close, deny, approve);
-  dialog.append(title, lead, codeLabel, status, choices.rows, el("p", "web-access-dim web-access-note", machinesNote(machines)), problem, buttons);
+  dialogPanel(dialog).append(title, lead, codeLabel, status, choices.rows, el("p", "web-access-dim web-access-note", machinesNote(machines)), problem, buttons);
 
   // busy: a call is in flight (Approve and Deny wait for each other). locked: the choices no longer
   // do anything (approved, too many codes, or a pending answer). finished: the request is over.
