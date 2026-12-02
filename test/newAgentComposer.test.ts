@@ -6,8 +6,10 @@ import postcss from "postcss";
 import { readFileSync } from "node:fs";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import type * as Create from "../src/create";
+import type * as Interaction from "../src/interaction";
 
-/** A document whose glyph markup (create.ts icon) gives the wrapper its svg child. */
+/** A document whose glyph markup (create.ts icon) gives the wrapper its svg child, and whose
+ *  elements find a list's enabled items (create.ts listItems). */
 class GlyphDocument extends FakeDocument {
   override createElement(tag: string) {
     const node = super.createElement(tag);
@@ -15,6 +17,12 @@ class GlyphDocument extends FakeDocument {
     Object.defineProperty(node, "innerHTML", {
       get: () => html,
       set: (value: string) => { html = value; node.replaceChildren(); if (value.startsWith("<svg")) node.append(new FakeElement("svg", this)); },
+    });
+    const byTag = node.querySelectorAll.bind(node);
+    Object.defineProperty(node, "querySelectorAll", {
+      value: (selector: string) => selector === ".ui-menu-item:not(:disabled)"
+        ? node.all().filter(n => n !== node && n.classList.contains("ui-menu-item") && !n.disabled)
+        : byTag(selector),
     });
     return node;
   }
@@ -28,7 +36,10 @@ const saved = {
 };
 let handlers: Record<string, Handler> = {};
 let created: unknown[][] = [];
+let opened: unknown[][] = [];
 let showNewAgent: typeof Create.showNewAgent;
+let fitPop: typeof Create.fitPop;
+let initInteraction: typeof Interaction.initInteraction;
 
 const store = new Map<string, string>();
 function useStorage(getter: () => unknown) {
@@ -44,7 +55,8 @@ beforeAll(async () => {
   globals.getComputedStyle = () => ({ paddingLeft: "16px", getPropertyValue: () => "" });
   globals.document = new GlyphDocument();
   // Not a static import: create.ts subscribes to the runtime's events as it loads, so mygo must be in place first.
-  ({ showNewAgent } = await import("../src/create"));
+  ({ showNewAgent, fitPop } = await import("../src/create"));
+  ({ initInteraction } = await import("../src/interaction"));
 });
 afterAll(() => {
   // The last composer closes (create.ts keeps the open one).
@@ -58,7 +70,7 @@ async function settle(): Promise<void> { for (let i = 0; i < 30; i++) await Prom
 const CLAUDE = [{ kind: "claude", installed: true }, { kind: "codex", installed: true }];
 /** A Desk for one composer: the host's kinds and accounts; folders and the start as the test says. */
 function desk(o: { accounts?: Handler; directory?: Handler } = {}) {
-  created = [];
+  created = []; opened = [];
   handlers = {
     "Desk.OpenCreation": () => undefined,
     "Desk.CloseCreation": () => undefined,
@@ -66,6 +78,7 @@ function desk(o: { accounts?: Handler; directory?: Handler } = {}) {
     "Desk.CreationAccounts": o.accounts ?? (() => JSON.stringify({ accounts: [] })),
     "Desk.CreationDirectory": o.directory ?? ((_token: unknown, folder: unknown) => JSON.stringify({ path: folder || "/home/dev", entries: [] })),
     "Desk.CreateAgent": (...args: unknown[]) => { created.push(args); return { phase: "started", paneID: "p9", name: "claude", message: "" }; },
+    "Desk.OpenAgentView": (...args: unknown[]) => { opened.push(args); return undefined; },
   };
 }
 
@@ -120,6 +133,43 @@ test("Use is named for the folder it commits: the path as typed, not the folder 
   expect(use.getAttribute("aria-label")).toBe("Use /srv/new-path");
   path.value = ""; path.dispatchEvent(new Event("input"));
   expect(use.getAttribute("aria-label")).toBe("Use the current folder");
+});
+
+/** A keyboard press on control (Enter or Space: a click whose detail is 0). */
+function press(control: FakeElement) {
+  const event = new Event("click"); Object.defineProperty(event, "detail", { value: 0 });
+  control.dispatchEvent(event);
+}
+
+test("a subfolder's late listing leaves the focus and the typing in the path field the user went back to", async () => {
+  useStorage(() => pageStorage); store.clear();
+  const pending: PromiseWithResolvers<string>[] = [];
+  desk({ directory: (_token: unknown, folder: unknown) => {
+    if (!folder) return JSON.stringify({ path: "/srv", entries: [{ name: "project", is_dir: true }] });
+    pending.push(Promise.withResolvers<string>()); return pending.at(-1)!.promise;
+  } });
+  const doc = () => globals.document as FakeDocument;
+  const c = await compose("dev@a:22");
+  c.chip("Folder").click(); await settle();
+  const path = c.dialog.all().find(n => n.getAttribute("aria-label") === "Folder path")!;
+  const project = c.item("Folder", "project")!;
+  project.focus(); press(project);
+  path.focus();
+  pending[0]!.resolve(JSON.stringify({ path: "/srv/project", entries: [{ name: "logs", is_dir: true }] })); await settle();
+  expect(doc().activeElement).toBe(path);
+  path.value += "-prod"; path.dispatchEvent(new Event("input"));
+  expect(path.value).toBe("/srv/project-prod");
+  c.dialog.all().find(n => n.tagName === "button" && n.textContent === "Use")!.click();
+  c.write("fix the build"); c.start.click(); await settle();
+  expect(created[0]?.[1]).toBe("/srv/project-prod");
+
+  // Left where the request put it, the focus goes into the new list.
+  const d = await compose("dev@a:22");
+  d.chip("Folder").click(); await settle();
+  const again = d.item("Folder", "project")!;
+  again.focus(); press(again);
+  pending[1]!.resolve(JSON.stringify({ path: "/srv/project", entries: [{ name: "logs", is_dir: true }] })); await settle();
+  expect(doc().activeElement).toBe(d.item("Folder", "logs"));
 });
 
 test("confirming the agent already chosen keeps the account chosen for it", async () => {
@@ -191,6 +241,36 @@ test("a failed account list shows on the account chip and holds Start until a re
   expect(created[0]?.[3]).toBe("");
 });
 
+test("a list rejected without a message still counts as failed and holds Start", async () => {
+  useStorage(() => pageStorage); store.clear();
+  desk({ accounts: () => Promise.reject(new Error()) });
+  const c = await compose("dev@a:22");
+  c.write("fix the build");
+  expect(c.chip("Account").hidden).toBe(false);
+  expect(c.chip("Account").text()).toContain("Accounts unavailable");
+  expect(c.start.disabled).toBe(true);
+  expect(c.note().getAttribute("role")).toBe("alert");
+});
+
+test("a Retry that lists no accounts moves the focus the vanished chip held to the task, and leaves it elsewhere alone", async () => {
+  useStorage(() => pageStorage); store.clear();
+  const doc = () => globals.document as FakeDocument;
+  for (const moved of [false, true]) {
+    const reply = Promise.withResolvers<string>();
+    let fail = true;
+    desk({ accounts: () => fail ? Promise.reject(new Error("accounts.list timed out")) : reply.promise });
+    const c = await compose("dev@a:22");
+    c.chip("Account").click(); fail = false;
+    c.item("Account", "Retry")!.click(); await settle();
+    expect(doc().activeElement).toBe(c.chip("Account"));
+    const close = c.dialog.all().find(n => n.className.includes("dialog-close"))!;
+    if (moved) close.focus();
+    reply.resolve(JSON.stringify({ accounts: [] })); await settle();
+    expect(c.chip("Account").hidden).toBe(true);
+    expect(doc().activeElement).toBe(moved ? close : c.task);
+  }
+});
+
 test("an account labelled Default is told apart from the harness's default in the list, on the chip and in Start", async () => {
   useStorage(() => pageStorage); store.clear();
   desk({ accounts: () => JSON.stringify({ accounts: [{ id: "claude-default", kind: "claude", label: "Default", active: true }] }) });
@@ -205,17 +285,52 @@ test("an account labelled Default is told apart from the harness's default in th
   expect(created[0]?.[3]).toBe("claude-default");
 });
 
+test("accounts whose labels collide, a literal \"Work (work)\" with a generated one included, show their IDs apart from the label", async () => {
+  useStorage(() => pageStorage); store.clear();
+  desk({ accounts: () => JSON.stringify({ accounts: [
+    { id: "work", kind: "claude", label: "Work" },
+    { id: "work-2", kind: "claude", label: "Work" },
+    { id: "literal", kind: "claude", label: "Work (work)" },
+    { id: "home", kind: "claude", label: "Home" },
+  ] }) });
+  const c = await compose("dev@a:22");
+  c.chip("Account").click();
+  const items = c.menu("Account")!.all().filter(n => n.className === "ui-menu-item");
+  const ids = items.map(n => n.all().find(k => k.className.includes("new-agent-account-id"))?.textContent ?? null);
+  expect(ids).toEqual([null, "work", "work-2", "literal", null]);
+  expect(items.map(n => n.getAttribute("aria-label"))).toEqual([null, "Work, ID work", "Work, ID work-2", "Work (work), ID literal", null]);
+  items[3]!.click();
+  expect(c.chip("Account").getAttribute("aria-label")).toBe("Account: Work (work), ID literal");
+  expect(c.chip("Account").text()).toContain("literal");
+});
+
 test("a page denied storage still opens on the first agent and starts it", async () => {
   useStorage(() => { throw new DOMException("The operation is insecure.", "SecurityError"); });
   desk();
-  const c = await compose("dev@a:22");
+  // A machine of its own: the earlier tests' starts already selected their panes.
+  const c = await compose("dev@c:22");
   expect(c.chip("Agent").getAttribute("aria-label")).toBe("Agent: Claude Code");
   c.write("fix the build");
   expect(c.start.disabled).toBe(false);
-  c.start.click(); await settle();
+  // The agent's page (interaction.ts) opens in the document's detail column, on the page globals it reads.
+  const doc = globals.document as FakeDocument, detail = doc.createElement("div"); doc.body.append(detail);
+  const page: Record<string, unknown> = {
+    window: Object.assign(doc.defaultView, { setTimeout, clearTimeout, setInterval, clearInterval, devicePixelRatio: 1 }),
+    HTMLElement: FakeElement, HTMLInputElement: class {}, Node: FakeElement, devicePixelRatio: 1,
+    CSS: { escape: (text: string) => text }, matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: (run: () => void) => setImmediate(run), cancelAnimationFrame: clearImmediate, innerWidth: 1000, innerHeight: 800,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  };
+  const before = Object.fromEntries(Object.keys(page).map(key => [key, globals[key]]));
+  Object.assign(globals, page);
+  try {
+    initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as HTMLElement, () => {});
+    c.start.click();
+    for (let i = 0; i < 500 && !opened.length; i++) { const tick = Promise.withResolvers<void>(); setImmediate(tick.resolve); await tick.promise; }
+  } finally { Object.assign(globals, before); }
   expect(created).toEqual([[expect.any(String), "", "claude", ""]]);
   // Remembering the start, which the page can't, doesn't stand between it and opening the agent.
-  expect(c.note().textContent).not.toContain("insecure");
+  expect(opened.map(args => args[0])).toEqual([{ machineID: "dev@c:22", session: "", paneID: "p9" }]);
 });
 
 test("the start shortcut hint reads in the dim text colour", () => {
@@ -223,4 +338,17 @@ test("the start shortcut hint reads in the dim text colour", () => {
   postcss.parse(readFileSync(new URL("../src/create.css", import.meta.url), "utf8"))
     .walkRules(".new-agent-dialog .new-agent-keys", rule => rule.walkDecls("color", decl => { color = decl.value; }));
   expect(color).toBe("var(--color-text-dim)");
+});
+
+test("a chip's list fits the panel's visible room: below when it fits or has the most room, else above, scrolling inside", () => {
+  const chip = { anchorTop: 100, anchorBottom: 130, gap: 6 };
+  // Fits below: its own height, no flip.
+  expect(fitPop({ ...chip, viewTop: 0, viewBottom: 400, height: 200 })).toEqual({ top: 136, maxHeight: 258 });
+  // Too tall for either side, more room below: below, capped.
+  expect(fitPop({ ...chip, viewTop: 0, viewBottom: 400, height: 600 })).toEqual({ top: 136, maxHeight: 258 });
+  // A chip low in a short panel: above, ending a gap over the chip, capped to the room there.
+  expect(fitPop({ anchorTop: 300, anchorBottom: 330, gap: 6, viewTop: 0, viewBottom: 380, height: 500 })).toEqual({ top: 6, maxHeight: 288 });
+  expect(fitPop({ anchorTop: 300, anchorBottom: 330, gap: 6, viewTop: 0, viewBottom: 380, height: 120 })).toEqual({ top: 174, maxHeight: 288 });
+  // The panel scrolled: the room counts from what shows.
+  expect(fitPop({ ...chip, viewTop: 50, viewBottom: 250, height: 300 })).toEqual({ top: 136, maxHeight: 108 });
 });

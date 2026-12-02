@@ -50,8 +50,6 @@
 .new-agent-dialog button.new-agent-chip > .new-agent-glyph:last-child { color: var(--color-text-faint); }
 .new-agent-dialog button.new-agent-chip > .new-agent-glyph:first-child:not(:last-child) { color: var(--color-text-dim); }
 .new-agent-dialog button.new-agent-chip > .spinner { color: var(--color-text-dim); }
-/* The account chip when the list failed: the error dot of a form field's error (forms.css). */
-.new-agent-dialog button.new-agent-chip > .new-agent-alert-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--status-died); }
 
 /* The harness tile: the agent avatar's gradient (style.css .tint-N), the one gradient allowed. */
 .new-agent-dialog .new-agent-kind {
@@ -153,18 +151,20 @@
   max-height: calc(4.5 * var(--size-control) + 4 * var(--space-stack-tight));
   overflow-y: auto;
 }
-.new-agent-dialog .new-agent-menu-scroll > p {
+/* A note in a list: the folder list's state lines, and the account list's failure above its Retry. */
+.new-agent-dialog .new-agent-menu-scroll > p, .new-agent-dialog .new-agent-pop > .new-agent-pop-note {
   margin: 0;
   padding: var(--space-stack-small) var(--space-stack-medium);
   overflow-wrap: anywhere;
   font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
 }
 .new-agent-dialog .new-agent-menu-scroll > .new-agent-pop-note { color: var(--color-text-faint); }
-/* The account list's failure, above its Retry: the folder list's note type, in the dim text. */
-.new-agent-dialog .new-agent-pop > .new-agent-pop-note {
-  margin: 0;
-  padding: var(--space-stack-small) var(--space-stack-medium);
+.new-agent-dialog .new-agent-pop > .new-agent-pop-note { color: var(--color-text-dim); }
+/* An account whose label collides: the label, and under it the ID, wrapped whole at any width. */
+.new-agent-dialog .new-agent-account { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.new-agent-dialog .new-agent-account-id {
   overflow-wrap: anywhere;
+  white-space: normal;
   color: var(--color-text-dim);
-  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
+  font-size: var(--text-pill-detail-size);
 }
