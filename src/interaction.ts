@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt, type OlderRead } from "./chatJumpMine";
+import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt, type OlderPage } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -1185,13 +1185,9 @@ class Detail {
    },
    entries: () => this.chat ? this.entries : null,
    hasOlder: () => !!this.oldestCursor,
-   // A page that did not load because the chat starts over from its newest page (its cursor
-   // expired, a Refresh owed) is looked at again once that read settles; one a Refresh's newest
-   // page superseded, at once.
-   loadOlder: async () => {
-    const page = await this.loadEarlier(generation);
-    return page === "none" && this.newestOwed ? "restarting" : page;
-   },
+   // loadEarlier tells whether the chat starts over from its newest page ("restarting") or a
+   // Refresh's history superseded the page ("superseded").
+   loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
    following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
@@ -1905,31 +1901,34 @@ class Detail {
   return true;
  }
  /** The older page being read and the generation it was asked for. */
- private olderRead: { generation: number; read: Promise<OlderRead> } | null = null;
- /** Loads the page before the oldest one shown and draws a window more of it: "loaded" when it
-  *  did, "superseded" when the chat started its history over (or left) while the page was read,
-  *  else "none". The top shows "Loading earlier messages" meanwhile, and a Retry when it failed.
+ private olderRead: { generation: number; read: Promise<OlderPage> } | null = null;
+ /** Loads the page before the oldest one shown and draws a window more of it (OlderPage, told by
+  *  the branch that settles it): "loaded" when it did, "restarting" when the chat starts over
+  *  from its newest page instead (olderPageInvalid starts or joins that read, or one is owed),
+  *  "superseded" when the chat started its history over (or left) while the page was read, else
+  *  "none". The top shows "Loading earlier messages" meanwhile, and a Retry when it failed.
   *  A page that lands after the chat started its history over (historyEpoch) belongs to history
   *  it no longer holds, and is dropped (#241). Asked again for the same generation while that
   *  page is read, it answers with that read: a second Open waits for the page the first asked for. */
- loadEarlier(generation: number): Promise<OlderRead> {
+ loadEarlier(generation: number): Promise<OlderPage> {
   if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
-  if (!this.chat || !this.paging) return Promise.resolve("none");
+  if (!this.chat) return Promise.resolve("none");
+  if (!this.paging) return Promise.resolve(this.noPage);
   const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
   return held.read;
  }
- private async readEarlier(generation: number, session: string): Promise<OlderRead> {
+ private async readEarlier(generation: number, session: string): Promise<OlderPage> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
   this.olderLoad = "loading"; this.renderEarlier();
   try {
    const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
-   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return current() ? "none" : "superseded"; }
+   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return current() ? this.noPage : "superseded"; }
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
-   if (!merged) { this.olderPageInvalid(generation); return "none"; }
+   if (!merged) return this.olderPageInvalid(generation);
    const oldHeight = this.chatScroll.scrollHeight;
    this.chatFollowing = false;
    const before = this.chatRows();
@@ -1946,10 +1945,10 @@ class Detail {
    if (epoch !== this.chatEpoch) return "superseded";
    // herdr expired the older page's cursor: paging stops, and the chat starts over from its
    // newest page.
-   if (cursorExpired(error) && current()) { this.olderPageInvalid(generation); return "none"; }
+   if (cursorExpired(error) && current()) return this.olderPageInvalid(generation);
    const now = current();
    this.olderLoad = now ? "failed" : "idle"; this.renderEarlier();
-   return now ? "none" : "superseded";
+   return now ? this.noPage : "superseded";
   }
  }
  /** The chat's paging state: the oldest page's cursor and whether a restart made it unusable
@@ -1960,15 +1959,21 @@ class Detail {
  }
  /** An older page can be read: a cursor is held and no restart has made it unusable. */
  private get paging(): boolean { return !!this.oldestCursor && !this.chatRestart; }
+ /** What a page that did not load tells: "restarting" while the poll that owns the chat reads its
+  *  newest page (Refresh, or a read that started over), from which the chat starts over; else
+  *  "none". */
+ private get noPage(): OlderPage { return this.newestOwed ? "restarting" : "none"; }
  /** An older page showed the history can't be paged on (its cursor expired, or it shows
   *  handovers otherwise): paging stops and the chat starts over from its newest page, unless the
   *  poll that owns the chat is reading the newest page now (Refresh, or a live read that started
   *  over). A second poll would supersede that one, and Refresh's refusal reset with it (#581);
-  *  once that read failed, the chat starts over at once (#582). */
- private olderPageInvalid(generation: number) {
+  *  once that read failed, the chat starts over at once (#582). Either way the chat starts over
+  *  from its newest page: "restarting". */
+ private olderPageInvalid(generation: number): "restarting" {
   const owed = this.newestOwed;
   this.olderLoad = "idle"; this.setPaging(this.oldestCursor, true);
   if (!owed) void this.refreshChat(generation);
+  return "restarting";
  }
  /** The top of the chat as olderLoad says: nothing while idle, the loading line, or the Retry;
   *  idle at the top with older pages left that no scroll will reach, "Earlier messages". */

@@ -45,15 +45,18 @@ test("Open outlines only a prompt sent from the app that replied with its comple
     logged("hi", { state: "stopped" }), logged("hi", { state: "gone" }), logged("hi", { replied_unix_ms: undefined }), logged(undefined), logged(" \n ")]) expect(outlineTarget(prompt)).toBeNull();
 });
 
-test("a logged prompt is the first prompt with its words stamped from its creation on", () => {
+test("a logged prompt is the prompt with its words stamped from its send to its completion", () => {
   const entries = [
     said("old", T - 5 * 60_000, "run the tests"), said("r0", T - 4 * 60_000, "done", "reply"),
     said("it", T + 2_000, "run the tests"), said("r1", T + 30_000, "done", "reply"),
     said("again", T + 10 * 60_000, "run the tests"),
   ];
-  expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "it" });
+  const finished = { replied_unix_ms: T + 60_000 };
+  expect(spot(entries, logged("run the tests", finished), false)).toEqual({ kind: "found", id: "it" });
+  // With the repeat inside its window too, its reply tells them apart: the repeat has none loaded.
+  expect(spot(entries, logged("run the tests", { reply: "done" }), false)).toEqual({ kind: "found", id: "it" });
   // Whitespace runs collapse on both sides; another prompt's words are not it.
-  expect(spot(entries, logged("  run the\n\ttests "), false)).toEqual({ kind: "found", id: "it" });
+  expect(spot(entries, logged("  run the\n\ttests ", finished), false)).toEqual({ kind: "found", id: "it" });
   expect(spot(entries, logged("run the test"), false)).toEqual({ kind: "absent" });
   // A prompt queued while the agent worked lands when the agent takes it.
   expect(spot([said("prev", T - 60_000, "x"), said("late", T + 9 * 60_000, "next")], logged("next"), false)).toEqual({ kind: "found", id: "late" });
@@ -114,6 +117,39 @@ test("a finished prompt is never a repeat sent after its completion", () => {
   const entries = [said("r", T - 1_000, "x", "reply"), said("again", T + 120_000, "run the tests")];
   expect(spot(entries, logged("run the tests", { replied_unix_ms: T + 60_000 }), false)).toEqual({ kind: "absent" });
   expect(spot(entries, logged("run the tests"), false)).toEqual({ kind: "found", id: "again" });
+});
+
+// Two sends with the same words queued while the agent worked (#792 round 3): the earlier one
+// lands inside the later one's send..completion window, so only the replies tell them apart.
+const queuedTwice: Entry[] = [said("prev", T - 30_000, "lint"), said("r0", T + 3_000, "linted", "reply"),
+  said("a", T + 5_000, "deploy"), said("ra", T + 20_000, "Deployed to staging.", "reply"),
+  said("b", T + 21_000, "deploy"), said("rb", T + 40_000, "\nDeployed to prod.\n", "reply")];
+const firstSend = (reply?: string) => logged("deploy", { replied_unix_ms: T + 20_000, reply });
+const secondSend = (reply?: string) => logged("deploy", { created_unix_ms: T + 1_000, replied_unix_ms: T + 40_000, reply });
+
+test("two identical queued sends outline the requested one only when its reply preview tells it apart", () => {
+  // The first send's window holds its turn alone.
+  expect(spot(queuedTwice, firstSend(), false)).toEqual({ kind: "found", id: "a" });
+  // The second's holds both turns: the one whose final reply is its preview is it.
+  expect(spot(queuedTwice, secondSend("Deployed to prod."), false)).toEqual({ kind: "found", id: "b" });
+  // No preview, one neither turn ends with, a progress row as b's last loaded reply, or both
+  // turns ending with it: never picked by position.
+  expect(spot(queuedTwice, secondSend(), false)).toEqual({ kind: "unsure" });
+  expect(spot(queuedTwice, secondSend("Deployed."), false)).toEqual({ kind: "unsure" });
+  const progress = queuedTwice.map(entry => entry.id === "rb" ? { ...entry, final: false } : entry);
+  expect(spot(progress, secondSend("Deployed to prod."), false)).toEqual({ kind: "unsure" });
+  const alike = queuedTwice.map(entry => entry.id === "ra" ? { ...entry, text: "Deployed to prod." } : entry);
+  expect(spot(alike, secondSend("Deployed to prod."), false)).toEqual({ kind: "unsure" });
+});
+
+test("Open on the later of two identical queued sends outlines it by its reply, else leaves the tail", async () => {
+  const seeker = new PromptSeeker(10);
+  const cases: [LoggedPrompt, string[], number][] = [[secondSend("Deployed to prod."), ["b"], 0], [secondSend(), [], 1], [secondSend("Deployed."), [], 1]];
+  for (const [prompt, shown, tails] of cases) {
+    const chat = new FakeChat(queuedTwice);
+    await seeker.seek(chat, prompt);
+    expect([chat.shown, chat.tails]).toEqual([shown, tails]);
+  }
 });
 
 // Open's search on an agent page (interaction.ts Detail.revealPrompt) over a chat stand-in.
@@ -275,7 +311,7 @@ test("older pages spent before the prompt's range is searched outline no repeat"
 });
 
 test("an older page whose cursor expired is looked at again once the newest page read in its place settles", async () => {
-  const seeker = new PromptSeeker(10), prompt = logged("run the tests");
+  const seeker = new PromptSeeker(10), prompt = logged("run the tests", { replied_unix_ms: T + 60_000 });
   // The older page's cursor expired: the chat reads its newest page instead, and pages none until
   // that read lands.
   let restarted = false;
@@ -302,17 +338,29 @@ test("an older page a Refresh superseded has the current transcript looked at ag
   // Refresh drew the prompt and settled before the older page returned, dropped: no read is out.
   const landed = new FakeChat(later, async () => { landed.loaded = refreshed; landed.older = false; return "superseded"; });
   landed.older = true;
-  await seeker.seek(landed, logged("run the tests"));
+  await seeker.seek(landed, logged("run the tests", { replied_unix_ms: T + 60_000 }));
   expect([landed.loads, landed.shown, landed.tails]).toEqual([1, ["it"], 0]);
   // Refresh's read still out when the page was dropped: looked at again once it settles.
   const pending = new FakeChat(later, async () => { pending.reads = true; return "superseded"; });
   pending.older = true;
-  const seeking = seeker.seek(pending, logged("run the tests"));
+  const seeking = seeker.seek(pending, logged("run the tests", { replied_unix_ms: T + 60_000 }));
   expect(await Promise.race([seeking.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("waiting");
   expect([pending.loads, pending.shown, pending.tails]).toEqual([1, [], 0]);
   pending.loaded = refreshed; pending.older = false; pending.reads = false;
   seeker.readSettled(); await seeking;
   expect([pending.loads, pending.shown, pending.tails]).toEqual([1, ["it"], 0]);
+});
+
+test("an older page superseded after Refresh drew the prompt outlines it at once, though a poll started since", async () => {
+  const seeker = new PromptSeeker(10);
+  const later = [said("again", T + 3_600_000, "run the tests"), said("r", T + 3_700_000, "done", "reply")];
+  const refreshed = [said("prev", T - 60_000, "lint"), said("it", T + 1_000, "run the tests"), said("a", T + 50_000, "ok", "reply"), ...later];
+  // Refresh drew the prompt and settled; the next poll is out when the older page is dropped.
+  const chat = new FakeChat(later, async () => { chat.loaded = refreshed; chat.older = false; chat.reads = true; return "superseded"; });
+  chat.older = true;
+  const seeking = seeker.seek(chat, logged("run the tests", { reply: "ok" }));
+  expect(await Promise.race([seeking.then(() => "ended"), ticks(20).then(() => "waiting")])).toBe("ended");
+  expect([chat.loads, chat.shown, chat.tails]).toEqual([1, ["it"], 0]);
 });
 
 test("a search waiting on a read ends on cancel; before the chat's first read lands it waits, with no timer, for it", async () => {
