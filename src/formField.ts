@@ -1,15 +1,16 @@
-// A form field (shadcn Form/Field, components/forms.css): a sentence-case label over the control,
-// descriptions named by the control, and an error line created only when needed.
+// A form field (shadcn Form/Field, components/forms.css): a sentence-case label over the control
+// (a text field, or a picker's button drawn as one), descriptions named by the control, and an
+// error line created only when needed, announced when it appears or changes (role alert).
 
 let serial = 0;
 
 export interface FormField {
   root: HTMLElement;
-  /** Shows the error line and marks the control aria-invalid; null clears both. */
+  /** Shows the error line (announced) and marks the control aria-invalid; null clears both. */
   invalid(message: string | null): void;
 }
 
-export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, hint?: string, descriptions: readonly HTMLElement[] = []): FormField {
+export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement, hint?: string, descriptions: readonly HTMLElement[] = []): FormField {
   const id = control.id || `form-field-${++serial}`;
   control.id = id;
   control.classList.add("text-input");
@@ -37,7 +38,7 @@ export function formField(label: string, control: HTMLInputElement | HTMLTextAre
     invalid(message) {
       if (message !== null) {
         if (!error) {
-          error = document.createElement("p"); error.className = "form-field-error"; error.id = `${id}-error`;
+          error = document.createElement("p"); error.className = "form-field-error"; error.id = `${id}-error`; error.setAttribute("role", "alert");
           root.append(error);
         }
         error.textContent = message; error.hidden = false;

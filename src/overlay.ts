@@ -175,8 +175,9 @@ export interface AlertChoice<T> { label: string; value: T; primary?: boolean }
 /** An alert dialog asking for one choice: the title states the consequence, the message says
  *  more, Cancel comes first and has the focus, then the choices, at most one of them the brand
  *  action. Esc is Cancel; the scrim does nothing. Resolves to the chosen value, or null for
- *  Cancel. */
-export function askAlert<T>(o: { title: string; message: string; cancel?: string; choices: AlertChoice<T>[]; cls?: string; trigger?: HTMLElement | null }): Promise<T | null> {
+ *  Cancel. An aborted signal closes it as Cancel does: the thing it asks about went away. */
+export function askAlert<T>(o: { title: string; message: string; cancel?: string; choices: AlertChoice<T>[]; cls?: string; trigger?: HTMLElement | null; signal?: AbortSignal }): Promise<T | null> {
+  if (o.signal?.aborted) return Promise.resolve(null);
   const shell = dialogShell({ kind: "alertdialog", title: o.title, description: o.message, cls: o.cls });
   let chosen: T | null = null;
   const cancel = footerButton(o.cancel ?? "Cancel", "secondary", () => shell.dialog.close());
@@ -187,12 +188,14 @@ export function askAlert<T>(o: { title: string; message: string; cancel?: string
   }
   // Not Promise.withResolvers: older system webviews lack it (folders.ts askFolderName).
   return new Promise<T | null>(resolve => {
-    shell.dialog.addEventListener("close", () => { shell.dialog.remove(); resolve(chosen); }, { once: true });
+    const dismiss = () => shell.dialog.close();
+    o.signal?.addEventListener("abort", dismiss, { once: true });
+    shell.dialog.addEventListener("close", () => { o.signal?.removeEventListener("abort", dismiss); shell.dialog.remove(); resolve(chosen); }, { once: true });
     shell.show({ initial: cancel, trigger: o.trigger });
   });
 }
 
 /** askAlert with one action: true when it was chosen. */
-export async function confirmAlert(title: string, message: string, action: string, o: { cancel?: string; trigger?: HTMLElement | null } = {}): Promise<boolean> {
-  return await askAlert({ title, message, cancel: o.cancel, choices: [{ label: action, value: true }], trigger: o.trigger }) === true;
+export async function confirmAlert(title: string, message: string, action: string, o: { cancel?: string; trigger?: HTMLElement | null; signal?: AbortSignal } = {}): Promise<boolean> {
+  return await askAlert({ title, message, cancel: o.cancel, choices: [{ label: action, value: true }], trigger: o.trigger, signal: o.signal }) === true;
 }

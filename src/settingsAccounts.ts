@@ -4,6 +4,8 @@ import { agentGuideFooter, type Glyph } from "./copyForAgent";
 import { accountsAgentPrompt } from "./agentPrompts";
 import { errorText } from "./errors";
 import { formField } from "./formField";
+import { confirmAlert, dialogShell, footerButton } from "./overlay";
+import { selectPicker } from "./selectPicker";
 
 type Account = {
   id: string; kind: string; label: string; config_dir: string; email?: string; active: boolean;
@@ -17,6 +19,8 @@ function button(label: string, action: () => void) {
   const node = el("button", "", label); node.type = "button"; node.onclick = action; return node;
 }
 function accountsFrom(json: string): Account[] { return (JSON.parse(json) as { accounts: Account[] }).accounts ?? []; }
+const KINDS: Record<string, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi" };
+const SETUP_WARNING = "A setup token stays valid for a long time. It is kept only in this account's config home; never export CLAUDE_CODE_OAUTH_TOKEN globally.";
 
 /** The index row value, the page header line (amber when anything is exhausted) and the
  * exhausted accounts' labels for the Settings suggestion (HerdrApp.swift 8087-8110, 8161, 8428-8440). */
@@ -46,12 +50,24 @@ export class AccountSettings {
     if (token) void this.refresh();
   }
   closeDialogs() { this.menu = null; this.modal?.close(); }
-  private dialog(title: string) {
-    this.closeDialogs(); const modal = el("dialog", "settings-sheet");
-    const header = el("header", "settings-sheet-header"); header.append(el("h2", "", title), button("Close", () => modal.close()));
-    modal.append(header); document.body.append(modal); this.modal = modal;
+  /** Puts modal in the page as the one open dialog, closing the one before: closeDialogs and a
+   *  scope change close it, and it leaves the page once closed. */
+  private track(modal: HTMLDialogElement) {
+    this.closeDialogs(); document.body.append(modal); this.modal = modal;
     modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true });
+  }
+  private dialog(title: string) {
+    const modal = el("dialog", "settings-sheet");
+    const header = el("header", "settings-sheet-header"); header.append(el("h2", "", title), button("Close", () => modal.close()));
+    modal.append(header); this.track(modal);
     return modal;
+  }
+  /** A dialog in the one overlay shell (overlay.ts): title, X, body, footer, in a form whose submit
+   *  the caller handles. */
+  private shell(title: string) {
+    const shell = dialogShell({ kind: "dialog", title, form: true, cls: "settings-account-dialog" });
+    this.track(shell.dialog);
+    return shell;
   }
   private async refresh() {
     const token = this.token;
@@ -151,36 +167,59 @@ export class AccountSettings {
     })); modal.showModal();
   }
   private add() {
-    const token = this.token, modal = this.dialog("Add account"), form = el("form", "settings-account-form form-fields");
+    const token = this.token, shell = this.shell("Add account"), modal = shell.dialog, form = shell.form!;
     const kind = el("select");
-    for (const name of ["claude", "codex", "kimi"]) { const option = el("option", "", name); option.value = name; kind.append(option); }
+    for (const [value, name] of Object.entries(KINDS)) { const option = el("option", "", name); option.value = value; kind.append(option); }
+    // The select is only the value model; the field labels the picker's button drawn for it.
+    const kindField = formField("Kind", selectPicker(kind, this.glyph("chevron.up.chevron.down", 13, "medium"), "settings-account-kind"));
     const label = el("input"); label.placeholder = "Claude · work"; label.required = true;
-    const error = el("p", "form-field-error"); error.setAttribute("role", "alert"); const submit = el("button", "", "Add account"); submit.type = "submit";
-    form.append(formField("Kind", kind).root, formField("Label", label, "Sign in to it next, or later, from Accounts.").root, error, submit);
+    const labelField = formField("Label", label, "You can log in to it next, or later from Accounts.");
+    label.oninput = () => labelField.invalid(null);
+    const submit = footerButton("Add account", "primary"); submit.type = "submit";
+    shell.add(kindField.root, labelField.root);
+    shell.footer.append(footerButton("Cancel", "ghost", () => modal.close()), submit);
     form.onsubmit = event => {
       event.preventDefault(); if (token !== this.token || submit.disabled) return;
-      submit.disabled = true; const selectedKind = kind.value, selectedLabel = label.value.trim();
+      submit.disabled = true; labelField.invalid(null); const selectedKind = kind.value, selectedLabel = label.value.trim();
       void Desk.createSettingsAccount(token, selectedKind, selectedLabel).then(json => {
         if (token !== this.token) return;
         this.accounts = accountsFrom(json); this.render();
         const created = this.accounts.findLast(account => account.kind === selectedKind && account.label === selectedLabel);
         const stillOpen = modal.open; modal.close();
         if (stillOpen && created?.kind === "claude" && created.config_dir) this.login(created);
-      }).catch(reason => { if (token === this.token && modal.open) { error.textContent = String(reason); submit.disabled = false; } });
+      }).catch(reason => { if (token === this.token && modal.open) { labelField.invalid(errorText(reason)); submit.disabled = false; } });
     };
-    modal.append(form); modal.showModal(); label.focus();
+    shell.show({ initial: label });
   }
   private login(account: Account) {
-    const token = this.token, loginID = crypto.randomUUID(), modal = this.dialog(`Log in · ${account.label}`);
-    const status = el("p", "", "Getting a sign-in link…"), link = button("Open sign-in link", () => { if (current?.url) void Desk.openExternalURL(current.url).catch(error => { status.textContent = errorText(error); }); });
-    link.disabled = true;
-    const code = el("input", "text-input text-input--machine"); code.type = "password"; code.autocomplete = "off"; code.placeholder = "Paste authorization code"; code.setAttribute("aria-label", "Authorization code");
-    const form = el("form", "settings-account-form form-fields"), submit = el("button", "", "Sign in"); submit.type = "submit"; submit.disabled = true;
-    form.append(code, submit);
+    const token = this.token, loginID = crypto.randomUUID(), shell = this.shell(`Log in to ${KINDS[account.kind] ?? account.kind}`), modal = shell.dialog, form = shell.form!;
+    // Which account, and the config home its credentials go to, in mono under the title.
+    const who = el("p", "settings-account-who");
+    who.append(el("span", "settings-account-who-label", account.label), el("span", "settings-account-who-dir", account.config_dir));
+    const link = button("Open sign-in link", () => { if (current?.url) void Desk.openExternalURL(current.url).catch(error => { say(errorText(error), true); }); });
+    link.className = "button-secondary settings-account-link"; link.append(this.glyph("arrow.up.right", 13, "semibold")); link.disabled = true;
+    const again = footerButton("Get a new link", "ghost", () => { void start(false); });
+    const links = el("div", "settings-account-links"); links.append(link, again);
+    const code = el("input", "text-input--machine settings-account-code"); code.type = "password"; code.autocomplete = "off"; code.spellcheck = false; code.placeholder = "Paste the code from your browser";
+    const codeField = formField("Authorization code", code);
+    // Progress (getting a link, signing in, signed in) as a dim note; a refused code or a failed call as the field's red-dot error line.
+    const note = el("p", "dialog-note"); note.setAttribute("aria-live", "polite");
+    const say = (message: string, problem = false) => { codeField.invalid(problem ? message : null); note.textContent = problem ? "" : message; note.hidden = problem || !message; };
+    // The setup-token question goes with this login: whatever closes the login (a scope change, signing in) closes it too.
+    const asking = new AbortController();
+    const setup = footerButton("Use a setup token…", "ghost", () => {
+      void confirmAlert("Log in with a setup token?", SETUP_WARNING, "Use setup token", { cancel: "Back", trigger: setup, signal: asking.signal }).then(chosen => { if (chosen) void start(true); });
+    });
+    setup.classList.add("settings-account-footer-start");
+    const submit = footerButton("Sign in", "primary"); submit.type = "submit"; submit.disabled = true;
+    shell.add(who, el("p", "dialog-desc", "Open the sign-in link, approve access in your browser, then paste the code it shows."), links, codeField.root, note);
+    shell.footer.append(setup, submit);
     let current: AccountLoginState | null = null, timer = 0, serial = 0, closed = false, sending = false, starting = false;
     const valid = () => !closed && token === this.token && modal.open;
     const update = (state: AccountLoginState) => {
-      current = state; status.textContent = state.message; link.disabled = !state.url;
+      current = state; link.disabled = !state.url;
+      // The link-ready message repeats the description above; every other phase says something new.
+      say(state.phase === "linkReady" ? "" : state.message, state.phase === "rejected");
       submit.disabled = sending || !state.url || state.phase === "submitting" || state.phase === "signedIn";
       code.disabled = state.phase === "signedIn";
     };
@@ -189,33 +228,26 @@ export class AccountSettings {
       try {
         const state = await Desk.pollAccountLogin(token, loginID); if (!valid() || at !== serial) return; update(state);
         if (state.phase === "signedIn") { code.value = ""; timer = window.setTimeout(() => { if (valid()) { modal.close(); void this.refresh(); } }, 1600); return; }
-      } catch (error) { if (valid() && at === serial) status.textContent = errorText(error); }
+      } catch (error) { if (valid() && at === serial) say(errorText(error), true); }
       if (valid() && at === serial) timer = window.setTimeout(() => { void poll(at); }, 4000);
     };
-    const start = async (setup: boolean) => {
+    const start = async (setupToken: boolean) => {
       if (starting || sending || !valid()) return;
       starting = true;
-      const at = ++serial; window.clearTimeout(timer); submit.disabled = true; link.disabled = true; code.value = ""; status.textContent = "Getting a sign-in link…";
-      try { const state = await Desk.startAccountLogin(token, loginID, account.id, setup); if (valid() && at === serial) { update(state); void poll(at); } }
-      catch (error) { if (valid() && at === serial) status.textContent = errorText(error); }
+      const at = ++serial; window.clearTimeout(timer); submit.disabled = true; link.disabled = true; code.value = ""; say("Getting a sign-in link…");
+      try { const state = await Desk.startAccountLogin(token, loginID, account.id, setupToken); if (valid() && at === serial) { update(state); void poll(at); } }
+      catch (error) { if (valid() && at === serial) say(errorText(error), true); }
       finally { starting = false; }
     };
     form.onsubmit = event => {
       event.preventDefault(); if (submit.disabled || !code.value.trim()) return;
       sending = true; submit.disabled = true; const at = ++serial; window.clearTimeout(timer);
       void Desk.submitAccountLogin(token, loginID, code.value).then(() => { if (valid() && at === serial && current) update({ ...current, phase: "submitting", message: "Signing you in…" }); })
-        .catch(error => { if (valid() && at === serial) status.textContent = errorText(error); })
+        .catch(error => { if (valid() && at === serial) say(errorText(error), true); })
         .finally(() => { sending = false; if (valid() && at === serial && current) { submit.disabled = current.phase === "submitting" || current.phase === "signedIn"; void poll(at); } });
     };
-    const setup = button("Use setup token instead", () => {
-      // Setup-token creates a long-lived credential; choose it deliberately.
-      const warning = el("p", "", "Setup token creates a long-lived token. Keep it in this account's config home; never export CLAUDE_CODE_OAUTH_TOKEN globally.");
-      const proceed = button("Continue with setup token", () => { warning.remove(); proceed.remove(); setup.disabled = false; void start(true); });
-      setup.disabled = true; modal.append(warning, proceed);
-    });
-    modal.append(el("p", "settings-row-subtitle", account.config_dir), status, link, form, button("Start browser sign-in again", () => { void start(false); }), setup);
-    modal.addEventListener("close", () => { closed = true; serial++; window.clearTimeout(timer); code.value = ""; void Desk.closeAccountLogin(token, loginID).catch(() => undefined); }, { once: true });
-    modal.showModal(); void start(false);
+    modal.addEventListener("close", () => { closed = true; asking.abort(); serial++; window.clearTimeout(timer); code.value = ""; void Desk.closeAccountLogin(token, loginID).catch(() => undefined); }, { once: true });
+    shell.show({ initial: code }); void start(false);
   }
   private guide() {
     const modal = this.dialog("How accounts work");

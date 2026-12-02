@@ -71,9 +71,10 @@ type Box = { left: number; top: number; right: number; bottom: number };
 
 /** Floating UI's flip + shift: content (position: fixed) below anchor (above it when it doesn't
  *  fit below and does above), its start or end edge on the anchor's, then kept in the window. With
- *  side "right" it opens to the anchor's right (left when it doesn't fit), its top at top. */
+ *  side "right" it opens to the anchor's right (left when it doesn't fit), its top at top. The
+ *  content's layout size, not its drawn box: it opens scaled down by its entry animation. */
 export function placeFloating(content: HTMLElement, anchor: Box, side: "bottom" | "right", align: "start" | "end", gap: number, top = anchor.top) {
- const box = content.getBoundingClientRect(), pad = tokenPx("--space-stack-small", 6);
+ const box = { width: content.offsetWidth, height: content.offsetHeight }, pad = tokenPx("--space-stack-small", 6);
  let x: number, y: number;
  let originX = align === "end" ? "right" : "left";
  let originY = "top";

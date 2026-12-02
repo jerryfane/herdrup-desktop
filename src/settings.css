@@ -120,7 +120,22 @@
 .settings-usage progress { flex:none; width:34px; height:4px; accent-color:var(--color-text-dim); }
 .settings-account-row > button { border:0; background:none; color:var(--color-text-dim); cursor:pointer; padding:8px; }
 .settings-account-empty { padding:14px 18px; }
-.settings-account-form { margin:14px 0; }
+/* Log in and Add account (settingsAccounts.ts add, login) on the overlay.ts dialog. The account
+   line wraps, label first: a long label pushes the config home to the next line, never out. */
+.settings-account-who { display:flex; flex-wrap:wrap; column-gap:var(--space-stack-medium); min-width:0; margin:calc(var(--space-stack-tight) - var(--space-stack-large)) 0 0; padding-right:var(--size-control); font-family:var(--text-card-subtitle-font); font-size:var(--text-card-subtitle-size); font-weight:var(--text-card-subtitle-weight); color:var(--color-text-faint); }
+.settings-account-who-label { min-width:0; color:var(--color-text-dim); overflow-wrap:anywhere; }
+.settings-account-who-dir { min-width:0; overflow-wrap:anywhere; }
+.settings-account-links { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-stack-medium); }
+.settings-account-dialog button.settings-account-link { display:inline-flex; align-items:center; justify-content:center; gap:var(--space-stack-small); }
+.settings-account-dialog .settings-glyph { width:auto; color:inherit; }
+.settings-account-dialog .text-input.settings-account-code::placeholder { font-family:var(--font-app); }
+/* A quiet action at the footer's start: no leading padding, so its label lines up with the body's left edge. */
+.settings-account-dialog .dialog-footer .settings-account-footer-start { margin-right:auto; padding-left:0; }
+/* Kind: the product select (selectPicker) on the shared text field (formField's .text-input), whose
+   brand edge is its focus cue; here only the value-and-caret layout, and no press dimming. */
+.settings-account-dialog .settings-account-kind { display:flex; align-items:center; justify-content:space-between; gap:var(--space-stack-small); padding-right:var(--space-stack-medium); --button-pressed-opacity:1; }
+.settings-account-dialog .settings-account-kind:focus-visible { outline:none; }
+.settings-account-dialog .settings-account-kind .settings-glyph { color:var(--color-text-dim); }
 .settings-usage-essential { flex:none; white-space:nowrap; }
 .settings-usage-reset { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .settings-account-exhausted { border:1px solid var(--color-hairline); border-radius:99px; padding:3px 8px; font-size:11px; }
