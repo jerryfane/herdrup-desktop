@@ -3321,3 +3321,126 @@ test("P1 #2 submitted arriving after session rollover shows Accepted by agent fo
   expect(status().text()).toBe("Accepted by agent");
  });
 });
+
+test("P1 #1 transient transcript read error before rollover does not erase Accepted by agent receipt", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  let failRead = false;
+  await openChatMode(() => {
+   if (failRead) throw new Error("relay hiccup");
+   return topicPage({ session_id: sessionID });
+  });
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+  send("confirmed before transient failure");
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(1);
+  expect(status().text()).toBe("");
+
+  // Transient transcript read failure displays the read error without erasing the pending send.
+  failRead = true;
+  await poll();
+  expect(status().text()).toContain("relay hiccup");
+
+  // Next poll succeeds in a new session (rollover): clears the read error AND shows Accepted by agent!
+  failRead = false;
+  sessionID = "s2";
+  await poll();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(0);
+  expect(status().text()).toBe("Accepted by agent");
+ });
+});
+
+test("P1 #2 rollover while Enter is in flight shows Sending Enter and ack shows Enter sent to terminal", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  await openChatMode(() => topicPage({ session_id: sessionID }));
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  let resolveEnter!: () => void;
+  answers["Desk.TerminalInput"] = () => new Promise<void>(r => { resolveEnter = r; });
+
+  send("prompt needing enter");
+  await settle();
+  pressBtn()!.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+  // Session rolls over while the dispatched CR is still awaiting its ack: must say Sending Enter, never Waiting for Enter.
+  sessionID = "s2";
+  await poll();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Sending Enter — check Terminal");
+
+  // Dispatched CR acknowledges after rollover: keep confirmation in footer instead of going blank.
+  resolveEnter();
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Enter sent to terminal — check Terminal");
+ });
+});
+
+test("P2 #880 queued Enter canceled before dispatch re-enables Press Enter when typing permission returns", async () => {
+ await withHeldPoll(async () => {
+  const access = { endpoint: { hostID: "h1" }, guestID: "" };
+  const ownerTarget = { machineID: "owner:h1", session: "", paneID: "p-owner-880" } as unknown as AgentTarget;
+  stored.set("chat.ompOpensIn", "chat");
+  answers = {
+   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-owner-880", name: "herdr-app", harness: "omp", heading: "herdr-app", group: "idle", status: "idle", guest: true, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+   "Desk.TopicsAvailable": () => false,
+   "Desk.PaneMuted": () => false,
+   "Desk.ChatTranscript": () => topicPage({ session_id: "s-owner-880" }),
+   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+   "Desk.State": () => ({ phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } }),
+   "Desk.SavedPrompts": () => [],
+   "Desk.ChatPrompt": () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }),
+   "Desk.TerminalInput": () => undefined,
+  };
+  await page.selectInteraction(ownerTarget);
+  await settle();
+
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "owner prompt";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+  const enterBtn = pressBtn()!;
+  expect(enterBtn).toBeDefined();
+  expect(enterBtn.disabled).toBe(false);
+
+  // Click Press Enter and narrow to chat-only scope before the queued task dispatches Desk.TerminalInput.
+  enterBtn.click();
+  emit("state:changed", { phase: "connected", guest: { access, features: { gram: false }, ownerScope: "chat" } });
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // Typing permission returns: Press Enter is restored and enabled, and clicking it dispatches CR.
+  emit("state:changed", { phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } });
+  await settle();
+  const restored = pressBtn()!;
+  expect(restored).toBeDefined();
+  expect(restored.disabled).toBe(false);
+  restored.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")[0]!.args.slice(1)).toEqual(["", "\r"]);
+ });
+});
