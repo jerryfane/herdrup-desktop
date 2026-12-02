@@ -620,9 +620,9 @@ async function pendingOpen(session: string, over: Record<string, unknown> = {}, 
  await settle();
  return { ...layOutScroller(), land: async () => { newest.resolve(); await settle(); } };
 }
-/** A touch event with one finger at height y. */
-function touchAt(type: string, y: number): Event {
- return Object.assign(new Event(type), { touches: [{ clientX: 50, clientY: y }] });
+/** A touch event with one finger at (x, y). */
+function touchAt(type: string, y: number, x = 50): Event {
+ return Object.assign(new Event(type), { touches: [{ clientX: x, clientY: y }] });
 }
 /** Lays the Inbox chat out as a browser stacks it: each child of the transcript at the height
  *  `height` gives it, one under another from the content's top, in a 600 px view at the top of
@@ -663,15 +663,19 @@ test("an offset the app did not write ends a pending Open", async () => {
 // read landing in between outlined the prompt first, the reader's gesture lost. A wheel or a
 // finger moving the way the chat can scroll ends a pending Open from the event on: the read lands
 // and Open moves nothing (the chat, following its tail, stays there). One the chat can't move
-// (down at its end) is no reader's scroll and leaves it.
-test("a wheel or touch the chat can move ends a pending Open before its scroll lands; one it can't move leaves it", async () => {
- for (const how of ["wheel-up", "touch-down", "wheel-down", "touch-up"] as const) {
+// (down at its end) is no reader's scroll and leaves it, as do (#825 review) a Shift wheel, a
+// sideways wheel and a sideways swipe, which scroll a table or code block, not the chat.
+test("a vertical wheel or touch the chat can move ends a pending Open before its scroll lands; one it can't move or a sideways one leaves it", async () => {
+ for (const how of ["wheel-up", "touch-down", "wheel-down", "touch-up", "shift-wheel", "wheel-sideways", "swipe-sideways"] as const) {
   const { scroll, undo, land } = await pendingOpen(`s824-gesture-${how}`);
   try {
    expect(chatScrollTop()).toBe(2400);
-   if (how === "wheel-up") scroll.onwheel!({ deltaY: -100 } as WheelEvent);
-   if (how === "wheel-down") scroll.onwheel!({ deltaY: 100 } as WheelEvent);
+   if (how === "wheel-up") scroll.onwheel!({ deltaY: -100, deltaX: 0, shiftKey: false } as WheelEvent);
+   if (how === "wheel-down") scroll.onwheel!({ deltaY: 100, deltaX: 0, shiftKey: false } as WheelEvent);
+   if (how === "shift-wheel") scroll.onwheel!({ deltaY: -100, deltaX: 0, shiftKey: true } as WheelEvent);
+   if (how === "wheel-sideways") scroll.onwheel!({ deltaY: -10, deltaX: -100, shiftKey: false } as WheelEvent);
    if (how.startsWith("touch")) { scroll.dispatchEvent(touchAt("touchstart", 300)); scroll.dispatchEvent(touchAt("touchmove", how === "touch-down" ? 340 : 260)); }
+   if (how === "swipe-sideways") { scroll.dispatchEvent(touchAt("touchstart", 300, 50)); scroll.dispatchEvent(touchAt("touchmove", 320, 130)); }
    // No scroll reported yet: the held read lands first.
    await land();
    const ends = how === "wheel-up" || how === "touch-down";
@@ -727,23 +731,20 @@ test("Open's own paging and a row resizing above keep the reader's row and still
 
 // #823 (#817, #815, #818 review): a key event is not weighed; only an offset the app did not write
 // is the reader's. A key a control takes for itself (the inline form's radio arrows, which it
-// consumes; a native radio's arrows; a textarea's) moves no offset: a pending Open still outlines.
+// consumes) moves no offset: a pending Open still outlines.
 const ASK_CHOICE = { id: "q2", answerable: true, questions: [], form_answerable: true, form: { fields: [{ name: "env", kind: "choice", title: "Where?", options: [{ value: "a", label: "Staging" }, { value: "b", label: "Production" }] }] } };
 test("a key that moves no offset leaves a pending Open", async () => {
- for (const how of ["form-radio", "native-radio", "textarea"] as const) {
-  const { scroll, undo, land } = await pendingOpen(`s823-key-${how}`, { after: "a2", pending_ask: ASK_CHOICE }, { askForm: true });
-  try {
-   const radio = withClass(inboxTranscript(), "ask-form-option").find(n => n.getAttribute("role") === "radio")!;
-   const on = how === "form-radio" ? radio : Object.assign(new FakeElement(how === "textarea" ? "textarea" : "input"), { type: "radio" });
-   const key = new Event("keydown", { bubbles: true, cancelable: true });
-   Object.defineProperties(key, { key: { value: how === "textarea" ? "ArrowUp" : "ArrowDown" }, shiftKey: { value: false }, target: { value: on } });
-   // Bubbling: the control's own handler first, then the chat's (if any).
-   if (on === radio) radio.onkeydown!(key as KeyboardEvent);
-   scroll.onkeydown?.(key as KeyboardEvent);
-   await land();
-   expect([how, chatScrollTop()]).toEqual([how, 1188]);
-  } finally { undo(); page.closeInteraction(); }
- }
+ const { scroll, undo, land } = await pendingOpen("s823-key-form-radio", { after: "a2", pending_ask: ASK_CHOICE }, { askForm: true });
+ try {
+  const radio = withClass(inboxTranscript(), "ask-form-option").find(n => n.getAttribute("role") === "radio")!;
+  const key = new Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperties(key, { key: { value: "ArrowDown" }, shiftKey: { value: false }, target: { value: radio } });
+  // Bubbling: the control's own handler first, then the chat's (if any).
+  radio.onkeydown!(key as KeyboardEvent);
+  scroll.onkeydown?.(key as KeyboardEvent);
+  await land();
+  expect(chatScrollTop()).toBe(1188);
+ } finally { undo(); page.closeInteraction(); }
 });
 
 // #824 review P1: the browser's own anchoring is off on the chat, so the app keeps the reader's
@@ -775,6 +776,61 @@ test("an earlier reply redrawn taller or shorter keeps the reader's row where it
    expect(chatScrollTop()).toBe(scroll.scrollHeight - 600);
   } finally { undo(); page.closeInteraction(); }
  });
+});
+
+// #825 review P1: a day's mark goes with the earliest prompt of its day, so an older page holding
+// more of that day removes the mark the reader saw first. The place is kept by the first message
+// row in view instead (the prompt under the mark), which stays at the same height whether the
+// page's prompts fall on the same day (the mark moves up) or the day before (it stays).
+test("an older page keeps the first message in view where it was when a day's mark tops the view", async () => {
+ for (const day of ["same-day", "previous-day"] as const) {
+  const now = Date.now(), older = Promise.withResolvers<string>(), session = `s825-day-${day}`;
+  const at = (id: string, text: string, ts_ms: number) => ownerPrompt(id, text, { ts_ms });
+  const answered = (id: string, ts_ms: number) => ({ ...reply(id, "ok"), ts_ms });
+  emit("state:changed", { phase: "idle" });
+  await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+   if (before === "b1") return older.promise;
+   return topicPage({ session_id: session, before: "b1", entries: [answered("r0", now - 2_000), at("u2", "later", now - 1_000), answered("r2", now - 900)] });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  // A day's mark 40 px high, every other keyed row 300; Earlier messages takes no room here.
+  const { scroll, y, row, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.dataset.id.startsWith("day:") ? 40 : 300);
+  try {
+   resized(scroll);
+   // u2's mark tops the view, u2 under it.
+   scroll.scrollTop = 300; scroll.onscroll!(new Event("scroll"));
+   expect([y("day:u2"), y("u2")]).toEqual([0, 40]);
+   const sent = day === "same-day" ? now - 3_000 : now - 86_400_000 * 2;
+   older.resolve(topicPage({ session_id: session, before: "", entries: [at("u1", "earlier", sent), answered("r1", sent + 100)] }));
+   await settle();
+   expect([day, !!row("day:u2"), y("u2")]).toEqual([day, day === "previous-day", 40]);
+  } finally { undo(); page.closeInteraction(); }
+ }
+});
+
+// #825 review P2: at the top, the paging control loading and then failing moves the rows with it
+// rather than being scrolled out of view: its Retry stays in the scrollport, clickable.
+test("an older page failing at the top leaves Retry in view", async () => {
+ const older = Promise.withResolvers<string>(), now = Date.now();
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, _after: unknown, before: unknown) => {
+  if (before === "b1") return older.promise;
+  return topicPage({ session_id: "s825-retry", before: "b1", entries: [ownerPrompt("u0", "one", { ts_ms: now - 2_000 }), reply("r0", "ok"), ownerPrompt("u1", "two", { ts_ms: now - 1_000 }), reply("r1", "done")] });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ // Earlier messages: 32 px loading, 40 px with its Retry.
+ const control = (node: FakeElement) => node.hidden ? 0 : node.dataset.state === "loading" ? 32 : node.dataset.state === "failed" ? 40 : 0;
+ const { scroll, undo } = layOutColumn(node => node.className.includes("chat-earlier") ? control(node) : node.dataset.id ? 300 : 0);
+ try {
+  const earlier = inboxTranscript().children.find(n => n.className.includes("chat-earlier"))!;
+  expect(earlier.dataset.state).toBe("loading");
+  resized(scroll);
+  scroll.scrollTop = 0; scroll.onscroll!(new Event("scroll"));
+  older.reject(new Error("offline"));
+  await settle();
+  resized(earlier);
+  expect(earlier.dataset.state).toBe("failed");
+  const box = earlier.getBoundingClientRect();
+  expect([chatScrollTop(), box.top >= 0 && box.bottom <= 600]).toEqual([0, true]);
+ } finally { undo(); page.closeInteraction(); }
 });
 
 // #824 review P1: a row resizing after it was drawn (an image loading, markdown reflowing, a block

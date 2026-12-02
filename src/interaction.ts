@@ -17,7 +17,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
+import { bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, isDayRowID, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -1241,15 +1241,20 @@ class Detail {
  }
  /** The offset the app last gave the chat (scrollChat), as the chat took it; null before any. */
  private chatAuthored: number | null = null;
- /** The reader's place (#824 review): the key of the row it is kept by and that row's top less the
-  *  view's top, as the chat last stood (noteChatPlace); null with no keyed row drawn. */
+ /** The reader's place (#824 review): the key of the message row it is kept by and that row's top
+  *  less the view's top, as the chat last stood (noteChatPlace); null with no message row drawn. */
  private chatPlaceID: string | null = null;
  private chatPlaceTop = 0;
+ /** Whether the chat stood at its top when the place was noted, and the paging control's extent
+  *  then (earlierExtent): at the top, the control's own size changes are not compensated (#825
+  *  review), so its Retry stays in view. */
+ private chatPlaceAtTop = false;
+ private chatPlaceEarlier = 0;
  /** The transcript's children chatResize watches (watchChatRows). */
  private readonly chatWatched = new Set<Element>();
- /** Where a touch on the chat went down (clientY), for the direction it then moves in; null with
-  *  none down. */
- private chatTouchY: number | null = null;
+ /** Where a touch on the chat went down (client point), for the direction it then moves in; null
+  *  with none down. */
+ private chatTouch: { x: number; y: number } | null = null;
  /** Every offset the app gives the chat goes through here (#823): older-page and reveal
   *  anchoring, the reader's place kept, the tail followed, each frame of a glide, Find's reveal.
   *  The offset the chat took (clamped, rounded) is recorded, so the scroll it fires is told
@@ -1260,27 +1265,37 @@ class Detail {
   this.chatAuthored = this.chatScroll.scrollTop;
   this.noteChatPlace();
  }
- /** Notes the reader's place: the first keyed row reaching into the view (the Earlier messages
-  *  line above the rows has no key), else the last keyed one above it (the plan, the working dots
-  *  and the lines below the rows have none). The rows stack top to bottom, so the one reaching
-  *  into the view is found by halving: a handful of layout reads, however many rows are drawn.
-  *  The browser's own scroll anchoring is off on the chat (interaction.css): the app keeps the
-  *  place itself (keepChatPlace). */
+ /** Notes the reader's place: the first message row reaching into the view, else the last one
+  *  above it. Only a message row survives an older page drawn above it (#825 review): a day's mark
+  *  moves to the earliest prompt of its day (its key goes with it), and Earlier messages, the plan,
+  *  the working dots and the lines below the rows have no key. The rows stack top to bottom, so the
+  *  one reaching into the view is found by halving: a handful of layout reads, however many rows
+  *  are drawn. The browser's own scroll anchoring is off on the chat (interaction.css): the app
+  *  keeps the place itself (keepChatPlace). */
  private noteChatPlace() {
   if (this.mode !== "chat") return;
   // The transcript holds only the page's own elements (placeRows), all HTML.
   const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>, viewTop = this.chatScroll.getBoundingClientRect().top;
+  const kept = (row: HTMLElement) => { const id = row.dataset.id; return !!id && !isDayRowID(id); };
   let low = 0, high = rows.length;
   while (low < high) {
    const mid = (low + high) >> 1;
    if (rows[mid]!.getBoundingClientRect().bottom > viewTop) high = mid; else low = mid + 1;
   }
   let at = low;
-  while (at < rows.length && !rows[at]!.dataset.id) at++;
-  if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.id) at--; }
+  while (at < rows.length && !kept(rows[at]!)) at++;
+  if (at === rows.length) { at = low - 1; while (at >= 0 && !kept(rows[at]!)) at--; }
   const row = at >= 0 ? rows[at]! : null;
   this.chatPlaceID = row ? row.dataset.id! : null;
   if (row) this.chatPlaceTop = row.getBoundingClientRect().top - viewTop;
+  this.chatPlaceAtTop = this.chatScroll.scrollTop <= 1;
+  this.chatPlaceEarlier = this.earlierExtent();
+ }
+ /** How far Earlier messages (the transcript's first child, placeRows) pushes the rows under it
+  *  down: from the transcript's top to the next child's. */
+ private earlierExtent(): number {
+  const rows = this.transcript.children, next = rows[0] === this.earlier ? rows[1] : undefined;
+  return next ? next.getBoundingClientRect().top - this.transcript.getBoundingClientRect().top : 0;
  }
  /** Keeps the reader's place (#824 review): rows above the noted row that grew or shrank since,
   *  in a redraw (a reply streamed, a card answered) or later (an image loaded, markdown reflowed,
@@ -1293,7 +1308,10 @@ class Detail {
   if (id === null || this.chatFollowing || this.chatGlide || this.mode !== "chat") return;
   const row = this.chatRow(id);
   if (!row) return;
-  const moved = row.getBoundingClientRect().top - this.chatScroll.getBoundingClientRect().top - this.chatPlaceTop;
+  let moved = row.getBoundingClientRect().top - this.chatScroll.getBoundingClientRect().top - this.chatPlaceTop;
+  // At the top, the paging control loading, failing or going moves the rows with it (#825 review):
+  // the top stays pinned and its Retry in view.
+  if (this.chatPlaceAtTop) moved -= this.earlierExtent() - this.chatPlaceEarlier;
   if (Math.abs(moved) >= 0.5) this.scrollChat(this.chatScroll.scrollTop + moved);
  }
  /** chatResize watches every child of the transcript, so a row resizing after it was drawn keeps
@@ -1900,23 +1918,27 @@ class Detail {
    if (!this.chatGlide) return;
    this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
-  // A wheel or a touch moving the way the chat can scroll is the reader's from the event on
-  // (#824 review): the browser delivers the scroll it starts later, and a read landing before
-  // that must not reveal a pending Open first. The offset check (onscroll) still ends it on any
-  // other scroll.
+  // A wheel or a touch aimed at scrolling the chat vertically, the way it can scroll, is the
+  // reader's from the event on (#824 review): the browser delivers the scroll it starts later, and
+  // a read landing before that must not reveal a pending Open first. A horizontal or Shift wheel
+  // and a sideways swipe scroll a table or code block, not the chat (#825 review): the offset
+  // check (onscroll) still ends it on any scroll they do cause.
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
-   if (e.deltaY && this.chatCanScroll(e.deltaY < 0)) this.promptSeek.readerMoved();
+   const vertical = !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX ?? 0);
+   if (vertical && this.chatCanScroll(e.deltaY < 0)) this.promptSeek.readerMoved();
    if (e.deltaY < 0) this.checkTop(true);
   };
-  this.chatScroll.addEventListener("touchstart", (e: TouchEvent) => { this.chatTouchY = e.touches[0]?.clientY ?? null; }, { passive: true });
+  this.chatScroll.addEventListener("touchstart", (e: TouchEvent) => { const t = e.touches[0]; this.chatTouch = t ? { x: t.clientX, y: t.clientY } : null; }, { passive: true });
   this.chatScroll.addEventListener("touchmove", (e: TouchEvent) => {
-   const from = this.chatTouchY, y = e.touches[0]?.clientY;
-   if (from === null || y === undefined || Math.abs(y - from) < TOUCH_SCROLL_PX) return;
+   const from = this.chatTouch, t = e.touches[0];
+   if (from === null || t === undefined) return;
+   const dy = t.clientY - from.y;
+   if (Math.abs(dy) < TOUCH_SCROLL_PX || Math.abs(dy) <= Math.abs(t.clientX - from.x)) return;
    // A finger moving down moves the chat toward its top.
-   if (this.chatCanScroll(y > from)) this.promptSeek.readerMoved();
+   if (this.chatCanScroll(dy > 0)) this.promptSeek.readerMoved();
   }, { passive: true });
-  const lift = () => { this.chatTouchY = null; };
+  const lift = () => { this.chatTouch = null; };
   this.chatScroll.addEventListener("touchend", lift, { passive: true }); this.chatScroll.addEventListener("touchcancel", lift, { passive: true });
   // A resize keeps the reader's place, or the tail followed, and notes where the chat now stands.
   this.chatResize = new ResizeObserver(() => { this.keepChatPlace(); this.followChat(); this.noteChatPlace(); });
