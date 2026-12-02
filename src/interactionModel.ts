@@ -130,22 +130,6 @@ export function replayUnknown(current: readonly Entry[], page: TranscriptPage, h
  const held = new Set(current.map(e => e.id));
  return (page.entries ?? []).some(e => !held.has(e.id) && e.kind === "user" && e.origin === "other" && e.ts_ms > 0 && e.ts_ms < oldest);
 }
-/** A work group the reader's place was in, told by its place among the rows that keep one
- *  (herdrup #884, #892, #900 reviews): `count`, how many stood at and under it (counting it);
- *  `tail`, the key of the chat's last entry then (null with none). */
-export interface GroupMark { count: number; tail: string | null }
-/** The index, among `anchored` drawn rows that keep a place, of the row standing where the group
- *  `mark` noted stood, counted from the end: an older page that extends and rekeys it changes only
- *  the rows above it. Only while the merges since appended nothing: every merge puts the entries
- *  it adds either before the held ones (an older page, a reread's older part) or after them
- *  (mergeTranscript), so the last entry still being `mark.tail` (`tail`, the chat's last entry
- *  now) is exactly that. Anything appended, even after a reread rekeyed the group, can make the
- *  count land on another row, a new reply or another turn's work group (#892, #900 reviews): null,
- *  and the place falls back as for any other. */
-export function groupByCount(anchored: number, mark: GroupMark, tail: string | null): number | null {
- if (tail !== mark.tail || anchored < mark.count) return null;
- return anchored - mark.count;
-}
 /** The ambiguous after page (replayUnknown) replaced by the newest page read after it: first the
  *  ambiguous page's updates to entries the chat holds (a prompt newly marked, a changed step; no
  *  later poll sends them again, herdrup-desktop #242), then the newest page by position
@@ -342,6 +326,17 @@ export function liveWorkSteps(work: WorkRow, liveChat: boolean): Entry[] {
  *  compaction (summary). Prompt history's auto-read ends a prompt's turn at one too (drawnTurns). */
 export const TURN_START_KINDS: ReadonlySet<string> = new Set(["user", "relay", "summary"]);
 
+/** The entry kinds groupTranscript draws a row for, besides thoughts and steps. */
+const ROW_KINDS: ReadonlySet<string> = new Set(["user", "relay", "reply", "note", "plan", "ask", "turn_end", "summary", "topic_suggestion"]);
+/** How groupTranscript takes an entry: a thought or a step joins the run of work it is in
+ *  ("work"); an empty reply or a kind it draws nothing for leaves that run open ("skip"); any
+ *  other closes it ("row"). */
+function runPart(entry: Entry): "work" | "skip" | "row" {
+ if (entry.kind === "thinking" || entry.kind === "step") return "work";
+ if (entry.kind === "reply" && !(entry.text ?? "").trim()) return "skip";
+ return ROW_KINDS.has(entry.kind) ? "row" : "skip";
+}
+
 // TranscriptGrouping.turns: consecutive thoughts/steps form one run. A turn start
 // (TURN_START_KINDS) starts a new turn; only that turn's newest plan remains visible.
 export function groupTranscript(entries: Entry[], working: boolean | TranscriptWorking | null | undefined): ChatRow[] {
@@ -355,15 +350,15 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
   rows.push(work); work = null;
  };
  for (const entry of entries) {
-  if (entry.kind === "thinking" || entry.kind === "step") {
+  const part = runPart(entry);
+  if (part === "work") {
    work ??= { kind: "work", id: entry.id, thoughts: [], steps: [], startMs: entry.ts_ms, endMs: entry.ts_ms, live: false };
    work.endMs = Math.max(work.endMs, entry.ts_ms);
    if (entry.kind === "thinking") { const text = (entry.text ?? "").trim(); if (text) work.thoughts.push(text); }
    else work.steps.push(entry);
    continue;
   }
-  if (entry.kind === "reply" && !(entry.text ?? "").trim()) continue;
-  if (!["user", "relay", "reply", "note", "plan", "ask", "turn_end", "summary", "topic_suggestion"].includes(entry.kind)) continue;
+  if (part === "skip") continue;
   close(entry.ts_ms);
   if (TURN_START_KINDS.has(entry.kind)) plan = null;
   if (entry.kind === "user" && entry.ts_ms > 0) {
@@ -389,6 +384,22 @@ export function groupTranscript(entries: Entry[], working: boolean | TranscriptW
   }
  }
  return rows.filter((row): row is ChatRow => row !== null);
+}
+/** The key of the work group (groupTranscript's work row, keyed by the first thought or step of
+ *  its run) whose run holds entry `id`; null when `id` is not loaded or no thought or step
+ *  (herdrup #884, #892, #900, #901 reviews). Every merge keeps the entries the chat holds and puts
+ *  the ones it adds before them (an older page, a reread's older part) or after them, so a run
+ *  member stays in its run whatever was prepended (rekeying the group) or appended (extending it,
+ *  a reply, a turn_end marker, a new turn with its own group). */
+export function workGroupHolding(entries: readonly Entry[], id: string): string | null {
+ let key: string | null = null;
+ for (const entry of entries) {
+  const part = runPart(entry);
+  if (part === "work") key ??= entry.id;
+  else if (part === "row") key = null;
+  if (entry.id === id) return part === "work" ? key : null;
+ }
+ return null;
 }
 
 // The latest live snapshot wins, including an explicitly empty plan. Older
