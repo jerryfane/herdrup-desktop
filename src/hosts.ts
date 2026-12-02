@@ -123,12 +123,17 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  const { root: synced, rows: syncedRows } = hostSection("FROM YOUR ACCOUNT", "host-home-synced"); synced.hidden = true;
  let syncedMachines: SyncedMachine[] = [];
  let accountHint: string | null = null; // null: signed out
+ // The latest Pair this device press: only its availability reply goes on (an earlier one is stale).
+ let pairTurn = 0;
  const pairSynced = async (m: SyncedMachine) => {
+  const turn = ++pairTurn;
   // pair-v1 (option B): with the service offering it, the choice between another device's
   // approval and herdr pair (n2); without it (or signed out), the way it always was: a key
   // machine pairs with `herdr pair` (its key is made here); a password one is added with its
   // fields filled, and the password typed here.
-  if (accountHint !== null && await Desk.pairRequestOffered().catch(() => false)) {
+  const offered = accountHint !== null && await Desk.pairRequestOffered().catch(() => false);
+  if (turn !== pairTurn) return;
+  if (offered) {
    showPairChoice({ count: syncedMachines.length, password: syncedMachines.some(s => !s.key), here, approve: () => void startRequest(), qr: () => startPairing() }, qrGlyph(16));
    return;
   }
@@ -368,6 +373,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  events.pairingLinkOpened.on(() => { void openPendingPairing().catch(report); });
  void openPendingPairing().catch(report);
  let editing: SavedMachine | null = null;
+ let editor: HTMLDialogElement | null = null; // the Add / Edit host dialog while it's open
  /** The profile an edit saves over (MachineAt): its address id, or the result row's target it
   *  began from. "" saves a new one. */
  let editingAt: MachineAt = "";
@@ -413,8 +419,10 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  };
  document.addEventListener("click", closeMenu);
  document.addEventListener("keydown", event => { if (event.key === "Escape") closeMenu(); });
- /** `prefill`: a new host's fields, as an account machine to pair (1B) brings them. */
+ /** `prefill`: a new host's fields, as an account machine to pair (1B) brings them. One editor at
+  *  a time: with it open, it's focused, its draft kept (the form and footer are its own). */
  function edit(machine?: SavedMachine, prefill?: Partial<Machine>, at: MachineAt = machine?.id ?? "") {
+  if (editor?.open) { editor.focus(); return; }
   editing = machine ?? null; editingAt = machine ? at : ""; error.hidden = true;
   const from: Partial<Machine> = machine ?? prefill ?? {};
   for (const key of ["nickname", "host", "port", "user", "keyPath", "session", "password"]) {
@@ -424,8 +432,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   signIn = signInOf(machine ?? prefill); connectSwitch.checked = true; more.open = false; portField.invalid(null); keyInput.setCustomValidity("");
   const shell = dialogShell({ kind: "dialog", title: machine ? "Edit host" : "Add host", cls: "host-editor" });
   shell.add(form); shell.footer.append(cancel, submit);
-  shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; }, { once: true });
-  sheet = shell.dialog; draw(); shell.show({ initial: nickname });
+  shell.dialog.addEventListener("close", () => { passwordInput.value = ""; shell.dialog.remove(); if (sheet === shell.dialog) sheet = null; if (editor === shell.dialog) editor = null; }, { once: true });
+  sheet = editor = shell.dialog; draw(); shell.show({ initial: nickname });
  }
  async function save() {
   if (saving) return;

@@ -71,30 +71,65 @@ describe("the Add host dialog on the host screen", () => {
     Object.assign(G, {
       document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} },
       HTMLInputElement: { [Symbol.hasInstance]: (n: unknown) => (n as FakeElement)?.tagName === "input" },
-      mygo: { on: () => () => {}, call: async (method: string, ...args: unknown[]) => { calls.push([method, ...args]); return answers[method]; } },
+      // An answer that is a function is called per request (each its own reply).
+      mygo: { on: () => () => {}, call: async (method: string, ...args: unknown[]) => {
+        calls.push([method, ...args]); const a = answers[method]; return typeof a === "function" ? a(...args) : a;
+      } },
     });
     const container = doc.createElement("div"); doc.body.append(container);
-    // index.html's #connect-form: its named inputs (user and host required), validated as a
-    // browser does at submit: an enabled control that is required and empty, or carries a custom
-    // error, refuses it, hidden or not.
+    // index.html's #connect-form, its inputs made from the markup with their attributes, and run
+    // as a browser runs them: typing stops at a maxlength, and a submit is refused by an enabled
+    // control that is required and empty, misses its pattern, isn't a number in a number field, or
+    // carries a custom error, hidden or not.
+    const markup = await Bun.file(new URL("../index.html", import.meta.url)).text();
+    const formMarkup = /<form id="connect-form">([\s\S]*?)<\/form>/.exec(markup)![1]!;
     const form = doc.createElement("form"); form.id = "connect-form";
     const errors = new Map<FakeElement, string>();
-    const controls = ["user", "host", "keyPath", "password", "session", "port"].map(name => {
-      const input = doc.createElement("input"); input.name = name;
-      Object.assign(input, { required: name === "user" || name === "host", setCustomValidity: (m: string) => errors.set(input, m) });
+    type Input = FakeElement & { required: boolean; pattern: string };
+    const controls = [...formMarkup.matchAll(/<input([^>]*)>/g)].map(([, attrs]) => {
+      const input = doc.createElement("input") as Input;
+      // An attribute as HTML spells it: bare, or its value double-, single- or unquoted ([1]).
+      const attr = (name: string) => {
+        const m = new RegExp(`\\s${name}(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>/]+)))?(?=[\\s/>]|$)`, "i").exec(attrs!);
+        return m && [m[0], m[1] ?? m[2] ?? m[3]] as const;
+      };
+      Object.assign(input, {
+        name: attr("name")![1], type: attr("type")?.[1] ?? "text", value: attr("value")?.[1] ?? "",
+        required: attr("required") !== null, pattern: attr("pattern")?.[1] ?? "", maxLength: Number(attr("maxlength")?.[1] ?? -1),
+        setCustomValidity: (m: string) => errors.set(input, m),
+      });
       return input;
     });
     form.append(...controls);
-    const inputs = () => form.all().filter(n => n.tagName === "input" && !n.disabled) as (FakeElement & { required?: boolean })[];
+    const inputs = () => form.all().filter(n => n.tagName === "input" && !n.disabled) as Input[];
+    const valid = (n: Input) => !errors.get(n) && !(n.required && !n.value) && !(n.value && n.pattern && !new RegExp(`^(?:${n.pattern})$`).test(n.value))
+      && !(n.type === "number" && n.value && !Number.isFinite(Number(n.value)));
     Object.assign(form, {
       elements: { namedItem: (name: string) => form.all().find(n => n.tagName === "input" && n.name === name) ?? null },
-      reportValidity: () => inputs().every(n => !errors.get(n) && !(n.required && !n.value)),
+      reportValidity: () => inputs().every(valid),
     });
     initHosts(container as unknown as HTMLElement, form as unknown as HTMLFormElement, () => {}, async () => doc.createElement("span") as unknown as HTMLElement, () => {}, () => {});
     await settle();
     const field = (name: string) => (form as unknown as HTMLFormElement).elements.namedItem(name) as unknown as FakeElement;
-    const type = (name: string, value: string) => { const input = field(name); input.value = value; input.dispatchEvent(new Event("input")); };
-    const button = (text: string) => doc.body.all().find(n => n.tagName === "button" && n.text() === text && n.shown())!;
+    /** Select all, then type key by key: each key an input event, none past the field's maxlength. */
+    const type = (name: string, value: string) => {
+      const input = field(name); input.value = ""; input.dispatchEvent(new Event("input"));
+      for (const key of value) {
+        if (input.maxLength >= 0 && input.value.length >= input.maxLength) continue;
+        input.value += key; input.dispatchEvent(new Event("input"));
+      }
+    };
+    // A submit button's activation, as a browser's: its form (the form attribute) is checked, and
+    // submitted only when valid. The dialog's buttons are put in the document as it opens.
+    const activated = new WeakSet<FakeElement>();
+    const button = (text: string) => {
+      const b = doc.body.all().find(n => n.tagName === "button" && n.text() === text && n.shown())!;
+      if (b.type === "submit" && b.getAttribute("form") === form.id && !activated.has(b)) {
+        activated.add(b);
+        b.addEventListener("click", () => { if ((form as unknown as HTMLFormElement).reportValidity()) form.dispatchEvent(new Event("submit")); });
+      }
+      return b;
+    };
     const submit = async () => { form.dispatchEvent(new Event("submit")); await settle(); };
     const sent = () => calls.filter(c => c[0] === "Desk.Connect" || c[0] === "Desk.SaveMachine");
     return { doc, container, field, type, button, submit, sent };
@@ -108,22 +143,23 @@ describe("the Add host dialog on the host screen", () => {
     return s;
   }
 
-  test("index.html's port field has no browser rule of its own that could cut or refuse what parsePort reads", async () => {
-    const markup = await Bun.file(new URL("../index.html", import.meta.url)).text();
-    const port = /<input[^>]*name="port"[^>]*>/.exec(markup)![0];
-    expect(port).not.toMatch(/maxlength|pattern|type="number"/);
-  });
-
-  test("the whole port is read: leading zeros keep the number, and a sixth digit is refused, not cut", async () => {
+  // A browser's own rule on the port field (maxlength, pattern, type=number), or a length cap
+  // in the page's code, would cut or refuse what parsePort reads: typed in and saved with the
+  // dialog's own button, the whole port goes through.
+  test("a typed port with leading zeros saves as its number from the dialog's button", async () => {
     const s = await adding();
     s.type("keyPath", "~/.ssh/id"); s.type("port", "002222");
-    await s.submit();
+    s.button("Save & Connect").click(); await settle();
     expect(s.sent()).toEqual([["Desk.Connect", { nickname: "box", host: "h", port: 2222, user: "u", keyPath: "~/.ssh/id", session: "" }, ""]]);
-    const t = await adding();
-    t.type("keyPath", "~/.ssh/id"); t.type("port", "123456");
-    await t.submit();
-    expect(t.sent()).toEqual([]);
-    expect(t.doc.body.text()).toContain("Use 1 to 65535.");
+  });
+
+  test("a typed six-digit port is refused whole from the dialog's button, not cut to five", async () => {
+    const s = await adding();
+    s.type("keyPath", "~/.ssh/id"); s.type("port", "123456");
+    expect(s.field("port").value).toBe("123456");
+    s.button("Save & Connect").click(); await settle();
+    expect(s.sent()).toEqual([]);
+    expect(s.doc.body.text()).toContain("Use 1 to 65535.");
   });
 
   test("a padded port reads back and saves as the same number", async () => {
@@ -157,5 +193,30 @@ describe("the Add host dialog on the host screen", () => {
     s.type("password", "secret");
     await s.submit();
     expect(s.sent()).toEqual([["Desk.Connect", { nickname: "lab", host: "lab.example", port: 2200, user: "ops", keyPath: "", session: "" }, "secret"]]);
+  });
+
+  test("Pair this device twice before the checks answer opens one Add host, its draft kept, and Cancel leaves no dialog", async () => {
+    const replies: ((offered: boolean) => void)[] = [];
+    const s = await screen({
+      "Desk.Machines": [], "Desk.AccountState": { signedIn: true, persistent: true, displayHint: "nike@example.com" }, "Desk.AccountProviders": [],
+      "Desk.SyncedMachines": [{ id: "s1", nickname: "lab", host: "lab.example", port: 2200, user: "ops", key: false }],
+      "Desk.PairRequestOffered": () => { const { promise, resolve } = Promise.withResolvers<boolean>(); replies.push(resolve); return promise; },
+    });
+    const open = () => s.doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+    s.button("Pair this device").click();
+    s.button("Pair this device").click();
+    await settle();
+    expect(replies).toHaveLength(2);
+    replies[0]!(false); await settle();
+    replies[1]!(false); await settle();
+    expect(open()).toHaveLength(1);
+    s.type("password", "secret");
+    s.button("Pair this device").click(); await settle();
+    replies[2]!(false); await settle();
+    expect(open()).toHaveLength(1);
+    expect([s.field("nickname").value, s.field("host").value, s.field("password").value]).toEqual(["lab", "lab.example", "secret"]);
+    expect(open()[0]!.contains(s.button("Cancel"))).toBe(true);
+    s.button("Cancel").click(); await settle();
+    expect(s.doc.body.all().filter(n => n.tagName === "dialog")).toEqual([]);
   });
 });
