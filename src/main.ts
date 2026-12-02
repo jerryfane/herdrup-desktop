@@ -358,13 +358,12 @@ function refreshRowSelection() {
   }
 }
 
-async function agentRow(r: Row, separator: boolean, existing?: HTMLElement): Promise<HTMLElement> {
+function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existing?: HTMLElement): HTMLElement {
   const row = existing ?? el("div", "row");
   row.classList.toggle("waiting", r.badge === "waiting");
   row.classList.toggle("no-sep", !separator);
   row.classList.toggle("indented", !!r.folderID);
   const age = rowAge(r, Date.now());
-  const starEl = r.starred ? await star(folderDeps) : null;
   if (existing) {
     const avatar = existing.querySelector<HTMLElement>(":scope > .avatar");
     if (avatar) {
@@ -514,23 +513,16 @@ async function archivedCard(r: Row): Promise<HTMLElement> {
 async function renderRows() {
   if (!renderReady) return;
   const generation = ++rowsGeneration;
-  const existingRows = new Map<string, HTMLElement>();
-  const beforeTops = new Map<string, number>();
-  const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
-  const captureFlip = motionMode() === "full" && !fromSkeleton && !folderMotion && !disclosureMotion;
-  for (const child of rowsEl.children) {
-    if (child instanceof HTMLElement && child.classList.contains("row") && !child.classList.contains("folder") && child.dataset.id) {
-      existingRows.set(child.dataset.id, child);
-      if (captureFlip) beforeTops.set(child.dataset.id, child.getBoundingClientRect().top);
-    }
-  }
-  const nodes: HTMLElement[] = [];
+  type PreparedItem =
+    | { kind: "node"; node: HTMLElement }
+    | { kind: "agent"; row: Row; section: string; starEl: HTMLElement | null };
+  const prepared: PreparedItem[] = [];
   if (!board) {
     if (state.phase === "connecting") {
-      nodes.push(rosterSkeleton());
+      prepared.push({ kind: "node", node: rosterSkeleton() });
     } else {
       // A connection that failed before its first list (a web owner's machine just opened) says why.
-      nodes.push(el("p", "empty-line t-empty", state.phase === "error" ? (state.message ? `not connected: ${state.message}` : "not connected") : "no machine"));
+      prepared.push({ kind: "node", node: el("p", "empty-line t-empty", state.phase === "error" ? (state.message ? `not connected: ${state.message}` : "not connected") : "no machine") });
     }
   } else {
     updateFieldLines(board.board);
@@ -543,39 +535,60 @@ async function renderRows() {
     if (generation !== rowsGeneration) return;
     const emptyLine = rosterEmptyLine(b, shown, query !== "");
     if (emptyLine !== null) {
-      nodes.push(el("p", "empty-line t-empty", emptyLine));
+      prepared.push({ kind: "node", node: el("p", "empty-line t-empty", emptyLine) });
     } else if (shown) {
       for (const e of rosterEntries(shown, open, query !== "")) {
         switch (e.kind) {
           case "agent": {
-            const row = await agentRow(e.row, true, existingRows.get(e.row.id));
-            // The needs-you pill watches the waiting rows (sessions.ts).
-            row.dataset.section = e.section;
-            if (e.row.folderID) row.dataset.folderId = e.row.folderID;
-            else delete row.dataset.folderId;
-            nodes.push(row);
+            const starEl = e.row.starred ? await star(folderDeps) : null;
+            if (generation !== rowsGeneration) return;
+            prepared.push({ kind: "agent", row: e.row, section: e.section, starEl });
             break;
           }
           case "folder":
-            nodes.push(await folderRow(e.folder, folderDeps));
+            prepared.push({ kind: "node", node: await folderRow(e.folder, folderDeps) });
+            if (generation !== rowsGeneration) return;
             break;
           case "disclosure":
-            nodes.push(await disclosure(e.key, e.title, e.count));
+            prepared.push({ kind: "node", node: await disclosure(e.key, e.title, e.count) });
+            if (generation !== rowsGeneration) return;
             break;
           case "archived":
-            nodes.push(await archivedCard(e.row));
+            prepared.push({ kind: "node", node: await archivedCard(e.row) });
+            if (generation !== rowsGeneration) return;
             break;
         }
       }
     }
     try {
       const terminals = await terminalRows(scope, query, symbol, renderRows);
-      if (terminals) nodes.push(terminals);
+      if (terminals) prepared.push({ kind: "node", node: terminals });
     } catch (error) {
-      nodes.push(el("p", "empty-line t-empty", `Saved terminals: ${errorText(error)}`));
+      prepared.push({ kind: "node", node: el("p", "empty-line t-empty", `Saved terminals: ${errorText(error)}`) });
     }
   }
   if (generation !== rowsGeneration) return; // a newer render won
+  // All async work is resolved; capture live rows/positions and patch + reconcile in one
+  // synchronous commit so a superseded render can never overwrite attached roster DOM.
+  const existingRows = new Map<string, HTMLElement>();
+  const beforeTops = new Map<string, number>();
+  const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
+  const captureFlip = motionMode() === "full" && !fromSkeleton && !folderMotion && !disclosureMotion;
+  for (const child of rowsEl.children) {
+    if (child instanceof HTMLElement && child.classList.contains("row") && !child.classList.contains("folder") && child.dataset.id) {
+      existingRows.set(child.dataset.id, child);
+      if (captureFlip) beforeTops.set(child.dataset.id, child.getBoundingClientRect().top);
+    }
+  }
+  const nodes: HTMLElement[] = prepared.map((item) => {
+    if (item.kind === "node") return item.node;
+    const row = agentRow(item.row, true, item.starEl, existingRows.get(item.row.id));
+    // The needs-you pill watches the waiting rows (sessions.ts).
+    row.dataset.section = item.section;
+    if (item.row.folderID) row.dataset.folderId = item.row.folderID;
+    else delete row.dataset.folderId;
+    return row;
+  });
   // herdrup shows the loading rows or the error in place of the whole list, search
   // field included (App/HerdrApp.swift: `loading && agents.isEmpty`).
   searchField.hidden = !board;

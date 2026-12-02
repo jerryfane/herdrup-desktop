@@ -546,4 +546,29 @@ describe("Wave 2 motion & micro-interaction upgrades (#13-#26)", () => {
     // #14: Sliding session thumb
     expect(styleCss).toContain(".session-thumb");
   });
+
+  test("#13 P1 regression: agentRow is synchronous and renderRows checks generation before patching attached rows", () => {
+    const mainTs = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
+    const agentRowIdx = mainTs.indexOf("function agentRow(");
+    expect(agentRowIdx).toBeGreaterThan(-1);
+    expect(mainTs.slice(Math.max(0, agentRowIdx - 12), agentRowIdx)).not.toContain("async");
+
+    const renderStart = mainTs.indexOf("async function renderRows()");
+    const renderEnd = mainTs.indexOf("let rowsGeneration = 0;", renderStart);
+    expect(renderStart).toBeGreaterThan(-1);
+    expect(renderEnd).toBeGreaterThan(renderStart);
+    const body = mainTs.slice(renderStart, renderEnd);
+
+    const terminalAwait = body.indexOf("await terminalRows(");
+    const guardIdx = body.indexOf("if (generation !== rowsGeneration) return; // a newer render won");
+    const patchIdx = body.indexOf("agentRow(");
+    const reconcileIdx = body.indexOf("reconcileChildren(rowsEl, nodes)");
+
+    expect(terminalAwait).toBeGreaterThan(-1);
+    expect(guardIdx).toBeGreaterThan(terminalAwait);
+    expect(patchIdx).toBeGreaterThan(guardIdx);
+    expect(reconcileIdx).toBeGreaterThan(patchIdx);
+    // No await between the final generation guard and reconcileChildren.
+    expect(body.slice(guardIdx, reconcileIdx)).not.toContain("await ");
+  });
 });
