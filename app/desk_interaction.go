@@ -52,8 +52,10 @@ type AgentView struct {
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
 	// TranscriptOwnerOrigin: the host marks the owner's app turns origin
 	// "mine" (capabilities.transcript_owner_origin, herdr #630), so a turn
-	// is the owner's only when marked. False for a guest (herdr never tells
-	// guests) and for hosts whose ping does not advertise it.
+	// is the owner's app send only when marked. False for a guest (herdr never
+	// tells guests), for a federated peer's pane (the peer serves its
+	// transcript, and the host's ping does not describe the peer) and for
+	// hosts whose ping does not advertise it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
@@ -178,6 +180,11 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 		}
 	}
 	group := herdr.GroupOf(agent, true)
+	// The machine as its guests see it (link.shareLabel), not the
+	// connection's user@host that ConnState.Machine shows. Its own says
+	// the connected host serves the transcript itself: a federated peer's
+	// pane is served by that peer, which the host's ping does not describe.
+	share := linkShareRoute(l, agent, name)
 	v := &interaction{
 		AgentView: AgentView{
 			Token: token, PaneID: agent.PaneID, Name: name, Harness: harness,
@@ -190,13 +197,11 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
-			TranscriptOwnerOrigin:      l.guest == nil && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
+			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,
-		// The machine as its guests see it (link.shareLabel), not the
-		// connection's user@host that ConnState.Machine shows.
-		guestShare: linkShareRoute(l, agent, name),
+		guestShare: share,
 		pageBudget: l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
 	}
 	if agent.Name != nil {

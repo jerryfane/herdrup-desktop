@@ -244,3 +244,17 @@ func TestDeskSetMachineFederationRejectsASupersededSession(t *testing.T) {
 		t.Fatalf("machine calls %+v", calls)
 	}
 }
+
+// A federated peer serves its own pane's transcript, and the coordinator's
+// ping says nothing of the peer's owner marks: only the coordinator's own
+// pane takes its transcript_owner_origin.
+func TestOpenAgentViewKeepsTheLegacyOwnerRuleForFederatedPanes(t *testing.T) {
+	d, _ := federatedDesk(t, ownerOriginPing(true))
+	waitFor(t, "a listed board", func() bool { b := d.Board(); return b != nil && b.ListedAt != "" })
+	if !viewOwnerOrigin(t, d, "w1:p1") {
+		t.Fatal("local pane on a capable host: transcriptOwnerOrigin false, want true")
+	}
+	if viewOwnerOrigin(t, d, piID+"/w1:p2") {
+		t.Fatal("federated pane: transcriptOwnerOrigin true, want false")
+	}
+}
