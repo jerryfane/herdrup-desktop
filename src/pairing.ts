@@ -1,7 +1,7 @@
 import { Desk, type Machine, type PairedMachine, type PairingOffer, type PairingPreview, type PairOpenTarget, type PairRequestMachine, type PairRequestView, type SavedMachine, type SyncedMachine } from "./mygo";
 import { hostRowChevron, hostRowIcon, hostRowLines, hostRowValue, hostSection } from "./hostHome";
 import { dialogShell, footerButton } from "./overlay";
-import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder } from "./pairWizard";
+import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
 import "./pairing.css";
 import { errorText } from "./errors";
 import { setBusy, spinner } from "./spinner";
@@ -16,12 +16,16 @@ const COPY_GLYPH = `<svg class="pairing-glyph" viewBox="0 0 24 24" aria-hidden="
  *  why). 2 Check the computer: what the code names, the host key in groups of four, Back or
  *  Connect. 3 Connected: Done or Open <host>. `offer` opens it on step 2 for a link the system
  *  opened (Desk.takePairingLink), whose token stays in Go: a code pairs only on Connect. */
-export function showPairing(saved: () => Promise<void>, open: (machine: PairedMachine) => Promise<void>, manual: () => void, offer?: PairingOffer) {
+export function showPairing(saved: () => Promise<void>, open: (machine: PairedMachine) => Promise<void>, manual: () => void, offer?: PairingOffer, scan?: Scanner) {
   active?.close();
   let disposed = false, shown = false, phase: "find" | "check" | "confirm" | "pair" | "result" = "find";
+  // The opened link Go still holds: forgotten when its confirmation is left (Back, close) and spent
+  // by Connect, which Go allows once (PairOpenedLink clears it before redeeming).
+  let pending = offer;
+  const discardOffer = () => { if (pending) void Desk.discardPairingLink(pending.id).catch(() => {}); pending = undefined; };
   const shell = dialogShell({ kind: "dialog", title: "", description: "", cls: "pairing-dialog" }), dialog = shell.dialog, desc = shell.description!;
   const body = el("div", "pairing-body"); body.setAttribute("aria-live", "polite"); shell.add(body);
-  let stepper = pairStepper(1); dialog.insertBefore(stepper, shell.title);
+  let stepper = pairStepper(1); shell.title.parentElement!.insertBefore(stepper, shell.title);
   // Before the dialog shows, the focus is named for openModal; after, it moves at once.
   let initial: HTMLElement | null = null;
   const focus = (node: HTMLElement) => { if (shown) node.focus(); else initial = node; };
@@ -30,50 +34,56 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
     shell.title.textContent = title; desc.replaceChildren(...words);
   }
   let finder: CodeFinder | null = null;
-  function find(note?: string, kept?: string) {
+  function find(source: CodeSource = "scan", note?: string, kept?: string) {
     if (disposed) return;
     phase = "find";
     step(1, "Find the pairing code", "Run ", inlineCommand("herdr pair"), " on your computer. It prints a QR code and a pairing code; scan one or paste the other.");
     const add = footerButton("Add host manually", "ghost", () => { dialog.close(); manual(); }); add.classList.add("pairing-start");
     const next = footerButton("Continue", "primary");
     shell.footer.replaceChildren(add, next);
-    finder = codeFinder(body, next, { kind: "pair", live: () => !disposed && phase === "find", focus, found: (text, source) => { void check(text, source, next); } });
-    finder.show(note ? "paste" : "scan", note, kept);
+    finder = codeFinder(body, next, { kind: "pair", scan, live: () => !disposed && (!shown || dialog.open) && phase === "find", focus, found: (text, from) => { void check(text, from, next); } });
+    finder.show(source, note, kept);
   }
   /** What a scanned or pasted code names (Go reads it, nothing is sent); a code Go refuses goes
-   *  back to Paste with the reason. */
-  async function check(text: string, source: "scan" | "paste", next: HTMLButtonElement) {
-    phase = "check"; finder?.stop(); setBusy(next, true);
+   *  back to Paste with Go's reason (an invalid code, or one from a newer herdr that needs an
+   *  update). The pasted code is locked meanwhile, so the answer is about the text shown. */
+  async function check(text: string, source: CodeSource, next: HTMLButtonElement) {
+    phase = "check"; finder?.stop(); finder?.hold(true); setBusy(next, true);
+    const kept = source === "paste" ? text : undefined;
     let preview: PairingPreview;
     try { preview = await Desk.inspectPairingCode(text); }
     catch (error) {
       if (disposed) return;
-      const why = source === "scan" ? "That code isn't a herdr pairing code. On your computer, run herdr pair and scan the code it prints." : errorText(error);
-      find(why, source === "paste" ? text : undefined); return;
+      find("paste", errorText(error), kept); return;
     }
-    confirm(preview, () => Desk.pairMachine(text));
+    confirm(preview, () => Desk.pairMachine(text), () => find(source, undefined, kept));
   }
-  function confirm(preview: PairingPreview, redeem: () => Promise<PairedMachine>) {
+  /** Step 2. `back` returns to where the code came from; `once` is an opened link, which Go
+   *  redeems at most once: after a failed Connect it can't be retried. */
+  function confirm(preview: PairingPreview, redeem: () => Promise<PairedMachine>, back: () => void, once = false) {
     if (disposed) return;
     phase = "confirm";
     step(2, "Check the computer", "Herdrup adds a key of its own to this computer's SSH login. Compare the host key, group by group, with the one ", inlineCommand("herdr pair"), " printed.");
     const facts = pairingFacts([["Computer", inlineCommand(`${preview.user}@${preview.host}`)], ["Host key", fingerprintView(preview.fingerprint)]]);
     const status = el("p", "form-field-error"); status.setAttribute("role", "alert"); status.hidden = true;
     body.replaceChildren(facts, status);
-    const back = footerButton("Back", "ghost", () => find());
-    const connect = footerButton("Connect", "primary", () => { void pair(redeem, connect, back, status); });
+    const backButton = footerButton("Back", "ghost", back);
+    const connect = footerButton("Connect", "primary", () => { void pair(redeem, connect, backButton, status, once); });
     connect.classList.add("pairing-connect");
-    shell.footer.replaceChildren(back, connect);
+    shell.footer.replaceChildren(backButton, connect);
     focus(facts);
   }
-  async function pair(redeem: () => Promise<PairedMachine>, connect: HTMLButtonElement, back: HTMLButtonElement, status: HTMLElement) {
+  async function pair(redeem: () => Promise<PairedMachine>, connect: HTMLButtonElement, back: HTMLButtonElement, status: HTMLElement, once: boolean) {
     phase = "pair"; setBusy(connect, true); back.disabled = true; status.hidden = true;
+    if (once) pending = undefined;
     let machine: PairedMachine;
     try { machine = await redeem(); await saved(); }
     catch (error) {
       if (disposed) return;
       phase = "confirm"; setBusy(connect, false); back.disabled = false;
-      status.textContent = `Pairing didn't work: ${errorText(error)}`; status.hidden = false;
+      status.textContent = `Pairing didn't work: ${errorText(error)}`;
+      if (once) { connect.disabled = true; status.textContent += " This link works only once: open it again, or go Back and use a new code from herdr pair."; }
+      status.hidden = false;
       return;
     }
     if (!disposed) connected(machine);
@@ -101,8 +111,8 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   }
   desc.tabIndex = -1;
   // An opened link not paired here is forgotten in Go when the dialog goes.
-  dialog.addEventListener("close", () => { disposed = true; finder?.stop(); if (offer && phase !== "pair" && phase !== "result") void Desk.discardPairingLink(offer.id).catch(() => {}); if (active === dialog) active = null; dialog.remove(); }, { once: true });
-  if (offer) confirm(offer.preview, () => Desk.pairOpenedLink(offer.id)); else find();
+  dialog.addEventListener("close", () => { disposed = true; finder?.stop(); discardOffer(); if (active === dialog) active = null; dialog.remove(); }, { once: true });
+  if (offer) confirm(offer.preview, () => Desk.pairOpenedLink(offer.id), () => { discardOffer(); find(); }, true); else find();
   active = dialog; document.body.append(dialog);
   shell.show({ initial }); shown = true;
 }

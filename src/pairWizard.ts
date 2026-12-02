@@ -9,7 +9,7 @@ import { spinner } from "./spinner";
 
 export type CodeKind = "pair" | "guest";
 export type CodeSource = "scan" | "paste";
-type Scanner = typeof scanQR;
+export type Scanner = typeof scanQR;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); if (cls) node.className = cls; if (text) node.textContent = text; return node; }
 /** A command in running text: rich(p, "Run ", command("herdr pair"), " on…"). */
@@ -73,6 +73,8 @@ export interface CodeFinder {
   readonly source: CodeSource;
   /** Stops the camera (the step was left or the dialog closed). */
   stop(): void;
+  /** Locks the pasted code while Go reads it, so what comes back is about the text shown. */
+  hold(on: boolean): void;
 }
 
 /** The code-reading step in `body`: the Scan | Paste switch over the camera (live, its square
@@ -83,7 +85,7 @@ export function codeFinder(body: HTMLElement, next: HTMLButtonElement, o: {
   kind: CodeKind; live: () => boolean; found: (text: string, source: CodeSource) => void; focus: (node: HTMLElement) => void; scan?: Scanner;
 }): CodeFinder {
   const w = words[o.kind], scan = o.scan ?? scanQR;
-  let stopCamera: (() => void) | null = null, source: CodeSource = "scan";
+  let stopCamera: (() => void) | null = null, source: CodeSource = "scan", draft: HTMLTextAreaElement | null = null;
   const stop = () => { stopCamera?.(); stopCamera = null; };
   function toggle(): HTMLElement {
     const group = el("div", "pairing-switch"); group.setAttribute("role", "group"); group.setAttribute("aria-label", "How to read the code");
@@ -95,7 +97,7 @@ export function codeFinder(body: HTMLElement, next: HTMLButtonElement, o: {
   }
   function show(to: CodeSource, note?: string, kept = "") {
     if (!o.live()) return;
-    stop(); source = to;
+    stop(); source = to; draft = null;
     if (to === "scan") {
       const camera = el("div", "pairing-camera"), video = el("video");
       camera.tabIndex = -1;
@@ -117,11 +119,11 @@ export function codeFinder(body: HTMLElement, next: HTMLButtonElement, o: {
     if (note) { const line = el("p", "form-field-error pairing-note", note); line.setAttribute("role", "alert"); parts.push(line); }
     parts.push(field.root);
     body.replaceChildren(...parts);
-    input.value = kept;
+    input.value = kept; draft = input;
     const text = () => input.value.trim();
     next.disabled = text() === ""; input.oninput = () => { next.disabled = text() === ""; };
     next.onclick = () => { if (text()) o.found(text(), "paste"); };
     o.focus(input);
   }
-  return { show, stop, get source() { return source; } };
+  return { show, stop, hold: on => { if (draft) draft.readOnly = on; }, get source() { return source; } };
 }

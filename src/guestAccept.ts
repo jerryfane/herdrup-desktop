@@ -6,7 +6,7 @@ import { providerButtons } from "./herdrupAccount";
 import { accountShareWords, showAccountShareNotice } from "./notices";
 import "./guest.css";
 import { dialogShell, footerButton } from "./overlay";
-import { codeFinder } from "./pairWizard";
+import { codeFinder, type Scanner } from "./pairWizard";
 
 export function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const el = document.createElement(tag); el.className = cls; el.textContent = text; return el; }
 export function action(text: string, run: () => void) { const el = node("button", "", text); el.type = "button"; el.onclick = run; return el; }
@@ -92,14 +92,16 @@ export async function acceptChoices(invite: Pick<GuestInvitation, "account">, re
 /** Scan invite: the pairing dialog's Scan | Paste step (pairWizard.ts) for an invitation code or
  *  its link; a camera that can't start switches to Paste and says why. The code goes on to the
  *  invitation's review (showGuestAccept). */
-export function showGuestScan(saved: () => Promise<void>, opened: () => void) {
+export function showGuestScan(saved: () => Promise<void>, opened: () => void, scan?: Scanner) {
  active?.close();
  let disposed = false, shown = false, initial: HTMLElement | null = null;
  const shell = dialogShell({ kind: "dialog", title: "Scan invite", description: "Scan the invitation code the owner shared, or paste its link.", cls: "pairing-dialog" }), dialog = shell.dialog;
  const body = node("div", "pairing-body"); body.setAttribute("aria-live", "polite"); shell.add(body);
  const next = footerButton("Continue", "primary"); shell.footer.append(next);
+ // Dismissed (Close, Escape) means dialog.open is false at once; the close event comes later, so
+ // a frame decoded in between must not open the review.
  const finder = codeFinder(body, next, {
-  kind: "guest", live: () => !disposed, focus: target => { if (shown) target.focus(); else initial = target; },
+  kind: "guest", scan, live: () => !disposed && (!shown || dialog.open), focus: target => { if (shown) target.focus(); else initial = target; },
   found: text => { dialog.close(); showGuestAccept(saved, opened, text); },
  });
  dialog.addEventListener("close", () => { disposed = true; finder.stop(); if (active === dialog) active = null; dialog.remove(); }, { once: true });

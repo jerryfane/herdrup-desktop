@@ -104,6 +104,8 @@ export class FakeElement extends Listened {
   let ref = this.nextSibling;
   for (const n of nodes) { if (n === ref) { ref = n.nextSibling; continue; } parent.insertBefore(n, ref); }
  }
+ /** This one swapped for node in its parent. */
+ replaceWith(node: FakeElement) { const parent = this.parent; if (!parent) return; parent.insertBefore(node, this); this.remove(); }
  /** The children (no text nodes here: text is the element's textContent). */
  get childNodes(): FakeElement[] { return [...this.children]; }
  get firstChild(): FakeElement | null { return this.children[0] ?? null; }

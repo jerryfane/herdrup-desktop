@@ -115,8 +115,10 @@
 .pairing-fp { display: flex; flex-direction: column; gap: var(--space-stack-small); }
 .pairing-fp-algo { color: var(--color-text-dim); }
 .pairing-fp-grid {
-  display: grid;
-  grid-template-columns: repeat(5, max-content);
+  /* Whole four-character groups wrap to more rows when the card is narrow or the text large. */
+  display: flex;
+  flex-wrap: wrap;
+  max-width: calc(5 * 4ch + 4 * var(--space-stack-large));
   gap: var(--space-stack-small) var(--space-stack-large);
   color: var(--color-text);
   font: var(--text-card-title-weight) var(--text-card-title-size)/var(--leading-machine) var(--font-machine);
