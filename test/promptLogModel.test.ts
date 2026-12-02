@@ -4,7 +4,7 @@ import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalA
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
-import { drawnTurns, outlineTarget } from "../src/chatJumpMine";
+import { drawnTurns, PromptSeeker, type PromptChat } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const entry = (over: Partial<PromptLogListEntry>): PromptLogListEntry => ({
@@ -616,7 +616,26 @@ test("reviewer eviction probe: the twin evicted by 499 newer rows, the opened ro
   const retained = [...newer, opened];
   const verdict = await twinnedReading(batch(local, retained.slice(0, 250), { older: "c0" }), opened, () => Promise.resolve(page(retained.slice(250))));
   expect(verdict).toBe(true);
-  expect(outlineTarget(opened)).not.toBeNull();
+  // Open fed that verdict outlines nothing, though the transcript holds one turn it could match;
+  // told no twin, the same chat would outline it.
+  const transcript: Entry[] = [
+    { kind: "user", id: "prev", ts_ms: 5_000, text: "build", author: "owner" },
+    { kind: "user", id: "own", ts_ms: 12_000, text: "Say Done.", author: "owner" },
+    { kind: "reply", id: "or", ts_ms: 30_000, text: "Done." },
+  ];
+  const openOn = async (twinnedVerdict: boolean) => {
+    const shown: string[] = [];
+    let tails = 0, reads = 0;
+    // A read the search asks for lands at once with the same entries.
+    const chat: PromptChat = {
+      prepare: async () => {}, entries: () => transcript, hasOlder: () => false, loadOlder: async () => "none", stale: () => false,
+      reading: () => false, readStarted: () => reads, readLanded: () => reads, read: () => { reads++; }, showTail: () => { tails++; }, show: id => { shown.push(id); },
+    };
+    await new PromptSeeker(10).seek(chat, { ...opened, twinned: twinnedVerdict }, 0);
+    return { shown, tails };
+  };
+  expect(await openOn(verdict)).toEqual({ shown: [], tails: 1 });
+  expect(await openOn(false)).toEqual({ shown: ["own"], tails: 0 });
   // Before eviction, the twin retained: the same verdict.
   const twin = entry({ id: "t", text: "Say Done.", created_unix_ms: 9_000, state: "replied", replied_unix_ms: 20_000, reply: "Done." });
   expect(twinned([...retained, twin], "", opened)).toBe(true);

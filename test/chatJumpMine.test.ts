@@ -26,8 +26,9 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
-// A user entry is the owner's own request (origin "mine") unless `extra` says otherwise.
-const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...(kind === "user" ? { origin: "mine" } : {}), ...extra });
+// A user entry as the pinned herdr sends the owner's turns: no origin (herdr 1bc05a52
+// agent_transcript/mod.rs user_entry, mark_other_origins), unless `extra` says otherwise.
+const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
 // A prompt sent from the app that replied: its completion, by default hours after any turn here,
 // herdr's preview of its turn's reply, "done" by default, and no earlier send with its words.
 const logged = (text: string | undefined, extra: Partial<OpenedPrompt> = {}): OpenedPrompt =>
@@ -450,7 +451,7 @@ test("reviewer rewind probe: same-preview twins with the requested turn missing 
 
 // #808: herdr logs no CLI send, yet its transcript row may name the owner as author with origin
 // "other"; a retained anchor can't rule such a turn out, so it is never the owner's app send.
-test("reviewer CLI-twin probe: an owner prompt never outlines another origin's turn, nor one of unknown origin", async () => {
+test("reviewer CLI-twin probe: an owner prompt never outlines another origin's turn", async () => {
   const prompt = logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000 });
   const cli = [said("prev", T - 5_000, "x"), said("cli-turn", T + 2_000, "Say Done.", "user", { author: "owner", origin: "other" }), said("cr", T + 30_000, "Done.", "reply")];
   expect(spot(cli, prompt, false)).toEqual({ kind: "absent" });
@@ -458,11 +459,33 @@ test("reviewer CLI-twin probe: an owner prompt never outlines another origin's t
   await seeker.seek(chat, prompt, 0);
   expect(chat.shown).toEqual([]);
   // Next to the owner's own turn, the CLI turn is no candidate: the owner's is found.
-  const both = [...cli, said("mine", T + 31_000, "Say Done."), said("mr", T + 35_000, "Done.", "reply")];
+  const both = [...cli, said("mine", T + 31_000, "Say Done.", "user", { author: "owner" }), said("mr", T + 35_000, "Done.", "reply")];
   expect(spot(both, prompt, false)).toEqual({ kind: "found", id: "mine" });
-  // No origin marked (a host without turn origins): it can't be told the owner's.
-  const unmarked = [said("prev", T - 5_000, "x"), said("u", T + 2_000, "Say Done.", "user", { author: "owner", origin: undefined }), said("ur", T + 30_000, "Done.", "reply")];
-  expect(spot(unmarked, prompt, false)).toEqual({ kind: "unsure" });
+  // A guest's prompt, which herdr brokers for the guest and marks "other", is still its turn.
+  const guest = logged("Say Done.", { author: "guest", reply: "Done.", replied_unix_ms: T + 40_000 });
+  const guestTurn = [said("prev", T - 5_000, "x"), said("g", T + 2_000, "Say Done.", "user", { author: "guest", origin: "other" }), said("gr", T + 30_000, "Done.", "reply")];
+  expect(spot(guestTurn, guest, false)).toEqual({ kind: "found", id: "g" });
+});
+
+// #808 post-merge review: the pinned herdr marks no transcript turn "mine"; it omits origin on the
+// owner's turns (only matched non-owner turns get "other"). The owner's app prompt, uniquely
+// matched with its retained anchor, outlines in that wire shape.
+test("reviewer pinned-owner probe: an owner turn without origin, the only match, outlines", async () => {
+  const prompt = logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000 });
+  const pinned: Entry[] = [said("prev", T - 5_000, "x", "user", { author: "owner" }), said("own", T + 2_000, "Say Done.", "user", { author: "owner" }), said("or", T + 30_000, "Done.", "reply")];
+  expect(pinned.some(entry => "origin" in entry)).toBe(false);
+  expect(spot(pinned, prompt, false)).toEqual({ kind: "found", id: "own" });
+  const seeker = new PromptSeeker(10), chat = new FakeChat(pinned);
+  await seeker.seek(chat, prompt, 0);
+  expect(chat.shown).toEqual(["own"]);
+  // The same turn marked "other" (the CLI sent it): nothing outlined.
+  const cli = pinned.map(entry => entry.id === "own" ? { ...entry, origin: "other" as const } : entry);
+  const cliChat = new FakeChat(cli);
+  await new PromptSeeker(10).seek(cliChat, prompt, 0);
+  expect(cliChat.shown).toEqual([]);
+  // Two unmarked turns telling the reply can't be told apart: still no outline.
+  const two = [...pinned, said("again", T + 31_000, "Say Done.", "user", { author: "owner" }), said("ar", T + 35_000, "Done.", "reply")];
+  expect(spot(two, prompt, false)).toEqual({ kind: "unsure" });
 });
 
 test("Open waits for the log's twin verdict, read from older pages, before it outlines", async () => {
