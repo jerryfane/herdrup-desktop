@@ -2000,24 +2000,164 @@ test("a live update keeps an unsaved rename whose topic no longer matches the se
  expect([renameField(), field.value, topicRow("t2")?.connected()]).toEqual([field, "Board pack 2", true]);
 });
 
-test("a redraw keeps the rename field attached, and waits while an IME composes", async () => {
+test("a redraw keeps each topic's row and the rename field, and waits while an IME composes", async () => {
  const token = await wideTopic();
  await fromRow("Rename…");
  const field = renameField()!;
  const editor = field.parent!;
  const inserted = editor.inserted;
- type(field, "日本");
- withActivity(token);
- await settle();
- expect([editor.inserted, field.connected(), doc.activeElement === field]).toEqual([inserted, true, true]);
- field.dispatchEvent(new Event("compositionstart"));
  const beta = topicRow("t2")!;
+ type(field, "日本");
  withActivity(token, { t2: "Checking numbers" });
  await settle();
- expect([topicRow("t2") === beta, beta.text().includes("Checking numbers")]).toEqual([true, false]);
+ // Beta's row is the same node, drawn again in place; the field is neither moved nor left.
+ expect([topicRow("t2") === beta, beta.text().includes("Checking numbers"), editor.inserted, field.connected(), doc.activeElement === field]).toEqual([true, true, inserted, true, true]);
+ field.dispatchEvent(new Event("compositionstart"));
+ withActivity(token, { t2: "Reading the deck" });
+ await settle();
+ expect(beta.text().includes("Reading the deck")).toBe(false);
  type(field, "日本語");
  field.dispatchEvent(new Event("compositionend"));
- expect([beta.connected(), topicRow("t2")?.text().includes("Checking numbers"), editor.inserted, field.value, doc.activeElement === field]).toEqual([false, true, inserted, "日本語", true]);
+ // The redraw it owes comes in a later task, not inside the event.
+ expect(beta.text().includes("Reading the deck")).toBe(false);
+ await nextTask();
+ expect([topicRow("t2") === beta, beta.text().includes("Reading the deck"), editor.inserted, field.value, doc.activeElement === field]).toEqual([true, true, inserted, "日本語", true]);
+});
+
+// #869 post-merge review (P1): ending a composition redrew the list between a right click's press
+// and its menu, so the menu was for the row then under the pointer, and Close closed that topic.
+/** Board pack, Beta and Gamma, in the list's order (Go's), each with its newest step by id. */
+function threeTopics(token: string, order: string[], activity: Record<string, string> = {}) {
+ const ms = Date.now() - 60_000;
+ const titles: Record<string, string> = { t1: TOPIC.title, t2: "Beta", t3: "Gamma" };
+ const topics = order.map(id => ({ topic_id: id, title: titles[id], state: "idle", turns: 1, queued: 0, created_unix_ms: ms, last_activity_unix_ms: ms, last_activity: activity[id] }));
+ emit("topics:changed", { token, topics, offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() });
+}
+const topicList = () => doc.body.all().find(n => n.className === "topics-list")!;
+const listedIDs = () => topicList().children.filter(n => n.dataset.topic).map(n => n.dataset.topic);
+/** Lets the page's redraw put off to a later task run: it waits with setTimeout (a macrotask, so
+ *  a press's click and menu go first), which settle's immediates don't reach; a timer set after
+ *  the page's fires after it. */
+function nextTask() {
+ const { promise, resolve } = Promise.withResolvers<void>();
+ setTimeout(resolve, 1);
+ return promise;
+}
+
+test("a right click's menu is the pressed row's though the composition's end would redraw the list under it", async () => {
+ const token = await wideTopic();
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ await fromRow("Rename…");
+ const field = renameField()!;
+ field.dispatchEvent(new Event("compositionstart"));
+ type(field, "日本");
+ // A live update swaps Beta and Gamma while the IME composes: the list waits.
+ threeTopics(token, ["t1", "t3", "t2"]);
+ await settle();
+ expect(listedIDs()).toEqual(["t2", "t3"]);
+ const at = topicList().children.indexOf(topicRow("t2")!);
+ // The pointer presses Beta, the composition ends with the press (as Chromium ends it), and the
+ // menu is asked of whatever row is under the pointer then.
+ topicRow("t2")!.dispatchEvent(new Event("pointerdown"));
+ field.dispatchEvent(new Event("compositionend"));
+ field.dispatchEvent(new Event("blur"));
+ await nextTask();
+ answers["Desk.GramMenu"] = () => true;
+ answers["Desk.TopicsClose"] = () => undefined;
+ topicList().children[at]!.dispatchEvent(new Event("contextmenu", { cancelable: true }));
+ await settle();
+ const menu = calls.filter(c => c.method === "Desk.GramMenu").at(-1)!;
+ emit("gram:menu", { id: menu.args[0], item: "Close" });
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicsClose").map(c => c.args[1])).toEqual(["t2"]);
+ // The gesture over, the list takes the update.
+ doc.defaultView.dispatchEvent(new Event("pointerup"));
+ await nextTask();
+ expect(listedIDs()).toEqual(["t3", "t2"]);
+});
+
+test("a menu is the row its press landed on, whatever row it is asked of", async () => {
+ const token = await wideTopic();
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ answers["Desk.GramMenu"] = () => true;
+ topicRow("t2")!.dispatchEvent(new Event("pointerdown"));
+ topicRow("t3")!.dispatchEvent(new Event("contextmenu", { cancelable: true }));
+ // The native menu answers in a later task, after the press its menu ended.
+ await nextTask();
+ const menu = calls.filter(c => c.method === "Desk.GramMenu").at(-1)!;
+ emit("gram:menu", { id: menu.args[0], item: "Rename…" });
+ await settle();
+ expect(renameField()?.value).toBe("Beta");
+});
+
+test("a live update waits while a row is pressed, so the press's click opens that row", async () => {
+ const token = await wideTopic();
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ const beta = topicRow("t2")!;
+ const at = topicList().children.indexOf(beta);
+ beta.dispatchEvent(new Event("pointerdown"));
+ threeTopics(token, ["t3", "t1", "t2"]);
+ await settle();
+ expect(topicList().children[at]).toBe(beta);
+ doc.defaultView.dispatchEvent(new Event("pointerup"));
+ topicList().children[at]!.click();
+ await nextTask();
+ await settle();
+ expect([listedIDs(), topicRow("t2") === beta, beta.getAttribute("aria-current")]).toEqual([["t3", "t1", "t2"], true, "true"]);
+});
+
+// #869 post-merge review (P2, #873): the focus fell to the page when the element holding it left the
+// list. It goes to the draft's row, the new topic's row, or the search field.
+test("on a narrow page the draft's Topics focuses the search field where the search leaves the draft out", async () => {
+ const { token } = await openTopic();
+ twoTopics(token);
+ await openRow("Beta");
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
+ await settle();
+ type(searchField(), "Beta");
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ inDraft("topic-list-open").click();
+ await settle();
+ expect([draftRow(), doc.activeElement === searchField()]).toEqual([undefined, true]);
+});
+
+test("a Start that comes back after the draft's Topics moves the focus from the draft's row to the new topic's", async () => {
+ const { token } = await openTopic();
+ twoTopics(token);
+ await openRow("Beta");
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
+ await settle();
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ type(inDraft("topic-draft-input"), "Draft the pack");
+ const started = Promise.withResolvers<string>();
+ answers["Desk.TopicsNew"] = () => started.promise;
+ inDraft("topic-draft-start").click();
+ await settle();
+ inDraft("topic-list-open").click();
+ await settle();
+ expect(doc.activeElement === draftRow()).toBe(true);
+ started.resolve("t9");
+ await settle();
+ expect([draftRow(), doc.activeElement === topicRow("t9")]).toEqual([undefined, true]);
+});
+
+test("Cancel of a rename the search no longer shows focuses the search field", async () => {
+ const token = await wideTopic();
+ withActivity(token, { t1: "Drafting the intro" });
+ await settle();
+ type(searchField(), "drafting");
+ await fromRow("Rename…");
+ type(renameField()!, "Board pack 2");
+ withActivity(token, { t1: "Reviewing figures" });
+ await settle();
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-rename-cancel"))!.click();
+ await settle();
+ expect([renameField(), topicRow("t1"), doc.activeElement === searchField()]).toEqual([undefined, undefined, true]);
 });
 
 test("Rename's Cancel and an Esc anywhere in the editor, Save included, leave the title", async () => {

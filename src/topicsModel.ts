@@ -104,11 +104,11 @@ export function foldShortcutLabel(mac: boolean): string {
  return mac ? "⌥⌘T" : "Ctrl+Alt+T";
 }
 
-/** Topics whose title or newest step holds the query, case-insensitively (TopicsList.shown). */
-export function searchTopics(topics: readonly TopicInfo[], query: string): TopicInfo[] {
+/** Topics whose title or newest step holds the query, case-insensitively (TopicsList.shown), in
+ *  their order; `keep` (a topic being renamed) stays whether it matches or not. */
+export function searchTopics(topics: readonly TopicInfo[], query: string, keep?: string): TopicInfo[] {
  const q = query.trim().toLocaleLowerCase();
- if (q === "") return [...topics];
- return topics.filter(t => t.title.toLocaleLowerCase().includes(q) || (t.last_activity ?? "").toLocaleLowerCase().includes(q));
+ return topics.filter(t => q === "" || t.topic_id === keep || t.title.toLocaleLowerCase().includes(q) || (t.last_activity ?? "").toLocaleLowerCase().includes(q));
 }
 
 export interface TopicSection { id: "Today" | "This week" | "Earlier" | "Closed"; topics: TopicInfo[] }

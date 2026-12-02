@@ -46,6 +46,28 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: stri
 function button(text: string, cls: string, run: () => void): HTMLButtonElement {
  const b = el("button", cls, text); b.type = "button"; b.onclick = run; return b;
 }
+/** parent's children made `nodes`, in order, moving only what is out of place: a kept node stays in
+ *  the document where it can (a press, its click and the focus stay with it), and `pinned` isn't
+ *  moved at all (a moved field loses its IME composition): the others are placed around it. */
+function placeChildren(parent: HTMLElement, nodes: readonly HTMLElement[], pinned: HTMLElement | null) {
+ const wanted = new Set<Node>(nodes);
+ for (const child of [...parent.childNodes]) if (!wanted.has(child)) child.remove();
+ const pin = pinned?.parentNode === parent ? pinned : null;
+ let next = parent.firstChild;
+ for (const node of nodes) {
+  if (node === next) next = node.nextSibling;
+  // What stands between here and the pin comes later in nodes: it moves after the pin then.
+  else if (node === pin) next = pin.nextSibling;
+  else parent.insertBefore(node, next);
+ }
+}
+/** The header's "Topics" back to the list where the list is hidden: an open topic's and the draft's. */
+function topicsButton(host: Pick<TopicsHost, "symbol">, run: () => void): HTMLButtonElement {
+ const b = button("Topics", "topic-list-open button-compact", run);
+ b.title = "Show topics";
+ void host.symbol("sidebar.leading", 16, "medium").then(icon => { icon.setAttribute("aria-hidden", "true"); b.prepend(icon); });
+ return b;
+}
 
 /** What the page lends the Topics view. */
 export interface TopicsHost {
@@ -170,11 +192,21 @@ export class TopicsPane {
  private draft: TopicDraft | null = null;
  private drafting = false;
  /** Rename… in a topic's row: the row is its title's field with Save until saved or cancelled. */
- private renaming: { topicID: string; root: HTMLElement; field: HTMLInputElement } | null = null;
- /** The rename field holds an IME composition: the list waits for it to end (redrawOwed), since a
-  *  redraw then would break the composition. */
- private composing = false;
- private redrawOwed = false;
+ private renaming: RenameEditor | null = null;
+ /** Each listed topic's row by topic id, kept across redraws (moved and updated in place) so the
+  *  row under a pointer stays that topic's: `drawn` is what it shows, `seq` the draw that listed it. */
+ private readonly rowNodes = new Map<string, { node: HTMLButtonElement; drawn: string; seq: number }>();
+ private drawSeq = 0;
+ /** A pointer pressed on a row of the list, until the task after its release (or its menu): a
+  *  redraw waits meanwhile (owed), so the press, its click and its menu land on the rows as they
+  *  were, and the menu is the pressed row's (topicID; null for a row that isn't a topic's). */
+ private press: { topicID: string | null; owed: boolean } | null = null;
+ /** Where the focus goes when the focused element in the list goes with a redraw: a started
+  *  draft's row to its topic's, a rename's editor to its topic's row. */
+ private heir: { node: HTMLElement; topicID: string } | null = null;
+ private readonly listening = new AbortController();
+ private readonly inboxRow = button("", "topics-inbox", () => this.host.openInbox());
+ private readonly inboxActivity = el("span", "topics-row-activity");
  // Organise (herdrup #788, TopicsView.swift proposal 3): the agent proposes topics from its Inbox.
  private readonly organiseButton = button("", "topics-organise button-compact", () => void this.organise());
  private readonly bar = el("div", "topics-proposals-bar");
@@ -214,6 +246,14 @@ export class TopicsPane {
   this.problem.setAttribute("role", "status"); this.problem.hidden = true;
   setPillVisible(this.bar, false);
   this.column.append(head, search, this.problem, this.rows, this.bar);
+  // The Inbox, first in the list: a plain row like a topic's (Topics A-v2: no icon, no chevron).
+  this.inboxRow.title = "Opens the agent's own conversation";
+  const inboxTop = el("span", "topic-row-top"); inboxTop.append(el("strong", "topic-row-title", "Inbox"));
+  const inboxLine = el("span", "topic-row-line"); inboxLine.append(this.inboxActivity);
+  this.inboxRow.append(inboxTop, inboxLine);
+  this.pressable(this.inboxRow, null);
+  // A press ends with its pointer's release anywhere, or with the window losing it (a native menu).
+  for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, () => this.release(), { capture: true, signal: this.listening.signal });
   const rule = el("div", "topics-rule"); rule.setAttribute("aria-hidden", "true");
   this.root.append(this.column, rule, this.side);
   this.resize = new ResizeObserver(() => {
@@ -234,7 +274,7 @@ export class TopicsPane {
  }
 
  dispose() {
-  this.disposed = true; this.resize.disconnect(); clearTimeout(this.organiseTimer);
+  this.disposed = true; this.resize.disconnect(); clearTimeout(this.organiseTimer); this.listening.abort();
   this.sheet?.close();
   for (const chat of this.chats.values()) chat.dispose();
   this.chats.clear();
@@ -470,11 +510,14 @@ export class TopicsPane {
  }
 
  private drawList() {
-  if (this.composing) { this.redrawOwed = true; return; }
+  // An IME composing in the rename field, or a pointer pressed on a row: the list waits for it.
+  if (this.renaming?.composing) { this.renaming.owed = true; return; }
+  if (this.press) { this.press.owed = true; return; }
   const query = this.searchInput.value;
   this.drawNotice();
   this.drawOrganise();
-  const nodes: HTMLElement[] = [this.inboxRow()];
+  this.inboxActivity.textContent = this.inbox || "The agent's own conversation";
+  const nodes: HTMLElement[] = [this.inboxRow];
   const suggestions = this.suggestions();
   if (suggestions.length && query === "") {
    const heading = el("h3", "topics-section", proposalsHeading(this.host.agentName));
@@ -486,8 +529,7 @@ export class TopicsPane {
   // matching the search or not (its activity may change under the search).
   if (this.renaming && !topics.some(t => t.topic_id === this.renaming!.topicID)) this.renaming = null;
   const renaming = this.renaming;
-  const matched = new Set(searchTopics(topics, query));
-  const shown = topics.filter(t => matched.has(t) || t.topic_id === renaming?.topicID);
+  const shown = searchTopics(topics, query, renaming?.topicID);
   const sections = topicSections(shown, new Date());
   // The draft's row leads Today (selected while the pane shows it), its title as typed.
   const draft = this.draft?.matches(query) ? this.draft : null;
@@ -495,31 +537,47 @@ export class TopicsPane {
    draft.setCurrent(this.wide && this.drafting);
    if (sections[0]?.id !== "Today") sections.unshift({ id: "Today", topics: [] });
   }
+  const seq = ++this.drawSeq;
   for (const [i, section] of sections.entries()) {
    nodes.push(el("h3", "topics-section", section.id));
    if (draft && i === 0) nodes.push(draft.row);
-   for (const topic of section.topics) nodes.push(renaming?.topicID === topic.topic_id ? renaming.root : this.row(topic));
+   for (const topic of section.topics) nodes.push(renaming?.topicID === topic.topic_id ? renaming.root : this.row(topic, seq));
   }
+  for (const [id, kept] of this.rowNodes) if (kept.seq !== seq) this.rowNodes.delete(id);
   // The draft is a row: neither empty line applies beside it.
   if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
   else if (!draft && query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
-  // The row with the focus keeps it, by topic id: its element is drawn again.
   const active = document.activeElement as HTMLElement | null;
   const held = active && this.rows.contains(active) ? active : null;
-  // The rename editor stays attached where it is (a detached field loses its IME composition and
-  // its focus); the other rows are drawn around it.
-  const kept = renaming && renaming.root.parentElement === this.rows ? renaming.root : null;
-  if (kept) {
-   for (const child of [...this.rows.children]) if (child !== kept) child.remove();
-   const at = nodes.indexOf(kept);
-   for (const node of nodes.slice(0, at)) this.rows.insertBefore(node, kept);
-   this.rows.append(...nodes.slice(at + 1));
-  } else this.rows.replaceChildren(...nodes);
+  // The rows stay attached, moved only where the order changed; the rename editor isn't moved at
+  // all (a detached field loses its IME composition and its focus): the rows go around it.
+  placeChildren(this.rows, nodes, renaming?.root ?? null);
+  // The focus in the list stays: on its element, moved, else on its topic's row (or the heir's),
+  // else on the search field, never the page.
   if (held && (document.activeElement !== held || !held.isConnected)) {
-   const topicID = held.dataset.topic;
-   (held.isConnected ? held : topicID ? nodes.find(n => n.dataset.topic === topicID) : undefined)?.focus();
+   const topicID = held.dataset.topic ?? (this.heir?.node.contains(held) ? this.heir.topicID : undefined);
+   const next = held.isConnected ? held : topicID ? this.rowNodes.get(topicID)?.node : undefined;
+   (next?.isConnected ? next : this.searchInput).focus();
   }
+  this.heir = null;
   this.drawBar();
+ }
+
+ /** A press on node (a row of the list) holds the rows still until the task after its release. */
+ private pressable(node: HTMLElement, topicID: string | null) {
+  node.addEventListener("pointerdown", () => { this.press = { topicID, owed: this.press?.owed ?? false }; });
+ }
+
+ /** The press ends (its pointer let go, its menu asked, the window left): a redraw it held comes in
+  *  a later task, after the release's click or menu has acted on the rows as they were. */
+ private release() {
+  const press = this.press;
+  if (!press) return;
+  setTimeout(() => {
+   if (this.press !== press) return;
+   this.press = null;
+   if (press.owed && !this.disposed) this.drawList();
+  });
  }
 
  /** The notice over the list: the list's own (listNotice), else why the newest read failed, else
@@ -583,6 +641,7 @@ export class TopicsPane {
   });
   row.dataset.proposal = s.suggestion_id;
   row.disabled = this.settling;
+  this.pressable(row, null);
   row.setAttribute("role", "checkbox"); row.setAttribute("aria-checked", String(ticked));
   row.setAttribute("aria-label", title);
   if (s.reason) row.setAttribute("aria-description", s.reason);
@@ -630,47 +689,63 @@ export class TopicsPane {
   this.drawList();
  }
 
- /** The Inbox, first in the list: a plain row like a topic's (Topics A-v2: no icon, no chevron). */
- private inboxRow(): HTMLElement {
-  const row = button("", "topics-inbox", () => this.host.openInbox());
-  row.title = "Opens the agent's own conversation";
-  const top = el("span", "topic-row-top");
-  top.append(el("strong", "topic-row-title", "Inbox"));
-  const line = el("span", "topic-row-line");
-  line.append(el("span", "topics-row-activity", this.inbox || "The agent's own conversation"));
-  row.append(top, line);
-  return row;
- }
-
- private row(topic: TopicInfo): HTMLElement {
-  // Opening a row clears the notice over the list, drawn now: an open row's select changes nothing.
-  const row = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.select(topic.topic_id); });
-  row.dataset.topic = topic.topic_id;
-  if (topic.state === "closed") row.dataset.closed = "";
-  if (this.wide && this.selected === topic.topic_id) row.setAttribute("aria-current", "true");
+ /** A topic's row, kept across redraws by its topic id (rowNodes) and drawn again only where what it
+  *  shows changed. Its click opens its topic; its menu is the pressed row's (press). */
+ private row(topic: TopicInfo, seq: number): HTMLElement {
+  const id = topic.topic_id;
+  let kept = this.rowNodes.get(id);
+  if (!kept) {
+   // Opening a row clears the notice over the list, drawn now: an open row's select changes nothing.
+   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.select(id); });
+   node.dataset.topic = id;
+   node.setAttribute("aria-haspopup", "menu");
+   this.pressable(node, id);
+   // A right click's menu is the row its press landed on, whatever row is under the pointer now.
+   node.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    const pressed = this.press ? this.press.topicID : id;
+    this.release();
+    if (pressed) this.rowMenu(pressed);
+   });
+   node.addEventListener("keydown", event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); this.rowMenu(id); } });
+   kept = { node, drawn: "", seq };
+   this.rowNodes.set(id, kept);
+  }
+  kept.seq = seq;
   const title = topicTitle(topic);
+  const ms = activityMs(topic);
+  const time = ms > 0 ? rowTime(new Date(ms), new Date()) : "";
+  const current = this.wide && this.selected === id;
+  const drawn = JSON.stringify([title, time, topic.state, statusText(topic), statusDot(topic), topic.last_activity ?? "", current]);
+  const row = kept.node;
+  if (drawn === kept.drawn) return row;
+  kept.drawn = drawn;
+  if (topic.state === "closed") row.dataset.closed = ""; else delete row.dataset.closed;
+  if (current) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
   row.setAttribute("aria-label", title);
   const value = [statusText(topic), topic.last_activity].filter((part): part is string => !!part).join(", ");
-  if (value) row.setAttribute("aria-description", value);
+  if (value) row.setAttribute("aria-description", value); else row.removeAttribute("aria-description");
   const top = el("span", "topic-row-top");
   top.append(el("strong", "topic-row-title", title));
-  const ms = activityMs(topic);
-  if (ms > 0) top.append(el("span", "topic-row-time", rowTime(new Date(ms), new Date())));
+  if (time) top.append(el("span", "topic-row-time", time));
   // Status, then the newest step: "• Working · Drawing the waiting state…".
   const line = el("span", "topic-row-line");
   const status = topicStatus(topic); if (status) line.append(status);
   if (status && topic.last_activity) line.append(el("span", "topic-row-sep", "·"));
   if (topic.last_activity) line.append(el("span", "topics-row-activity", topic.last_activity));
-  row.append(top);
+  row.replaceChildren(top);
   if (line.childElementCount) row.append(line);
-  const menu = () => popup(["Rename…", topic.state === "closed" ? "Reopen" : "Close"], item => {
-   if (item === "Rename…") this.openRename(topic);
-   else if (item === "Reopen" || item === "Close") this.lifecycle(topic.topic_id, item, true);
-  });
-  row.setAttribute("aria-haspopup", "menu");
-  row.addEventListener("contextmenu", event => { event.preventDefault(); menu(); });
-  row.addEventListener("keydown", event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); menu(); } });
   return row;
+ }
+
+ /** A topic's menu from its row: Rename…, and Close or Reopen as the topic is now. */
+ private rowMenu(topicID: string) {
+  const topic = this.topics().find(t => t.topic_id === topicID);
+  if (!topic) return;
+  popup(["Rename…", topic.state === "closed" ? "Reopen" : "Close"], item => {
+   if (item === "Rename…") this.openRename(topic);
+   else if (item === "Reopen" || item === "Close") this.lifecycle(topicID, item, true);
+  });
  }
 
  private async act(call: () => Promise<void>) {
@@ -732,6 +807,7 @@ export class TopicsPane {
     edited: () => { if (this.searchInput.value.trim() !== "") this.drawList(); },
    });
    this.draft = draft;
+   this.pressable(draft.row, null);
   }
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null;
@@ -742,11 +818,11 @@ export class TopicsPane {
  }
 
  /** The draft's "Topics" on a narrow page: the list comes back and the draft stays, its row
-  *  focused (the row opens it again). */
+  *  focused (the row opens it again), or the search field where the search leaves the row out. */
  private leaveDraft(draft: TopicDraft) {
   if (this.draft !== draft || !this.drafting) return;
   this.select(null);
-  draft.row.focus();
+  (draft.row.isConnected ? draft.row : this.searchInput).focus();
  }
 
  /** The draft's X or Esc: it goes, after asking when it holds a title or a message; the focus goes
@@ -778,7 +854,8 @@ export class TopicsPane {
     offered: true, stale: false,
     topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
   }
-  if (current) this.select(id); else this.drawList();
+  // Its row's focus goes to the new topic's row (heir), or the search field where the search leaves it out.
+  if (current) this.select(id); else { this.heir = { node: draft.row, topicID: id }; this.drawList(); }
  }
 
  /** Rename… from a row's menu, in the row itself (topics-new D, owner pick 2026-12-02): its title's
@@ -795,20 +872,23 @@ export class TopicsPane {
   const root = el("div", "topic-rename");
   root.setAttribute("role", "group"); root.setAttribute("aria-label", "Rename topic");
   root.append(field, bar);
+  const editing: RenameEditor = { topicID: topic.topic_id, root, composing: false, owed: false };
   const ready = () => { save.disabled = !renameSavable(field.value, topic.title); };
   const done = (keep: boolean) => {
-   if (this.renaming?.root !== root) return;
+   if (this.renaming !== editing) return;
    const title = field.value.trim();
-   this.renaming = null; this.composing = false; this.redrawOwed = false;
+   // The focus in the editor goes back to the topic's row (heir), or to the search field where
+   // the search no longer shows it.
+   this.renaming = null; this.heir = { node: root, topicID: topic.topic_id };
    this.drawList();
-   ([...this.rows.children] as HTMLElement[]).find(n => n.dataset.topic === topic.topic_id)?.focus();
    if (keep && renameSavable(title, topic.title)) void this.act(() => Desk.topicsRename(this.host.token, topic.topic_id, title));
   };
-  // A redraw owed while the IME composed comes once the composition ends (or the field is left).
+  // A redraw owed while the IME composed comes once the composition ends (or the field is left),
+  // in a later task: the press that ended it acts on the rows as they were.
   const compose = (on: boolean) => {
-   if (this.renaming?.root !== root) return;
-   this.composing = on;
-   if (!on && this.redrawOwed) { this.redrawOwed = false; this.drawList(); }
+   if (this.renaming !== editing) return;
+   editing.composing = on;
+   if (!on && editing.owed) { editing.owed = false; setTimeout(() => { if (!this.disposed) this.drawList(); }); }
   };
   field.addEventListener("compositionstart", () => compose(true));
   field.addEventListener("compositionend", () => compose(false));
@@ -819,11 +899,15 @@ export class TopicsPane {
    if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); done(false); }
   });
   ready();
-  this.renaming = { topicID: topic.topic_id, root, field };
+  this.renaming = editing;
   this.drawList();
   field.focus(); field.select();
  }
 }
+
+/** A topic's row being renamed: its editor, and an IME composing in its field, while which the list
+ *  waits (owed), since a redraw then would break the composition. */
+interface RenameEditor { topicID: string; root: HTMLElement; composing: boolean; owed: boolean }
 
 /** New topic as a draft where its conversation will live (topics-new D "Draft in the pane", owner
  *  pick 2026-12-02): no sheet. Its row leads the list ("Draft", its title as typed); the pane holds
@@ -854,10 +938,7 @@ class TopicDraft {
   this.title.autocomplete = "off"; this.title.maxLength = 200; this.title.placeholder = "Topic title"; this.title.setAttribute("aria-label", "Title");
   const discard = this.discard;
   discard.setAttribute("aria-label", "Discard draft"); discard.innerHTML = CLOSE_GLYPH; tooltip(discard, "Discard draft", "Esc");
-  const listButton = button("Topics", "topic-list-open button-compact", () => o.list());
-  listButton.title = "Show topics";
-  void host.symbol("sidebar.leading", 16, "medium").then(icon => { icon.setAttribute("aria-hidden", "true"); listButton.prepend(icon); });
-  this.list.append(listButton); this.list.hidden = true;
+  this.list.append(topicsButton(host, () => o.list())); this.list.hidden = true;
   const head = el("div", "topic-draft-head");
   head.append(this.list, this.title, discard);
   const empty = el("div", "topic-draft-empty");
@@ -994,8 +1075,7 @@ class TopicChat {
  constructor(private readonly host: TopicsHost, private topic: TopicInfo, showList: () => void, notes: TopicNotes) {
   // The topic's header (Apple clean, owner picks 2026-11-24, items 14 and 15): [sidebar Topics ⌥⌘T |]
   // ‹ Inbox | title, status … •••, its text buttons capsules.
-  this.listButton = button("Topics", "topic-list-open button-compact", showList);
-  void host.symbol("sidebar.leading", 16, "medium").then(icon => { icon.setAttribute("aria-hidden", "true"); this.listButton.prepend(icon); });
+  this.listButton = topicsButton(host, showList);
   this.hint.setAttribute("aria-hidden", "true");
   const rule = () => { const r = el("span", "topic-chat-rule"); r.setAttribute("aria-hidden", "true"); return r; };
   this.list.append(this.listButton, this.hint, rule());
