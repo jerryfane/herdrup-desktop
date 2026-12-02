@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { importPage } from "./importPage";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
@@ -84,8 +85,9 @@ beforeAll(async () => {
   },
  };
  for (const [k, v] of Object.entries(globals)) { saved[k] = G[k]; G[k] = v; }
- // Imported once the fake page stands: the page's modules subscribe to Go's events as they load.
- page = await import("../src/interaction");
+ // Imported once the fake page stands: the page's modules subscribe to Go's events as they load
+ // (or as they loaded under an earlier file's runtime: importPage.ts).
+ page = await importPage(() => import("../src/interaction"));
  const detail = doc.createElement("div"); doc.body.append(detail);
  page.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
 });

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import postcss from "postcss";
 import { readFileSync } from "node:fs";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { importPage } from "./importPage";
 import type * as Create from "../src/create";
 import type * as Interaction from "../src/interaction";
 
@@ -54,9 +55,10 @@ beforeAll(async () => {
   };
   globals.getComputedStyle = () => ({ paddingLeft: "16px", getPropertyValue: () => "" });
   globals.document = new GlyphDocument();
-  // Not a static import: create.ts subscribes to the runtime's events as it loads, so mygo must be in place first.
-  ({ showNewAgent, fitPop } = await import("../src/create"));
-  ({ initInteraction } = await import("../src/interaction"));
+  // Not a static import: create.ts subscribes to the runtime's events as it loads, so mygo must be
+  // in place first; importPage keeps those subscriptions for later files (topicsView.ts's too).
+  ({ showNewAgent, fitPop } = await importPage(() => import("../src/create")));
+  ({ initInteraction } = await importPage(() => import("../src/interaction")));
 });
 afterAll(() => {
   // The last composer closes (create.ts keeps the open one).

@@ -17,7 +17,6 @@ let watching: ReturnType<typeof setInterval> | undefined;
 let closedAt = -Infinity;
 /** Whether the last input was a key (focus then shows the tooltip) rather than a pointer. */
 let keyboard = false;
-let windowWired = false;
 
 /** Whether a tooltip shows: it takes the next Escape before anything under it. */
 export function tooltipVisible(): boolean { return owner !== null; }
@@ -29,7 +28,6 @@ export function tooltip(trigger: HTMLElement, text: string, shortcut?: string): 
   tips.set(trigger, shortcut ? { text, shortcut } : { text });
   if (owner === trigger) { fill(trigger); place(trigger); }
   if (wired) return;
-  wireWindow();
   trigger.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") schedule(trigger); });
   trigger.addEventListener("pointerleave", () => hide(trigger));
   trigger.addEventListener("pointerdown", () => hide(trigger));
@@ -37,19 +35,16 @@ export function tooltip(trigger: HTMLElement, text: string, shortcut?: string): 
   trigger.addEventListener("blur", () => hide(trigger));
 }
 
-function wireWindow(): void {
-  if (windowWired) return;
-  windowWired = true;
-  addEventListener("keydown", (event) => {
-    keyboard = true;
-    if (event.key !== "Escape" || !owner) return;
-    hide(owner);
-    event.preventDefault(); event.stopPropagation();
-  }, true);
-  addEventListener("pointerdown", () => { keyboard = false; }, true);
-  addEventListener("scroll", () => { if (owner) hide(owner); }, true);
-  addEventListener("blur", () => { if (owner) hide(owner); });
-}
+// The window's keys, presses, scrolls and blur, wired as the module loads (as menu.ts does).
+addEventListener("keydown", (event) => {
+  keyboard = true;
+  if (event.key !== "Escape" || !owner) return;
+  hide(owner);
+  event.preventDefault(); event.stopPropagation();
+}, true);
+addEventListener("pointerdown", () => { keyboard = false; }, true);
+addEventListener("scroll", () => { if (owner) hide(owner); }, true);
+addEventListener("blur", () => { if (owner) hide(owner); });
 
 function schedule(trigger: HTMLElement): void {
   clearTimeout(opening);
