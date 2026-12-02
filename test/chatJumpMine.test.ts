@@ -5,12 +5,21 @@ import { groupTranscript, type Entry } from "../src/interactionModel";
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
 
 test("only prompts the owner sent count as mine", () => {
-  expect(isMine(user())).toBe(true);
-  expect(isMine(user({ author: "owner" }))).toBe(true);
-  expect(isMine(user({ author: "guest", author_name: "nike" }))).toBe(false);
-  expect(isMine(user({ origin: "other" }))).toBe(false);
-  expect(isMine(user({ author: "owner", origin: "other" }))).toBe(false);
-  expect(isMine({ kind: "reply", id: "r", ts_ms: 1, text: "hi" })).toBe(false);
+  expect(isMine(user(), false)).toBe(true);
+  expect(isMine(user({ author: "owner" }), false)).toBe(true);
+  expect(isMine(user({ author: "guest", author_name: "nike" }), false)).toBe(false);
+  expect(isMine(user({ origin: "other" }), false)).toBe(false);
+  expect(isMine(user({ author: "owner", origin: "other" }), false)).toBe(false);
+  expect(isMine({ kind: "reply", id: "r", ts_ms: 1, text: "hi" }, false)).toBe(false);
+});
+
+test("where the host marks the owner's turns only a turn marked mine is the owner's", () => {
+  expect(isMine(user({ origin: "mine" }), true)).toBe(true);
+  expect(isMine(user({ author: "owner", origin: "mine" }), true)).toBe(true);
+  expect(isMine(user(), true)).toBe(false);
+  expect(isMine(user({ author: "owner" }), true)).toBe(false);
+  expect(isMine(user({ origin: "other" }), true)).toBe(false);
+  expect(isMine(user({ author: "guest", origin: "mine" }), true)).toBe(false);
 });
 
 test("each tap goes to the next prompt above the view and stops at the first", () => {
@@ -795,15 +804,24 @@ const done = (text: string | undefined, reply: string | undefined, extra: Partia
 /** The entry ids of the rows Chat draws when it draws every row of entries. */
 const drawnOf = (entries: readonly Entry[]) =>
   new Set(groupTranscript([...entries], null).flatMap(row => row.kind === "entry" ? [row.id] : []));
-const shown = (entries: readonly Entry[], prompt: LoggedPrompt, drawn = drawnOf(entries)) => drawnTurns(entries, prompt, drawn).length > 0;
+const shown = (entries: readonly Entry[], prompt: LoggedPrompt, drawn = drawnOf(entries)) => drawnTurns(entries, prompt, drawn, false).length > 0;
 
 test("auto-read reads no reply outside the drawn window: drawn membership is checked before its preview", () => {
   let reads = 0;
   const offscreen = { kind: "reply", id: "r", ts_ms: T + 1_000, get text() { reads++; return "done"; } } as Entry;
   const entries = [said("u", T + 500, "hi"), offscreen];
-  expect(drawnTurns(entries, logged("hi"), new Set(["u"]))).toEqual([]);
+  expect(drawnTurns(entries, logged("hi"), new Set(["u"]), false)).toEqual([]);
   expect(reads).toBe(0);
-  expect(drawnTurns(entries, logged("hi"), new Set(["u", "r"]))).toEqual(["u"]);
+  expect(drawnTurns(entries, logged("hi"), new Set(["u", "r"]), false)).toEqual(["u"]);
+});
+
+test("auto-read on a host that marks the owner's turns takes an owner's prompt's turn only when marked mine", () => {
+  const replied = [said("r", T + 1_000, "done", "reply")];
+  const unmarked = [said("u", T + 500, "hi"), ...replied], marked = [{ ...said("u", T + 500, "hi"), origin: "mine" } as Entry, ...replied];
+  const drawn = new Set(["u", "r"]), prompt = { ...logged("hi"), reply: "done" };
+  expect(drawnTurns(unmarked, prompt, drawn, true)).toEqual([]);
+  expect(drawnTurns(marked, prompt, drawn, true)).toEqual(["u"]);
+  expect(drawnTurns(unmarked, prompt, drawn, false)).toEqual(["u"]);
 });
 
 test("a loaded reply above the drawn window shows once the window reveals it", () => {

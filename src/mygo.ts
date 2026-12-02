@@ -309,6 +309,13 @@ export interface AgentView {
    */
   topicTranscriptUnsupported?: boolean;
   /**
+   * TranscriptOwnerOrigin: the host marks the owner's app turns origin
+   * "mine" (capabilities.transcript_owner_origin, herdr #630), so a turn
+   * is the owner's only when marked. False for a guest (herdr never tells
+   * guests) and for hosts whose ping does not advertise it.
+   */
+  transcriptOwnerOrigin?: boolean;
+  /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
    * without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -773,6 +780,12 @@ export interface GuestChat {
   ownerOrigin: boolean;
   transcriptAgy?: boolean;
   topicTranscriptUnsupported?: boolean;
+  /**
+   * TranscriptOwnerOrigin: an owner link's pong advertises
+   * transcript_owner_origin (herdr #630, told to owner browsers, never to
+   * guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
+   */
+  transcriptOwnerOrigin?: boolean;
 }
 
 export interface GuestConnection {

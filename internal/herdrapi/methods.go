@@ -94,6 +94,10 @@ const (
 	// subscription: the owner's prompts and their replies (herdr #574,
 	// 1bc05a52). Owner only: fenced, guest and federation callers are refused.
 	CapabilityPromptLog Capability = "prompt_log"
+	// agent.transcript marks the owner's app turns origin "mine" (herdr #630,
+	// 7f85c729). Owner browsers see it too; guests are never told, and see
+	// only "other" (herdr #633).
+	CapabilityTranscriptOwnerOrigin Capability = "transcript_owner_origin"
 )
 
 // Supported reports whether caps advertises c. CapabilityNone is always
@@ -153,6 +157,8 @@ func (c Capability) Supported(caps *ServerCapabilities) bool {
 		return caps.PairAddKey
 	case CapabilityPromptLog:
 		return caps.PromptLog
+	case CapabilityTranscriptOwnerOrigin:
+		return caps.TranscriptOwnerOrigin
 	}
 	return false
 }

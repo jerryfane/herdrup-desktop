@@ -2533,6 +2533,55 @@ test("the desktop's arrow lands on the owner's prompts herdr marks as theirs, ne
  expect(scroll.scrollTop).toBe(TOPS.u1 - 12);
 });
 
+// herdr #630: a host advertising capabilities.transcript_owner_origin marks the owner's app turns
+// "mine" (AgentView.transcriptOwnerOrigin); there an unmarked turn (a script's the host did not
+// match) is not the owner's. A host without it keeps the older rule above.
+const MINE_PROMPT = ownerPrompt("u1", "Fix the build", { origin: "mine" });
+test("on a host that marks the owner's turns the arrow lands only on one marked mine", async () => {
+ const live = { entries: [ownerPrompt("u0", "lint it"), MINE_PROMPT, reply("r1", "Fixed")] };
+ const { scroll, jump } = await openChat({ transcriptOwnerOrigin: true }, live);
+ layOut(scroll, TOPS);
+ expect(jump.hidden).toBe(false);
+ jump.click();
+ await settle();
+ expect(scroll.scrollTop).toBe(TOPS.u1 - 12);
+ // The unmarked turn above is not the owner's: the next tap stays.
+ jump.click();
+ await settle();
+ expect(scroll.scrollTop).toBe(TOPS.u1 - 12);
+});
+
+const UNMARKED = () => ({ entries: [ownerPrompt("u0", "lint it"), ownerPrompt("u1", "Fix the build"), reply("r1", "Fixed")] });
+test("on a host that marks the owner's turns unmarked turns give no arrow", async () => {
+ const { scroll, jump } = await openChat({ transcriptOwnerOrigin: true }, UNMARKED());
+ layOut(scroll, TOPS);
+ expect(jump.hidden).toBe(true);
+});
+
+test("on a host that does not mark them the same unmarked turns are the owner's", async () => {
+ const { scroll, jump } = await openChat({}, UNMARKED());
+ layOut(scroll, TOPS);
+ expect(jump.hidden).toBe(false);
+ jump.click();
+ await settle();
+ expect(scroll.scrollTop).toBe(TOPS.u1 - 12);
+});
+
+test("Open outlines a prompt history entry on a host that marks the owner's turns only in a turn marked mine", async () => {
+ for (const [marks, origin, outlined] of [[true, "mine", true], [true, undefined, false], [false, undefined, true]] as const) {
+  const now = Date.now();
+  const live = topicPage({ session_id: `s630-${marks}-${origin}`, entries: [ownerPrompt("u1", "Ship it", origin ? { origin } : {}), reply("r1", "Shipped.")] });
+  emit("state:changed", { phase: "idle" });
+  await openPage("chat", topicPage(), () => live, { topicSessions: [], ...(marks ? { transcriptOwnerOrigin: true } : {}) }, { "Desk.TopicsAvailable": () => false });
+  const undo = layOutDrawn();
+  try {
+   await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+   await settle();
+   expect([marks, origin, chatScrollTop() === 1188]).toEqual([marks, origin, outlined]);
+  } finally { undo(); page.closeInteraction(); }
+ }
+});
+
 test("loading Earlier messages after a live read failure keeps the live-read notice until a live read succeeds", async () => {
  let failLive = false;
  let failOlder = false;

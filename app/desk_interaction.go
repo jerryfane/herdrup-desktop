@@ -50,6 +50,11 @@ type AgentView struct {
 	// TopicTranscriptUnsupported: the host's capabilities are known and do
 	// not advertise agent_transcript_topic, so topic conversations are unavailable.
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
+	// TranscriptOwnerOrigin: the host marks the owner's app turns origin
+	// "mine" (capabilities.transcript_owner_origin, herdr #630), so a turn
+	// is the owner's only when marked. False for a guest (herdr never tells
+	// guests) and for hosts whose ping does not advertise it.
+	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -185,6 +190,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
+			TranscriptOwnerOrigin:      l.guest == nil && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,

@@ -360,6 +360,10 @@ class Detail {
   *  its list (offered) or its session file holds topics (herdrup #745 topicsAvailable). */
  topicsCapable = false;
  topicTranscriptUnsupported = false;
+ /** The host marks the owner's app turns `origin: "mine"` (capabilities.transcript_owner_origin:
+  *  AgentView.transcriptOwnerOrigin, or an owner link's GuestChat): then only those are the
+  *  owner's (isMine, drawnTurns, PromptSeeker). A guest's never is. */
+ ownerOriginMarked = false;
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -438,7 +442,7 @@ class Detail {
  /** The drawn turns that could be a prompt history entry's (shownChat): none until a read of
   *  the chat has landed; judged in the context of every loaded entry. */
  shownTurns(entry: PromptLogListEntry): readonly string[] {
-  return this.chatLanded && !this.chatFailed ? drawnTurns(this.entries, entry, this.drawnReplies) : [];
+  return this.chatLanded && !this.chatFailed ? drawnTurns(this.entries, entry, this.drawnReplies, this.ownerOriginMarked) : [];
  }
  /** The "Chat: …" error the chat's poll last put in the status line: a page that lands later
   *  clears that one, never a line something else wrote since. */
@@ -1274,7 +1278,7 @@ class Detail {
   const nodes: HTMLElement[] = [];
   for (const entry of this.entries) {
    if (nodes.length >= limit) break;
-   if (!isMine(entry)) continue;
+   if (!isMine(entry, this.ownerOriginMarked)) continue;
    const node = this.chatRow(entry.id);
    if (node) nodes.push(node);
   }
@@ -1338,10 +1342,7 @@ class Detail {
    // Refresh's history superseded the page ("superseded").
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
-   // capabilities.transcript_owner_origin reaches the page once the herdr pin carries it
-   // (third_party/herdr, herdr feat/transcript-owner-origin); until then every host keeps the
-   // older rule.
-   hostMarksOwner: () => false,
+   hostMarksOwner: () => this.ownerOriginMarked,
    reading: () => this.chatReading !== null,
    readStarted: () => this.chatPoll,
    readLanded: () => this.chatLandedPoll,
@@ -2155,6 +2156,7 @@ class Detail {
   this.chatAvailable = chatAvailable;
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
+  this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);

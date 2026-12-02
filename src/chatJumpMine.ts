@@ -6,9 +6,11 @@
 import type { PromptLogAuthor, PromptLogListEntry } from "./mygo";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
-/** A prompt the owner sent: a user turn that is neither a guest's nor marked `origin: "other"`. */
-export function isMine(entry: Entry): boolean {
-  return entry.kind === "user" && entry.author !== "guest" && entry.origin !== "other";
+/** A prompt the owner sent: a user turn that is not a guest's and, where the host marks the
+ *  owner's app turns (`hostMarksOwner`, AgentView.transcriptOwnerOrigin), is marked
+ *  `origin: "mine"`; elsewhere any not marked `origin: "other"`. */
+export function isMine(entry: Entry, hostMarksOwner: boolean): boolean {
+  return entry.kind === "user" && entry.author !== "guest" && (hostMarksOwner ? entry.origin === "mine" : entry.origin !== "other");
 }
 
 /** The owner's prompt closest above the view's top edge: the last of `rows` (in transcript
@@ -95,12 +97,14 @@ export type OpenedPrompt = LoggedPrompt & { twinned: boolean | (() => Promise<bo
  *  groupTranscript groups turns) or an explicit turn end. An entry without a preview (stopped, or
  *  an agent that reports none) has none. Prompt history marks a reply read only once the chat
  *  draws its turn (interaction.ts shownChat), and only when no alike entry could own that turn
- *  instead (promptLogModel DrawnEvidence). */
-export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>): string[] {
+ *  instead (promptLogModel DrawnEvidence). Where the host marks the owner's app turns
+ *  (`hostMarksOwner`), an owner's prompt owns only a turn marked "mine" (originMayBe). */
+export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, drawn: ReadonlySet<string>, hostMarksOwner: boolean): string[] {
   const preview = prompt.reply ?? "";
   if (!preview) return [];
-  return turnsOf(entries, promptBounds(prompt)).turns
-    .filter(({ last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview))
+  const bounds = promptBounds(prompt);
+  return turnsOf(entries, bounds).turns
+    .filter(({ start, last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview) && (!hostMarksOwner || originMayBe(bounds.author, true, start)))
     .map(({ start }) => start.id);
 }
 
