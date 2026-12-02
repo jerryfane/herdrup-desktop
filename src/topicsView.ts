@@ -46,21 +46,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: stri
 function button(text: string, cls: string, run: () => void): HTMLButtonElement {
  const b = el("button", cls, text); b.type = "button"; b.onclick = run; return b;
 }
-/** parent's children made `nodes`, in order, moving only what is out of place: a kept node stays in
- *  the document where it can (a press, its click and the focus stay with it), and `pinned` isn't
- *  moved at all (a moved field loses its IME composition): the others are placed around it. */
-function placeChildren(parent: HTMLElement, nodes: readonly HTMLElement[], pinned: HTMLElement | null) {
- const wanted = new Set<Node>(nodes);
- for (const child of [...parent.childNodes]) if (!wanted.has(child)) child.remove();
- const pin = pinned?.parentNode === parent ? pinned : null;
- let next = parent.firstChild;
- for (const node of nodes) {
-  if (node === next) next = node.nextSibling;
-  // What stands between here and the pin comes later in nodes: it moves after the pin then.
-  else if (node === pin) next = pin.nextSibling;
-  else parent.insertBefore(node, next);
- }
-}
 /** The header's "Topics" back to the list where the list is hidden: an open topic's and the draft's. */
 function topicsButton(host: Pick<TopicsHost, "symbol">, run: () => void): HTMLButtonElement {
  const b = button("Topics", "topic-list-open button-compact", run);
@@ -130,15 +115,28 @@ function popup(items: string[], chosen: (item: string) => void) {
 
 /** A topic's status as muted words after its mark (Apple clean, owner picks 2026-11-24, item 12):
  *  the activity indicator while it works, a grey dot while it idles, none otherwise. */
-export function topicStatus(t: TopicInfo): HTMLElement | null {
- const text = statusText(t);
+export function topicStatus(t: TopicInfo): HTMLElement | null { return statusNode(statusText(t), statusDot(t)); }
+function statusNode(text: string | null, mark: RowView["dot"]): HTMLElement | null {
  if (text === null) return null;
  const status = el("span", "topic-status");
- const mark = statusDot(t);
  if (mark) { const node = el("span", mark === "working" ? "activity-spinner" : "topic-status-dot"); node.setAttribute("aria-hidden", "true"); status.append(node); }
  status.append(el("span", "topic-status-text", text));
  return status;
 }
+
+/** What a topic's row shows, read from its topic once per draw: the row is drawn from these values,
+ *  and drawn again only when one of them changed (TopicsPane.row). */
+interface RowView { title: string; time: string; closed: boolean; current: boolean; status: string | null; dot: "working" | "idle" | null; activity: string }
+function rowView(topic: TopicInfo, current: boolean, now: Date): RowView {
+ const ms = activityMs(topic);
+ return { title: topicTitle(topic), time: ms > 0 ? rowTime(new Date(ms), now) : "", closed: topic.state === "closed", current, status: statusText(topic), dot: statusDot(topic), activity: topic.last_activity ?? "" };
+}
+
+/** A press on a row of the list, by the pointer that made it (TopicsPane.gestures): the button that
+ *  began it (a secondary press asks for the menu of the row it landed on) and that row's node (a
+ *  topic's row carries its topic id, data-topic). A pointer's pointerup or pointercancel comes once,
+ *  as its last button lifts: that ends the gesture, whichever button began it. */
+interface RowGesture { button: number; row: HTMLElement }
 
 /** The column's fold (⌥⌘T), kept as the sidebar keeps its own (sidebar.ts sidebarMinimized). */
 const FOLDED_KEY = "topicsColumnFolded";
@@ -194,13 +192,15 @@ export class TopicsPane {
  /** Rename… in a topic's row: the row is its title's field with Save until saved or cancelled. */
  private renaming: RenameEditor | null = null;
  /** Each listed topic's row by topic id, kept across redraws (moved and updated in place) so the
-  *  row under a pointer stays that topic's: `drawn` is what it shows, `seq` the draw that listed it. */
- private readonly rowNodes = new Map<string, { node: HTMLButtonElement; drawn: string; seq: number }>();
+  *  row under a pointer stays that topic's: `view` is what it shows, `seq` the draw that listed it. */
+ private readonly rowNodes = new Map<string, { node: HTMLButtonElement; view: RowView | null; seq: number }>();
  private drawSeq = 0;
- /** A pointer pressed on a row of the list, until the task after its release (or its menu): a
-  *  redraw waits meanwhile (owed), so the press, its click and its menu land on the rows as they
-  *  were, and the menu is the pressed row's (topicID; null for a row that isn't a topic's). */
- private press: { topicID: string | null; owed: boolean } | null = null;
+ /** The presses on rows of the list by pointerId, each until the task after its own pointer's
+  *  release or cancel, a menu handled, or the window itself losing the focus (release): a redraw
+  *  waits while any is held (heldRedraw), so a press, its click and its menu land on the rows as
+  *  they were. */
+ private readonly gestures = new Map<number, RowGesture>();
+ private heldRedraw = false;
  /** Where the focus goes when the focused element in the list goes with a redraw: a started
   *  draft's row to its topic's, a rename's editor to its topic's row. */
  private heir: { node: HTMLElement; topicID: string } | null = null;
@@ -251,9 +251,14 @@ export class TopicsPane {
   const inboxTop = el("span", "topic-row-top"); inboxTop.append(el("strong", "topic-row-title", "Inbox"));
   const inboxLine = el("span", "topic-row-line"); inboxLine.append(this.inboxActivity);
   this.inboxRow.append(inboxTop, inboxLine);
-  this.pressable(this.inboxRow, null);
-  // A press ends with its pointer's release anywhere, or with the window losing it (a native menu).
-  for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, () => this.release(), { capture: true, signal: this.listening.signal });
+  this.pressable(this.inboxRow);
+  // A press ends with its own pointer's release or cancel anywhere, or with the window itself
+  // losing the focus (a native menu, another app): not with an element's blur, which a window
+  // listener sees in its capture phase (the rename field's, as a press takes the focus from it).
+  const signal = this.listening.signal;
+  window.addEventListener("pointerup", event => this.release(event.pointerId), { capture: true, signal });
+  window.addEventListener("pointercancel", event => this.release(event.pointerId), { capture: true, signal });
+  window.addEventListener("blur", event => { if (event.target === window) this.release(null); }, { signal });
   const rule = el("div", "topics-rule"); rule.setAttribute("aria-hidden", "true");
   this.root.append(this.column, rule, this.side);
   this.resize = new ResizeObserver(() => {
@@ -512,7 +517,8 @@ export class TopicsPane {
  private drawList() {
   // An IME composing in the rename field, or a pointer pressed on a row: the list waits for it.
   if (this.renaming?.composing) { this.renaming.owed = true; return; }
-  if (this.press) { this.press.owed = true; return; }
+  if (this.gestures.size) { this.heldRedraw = true; return; }
+  this.heldRedraw = false;
   const query = this.searchInput.value;
   this.drawNotice();
   this.drawOrganise();
@@ -551,7 +557,7 @@ export class TopicsPane {
   const held = active && this.rows.contains(active) ? active : null;
   // The rows stay attached, moved only where the order changed; the rename editor isn't moved at
   // all (a detached field loses its IME composition and its focus): the rows go around it.
-  placeChildren(this.rows, nodes, renaming?.root ?? null);
+  placeRows(this.rows, nodes, renaming?.root ?? null);
   // The focus in the list stays: on its element, moved, else on its topic's row (or the heir's),
   // else on the search field, never the page.
   if (held && (document.activeElement !== held || !held.isConnected)) {
@@ -563,20 +569,22 @@ export class TopicsPane {
   this.drawBar();
  }
 
- /** A press on node (a row of the list) holds the rows still until the task after its release. */
- private pressable(node: HTMLElement, topicID: string | null) {
-  node.addEventListener("pointerdown", () => { this.press = { topicID, owed: this.press?.owed ?? false }; });
+ /** A press on node (a row of the list) is a gesture of its pointer, holding the rows still until
+  *  it ends (release). */
+ private pressable(node: HTMLElement) {
+  node.addEventListener("pointerdown", event => { this.gestures.set(event.pointerId, { button: event.button, row: node }); });
  }
 
- /** The press ends (its pointer let go, its menu asked, the window left): a redraw it held comes in
-  *  a later task, after the release's click or menu has acted on the rows as they were. */
- private release() {
-  const press = this.press;
-  if (!press) return;
+ /** The press of one pointer ends (null: every press, as a menu is handled or the window loses the
+  *  focus), in a later task: after its release's click or menu has acted on the rows as they were.
+  *  A redraw held comes then, once no press is held. */
+ private release(pointerId: number | null) {
+  const ended = [...this.gestures].filter(([id]) => pointerId === null || id === pointerId);
+  if (!ended.length) return;
   setTimeout(() => {
-   if (this.press !== press) return;
-   this.press = null;
-   if (press.owed && !this.disposed) this.drawList();
+   for (const [id, gesture] of ended) if (this.gestures.get(id) === gesture) this.gestures.delete(id);
+   if (this.gestures.size || !this.heldRedraw || this.disposed) return;
+   this.drawList();
   });
  }
 
@@ -641,7 +649,7 @@ export class TopicsPane {
   });
   row.dataset.proposal = s.suggestion_id;
   row.disabled = this.settling;
-  this.pressable(row, null);
+  this.pressable(row);
   row.setAttribute("role", "checkbox"); row.setAttribute("aria-checked", String(ticked));
   row.setAttribute("aria-label", title);
   if (s.reason) row.setAttribute("aria-description", s.reason);
@@ -690,7 +698,8 @@ export class TopicsPane {
  }
 
  /** A topic's row, kept across redraws by its topic id (rowNodes) and drawn again only where what it
-  *  shows changed. Its click opens its topic; its menu is the pressed row's (press). */
+  *  shows changed (RowView). Its click opens its topic; its menu is its own, or the row a secondary
+  *  press landed on. */
  private row(topic: TopicInfo, seq: number): HTMLElement {
   const id = topic.topic_id;
   let kept = this.rowNodes.get(id);
@@ -699,40 +708,40 @@ export class TopicsPane {
    const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.select(id); });
    node.dataset.topic = id;
    node.setAttribute("aria-haspopup", "menu");
-   this.pressable(node, id);
-   // A right click's menu is the row its press landed on, whatever row is under the pointer now.
+   this.pressable(node);
+   // A right click's menu is the row a secondary press landed on (the pointer may have moved since),
+   // else the row it was asked of: never a primary press's row, as a second button added to a
+   // primary press sends no pointerdown, only the contextmenu on the row under it.
    node.addEventListener("contextmenu", event => {
     event.preventDefault();
-    const pressed = this.press ? this.press.topicID : id;
-    this.release();
-    if (pressed) this.rowMenu(pressed);
+    const secondary = [...this.gestures.values()].find(gesture => gesture.button === 2);
+    const topicID = secondary ? secondary.row.dataset.topic : id;
+    this.release(null);
+    if (topicID) this.rowMenu(topicID);
    });
    node.addEventListener("keydown", event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); this.rowMenu(id); } });
-   kept = { node, drawn: "", seq };
+   kept = { node, view: null, seq };
    this.rowNodes.set(id, kept);
   }
   kept.seq = seq;
-  const title = topicTitle(topic);
-  const ms = activityMs(topic);
-  const time = ms > 0 ? rowTime(new Date(ms), new Date()) : "";
-  const current = this.wide && this.selected === id;
-  const drawn = JSON.stringify([title, time, topic.state, statusText(topic), statusDot(topic), topic.last_activity ?? "", current]);
+  const view = rowView(topic, this.wide && this.selected === id, new Date());
   const row = kept.node;
-  if (drawn === kept.drawn) return row;
-  kept.drawn = drawn;
-  if (topic.state === "closed") row.dataset.closed = ""; else delete row.dataset.closed;
-  if (current) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
-  row.setAttribute("aria-label", title);
-  const value = [statusText(topic), topic.last_activity].filter((part): part is string => !!part).join(", ");
+  const shown = kept.view;
+  if (shown && (Object.keys(view) as (keyof RowView)[]).every(key => shown[key] === view[key])) return row;
+  kept.view = view;
+  if (view.closed) row.dataset.closed = ""; else delete row.dataset.closed;
+  if (view.current) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
+  row.setAttribute("aria-label", view.title);
+  const value = [view.status, view.activity].filter((part): part is string => !!part).join(", ");
   if (value) row.setAttribute("aria-description", value); else row.removeAttribute("aria-description");
   const top = el("span", "topic-row-top");
-  top.append(el("strong", "topic-row-title", title));
-  if (time) top.append(el("span", "topic-row-time", time));
+  top.append(el("strong", "topic-row-title", view.title));
+  if (view.time) top.append(el("span", "topic-row-time", view.time));
   // Status, then the newest step: "• Working · Drawing the waiting state…".
   const line = el("span", "topic-row-line");
-  const status = topicStatus(topic); if (status) line.append(status);
-  if (status && topic.last_activity) line.append(el("span", "topic-row-sep", "·"));
-  if (topic.last_activity) line.append(el("span", "topics-row-activity", topic.last_activity));
+  const status = statusNode(view.status, view.dot); if (status) line.append(status);
+  if (status && view.activity) line.append(el("span", "topic-row-sep", "·"));
+  if (view.activity) line.append(el("span", "topics-row-activity", view.activity));
   row.replaceChildren(top);
   if (line.childElementCount) row.append(line);
   return row;
@@ -800,14 +809,16 @@ export class TopicsPane {
  private openDraft() {
   if (!this.draft) {
    const draft: TopicDraft = new TopicDraft(this.host, {
-    open: () => this.openDraft(),
+    // Its row opens this draft while it is the pane's: once it started (or went), a click its row
+    // still gets (a press held over the Start's reply) does nothing.
+    open: () => { if (this.draft === draft) this.openDraft(); },
     discard: () => void this.discardDraft(draft),
     start: (title, message) => this.startDraft(draft, title, message),
     list: () => this.leaveDraft(draft),
     edited: () => { if (this.searchInput.value.trim() !== "") this.drawList(); },
    });
    this.draft = draft;
-   this.pressable(draft.row, null);
+   this.pressable(draft.row);
   }
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null;

@@ -2020,6 +2020,9 @@ function nextTask() {
  setTimeout(resolve, 1);
  return promise;
 }
+/** A pointer's event as a browser sends it, bubbling: the mouse is pointer 1, its primary button
+ *  0 and its secondary 2. */
+const pointer = (type: string, button = 0, pointerId = 1) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, button });
 
 test("a right click's menu is the pressed row's though the composition's end would redraw the list under it", async () => {
  const token = await wideTopic();
@@ -2036,7 +2039,7 @@ test("a right click's menu is the pressed row's though the composition's end wou
  const at = topicList().children.indexOf(topicRow("t2")!);
  // The pointer presses Beta, the composition ends with the press (as Chromium ends it), and the
  // menu is asked of whatever row is under the pointer then.
- topicRow("t2")!.dispatchEvent(new Event("pointerdown"));
+ topicRow("t2")!.dispatchEvent(pointer("pointerdown", 2));
  field.dispatchEvent(new Event("compositionend"));
  field.dispatchEvent(new Event("blur"));
  await nextTask();
@@ -2049,17 +2052,17 @@ test("a right click's menu is the pressed row's though the composition's end wou
  await settle();
  expect(calls.filter(c => c.method === "Desk.TopicsClose").map(c => c.args[1])).toEqual(["t2"]);
  // The gesture over, the list takes the update.
- doc.defaultView.dispatchEvent(new Event("pointerup"));
+ topicRow("t2")!.dispatchEvent(pointer("pointerup", 2));
  await nextTask();
  expect(listedIDs()).toEqual(["t3", "t2"]);
 });
 
-test("a menu is the row its press landed on, whatever row it is asked of", async () => {
+test("a right press's menu is the row it landed on, whatever row the menu is asked of", async () => {
  const token = await wideTopic();
  threeTopics(token, ["t1", "t2", "t3"]);
  await settle();
  answers["Desk.GramMenu"] = () => true;
- topicRow("t2")!.dispatchEvent(new Event("pointerdown"));
+ topicRow("t2")!.dispatchEvent(pointer("pointerdown", 2));
  topicRow("t3")!.dispatchEvent(new Event("contextmenu", { cancelable: true }));
  // The native menu answers in a later task, after the press its menu ended.
  await nextTask();
@@ -2075,15 +2078,102 @@ test("a live update waits while a row is pressed, so the press's click opens tha
  await settle();
  const beta = topicRow("t2")!;
  const at = topicList().children.indexOf(beta);
- beta.dispatchEvent(new Event("pointerdown"));
+ beta.dispatchEvent(pointer("pointerdown"));
  threeTopics(token, ["t3", "t1", "t2"]);
  await settle();
  expect(topicList().children[at]).toBe(beta);
- doc.defaultView.dispatchEvent(new Event("pointerup"));
+ beta.dispatchEvent(pointer("pointerup"));
  topicList().children[at]!.click();
  await nextTask();
  await settle();
  expect([listedIDs(), topicRow("t2") === beta, beta.getAttribute("aria-current")]).toEqual([["t3", "t1", "t2"], true, "true"]);
+});
+
+// #879 post-merge review (P1): the rename field's blur reached the window's capture-phase listener
+// and ended a held press, so Gamma moved under the pointer and the release clicked the list.
+test("a press held through the rename field's blur keeps the rows still until its own pointer comes up", async () => {
+ const token = await wideTopic();
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ await fromRow("Rename…");
+ const field = renameField()!;
+ field.dispatchEvent(new Event("compositionstart"));
+ type(field, "日本");
+ threeTopics(token, ["t1", "t3", "t2"]);
+ await settle();
+ const beta = topicRow("t2")!, gamma = topicRow("t3")!;
+ const at = topicList().children.indexOf(beta);
+ // The primary button presses Beta: the field loses the focus (a blur the window's capture phase
+ // sees too) and the composition ends.
+ beta.dispatchEvent(pointer("pointerdown"));
+ field.dispatchEvent(new Event("compositionend"));
+ field.dispatchEvent(new Event("blur"));
+ await nextTask();
+ // Another pointer (a finger) lifting doesn't end the mouse's press either.
+ gamma.dispatchEvent(pointer("pointerup", 0, 2));
+ await nextTask();
+ expect([listedIDs(), topicList().children[at] === beta]).toEqual([["t2", "t3"], true]);
+ // Its own release: its click lands on Beta, which opens, then the list takes the update.
+ beta.dispatchEvent(pointer("pointerup"));
+ topicList().children[at]!.click();
+ await nextTask();
+ await settle();
+ expect([listedIDs(), beta.getAttribute("aria-current"), gamma.getAttribute("aria-current")]).toEqual([["t3", "t2"], "true", null]);
+ // The window itself losing the focus (a native menu, another app) ends a press.
+ gamma.dispatchEvent(pointer("pointerdown"));
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ expect(listedIDs()).toEqual(["t3", "t2"]);
+ doc.defaultView.dispatchEvent(new Event("blur"));
+ await nextTask();
+ expect(listedIDs()).toEqual(["t2", "t3"]);
+});
+
+// #879 post-merge review (P2, #882): a second button pressed during a primary press sends no
+// pointerdown, so the menu took the primary press's row and Close closed that topic.
+test("a right click during a primary press on another row is the menu of the row it lands on", async () => {
+ const token = await wideTopic();
+ threeTopics(token, ["t1", "t2", "t3"]);
+ await settle();
+ answers["Desk.GramMenu"] = () => true;
+ answers["Desk.TopicsClose"] = () => undefined;
+ topicRow("t2")!.dispatchEvent(pointer("pointerdown"));
+ // The pointer moves to Gamma and the secondary button joins: a contextmenu there, no pointerdown.
+ topicRow("t3")!.dispatchEvent(pointer("contextmenu", 2));
+ await nextTask();
+ const menu = calls.filter(c => c.method === "Desk.GramMenu").at(-1)!;
+ emit("gram:menu", { id: menu.args[0], item: "Close" });
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicsClose").map(c => c.args[1])).toEqual(["t3"]);
+});
+
+// #879 post-merge review (P1): a Start that came back under a pressed draft row left that row's
+// click to open a new blank draft over the topic it had just started.
+test("a draft row pressed while its Start is out does nothing when the Start comes back before the release", async () => {
+ const { token } = await openTopic();
+ twoTopics(token);
+ await openRow("Beta");
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
+ await settle();
+ const column = doc.body.all().find(n => n.className === "topics-column")!;
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ type(inDraft("topic-draft-input"), "Draft the pack");
+ const started = Promise.withResolvers<string>();
+ answers["Desk.TopicsNew"] = () => started.promise;
+ inDraft("topic-draft-start").click();
+ await settle();
+ inDraft("topic-list-open").click();
+ await settle();
+ const row = draftRow()!;
+ row.dispatchEvent(pointer("pointerdown"));
+ started.resolve("t9");
+ await settle();
+ row.dispatchEvent(pointer("pointerup"));
+ row.click();
+ await nextTask();
+ await settle();
+ expect([column.hidden, !!draftPane(), !!draftRow(), topicRow("t9")?.connected(), doc.activeElement === topicRow("t9")]).toEqual([false, false, false, true, true]);
 });
 
 // #869 post-merge review (P2, #873): the focus fell to the page when the element holding it left the
@@ -2148,8 +2238,11 @@ test("Rename's Cancel and an Esc anywhere in the editor, Save included, leave th
  expect([renameField(), doc.activeElement === topicRow("t1")]).toEqual([undefined, true]);
  await fromRow("Rename…");
  type(renameField()!, "Board pack 2");
- const esc = key("Escape");
- renameField()!.parent!.dispatchEvent(esc);
+ // Esc with Save focused: the key goes to Save and bubbles to the editor.
+ const save = doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-rename-save"))!;
+ save.focus();
+ const esc = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+ save.dispatchEvent(esc);
  await settle();
  expect([renameField(), esc.defaultPrevented, calls.some(c => c.method === "Desk.TopicsRename")]).toEqual([undefined, true, false]);
 });
