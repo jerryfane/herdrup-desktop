@@ -317,6 +317,9 @@ export function savedTerminalChanged(target: AgentTarget, label: string | null) 
 }
 /** How soon after herdr ended a stream another end shows as an error instead of reconnecting. */
 const STREAM_RECONNECT_MS = 30_000;
+/** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
+ *  tap's wobble. */
+const TOUCH_SCROLL_PX = 4;
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
@@ -1238,13 +1241,73 @@ class Detail {
  }
  /** The offset the app last gave the chat (scrollChat), as the chat took it; null before any. */
  private chatAuthored: number | null = null;
+ /** The reader's place (#824 review): the key of the row it is kept by and that row's top less the
+  *  view's top, as the chat last stood (noteChatPlace); null with no keyed row drawn. */
+ private chatPlaceID: string | null = null;
+ private chatPlaceTop = 0;
+ /** The transcript's children chatResize watches (watchChatRows). */
+ private readonly chatWatched = new Set<Element>();
+ /** Where a touch on the chat went down (clientY), for the direction it then moves in; null with
+  *  none down. */
+ private chatTouchY: number | null = null;
  /** Every offset the app gives the chat goes through here (#823): older-page and reveal
-  *  anchoring, the tail followed, each frame of a glide, Find's reveal, the window pinned to the
-  *  view. The offset the chat took (clamped, rounded) is recorded, so the scroll it fires is told
-  *  from the reader's (readerScrolled). `to`: the offset, or a write that moves it. */
+  *  anchoring, the reader's place kept, the tail followed, each frame of a glide, Find's reveal.
+  *  The offset the chat took (clamped, rounded) is recorded, so the scroll it fires is told
+  *  from the reader's (readerScrolled), and the reader's place is noted where it now stands.
+  *  `to`: the offset, or a write that moves it. */
  private scrollChat(to: number | (() => void)) {
   if (typeof to === "number") this.chatScroll.scrollTop = to; else to();
   this.chatAuthored = this.chatScroll.scrollTop;
+  this.noteChatPlace();
+ }
+ /** Notes the reader's place: the first keyed row reaching into the view (the Earlier messages
+  *  line above the rows has no key), else the last keyed one above it (the plan, the working dots
+  *  and the lines below the rows have none). The rows stack top to bottom, so the one reaching
+  *  into the view is found by halving: a handful of layout reads, however many rows are drawn.
+  *  The browser's own scroll anchoring is off on the chat (interaction.css): the app keeps the
+  *  place itself (keepChatPlace). */
+ private noteChatPlace() {
+  if (this.mode !== "chat") return;
+  // The transcript holds only the page's own elements (placeRows), all HTML.
+  const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>, viewTop = this.chatScroll.getBoundingClientRect().top;
+  let low = 0, high = rows.length;
+  while (low < high) {
+   const mid = (low + high) >> 1;
+   if (rows[mid]!.getBoundingClientRect().bottom > viewTop) high = mid; else low = mid + 1;
+  }
+  let at = low;
+  while (at < rows.length && !rows[at]!.dataset.id) at++;
+  if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.id) at--; }
+  const row = at >= 0 ? rows[at]! : null;
+  this.chatPlaceID = row ? row.dataset.id! : null;
+  if (row) this.chatPlaceTop = row.getBoundingClientRect().top - viewTop;
+ }
+ /** Keeps the reader's place (#824 review): rows above the noted row that grew or shrank since,
+  *  in a redraw (a reply streamed, a card answered) or later (an image loaded, markdown reflowed,
+  *  a block unfolded, the view narrowed), would move what the reader reads; the offset moves by
+  *  as much instead, the app's own write (scrollChat), never the reader's. Not while the chat
+  *  follows its tail (followChat keeps it there) or a glide owns the offset (it reads its target
+  *  every frame). */
+ private keepChatPlace() {
+  const id = this.chatPlaceID;
+  if (id === null || this.chatFollowing || this.chatGlide || this.mode !== "chat") return;
+  const row = this.chatRow(id);
+  if (!row) return;
+  const moved = row.getBoundingClientRect().top - this.chatScroll.getBoundingClientRect().top - this.chatPlaceTop;
+  if (Math.abs(moved) >= 0.5) this.scrollChat(this.chatScroll.scrollTop + moved);
+ }
+ /** chatResize watches every child of the transcript, so a row resizing after it was drawn keeps
+  *  the reader's place (keepChatPlace): the ones this draw added, not the ones it removed. */
+ private watchChatRows() {
+  const resize = this.chatResize, watched = this.chatWatched;
+  if (!resize) return;
+  for (const node of watched) if (node.parentElement !== this.transcript) { resize.unobserve(node); watched.delete(node); }
+  for (const node of this.transcript.children) if (!watched.has(node)) { resize.observe(node); watched.add(node); }
+ }
+ /** Whether the chat can move toward its top (`up`), else its end, from where it is. */
+ private chatCanScroll(up: boolean): boolean {
+  const s = this.chatScroll;
+  return up ? s.scrollTop > 0 : s.scrollTop + s.clientHeight < s.scrollHeight - 1;
  }
  /** Whether the chat's offset is the reader's (#823): the chat reports where it is, not who moved
   *  it, so the offset tells. The one the app last wrote (within a pixel), or as much of it as the
@@ -1366,7 +1429,7 @@ class Detail {
   this.editor?.dispose(); this.editor = null;
   this.stopFileDrop?.(); this.stopFileDrop = null;
   this.stopClipboardPaste?.(); this.stopClipboardPaste = null;
-  this.chatResize?.disconnect(); this.chatResize = null; this.stopChatGlide();
+  this.chatResize?.disconnect(); this.chatResize = null; this.chatWatched.clear(); this.stopChatGlide();
   this.prompts.dispose();
   this.dictation.dispose();
   this.composerResize?.disconnect(); this.composerResize = null;
@@ -1828,20 +1891,35 @@ class Detail {
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap. A scroll the
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
-  // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, a glide, the tail
-  // followed) never does.
-  this.chatScroll.onscroll = () => { if (this.readerScrolled()) this.promptSeek.readerMoved(); if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
+  // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, the reader's place
+  // kept, a glide, the tail followed) never does. Either way the reader's place is noted first.
+  this.chatScroll.onscroll = () => { this.noteChatPlace(); if (this.readerScrolled()) this.promptSeek.readerMoved(); if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or press ends a glide still running, rather than fighting it. A wheel
   // up at the top asks for earlier messages again (a page that left the top in view reveals only).
   this.chatScroll.onpointerdown = () => {
    if (!this.chatGlide) return;
    this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
+  // A wheel or a touch moving the way the chat can scroll is the reader's from the event on
+  // (#824 review): the browser delivers the scroll it starts later, and a read landing before
+  // that must not reveal a pending Open first. The offset check (onscroll) still ends it on any
+  // other scroll.
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
+   if (e.deltaY && this.chatCanScroll(e.deltaY < 0)) this.promptSeek.readerMoved();
    if (e.deltaY < 0) this.checkTop(true);
   };
-  this.chatResize = new ResizeObserver(() => this.followChat());
+  this.chatScroll.addEventListener("touchstart", (e: TouchEvent) => { this.chatTouchY = e.touches[0]?.clientY ?? null; }, { passive: true });
+  this.chatScroll.addEventListener("touchmove", (e: TouchEvent) => {
+   const from = this.chatTouchY, y = e.touches[0]?.clientY;
+   if (from === null || y === undefined || Math.abs(y - from) < TOUCH_SCROLL_PX) return;
+   // A finger moving down moves the chat toward its top.
+   if (this.chatCanScroll(y > from)) this.promptSeek.readerMoved();
+  }, { passive: true });
+  const lift = () => { this.chatTouchY = null; };
+  this.chatScroll.addEventListener("touchend", lift, { passive: true }); this.chatScroll.addEventListener("touchcancel", lift, { passive: true });
+  // A resize keeps the reader's place, or the tail followed, and notes where the chat now stands.
+  this.chatResize = new ResizeObserver(() => { this.keepChatPlace(); this.followChat(); this.noteChatPlace(); });
   this.chatResize.observe(this.transcript); this.chatResize.observe(this.chatScroll);
   // In the body, or under the open topic when the page opens on Topics.
   this.placeComposer();
@@ -2025,10 +2103,9 @@ class Detail {
   const rows = this.chatRows();
   const start = drawnStart(rows, this.drawFrom);
   if (start === 0) return;
-  const oldHeight = this.chatScroll.scrollHeight;
   this.chatFollowing = false;
   this.drawFrom = revealedAbove(rows, windowStarting(rows, start));
-  this.drawChat(false); this.scrollChat(this.chatScroll.scrollTop + this.chatScroll.scrollHeight - oldHeight);
+  this.drawChat(false);
  }
  /** The next window of rows already loaded, else the page before the oldest loaded one (the up
   *  arrow's walk); either way the row on top stays where it was. True when rows were added. */
@@ -2069,7 +2146,6 @@ class Detail {
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
    if (!merged) return this.olderPageInvalid(generation);
-   const oldHeight = this.chatScroll.scrollHeight;
    this.chatFollowing = false;
    const before = this.chatRows();
    const top = windowStarting(before, drawnStart(before, this.drawFrom));
@@ -2077,7 +2153,7 @@ class Detail {
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
    this.drawFrom = revealedAbove(this.chatRows(), top) ?? this.drawFrom;
-   this.drawChat(false); this.scrollChat(this.chatScroll.scrollTop + this.chatScroll.scrollHeight - oldHeight);
+   this.drawChat(false);
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
    requestAnimationFrame(() => this.checkTop());
    return "loaded";
@@ -2135,19 +2211,15 @@ class Detail {
   } else e.replaceChildren();
  }
  /** Find closed: Find drew every loaded row, so the window now starts no lower than the row on
-  *  screen, which stays where it is. */
+  *  screen, which stays where it is (drawChat keeps the reader's place). */
  pinWindowToView() {
   if (!this.chat || this.mode !== "chat") return;
   const rows = this.chatRows();
-  const viewTop = this.chatScroll.getBoundingClientRect().top;
-  const anchor = [...this.transcript.children].find((node): node is HTMLElement =>
-   node instanceof HTMLElement && !!node.dataset.id && node.getBoundingClientRect().bottom > viewTop);
-  const index = anchor ? rows.findIndex(row => row.id === anchor.dataset.id) : -1;
-  if (!anchor || index < 0) return;
-  const top = anchor.getBoundingClientRect().top;
+  this.noteChatPlace();
+  const id = this.chatPlaceID, index = id === null ? -1 : rows.findIndex(row => row.id === id);
+  if (index < 0) return;
   this.drawFrom = windowStarting(rows, Math.min(index, drawnStart(rows, this.drawFrom)));
   this.drawChat(false);
-  this.scrollChat(this.chatScroll.scrollTop + anchor.getBoundingClientRect().top - top);
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(): (ChatRow | SuggestionRow)[] {
@@ -2320,8 +2392,13 @@ class Detail {
   this.drawnReplies = drawnReplies;
   if (notify && drewReply && this === current) shownChatListener();
   this.fitPromptBubbles();
+  // Rows above the reader's place that this draw grew or shrank (an earlier reply streamed, a
+  // window revealed or paged above) leave it where it was (keepChatPlace).
+  this.watchChatRows();
+  this.keepChatPlace();
   if (follow) this.followChat();
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }
+  this.noteChatPlace();
   this.refreshQuestion?.();
  }
  /** What a question card shows depends on, in the Inbox and in the question sheet alike; each

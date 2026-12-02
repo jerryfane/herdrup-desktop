@@ -347,7 +347,9 @@ export class PromptSeeker {
     if (twinned) { chat.showTail(); return; }
     // The spot is read again only from other entries or older history.
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
-    const tail = () => { if (!waiting) chat.showTail(); };
+    // Every write checks first that nothing ended the search (#824 review: a wheel the chat can
+    // move ends it from the event on, before its scroll lands), so a reader never loses to it.
+    const tail = () => { if (!waiting && !ended()) chat.showTail(); };
     for (;;) {
       if (ended()) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
@@ -367,7 +369,7 @@ export class PromptSeeker {
         read = entries; older = hasOlder;
         spot = entries ? promptSpot(entries, target, hasOlder) : { kind: "absent" };
       }
-      if (spot.kind === "found") { chat.show(spot.id); return; }
+      if (spot.kind === "found") { if (!ended()) chat.show(spot.id); return; }
       if (spot.kind === "older" && pages < this.pages) {
         pages++;
         // Paging moves the view off the tail (it keeps the rows in view): no longer waiting there.
