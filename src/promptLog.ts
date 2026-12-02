@@ -16,9 +16,9 @@ import { appleSymbols } from "./platform";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbol, symbolNow } from "./symbol";
 import { tooltip } from "./tooltip";
-import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, displayPrompt, earlierReplied, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
-import type { LoggedPrompt } from "./chatJumpMine";
+import type { OpenedPrompt } from "./chatJumpMine";
 import { placeFloating, tokenPx } from "./menu";
 
 const POLL_MS = 30_000;
@@ -34,7 +34,7 @@ function button(text: string, cls: string, run: () => void): HTMLButtonElement {
   const b = el("button", cls, text); b.type = "button"; b.onclick = run; return b;
 }
 
-let openAgent: (target: AgentTarget, prompt: LoggedPrompt) => void = () => {};
+let openAgent: (target: AgentTarget, prompt: OpenedPrompt) => void = () => {};
 /** The agent whose Chat the page shows (interaction.ts shownChat), null when none does. */
 let shownChat: () => PromptLogChat | null = () => null;
 /** Marks the replies of the chat the owner sees read (promptLogChatChanged). */
@@ -74,7 +74,7 @@ const clocks = new PromptLogClocks<HTMLElement>();
 
 /** Wires the store to its events; open shows an agent's page at a prompt (main.ts openAgent),
  *  chat answers the agent whose Chat shows (interaction.ts shownChat). */
-export function initPromptLog(open: (target: AgentTarget, prompt: LoggedPrompt) => void, chat: () => PromptLogChat | null) {
+export function initPromptLog(open: (target: AgentTarget, prompt: OpenedPrompt) => void, chat: () => PromptLogChat | null) {
   openAgent = open; shownChat = chat;
   if (!promptLogOffered()) return;
   window.addEventListener("focus", promptLogChatChanged);
@@ -322,7 +322,7 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
     const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
     // Its chat shows already: Open only scrolls to the prompt, so the reply is read now.
     const shown = autoRead.open(shownChat(), scope, item, withMarks(batches, marks).values(), agents);
-    openAgent(target, entry);
+    openAgent(target, { ...entry, earlierReplied: earlierReplied(batches.get(machine.alias), entry) });
     if (shown.length) void markRead(shown, true);
   }), `open:${item.key}`) : el("div", "prompt-log-open");
   const face = el("div", "avatar prompt-log-avatar");

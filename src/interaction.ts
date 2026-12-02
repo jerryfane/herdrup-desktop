@@ -47,7 +47,7 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { drawnTurns, isMine, previousMine, PromptSeeker, type LoggedPrompt, type OlderPage } from "./chatJumpMine";
+import { drawnTurns, isMine, previousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -283,14 +283,16 @@ export function interactionBoard(board: BoardUpdate | null) {
  }
 }
 /** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
- *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt). */
-export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: LoggedPrompt) {
+ *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt).
+ *  The chat reads that page's chat started before the press are told by number from the press,
+ *  before the page opens: a page opened by the press has none, so its first read serves Open. */
+export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt) {
  if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
   root.hidden = false; shownChatListener();
   // Shown already: its chat is not read again, only scrolled to the prompt.
-  const shown = current;
+  const shown = current, pressed = shown.chatPoll;
   await opening;
-  if (prompt) revealPromptOn(shown, prompt);
+  if (prompt) revealPromptOn(shown, prompt, pressed);
   return;
  }
  closeInteraction();
@@ -300,11 +302,12 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
  selectionChanged?.(target);
  opening = opening.then(async () => { if (!next.disposed) await next.open(); });
  await opening;
- if (prompt) revealPromptOn(next, prompt);
+ if (prompt) revealPromptOn(next, prompt, 0);
 }
-/** The selected page shows Chat at prompt, unless another page replaced it meanwhile. */
-function revealPromptOn(page: Detail, prompt: LoggedPrompt) {
- if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt);
+/** The selected page shows Chat at prompt, unless another page replaced it meanwhile. `pressed`:
+ *  its newest chat read started before the press (PromptSeeker.seek). */
+function revealPromptOn(page: Detail, prompt: OpenedPrompt, pressed: number) {
+ if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt, pressed);
 }
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
@@ -401,6 +404,10 @@ class Detail {
   *  chat remembered from an earlier visit is not read): prompt history's Open outlines a prompt
   *  only from a read started after it was pressed. */
  private chatLandedPoll = 0;
+ /** The refusal the chat's current read drops once its page lands (refreshChat): a Refresh's,
+  *  carried by any read that supersedes it before it settles (Open's, a restart's); null with
+  *  none. */
+ private readRefusal: AnswerProblem | null = null;
  /** The drawn turns that could be a prompt history entry's (shownChat): none until a read of
   *  the chat has landed; judged in the context of every loaded entry. */
  shownTurns(entry: PromptLogListEntry): readonly string[] {
@@ -1178,9 +1185,10 @@ class Detail {
   *  landed: the chat starts one unless one started since, and waits at its tail, outlined
   *  nowhere, for the reads started since, however long, until the reader scrolls away; a prompt
   *  that read and the pages behind it do not show, or show in two turns alike, leaves the chat at
-  *  its tail. An agent without
-  *  Chat stays on its terminal. */
- revealPrompt(prompt: LoggedPrompt): Promise<void> {
+  *  its tail. Its read over a pending Refresh carries that Refresh's refusal reset (refreshChat).
+  *  An agent without Chat stays on its terminal. `pressed`: the newest chat read started before
+  *  the press (selectInteraction). */
+ revealPrompt(prompt: OpenedPrompt, pressed: number): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
   return this.promptSeek.seek({
@@ -1195,20 +1203,27 @@ class Detail {
    // Refresh's history superseded the page ("superseded").
    loadOlder: () => this.loadEarlier(generation),
    stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
-   following: () => this.chatFollowing,
    reading: () => this.chatReading !== null,
    readStarted: () => this.chatPoll,
    readLanded: () => this.chatLandedPoll,
    read: () => { void this.refreshChat(generation); },
    showTail: () => this.glideChatToLatest(),
    show: id => this.glideToPrompt(id),
-  }, prompt);
+  }, prompt, pressed);
  }
- /** The reader's own scroll: the chat follows its tail again only at it; away from it, a prompt
-  *  history Open waiting there ends (PromptSeeker.readerMoved). */
+ /** A pointer (a touch, a drag of the scrollbar or of a selection) is down on the chat: scrolls
+  *  meanwhile are the reader's own. */
+ private readerHolds = false;
+ /** The reader's own scroll: the chat follows its tail again only at it. Away from it, by the
+  *  reader's own input alone (readerLeaves), a prompt history Open waiting there ends
+  *  (PromptSeeker.readerMoved): a page loaded, by Open or before it, moves no reader. */
  private followReader() {
   this.chatFollowing = this.chatAtBottom();
-  if (!this.chatFollowing) this.promptSeek.readerMoved();
+  if (!this.chatFollowing && this.readerHolds) this.promptSeek.readerMoved();
+ }
+ /** A wheel or key the reader turned up while the chat can scroll up leaves the tail. */
+ private readerLeaves() {
+  if (this.chatScroll.scrollTop > 0) this.promptSeek.readerMoved();
  }
  /** Draws the window down to row `id` when it is above it, glides it to the top of the view with
   *  the up arrow's margin, and outlines it for a moment (.found). */
@@ -1713,13 +1728,22 @@ class Detail {
   this.chatScroll.onscroll = () => { if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
   // The reader's own wheel or drag ends a glide still running, rather than fighting it. A wheel up
   // at the top asks for earlier messages again (a page that left the top in view reveals only).
+  // A pointer held down, a wheel or a key up are the reader's own scroll (followReader).
   this.chatScroll.onpointerdown = () => {
+   if (!this.readerHolds) {
+    this.readerHolds = true;
+    const up = () => { this.readerHolds = false; window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+    window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+   }
    if (!this.chatGlide) return;
    this.stopChatGlide(); this.followReader(); this.updateChatJump();
   };
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
-   if (e.deltaY < 0) this.checkTop(true);
+   if (e.deltaY < 0) { this.readerLeaves(); this.checkTop(true); }
+  };
+  this.chatScroll.onkeydown = (e: KeyboardEvent) => {
+   if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) this.readerLeaves();
   };
   this.chatResize = new ResizeObserver(() => this.followChat());
   this.chatResize.observe(this.transcript); this.chatResize.observe(this.chatScroll);
@@ -1788,8 +1812,11 @@ class Detail {
   if (this.topicsCapable && this.mode !== "topics") void Desk.topicsRefresh(this.token).catch(() => undefined);
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
- // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page lands.
+ // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
+ // lands. A read that supersedes one still out carrying one (Open's over a pending Refresh)
+ // carries it on, so only that same refusal goes once a page lands.
  async refreshChat(generation: number, refusal: AnswerProblem | null = null) {
+  if (refusal) this.readRefusal = refusal; else refusal = this.readRefusal;
   const epoch = this.chatEpoch, poll = ++this.chatPoll;
   if (this.chatRestart) this.newestPoll = poll;
   this.chatReading = poll;
@@ -1858,6 +1885,8 @@ class Detail {
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
    if (this.chatReading === poll) this.chatReading = null;
+   // The chat's current read settled: what it carried is done (landed) or kept shown (failed).
+   if (poll === this.chatPoll) this.readRefusal = null;
    // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
    if (!this.disposed && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) this.promptSeek.readSettled();
    if (!this.disposed && !this.guestPaused && this.mode === "chat" && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, earlierReplied, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, shortAge, subtitle, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
@@ -540,4 +540,28 @@ test("many entries sharing one drawn turn are linked once each, not once per sha
     Set.prototype.has = has;
   }
   expect(lookups).toBeLessThan(20 * copies.length);
+});
+
+test("Open's word on earlier sends: the latest completion of the same agent's earlier prompts with the same words, back to one that completed by the send", () => {
+  const opened = entry({ id: "o", text: "Say Done.", created_unix_ms: 10_000, state: "replied", replied_unix_ms: 40_000 });
+  const twin = entry({ id: "t", text: "Say  Done. ", created_unix_ms: 9_000, state: "replied", replied_unix_ms: 20_000 });
+  // Typed in the terminal (it counts); on another agent or with other words (they don't).
+  const typedTwin = entry({ id: "tt", via: "terminal", text: "Say Done.", created_unix_ms: 8_000, state: "replied", replied_unix_ms: 25_000 });
+  const elsewhere = entry({ id: "e", terminal_id: "t2", pane_id: "w1:p2", text: "Say Done.", created_unix_ms: 9_500, state: "replied", replied_unix_ms: 30_000 });
+  const other = entry({ id: "x", text: "lint", created_unix_ms: 9_800, state: "replied", replied_unix_ms: 35_000 });
+  // Completed before the send: older prompts of the agent completed before it too.
+  const bound = entry({ id: "b", text: "build", created_unix_ms: 5_000, state: "replied", replied_unix_ms: 7_000 });
+  const ancient = entry({ id: "a", text: "Say Done.", created_unix_ms: 1_000, state: "stopped" });
+  const later = entry({ id: "l", text: "Say Done.", created_unix_ms: 11_000, state: "replied", replied_unix_ms: 60_000 });
+  const log = (rows: PromptLogListEntry[], older = "") => batch(local, rows, { older });
+  expect(earlierReplied(log([later, opened, other, elsewhere, twin, typedTwin, bound, ancient], "more"), opened)).toBe(25_000);
+  expect(earlierReplied(log([opened, bound, ancient]), opened)).toBe(0);
+  // An earlier twin with no completion (queued, working, stopped, gone) leaves nothing outlined.
+  expect(earlierReplied(log([opened, entry({ id: "s", text: "Say Done.", created_unix_ms: 9_000, state: "stopped" }), bound], "more"), opened)).toBeNull();
+  // A terminal prompt herdr has not resolved may have the words.
+  expect(earlierReplied(log([opened, entry({ id: "u", via: "terminal", text: undefined, created_unix_ms: 9_000, state: "replied", replied_unix_ms: 21_000 }), bound]), opened)).toBe(21_000);
+  // The log as read may not hold every earlier send: no row completed by the send, more to read.
+  expect(earlierReplied(log([opened, twin], "more"), opened)).toBeNull();
+  expect(earlierReplied(log([opened, twin]), opened)).toBe(20_000);
+  expect(earlierReplied(undefined, opened)).toBeNull();
 });

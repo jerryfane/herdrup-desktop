@@ -47,11 +47,18 @@ const BOUNDS = Symbol("outline bounds");
  *  which herdr logs on detecting it with no tie to one transcript turn, and an interrupted
  *  (stopped) or gone one, whose turn has no recorded end, are not outlined either. Each opens the
  *  chat at its tail, searching nothing. */
-export function outlineTarget(prompt: LoggedPrompt): OutlineTarget | null {
-  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply) return null;
-  const bounds = promptBounds(prompt);
+export function outlineTarget(prompt: OpenedPrompt): OutlineTarget | null {
+  if (prompt.via !== "chat" || prompt.state !== "replied" || prompt.replied_unix_ms === undefined || !prompt.reply || prompt.earlierReplied === null) return null;
+  const bounds = promptBounds(prompt, prompt.earlierReplied);
   return bounds.text ? { [BOUNDS]: bounds } : null;
 }
+
+/** How far a turn's final reply may be stamped after its prompt's recorded completion and still
+ *  be its (promptSpot). Both stamps come from the herdr host (the transcript's stamp from the
+ *  agent it runs, replied_unix_ms from herdr as it sees the turn end), so no desktop clock is
+ *  involved; herdr records the completion once the final reply is written, so this covers only
+ *  the transcript stamping that reply a moment after herdr saw the turn end. */
+export const REPLY_STAMP_SLACK_MS = 2_000;
 
 /** Whether a turn's last loaded reply is the turn's final message with herdr's reply preview
  *  `preview` (PromptLogListEntry.reply, never empty here): an earlier reply of the turn is not
@@ -70,6 +77,12 @@ export type PromptSpot = { kind: "found"; id: string } | { kind: "older" } | { k
  *  it by: its state, its recorded completion (a finished prompt's turn started by it) and herdr's
  *  preview of its turn's reply. */
 export type LoggedPrompt = Pick<PromptLogListEntry, "text" | "text_truncated" | "created_unix_ms" | "via" | "author" | "state" | "replied_unix_ms" | "reply">;
+/** A logged prompt as Open hands it, with what the prompt log tells of the same agent's earlier
+ *  logged prompts that could have the same words (promptLogModel earlierReplied): the latest
+ *  completion recorded among them (0 with none), or null where the log as read may not hold them
+ *  all, or one of them has no completion recorded. A turn whose final reply was stamped by then
+ *  is one of theirs, never this prompt's (promptSpot). */
+export type OpenedPrompt = LoggedPrompt & { earlierReplied: number | null };
 
 /** The turns the chat draws that could be a logged prompt's, by the id of the entry that starts
  *  each, for marking its reply read unasked. The transcript carries no prompt log id, and the log
@@ -90,7 +103,7 @@ export function drawnTurns(entries: readonly Entry[], prompt: LoggedPrompt, draw
   const preview = prompt.reply ?? "";
   if (!preview) return [];
   return turnsOf(entries, promptBounds(prompt)).turns
-    .filter(({ last }) => endsWithReply(last, preview) && drawn.has(last.id))
+    .filter(({ last }) => !!last && drawn.has(last.id) && endsWithReply(last, preview))
     .map(({ start }) => start.id);
 }
 
@@ -152,14 +165,24 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Whether two logged prompts may have the same words, as Open's match compares them (couldBe):
+ *  equal once whitespace runs are collapsed, one starting with the other where herdr truncated
+ *  it, or either not logged with its text yet (a terminal prompt herdr has not resolved). */
+export function maySayTheSame(a: Pick<LoggedPrompt, "text" | "text_truncated">, b: Pick<LoggedPrompt, "text" | "text_truncated">): boolean {
+  if (a.text === undefined || b.text === undefined) return true;
+  const x = collapse(a.text), y = collapse(b.text);
+  return x === y || (!!a.text_truncated && y.startsWith(x)) || (!!b.text_truncated && x.startsWith(y));
+}
+
 /** A logged prompt's matching inputs, prepared once per lookup: its creation, the earliest stamp
  *  its user entry may have (earliestTurnStart), the latest (its recorded completion, once
  *  finished), its text with whitespace runs collapsed ("" when none is logged yet), the author
  *  it can't be, and herdr's preview of its turn's reply ("" with none). */
-interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; other: string; reply: string }
+interface PromptBounds { created: number; from: number; completed: number; text: string; truncated: boolean; other: string; reply: string; earlierReplied: number }
 
-function promptBounds(prompt: LoggedPrompt): PromptBounds {
-  return {
+/** `earlierReplied`: OpenedPrompt's, for Open; auto-read weighs alike entries itself (0). */
+function promptBounds(prompt: LoggedPrompt, earlierReplied = 0): PromptBounds {
+  return { earlierReplied,
     created: prompt.created_unix_ms, from: earliestTurnStart(prompt), completed: prompt.replied_unix_ms ?? Infinity,
     text: collapse(prompt.text ?? ""), truncated: !!prompt.text_truncated,
     other: prompt.author === "guest" ? "owner" : "guest", reply: prompt.reply ?? "",
@@ -187,8 +210,11 @@ function couldBe(bounds: PromptBounds, entry: Entry): boolean {
  *  while the agent worked: the earlier lands inside the later one's window, and a transcript
  *  lagging the log may hold the earlier alone), is never taken by position or by being the only
  *  one (owner 2026-12-02: never a wrong outline), only by the reply: the one turn whose last
- *  loaded reply, final, has the prompt's reply preview, and no other's has ("found"); else
- *  "unsure" (a progress row last, another reply, or two alike). Unstamped entries
+ *  loaded reply, final, has the prompt's reply preview and was stamped after every earlier
+ *  logged send with the same words had completed (OpenedPrompt.earlierReplied: a reply stamped
+ *  by then is one of theirs, as when a rewound branch drops this prompt's turn and keeps an
+ *  earlier twin's) and by the prompt's own completion (REPLY_STAMP_SLACK_MS), and no other's is
+ *  ("found"); else "unsure" (a progress row last, another reply, two alike). Unstamped entries
  *  (ts_ms 0) are never it. `hasOlder`: history older than the entries exists, loadable or not.
  *  Anything but an outlineTarget (a logged prompt passed as one) is found nowhere. */
 export function promptSpot(entries: readonly Entry[], target: OutlineTarget, hasOlder: boolean): PromptSpot {
@@ -197,7 +223,7 @@ export function promptSpot(entries: readonly Entry[], target: OutlineTarget, has
   const { turns, oldest } = turnsOf(entries, bounds);
   if (hasOlder && oldest > bounds.from) return { kind: "older" };
   if (!turns.length) return { kind: "absent" };
-  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply));
+  const told = turns.filter(({ last }) => endsWithReply(last, bounds.reply) && last.ts_ms > bounds.earlierReplied && last.ts_ms <= bounds.completed + REPLY_STAMP_SLACK_MS);
   return told.length === 1 ? { kind: "found", id: told[0]!.start.id } : { kind: "unsure" };
 }
 
@@ -223,8 +249,6 @@ export interface PromptChat {
   loadOlder(): Promise<OlderPage>;
   /** The chat a search began on is gone (closed, another surface, Terminal or Topics, Find). */
   stale(): boolean;
-  /** The chat still follows its tail. */
-  following(): boolean;
   /** Whether a chat read is out (the first after the chat as last read was restored at once, a
    *  poll, Refresh): it may bring entries the loaded ones lack. Its settling is readSettled. */
   reading(): boolean;
@@ -254,7 +278,8 @@ export interface PromptChat {
  *  a timer: it starts one read when none started since the press, and waits for the reads
  *  started since however long they run; every one settling without landing leaves it at the
  *  tail. The reader
- *  leaving the tail while it waits ends it (readerMoved). It then loads older pages until the
+ *  scrolling away from the tail while it waits ends it (readerMoved, the reader's own input
+ *  alone: a page loaded, by it or before, moves no reader). It then loads older pages until the
  *  loaded history reaches back to the send: within `pages` older reads, else it shows the tail,
  *  as it does when a page fails, and outlines nothing, as a match whose range was not wholly
  *  searched may be a repeat. Its own paging moving the view off the tail is no reader leaving. A
@@ -272,17 +297,18 @@ export class PromptSeeker {
   private atTail = false;
   constructor(private readonly pages: number) {}
 
-  async seek(chat: PromptChat, prompt: LoggedPrompt): Promise<void> {
+  /** `pressed`: the number of the newest chat read started before Open was pressed
+   *  (PromptChat.readStarted, by default now); a page opened by the press passes 0, so its first
+   *  read serves the search. */
+  async seek(chat: PromptChat, prompt: OpenedPrompt, pressed = chat.readStarted()): Promise<void> {
     this.cancel();
     const search = this.search;
-    try { await this.find(search, chat, prompt); }
+    try { await this.find(search, chat, prompt, pressed); }
     finally { if (search === this.search) this.atTail = false; }
   }
 
-  private async find(search: number, chat: PromptChat, prompt: LoggedPrompt): Promise<void> {
+  private async find(search: number, chat: PromptChat, prompt: OpenedPrompt, pressed: number): Promise<void> {
     const ended = () => search !== this.search || chat.stale();
-    // Reads numbered up to this one started before the press.
-    const pressed = chat.readStarted();
     await chat.prepare();
     const target = outlineTarget(prompt);
     if (!target) { if (!ended()) chat.showTail(); return; }
@@ -290,7 +316,7 @@ export class PromptSeeker {
     let pages = 0, waiting = false, asked = false, read: readonly Entry[] | null | undefined, older = false, spot: PromptSpot = { kind: "absent" };
     const tail = () => { if (!waiting) chat.showTail(); };
     for (;;) {
-      if (ended() || (waiting && !chat.following())) return;
+      if (ended()) return;
       const entries = chat.entries(), hasOlder = chat.hasOlder();
       // No read started since the press has landed: the loaded transcript may lag the log.
       if (chat.readLanded() <= pressed) {

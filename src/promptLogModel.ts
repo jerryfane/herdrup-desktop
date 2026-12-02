@@ -2,7 +2,7 @@
 // PromptLogBoard (HerdrKit/PromptLog.swift) and PromptLogStore (App/PromptLogView.swift) sort them.
 // No DOM here: promptLog.ts draws it.
 import { initial, nameFace, shownName } from "./agentPresentation";
-import { earliestTurnStart } from "./chatJumpMine";
+import { earliestTurnStart, maySayTheSame } from "./chatJumpMine";
 import { errorText } from "./errors";
 import type { PromptLogListEntry, PromptLogPage } from "./mygo";
 
@@ -356,6 +356,31 @@ export function markTargets(items: readonly PromptLogItem[], all: boolean): Prom
   const byMachine = new Map<string, string[]>();
   for (const { machine, entry } of items) byMachine.set(machine.alias, [...(byMachine.get(machine.alias) ?? []), entry.id]);
   return Array.from(byMachine, ([alias, ids]) => ({ alias, ids, all }));
+}
+
+/** What Open hands for entry (chatJumpMine OpenedPrompt.earlierReplied), from its machine's log
+ *  as read (batch): the latest completion recorded for the same agent's (same terminal, else
+ *  pane) earlier logged prompts that may have its words (maySayTheSame), of any origin, 0 with
+ *  none; null where one of them has no completion recorded (queued, working, stopped, gone: its
+ *  turn has no known end), or the log as read may not hold them all. An agent works its prompts
+ *  in the order they come, so one of its prompts that completed by entry's send bounds the
+ *  search: every prompt sent before that one completed before it too, and the log, read from its
+ *  newest, holds every row after it. Without such a row the log must be read to its oldest
+ *  (batch.older ""). Prompts sent in the same millisecond as entry count as earlier. */
+export function earlierReplied(batch: PromptLogBatch | undefined, entry: PromptLogListEntry): number | null {
+  if (!batch) return null;
+  const earlier = batch.entries.filter(row => row.id !== entry.id && row.created_unix_ms <= entry.created_unix_ms
+    && (entry.terminal_id ? row.terminal_id === entry.terminal_id : row.pane_id === entry.pane_id));
+  let bound = -Infinity;
+  for (const row of earlier) if (row.replied_unix_ms !== undefined && row.replied_unix_ms <= entry.created_unix_ms) bound = Math.max(bound, row.created_unix_ms);
+  if (bound === -Infinity && batch.older !== "") return null;
+  let latest = 0;
+  for (const row of earlier) {
+    if (row.created_unix_ms <= bound || !maySayTheSame(row, entry)) continue;
+    if (row.replied_unix_ms === undefined) return null;
+    latest = Math.max(latest, row.replied_unix_ms);
+  }
+  return latest;
 }
 
 /** An agent's chat page: its pane on a board (session "" or "default" for the default one). */

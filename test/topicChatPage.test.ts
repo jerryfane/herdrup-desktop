@@ -497,6 +497,101 @@ test("an older page that expires while Refresh reads leaves Refresh to drop the 
  expect([reviewed(), withClass(inboxTranscript(), "chat-question-terminal").length, withClass(inboxTranscript(), "ask-form-submit").length]).toEqual(["Ledger", 0, 1]);
 });
 
+/** A prompt history row sent from the app that replied (chatJumpMine OpenedPrompt), sent a
+ *  second before `now`, no earlier send with its words. */
+function repliedRow(text: string, replyText: string, now: number) {
+ return { text, created_unix_ms: now - 1_000, via: "chat", author: "owner", state: "replied", replied_unix_ms: now, reply: replyText, earlierReplied: 0 } as const;
+}
+/** Lays out every row drawn from now on: row u1 at 1200 px in the chat's 3000 px of content, the
+ *  rest at its top, in a 600 px view, scrolled to the end. Open's outline glides u1 to 1188 (the
+ *  up arrow's 12 px margin); the tail is 2400. Returns the undo. */
+function layOutDrawn(): () => void {
+ const scroll = doc.body.all().find(n => n.className === "chat-scroll")!;
+ scroll.scrollHeight = 3000; scroll.clientHeight = 600; scroll.scrollTop = 2400;
+ const rect = FakeElement.prototype.getBoundingClientRect;
+ FakeElement.prototype.getBoundingClientRect = function (this: FakeElement) {
+  const top = this.dataset.id === "u1" ? 1200 - scroll.scrollTop : 0;
+  return { left: 0, top, right: 100, bottom: top + 100, width: 100, height: 100 };
+ };
+ return () => { FakeElement.prototype.getBoundingClientRect = rect; };
+}
+const chatScrollTop = () => doc.body.all().find(n => n.className === "chat-scroll")!.scrollTop;
+
+// #792: Open pressed while a Refresh over herdr's ask_form_moved refusal is out supersedes
+// Refresh's read. The refusal reset rides on Open's read: the form gets Submit back and keeps its
+// unsent answer.
+test("Open over a pending Refresh still drops the question's terminal-only refusal", async () => {
+ const now = Date.now(), held = Promise.withResolvers<void>();
+ const live = askPage({ session_id: "s792-refresh", entries: [ownerPrompt("u1", "Name it"), reply("r1", "Named.")] });
+ let hold = false;
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async () => { if (hold) { hold = false; await held.promise; } return live; }, { askForm: true });
+ answers["Desk.ChatAnswerForm"] = () => ({ code: "ask_form_moved", message: "the form changed" });
+ answerAsk("Ledger");
+ withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ await settle();
+ expect(withClass(inboxTranscript(), "chat-question-terminal").length).toBe(1);
+ hold = true;
+ refreshButton().click();
+ await settle();
+ await page.selectInteraction(target, undefined, false, repliedRow("Name it", "Named.", now));
+ await settle();
+ const form = () => [reviewed(), withClass(inboxTranscript(), "chat-question-terminal").length, withClass(inboxTranscript(), "ask-form-submit").length];
+ expect(form()).toEqual(["Ledger", 0, 1]);
+ held.resolve();
+ await settle();
+ expect(form()).toEqual(["Ledger", 0, 1]);
+});
+
+// #792: a cold Open (the agent's page opened by the press) is served by the page's own first
+// read: one newest-page request, and the prompt outlined from it.
+test("a cold Open reads the newest page once and outlines the prompt from it", async () => {
+ const now = Date.now(), first = Promise.withResolvers<void>();
+ const live = topicPage({ session_id: "s792-cold", entries: [ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")] });
+ await openPage("chat", topicPage(), () => live, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ page.closeInteraction();
+ emit("state:changed", { phase: "idle" });
+ answers["Desk.ChatTranscript"] = async () => { await first.promise; return live; };
+ calls = [];
+ await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+ const undo = layOutDrawn();
+ try {
+  first.resolve();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatTranscript")).toHaveLength(1);
+  expect(chatScrollTop()).toBe(1188);
+ } finally { undo(); }
+});
+
+// #792: an automatic older page already being read when Open waits at the tail lands first and
+// takes the view off the tail; no reader moved it, so Open's fresh read still outlines the prompt.
+test("an older page landing while Open waits does not end it", async () => {
+ const now = Date.now(), older = Promise.withResolvers<string>(), newest = Promise.withResolvers<void>();
+ let entries: unknown[] = [ownerPrompt("u0", "lint", { ts_ms: now - 60_000 }), reply("r0", "ok")], held = false;
+ const reads: string[] = [];
+ emit("state:changed", { phase: "idle" });
+ await openPage("chat", topicPage(), async (_token: unknown, after: unknown, before: unknown) => {
+  reads.push(`${after}|${before}`);
+  if (before) return older.promise;
+  if (held) await newest.promise;
+  return topicPage({ session_id: "s792-older", before: "b1", entries });
+ }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+ expect(reads.at(-1)).toBe("|b1");
+ held = true;
+ entries = [...entries, ownerPrompt("u1", "Ship it"), reply("r1", "Shipped.")];
+ await page.selectInteraction(target, undefined, false, repliedRow("Ship it", "Shipped.", now));
+ await settle();
+ const undo = layOutDrawn();
+ try {
+  older.resolve(topicPage({ session_id: "s792-older", before: "", entries: [ownerPrompt("o0", "older", { ts_ms: now - 120_000 }), { ...reply("o1", "fine"), ts_ms: now - 110_000 }] }));
+  await settle();
+  expect(chatScrollTop()).not.toBe(1188);
+  newest.resolve();
+  await settle();
+  expect(chatScrollTop()).toBe(1188);
+ } finally { undo(); }
+});
+
 test("the Inbox whose cursor herdr expired keeps an unsent answer to the question still pending", async () => {
  const session = { session_id: "s565-expired" };
  await openPage("chat", topicPage(), askPage(session), { askForm: true });

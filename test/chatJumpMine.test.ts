@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type PromptChat } from "../src/chatJumpMine";
+import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, REPLY_STAMP_SLACK_MS, replyPreview, type LoggedPrompt, type OlderPage, type OpenedPrompt, type PromptChat } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -28,14 +28,14 @@ test("each tap goes to the next prompt above the view and stops at the first", (
 const T = 1_700_000_000_000;
 const said = (id: string, ts_ms: number, text: string, kind = "user", extra: Record<string, unknown> = {}): Entry => ({ kind, id, ts_ms, text, ...extra });
 // A prompt sent from the app that replied: its completion, by default hours after any turn here,
-// and herdr's preview of its turn's reply, "done" by default.
-const logged = (text: string | undefined, extra: Partial<LoggedPrompt> = {}): LoggedPrompt =>
-  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, reply: "done", ...extra });
-const typed = (text: string | undefined, extra: Partial<LoggedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
+// herdr's preview of its turn's reply, "done" by default, and no earlier send with its words.
+const logged = (text: string | undefined, extra: Partial<OpenedPrompt> = {}): OpenedPrompt =>
+  ({ text, created_unix_ms: T, via: "chat", author: "owner", state: "replied", replied_unix_ms: T + 4 * 3_600_000, reply: "done", earlierReplied: 0, ...extra });
+const typed = (text: string | undefined, extra: Partial<OpenedPrompt> = {}) => logged(text, { via: "terminal", ...extra });
 /** Sent from the app, no completion recorded yet. */
 const open = (text: string, state: "queued" | "working") => logged(text, { state, replied_unix_ms: undefined });
 /** promptSpot on the target Open outlines the prompt at. */
-const spot = (entries: readonly Entry[], prompt: LoggedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
+const spot = (entries: readonly Entry[], prompt: OpenedPrompt, hasOlder: boolean) => promptSpot(entries, outlineTarget(prompt)!, hasOlder);
 
 test("Open outlines only a prompt sent from the app that replied with its completion and reply preview recorded", () => {
   const replied = { state: "replied", replied_unix_ms: T + 60_000 } as const;
@@ -150,7 +150,7 @@ test("two identical queued sends outline the requested one only when its reply p
 
 test("Open on the later of two identical queued sends outlines it by its reply, else leaves the tail", async () => {
   const seeker = new PromptSeeker(10);
-  const cases: [LoggedPrompt, string[], number][] = [[secondSend("Deployed to prod."), ["b"], 0], [secondSend(), [], 1], [secondSend("Deployed."), [], 1]];
+  const cases: [OpenedPrompt, string[], number][] = [[secondSend("Deployed to prod."), ["b"], 0], [secondSend(), [], 1], [secondSend("Deployed."), [], 1]];
   for (const [prompt, shown, tails] of cases) {
     const chat = new FakeChat(queuedTwice);
     await seeker.seek(chat, prompt);
@@ -264,6 +264,7 @@ class FakeChat implements PromptChat {
   tails = 0;
   loads = 0;
   older = false;
+  /** Detail's chatFollowing: paging flips it, the reader's scroll aside; Open never reads it. */
   follows = true;
   gone = false;
   /** Whether a chat read is out (PromptChat.reading). */
@@ -396,10 +397,68 @@ test("a prompt sought at the tail stops being sought once the reader scrolls awa
   const chat = lagging([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
   const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
   await looked;
-  chat.follows = false;
-  chat.loaded = [...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")];
+  seeker.readerMoved();
+  chat.land([...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")]);
   seeker.readSettled(); await seeking;
   expect(chat.shown).toEqual([]);
+});
+
+test("an older page already loading when Open waits, landing first, does not end it: the fresh read outlines the prompt", async () => {
+  const seeker = new PromptSeeker(10);
+  const chat = lagging([said("prev", T - 5_000, "x"), said("r", T + 5_000, "done", "reply")]);
+  const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"));
+  await looked;
+  // The automatic older page lands: the view no longer follows the tail, no reader moved it.
+  chat.follows = false;
+  chat.loaded = [said("old", T - 50_000, "lint"), said("or", T - 40_000, "ok", "reply"), ...chat.loaded!];
+  const relooked = chat.looked(); seeker.readSettled(); await relooked;
+  chat.land([...chat.loaded!, said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")]);
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.tails]).toEqual([["q"], 1]);
+});
+
+test("a cold Open is served by the opened page's first read: no second read is asked", async () => {
+  const seeker = new PromptSeeker(10);
+  // The page opened by the press: its first read (1) is out, the chat not drawn yet.
+  const chat = new FakeChat(null);
+  chat.started = 1; chat.reads = true; chat.autoLand = false;
+  const looked = chat.looked(), seeking = seeker.seek(chat, logged("next"), 0);
+  await looked;
+  chat.land([said("q", T + 10_000, "next"), said("qr", T + 12_000, "done", "reply")]);
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.asks]).toEqual([["q"], 0]);
+});
+
+// Two "Say Done." sends queued while the agent worked, both answered "Done.": the earlier
+// completed at T + 20_000, the one opened (sent at T) at T + 40_000.
+const twin = (extra: Partial<OpenedPrompt> = {}) => logged("Say Done.", { reply: "Done.", replied_unix_ms: T + 40_000, earlierReplied: T + 20_000, ...extra });
+const previous = [said("previous", T + 2_000, "Say Done."), said("pr", T + 19_000, "Done.", "reply")];
+
+test("a rewound branch that keeps only the earlier identical send's turn outlines nothing", async () => {
+  const seeker = new PromptSeeker(10);
+  // Rewound after the first reply onto another branch: herdr serves that branch alone (the old
+  // cursor expired), its newest page without the opened prompt's turn.
+  const branch = [...previous, said("b", T + 60_000, "try another way"), said("br", T + 70_000, "Done.", "reply")];
+  const chat = lagging([said("r", T - 5_000, "done", "reply")]);
+  const looked = chat.looked(), seeking = seeker.seek(chat, twin());
+  await looked;
+  chat.land(branch);
+  seeker.readSettled(); await seeking;
+  expect([chat.shown, chat.tails]).toEqual([[], 1]);
+  // Without the log's word on earlier sends, even the opened prompt's own turn is not outlined.
+  expect(outlineTarget(twin({ earlierReplied: null }))).toBeNull();
+});
+
+test("identical twins both loaded: the later is outlined only by a final reply after the earlier completed and by its own completion", () => {
+  const wanted = [said("w", T + 21_000, "Say Done."), said("wr", T + 39_000, "Done.", "reply")];
+  expect(spot([...previous, ...wanted], twin(), false)).toEqual({ kind: "found", id: "w" });
+  // Its reply stamped past its completion and the slack: nothing is its.
+  const late = [said("w", T + 21_000, "Say Done."), said("wr", T + 40_000 + REPLY_STAMP_SLACK_MS + 1, "Done.", "reply")];
+  expect(spot([...previous, ...late], twin(), false)).toEqual({ kind: "unsure" });
+  expect(spot([said("w", T + 21_000, "Say Done."), said("wr", T + 40_000 + REPLY_STAMP_SLACK_MS, "Done.", "reply")], twin(), false)).toEqual({ kind: "found", id: "w" });
+  // The earlier's reply stamped after its own recorded completion: both pass, neither is told.
+  const jittered = [said("previous", T + 2_000, "Say Done."), said("pr", T + 20_001, "Done.", "reply")];
+  expect(spot([...jittered, ...wanted], twin(), false)).toEqual({ kind: "unsure" });
 });
 
 test("a later Open ends an earlier one still loading an older page", async () => {
@@ -582,7 +641,7 @@ test("the reader leaving the tail while Open waits ends it, even back at the tai
   const chat = lagging([said("r", T - 5_000, "done", "reply")]);
   const looked = chat.looked(), seeking = seeker.seek(chat, finished);
   await looked;
-  chat.follows = false;
+  seeker.readerMoved();
   chat.land([...chat.loaded!, said("q", T + 1_000, "next"), said("qr", T + 2_000, "done", "reply")]);
   seeker.readSettled(); await seeking;
   expect([chat.shown, chat.tails]).toEqual([[], 1]);
@@ -616,6 +675,15 @@ const done = (text: string | undefined, reply: string | undefined, extra: Partia
 const drawnOf = (entries: readonly Entry[]) =>
   new Set(groupTranscript([...entries], null).flatMap(row => row.kind === "entry" ? [row.id] : []));
 const shown = (entries: readonly Entry[], prompt: LoggedPrompt, drawn = drawnOf(entries)) => drawnTurns(entries, prompt, drawn).length > 0;
+
+test("auto-read reads no reply outside the drawn window: drawn membership is checked before its preview", () => {
+  let reads = 0;
+  const offscreen = { kind: "reply", id: "r", ts_ms: T + 1_000, get text() { reads++; return "done"; } } as Entry;
+  const entries = [said("u", T + 500, "hi"), offscreen];
+  expect(drawnTurns(entries, logged("hi"), new Set(["u"]))).toEqual([]);
+  expect(reads).toBe(0);
+  expect(drawnTurns(entries, logged("hi"), new Set(["u", "r"]))).toEqual(["u"]);
+});
 
 test("a loaded reply above the drawn window shows once the window reveals it", () => {
   const entries = [said("it", T + 2_000, "run the tests"), said("r", T + 30_000, "All green.", "reply"), said("next", T + 90_000, "now lint")];
