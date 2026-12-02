@@ -5,6 +5,7 @@ import { openMenu, type MenuEntry, type MenuHandle } from "./menu";
 import { COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
+import { motionMode, motionSeconds } from "./motion";
 
 // AdaptiveComposer's editor stays in its card. The same textarea, selection,
 // undo stack and send action remain mounted while the handle changes its height.
@@ -76,6 +77,7 @@ export class ComposerEditor {
   private maximum = 24;
   private available = 0;
   private drag: { y: number; height: number; open: boolean; time: number; lastY: number; velocity: number } | null = null;
+  private snapTimer: ReturnType<typeof setTimeout> | undefined;
   constructor(private readonly card: HTMLElement, private readonly input: HTMLTextAreaElement, private readonly layout: () => void) {
     this.handle.type = "button";
     this.handle.className = "composer-expand-handle";
@@ -87,6 +89,7 @@ export class ComposerEditor {
       if (e.button !== 0) return;
       e.preventDefault();
       this.handle.setPointerCapture(e.pointerId);
+      this.setDragging(true);
       this.drag = { y: e.clientY, height: this.height ?? this.natural, open: this.height !== null, time: e.timeStamp, lastY: e.clientY, velocity: 0 };
     };
     this.handle.onpointermove = e => {
@@ -104,27 +107,56 @@ export class ComposerEditor {
       const drag = this.drag;
       if (!drag) return;
       this.drag = null;
+      this.setDragging(false);
       const delta = e.clientY - drag.y;
       const open = Math.abs(delta) <= 3 ? !drag.open : drag.height - delta - drag.velocity * 150 > (this.natural + this.maximum) / 2;
       this.height = open ? this.maximum : null;
+      this.startSnap();
       this.layout();
     };
     this.handle.onpointercancel = () => {
       if (!this.drag) return;
       this.height = this.drag.open ? this.maximum : null;
-      this.drag = null; this.layout();
+      this.drag = null;
+      this.setDragging(false);
+      this.startSnap();
+      this.layout();
     };
     this.handle.onclick = e => {
       // Pointer gestures are handled above; keyboard/assistive activation has detail 0.
       if (e.detail !== 0) return;
       this.height = this.height === null ? this.maximum : null;
+      this.startSnap();
       this.layout();
     };
+  }
+  private setDragging(dragging: boolean) {
+    this.card.dataset.dragging = dragging ? "true" : "false";
+    this.card.classList.toggle("editor-dragging", dragging);
+    if (dragging) this.clearSnap();
+  }
+  private startSnap() {
+    clearTimeout(this.snapTimer);
+    this.snapTimer = undefined;
+    const ms = motionMode() === "still" ? 0 : Math.round(motionSeconds("grow") * 1000);
+    if (ms <= 0) { this.clearSnap(); return; }
+    this.card.dataset.snapping = "true";
+    this.card.classList.toggle("editor-snapping", true);
+    this.snapTimer = setTimeout(() => this.clearSnap(), ms + 80);
+  }
+  private clearSnap() {
+    clearTimeout(this.snapTimer);
+    this.snapTimer = undefined;
+    this.card.dataset.snapping = "false";
+    this.card.classList.toggle("editor-snapping", false);
   }
   get open() { return this.height !== null; }
   update(lines: number, room: number, lineHeight = 24): number {
     this.natural = Math.min(lines, 5) * lineHeight;
-    if (!this.input.value.trim()) this.height = null;
+    if (!this.input.value.trim()) {
+      if (this.height !== null && !this.drag) this.startSnap();
+      this.height = null;
+    }
     if (!this.open && !this.drag) {
       const growth = Math.max(0, this.card.offsetHeight - 56 - (this.handle.hidden ? 0 : 9));
       this.available = Math.max(0, room - growth);
@@ -141,9 +173,9 @@ export class ComposerEditor {
   }
   collapse() {
     if (this.height === null) return;
-    this.height = null; this.drag = null; this.layout();
+    this.height = null; this.drag = null; this.setDragging(false); this.startSnap(); this.layout();
   }
-  dispose() { editors.delete(this); this.handle.remove(); }
+  dispose() { this.clearSnap(); editors.delete(this); this.handle.remove(); }
 }
 
 export function composerGlyph(name: string, size: number): HTMLElement {

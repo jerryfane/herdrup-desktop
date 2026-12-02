@@ -269,6 +269,27 @@ watchAppUpdate(s => { appUpdateWaiting = appUpdateNewer(s); setTabBadge(); });
 // The unread badges' fill: native's Color(uiColor: .systemRed) in its dark scheme. It is a
 // system colour, not a herdrup design token, so it is set here (owner, 2026-11-03: red, as native).
 document.documentElement.style.setProperty("--system-red", "#ff453a");
+let lastGramUnread = 0;
+let lastAppUpdateWaiting = false;
+function animateBadgeChange(badge: HTMLElement, kind: "pop" | "pulse") {
+  const mode = motionMode();
+  if (mode === "still") return;
+  if (mode === "reduced") {
+    if (kind === "pop") badge.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+    return;
+  }
+  if (kind === "pop") {
+    badge.animate?.(
+      [{ transform: "scale(0.5)", opacity: 0 }, { transform: "scale(1.12)", opacity: 1, offset: 0.65 }, { transform: "scale(1)", opacity: 1 }],
+      { duration: Math.round((motionSeconds("pill") || 0.3) * 1000 * 0.7), easing: "ease-out" },
+    );
+  } else {
+    badge.animate?.(
+      [{ transform: "scale(1)" }, { transform: "scale(1.18)", offset: 0.45 }, { transform: "scale(1)" }],
+      { duration: 220, easing: "ease-out" },
+    );
+  }
+}
 /** sidebarTabItem's tabBadge (HerdrApp.swift 2871-2881): the count on the Gram icon's
  *  top-trailing corner, "99+" past 99, hidden at zero; white on system red. */
 function setTabBadge() {
@@ -278,14 +299,21 @@ function setTabBadge() {
     badge.hidden = unread === 0;
     badge.textContent = unread > 99 ? "99+" : String(unread);
     badge.closest(".tab")?.setAttribute("aria-label", unread ? `Gram, ${unread} unread` : "Gram");
+    if (unread > 0) {
+      if (lastGramUnread === 0) animateBadgeChange(badge, "pop");
+      else if (unread > lastGramUnread) animateBadgeChange(badge, "pulse");
+    }
   }
+  lastGramUnread = unread;
   // The same badge on Settings while a newer Herdrup waits (Settings' suggestion of it).
   const settings = document.querySelector<HTMLElement>('#tabbar .tab-badge[data-tab="settings"]');
   if (settings) {
     // Text only while shown: a hidden "1" still joined the tab's text ("Settings1").
     settings.hidden = !appUpdateWaiting; settings.textContent = appUpdateWaiting ? "1" : "";
     settings.closest(".tab")?.setAttribute("aria-label", appUpdateWaiting ? "Settings, update available" : "Settings");
+    if (appUpdateWaiting && !lastAppUpdateWaiting) animateBadgeChange(settings, "pop");
   }
+  lastAppUpdateWaiting = appUpdateWaiting;
 }
 /** The tabs, each an icon over its label (bars.ts tabNode): built and committed at once. */
 function buildTabBar() {
@@ -381,13 +409,27 @@ async function disclosure(key: "idle" | "archived", title: string, count: number
     chev,
   );
   d.addEventListener("click", () => {
-    open[key] = !open[key];
-    disclosureTurned = key;
+    const nextOpen = !open[key];
+    const leaving = nextOpen ? [] : collectDisclosureRows(key);
+    open[key] = nextOpen;
+    disclosureMotion = { key, open: nextOpen, at: performance.now(), leaving };
     void renderRows();
   });
   return d;
 }
-let disclosureTurned: "idle" | "archived" | null = null;
+let disclosureMotion: { key: "idle" | "archived"; open: boolean; at: number; leaving: HTMLElement[] } | null = null;
+function collectDisclosureRows(key: "idle" | "archived"): HTMLElement[] {
+  const trigger = rowsEl.querySelector<HTMLElement>(`.disclosure[data-disclosure="${key}"]`);
+  if (!trigger) return [];
+  const rows: HTMLElement[] = [];
+  for (let n = trigger.nextElementSibling; n instanceof HTMLElement; n = n.nextElementSibling) {
+    if (n.classList.contains("disclosure")) break;
+    if (key === "idle" && !n.classList.contains("row")) break;
+    if (key === "archived" && !n.classList.contains("archived")) break;
+    rows.push(n);
+  }
+  return rows;
+}
 
 /** An open disclosure or folder names the rows it shows (aria-controls): the entries after it,
  *  up to the next disclosure or the next folder's rows. */
@@ -489,7 +531,12 @@ async function renderRows() {
   linkControls(nodes);
   // The focused row is drawn again: its replacement takes the focus back.
   const focused = focusedKey(rowsEl, (n) => n.id ? `#${CSS.escape(n.id)}` : n.dataset.id ? `.row[data-id="${CSS.escape(n.dataset.id)}"]` : undefined);
+  const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
   rowsEl.replaceChildren(...nodes);
+  const toLive = nodes.length > 0 && !nodes[0]!.classList.contains("sk-region");
+  if (fromSkeleton && toLive && motionMode() !== "still") {
+    rowsEl.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
   refreshRowSelection();
   const refocus = focused ? rowsEl.querySelector<HTMLElement>(focused) : null;
   rosterNav.settle(refocus);
@@ -520,14 +567,58 @@ function folderToggled(id: string, isOpen: boolean) {
   const leaving = isOpen ? [] : [...rowsEl.querySelectorAll<HTMLElement>(".row[data-folder-id]")].filter((r) => r.dataset.folderId === id);
   folderMotion = { id, open: isOpen, at: performance.now(), leaving };
 }
-// A disclosure just pressed: its redrawn chevron turns from where the old one stood.
+// A disclosure just pressed: its redrawn chevron turns from where the old one stood,
+// and its rows open/close smoothly inside a clipping box (matching folder motion).
 function turnDisclosure() {
-  const key = disclosureTurned;
-  disclosureTurned = null;
-  const chev = key ? rowsEl.querySelector<HTMLElement>(`.disclosure[data-disclosure="${key}"] .chev`) : null;
-  if (!key || !chev || motionMode() !== "full") return;
-  const [from, to] = open[key] ? [0, 90] : [90, 0];
-  chev.animate([{ transform: `rotate(${from}deg)` }, { transform: `rotate(${to}deg)` }], { duration: SPEC.chevron.duration, easing: SPEC.chevron.ease });
+  const m = disclosureMotion;
+  if (!m) return;
+  disclosureMotion = null;
+  if (performance.now() - m.at > 3000) return;
+  const trigger = rowsEl.querySelector<HTMLElement>(`.disclosure[data-disclosure="${m.key}"]`);
+  const chev = trigger?.querySelector<HTMLElement>(".chev");
+  if (!trigger || !chev) return;
+  const mode = motionMode();
+  if (mode === "still") return;
+  if (mode === "full") {
+    const [from, to] = m.open ? [0, 90] : [90, 0];
+    chev.animate?.([{ transform: `rotate(${from}deg)` }, { transform: `rotate(${to}deg)` }], { duration: SPEC.chevron.duration, easing: SPEC.chevron.ease });
+  }
+  const clip = (rows: HTMLElement[]) => {
+    const box = el("div", "folder-motion");
+    trigger.after(box); box.append(...rows);
+    return { box, height: box.getBoundingClientRect().height };
+  };
+  if (m.open) {
+    const members = collectDisclosureRows(m.key);
+    if (!members.length) return;
+    if (mode === "reduced") {
+      for (const r of members) r.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration });
+      return;
+    }
+    const o = SPEC.folderOpen, { box, height } = clip(members);
+    const motions: Animation[] = [];
+    const boxAnim = box.animate?.([{ height: "0px" }, { height: `${height}px` }], { duration: o.duration, easing: o.ease });
+    if (boxAnim) motions.push(boxAnim);
+    members.forEach((r, i) => {
+      const a = r.animate?.(
+        [{ opacity: 0, transform: `translateY(-${o.rise}px)` }, { opacity: 1, transform: "none" }],
+        { duration: o.duration, easing: o.ease, delay: Math.min(i, o.staggered - 1) * o.stagger, fill: "backwards" },
+      );
+      if (a) motions.push(a);
+    });
+    const unwrap = () => { if (box.isConnected) box.replaceWith(...box.childNodes); };
+    if (motions.length) void Promise.all(motions.map((a) => a.finished)).then(unwrap, unwrap);
+    else unwrap();
+  } else {
+    if (mode === "reduced" || !m.leaving.length) return;
+    for (const r of m.leaving) { for (const k of Object.keys(r.dataset)) delete r.dataset[k]; r.classList.remove("selected"); }
+    const c = SPEC.folderClose, { box, height } = clip(m.leaving);
+    box.inert = true; box.setAttribute("aria-hidden", "true");
+    const remove = () => box.remove();
+    const anim = box.animate?.([{ height: `${height}px`, opacity: 1 }, { height: "0px", opacity: 0 }], { duration: c.duration, easing: c.ease, fill: "forwards" });
+    if (anim) void anim.finished.then(remove, remove);
+    else remove();
+  }
 }
 function applyFolderMotion() {
   const m = folderMotion;

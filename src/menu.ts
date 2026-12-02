@@ -75,18 +75,31 @@ type Box = { left: number; top: number; right: number; bottom: number };
 export function placeFloating(content: HTMLElement, anchor: Box, side: "bottom" | "right", align: "start" | "end", gap: number, top = anchor.top) {
  const box = content.getBoundingClientRect(), pad = tokenPx("--space-stack-small", 6);
  let x: number, y: number;
+ let originX = align === "end" ? "right" : "left";
+ let originY = "top";
  if (side === "bottom") {
   y = anchor.bottom + gap;
-  if (y + box.height > innerHeight - pad && anchor.top - gap - box.height >= pad) y = anchor.top - gap - box.height;
+  if (y + box.height > innerHeight - pad && anchor.top - gap - box.height >= pad) {
+   y = anchor.top - gap - box.height;
+   originY = "bottom";
+  }
   x = align === "end" ? anchor.right - box.width : anchor.left;
-  if (align === "start" && x + box.width > innerWidth - pad) x = anchor.right - box.width;
+  if (align === "start" && x + box.width > innerWidth - pad) {
+   x = anchor.right - box.width;
+   originX = "right";
+  }
  } else {
   x = anchor.right + gap;
-  if (x + box.width > innerWidth - pad) x = anchor.left - gap - box.width;
+  originX = "left";
+  if (x + box.width > innerWidth - pad) {
+   x = anchor.left - gap - box.width;
+   originX = "right";
+  }
   y = top;
  }
  content.style.left = `${Math.max(pad, Math.min(x, innerWidth - box.width - pad))}px`;
  content.style.top = `${Math.max(pad, Math.min(y, innerHeight - box.height - pad))}px`;
+ content.style.transformOrigin = `${originY} ${originX}`;
 }
 
 /** The list keys every floating list shares (Radix RovingFocusGroup + typeahead): ArrowDown/Up

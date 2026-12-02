@@ -56,9 +56,16 @@
   font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
   white-space: nowrap;
   pointer-events: none;
-  animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease);
+  animation: tooltip-in-top var(--motion-quick-duration) var(--motion-quick-ease) both;
 }
+.tooltip[data-side="bottom"] { animation-name: tooltip-in-bottom; }
 .tooltip[hidden] { display: none; }
+@keyframes tooltip-in-top { from { opacity: 0; transform: translateY(4px); } }
+@keyframes tooltip-in-bottom { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .tooltip, .tooltip[data-side="bottom"] { animation: motion-fade 120ms ease-out both; }
+}
+.holds-still .tooltip { animation: none; }
 .tooltip-shortcut {
   padding: 0 var(--space-stack-small);
   border: var(--size-hairline) solid var(--color-hairline);

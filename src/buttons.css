@@ -34,7 +34,8 @@ button {
   opacity: var(--button-opacity-now, 1);
   cursor: pointer;
   transition: background-color var(--motion-quick-duration) var(--motion-quick-ease), border-color var(--motion-quick-duration) var(--motion-quick-ease),
-    color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease);
+    color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease),
+    transform var(--motion-quick-duration) var(--motion-quick-ease);
 }
 /* Secondary. The agent pane, the hosts list, the host password row, Settings' sheets, the update
    card and the agent sheets' Done default to it. */
@@ -190,3 +191,29 @@ dialog .buttons > button:is(:disabled, [aria-disabled="true"]) {
 }
 /* Loading (spinner.ts setBusy): disabled, the spinner before its kept label. */
 button[aria-busy="true"] { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-stack-medium); cursor: progress; }
+
+/* Tactile press detents: subtle 0.97 scale on standard buttons, 0.92 on icon-only controls. */
+button:is(.button-filled, .button-secondary, .button-plain, .button-text, .button-large, .button-compact):active:not(:disabled, [aria-disabled="true"]),
+.chat-question :is(.ask-form-next, .ask-form-submit, .chat-question-option, .chat-question-terminal):active:not(:disabled, [aria-disabled="true"]),
+.gcapsule:active:not(:disabled, [aria-disabled="true"]),
+.star-ask-star:active:not(:disabled, [aria-disabled="true"]),
+.session-pill:not(.selected):active:not(:disabled),
+dialog .buttons > button:active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(0.97);
+}
+button.icon-button:active:not(:disabled, [aria-disabled="true"]),
+.gsaved-toggle:active:not(:disabled, [aria-disabled="true"]),
+.agent-detail :is(.topics-fold, .topics-about-button, .topic-actions):active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(0.92);
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  button:is(.button-filled, .button-secondary, .button-plain, .button-text, .button-large, .button-compact, .icon-button):active,
+  .chat-question :is(.ask-form-next, .ask-form-submit, .chat-question-option, .chat-question-terminal):active,
+  .gcapsule:active, .star-ask-star:active, .session-pill:active, dialog .buttons > button:active,
+  .gsaved-toggle:active, .agent-detail :is(.topics-fold, .topics-about-button, .topic-actions):active {
+    transform: none;
+  }
+}
+.holds-still button { transition: none; }
+.holds-still button:active { transform: none; }

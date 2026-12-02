@@ -7,7 +7,7 @@ import { Desk, events } from "../mygo";
 import { symbol } from "../symbol";
 import { spinner } from "../spinner";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "../composerMetrics";
-import { applyMotions } from "../motion";
+import { animateDisclosures, applyMotions } from "../motion";
 import { errorText } from "../errors";
 import { localOwnerHint } from "./storage";
 import { plainWelcome, start, startAccount, takeFragment, takePendingBind, welcome, type Started, type WelcomeState } from "./start";
@@ -217,6 +217,7 @@ async function init() {
  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
  applyMotions(document.documentElement, reduceMotion.matches);
  reduceMotion.addEventListener("change", () => applyMotions(document.documentElement, reduceMotion.matches));
+ animateDisclosures(document.body);
 
  const pending = takePendingBind(() => sessionStorage);
  if (payload !== "" || pending !== null) showOpening();

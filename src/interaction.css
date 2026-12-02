@@ -25,11 +25,14 @@
 .pane-state-label { display: inline-block; font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--text-pill-detail-font); color: var(--color-text-dim); }
 .pane-state-label::first-letter { text-transform: uppercase; }
 .pane-state-age { font: var(--text-row-age-weight) var(--text-row-age-size)/var(--leading-app) var(--text-row-age-font); font-variant-numeric: var(--text-row-age-numeric); color: var(--color-text-faint); }
-.pane-state-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
+.pane-state-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .pane-state[data-group="needsYou"] .pane-state-dot { background: var(--status-waiting); }
 .pane-state[data-group="stopped"] .pane-state-dot { background: var(--status-died); }
 .pane-state[data-group="stopped"] .pane-state-label { color: var(--color-text-dim); }
-.pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 10px; min-height: var(--size-control); border: var(--size-hairline) solid var(--color-hairline-quiet); border-radius: var(--radius-group); background: var(--color-surface); transition: border-color var(--motion-quick-duration) var(--motion-quick-ease), box-shadow var(--motion-quick-duration) var(--motion-quick-ease); }
+.pane-find:not([hidden]) { animation: pane-find-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+.pane-find:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+@keyframes pane-find-in { from { opacity: 0; transform: translateX(8px); } }
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
 .pane-find-count { color: var(--color-text-faint); font: 400 11px var(--font-machine); white-space: nowrap; }
 .agent-detail .pane-find button.icon-button { width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: var(--radius-badge-square); }
@@ -48,11 +51,14 @@
 .agent-detail .gchip-remove:disabled { opacity: 0.25; }
 .pane-muted-glyph { width: 15px; height: 15px; background: currentColor; mask: var(--muted-icon) center/contain no-repeat; -webkit-mask: var(--muted-icon) center/contain no-repeat; }
 /* Topics | Chat | Terminal as Before's outlined pill (owner picks 2026-11-24, item 7; 1182f1e4): a
-   hairline capsule track, 26 px capsule segments, the chosen one raised. */
-.chat-terminal-switch { display: flex; align-self: center; flex: none; gap: 0; padding: 3px; margin: 2px 0 4px; border: 0; outline: 1px solid var(--color-hairline); outline-offset: -1px; border-radius: 99px; background: var(--color-surface); }
+   hairline capsule track, 26 px capsule segments, the chosen one raised on a sliding thumb. */
+.chat-terminal-switch { position: relative; display: flex; align-self: center; flex: none; gap: 0; padding: 3px; margin: 2px 0 4px; border: 0; outline: 1px solid var(--color-hairline); outline-offset: -1px; border-radius: 99px; background: var(--color-surface); }
 .chat-terminal-switch[hidden] { display: none; }
-.agent-detail .chat-terminal-switch button { height: 26px; padding: 0 16px; border: 0; border-radius: 99px; font: 600 13px var(--font-app); color: var(--color-text-dim); background: none; }
+.chat-terminal-switch .mode-thumb { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 99px; background: var(--color-surface-raised); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--motion-tab-duration) var(--motion-tab-ease), width var(--motion-tab-duration) var(--motion-tab-ease); will-change: transform, width; }
+.chat-terminal-switch[data-thumb="ready"] .mode-thumb { opacity: 1; }
+.agent-detail .chat-terminal-switch button { position: relative; z-index: 1; height: 26px; padding: 0 16px; border: 0; border-radius: 99px; font: 600 13px var(--font-app); color: var(--color-text-dim); background: none; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
 .agent-detail .chat-terminal-switch button[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); text-decoration: none; }
+.agent-detail .chat-terminal-switch[data-thumb="ready"] button[aria-pressed="true"] { background: transparent; }
 .agent-detail input, .agent-detail select, .host-password input { min-width: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 7px; padding: 7px; font: inherit; }
 /* herdrup's actionNote (HerdrApp.swift 5849-5855): app 12 in textDim, leading, 16 sides, 4 above and
    below, just above the quick keys (Terminal) or the composer (Chat). */
@@ -117,13 +123,15 @@
 /* ChatView's fixed viewport fades; neither layer owns pointer interaction. */
 .chat-surface::before, .chat-surface::after { content:""; position:absolute; left:0; right:0; z-index:1; pointer-events:none; }
 .chat-surface::before { top:0; height:26px; background:linear-gradient(to bottom,var(--color-ground-machine),transparent); }
-.chat-surface::after { bottom:0; height:48px; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); }
-.chat-surface:not(.away-from-tail)::after { display:none; }
+.chat-surface::after { bottom:0; height:48px; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+.chat-surface:not(.away-from-tail)::after { opacity:0; }
 .chat-transcript > :last-child { margin-bottom: 0; }
 /* JumpToLatestButton (JumpToLatestButton.swift:6-27), 16 pt above the bottom of the chat or the
    terminal (ChatView.swift:636-640; HerdrApp.swift:5856-5862). The terminal surface ends above
    the quick-key row, the guest's menu keys and the note line, so the button clears them. */
-.agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%); display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); }
+.agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%) translateY(8px) scale(0.92); opacity:0; pointer-events:none; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
+.agent-detail .chat-jump-latest[data-shown="true"], .agent-detail .terminal-jump-latest[data-shown="true"] { opacity:1; transform:translateX(-50%); pointer-events:auto; }
+.agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform:translateX(-50%) scale(0.92); }
 /* The up arrow to the owner's previous message, placement C (owner 2026-11-07, ChatView.swift at
    herdrup a7887c1): a 40 pt glass circle in a 44 pt hit target, bottom-right in the composer's
    column, its right edge on the composer's (a 2 px clear ring) and 12 pt above it. It sits over
@@ -131,11 +139,11 @@
    Dimmed while it loads older pages. */
 .agent-detail .chat-jump-previous-mine { position:absolute; z-index:3; box-sizing:border-box; display:grid; place-items:center; width:44px; height:44px; padding:0;
   right:calc(50% - min(var(--gram-column, 720px) - 24px, 100% - 24px) / 2 - 2px); bottom:calc(var(--composer-height, 68px) + 8px - 2px);
-  border-radius:50%; color:var(--color-text); }
-.chat-jump-previous-mine.busy { opacity:0.5; cursor:progress; }
+  border-radius:50%; color:var(--color-text); opacity:0; transform:translateY(8px) scale(0.92); pointer-events:none; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
+.agent-detail .chat-jump-previous-mine[data-shown="true"] { opacity:1; transform:none; pointer-events:auto; }
+.agent-detail .chat-jump-previous-mine[data-shown="true"]:active:not(:disabled) { transform:scale(0.92); }
+.agent-detail .chat-jump-previous-mine.busy[data-shown="true"] { opacity:0.5; cursor:progress; }
 .chat-jump-latest[hidden], .terminal-jump-latest[hidden], .chat-jump-previous-mine[hidden] { display:none; }
-/* Appearing: the terminal's .easeInOut(duration: 0.15) (HerdrApp.swift:5862). */
-.chat-jump-latest:not([hidden]), .terminal-jump-latest:not([hidden]), .chat-jump-previous-mine:not([hidden]) { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
 .jump-latest-glyph { width:18px; height:18px; background:currentColor; mask:var(--jump-glyph) center/contain no-repeat; }
 .chat-message, .chat-work, .chat-step { width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; }
 /* ChatView.dayLabel: "Today" 13 pt semibold + " 4:12 PM" regular, textFaint, full width centred,
@@ -185,6 +193,7 @@
 .chat-attachments-summary::-webkit-details-marker { display: none; }
 .chat-attachments-count { flex: 1; }
 .chat-attachments-glyph { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.chat-attachments-summary > .chat-attachments-glyph:last-child { transition: transform 200ms ease-in-out; }
 .chat-attachments[open] .chat-attachments-summary > .chat-attachments-glyph:last-child { transform: rotate(180deg); }
 .chat-attachments-files { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .chat-attachment { display: flex; align-items: center; gap: 9px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -197,7 +206,8 @@
 .chat-work summary { cursor: pointer; }
 .chat-work > details > summary { display:flex; align-items:center; gap:7px; min-height:round(up, calc(1em * var(--leading-app)), var(--pixel)); list-style:none; }
 .chat-work > details > summary::-webkit-details-marker { display:none; }
-.chat-work-chevron { display:flex; align-items:center; justify-content:center; flex:none; width:12px; height:12px; }
+.chat-work-chevron { display:flex; align-items:center; justify-content:center; flex:none; width:12px; height:12px; transition:transform 200ms ease-in-out; }
+.chat-work > details[open] > summary > .chat-work-chevron { transform:rotate(90deg); }
 .chat-work > .chat-thought > summary { gap:6px; }
 .chat-thought > summary > .chat-work-chevron { color:var(--color-text-faint); }
 .chat-thought > summary > strong { flex:none; font-weight:600; }
@@ -287,6 +297,8 @@
    set on :root at start); the field stays 24 pt per line (ComposerStyle.lineHeight). */
 .chat-input, .composer-text-probe { font: 400 16px/var(--composer-text-pitch) var(--font-app); white-space: pre-wrap; overflow-wrap: break-word; }
 .chat-input { flex: 1; min-width: 0; width: 100%; resize: none; height: 24px; padding: var(--composer-text-offset) 2px 0 12px; color: var(--color-text); background: none; border: 0; outline: none; scrollbar-width: none; }
+.chat-composer[data-snapping="true"] .chat-input { transition: height var(--motion-grow-duration) var(--motion-grow-ease); }
+.chat-composer[data-dragging="true"] .chat-input { transition: none; }
 .chat-input::placeholder { color: var(--color-text-dim); }
 .chat-composer.expanded .chat-input { flex: none; }
 .chat-composer > button:not(.composer-expand-handle) { flex: none; align-self: flex-end; min-width: 44px; height: 44px; border: 0; border-radius: 50%; }
@@ -336,7 +348,9 @@
 .chat-subagent-detail { font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); }
 .chat-subagent-chevron { display:flex; flex:none; align-self:center; color:var(--color-text-faint); }
 .subagent-sheet { width: min(580px, calc(100vw - 32px)); height: min(660px, calc(100vh - 32px)); padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 20px; }
-.subagent-sheet[open] { display: flex; flex-direction: column; }
+.subagent-sheet[open] { display: flex; flex-direction: column; animation: subagent-sheet-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+.subagent-sheet[open]::backdrop { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
+@keyframes subagent-sheet-in { from { opacity: 0; transform: scale(0.96) translateY(8px); } }
 .subagent-sheet > header { position: relative; display: flex; align-items: center; justify-content: center; flex: none; height: 64px; padding: 10px; font: 600 16px var(--font-app); }
 .subagent-sheet > header button { position: absolute; right: 10px; }
 .subagent-sheet::backdrop { background: color-mix(in srgb, var(--color-ground-machine) 75%, transparent); }
@@ -406,7 +420,7 @@
 .ask-form-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 .ask-form-step { font:600 11px var(--font-machine); letter-spacing:1.2px; text-transform:uppercase; color:var(--color-text-faint); }
 .ask-form-bars { display:flex; gap:4px; }
-.ask-form-bars i { width:16px; height:4px; border-radius:2px; background:var(--color-hairline); }
+.ask-form-bars i { width:16px; height:4px; border-radius:2px; background:var(--color-hairline); transition:background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .ask-form-bars i.done { background:var(--color-text-dim); }
 .ask-form-bars i.current { background:var(--color-text); }
 .ask-form-intro, .ask-form-answered-intro { margin:0 0 10px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -423,7 +437,7 @@
 .ask-form-option-label { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 /* The mark (Radix Checkbox / RadioGroup indicator): a --size-check box, violet with an on-accent
    check or dot when checked; the row itself stays neutral. */
-.ask-form-mark { box-sizing:border-box; flex:none; display:grid; place-items:center; width:var(--size-check); height:var(--size-check); margin-block:calc((1lh - var(--size-check)) / 2); border:var(--size-hairline) solid var(--color-text-faint); border-radius:var(--radius-badge-square); background:var(--color-surface); color:var(--color-on-accent); }
+.ask-form-mark { box-sizing:border-box; flex:none; display:grid; place-items:center; width:var(--size-check); height:var(--size-check); margin-block:calc((1lh - var(--size-check)) / 2); border:var(--size-hairline) solid var(--color-text-faint); border-radius:var(--radius-badge-square); background:var(--color-surface); color:var(--color-on-accent); transition:border-color var(--motion-quick-duration) var(--motion-quick-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .ask-form-mark.radio { border-radius:50%; }
 .ask-form-mark .gi { visibility:hidden; }
 .chat-question .ask-form-option:hover:not(:disabled, [aria-checked="true"]) .ask-form-mark { border-color:var(--color-text-dim); }
@@ -450,6 +464,7 @@ button.ask-form-other-caption { cursor:pointer; }
 .ask-form-hint { color:var(--color-text-faint); font:400 13px var(--font-app); }
 .chat-question .ask-form-next, .chat-question .ask-form-submit { height:34px; padding:0 20px; border:0; background:var(--color-text); color:var(--color-ground); font:600 14px var(--font-app); cursor:pointer; }
 .chat-question .ask-form-submit { width:100%; height:40px; font-size:15px; }
+.chat-question .ask-form-submit .spinner { width:14px; height:14px; }
 .chat-question .ask-form-next:disabled, .chat-question .ask-form-submit:disabled { opacity:.6; cursor:default; }
 .ask-form-review { display:flex; flex-direction:column; margin:8px 0 12px; }
 .chat-question .ask-form-review-row { display:flex; align-items:center; gap:10px; width:100%; padding:9px 0; border:0; border-top:1px solid var(--color-hairline-quiet); background:none; color:var(--color-text); text-align:left; cursor:pointer; }
@@ -545,3 +560,19 @@ button.ask-form-other-caption { cursor:pointer; }
 .chat-suggestion-continued-row { width:min(100%, calc(var(--gram-column, 720px) - 32px)); margin:0 auto 10px; color:var(--color-text-dim); font:400 13px/16px var(--font-app); text-align:center; }
 /* Underlined: the tint alone is not enough to tell the link from the line (1.11:1). */
 .chat-suggestion-continued[href] { color:var(--status-working); text-decoration:underline; text-underline-offset:2px; }
+@media (prefers-reduced-motion: reduce) {
+  .pane-state-dot, .pane-find, .chat-terminal-switch .mode-thumb, .agent-detail .chat-terminal-switch button,
+  .chat-surface::after, .chat-attachments-summary > .chat-attachments-glyph:last-child, .chat-work-chevron,
+  .chat-composer[data-snapping="true"] .chat-input, .ask-form-bars i, .ask-form-mark { transition: none; }
+  .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { transform: translateX(-50%); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+  .agent-detail .chat-jump-previous-mine { transform: none; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+  .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform: translateX(-50%); }
+  .agent-detail .chat-jump-previous-mine[data-shown="true"]:active:not(:disabled) { transform: none; }
+  .pane-find:not([hidden]), .subagent-sheet[open] { animation: motion-fade 120ms ease-out both; }
+}
+.holds-still .pane-state-dot, .holds-still .pane-find, .holds-still .chat-terminal-switch .mode-thumb,
+.holds-still .agent-detail .chat-terminal-switch button, .holds-still .chat-surface::after,
+.holds-still .agent-detail .chat-jump-latest, .holds-still .agent-detail .terminal-jump-latest, .holds-still .agent-detail .chat-jump-previous-mine,
+.holds-still .chat-attachments-summary > .chat-attachments-glyph:last-child, .holds-still .chat-work-chevron,
+.holds-still .chat-composer[data-snapping="true"] .chat-input, .holds-still .ask-form-bars i, .holds-still .ask-form-mark { transition: none; animation: none; }
+.holds-still .subagent-sheet[open], .holds-still .subagent-sheet[open]::backdrop { animation: none; }

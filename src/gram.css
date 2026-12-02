@@ -46,6 +46,7 @@
 .gconv {
   position: relative; display: flex; align-items: center; gap: 12px;
   height: 74px; padding: 0 12px 0 22px; border-radius: var(--radius-selection); font-family: var(--font-app);
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 /* A list row (owner approval 2026-11-30): hover surface, pressed and selected surfaceRaised;
    selection is neutral, never the brand fill. */
@@ -114,16 +115,20 @@
 /* iPadHeader's ZStack (GramView.swift 618-633) centres the 44 pt capsule on the 66 pt identity
    (cluster 48 + pill 24 - spacing 6): 8 + (66 - 44) / 2 from the top. */
 .gtrailing { position: absolute; right: 16px; top: 19px; display: flex; padding: 0 2px; }
-.gsaved-toggle { width: 40px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--color-text); }
+.gsaved-toggle { width: 40px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 999px; color: var(--color-text); cursor: pointer; transition: color var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
+.gram .gsaved-toggle { cursor: pointer; }
 .gsaved-toggle.on { color: var(--color-brand); }
 .gnew {
-  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 2;
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%) translateY(8px) scale(0.92); opacity: 0; pointer-events: none; z-index: 2;
   min-height: 36px; padding: 0 14px; display: flex; align-items: center; gap: 6px;
-  border-radius: 999px; color: var(--color-text);
+  border-radius: 999px; color: var(--color-text); cursor: pointer;
   font: 600 15px var(--font-app);
+  transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease);
 }
-/* GramView.swift 1157-1175: the button fades in; tapping it scrolls smoothly (gram.ts). */
-.gnew:not([hidden]) { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
+.gram .gnew { cursor: pointer; }
+.gnew[data-shown="true"] { opacity: 1; transform: translateX(-50%); pointer-events: auto; }
+.gnew[data-shown="true"]:active:not(:disabled) { transform: translateX(-50%) scale(0.95); }
+.gnew[hidden] { display: none; }
 .gram-banner { padding: 8px 16px 0; font-size: 12px; color: var(--status-died); }
 
 /* States: centred, 32 pt sides, 8 apart. */
@@ -376,20 +381,30 @@
   color: transparent; caret-color: var(--color-text); overflow-y: auto; scrollbar-width: none;
   -webkit-user-select: text; user-select: text;
 }
+.gcard[data-snapping="true"] :is(.gfield-input, .gfield-mirror) { transition: height var(--motion-grow-duration) var(--motion-grow-ease); }
+.gcard[data-dragging="true"] :is(.gfield-input, .gfield-mirror) { transition: none; }
 .gfield-input::placeholder { color: var(--color-text-dim); }
 .gfield-mirror { position: absolute; left: 12px; right: 2px; top: 0; overflow: hidden; color: var(--color-text); pointer-events: none; }
 .gfield-probe { position: absolute; visibility: hidden; left: -10000px; top: 0; }
 .gaccent { color: var(--color-brand); }
 .gstrip { display: flex; gap: 8px; padding: 0 7px; overflow-x: auto; scrollbar-width: none; }
 .gactions { display: flex; gap: 4px; align-self: flex-end; }
-.composer-action { position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); isolation: isolate; }
+.composer-action { position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); isolation: isolate; cursor: pointer; transition: color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
 /* `.gram button { color: inherit }` outranks the class alone; ComposerActionIcon tints
    every glyph textDim (ComposerView.swift 492). Primary stays below. */
-.gram .composer-action { color: var(--color-text-dim); }
-.composer-action::before { content: ""; position: absolute; left: 2px; top: 2px; width: 40px; height: 40px; border-radius: 50%; background: var(--color-surface-raised); z-index: -1; }
+.gram .composer-action { color: var(--color-text-dim); cursor: pointer; }
+.composer-action::before { content: ""; position: absolute; left: 2px; top: 2px; width: 40px; height: 40px; border-radius: 50%; background: var(--color-surface-raised); z-index: -1; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
+@media (hover: hover) {
+  .composer-action:not(.primary):not(:disabled):hover,
+  .gram .composer-action:not(.primary):not(:disabled):hover { color: var(--color-text); }
+  .composer-action:not(.primary):not(:disabled):hover::before { background: var(--color-highlight); }
+  .composer-action.primary:not(:disabled):hover::before { background: color-mix(in srgb, var(--color-text) 88%, var(--color-surface-raised)); }
+}
+.composer-action:not(:disabled):active { transform: scale(0.92); }
+.composer-action:not(.primary):not(:disabled):active::before { background: var(--color-surface); }
 .composer-action.primary { color: var(--color-ground); }
 .composer-action.primary::before { background: var(--color-text); }
-.composer-action:disabled { opacity: 0.45; }
+.composer-action:disabled, .gram .composer-action:disabled { opacity: 0.45; cursor: not-allowed; }
 .composer-action.busy .gglyph { animation: gspin 1.2s linear infinite; }
 .composer-action.primary .gring .track { stroke: currentColor; opacity: 0.3; }
 .composer-action.primary .gring .share { stroke: currentColor; }
@@ -411,10 +426,11 @@
 /* The @ list (a command list): a floating panel above the composer, raised with one hairline and
    no shadow; the highlighted row (aria-selected) is what Enter picks. */
 .gmentions { position: absolute; left: var(--space-stack-large); bottom: calc(100% + var(--space-stack-medium)); z-index: 3; }
-.gmention-list { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-stack-tight); width: var(--size-sidebar-min); padding: var(--size-selection-inset); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-group); }
+.gmention-list { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-stack-tight); width: var(--size-sidebar-min); padding: var(--size-selection-inset); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-group); transform-origin: bottom left; animation: mention-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+@keyframes mention-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
 .gmention-head { padding: var(--space-stack-small) var(--space-stack-large) var(--space-stack-tight); font-size: var(--text-card-subtitle-size); font-weight: var(--text-pill-name-weight); color: var(--color-text-dim); }
 .gmention-options { display: flex; flex-direction: column; gap: var(--space-stack-tight); max-height: calc(var(--size-agent-row) * 4); overflow-y: auto; }
-.gmention-row { display: flex; align-items: center; gap: var(--space-avatar-gap); min-height: var(--size-disclosure-row); padding: 0 var(--space-stack-large); border-radius: var(--radius-selection); cursor: pointer; }
+.gmention-row { display: flex; align-items: center; gap: var(--space-avatar-gap); min-height: var(--size-disclosure-row); padding: 0 var(--space-stack-large); border-radius: var(--radius-selection); cursor: pointer; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .gmention-row[aria-selected="true"] { background: var(--color-highlight); }
 .gmention-lines { display: flex; flex-direction: column; gap: var(--space-stack-tight); min-width: 0; white-space: nowrap; }
 .gmention-name { font-size: var(--text-pill-name-size); font-weight: var(--text-pill-name-weight); color: var(--color-text); overflow: hidden; text-overflow: ellipsis; }
@@ -439,3 +455,14 @@
   background: var(--gram-readout-fill); border: 1px solid var(--gram-readout-edge);
   box-shadow: 0 6px 20px var(--gram-readout-shadow); pointer-events: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .gconv, .gsaved-toggle, .composer-action, .composer-action::before, .gmention-row,
+  .gcard[data-snapping="true"] :is(.gfield-input, .gfield-mirror) { transition: none; }
+  .gnew { transform: translateX(-50%); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+  .gnew[data-shown="true"]:active:not(:disabled) { transform: translateX(-50%); }
+  .composer-action:not(:disabled):active { transform: none; }
+  .gmention-list { animation: motion-fade 120ms ease-out both; }
+}
+.holds-still .gconv, .holds-still .gsaved-toggle, .holds-still .gnew, .holds-still .composer-action,
+.holds-still .composer-action::before, .holds-still .gmention-row, .holds-still .gmention-list,
+.holds-still .gcard[data-snapping="true"] :is(.gfield-input, .gfield-mirror) { transition: none; animation: none; }

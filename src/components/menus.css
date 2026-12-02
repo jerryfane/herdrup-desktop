@@ -11,7 +11,9 @@
   padding: var(--size-selection-inset);
   background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline);
   border-radius: var(--radius-selection); color: var(--color-text);
+  animation: menu-in var(--motion-quick-duration) var(--motion-quick-ease) both;
 }
+@keyframes menu-in { from { opacity: 0; transform: scale(0.96); } }
 
 .ui-menu-item, .ui-option {
   display: flex; align-items: center; gap: var(--space-stack-medium); flex: none;
@@ -20,6 +22,7 @@
   background: none; color: var(--color-text);
   font-family: var(--font-app); font-size: var(--text-pill-detail-size); font-weight: var(--text-pill-detail-weight); line-height: 1.2;
   cursor: default; user-select: none;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .ui-menu-item[data-highlighted], .ui-option[data-highlighted] { background: var(--color-highlight); }
 .ui-menu-item:disabled, .ui-option[aria-disabled=true] { color: var(--color-text-faint); }
@@ -37,3 +40,9 @@
 .ui-select-trigger { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
 .ui-option .ui-menu-check { margin-left: auto; visibility: hidden; }
 .ui-option[aria-selected=true] .ui-menu-check { visibility: visible; }
+@media (prefers-reduced-motion: reduce) {
+  .ui-menu, .ui-listbox { animation: motion-fade 120ms ease-out both; }
+  .ui-menu-item, .ui-option { transition: none; }
+}
+.holds-still .ui-menu, .holds-still .ui-listbox { animation: none; }
+.holds-still .ui-menu-item, .holds-still .ui-option { transition: none; }

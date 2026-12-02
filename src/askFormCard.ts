@@ -5,6 +5,8 @@
 // reader who can't answer sees the first field read-only.
 import { chooseOption, chooseOther, dropEmptyOther, fieldAnswer, fieldChanged, fieldProblem, fieldQuestion, firstProblem, fieldMap, formDraft, formValues, optionsOf, type AskForm, type AskFormAnswer, type AskFormField, type AskFormStatus, type FieldValue, type FormDraft } from "./askFormModel";
 import { markdown } from "./chatMarkdown";
+import { animateHeight, motionMode, motionSeconds, SPEC } from "./motion";
+import { spinner } from "./spinner";
 import { symbolNow } from "./symbol";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
@@ -36,10 +38,35 @@ export interface AskFormState {
  /** An option was just picked or toggled on this card: it keeps the focus once the card is
   *  drawn again (its value; "" names Other…). */
  focusOption: { surface: "chat" | "sheet"; value: string } | null;
+ /** Direction of the most recent step transition (+1 forward, -1 back, 0 none). */
+ stepDir?: 1 | -1 | 0;
+ /** Option whose check/radio mark was just toggled on this card, for a subtle pop. */
+ pickedMark?: { surface: "chat" | "sheet"; value: string } | null;
 }
 
 export function askFormState(form: AskForm): AskFormState {
- return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null };
+ return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null, stepDir: 0, pickedMark: null };
+}
+
+/** Animates an AskForm card after a step transition: height smoothly adjusts via `animateHeight`,
+ *  and step body elements glide directionally (or opacity-fade under Reduce Motion). */
+export function animateAskFormStep(card: HTMLElement, prevHeight: number | null, dir: 1 | -1 | 0 | undefined) {
+ if (!dir) return;
+ const mode = motionMode();
+ if (mode === "still") return;
+ if (prevHeight !== null && prevHeight > 0) animateHeight(card, prevHeight, "quick");
+ const bodyNodes = [...card.children].filter((child): child is HTMLElement => !child.classList.contains("ask-form-head"));
+ const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
+ for (const node of bodyNodes) {
+  if (mode === "full") {
+   node.animate?.(
+    [{ opacity: 0, transform: `translateX(${dir * 14}px)` }, { opacity: 1, transform: "none" }],
+    { duration: ms, easing: "ease-out" },
+   );
+  } else {
+   node.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: "ease-out" });
+  }
+ }
 }
 
 export interface AskFormCardInput {
@@ -87,6 +114,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  const initial = formDraft(form);
  const draftOf = (field: AskFormField) => state.draft[field.name] ?? initial[field.name]!;
  const go = (step: number, fromReview = state.fromReview) => {
+  state.stepDir = step > state.step ? 1 : step < state.step ? -1 : 0;
   state.step = step; state.fromReview = fromReview && step < count; state.shownProblem = null; state.version++;
   input.changed();
  };
@@ -132,6 +160,10 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
     input.submit(formValues(form, state.draft));
    }, input.sending ? "Sending…" : "Submit");
    submit.disabled = input.sending;
+   if (input.sending) {
+    submit.setAttribute("aria-busy", "true");
+    submit.prepend(spinner());
+   }
    nodes.push(submit);
   }
   const foot = el("div", "ask-form-foot");
@@ -178,6 +210,15 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    const mark = el("span", `ask-form-mark ${role}`); mark.setAttribute("aria-hidden", "true");
    if (field.multi) mark.append(symbolNow("checkmark", 11, "bold"));
    row.prepend(mark);
+   if (checked && state.pickedMark?.surface === input.surface && state.pickedMark.value === value) {
+    state.pickedMark = null;
+    if (motionMode() === "full") {
+     mark.animate?.(
+      [{ transform: "scale(0.82)" }, { transform: "scale(1.12)", offset: 0.6 }, { transform: "scale(1)" }],
+      { duration: Math.round((motionSeconds("quick") || 0.15) * 1000), easing: "ease-out" },
+     );
+    }
+   }
    const index = items.push({ row, value }) - 1;
    row.onkeydown = event => {
     const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
@@ -193,7 +234,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    };
    row.onclick = event => { event.stopPropagation(); state.focusOption = { surface: input.surface, value }; pick(); };
   };
-  const pickOption = (value: string) => { set(chooseOption(field, draftOf(field), value)); state.shownProblem = null; state.version++; input.changed(); };
+  const pickOption = (value: string) => { set(chooseOption(field, draftOf(field), value)); state.pickedMark = { surface: input.surface, value }; state.stepDir = 0; state.shownProblem = null; state.version++; input.changed(); };
   for (const option of optionsOf(field)) {
    const chosen = !readOnly && draft.options.includes(option.value);
    const text = el("span", "ask-form-option-text");

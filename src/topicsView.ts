@@ -20,6 +20,7 @@ import tickedIcon from "../third_party/phosphor/web/check-circle-fill.svg?url";
 import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
+import { setPillVisible } from "./motion";
 
 /** iPad's regular width: the list beside the open topic's chat at this page width and above. */
 export const TOPICS_WIDE_PX = 760;
@@ -197,7 +198,7 @@ export class TopicsPane {
   void host.symbol("magnifyingglass", 13, "semibold").then(icon => glyph.append(icon));
   search.append(glyph, this.searchInput);
   this.problem.setAttribute("role", "status"); this.problem.hidden = true;
-  this.bar.hidden = true;
+  setPillVisible(this.bar, false);
   this.column.append(head, search, this.problem, this.rows, this.bar);
   const rule = el("div", "topics-rule"); rule.setAttribute("aria-hidden", "true");
   this.root.append(this.column, rule, this.side);
@@ -325,8 +326,20 @@ export class TopicsPane {
  private layout() {
   this.root.dataset.layout = this.wide ? "wide" : "narrow";
   const shown = topicsLayout(this.wide, this.folded, this.selected !== null);
-  if (!this.column.hidden) this.listScroll = this.rows.scrollTop;
-  this.column.hidden = !shown.list;
+  if (!this.column.hidden && this.column.dataset.folded !== "true") this.listScroll = this.rows.scrollTop;
+  if (this.wide) {
+   const foldedWide = !shown.list;
+   this.column.hidden = false;
+   this.column.dataset.folded = String(foldedWide);
+   this.column.inert = foldedWide;
+   if (foldedWide) this.column.setAttribute("aria-hidden", "true");
+   else this.column.removeAttribute("aria-hidden");
+  } else {
+   this.column.hidden = !shown.list;
+   this.column.dataset.folded = "false";
+   this.column.inert = false;
+   this.column.removeAttribute("aria-hidden");
+  }
   this.side.hidden = !shown.chat;
   const foldable = this.foldable();
   this.foldButton.hidden = !foldable;
@@ -541,13 +554,16 @@ export class TopicsPane {
  /** Not now · Create N topics under the list while there are proposals. */
  private drawBar() {
   const suggestions = this.suggestions();
-  this.bar.hidden = suggestions.length === 0;
-  if (this.bar.hidden) { this.bar.replaceChildren(); return; }
+  if (suggestions.length === 0) {
+   setPillVisible(this.bar, false, { onHidden: () => { if (this.bar.hidden) this.bar.replaceChildren(); } });
+   return;
+  }
   const count = tickedCount(suggestions, this.unticked);
   const dismiss = button("Not now", "button-secondary", () => void this.settle(false));
   const create = button(createLabel(count), "button-filled", () => void this.settle(true));
   dismiss.disabled = this.settling; create.disabled = this.settling || count === 0;
   this.bar.replaceChildren(dismiss, create);
+  setPillVisible(this.bar, true);
  }
 
  /** Create N topics starts the ticked proposals and sets the rest aside; Not now sets all aside. */
@@ -832,7 +848,7 @@ class TopicChat {
    this.updateJump();
   });
   this.jumpLatest.setAttribute("data-glass-lens", "");
-  this.jumpLatest.hidden = true;
+  setPillVisible(this.jumpLatest, false);
   this.jumpLatest.setAttribute("aria-label", "Jump to latest message");
   tooltip(this.jumpLatest, "Jump to latest message");
   if (appleSymbols()) void host.symbol("arrow.down", 18, "medium").then(icon => this.jumpLatest.replaceChildren(icon));
@@ -857,7 +873,7 @@ class TopicChat {
  }
 
  private updateJump() {
-  this.jumpLatest.hidden = !this.page || this.atBottom();
+  setPillVisible(this.jumpLatest, !!this.page && !this.atBottom());
  }
 
  hasOutgoing(): boolean { return this.outgoing.length > 0; }

@@ -5,12 +5,42 @@ import { paintShape } from "./continuous";
 import { Desk } from "./mygo";
 import { symbolNow } from "./symbol";
 import { codeLanguage, codeSpans, type CodeLanguage } from "./codeHighlighter";
+import { motionMode, motionSeconds, SPEC } from "./motion";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
   const e = document.createElement(tag);
   e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+function setCopyButtonState(c: HTMLButtonElement, oneLine: boolean, copied: boolean, animate = false) {
+  const baseCls = oneLine ? "gcode-copy-glyph" : "gcode-copy button-plain button-compact";
+  c.className = baseCls + (copied ? " copied" : "");
+  c.setAttribute("aria-label", copied ? "Copied" : "Copy code");
+  if (oneLine) {
+    c.replaceChildren(symbolNow(copied ? "checkmark" : "doc.on.doc", 14, "semibold"));
+  } else {
+    c.replaceChildren(symbolNow(copied ? "checkmark" : "doc.on.doc", 11, "semibold"), el("span", "", copied ? "Copied" : "Copy"));
+  }
+  if (!animate) return;
+  const mode = motionMode();
+  if (mode === "still") return;
+  const dur = Math.round((motionSeconds(copied ? "copied" : "settle") || (copied ? 0.15 : 0.2)) * 1000);
+  if (mode === "full") {
+    const glyph = c.firstElementChild as HTMLElement | null;
+    glyph?.animate?.(
+      [{ transform: "scale(0.7)", opacity: 0.35 }, { transform: "scale(1.12)", opacity: 1, offset: 0.65 }, { transform: "scale(1)", opacity: 1 }],
+      { duration: dur, easing: "ease-out" },
+    );
+    const label = !oneLine ? (c.children[1] as HTMLElement | undefined) : undefined;
+    label?.animate?.(
+      [{ opacity: 0.4, transform: "translateY(1px)" }, { opacity: 1, transform: "none" }],
+      { duration: dur, easing: "ease-out" },
+    );
+  } else {
+    c.animate?.([{ opacity: 0.5 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
 }
 
 /** `copied`: this code is CopiedCommandReceipt's text; `onCopy` records it
@@ -32,47 +62,40 @@ export function codeBlock(code: string, language: string | null, copied: boolean
   if (known) pre.append(highlighted(code, known)); else pre.textContent = code;
   const scroll = el("div", "gcode-scroll");
   scroll.append(pre);
-  const button = (cls: string) => {
-    const c = el("button", cls + (copied ? " copied" : ""));
-    c.type = "button";
-    c.setAttribute("aria-label", copied ? "Copied" : "Copy code");
-    c.addEventListener("click", copy);
-    return c;
-  };
-  if (!code.includes("\n")) {
-    b.classList.add("one-line");
-    const c = button("gcode-copy-glyph");
-    c.append(symbolNow(copied ? "checkmark" : "doc.on.doc", 14, "semibold"));
+  const oneLine = !code.includes("\n");
+  const c = el("button", "");
+  c.type = "button";
+  c.addEventListener("click", copy);
+  setCopyButtonState(c, oneLine, copied, false);
+  if (oneLine) {
+    b.className += " one-line";
     b.append(scroll, c);
   } else {
     const head = el("div", "gcode-head");
     if (language) head.append(el("span", "gcode-lang", language));
     head.append(el("span", "gcode-spacer"));
-    const c = button("gcode-copy button-plain button-compact");
-    c.append(symbolNow(copied ? "checkmark" : "doc.on.doc", 11, "semibold"), el("span", "", copied ? "Copied" : "Copy"));
     head.append(c);
     b.append(head, scroll);
   }
   return b;
 }
 
-/** CopiedCommandReceipt for a block that redraws itself: "Copied" for 1.6 s,
- * then back. A Copy that had the focus keeps it through the redraws. */
+/** CopiedCommandReceipt for a block that morphs its Copy button in place: "Copied" for 1.6 s,
+ * then back, preserving the `.gcode` container, `.gcode-scroll.scrollLeft`, and keyboard focus. */
 export function selfCopyingCodeBlock(code: string, language: string | null, syntax = false): HTMLElement {
-  let timer: number | undefined;
-  const swap = (next: HTMLElement) => {
-    const focused = current.contains(document.activeElement);
-    current.replaceWith(next);
-    current = next;
-    if (focused) next.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
-  };
-  const draw = (copied: boolean): HTMLElement => codeBlock(code, language, copied, () => {
-    swap(draw(true));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const oneLine = !code.includes("\n");
+  let block!: HTMLElement;
+  block = codeBlock(code, language, false, () => {
+    const btn = block.querySelector<HTMLButtonElement>("button");
+    if (btn) setCopyButtonState(btn, oneLine, true, true);
     clearTimeout(timer);
-    timer = window.setTimeout(() => swap(draw(false)), 1600);
+    timer = setTimeout(() => {
+      const currentBtn = block.querySelector<HTMLButtonElement>("button");
+      if (currentBtn) setCopyButtonState(currentBtn, oneLine, false, true);
+    }, 1600);
   }, syntax);
-  let current = draw(false);
-  return current;
+  return block;
 }
 
 /** The code as text runs, each token in its kind's chat colour and plain text uncoloured, so the

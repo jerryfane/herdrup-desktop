@@ -25,7 +25,7 @@ import { canAnswer, chooser, guestQuestion, promptByline, refusesResize, typesIn
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
-import { askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
+import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
@@ -33,7 +33,7 @@ import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, slidWindow, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
-import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, SPEC } from "./motion";
+import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
@@ -548,6 +548,10 @@ class Detail {
  sending = false;
  attachments: GramAttachment[] = [];
  private attachmentsByDraft = new Map<string, GramAttachment[]>();
+ private seenAttachmentPaths = new Set<string>();
+ private modeSwitch: HTMLElement | null = null;
+ private modeThumb = el("span", "mode-thumb");
+ private modeResize: ResizeObserver | null = null;
  attachmentStrip = el("div", "gstrip pane-attachments");
  picking = false;
  attach = button("", () => { void this.pickFiles(); });
@@ -855,8 +859,9 @@ class Detail {
   this.findBar.append(this.findInput, this.findCount, previous, next); this.findBar.hidden = true;
   this.titleBlock.append(this.title, this.stateLine);
   bar.append(back, this.titleBlock, this.findBar, capsule);
-  const modes = el("div", "chat-terminal-switch");
-  modes.append(this.topicsButton, this.chatButton, this.terminalButton);
+  const modes = this.modeSwitch = el("div", "chat-terminal-switch");
+  this.modeThumb.setAttribute("aria-hidden", "true");
+  modes.append(this.modeThumb, this.topicsButton, this.chatButton, this.terminalButton);
   modes.hidden = true; this.topicsButton.hidden = true;
   if (this.disposed) return;
   // The note sits above the key row and composer, as herdrup's actionNote (HerdrApp.swift 5849-5855).
@@ -1028,10 +1033,22 @@ class Detail {
   const shown = this.updateGuestQuestion()?.label ?? label;
   this.stateLine.dataset.group = this.guestPaused ? "paused" : group;
   // A status dot for every state (one size app-wide, owner 2026-11-30), the activity indicator
-  // while working (owner picks 2026-11-24, item 6).
-  const mark = el("span", this.stateLine.dataset.group === "working" ? "activity-spinner" : "pane-state-dot");
-  mark.setAttribute("aria-hidden", "true");
-  this.stateLine.replaceChildren(mark, el("span", "pane-state-label", shown), this.stateAge);
+  // while working (owner picks 2026-11-24, item 6). Keep an existing dot attached so CSS
+  // background-color transitions smoothly between states.
+  const nextMarkCls = this.stateLine.dataset.group === "working" ? "activity-spinner" : "pane-state-dot";
+  const prevMark = this.stateLine.firstElementChild as HTMLElement | null;
+  const prevLabel = this.stateLine.querySelector<HTMLElement>(".pane-state-label");
+  if (prevMark?.className === nextMarkCls && prevLabel) {
+   if (prevLabel.textContent !== shown) {
+    prevLabel.textContent = shown;
+    if (motionMode() !== "still") prevLabel.animate?.([{ opacity: 0.4 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+   }
+  } else {
+   const mark = el("span", nextMarkCls);
+   mark.setAttribute("aria-hidden", "true");
+   this.stateLine.replaceChildren(mark, el("span", "pane-state-label", shown), this.stateAge);
+   if (prevMark && motionMode() !== "still") mark.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
   const updateAge = () => {
    if (since === undefined) { this.stateAge.textContent = ""; return; }
    const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
@@ -1115,10 +1132,10 @@ class Detail {
   // An up glide leaves the tail: only a glide to the tail counts as being there.
   const away = !!this.chat && !(this.chatGlide && this.chatFollowing) && !this.chatAtBottom();
   this.chatSurface.classList.toggle("away-from-tail", away);
-  this.chatJump.hidden = !away || this.findOpen;
+  setPillVisible(this.chatJump, away && !this.findOpen);
   const first = this.mineNodes(1)[0];
   const above = !!first && this.chatTop(first) < this.chatScroll.scrollTop - 1;
-  this.chatJumpMine.hidden = !this.chat || this.mode !== "chat" || this.findOpen || !this.jumpMine || !(above || this.hasEarlier() || this.mineBusy);
+  setPillVisible(this.chatJumpMine, !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine && (above || this.hasEarlier() || this.mineBusy));
   this.chatJumpMine.disabled = this.mineBusy;
   this.chatJumpMine.classList.toggle("busy", this.mineBusy);
   this.chatJumpMine.setAttribute("aria-busy", String(this.mineBusy));
@@ -1267,7 +1284,7 @@ class Detail {
   *  at the tail when its top row is the buffer's base. */
  updateTerminalJump() {
   const buffer = this.terminal?.buffer.active;
-  this.terminalJump.hidden = !buffer || buffer.viewportY >= buffer.baseY;
+  setPillVisible(this.terminalJump, !!buffer && buffer.viewportY < buffer.baseY);
  }
  /** LiveTerminalView.jumpToTail (LiveTerminalView.swift:1870-1916), not animated: a mouse-mode
   *  or alternate-screen agent keeps its own viewport, so the owner sends it Ctrl+End; a guest
@@ -1296,6 +1313,7 @@ class Detail {
   this.prompts.dispose();
   this.dictation.dispose();
   this.composerResize?.disconnect(); this.composerResize = null;
+  this.modeResize?.disconnect(); this.modeResize = null;
   this.column.dispose();
   clearTimeout(this.refreshTimer);
   clearInterval(this.subagentTick); this.subagentTick = undefined;
@@ -1348,7 +1366,29 @@ class Detail {
   if (this.mode === "chat" && this.chat) this.drawChat(false);
   if (update.startFailed?.problem && this.mode === "chat") this.status.textContent = update.startFailed.problem;
   this.topicsButton.hidden = !this.topicsAvailable();
+  this.positionModeThumb(true);
   if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
+ }
+ /** Positions the sliding `.mode-thumb` pill behind the active visible segment (handles 2- and 3-segment layouts). */
+ private positionModeThumb(instant = false) {
+  const modes = this.modeSwitch;
+  if (!modes || modes.hidden) return;
+  if (this.modeThumb.parentElement !== modes) modes.prepend(this.modeThumb);
+  const active = [this.topicsButton, this.chatButton, this.terminalButton].find(
+   b => b.getAttribute("aria-pressed") === "true" && !b.hidden && b.parentElement === modes,
+  );
+  if (!active) { delete modes.dataset.thumb; return; }
+  const modesRect = modes.getBoundingClientRect();
+  const btnRect = active.getBoundingClientRect();
+  const width = active.offsetWidth || btnRect.width;
+  const left = active.offsetWidth ? active.offsetLeft : Math.max(0, btnRect.left - modesRect.left);
+  if (width <= 0) { delete modes.dataset.thumb; return; }
+  const snap = instant || modes.dataset.thumb !== "ready" || motionMode() !== "full";
+  if (snap) this.modeThumb.style.transition = "none";
+  this.modeThumb.style.transform = `translateX(${left}px)`;
+  this.modeThumb.style.width = `${width}px`;
+  if (snap) { void this.modeThumb.offsetWidth; this.modeThumb.style.transition = ""; }
+  modes.dataset.thumb = "ready";
  }
  async chooseMode(mode: ChatMode) {
   modeChoices.set(JSON.stringify(this.target), mode);
@@ -1357,6 +1397,8 @@ class Detail {
  }
  async switchMode(mode: ChatMode) {
   const generation = this.generation;
+  const wasMounted = this.mounted;
+  const prevMode = this.mode;
   this.prediction?.reset();
   if (mode !== "chat") this.promptSeek.cancel();
   this.mode = mode; this.status.textContent = "";
@@ -1378,11 +1420,16 @@ class Detail {
   this.column.setVisible(mode === "chat");
   this.chatButton.setAttribute("aria-pressed", String(mode === "chat"));
   this.terminalButton.setAttribute("aria-pressed", String(mode === "terminal"));
+  this.positionModeThumb(!wasMounted);
   this.chatSurface.hidden = mode !== "chat";
   this.updateChatJump();
   this.terminalSurface.inert = mode !== "terminal";
   this.terminalSurface.setAttribute("aria-hidden", String(mode !== "terminal"));
   this.terminalSurface.classList.toggle("covered", mode !== "terminal");
+  if (wasMounted && prevMode !== mode && motionMode() !== "still") {
+   const surface = mode === "topics" ? this.topics?.root : mode === "chat" ? this.chatSurface : this.terminalSurface;
+   surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
   clearTimeout(this.refreshTimer);
   if (!this.mounted) {
    this.mounted = true;
@@ -1463,7 +1510,7 @@ class Detail {
   const canvas = el("div", "terminal-canvas");
   this.historyCursor = null; this.historyRequest++; this.historyLoading = false; this.historyArmed = false;
   this.historyButton.className = "terminal-history-load"; this.historyButton.hidden = true;
-  this.terminalJump.hidden = true;
+  setPillVisible(this.terminalJump, false);
   this.terminalSurface.append(canvas, this.historyButton, this.terminalJump);
   // The screen as last seen, until the stream's first screen replaces it.
   this.terminalShown = false;
@@ -1611,9 +1658,26 @@ class Detail {
  renderAttachments() {
   this.attachmentStrip.hidden = this.attachments.length === 0;
   const failed = (error: unknown) => { if (!this.disposed) this.composerNote(errorText(error)); };
-  this.attachmentStrip.replaceChildren(...this.attachments.map(file => composerAttachment(file, this.sending,
-   () => { void Desk.paneRemoveAttachment(this.token, file.path).catch(failed); },
-   () => { void Desk.paneRetryAttachment(this.token, file.path).catch(failed); })));
+  const mode = motionMode();
+  const nextSeen = new Set<string>();
+  const chips = this.attachments.map(file => {
+   nextSeen.add(file.path);
+   const node = composerAttachment(file, this.sending,
+    () => { void Desk.paneRemoveAttachment(this.token, file.path).catch(failed); },
+    () => { void Desk.paneRetryAttachment(this.token, file.path).catch(failed); });
+   if (!this.seenAttachmentPaths.has(file.path) && mode !== "still") {
+    const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
+    node.animate?.(
+     mode === "full"
+      ? [{ opacity: 0, transform: "scale(0.92) translateY(4px)" }, { opacity: 1, transform: "none" }]
+      : [{ opacity: 0 }, { opacity: 1 }],
+     { duration: ms, easing: "ease-out" },
+    );
+   }
+   return node;
+  });
+  this.seenAttachmentPaths = nextSeen;
+  this.attachmentStrip.replaceChildren(...chips);
   this.relayout();
  }
  async pickFiles(paths?: string[]) {
@@ -1647,10 +1711,25 @@ class Detail {
   const probe = el("div", "composer-text-probe");
   composer.append(probe);
   let wrapped = false;
+  let prevHasContent: boolean | null = null;
   const layout = () => {
    if (!this.editor || !composer.isConnected) return;
    const hasContent = this.input.value.trim().length > 0 || this.attachments.length > 0;
    this.send.hidden = !hasContent; this.prompts.button.hidden = hasContent;
+   if (prevHasContent !== null && hasContent !== prevHasContent) {
+    const mode = motionMode();
+    if (mode !== "still") {
+     const shown = hasContent ? this.send : this.prompts.button;
+     const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
+     shown.animate?.(
+      mode === "full"
+       ? [{ transform: "scale(0.84)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }]
+       : [{ opacity: 0 }, { opacity: 1 }],
+      { duration: ms, easing: "ease-out" },
+     );
+    }
+   }
+   prevHasContent = hasContent;
    this.column.update();
    const width = composer.clientWidth - 26;
    // Lines are counted at the drawn pitch; the field is ComposerStyle.lineHeight per line.
@@ -1686,7 +1765,7 @@ class Detail {
   this.composerResize.observe(this.chatSurface);
   this.composerResize.observe(this.status);
   this.chatFollowing = true;
-  this.chatJump.hidden = true; this.chatJumpMine.hidden = true;
+  setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap.
@@ -1759,11 +1838,15 @@ class Detail {
   modes.hidden = !chatAvailable && !view.guestGram;
   if (view.guest) {
    this.guestChat = chatAvailable;
-   modes.replaceChildren(...(chatAvailable ? (ompHarness(view.harness) ? [this.topicsButton, this.chatButton] : [this.chatButton]) : []), this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
+   modes.replaceChildren(this.modeThumb, ...(chatAvailable ? (ompHarness(view.harness) ? [this.topicsButton, this.chatButton] : [this.chatButton]) : []), this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
   }
+  this.modeResize?.disconnect();
+  this.modeResize = new ResizeObserver(() => this.positionModeThumb(true));
+  this.modeResize.observe(modes);
   this.asked = chatAvailable ? (modeChoices.get(JSON.stringify(this.target)) ?? defaultChatMode()) : "terminal";
   this.topicsButton.hidden = !this.topicsAvailable();
   await this.switchMode(this.resolvedMode());
+  this.positionModeThumb(true);
   // Ask the agent once whether it has topics (#745 .task): the answer may add the Topics button.
   if (this.topicsCapable && this.mode !== "topics") void Desk.topicsRefresh(this.token).catch(() => undefined);
  }
@@ -2092,6 +2175,14 @@ class Detail {
   }
   const now = new Date();
   const live = this.chatLive();
+  const askSteps: { card: HTMLElement; prevHeight: number | null; state: AskFormState }[] = [];
+  const captureAsk = (id: string, oldRow: HTMLElement | null, newRow: HTMLElement) => {
+   const state = this.formStates.get(id);
+   if (!state?.stepDir) return;
+   const oldCard = oldRow?.querySelector<HTMLElement>(".ask-form");
+   const newCard = newRow.querySelector<HTMLElement>(".ask-form");
+   if (newCard) askSteps.push({ card: newCard, prevHeight: oldCard ? oldCard.getBoundingClientRect().height : null, state });
+  };
   const nodes = rows.slice(start).map(row => {
    const old = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(row.id)}"]`);
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && live;
@@ -2102,6 +2193,7 @@ class Detail {
    if (old?.dataset.signature === signature) return old;
    const node = row.kind === "suggestion" || row.kind === "mark" ? this.renderSuggestionRow(row, true)
     : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live);
+   if (row.kind === "entry" && row.entry.kind === "ask") captureAsk(row.entry.id, old, node);
    node.dataset.id = row.id; node.dataset.signature = signature;
    disclosures(node).forEach((d, i) => { d.open = opened.has(disclosureKey(d, row.id, i)); });
    return node;
@@ -2118,6 +2210,7 @@ class Detail {
    if (old?.dataset.signature === signature) nodes.push(old);
    else {
     const node = this.renderQuestion({ kind:"ask", id:pending.id, ts_ms:0, questions:pending.questions, form:pending.form }, pending);
+    captureAsk(pending.id, old, node);
     node.dataset.id = id; node.dataset.signature = signature;
     nodes.push(node);
    }
@@ -2135,8 +2228,17 @@ class Detail {
   if (recap) nodes.push(recap);
   const model = this.renderModel();
   if (model) nodes.push(model);
+  const fromSkeleton = [...this.transcript.children].some(n => n.classList.contains("sk-region"));
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
+  if (fromSkeleton && motionMode() !== "still") {
+   this.transcript.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
+  for (const step of askSteps) {
+   const dir = step.state.stepDir;
+   if (!this.questionSheet) step.state.stepDir = 0;
+   animateAskFormStep(step.card, step.prevHeight, dir);
+  }
   this.drawnReplies = drawnReplies;
   if (notify && drewReply && this === current) shownChatListener();
   this.fitPromptBubbles();
@@ -2410,16 +2512,10 @@ class Detail {
   dialog.addEventListener("close", () => { open = false; clearTimeout(timer); dialog.remove(); if (this.subagentSheet === dialog) this.subagentSheet = null; }, { once: true });
   dialog.showModal(); void load(false);
  }
- private workSummary(details: HTMLDetailsElement): HTMLElement {
+ private workSummary(_details: HTMLDetailsElement): HTMLElement {
   const summary = el("summary"), chevron = el("span", "chat-work-chevron");
   chevron.setAttribute("aria-hidden", "true"); summary.append(chevron);
-  const draw = () => {
-   const open = details.open;
-   void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => {
-    if (details.open === open) chevron.replaceChildren(icon);
-   });
-  };
-  details.addEventListener("toggle", draw); draw();
+  void symbol("chevron.right", 10, "bold").then(icon => chevron.replaceChildren(icon));
   return summary;
  }
  renderWork(work: WorkRow, liveChat = this.chatLive()): HTMLElement {
@@ -2595,9 +2691,19 @@ class Detail {
    const next = JSON.stringify([entry, prompt, ...this.questionKey(id)]);
    if (next === signature) return; signature = next;
    const expanded = content.querySelector("details")?.open ?? false;
+   const state = this.formStates.get(id);
+   const prevCard = content.querySelector<HTMLElement>(".ask-form");
+   const prevHeight = state?.stepDir && prevCard ? prevCard.getBoundingClientRect().height : null;
    content.replaceChildren();
    if (!entry || session !== this.chat?.session_id) { content.append(el("p", "", "This question is no longer available.")); return; }
-   content.append(this.renderQuestion(entry, pending, false));
+   const rendered = this.renderQuestion(entry, pending, false);
+   content.append(rendered);
+   if (state?.stepDir) {
+    const dir = state.stepDir;
+    state.stepDir = 0;
+    const newCard = rendered.querySelector<HTMLElement>(".ask-form");
+    if (newCard) animateAskFormStep(newCard, prevHeight, dir);
+   }
    if (prompt?.text) {
     const context = el("details", "chat-question-context"); context.open = expanded;
     context.append(el("summary", "", "Show context"), markdown(prompt.text)); content.append(context);
