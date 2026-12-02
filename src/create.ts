@@ -16,6 +16,8 @@ import { setBusy, spinner } from "./spinner";
 type Scope = Pick<BoardUpdate, "machineID" | "session"> & { machine?: string };
 let active: { scope: Scope; close(): void } | null = null;
 const session = (value: string) => value === "default" ? "" : value;
+/** The page's storage, fetched inside createModel's guards: a page denied it throws here. */
+const storage = () => localStorage;
 events.boardChanged.on(board => {
   if (active && (board.machineID !== active.scope.machineID || session(board.session) !== session(active.scope.session))) active.close();
 });
@@ -62,6 +64,9 @@ export async function showNewAgent(scope: Scope) {
   const life = new AbortController();
   let disposed = false, busy = false, ready = false, failed = false, attempted = false, directoryGeneration = 0;
   let offered: string[] = [], accounts: AccountInfo[] = [], kind = "", account = "", folder = "", problem = "";
+  // accountsProblem: why the account list failed (Start then waits for a retry or an explicit
+  // pick of the default account); accountChosen: the account was picked in its menu.
+  let accountsProblem = "", accountsLoading = false, accountChosen = false;
   const shell = dialogShell({ kind: "dialog", title: "New agent", cls: "new-agent-dialog" });
   const modal = shell.dialog;
   const closeX = modal.querySelector<HTMLButtonElement>(".dialog-close")!;
@@ -97,18 +102,34 @@ export async function showNewAgent(scope: Scope) {
     else agentChip.replaceChildren(el("span", "", ready ? "No agent installed" : "Agent"), icon("down"));
     agentChip.setAttribute("aria-label", `Agent: ${kind ? kindName(kind) : ready ? "none installed" : "loading"}`);
     const own = kindAccounts(accounts, kind), label = accountLabel(own, account);
-    accountChip.hidden = !ready || own.length === 0;
-    accountChip.replaceChildren(icon("person"), el("span", account ? "new-agent-mono" : "", label), icon("down"));
-    accountChip.setAttribute("aria-label", `Account: ${label}`);
+    accountChip.hidden = !ready || (own.length === 0 && !accountsProblem && !accountsLoading);
+    if (accountsLoading) {
+      accountChip.replaceChildren(spinner(), el("span", "", "Loading accounts…"), icon("down"));
+      accountChip.setAttribute("aria-label", "Account: loading");
+    } else if (unlistedAccounts()) {
+      const dot = el("span", "new-agent-alert-dot"); dot.setAttribute("aria-hidden", "true");
+      accountChip.replaceChildren(dot, el("span", "", "Accounts unavailable"), icon("down"));
+      accountChip.setAttribute("aria-label", "Account: the list failed. Retry, or choose the default account");
+    } else {
+      accountChip.replaceChildren(icon("person"), el("span", account ? "new-agent-mono" : "", label), icon("down"));
+      accountChip.setAttribute("aria-label", `Account: ${label}`);
+    }
+  }
+  /** The account list failed and no account was picked since: Start waits. */
+  function unlistedAccounts() {
+    return accountsProblem !== "" && !accountChosen;
   }
   function renderNote() {
-    note.className = problem ? "form-field-error" : "new-agent-note";
+    const alert = problem !== "" || (!busy && ready && unlistedAccounts());
+    note.className = alert ? "form-field-error" : "new-agent-note";
     // An error is announced at once; the progress and hints politely.
-    note.setAttribute("role", problem ? "alert" : "status");
+    note.setAttribute("role", alert ? "alert" : "status");
     if (problem) note.textContent = problem;
     else if (busy) note.replaceChildren("Starting ", kindName(kind), ...(folder ? [" in ", el("span", "new-agent-mono", folder)] : [" in the current folder"]), "…");
     else if (!ready) note.textContent = `Connecting to ${machine || "the machine"}…`;
     else if (!offered.length) note.textContent = `No agent is installed on ${machine || "this machine"}. Install one there, then open New agent again.`;
+    else if (accountsLoading) note.textContent = "Listing the accounts…";
+    else if (unlistedAccounts()) note.textContent = `Couldn't list the accounts on ${machine || "this machine"}: ${accountsProblem}. Retry from the account menu, or choose the default account there.`;
     else if (!task.value.trim()) note.textContent = "Write a task to start.";
     else note.textContent = "The task waits in the composer until you send it.";
   }
@@ -118,7 +139,7 @@ export async function showNewAgent(scope: Scope) {
     accountChip.disabled = busy; task.disabled = busy; closeX.disabled = busy;
     composer.classList.toggle("busy", busy);
     // A busy Start keeps the focus (setBusy); it is disabled only while it can't start.
-    start.disabled = !busy && (!ready || attempted || !kind || !task.value.trim());
+    start.disabled = !busy && (!ready || attempted || !kind || !task.value.trim() || accountsLoading || unlistedAccounts());
     startLabel.textContent = busy ? "Starting…" : "Start agent";
     setBusy(start, busy);
     renderNote();
@@ -171,10 +192,28 @@ export async function showNewAgent(scope: Scope) {
   /** From the keyboard a list opens on its chosen item (or its first); from the pointer on itself. */
   const firstChoice = (menu: HTMLElement, keyboard: boolean) =>
     keyboard ? menu.querySelector<HTMLButtonElement>(".ui-menu-item[aria-checked=true]") ?? listItems(menu)[0] ?? null : null;
+  /** Another kind opens on the account it last started under on this machine; reconfirming the
+   *  kind keeps the account chosen. */
   function chooseKind(next: string) {
-    kind = next;
-    account = initialAccount(kindAccounts(accounts, kind), lastAccount(localStorage, kind));
+    if (next === kind) return;
+    kind = next; accountChosen = false;
+    account = initialAccount(kindAccounts(accounts, kind), lastAccount(storage, scope.machineID, kind));
     renderChips(); update();
+  }
+  /** The host's accounts, or why it couldn't list them. */
+  const listAccounts = (): Promise<{ accounts: AccountInfo[]; problem: string }> => Desk.creationAccounts(token)
+    .then(text => ({ accounts: (JSON.parse(text) as { accounts?: AccountInfo[] }).accounts ?? [], problem: "" }))
+    .catch((reason: unknown) => ({ accounts: [], problem: errorText(reason) }));
+  /** A listing replaces the accounts: the kind opens on its last account on this machine again. */
+  function takeAccounts(listed: { accounts: AccountInfo[]; problem: string }) {
+    accounts = listed.accounts; accountsProblem = listed.problem; accountChosen = false;
+    account = initialAccount(kindAccounts(accounts, kind), lastAccount(storage, scope.machineID, kind));
+  }
+  async function retryAccounts() {
+    accountsLoading = true; accountsProblem = ""; renderChips(); update();
+    const listed = await listAccounts();
+    if (disposed) return;
+    accountsLoading = false; takeAccounts(listed); renderChips(); update();
   }
   function agentMenu(keyboard: boolean) {
     const menu = el("div"); menu.setAttribute("aria-label", "Agent");
@@ -184,11 +223,19 @@ export async function showNewAgent(scope: Scope) {
     openPop(agentChip, menu, "menu", firstChoice(menu, keyboard));
   }
   function accountMenu(keyboard: boolean) {
+    if (accountsLoading) return;
     const menu = el("div"); menu.setAttribute("aria-label", "Account");
-    const pick = (id: string) => () => { account = id; renderChips(); closePop(true); };
-    menu.append(menuItem([el("span", "ui-menu-text", "Default")], "Default", account === "", pick("")));
-    for (const a of kindAccounts(accounts, kind)) {
-      menu.append(menuItem([el("span", "ui-menu-text new-agent-mono", a.label)], a.label, account === a.id, pick(a.id), a.active === false ? "Exhausted" : ""));
+    const pick = (id: string) => () => { account = id; accountChosen = true; renderChips(); update(); closePop(true); };
+    if (accountsProblem) {
+      const why = el("p", "new-agent-pop-note", `Couldn't list the accounts: ${accountsProblem}`);
+      why.id = `new-agent-why-${++popSerial}`; menu.setAttribute("aria-describedby", why.id);
+      menu.append(why, menuItem([el("span", "ui-menu-text", "Retry")], "Retry", null, () => { closePop(true); void retryAccounts(); }), el("hr"));
+    }
+    const own = kindAccounts(accounts, kind), fallback = accountLabel(own, "");
+    menu.append(menuItem([el("span", "ui-menu-text", fallback)], fallback, account === "" && !unlistedAccounts(), pick("")));
+    for (const a of own) {
+      const name = accountLabel(own, a.id);
+      menu.append(menuItem([el("span", "ui-menu-text new-agent-mono", name)], name, account === a.id, pick(a.id), a.active === false ? "Exhausted" : ""));
     }
     openPop(accountChip, menu, "menu", firstChoice(menu, keyboard));
   }
@@ -202,22 +249,28 @@ export async function showNewAgent(scope: Scope) {
     const head = el("div", "new-agent-pop-head"); head.append(up, path, use);
     const body = el("div", "new-agent-menu-scroll");
     menu.append(head, el("hr"), body);
-    let listed = "";
+    // edited: the path was typed since the last listing began, so its reply doesn't replace it.
+    let listed = "", edited = false;
+    // Use is named for the folder it commits: the path as it reads now.
+    const nameUse = () => {
+      const wanted = path.value.trim();
+      use.setAttribute("aria-label", wanted ? `Use ${wanted}` : "Use the current folder");
+    };
     const say = (cls: string, text: string) => {
       const line = el("p", cls, text); line.setAttribute("role", cls === "form-field-error" ? "alert" : "status");
       body.replaceChildren(line);
     };
     async function browse(target: string, dir: "down" | "up" | "none", focusFirst: boolean) {
       const at = ++directoryGeneration;
-      listed = ""; path.value = target; up.disabled = true;
+      listed = ""; path.value = target; edited = false; nameUse(); up.disabled = true;
       // The focused subfolder goes: the list keeps the focus.
       if (body.contains(document.activeElement)) menu.focus({ preventScroll: true });
       say("new-agent-pop-note", "Loading folders…");
       try {
         const listing = JSON.parse(await Desk.creationDirectory(token, target)) as { path: string; entries: { name: string; is_dir: boolean }[] };
         if (disposed || at !== directoryGeneration) return;
-        listed = listing.path; path.value = listing.path; up.disabled = listing.path === "/";
-        use.setAttribute("aria-label", `Use ${listing.path}`);
+        listed = listing.path; up.disabled = listing.path === "/";
+        if (!edited) { path.value = listing.path; nameUse(); }
         body.replaceChildren(...listing.entries.filter(entry => entry.is_dir).map(entry =>
           menuItem([icon("folder"), el("span", "ui-menu-text new-agent-mono", entry.name), icon("right")], entry.name, null,
             event => { void browse(childFolder(listing.path, entry.name), "down", event.detail === 0); })));
@@ -231,6 +284,7 @@ export async function showNewAgent(scope: Scope) {
       }
     }
     up.onclick = event => { void browse(parentFolder(listed || path.value.trim()), "up", event.detail === 0); };
+    path.addEventListener("input", () => { edited = true; nameUse(); });
     path.addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.isComposing) return;
       event.preventDefault();
@@ -329,7 +383,7 @@ export async function showNewAgent(scope: Scope) {
       if (disposed) return;
       if (result.phase !== "started") { attempted = result.phase === "uncertain"; problem = result.message; return; }
       attempted = true;
-      rememberStart(localStorage, kind, account);
+      rememberStart(storage, scope.machineID, kind, account);
       await selectInteraction({ machineID: scope.machineID, session: session(scope.session), paneID: result.paneID }, draft);
       if (!disposed) { document.getElementById("select")!.hidden = true; modal.close(); }
     } catch (reason) { if (!disposed) problem = errorText(reason); }
@@ -351,17 +405,16 @@ export async function showNewAgent(scope: Scope) {
   try {
     await Desk.openCreation(scope.machineID, scope.session, token);
     if (disposed) { await Desk.closeCreation(token); return; }
-    // No accounts (an older host, a list that fails) only hides the account chip.
+    // A host without accounts.list lists none (the bridges), which hides the account chip; a list
+    // that fails shows why on the chip, with a retry.
     const [kinds, listed] = await Promise.all([
       Desk.creationKinds(token).then(text => JSON.parse(text) as KindInfo[]),
-      Desk.creationAccounts(token)
-        .then(text => (JSON.parse(text) as { accounts?: AccountInfo[] }).accounts ?? [])
-        .catch(() => [] as AccountInfo[]),
+      listAccounts(),
     ]);
     if (disposed) return;
-    offered = offeredKinds(kinds); accounts = listed;
-    ready = true;
-    chooseKind(initialKind(offered, lastKind(localStorage)));
+    offered = offeredKinds(kinds); ready = true;
+    kind = initialKind(offered, lastKind(storage));
+    takeAccounts(listed); renderChips(); update();
   } catch (reason) { if (!disposed) { failed = true; problem = errorText(reason); renderChips(); update(); } }
 }
 
