@@ -22,13 +22,13 @@ import { showNewAgent, showNewTerminal } from "./create";
 import { terminalRows } from "./terminals";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
-import { animateDisclosures, applyMotions, motionMode, motionSeconds, SPEC } from "./motion";
+import { animateDisclosures, applyFlip, applyMotions, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
 import { initStarAsk } from "./starAsk";
 import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
-import { badge, initialTile, placeInitials, rowAvatar } from "./faces";
+import { badge, initialTile, placeInitials, rowAvatar, updateRowAvatar } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
 import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
@@ -358,11 +358,52 @@ function refreshRowSelection() {
   }
 }
 
-async function agentRow(r: Row, separator: boolean): Promise<HTMLElement> {
-  const row = el(
-    "div",
-    "row" + (r.badge === "waiting" ? " waiting" : "") + (separator ? "" : " no-sep") + (r.folderID ? " indented" : ""),
-  );
+async function agentRow(r: Row, separator: boolean, existing?: HTMLElement): Promise<HTMLElement> {
+  const row = existing ?? el("div", "row");
+  row.classList.toggle("waiting", r.badge === "waiting");
+  row.classList.toggle("no-sep", !separator);
+  row.classList.toggle("indented", !!r.folderID);
+  const age = rowAge(r, Date.now());
+  const starEl = r.starred ? await star(folderDeps) : null;
+  if (existing) {
+    const avatar = existing.querySelector<HTMLElement>(":scope > .avatar");
+    if (avatar) {
+      if (updateRowAvatar(avatar, r)) {
+        const nextBadge = avatar.querySelector<HTMLElement>(":scope > .badge");
+        if (nextBadge) animateBadgeChange(nextBadge, "pop");
+      }
+    } else {
+      existing.prepend(rowAvatar(r));
+    }
+    const text = existing.querySelector<HTMLElement>(":scope > .text");
+    const line1 = text?.querySelector<HTMLElement>(":scope > .line1");
+    if (line1) {
+      const name = line1.querySelector<HTMLElement>(":scope > .name") ?? el("span", "name t-row-name");
+      if (name.textContent !== r.title) name.textContent = r.title;
+      const spacer = line1.querySelector<HTMLElement>(":scope > .spacer") ?? el("span", "spacer");
+      const chev = line1.querySelector<HTMLElement>(":scope > .chev") ?? (() => {
+        const c = el("span", "chev");
+        c.setAttribute("aria-hidden", "true");
+        c.append(symbolNow("chevron.right", 12, "semibold"));
+        return c;
+      })();
+      line1.replaceChildren(name, ...(starEl ? [starEl] : []), ...rowMarkers(r), spacer, ...(age ? [age] : []), chev);
+    }
+    const preview = text?.querySelector<HTMLElement>(":scope > .preview");
+    if (preview && preview.textContent !== r.preview) preview.textContent = r.preview;
+    if (text) {
+      const nextAccount = accountLine(r);
+      const prevAccount = text.querySelector<HTMLElement>(":scope > .account");
+      if (!nextAccount) {
+        prevAccount?.remove();
+      } else if (!prevAccount) {
+        text.append(nextAccount);
+      } else if (prevAccount.textContent !== nextAccount.textContent || prevAccount.className !== nextAccount.className) {
+        prevAccount.replaceWith(nextAccount);
+      }
+    }
+    return row;
+  }
   row.dataset.id = r.id;
   row.id = `roster-row-${r.id}`;
   row.tabIndex = 0;
@@ -379,9 +420,8 @@ async function agentRow(r: Row, separator: boolean): Promise<HTMLElement> {
   const chev = el("span", "chev");
   chev.setAttribute("aria-hidden", "true");
   chev.append(symbolNow("chevron.right", 12, "semibold"));
-  const age = rowAge(r, Date.now());
   line1.append(el("span", "name t-row-name", r.title));
-  if (r.starred) line1.append(await star(folderDeps));
+  if (starEl) line1.append(starEl);
   line1.append(...rowMarkers(r), el("span", "spacer"), ...(age ? [age] : []), chev);
   agentMenu(row, r);
   text.append(line1, el("div", "preview t-row-preview", r.preview));
@@ -474,6 +514,16 @@ async function archivedCard(r: Row): Promise<HTMLElement> {
 async function renderRows() {
   if (!renderReady) return;
   const generation = ++rowsGeneration;
+  const existingRows = new Map<string, HTMLElement>();
+  const beforeTops = new Map<string, number>();
+  const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
+  const captureFlip = motionMode() === "full" && !fromSkeleton && !folderMotion && !disclosureMotion;
+  for (const child of rowsEl.children) {
+    if (child instanceof HTMLElement && child.classList.contains("row") && !child.classList.contains("folder") && child.dataset.id) {
+      existingRows.set(child.dataset.id, child);
+      if (captureFlip) beforeTops.set(child.dataset.id, child.getBoundingClientRect().top);
+    }
+  }
   const nodes: HTMLElement[] = [];
   if (!board) {
     if (state.phase === "connecting") {
@@ -498,10 +548,11 @@ async function renderRows() {
       for (const e of rosterEntries(shown, open, query !== "")) {
         switch (e.kind) {
           case "agent": {
-            const row = await agentRow(e.row, true);
+            const row = await agentRow(e.row, true, existingRows.get(e.row.id));
             // The needs-you pill watches the waiting rows (sessions.ts).
             row.dataset.section = e.section;
             if (e.row.folderID) row.dataset.folderId = e.row.folderID;
+            else delete row.dataset.folderId;
             nodes.push(row);
             break;
           }
@@ -531,13 +582,15 @@ async function renderRows() {
   linkControls(nodes);
   // The focused row is drawn again: its replacement takes the focus back.
   const focused = focusedKey(rowsEl, (n) => n.id ? `#${CSS.escape(n.id)}` : n.dataset.id ? `.row[data-id="${CSS.escape(n.dataset.id)}"]` : undefined);
-  const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
-  rowsEl.replaceChildren(...nodes);
+  reconcileChildren(rowsEl, nodes);
   const toLive = nodes.length > 0 && !nodes[0]!.classList.contains("sk-region");
   if (fromSkeleton && toLive && motionMode() !== "still") {
     rowsEl.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
   }
   refreshRowSelection();
+  if (beforeTops.size > 0 && !folderMotion && !disclosureMotion) {
+    applyFlip(rowsEl.querySelectorAll<HTMLElement>(".row[data-id]:not(.folder)"), beforeTops, (n) => n.dataset.id);
+  }
   const refocus = focused ? rowsEl.querySelector<HTMLElement>(focused) : null;
   rosterNav.settle(refocus);
   refocus?.focus({ preventScroll: true });
@@ -734,12 +787,13 @@ function render() {
   const showsGram = tab === "gram" && !showConnect;
   const showsSettings = tab === "settings" && !showConnect;
   connectView.hidden = !showConnect;
-  // HerdrApp.swift 229-233, 637: the machine's home and the host list push in from the
-  // trailing edge when one replaces the other.
+  // HerdrApp.swift 229-233, 637: opening a machine pushes in from the trailing edge;
+  // returning to the host list slides back from the leading edge (popping).
   if (document.body.classList.contains("host-home-visible") !== showConnect && renderedOnce) {
-    document.body.classList.add("pushing");
+    document.body.classList.remove("pushing", "popping");
+    document.body.classList.add(showConnect ? "popping" : "pushing");
     clearTimeout(pushTimer);
-    pushTimer = window.setTimeout(() => document.body.classList.remove("pushing"), motionSeconds("home") * 1000 + 50);
+    pushTimer = window.setTimeout(() => document.body.classList.remove("pushing", "popping"), motionSeconds("home") * 1000 + 50);
   }
   renderedOnce = true;
   document.body.classList.toggle("host-home-visible", showConnect);

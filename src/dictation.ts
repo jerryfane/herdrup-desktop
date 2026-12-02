@@ -2,7 +2,17 @@ import { Dictation, events } from "./mygo";
 import { composerGlyph } from "./composer";
 import "./dictation.css";
 import { errorText } from "./errors";
+import { motionMode } from "./motion";
 import { webGuest } from "./platform";
+
+/** Smooths incoming 10fps dictation bar levels at 60fps via exponential decay; snaps directly
+ *  under reduced motion or `.holds-still`. */
+export function lerpWaveformLevel(current: number, target: number, dtMs: number, smooth: boolean): number {
+  if (!smooth || dtMs <= 0) return target;
+  const alpha = 1 - Math.exp(-(dtMs / 1000) * 14);
+  const next = current + (target - current) * alpha;
+  return Math.abs(target - next) < 0.002 ? target : next;
+}
 
 // Serialize ownership changes across composers. A new capture cannot start until
 // the previous helper has exited and released its microphone.
@@ -22,7 +32,10 @@ export class ComposerDictation {
   private recording = false;
   private started = 0;
   private clock: number | undefined;
+  private raf: number | undefined;
+  private lastFrame = 0;
   private levels = new Float32Array(256);
+  private displayLevels = new Float32Array(256);
   private cursor = 0;
   private count = 0;
   private disposed = false;
@@ -45,7 +58,8 @@ export class ComposerDictation {
       if (event.state === "stopped") { this.stop(); return; }
       if (event.state === "recording" && !this.recording) {
         this.recording = true; this.started = Date.now();
-        this.clock = window.setInterval(() => this.draw(), 100);
+        this.clock = window.setInterval(() => this.draw(0), 100);
+        this.startLoop();
         this.render();
       }
       if (event.text?.trim()) {
@@ -54,8 +68,10 @@ export class ComposerDictation {
       }
       if (event.level !== undefined) {
         this.levels[this.cursor] = Math.max(0, Math.min(1, event.level));
+        this.displayLevels[this.cursor] = motionMode() === "full" ? 0 : this.levels[this.cursor]!;
         this.cursor = (this.cursor + 1) % this.levels.length;
-        this.count = Math.min(this.count + 1, this.levels.length); this.draw();
+        this.count = Math.min(this.count + 1, this.levels.length);
+        this.draw(0);
       }
     });
     document.addEventListener("visibilitychange", this.hidden);
@@ -67,6 +83,7 @@ export class ComposerDictation {
     owner?.stop(); owner = this;
     const token = crypto.randomUUID(); this.token = token;
     this.base = this.input.value; this.count = 0; this.cursor = 0;
+    this.levels.fill(0); this.displayLevels.fill(0);
     this.onStart(); this.render();
     enqueue(async () => {
       if (this.token !== token || this.disposed) return;
@@ -82,6 +99,8 @@ export class ComposerDictation {
     this.token = null; this.recording = false;
     if (owner === this) owner = null;
     clearInterval(this.clock); this.clock = undefined;
+    if (this.raf !== undefined) { cancelAnimationFrame(this.raf); this.raf = undefined; }
+    this.lastFrame = 0;
     this.render();
     enqueue(async () => {
       try { await Dictation.stop(token); }
@@ -104,18 +123,35 @@ export class ComposerDictation {
     this.strip.hidden = !this.recording;
     if (notify) this.changed();
   }
-  private draw() {
+  private startLoop() {
+    if (this.raf !== undefined || typeof requestAnimationFrame !== "function") return;
+    this.lastFrame = performance.now();
+    const tick = (now: number) => {
+      this.raf = undefined;
+      if (!this.recording || this.disposed) return;
+      const dt = Math.min(100, Math.max(0, now - this.lastFrame));
+      this.lastFrame = now;
+      this.draw(dt);
+      if (motionMode() === "full") this.raf = requestAnimationFrame(tick);
+    };
+    if (motionMode() === "full") this.raf = requestAnimationFrame(tick);
+  }
+  private draw(dtMs = 16) {
     if (!this.recording || !this.canvas.isConnected) return;
     const width = this.canvas.clientWidth, height = 22, scale = window.devicePixelRatio || 1;
     if (this.canvas.width !== Math.round(width * scale) || this.canvas.height !== Math.round(height * scale)) {
       this.canvas.width = Math.round(width * scale); this.canvas.height = Math.round(height * scale);
     }
     const ctx = this.canvas.getContext("2d");
+    const smooth = motionMode() === "full";
     if (ctx) {
       ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.clearRect(0, 0, width, height);
       const styles = getComputedStyle(this.strip), count = Math.floor(width / 5);
       for (let i = 0; i < Math.min(count, this.count); i++) {
-        const value = this.levels[(this.cursor - 1 - i + this.levels.length) % this.levels.length]!;
+        const idx = (this.cursor - 1 - i + this.levels.length) % this.levels.length;
+        const target = this.levels[idx]!;
+        const value = lerpWaveformLevel(this.displayLevels[idx]!, target, dtMs, smooth);
+        this.displayLevels[idx] = value;
         const bar = Math.max(2, value * height);
         ctx.globalAlpha = i < 2 ? 1 : Math.max(.3, 1 - i / count);
         ctx.fillStyle = styles.getPropertyValue(i < 2 ? "--color-text" : "--color-text-dim");

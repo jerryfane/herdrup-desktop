@@ -1,5 +1,5 @@
 import type { Board } from "./mygo";
-import { motionSeconds } from "./motion";
+import { motionMode, motionSeconds } from "./motion";
 import { tooltip } from "./tooltip";
 import "./sidebar.css";
 
@@ -137,6 +137,16 @@ function sidebarResizer(changed: () => void): HTMLElement {
    if (event.key === "Home") { event.preventDefault(); set(min); }
    else if (event.key === "End") { event.preventDefault(); set(max); }
    else if (step) { event.preventDefault(); set(width + step); }
+  };
+  let resetTimer = 0;
+  handle.ondblclick = () => {
+   if (width === min) return;
+   if (motionMode() !== "still") {
+    document.body.classList.add("sidebar-resetting");
+    clearTimeout(resetTimer);
+    resetTimer = window.setTimeout(() => document.body.classList.remove("sidebar-resetting"), Math.round((motionSeconds("quick") || 0.18) * 1000) + 60);
+   }
+   set(min);
   };
   document.body.append(handle);
   return handle;

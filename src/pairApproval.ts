@@ -68,7 +68,7 @@ export async function showPairSheet(req: PairRequestView, machines: readonly Web
  dialog.setAttribute("aria-label", `Pair ${name}`);
  const title = el("h2", "", `Pair ${name}?`);
  const lead = el("p", "web-access-lead");
- const { field, input: code, slots, close: closeCode } = codeField("", `Code shown on ${name}`);
+ const { field, input: code, slots, shake, close: closeCode } = codeField("", `Code shown on ${name}`);
  const status = el("p", "web-access-status pair-approve-status");
  const mark = el("span", "pair-approve-mark"); mark.setAttribute("aria-hidden", "true");
  mark.append(symbolNow("checkmark", 12, "semibold"));
@@ -232,6 +232,7 @@ export async function showPairSheet(req: PairRequestView, machines: readonly Web
   if (check.ok) { step = "machines"; code.disabled = true; probe(); return; }
   say(wrongCode(check, name));
   code.value = "";
+  shake();
   if (check.left === 0) { if (check.denied) end("Too many wrong codes. The request was denied."); else code.disabled = true; }
   else focusCode();
  });

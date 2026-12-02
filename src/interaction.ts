@@ -416,6 +416,7 @@ class Detail {
  private chatRestart = false;
  ctrlArmed = false;
  ctrlButton = button("Ctrl", () => this.setCtrl(!this.ctrlArmed));
+ ctrlArmedCue = el("span", "terminal-ctrl-cue", "Ctrl+…");
  chatSurface = el("div", "chat-surface");
  mounted = false;
  // When the terminal last reconnected because herdr ended its stream (frame()).
@@ -715,6 +716,7 @@ class Detail {
  }
  setCtrl(armed: boolean) {
   this.ctrlArmed = armed; this.ctrlButton.setAttribute("aria-pressed", String(armed));
+  setPillVisible(this.ctrlArmedCue, armed);
  }
  controlByte(text: string): string | null {
   if (text.length !== 1) return null;
@@ -760,7 +762,9 @@ class Detail {
    group(cap("tab", "\t"), cap("S-Tab", "\x1b[Z")),
    group(this.ctrlButton, cap("^P", "\x10"), cap("^C", "\x03")));
   const enter = cap("Enter", "\r", "key-enter"); enter.className = "terminal-enter-key";
-  this.keyRow.append(scroll, enter); this.body.append(this.keyRow);
+  this.ctrlArmedCue.hidden = true;
+  this.ctrlArmedCue.setAttribute("aria-hidden", "true");
+  this.keyRow.append(this.ctrlArmedCue, scroll, enter); this.body.append(this.keyRow);
  }
  /** GuestMenuKeyBar (GuestPaneView.swift:1043-1097) in the quick-key row's place: the owner's
   *  esc, space, arrows, tab and pinned Return, only keys a guest's host accepts and nothing that
@@ -1172,7 +1176,7 @@ class Detail {
     if (stale()) return;
     const target = previousMine(this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) })), this.chatScroll.scrollTop);
     if (target !== null) {
-     this.glideChatToRow(target);
+     this.glideChatToRow(target, () => this.pulseFoundRow(target));
      return;
     }
     if (!this.hasEarlier()) return;
@@ -1208,15 +1212,19 @@ class Detail {
    show: id => this.glideToPrompt(id),
   }, prompt);
  }
+ /** Outlines row `id` for a moment with the arrival brand-ring pulse (.found) once the scroll lands. */
+ private pulseFoundRow(id: string) {
+  const node = this.chatRow(id);
+  if (!node) return;
+  node.classList.remove("found"); void node.offsetWidth; node.classList.add("found");
+ }
  /** Draws the window down to row `id` when it is above it, glides it to the top of the view with
-  *  the up arrow's margin, and outlines it for a moment (.found). */
+  *  the up arrow's margin, and outlines it for a moment (.found) once the glide lands. */
  private glideToPrompt(id: string) {
   const rows = this.chatRows(), index = rows.findIndex(row => row.id === id);
   if (index >= 0 && index < drawnStart(rows, this.drawFrom)) { this.chatFollowing = false; this.drawFrom = windowStarting(rows, index); this.drawChat(false); }
-  const node = this.chatRow(id);
-  if (!node) return;
-  this.glideChatToRow(id);
-  node.classList.remove("found"); void node.offsetWidth; node.classList.add("found");
+  if (!this.chatRow(id)) return;
+  this.glideChatToRow(id, () => this.pulseFoundRow(id));
  }
  /** Glides the chat to row `id`'s top less the up arrow's margin, like the down arrow's glide
   *  (Reduce Motion jumps): from more than two screens away it first snaps to one screen below
@@ -1224,7 +1232,7 @@ class Detail {
   *  the drawn window reaches the top on its way, where checkTop reveals the earlier rows and
   *  moves scrollTop by their height to keep the reader's place; the glide moves with the row
   *  rather than ending at the row's old offset, the top of the chat. */
- glideChatToRow(id: string) {
+ glideChatToRow(id: string, onLand?: () => void) {
   const scroll = this.chatScroll, seconds = motionSeconds("glide");
   if (!this.chatRow(id)) return;
   this.stopChatGlide(); this.chatFollowing = false;
@@ -1235,7 +1243,7 @@ class Detail {
    if (node) to = Math.max(0, Math.min(this.chatTop(node) - 12, scroll.scrollHeight - scroll.clientHeight));
    return to;
   };
-  const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); };
+  const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); onLand?.(); };
   // Read before the Reduce Motion check: it short-circuits, and its jump needs the row's place.
   target();
   if (!seconds || Math.abs(to - scroll.scrollTop) <= 0.5) { scroll.scrollTop = to; land(); return; }
@@ -2344,8 +2352,19 @@ class Detail {
   card.style.setProperty("--chat-ok", "#7fc89a");
   card.dataset.session = session ?? "";
   const previous = container.querySelector<HTMLElement>(".chat-plan");
-  let open = previous?.dataset.session === card.dataset.session && previous?.dataset.open === "true";
+  const sameSession = previous?.dataset.session === card.dataset.session;
+  let open = sameSession && previous?.dataset.open === "true";
+  const prevDoneTexts = new Set<string>();
+  if (sameSession && previous) {
+   for (const r of previous.querySelectorAll<HTMLElement>('.chat-plan-row[data-state="completed"] .chat-plan-text')) {
+    if (r.textContent) prevDoneTexts.add(r.textContent);
+   }
+  }
+  const prevPct = sameSession && previous?.dataset.percent ? Number(previous.dataset.percent) : null;
   const done = items.filter(planDone).length;
+  const pct = items.length ? Math.round((done / items.length) * 100) : 0;
+  card.dataset.percent = String(pct);
+  let animatedFillOnce = false;
   const draw = () => {
    card.dataset.open = String(open);
    // draw() replaces the heading; focus moves to its replacement, as the subagents card's does (#132).
@@ -2356,13 +2375,32 @@ class Detail {
    });
    toggle.className = "chat-plan-heading";
    toggle.setAttribute("aria-expanded", String(open));
-   toggle.setAttribute("aria-label", `To-do, ${done} of ${items.length} done`);
+   toggle.setAttribute("aria-label", `To-do, ${done} of ${items.length} done (${pct}%)`);
    const chevron = el("span", "chat-plan-chevron");
    chevron.setAttribute("aria-hidden", "true");
    void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
    toggle.append(chevron, el("span", "", `TODO · ${done} OF ${items.length}`));
    if (!open && done === items.length) toggle.append(el("span", "chat-plan-complete", "✓ All done"));
-   card.replaceChildren(toggle);
+   else toggle.append(el("span", "chat-plan-percent", `${pct}%`));
+   const bar = el("div", "chat-plan-progress");
+   bar.setAttribute("role", "progressbar");
+   bar.setAttribute("aria-valuemin", "0");
+   bar.setAttribute("aria-valuemax", "100");
+   bar.setAttribute("aria-valuenow", String(pct));
+   bar.setAttribute("aria-label", `Plan progress, ${pct}%`);
+   const fill = el("span", "chat-plan-progress-fill");
+   if (done === items.length && items.length > 0) fill.classList.add("complete");
+   if (!animatedFillOnce && prevPct !== null && prevPct !== pct && motionMode() !== "still") {
+    animatedFillOnce = true;
+    fill.style.width = `${prevPct}%`;
+    bar.append(fill);
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { fill.style.width = `${pct}%`; });
+    else fill.style.width = `${pct}%`;
+   } else {
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+   }
+   card.replaceChildren(toggle, bar);
    const shown = open ? items.map((_, index) => index) : planWindow(items);
    shown.forEach((index, position) => {
     const item = items[index]!, completed = planDone(item);
@@ -2383,6 +2421,12 @@ class Detail {
      const icon = el("span", "chat-plan-fallback");
      const image = item.status === "in_progress" ? arrowCircleIcon : item.status === "blocked" ? pauseCircleIcon : circleIcon;
      icon.style.setProperty("--plan-icon", `url("${image}")`); marker.append(icon);
+    }
+    if (completed && sameSession && prevDoneTexts.size > 0 && !prevDoneTexts.has(item.text) && motionMode() === "full") {
+     marker.animate?.(
+      [{ transform: "scale(0.55)", opacity: 0.4 }, { transform: "scale(1.22)", opacity: 1, offset: 0.65 }, { transform: "scale(1)", opacity: 1 }],
+      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+     );
     }
     row.append(marker, el("span", "chat-plan-text", item.text)); card.append(row);
    });
@@ -2422,6 +2466,15 @@ class Detail {
    control.append(chevron, el("span", "", text));
    return control;
   };
+  const formatSubagentDetail = (node: HTMLElement, text: string, hasElapsed: boolean) => {
+   if (!hasElapsed || !text) { node.textContent = text; return; }
+   const sep = text.lastIndexOf(" · ");
+   if (sep >= 0) {
+    node.replaceChildren(document.createTextNode(text.slice(0, sep + 3)), el("span", "chat-subagent-elapsed", text.slice(sep + 3)));
+   } else {
+    node.replaceChildren(el("span", "chat-subagent-elapsed", text));
+   }
+  };
   const row = (agent: TranscriptSubagent) => {
    const words = subagentRow(agent, Date.now()), opensRow = opens && agent.has_transcript;
    const item = opensRow ? button("", () => this.openSubagent(agent.id)) : el("div");
@@ -2430,9 +2483,15 @@ class Detail {
    if (opensRow) item.title = "Opens its conversation"; else item.setAttribute("role", "group");
    const mark = el("span", "chat-subagent-mark", { running: "", completed: "✓", failed: "✗", unknown: "?" }[words.mark]);
    mark.setAttribute("aria-hidden", "true");
+   if (words.mark === "running") {
+    const spin = el("span", "activity-spinner"); spin.setAttribute("aria-hidden", "true");
+    mark.append(spin);
+   }
    const title = el("span", "chat-subagent-title");
    title.append(el("strong", "", words.title), el("span", "", words.label));
-   const detail = el("span", "chat-subagent-detail", words.detail);
+   const detail = el("span", "chat-subagent-detail");
+   const hasElapsed = words.mark === "running" && (agent.started_ms ?? 0) > 0;
+   formatSubagentDetail(detail, words.detail, hasElapsed);
    if (words.mark === "running") { detail.dataset.started = String(agent.started_ms ?? 0); detail.dataset.intent = agent.last_intent ?? ""; }
    const lines = el("span", "chat-subagent-lines"); lines.append(title, detail);
    item.append(mark, lines);
@@ -2460,7 +2519,16 @@ class Detail {
  private tickSubagents() {
   const now = Date.now();
   for (const detail of this.body.querySelectorAll<HTMLElement>(".chat-subagent-detail[data-started]")) {
-   detail.textContent = subagentRow({ id: "", status: "running", started_ms: Number(detail.dataset.started), last_intent: detail.dataset.intent || null, has_transcript: false }, now).detail;
+   const started = Number(detail.dataset.started);
+   const text = subagentRow({ id: "", status: "running", started_ms: started, last_intent: detail.dataset.intent || null, has_transcript: false }, now).detail;
+   const sep = text.lastIndexOf(" · ");
+   if (started > 0 && sep >= 0) {
+    detail.replaceChildren(document.createTextNode(text.slice(0, sep + 3)), el("span", "chat-subagent-elapsed", text.slice(sep + 3)));
+   } else if (started > 0 && text) {
+    detail.replaceChildren(el("span", "chat-subagent-elapsed", text));
+   } else {
+    detail.textContent = text;
+   }
   }
  }
  openSubagent(id: string) {
@@ -2469,6 +2537,7 @@ class Detail {
   this.subagentSheet = dialog;
   const header = el("header"); header.append(el("strong", "", id), button("Done", () => dialog.close()));
   const messages = el("div", "chat-transcript"), notice = el("p", "interaction-status");
+  messages.append(chatSkeleton());
   // The sheet's own conversation: the handovers its reader unfolds stay unfolded while it is open.
   const unfolded = new Set<string>();
   const earlier = button("Earlier messages", () => { void load(true); }); earlier.className = "chat-earlier button-plain button-compact"; earlier.hidden = true;
@@ -2481,6 +2550,7 @@ class Detail {
    try {
     const next: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, older ? "" : page?.after ?? "", older ? before! : "", id, older ? "" : before ?? ""));
     if (!open || this.disposed || (older && (next.session_id !== session || page?.session_id !== session))) return;
+    const fromSkeleton = !!messages.querySelector(".sk-region");
     const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 8, height = messages.scrollHeight;
     if (page?.session_id !== next.session_id) { entries = []; before = next.before; }
     entries = mergeTranscript(entries, next.entries, { older, resent: next.resent });
@@ -2497,6 +2567,9 @@ class Detail {
     const plan = currentPlan(page, entries);
     if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
     messages.replaceChildren(earlier, ...nodes);
+    if (fromSkeleton && motionMode() !== "still") {
+     messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+    }
     if (older) messages.scrollTop += messages.scrollHeight - height;
     else if (follow) messages.scrollTop = messages.scrollHeight;
     notice.textContent = "";

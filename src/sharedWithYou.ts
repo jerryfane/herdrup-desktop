@@ -10,6 +10,7 @@ import type { Access, ConnState, SyncedShare } from "./mygo";
 import { accountShareWords } from "./notices";
 import { connectionChanged } from "./shellModel";
 import { element, hostGlyph, hostRowChevron, hostRowIcon, hostRowLines, hostSection, type SymbolRenderer } from "./hostHome";
+import { spinner } from "./spinner";
 import usersIcon from "../third_party/phosphor/web/users.svg?url";
 
 /** How a row opens its share: a grant this device holds, or a synced share it doesn't yet. */
@@ -117,7 +118,21 @@ export function sharedSection(symbol: SymbolRenderer, opened: () => void, report
  let version = 0;
  const openRow = (grants: readonly SharedGrant[], icon: HTMLElement, lines: HTMLElement, chevron: HTMLElement) => {
   const row = element("button", "host-home-row"); row.type = "button"; row.disabled = busy();
-  row.onclick = () => { row.disabled = true; void openMachine(grants).then(opened).catch(report).finally(() => { row.disabled = busy(); }); };
+  row.onclick = () => {
+   row.disabled = true;
+   row.classList.add("connecting");
+   row.setAttribute("aria-busy", "true");
+   const savedChevron = [...chevron.childNodes];
+   chevron.classList.add("host-home-spinner");
+   chevron.replaceChildren(spinner("Connecting"));
+   void openMachine(grants).then(opened).catch(report).finally(() => {
+    row.classList.remove("connecting");
+    row.removeAttribute("aria-busy");
+    chevron.classList.remove("host-home-spinner");
+    chevron.replaceChildren(...savedChevron);
+    row.disabled = busy();
+   });
+  };
   row.append(icon, lines, chevron);
   return row;
  };

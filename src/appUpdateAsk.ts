@@ -5,6 +5,8 @@
 import { Desk } from "./mygo";
 import type { AppUpdateState } from "./mygo";
 import { appReleaseURL, appUpdateNewer, appUpdatePercent, watchAppUpdate } from "./appUpdates";
+import { setPillVisible } from "./motion";
+import { setBusy } from "./spinner";
 
 type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElement>;
 type Store = Pick<Storage, "getItem" | "setItem">;
@@ -63,11 +65,18 @@ export function initAppUpdateAsk(sidebar: HTMLElement, symbol: SymbolFn, changed
   lines.append(title, body);
   const act = el("button", "star-ask-star");
   act.type = "button";
+  const actLabel = el("span", "app-update-act-label");
+  act.append(actLabel);
   const close = el("button", "star-ask-close");
   close.type = "button";
   close.setAttribute("aria-label", "Not now");
   void symbol("xmark", 15, "medium").then((s) => close.append(s));
-  ask.append(badge, lines, act, close);
+  const track = el("div", "app-update-progress");
+  track.hidden = true;
+  track.setAttribute("aria-hidden", "true");
+  const fill = el("div", "app-update-progress-fill");
+  track.append(fill);
+  ask.append(badge, lines, act, close, track);
   sidebar.append(ask);
 
   let state: AppUpdateState | null = null, visible = false;
@@ -92,15 +101,25 @@ export function initAppUpdateAsk(sidebar: HTMLElement, symbol: SymbolFn, changed
 
   const render = () => {
     const now = visible ? appUpdateAsk(state, dismissed()) : null;
-    ask.hidden = !now;
-    if (!now) return false;
+    setPillVisible(ask, !!now);
+    if (!now) {
+      setBusy(act, false);
+      track.hidden = true;
+      return false;
+    }
     title.textContent = now.title;
     ask.setAttribute("aria-label", `${now.title}: herdrup ${state!.version}. ${now.body}`);
     body.textContent = now.body;
-    act.textContent = now.action === "download" ? "Download" : "Update";
-    act.disabled = now.busy;
+    actLabel.textContent = now.action === "download" ? "Download" : "Update";
+    setBusy(act, now.busy);
     // .star-ask-close sets display, so hidden alone would not hide it.
     close.style.display = now.busy ? "none" : "";
+    track.hidden = !now.busy;
+    if (now.busy) {
+      const pct = state?.phase === "installing" ? appUpdatePercent(state) : null;
+      track.classList.toggle("app-update-progress-indeterminate", pct === null);
+      fill.style.width = pct === null ? "" : `${pct}%`;
+    }
     return true;
   };
   return {

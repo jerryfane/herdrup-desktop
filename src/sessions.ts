@@ -4,6 +4,7 @@
 // account line (App/HerdrApp.swift card() and rowMarkers()).
 import { Desk, events, type Row, type SessionPill } from "./mygo";
 import { accountLabel, needsYouText, timeInState, waitingOutOfSight } from "./listExtras";
+import { motionMode, reconcileChildren, setPillVisible } from "./motion";
 import { deskOffers, parts } from "./shellModel";
 
 type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -27,6 +28,11 @@ let accounts: Record<string, string> = {};
 const pillsEl = document.createElement("div");
 pillsEl.className = "session-pills";
 pillsEl.hidden = true;
+const sessionThumb = document.createElement("div");
+sessionThumb.className = "session-thumb";
+sessionThumb.setAttribute("aria-hidden", "true");
+let thumbPlaced = false;
+let pillsResizeObserver: ResizeObserver | null = null;
 // herdrup literals that are no design token, so they are not in tokens.css:
 // the count's ink Color(hex: 0x231603) (App/SessionPills.swift) and the
 // needs-you pill's shadow, black at 0.45 (App/NeedsYouPill.swift).
@@ -50,6 +56,10 @@ export async function initListExtras(h: Host) {
   host = h;
   h.searchField.after(pillsEl);
   h.sidebar.append(needsYouEl);
+  if (typeof ResizeObserver !== "undefined" && !pillsResizeObserver) {
+    pillsResizeObserver = new ResizeObserver(() => placeSessionThumb(true));
+    pillsResizeObserver.observe(pillsEl);
+  }
   needsYouEl.addEventListener("click", () => h.roster.scrollTo({ top: 0, behavior: "smooth" }));
   h.roster.addEventListener("scroll", sight, { passive: true });
   events.sessionsChanged.on((p) => {
@@ -70,23 +80,75 @@ export async function initListExtras(h: Host) {
 
 // ---- Session pills ----
 
-/** One pill per running session, shown only with two or more. */
+function placeSessionThumb(snap = false) {
+  const active = pillsEl.querySelector<HTMLButtonElement>(".session-pill.selected");
+  if (!active || pillsEl.hidden || active.offsetWidth <= 0) {
+    sessionThumb.hidden = true;
+    return;
+  }
+  const instant = snap || !thumbPlaced || motionMode() !== "full";
+  if (instant) sessionThumb.style.transition = "none";
+  sessionThumb.hidden = false;
+  sessionThumb.style.width = `${active.offsetWidth}px`;
+  sessionThumb.style.height = `${active.offsetHeight}px`;
+  sessionThumb.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+  if (instant) {
+    void sessionThumb.offsetWidth;
+    sessionThumb.style.transition = "";
+  }
+  thumbPlaced = true;
+}
+
+/** One pill per running session, shown only with two or more. Reuses existing buttons keyed by
+ *  session name so polls preserve `:hover`, keyboard focus, and the sliding active thumb. */
 export function renderSessionPills() {
-  pillsEl.hidden = pills.length < 2;
-  pillsEl.replaceChildren(
-    ...pills.map((p) => {
-      const b = el("button", "session-pill" + (p.selected ? " selected" : ""));
+  const show = pills.length >= 2;
+  if (!show) {
+    thumbPlaced = false;
+    setPillVisible(pillsEl, false, { onHidden: () => { pillsEl.replaceChildren(); } });
+    return;
+  }
+  const existing = new Map<string, HTMLButtonElement>();
+  for (const node of pillsEl.querySelectorAll<HTMLButtonElement>(".session-pill[data-session]")) {
+    if (node.dataset.session) existing.set(node.dataset.session, node);
+  }
+  const nextButtons: HTMLButtonElement[] = pills.map((p) => {
+    let b = existing.get(p.name);
+    if (!b) {
+      b = el("button", "session-pill");
       b.type = "button";
+      b.dataset.session = p.name;
       b.append(el("span", "name t-session-pill", p.name));
-      const count = p.selected ? host.needsYou() : p.needsYou;
-      if (count > 0) b.append(el("span", "count t-session-count", String(count)));
-      b.title = count > 0 ? `${p.name}, ${count} need you` : p.name;
       b.addEventListener("click", () => {
-        if (!p.selected) void Desk.selectSession(p.default ? "" : p.name);
+        if (b!.dataset.selected !== "true") {
+          void Desk.selectSession(b!.dataset.default === "true" ? "" : b!.dataset.session ?? "");
+        }
       });
-      return b;
-    }),
-  );
+    }
+    b.classList.toggle("selected", p.selected);
+    b.dataset.selected = String(p.selected);
+    b.dataset.default = String(p.default);
+    b.setAttribute("aria-pressed", String(p.selected));
+    const nameEl = b.querySelector<HTMLElement>(":scope > .name");
+    if (nameEl && nameEl.textContent !== p.name) nameEl.textContent = p.name;
+    const count = p.selected ? host.needsYou() : p.needsYou;
+    const prevCountEl = b.querySelector<HTMLElement>(":scope > .count");
+    if (count > 0) {
+      if (prevCountEl) {
+        if (prevCountEl.textContent !== String(count)) prevCountEl.textContent = String(count);
+      } else {
+        b.append(el("span", "count t-session-count", String(count)));
+      }
+    } else {
+      prevCountEl?.remove();
+    }
+    b.title = count > 0 ? `${p.name}, ${count} need you` : p.name;
+    return b;
+  });
+  reconcileChildren(pillsEl, [sessionThumb, ...nextButtons]);
+  const wasHidden = Boolean(pillsEl.hidden);
+  setPillVisible(pillsEl, true);
+  placeSessionThumb(wasHidden);
 }
 
 // ---- The card's extras ----

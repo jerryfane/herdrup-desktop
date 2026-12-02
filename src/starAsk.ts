@@ -2,6 +2,7 @@
 // github-star-prompt-proposals.html section D): a capsule floating over the owner's
 // agents list just above the tab bar. Star opens the repository; Star and × both end it.
 import { Desk } from "./mygo";
+import { setPillVisible } from "./motion";
 import { dismissStarPrompt, onStarPromptChanged, showsStarPrompt, STAR_URL } from "./starPrompt";
 
 type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -44,7 +45,7 @@ export function initStarAsk(sidebar: HTMLElement, symbol: SymbolFn, changed: () 
      *  it shows; main.ts keeps the list's room for it (star-asking). */
     update(listVisible: boolean) {
       const shows = listVisible && showsStarPrompt(false);
-      ask.hidden = !shows;
+      setPillVisible(ask, shows);
       return shows;
     },
   };

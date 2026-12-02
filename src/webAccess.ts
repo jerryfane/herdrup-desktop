@@ -14,6 +14,7 @@ import { errorText } from "./errors";
 import { symbolNow } from "./symbol";
 import { webGuest } from "./platform";
 import { showToast } from "./notices";
+import { animateHeight } from "./motion";
 import { codeField } from "./codeField";
 import { showPairSheet } from "./pairApproval";
 import { pairNotice } from "./pairApprovalModel";
@@ -63,10 +64,15 @@ export function choiceRows(list: HTMLElement, machinesOpen: boolean, lengths: re
   chevron.append(symbolNow("chevron.down", 11, "semibold"));
   head.append(el("span", "web-access-row-key", key), value, chevron);
   const body = el("div", "web-access-row-body"); body.append(...nodes);
-  const show = (o: boolean) => { head.setAttribute("aria-expanded", String(o)); body.hidden = !o; };
-  head.onclick = () => show(head.getAttribute("aria-expanded") !== "true");
-  show(open);
   const r = el("div", "web-access-row"); r.append(head, body); rows.append(r);
+  const show = (o: boolean, animate = false) => {
+   const from = animate ? r.getBoundingClientRect().height : 0;
+   head.setAttribute("aria-expanded", String(o));
+   body.hidden = !o;
+   if (animate) animateHeight(r, from, "quick");
+  };
+  head.onclick = () => show(head.getAttribute("aria-expanded") !== "true", true);
+  show(open);
   return { row: r, value };
  };
  const machinesRow = row("Machines", machinesOpen, list);
@@ -260,7 +266,7 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
   const title = el("h2", "", "Approve a browser?");
   const lead = el("p", "web-access-lead", `${req.browserName} wants to reach your machines.`);
   const status = el("p", "web-access-status", "Waiting for the browser to show its code…");
-  const { field: codeLabel, input: code, slots, close: closeCode } = codeField("Enter the code shown in the browser", "Code shown in the browser");
+  const { field: codeLabel, input: code, slots, shake, close: closeCode } = codeField("Enter the code shown in the browser", "Code shown in the browser");
 
   const ticked = new Set(machines.filter(m => m.available).map(m => m.id));
   const list = el("div", "web-access-machines"); list.setAttribute("role", "group"); list.setAttribute("aria-label", "Machines");
@@ -343,6 +349,7 @@ export function initWebAccess(clock: SheetClock = systemClock, paused: () => boo
       if (!check.ok) {
        say(wrongCode(check));
        code.value = "";
+       shake();
        if (check.left === 0) { lock(); if (check.denied) end(); else close.hidden = false; }
        else focusCode();
        return;

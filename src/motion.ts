@@ -276,3 +276,43 @@ export function setPillVisible(el: HTMLElement, visible: boolean, opts?: { onHid
     },
   });
 }
+
+/** Reconciles `parent`'s element children to match `next` in order WITHOUT detaching nodes that
+ *  already stand in the right place (preserving CSS animation phase, `:hover`, and keyboard focus). */
+export function reconcileChildren(parent: HTMLElement, next: readonly HTMLElement[]) {
+  const keep = new Set(next);
+  for (let child = parent.firstElementChild; child; ) {
+    const after = child.nextElementSibling;
+    if (!keep.has(child as HTMLElement)) child.remove();
+    child = after;
+  }
+  for (let i = 0; i < next.length; i++) {
+    const wanted = next[i]!;
+    const current = parent.children[i] as HTMLElement | undefined;
+    if (current !== wanted) parent.insertBefore(wanted, current ?? null);
+  }
+}
+
+/** FLIP vertical reorder settle: animates elements whose `top` changed since `beforeTops` back
+ *  from their prior Y offset to `translateY(0)`. Skips under reduced motion or `.holds-still`. */
+export function applyFlip(
+  items: Iterable<HTMLElement>,
+  beforeTops: ReadonlyMap<string, number>,
+  keyOf: (el: HTMLElement) => string | undefined,
+  durationMs = Math.round((motionSeconds("pill") || 0.28) * 1000),
+) {
+  if (motionMode() !== "full" || durationMs <= 0) return;
+  for (const item of items) {
+    const key = keyOf(item);
+    if (!key) continue;
+    const prevTop = beforeTops.get(key);
+    if (prevTop === undefined) continue;
+    const nextTop = item.getBoundingClientRect().top;
+    const dy = prevTop - nextTop;
+    if (Math.abs(dy) < 1) continue;
+    item.animate?.(
+      [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+      { duration: durationMs, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+}

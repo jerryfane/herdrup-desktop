@@ -36,8 +36,8 @@
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
 .pane-find-count { color: var(--color-text-faint); font: 400 11px var(--font-machine); white-space: nowrap; }
 .agent-detail .pane-find button.icon-button { width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: var(--radius-badge-square); }
-.pane-find-hit { color: inherit; background: color-mix(in srgb, var(--status-waiting) 18%, transparent); text-decoration: underline; text-decoration-color: var(--status-waiting); }
-.pane-find-hit.current { background: color-mix(in srgb, var(--status-waiting) 36%, transparent); }
+.pane-find-hit { color: inherit; background: color-mix(in srgb, var(--color-brand) 22%, transparent); border-radius: 3px; text-decoration: underline; text-decoration-color: var(--color-brand); }
+.pane-find-hit.current { background: color-mix(in srgb, var(--color-brand) 42%, transparent); }
 /* The pane's buttons are the secondary (buttons.css); a toggle that is on takes the neutral
    selection fill. The back and the capsule's are icon buttons. */
 .agent-detail button[aria-pressed="true"]:not(.icon-button) { --button-fill: var(--color-highlight); --button-fill-hover: var(--color-highlight); }
@@ -63,7 +63,8 @@
 /* herdrup's actionNote (HerdrApp.swift 5849-5855): app 12 in textDim, leading, 16 sides, 4 above and
    below, just above the quick keys (Terminal) or the composer (Chat). */
 .interaction-status { padding: 0 16px; font: 400 12px/var(--leading-app) var(--font-app); color: var(--color-text-dim); white-space: pre-wrap; }
-.interaction-status:not(:empty) { padding-block: 4px; }
+.interaction-status:not(:empty) { padding-block: 4px; animation: interaction-banner-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+@keyframes interaction-banner-in { from { opacity: 0; transform: translateY(4px); } }
 .interaction-body > .interaction-status { position: absolute; left: 0; right: 0; bottom: calc(var(--composer-height, 68px) + 50px); z-index: 1; }
 .interaction-body[data-mode="chat"] > .interaction-status { bottom: var(--composer-height, 68px); }
 .interaction-body > .interaction-status:empty { display: none; }
@@ -93,7 +94,7 @@
 .terminal-key-scroll { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 8px 12px 8px 24px; mask-image: linear-gradient(to right, currentColor calc(100% - 16px), transparent); }
 /* The quick keys follow the button radius (buttons.css); a group of keys shares one shape, its keys its segments. */
 .terminal-key-group { display: flex; flex: none; align-items: center; gap: 1px; overflow: hidden; border-radius: var(--radius-tile); background: var(--color-surface); }
-.terminal-key-row button { display: flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 34px; padding: 0 10px; border: 0; background: var(--color-surface); color: var(--color-text-dim); font: 400 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.terminal-key-row button { display: flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 34px; padding: 0 10px; border: 0; background: var(--color-surface); color: var(--color-text-dim); font: 400 12px var(--font-machine); cursor: pointer; transition: transform var(--motion-quick-duration) var(--motion-quick-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease); }
 .terminal-key-group button { position: relative; border-radius: 0; background: transparent; }
 .terminal-key-group button + button::before { content: ""; position: absolute; left: -1px; top: 8px; height: 18px; width: 1px; background: var(--color-hairline); }
 /* The group clips its keys to its shape, so a key's focus ring is drawn inside it, following the
@@ -101,10 +102,15 @@
 .terminal-key-group button:first-child { border-radius: var(--radius-tile) 0 0 var(--radius-tile); }
 .terminal-key-group button:last-child { border-radius: 0 var(--radius-tile) var(--radius-tile) 0; }
 .terminal-key-group button:focus-visible { outline-offset: -2px; }
-.terminal-key-row button:hover { background: var(--color-surface-raised); }
-.terminal-key-row button[aria-pressed="true"] { background: var(--status-working); color: var(--color-ground-machine); }
+.terminal-key-row button:hover { background: var(--color-surface-raised); color: var(--color-text); }
+.terminal-key-row button:active:not(:disabled) { transform: scale(0.93); background: var(--color-highlight); }
+.terminal-key-row button[aria-pressed="true"] { background: var(--color-brand); color: var(--color-on-accent); }
 .terminal-key-row .terminal-space-key { min-width: 84px; }
 .terminal-key-row .terminal-enter-key { margin-right: 16px; background: var(--color-text); color: var(--color-ground-machine); }
+.terminal-key-row .terminal-enter-key:active:not(:disabled) { background: color-mix(in srgb, var(--color-text) 85%, transparent); color: var(--color-ground-machine); }
+.terminal-ctrl-cue { position: absolute; left: 24px; bottom: 52px; z-index: 3; padding: 3px 9px; border-radius: 999px; background: var(--color-brand); color: var(--color-on-accent); font: 600 11px/1.2 var(--font-machine); pointer-events: none; opacity: 0; transform: translateY(4px) scale(0.92); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
+.terminal-ctrl-cue[data-shown="true"] { opacity: 1; transform: none; }
+.terminal-ctrl-cue[hidden] { display: none; }
 /* A guest's question line (GuestPaneView.noteRow, GuestPaneView.swift:557-584): app 12 medium in
    waiting, one line, 26 tall, 16 sides, just above the menu keys or the composer. */
 .guest-question-banner { position: absolute; left: 0; right: 0; bottom: calc(var(--composer-height, 68px) + 50px); height: 26px; padding: 0 16px; display: flex; align-items: center; font: 500 12px var(--font-app); color: var(--status-waiting); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -180,10 +186,13 @@
   mask: url("./bubbleTail.svg") no-repeat;
 }
 .chat-user-content { display: block; }
-/* Prompt history's Open: the prompt it found, outlined for a moment in the faint text colour
-   (neutral, no tint); still under reduced motion, nothing. */
+/* Prompt history's Open & Jump-to-previous-mine: the target prompt pulses with a brand ring
+   after scroll lands; still under reduced motion, nothing. */
 .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: chat-prompt-found 1.6s ease-out; }
-@keyframes chat-prompt-found { from { box-shadow: 0 0 0 2px var(--color-text-faint); } to { box-shadow: 0 0 0 2px transparent; } }
+@keyframes chat-prompt-found {
+  0% { box-shadow: 0 0 0 2.5px var(--color-brand); }
+  100% { box-shadow: 0 0 0 2.5px transparent; }
+}
 @media (prefers-reduced-motion: reduce) { .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: none; } }
 /* ChatAttachmentBundle (App/ChatAttachments.swift): a raised 15 pt card, 12 in, at the bubble's
    width; "N attachments" in 14 medium with a paperclip and a chevron; each file a row of its
@@ -337,15 +346,16 @@
 .chat-subagents { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
 .agent-detail .chat-plan-heading.chat-subagents-finished, .subagent-sheet .chat-plan-heading.chat-subagents-finished { font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
 .agent-detail .chat-subagent-row { display:flex; align-items:baseline; gap:8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
-/* Marks in ink, not status colours (fleet UI rule): only a running row carries a dot, blue. */
-.chat-subagent-mark { flex:none; width:12px; text-align:center; font:600 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-dim); }
-.chat-subagent-row[data-mark="running"] .chat-subagent-mark::before { content:""; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-working); vertical-align:middle; }
+/* Running subagent rows show an animated live spinner; finished rows keep ink glyphs. */
+.chat-subagent-mark { flex:none; width:14px; display:inline-flex; align-items:center; justify-content:center; text-align:center; font:600 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-dim); }
+.chat-subagent-mark .activity-spinner { width:11px; height:11px; border-width:1.5px; color:var(--status-working); }
 .chat-subagent-lines { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
 .chat-subagent-title, .chat-subagent-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-subagent-title { font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text); }
 .chat-subagent-title strong { font-weight:600; }
 .chat-subagent-title span { color:var(--color-text-dim); }
-.chat-subagent-detail { font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); }
+.chat-subagent-detail { font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); font-variant-numeric:tabular-nums; }
+.chat-subagent-elapsed { font-family:var(--font-machine); font-variant-numeric:tabular-nums; }
 .chat-subagent-chevron { display:flex; flex:none; align-self:center; color:var(--color-text-faint); }
 .subagent-sheet { width: min(580px, calc(100vw - 32px)); height: min(660px, calc(100vh - 32px)); padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 20px; }
 .subagent-sheet[open] { display: flex; flex-direction: column; animation: subagent-sheet-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
@@ -376,6 +386,10 @@
 .agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:var(--text-micro-label-weight) calc(var(--text-micro-label-size) * var(--chat-text-scale, 1))/var(--leading-machine) var(--text-micro-label-font); letter-spacing:var(--text-micro-label-tracking); text-transform:var(--text-micro-label-transform); }
 .chat-plan-chevron { display:flex; align-items:center; justify-content:center; width:12px; height:12px; flex:none; }
 .chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
+.chat-plan-percent { margin-left:auto; color:var(--color-text-dim); font:600 calc(11.5px * var(--chat-text-scale, 1))/var(--leading-machine) var(--font-machine); font-variant-numeric:tabular-nums; letter-spacing:0; text-transform:none; }
+.chat-plan-progress { width:100%; height:3px; border-radius:999px; overflow:hidden; background:var(--color-hairline-quiet); }
+.chat-plan-progress-fill { display:block; height:100%; width:0; border-radius:inherit; background:var(--color-brand); transition:width var(--motion-pill-duration) var(--motion-pill-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease); }
+.chat-plan-progress-fill.complete { background:var(--chat-ok); }
 .chat-plan-row { display:flex; align-items:flex-start; gap:8px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-plan-marker { display:flex; justify-content:center; flex:none; width:15px; padding-top:3px; }
 .chat-plan-fallback { display:block; width:12px; height:12px; background:currentColor; mask:var(--plan-icon) center/contain no-repeat; }
@@ -563,7 +577,10 @@ button.ask-form-other-caption { cursor:pointer; }
 @media (prefers-reduced-motion: reduce) {
   .pane-state-dot, .pane-find, .chat-terminal-switch .mode-thumb, .agent-detail .chat-terminal-switch button,
   .chat-surface::after, .chat-attachments-summary > .chat-attachments-glyph:last-child, .chat-work-chevron,
-  .chat-composer[data-snapping="true"] .chat-input, .ask-form-bars i, .ask-form-mark { transition: none; }
+  .chat-composer[data-snapping="true"] .chat-input, .ask-form-bars i, .ask-form-mark,
+  .terminal-key-row button, .terminal-ctrl-cue, .chat-plan-progress-fill { transition: none; }
+  .terminal-key-row button:active:not(:disabled) { transform: none; }
+  .interaction-status:not(:empty) { animation: none; }
   .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { transform: translateX(-50%); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
   .agent-detail .chat-jump-previous-mine { transform: none; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
   .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform: translateX(-50%); }
@@ -574,5 +591,8 @@ button.ask-form-other-caption { cursor:pointer; }
 .holds-still .agent-detail .chat-terminal-switch button, .holds-still .chat-surface::after,
 .holds-still .agent-detail .chat-jump-latest, .holds-still .agent-detail .terminal-jump-latest, .holds-still .agent-detail .chat-jump-previous-mine,
 .holds-still .chat-attachments-summary > .chat-attachments-glyph:last-child, .holds-still .chat-work-chevron,
-.holds-still .chat-composer[data-snapping="true"] .chat-input, .holds-still .ask-form-bars i, .holds-still .ask-form-mark { transition: none; animation: none; }
+.holds-still .chat-composer[data-snapping="true"] .chat-input, .holds-still .ask-form-bars i, .holds-still .ask-form-mark,
+.holds-still .terminal-key-row button, .holds-still .terminal-ctrl-cue, .holds-still .chat-plan-progress-fill,
+.holds-still .interaction-status:not(:empty) { transition: none; animation: none; }
+.holds-still .terminal-key-row button:active:not(:disabled) { transform: none; }
 .holds-still .subagent-sheet[open], .holds-still .subagent-sheet[open]::backdrop { animation: none; }

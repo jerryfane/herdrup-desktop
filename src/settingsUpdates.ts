@@ -1,6 +1,6 @@
 import { Desk } from "./mygo";
 import { installsItself, newerBuildOffered, requirementMet, updateMissing, waitingRestart, type UpdateState } from "./serverUpdatePolicy";
-import { progressBar } from "./spinner";
+import { progressBar, updateProgressBar } from "./spinner";
 
 const baseVersion = (version: string) => version.split(/[- +]/, 1)[0] || version;
 function labels(old: string, next: string): [string, string] {
@@ -52,6 +52,7 @@ export class ServerUpdateSettings {
   private acting: "apply" | "recheck" | null = null;
   private modal?: HTMLDialogElement;
   private state?: UpdateState;
+  private runningView: { bars: HTMLElement[]; status: HTMLElement } | null = null;
 
   constructor(private report: (error: unknown) => void, private suggest: (suggestion: UpdateSuggestion | null) => void = () => {}) {
     this.root.id = "server-update-card"; this.root.hidden = true;
@@ -61,7 +62,7 @@ export class ServerUpdateSettings {
   setScope(token: string, host = "Machine") {
     this.generation++; this.token = token; this.host = host;
     clearTimeout(this.timer); this.modal?.close(); this.acting = null;
-    this.state = undefined; this.rendered = ""; this.root.hidden = true; this.root.replaceChildren(); this.suggest(null);
+    this.state = undefined; this.rendered = ""; this.runningView = null; this.root.hidden = true; this.root.replaceChildren(); this.suggest(null);
     this.root.setAttribute("aria-busy", "true");
     if (token) void this.read(true);
   }
@@ -93,7 +94,7 @@ export class ServerUpdateSettings {
     const b = node("button", label); b.type = "button"; b.id = id;
     b.disabled = this.acting !== null; b.onclick = action; return b;
   }
-  private text(text: string, faint = false) { this.root.append(node("p", text, faint ? "settings-update-faint" : "")); }
+  private text(text: string, faint = false) { const p = node("p", text, faint ? "settings-update-faint" : ""); this.root.append(p); return p; }
   private header(text: string) { this.root.append(node("h2", text)); }
   private command(command: string) {
     const row = node("div", "", "settings-update-command");
@@ -161,30 +162,52 @@ export class ServerUpdateSettings {
     actions.append(copy); this.root.append(actions);
   }
   private render() {
-    const s = this.state; this.root.replaceChildren(); this.root.hidden = true;
+    const s = this.state;
     this.suggest(updateSuggestion(s, this.host));
     // herdr refusing the updates to a web owner's browser (web/serverUpdateDesk.ts), whichever read
     // met it: the card hides and Settings' message line says why.
     if (s?.forbidden && s.code === "owner_forbidden") this.report(s.message);
-    if (!s || s.forbidden || !s.known) return;
-    this.root.hidden = false; this.root.dataset.flow = s.flow;
+    if (!s || s.forbidden || !s.known) {
+      this.runningView = null; this.root.replaceChildren(); this.root.hidden = true;
+      return;
+    }
     const a = s.attempt, c = s.check;
     if (s.flow === "running") {
-      this.header("Updating herdr");
       const step = !a || a.phase === "downloading" ? 0 : ["verifying", "testing"].includes(a.phase) ? 1 : 2;
+      // Active step uses determinate download progress for step 0, and an animated indeterminate
+      // bar (null) for Check (verifying/testing) and Switch over (installing/switching) instead of
+      // jumping to static 100% before completion.
+      const fractions: Array<number | null> = [0, 1, 2].map(index =>
+        index < step ? 1 : index > step ? 0 : step === 0 ? (a?.bytes_total ? Math.min(1, a.bytes_done / a.bytes_total) : null) : null);
+      const mb = (n: number) => Math.round(n / 1048576);
+      const statusText = !a || a.phase === "downloading" ? `Downloading${a?.bytes_total ? ` · ${mb(a.bytes_done)} of ${mb(a.bytes_total)} MB` : "…"}`
+        : a.phase === "verifying" ? "Checking the download…" : a.phase === "testing" ? "Checking the new version…"
+        : a.phase === "installing" ? "Installing the new version…" : "Switching over. Reconnecting…";
+      if (this.runningView && !this.root.hidden && this.root.dataset.flow === "running") {
+        this.runningView.bars.forEach((bar, i) => updateProgressBar(bar, fractions[i] ?? null));
+        this.runningView.status.textContent = statusText;
+        return;
+      }
+      this.root.replaceChildren();
+      this.root.hidden = false; this.root.dataset.flow = s.flow;
+      this.header("Updating herdr");
       const steps = node("div", "", "settings-update-steps");
+      const bars: HTMLElement[] = [];
       for (const [index, label] of ["Download", "Check", "Switch over"].entries()) {
-        const fraction = index < step ? 1 : index > step ? 0 : step === 0 ? (a?.bytes_total ? Math.min(1, a.bytes_done / a.bytes_total) : null) : 1;
+        const bar = progressBar(label, fractions[index] ?? null);
+        bars.push(bar);
         const item = node("div");
-        item.append(progressBar(label, fraction), node("span", label)); steps.append(item);
+        item.append(bar, node("span", label)); steps.append(item);
       }
       this.root.append(steps);
-      const mb = (n: number) => Math.round(n / 1048576);
-      this.text(!a || a.phase === "downloading" ? `Downloading${a?.bytes_total ? ` · ${mb(a.bytes_done)} of ${mb(a.bytes_total)} MB` : "…"}`
-        : a.phase === "verifying" ? "Checking the download…" : a.phase === "testing" ? "Checking the new version…"
-        : a.phase === "installing" ? "Installing the new version…" : "Switching over. Reconnecting…");
-      this.text("Your terminals stay open. You can leave this screen.", true); return;
+      const status = this.text(statusText);
+      this.text("Your terminals stay open. You can leave this screen.", true);
+      this.runningView = { bars, status };
+      return;
     }
+    this.runningView = null;
+    this.root.replaceChildren();
+    this.root.hidden = false; this.root.dataset.flow = s.flow;
     if (s.flow === "lostTrack" || s.flow === "refused") { this.failed(s); return; }
     if (s.flow === "finished" && a?.outcome && a.outcome !== "downloaded_restart_required") {
       if (a.outcome === "updated" || a.outcome === "updated_disk_stale") {
