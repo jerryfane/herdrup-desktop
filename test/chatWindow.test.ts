@@ -59,6 +59,16 @@ test("Earlier messages reveals above the next drawn row when the merge rekeyed t
  expect(revealedAbove(merged, drawn)).toBe(`e${101 - RENDER_WINDOW}`);
 });
 
+// #876 review P3: a merge can move a drawn row above the drawn top (a suggestion now going with an
+// older prompt). The window reveals above the first drawn row still loaded in the order it was
+// drawn, not above the moved row the merged order meets first.
+test("Earlier messages reveals above the drawn top when the merge moved a lower drawn row above it", () => {
+ const drawn: WindowRow[] = [...rows(50, 100), { kind: "suggestion", id: "s1" }];
+ const merged: WindowRow[] = [...rows(50), { kind: "suggestion", id: "s1" }, ...rows(50, 50), ...rows(50, 100)];
+ expect(merged[101]!.id).toBe("e100");
+ expect(revealedAbove(merged, drawn)).toBe(merged[101 - RENDER_WINDOW]!.id);
+});
+
 // Review of #205: an unanswered question whose row slid above the window lost its card.
 test("a pending question keeps its card while its row is outside the window", () => {
  const all: WindowRow[] = [{ kind: "entry", id: "q1" }, ...rows(100)];
