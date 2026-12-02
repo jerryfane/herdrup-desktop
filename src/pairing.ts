@@ -1,4 +1,4 @@
-import { Desk, type Machine, type PairedMachine, type PairingOffer, type PairingPreview, type PairOpenTarget, type PairRequestMachine, type PairRequestView, type SavedMachine, type SyncedMachine } from "./mygo";
+import { Desk, type MachinePatch, type PairedMachine, type PairingOffer, type PairingPreview, type PairOpenTarget, type PairRequestMachine, type PairRequestView, type SavedMachine, type SyncedMachine } from "./mygo";
 import { hostRowChevron, hostRowIcon, hostRowLines, hostRowValue, hostSection } from "./hostHome";
 import { dialogShell, footerButton } from "./overlay";
 import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
@@ -348,20 +348,25 @@ export function isOpenTarget(s: SavedMachine, target: PairOpenTarget): boolean {
 /** What Edit and Delete say when the profile a result row drew changed or was replaced since. */
 export const pairRowChanged = "This machine changed since it was shown here. Open it again from the list.";
 
-/** The saved profile Edit and Delete write: a SAVED row's address id ("" saves a new one), or a
- *  result row's target, which Go writes only while the profile is still the row's, as Open opens it. */
+/** The saved profile Delete removes: a SAVED row's address id, or a result row's target, which Go
+ *  removes only while the profile is still the row's, as Open opens it. */
 export type MachineAt = string | PairOpenTarget;
 
-/** The writes Edit and Delete make: SaveMachine and RemoveMachine for an address id,
- *  Desk.savePairedMachine and removePairedMachine for a result row's target. A target whose profile
- *  changed or was replaced since is refused: `changed` runs (the page draws its list again), then
- *  pairRowChanged is thrown. Any other failure is thrown as it came, without `changed`. */
-export function machineWrites(changed: () => void, desk: Pick<typeof Desk, "saveMachine" | "removeMachine" | "savePairedMachine" | "removePairedMachine"> = Desk) {
+/** The writes Edit and Delete make. Edit sends the fields an editor changed (patchOf) for Go to
+ *  apply to the profile saved when it lands: Desk.editMachine names the profile by its local id
+ *  (else its address id) and refuses one removed or no longer told apart; from a result row's menu,
+ *  Desk.editPairedMachine patches the profile the row saved (its profile id, the profile's local
+ *  id) only while it is saved. Delete removes an address id (removeMachine), or a result row's
+ *  target only while its profile is still the row's (removePairedMachine). A result row's write
+ *  refused because its profile was removed or replaced since runs `changed` (the page draws its
+ *  list again), then throws pairRowChanged. Any other failure is thrown as it came, without
+ *  `changed`. */
+export function machineWrites(changed: () => void, desk: Pick<typeof Desk, "editMachine" | "editPairedMachine" | "removeMachine" | "removePairedMachine"> = Desk) {
   const refused = () => { changed(); return new Error(pairRowChanged); };
   return {
-    save: async (m: Machine, at: MachineAt) => {
-      if (typeof at === "string") return desk.saveMachine(m, at);
-      if (!await desk.savePairedMachine(m, at)) throw refused();
+    edit: async (profile: SavedMachine, patch: MachinePatch, fromResult: boolean) => {
+      if (!fromResult) return desk.editMachine(profile.localId ?? "", profile.id, patch);
+      if (!await desk.editPairedMachine(profile.localId ?? "", patch)) throw refused();
     },
     remove: async (at: MachineAt) => {
       if (typeof at === "string") return desk.removeMachine(at);

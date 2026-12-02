@@ -4,7 +4,7 @@
 // document (Bun has no DOM); the host home (src/hosts.ts) places them.
 import { afterEach, expect, test } from "bun:test";
 import { FakeDocument, type FakeElement } from "./fakeDom";
-import type { Machine, PairOpenTarget, PairRequestMachine, PairRequestView, SavedMachine, SyncedMachine } from "../src/mygo";
+import type { MachinePatch, PairOpenTarget, PairRequestMachine, PairRequestView, SavedMachine, SyncedMachine } from "../src/mygo";
 import { isOpenTarget, machineWrites, minutesLeft, nameList, notAddedLine, pairChoiceParts, pairFailuresAfter, pairLayout, pairNextStep, pairProblemNote, pairReadDelay, pairRequestCard, pairResultSection, pairResultTarget, pairRowChanged, showPairChoice, thisDevice, untried } from "../src/pairing";
 
 const G = globalThis as { document?: unknown };
@@ -223,39 +223,40 @@ test("the request's problem shows without a card even when the list had no machi
  expect(pairProblemNote(view({ phase: "failed", problem: "The approved list didn't open on this Mac." }))).toBeNull();
 });
 
-test("Edit and Delete write the one profile they're given: a result row's through Go's check, a SAVED row's by its id; only a refused one redraws", async () => {
+test("Edit and Delete write the one profile they're given: a result row's through Go's check, a SAVED row's by its ids; only a refused one redraws", async () => {
  const calls: string[] = [];
  let still = true, broken = false, redraws = 0;
  const fail = () => { if (broken) throw new Error("couldn't write machines.json"); };
  const desk = {
-  saveMachine: async (m: Machine, replacing: string) => { fail(); calls.push(`save ${m.nickname} over ${replacing}`); },
+  editMachine: async (localId: string, id: string, patch: MachinePatch) => { fail(); calls.push(`edit ${localId} ${id} to ${patch.nickname}`); },
   removeMachine: async (id: string) => { fail(); calls.push(`remove ${id}`); },
-  savePairedMachine: async (m: Machine, t: PairOpenTarget) => { fail(); calls.push(`save ${m.nickname} over ${t.id} if ${t.profileId}`); return still; },
+  editPairedMachine: async (profileId: string, patch: MachinePatch) => { fail(); calls.push(`edit ${profileId} to ${patch.nickname} if saved`); return still; },
   removePairedMachine: async (t: PairOpenTarget) => { fail(); calls.push(`remove ${t.id} if ${t.profileId}`); return still; },
  };
  const writes = machineWrites(() => redraws++, desk);
  const target = { id: "jerry@studio.lan:22", profileId: "p-studio", user: "jerry", host: "studio.lan", port: 22 };
- const edited: Machine = { nickname: "Studio", host: "studio.lan", port: 22, user: "jerry", keyPath: "/k", session: "" };
- await writes.save(edited, target);
+ const profile = { id: "jerry@studio.lan:22", localId: "p-studio", nickname: "studio", host: "studio.lan", port: 22, user: "jerry", keyPath: "/k", session: "", active: false };
+ const rename: MachinePatch = { nickname: "Studio" };
+ await writes.edit(profile, rename, true);
  await writes.remove(target);
- await writes.save(edited, "jerry@studio.lan:22");
+ await writes.edit(profile, rename, false);
  await writes.remove("jerry@studio.lan:22");
- await writes.save(edited, "");
  expect(calls).toEqual([
-  "save Studio over jerry@studio.lan:22 if p-studio", "remove jerry@studio.lan:22 if p-studio",
-  "save Studio over jerry@studio.lan:22", "remove jerry@studio.lan:22", "save Studio over ",
+  "edit p-studio to Studio if saved", "remove jerry@studio.lan:22 if p-studio",
+  "edit p-studio jerry@studio.lan:22 to Studio", "remove jerry@studio.lan:22",
  ]);
  expect(redraws).toBe(0);
  // Any other failure is the write's own and is thrown as it came: no redraw, the row isn't stale.
  broken = true;
- await expect(writes.save(edited, target)).rejects.toThrow("couldn't write machines.json");
+ await expect(writes.edit(profile, rename, true)).rejects.toThrow("couldn't write machines.json");
  await expect(writes.remove(target)).rejects.toThrow("couldn't write machines.json");
- await expect(writes.save(edited, "jerry@studio.lan:22")).rejects.toThrow("couldn't write machines.json");
+ await expect(writes.edit(profile, rename, false)).rejects.toThrow("couldn't write machines.json");
  expect(redraws).toBe(0);
- // The profile was replaced at the same address since the row was drawn: Go changes nothing, the
- // page says it changed and draws its list again (a Save refused, then Cancel, leaves no stale row).
+ // The profile was removed or replaced at the same address since the row was drawn: Go changes
+ // nothing, the page says it changed and draws its list again (a Save refused, then Cancel, leaves
+ // no stale row).
  broken = false; still = false;
- await expect(writes.save(edited, target)).rejects.toThrow(pairRowChanged);
+ await expect(writes.edit(profile, rename, true)).rejects.toThrow(pairRowChanged);
  expect(redraws).toBe(1);
  await expect(writes.remove(target)).rejects.toThrow(pairRowChanged);
  expect(redraws).toBe(2);

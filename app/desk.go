@@ -78,6 +78,33 @@ type SavedMachine struct {
 	Active bool `json:"active"`
 }
 
+// MachinePatch is an edit of a saved profile: the fields its editor
+// changed, each nil where the editor left the field as it opened.
+// EditMachine applies it to the profile as saved when the edit lands, so a
+// change saved since the editor opened to a field it left alone (another
+// device's rename through the account, a session switch) is kept.
+type MachinePatch struct {
+	Nickname *string `json:"nickname,omitempty"`
+	Host     *string `json:"host,omitempty"`
+	Port     *int    `json:"port,omitempty"`
+	User     *string `json:"user,omitempty"`
+	KeyPath  *string `json:"keyPath,omitempty"`
+	Session  *string `json:"session,omitempty"`
+}
+
+// over is m with p's fields in place of its own.
+func (p MachinePatch) over(m Machine) Machine {
+	for _, f := range []struct{ to, from *string }{{&m.Nickname, p.Nickname}, {&m.Host, p.Host}, {&m.User, p.User}, {&m.KeyPath, p.KeyPath}, {&m.Session, p.Session}} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+	if p.Port != nil {
+		m.Port = *p.Port
+	}
+	return m
+}
+
 // machineID identifies m in the saved set. The session is not part of it:
 // it is the session last chosen on that machine.
 func machineID(m Machine) string {
@@ -841,8 +868,96 @@ func (d *Desk) SaveMachine(m Machine, replacing string) error {
 // none of the host key fields (keptKeys); a QR re-pairing, which pins
 // anew, passes false.
 func (d *Desk) saveMachine(m Machine, replacing string, fromPage bool) error {
-	_, err := d.saveMachineIf(m, replacing, fromPage, nil)
+	if err := cleanMachine(&m); err != nil {
+		return err
+	}
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	st, err := d.load()
+	if err != nil {
+		return err
+	}
+	index := st.find(replacing)
+	if replacing != "" && index < 0 {
+		return errors.New("the saved host no longer exists")
+	}
+	return d.putMachineLocked(st, m, index, fromPage)
+}
+
+// What an edit says when the profile its editor opened isn't there to
+// patch: removed since, or not one that can be told apart.
+var (
+	errHostGone      = errors.New("This host is no longer saved, so this edit can't be saved. Close the editor to discard it.")
+	errHostAmbiguous = errors.New("This host changed since this editor opened and can't be told apart from another. Close the editor and edit it again.")
+)
+
+// edited is the index of the saved profile an edit names: the one whose
+// local id is localID, which an address change keeps; else, for a profile
+// the editor read without one, the one at the address id. errHostGone
+// when it was removed, errHostAmbiguous when several share the local id or
+// none is at the address id (moved or removed: without a local id it
+// can't be told which).
+func (s *machineStore) edited(localID, id string) (int, error) {
+	if localID == "" {
+		if i := s.find(id); i >= 0 {
+			return i, nil
+		}
+		return -1, errHostAmbiguous
+	}
+	index := -1
+	for i, m := range s.Machines {
+		if m.LocalID != localID {
+			continue
+		}
+		if index >= 0 {
+			return -1, errHostAmbiguous
+		}
+		index = i
+	}
+	if index < 0 {
+		return -1, errHostGone
+	}
+	return index, nil
+}
+
+// EditMachine applies patch to a saved profile without opening a
+// connection: the profile localID names (its own id, which an address
+// change keeps), else, for one the page read without it, the one at the
+// address id. The profile is read, patched, checked as SaveMachine checks
+// a whole one (cleanMachine; no other profile at its address; host key
+// fields kept only at the same address, keptKeys) and written under
+// d.storeMu, the lock account sync and a session switch commit under, so
+// neither can land between that read and the write and be undone by it.
+func (d *Desk) EditMachine(localID, id string, patch MachinePatch) error {
+	_, err := d.editMachine(localID, id, patch, false)
 	return err
+}
+
+// editMachine is EditMachine. row: an edit begun from a pairing result
+// row's menu (EditPairedMachine), refused when its profile isn't there:
+// saved is false, without an error, and nothing changes.
+func (d *Desk) editMachine(localID, id string, patch MachinePatch, row bool) (saved bool, err error) {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	st, err := d.load()
+	if err != nil {
+		return false, err
+	}
+	index, err := st.edited(localID, id)
+	if err != nil {
+		if row {
+			return false, nil
+		}
+		return false, err
+	}
+	m := patch.over(st.Machines[index])
+	if err := cleanMachine(&m); err != nil {
+		return false, err
+	}
+	if err := d.putMachineLocked(st, m, index, true); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // keptKeys gives m, a machine as the page sent it, the host key fields
@@ -871,10 +986,10 @@ func sameDialAddress(a, b Machine) bool {
 	return a.Host == b.Host && port(a.Port) == port(b.Port)
 }
 
-// saveMachineIf is saveMachine, only while the profile it replaces is the
-// one want accepts (nil: any, else replacing must name one), checked under
-// d.storeMu: saved is false, and nothing changes, when it isn't.
-func (d *Desk) saveMachineIf(m Machine, replacing string, fromPage bool, want func(Machine) bool) (saved bool, err error) {
+// cleanMachine puts m in the form every save writes (text trimmed, the
+// key path's ~ expanded, port 0 as 22) and refuses it without a host or a
+// user, or with an invalid session name.
+func cleanMachine(m *Machine) error {
 	m.Nickname = strings.TrimSpace(m.Nickname)
 	m.Host = strings.TrimSpace(m.Host)
 	m.User = strings.TrimSpace(m.User)
@@ -883,28 +998,24 @@ func (d *Desk) saveMachineIf(m Machine, replacing string, fromPage bool, want fu
 		m.Port = 22
 	}
 	if m.Host == "" || m.User == "" {
-		return false, errors.New("host and user are required")
+		return errors.New("host and user are required")
 	}
 	if !bridge.ValidSession(m.Session) {
-		return false, fmt.Errorf("invalid herdr session name %q", m.Session)
+		return fmt.Errorf("invalid herdr session name %q", m.Session)
 	}
-	d.storeMu.Lock()
-	defer d.storeMu.Unlock()
-	st, err := d.load()
-	if err != nil {
-		return false, err
-	}
+	return nil
+}
+
+// putMachineLocked writes m (cleanMachine's) over st's profile at index,
+// or as a new profile when index is -1, refusing it at another profile's
+// address id, and publishes it: the live link's label, the board cache,
+// the account sync. fromPage is saveMachine's. d.storeMu must be held.
+func (d *Desk) putMachineLocked(st machineStore, m Machine, index int, fromPage bool) error {
 	id := machineID(m)
-	index := st.find(replacing)
-	if want != nil && (index < 0 || !want(st.Machines[index])) {
-		return false, nil
-	}
-	if replacing != "" && index < 0 {
-		return false, errors.New("the saved host no longer exists")
-	}
 	if duplicate := st.find(id); duplicate >= 0 && duplicate != index {
-		return false, errors.New("that host and user are already saved")
+		return errors.New("that host and user are already saved")
 	}
+	var replacing string
 	var cause publishCause
 	if index < 0 {
 		// A new profile never takes another's id, even one the page held,
@@ -918,6 +1029,7 @@ func (d *Desk) saveMachineIf(m Machine, replacing string, fromPage bool, want fu
 		// The page doesn't hold the sync id: an edit keeps the machine's, its
 		// local id and its label revision.
 		old := st.Machines[index]
+		replacing = machineID(old)
 		m.SyncID, m.LocalID, m.LabelRev = old.SyncID, old.LocalID, old.LabelRev
 		if fromPage {
 			keptKeys(&m, &old)
@@ -943,14 +1055,14 @@ func (d *Desk) saveMachineIf(m Machine, replacing string, fromPage bool, want fu
 		_, _ = d.publishLabelLocked(nil, st, cause)
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if replacing != "" && replacing != id {
 		d.boards.forget(replacing)
 	}
 	d.boards.allow(id)
 	d.syncMachinesSoon()
-	return true, nil
+	return nil
 }
 
 // SelectMachine makes a saved machine the active one and connects to it,

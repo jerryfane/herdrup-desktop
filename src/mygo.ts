@@ -950,6 +950,22 @@ export interface Machine {
 }
 
 /**
+ * MachinePatch is an edit of a saved profile: the fields its editor
+ * changed, each nil where the editor left the field as it opened.
+ * EditMachine applies it to the profile as saved when the edit lands, so a
+ * change saved since the editor opened to a field it left alone (another
+ * device's rename through the account, a session switch) is kept.
+ */
+export interface MachinePatch {
+  nickname?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  keyPath?: string;
+  session?: string;
+}
+
+/**
  * NotificationPreferences are device-local: changing hosts does not silently
  * change which desktop alerts the owner has enabled.
  */
@@ -1049,9 +1065,9 @@ export interface PairApproveUpdate {
 }
 
 /**
- * PairOpenTarget is the saved profile a result row opens, edits or
- * removes, as the page drew it: its id, and the profile id and address the
- * row joined it by.
+ * PairOpenTarget is the saved profile a result row opens or removes, as
+ * the page drew it: its id, and the profile id and address the row joined
+ * it by.
  */
 export interface PairOpenTarget {
   id: string;
@@ -2179,6 +2195,31 @@ export const Desk = {
     return call("Desk.Disconnect");
   },
   /**
+   * EditMachine applies patch to a saved profile without opening a
+   * connection: the profile localID names (its own id, which an address
+   * change keeps), else, for one the page read without it, the one at the
+   * address id. The profile is read, patched, checked as SaveMachine checks
+   * a whole one (cleanMachine; no other profile at its address; host key
+   * fields kept only at the same address, keptKeys) and written under
+   * d.storeMu, the lock account sync and a session switch commit under, so
+   * neither can land between that read and the write and be undone by it.
+   */
+  editMachine(localID: string, id: string, patch: MachinePatch): Promise<void> {
+    return call("Desk.EditMachine", localID, id, patch);
+  },
+  /**
+   * EditPairedMachine is EditMachine for an edit begun from a result row's
+   * menu: it patches the profile the row saved (profileID, its local id)
+   * wherever that profile is saved now, so an address change saved since
+   * (an earlier edit's, another device's through the account) is kept, and
+   * only while it is saved: saved is false, and nothing changes, when it was
+   * removed or replaced since, or the row named none. The page then draws
+   * its rows again.
+   */
+  editPairedMachine(profileID: string, patch: MachinePatch): Promise<boolean> {
+    return call("Desk.EditPairedMachine", profileID, patch);
+  },
+  /**
    * FolderMenu shows a folder row's context menu (right-click); it reports
    * whether there was one.
    */
@@ -2804,15 +2845,6 @@ export const Desk = {
    */
   saveMachine(m: Machine, replacing: string): Promise<void> {
     return call("Desk.SaveMachine", m, replacing);
-  },
-  /**
-   * SavePairedMachine is SaveMachine for an edit begun from a result row's
-   * menu: it saves m over target.ID only while that profile is still the
-   * row's, as SelectPairedMachine opens it. saved is false, and nothing
-   * changes, when it isn't.
-   */
-  savePairedMachine(m: Machine, target: PairOpenTarget): Promise<boolean> {
-    return call("Desk.SavePairedMachine", m, target);
   },
   /**
    * SavePrompt adds p (ID "") at the end, or replaces the saved prompt with
