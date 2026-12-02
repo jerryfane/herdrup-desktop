@@ -3537,3 +3537,112 @@ test("P2 #880 queued Enter canceled before dispatch re-enables Press Enter when 
   expect(calls.filter(c => c.method === "Desk.TerminalInput")[0]!.args.slice(1)).toEqual(["", "\r"]);
  });
 });
+
+test("P1 #1 same-session poll keeps Press Enter button mounted and focused without swallowing clicks", async () => {
+ await withHeldPoll(async poll => {
+  await openChatMode(topicPage());
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "keep button stable";
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+  const btnBefore = pressBtn()!;
+  expect(btnBefore).toBeDefined();
+  btnBefore.focus();
+  expect(doc.activeElement).toBe(btnBefore);
+  expect(btnBefore.inserted).toBe(1);
+
+  // Same-session poll while prompt is still unmatched must reuse the exact mounted button node.
+  await poll();
+  expect(pressBtn()).toBe(btnBefore);
+  expect(btnBefore.inserted).toBe(1);
+  expect(btnBefore.connected()).toBe(true);
+  expect(doc.activeElement).toBe(btnBefore);
+
+  // Clicking the retained button dispatches CR once.
+  btnBefore.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")[0]!.args.slice(1)).toEqual(["", "\r"]);
+ });
+});
+
+test("P1 #2 relay reconnect backoff and recovery never erases Press Enter or rolled-over Accepted by agent receipt", async () => {
+ const win = G.window as { setTimeout: (run: () => void, ms?: number) => unknown };
+ const realTimeout = win.setTimeout;
+ let heldPoll: (() => void) | null = null;
+ win.setTimeout = (run, ms) => { if (ms === 3_000 || ms === 30_000) { heldPoll = run; return 0; } return realTimeout(run, ms); };
+ try {
+  let sessionID = "s-owner-891-a";
+  const access = { endpoint: { hostID: "h2" }, guestID: "" };
+  const ownerTarget = { machineID: "owner:h2", session: "", paneID: "p-owner-891" } as unknown as AgentTarget;
+  stored.set("chat.ompOpensIn", "chat");
+  answers = {
+   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-owner-891", name: "herdr-app", harness: "omp", heading: "herdr-app", group: "idle", status: "idle", guest: true, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+   "Desk.TopicsAvailable": () => false,
+   "Desk.PaneMuted": () => false,
+   "Desk.ChatTranscript": () => topicPage({ session_id: sessionID }),
+   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+   "Desk.State": () => ({ phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } }),
+   "Desk.SavedPrompts": () => [],
+   "Desk.TerminalInput": () => undefined,
+  };
+  await page.selectInteraction(ownerTarget);
+  await settle();
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  // Case A (no rollover): relay backoff + recovery keeps pending Press Enter action intact.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  send("needs enter across reconnect");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+
+  emit("state:changed", { phase: "connected", guest: { access, availability: "reconnecting", features: { gram: false }, ownerScope: "terminal" } });
+  await settle();
+  expect(status().text()).toBe("Reconnecting…");
+  expect(pressBtn()).toBeUndefined();
+
+  emit("state:changed", { phase: "connected", guest: { access, availability: "running", features: { gram: false }, ownerScope: "terminal" } });
+  await settle();
+  const restoredBtn = pressBtn()!;
+  expect(restoredBtn).toBeDefined();
+  expect(restoredBtn.disabled).toBe(false);
+  restoredBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+  // Case B (with rollover): submitted bubble -> relay backoff -> recovery poll in new session shows Accepted by agent.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+  send("submitted across reconnect rollover");
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(2);
+
+  emit("state:changed", { phase: "connected", guest: { access, availability: "reconnecting", features: { gram: false }, ownerScope: "terminal" } });
+  await settle();
+  expect(status().text()).toBe("Reconnecting…");
+
+  sessionID = "s-owner-891-b";
+  const runPoll = heldPoll!;
+  heldPoll = null;
+  runPoll();
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(0);
+  expect(status().text()).toBe("Accepted by agent");
+ } finally {
+  win.setTimeout = realTimeout;
+ }
+});

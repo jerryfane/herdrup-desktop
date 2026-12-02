@@ -191,9 +191,9 @@ events.stateChanged.on(state => {
   if (current.guestGramButton) current.guestGramButton.hidden = !view.guestGram;
   if (current.guestModes) current.guestModes.hidden = !current.guestChat && !view.guestGram;
   // The relay refuses this network's connects for now (429): the page stays and says so until
-  // a list goes through (desk_guest.go runGuest).
-  if (state.guest?.availability === "reconnecting") current.setStatus(RELAY_RECONNECTING);
-  else if (current.status.textContent === RELAY_RECONNECTING) current.setStatus("");
+  // a list goes through (desk_guest.go runGuest), without erasing active send receipts.
+  if (state.guest?.availability === "reconnecting") current.setConnectionStatus(RELAY_RECONNECTING);
+  else if (current.connectionStatus === RELAY_RECONNECTING) current.setConnectionStatus("");
   // Paused or running again once a list goes through (desk_guest.go runGuest); offline, lost and
   // reconnecting leave the page as it was.
   if (state.phase === "connected" && state.guest?.availability !== "reconnecting") current.applyGuestAvailability(state.guest?.availability);
@@ -393,11 +393,17 @@ class Detail {
  findMatches: HTMLElement[][] = [];
  more: HTMLButtonElement | null = null;
  status = el("div", "interaction-status");
- /** Explicit non-send footer status message (errors, reconnect, copy notices), separate from
-  *  transient `chatError` and structured pane send receipts (`statusSend`). */
+ /** Explicit non-send footer status message (errors, copy notices, terminal disconnects),
+  *  independent from transient `connectionStatus`, `chatError`, and pane send receipts (`statusSend`). */
  statusText = "";
+ /** Transient relay/connection backoff status (`RELAY_RECONNECTING`), independent from send receipts. */
+ connectionStatus = "";
  /** The pane send record owning the current footer send notice / Press Enter button, or null. */
  statusSend: PaneSendRecord | null = null;
+ /** Currently mounted inline Press Enter elements, reused across polls to keep clicks and focus intact. */
+ private statusEnterMount: { send: PaneSendRecord; label: HTMLElement; button: HTMLButtonElement } | null = null;
+ /** Last rendered plain status text when no Press Enter button is mounted, to avoid no-op DOM churn. */
+ private statusRenderedText: string | null = null;
  /** The most recent non-topic pane send record, so a superseded queued Enter never writes CR for an older send. */
  latestPaneSend: PaneSendRecord | null = null;
  /** Live outbox-tracked pane sends keyed by outgoing entry ID. */
@@ -680,8 +686,8 @@ class Detail {
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
  /** A note for one destination: under that topic (shown again when it is), else the page's line. */
- private noteTo(topic: TopicComposer | null, text: string, opts?: { send?: PaneSendRecord }) {
-  if (topic) topic.note(text); else this.setStatus(text, opts);
+ private noteTo(topic: TopicComposer | null, text: string) {
+  if (topic) topic.note(text); else this.setStatus(text);
  }
  /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
  private canPressEnter(): boolean {
@@ -694,82 +700,85 @@ class Detail {
   if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
   return this.outgoing.some(o => o.id === send.id);
  }
- /** Writes the footer status caption (Notice=N3). Keeps general status (`statusText`), transient
-  *  transcript read errors (`chatError`), and pane send receipts (`statusSend`) cleanly separated
-  *  so a brief read failure never suppresses or erases an active delivery receipt. */
- setStatus(text: string, opts: { send?: PaneSendRecord } = {}) {
-  if (opts.send) {
-   this.statusText = "";
-   this.statusSend = text ? opts.send : null;
-   if (text) opts.send.note = text;
-  } else {
-   this.statusText = text;
-   this.statusSend = null;
-  }
+ /** Writes an explicit non-send footer status caption (Notice=N3), clearing any active send
+  *  receipt without disturbing transient `connectionStatus` or `chatError`. */
+ setStatus(text: string) {
+  this.statusText = text;
+  this.statusSend = null;
   this.renderStatus();
  }
- /** Renders the footer status from its three independent layers:
+ /** Updates transient relay/connection status (`RELAY_RECONNECTING`) without disturbing
+  *  explicit errors, transcript read errors, or active pane send receipts (`statusSend`). */
+ setConnectionStatus(text: string) {
+  if (this.connectionStatus === text) return;
+  this.connectionStatus = text;
+  this.renderStatus();
+ }
+ /** Purely computes and reconciles the footer status DOM from four independent layers:
   *  1. Explicit general status (`statusText`)
-  *  2. Transient transcript read error (`chatError`, while in Chat mode)
-  *  3. Active pane send delivery receipt (`statusSend`, derived from tracking/receipt/enterState) */
+  *  2. Transient relay/connection backoff (`connectionStatus`)
+  *  3. Transient transcript read error (`chatError`, while in Chat mode)
+  *  4. Active pane send delivery receipt (`statusSend`, derived from tracking/receipt/enterState)
+  *  Reuses the mounted Press Enter button and label when the same send still owns the action so
+  *  polls never swallow clicks or drop keyboard focus. */
  private renderStatus() {
+  let text = "";
+  let enterSend: PaneSendRecord | null = null;
   if (this.statusText) {
-   this.status.replaceChildren(this.statusText);
-   this.relayout();
-   return;
-  }
-  if (this.chatError && this.mode === "chat") {
-   this.status.replaceChildren(this.chatError);
-   this.relayout();
-   return;
-  }
-  const send = this.statusSend;
-  if (!send || send.tracking === "matched") {
-   this.statusSend = null;
-   this.status.replaceChildren();
-   this.relayout();
-   return;
-  }
-  if (send.receipt === "needsEnter") {
-   if (send.tracking === "outbox") {
-    if (send.enterState === "sending") {
-     this.status.replaceChildren("Sending Enter…");
-    } else if (send.enterState === "sent") {
-     this.statusSend = null;
-     this.status.replaceChildren();
-    } else if (this.canPressEnter() && this.mode === "chat" && !this.plainTerminal) {
-     const label = el("span", "interaction-status-text", send.note || "Waiting for Enter in terminal");
-     const press = button("Press Enter", () => { void this.pressTerminalEnter(send, press); });
-     press.className = "interaction-status-action";
-     this.status.replaceChildren(label, press);
+   text = this.statusText;
+  } else if (this.connectionStatus) {
+   text = this.connectionStatus;
+  } else if (this.chatError && this.mode === "chat") {
+   text = this.chatError;
+  } else if (this.statusSend && this.statusSend.tracking !== "matched") {
+   const send = this.statusSend;
+   if (send.receipt === "needsEnter") {
+    if (send.tracking === "outbox") {
+     if (send.enterState === "sending") {
+      text = "Sending Enter…";
+     } else if (send.enterState === "sent") {
+      text = "";
+     } else if (this.canPressEnter() && this.mode === "chat" && !this.plainTerminal) {
+      text = send.note || "Waiting for Enter in terminal";
+      enterSend = send;
+     } else {
+      text = "Waiting for Enter in terminal — check Terminal";
+     }
     } else {
-     this.status.replaceChildren("Waiting for Enter in terminal — check Terminal");
+     text = send.enterState === "sending"
+      ? "Sending Enter — check Terminal"
+      : send.enterState === "sent"
+       ? "Enter sent to terminal — check Terminal"
+       : "Waiting for Enter in terminal — check Terminal";
     }
+   } else if (send.receipt === "submitted") {
+    text = send.note || (send.tracking === "detached" && this.mode === "chat" && !this.plainTerminal ? outgoingReceipt("submitted") : "");
    } else {
-    // Detached (session rollover or cold Chat view): reflect exact Enter state without offering a blind button.
-    const text = send.enterState === "sending"
-     ? "Sending Enter — check Terminal"
-     : send.enterState === "sent"
-      ? "Enter sent to terminal — check Terminal"
-      : "Waiting for Enter in terminal — check Terminal";
-    this.status.replaceChildren(text);
+    text = send.note;
    }
+  }
+  if (enterSend) {
+   if (this.statusEnterMount?.send === enterSend) {
+    if (this.statusEnterMount.label.textContent !== text) {
+     this.statusEnterMount.label.textContent = text;
+     this.relayout();
+    }
+    return;
+   }
+   const label = el("span", "interaction-status-text", text);
+   const press = button("Press Enter", () => { void this.pressTerminalEnter(enterSend, press); });
+   press.className = "interaction-status-action";
+   this.statusEnterMount = { send: enterSend, label, button: press };
+   this.statusRenderedText = null;
+   this.status.replaceChildren(label, press);
    this.relayout();
    return;
   }
-  if (send.receipt === "submitted") {
-   const text = send.note || (send.tracking === "detached" && this.mode === "chat" && !this.plainTerminal ? "Accepted by agent" : "");
-   if (!text) this.statusSend = null;
-   this.status.replaceChildren(...(text ? [text] : []));
-   this.relayout();
-   return;
-  }
-  if (!send.note) {
-   this.statusSend = null;
-   this.status.replaceChildren();
-  } else {
-   this.status.replaceChildren(send.note);
-  }
+  if (this.statusEnterMount === null && this.statusRenderedText === text) return;
+  this.statusEnterMount = null;
+  this.statusRenderedText = text;
+  if (text) this.status.replaceChildren(text);
+  else this.status.replaceChildren();
   this.relayout();
  }
  /** Shared failure transition for terminal key writes and inline Press Enter writes.
@@ -821,7 +830,10 @@ class Detail {
    if (this.disposed || generation !== this.generation) return;
    send.enterState = "sent";
    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
-   if (this.statusSend === send) this.renderStatus();
+   if (this.statusSend === send) {
+    if (send.tracking === "outbox") this.statusSend = null;
+    this.renderStatus();
+   }
    if (this.mode === "chat") void this.refreshChat(generation);
   });
   this.inputQueue = run;
@@ -1661,7 +1673,7 @@ class Detail {
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
- dispose() { this.disposed = true; this.paneSends.clear(); this.statusText = ""; this.chatError = ""; this.statusSend = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
+ dispose() { this.disposed = true; this.paneSends.clear(); this.statusText = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface { return this.mode === "terminal" ? "terminal" : "chat"; }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
@@ -1904,7 +1916,8 @@ class Detail {
     if (generation !== this.generation || streamID !== this.terminalID || scopeAsked !== this.scopeGeneration) return;
     if (this.view?.guest && refusesResize(String(e))) { this.resizeRefused = true; this.keepStreamGrid(); this.updateGuestQuestion(); return; }
     const message = errorText(e);
-    this.setStatus(this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Resize: " + message);
+    if (this.view?.guest && isRelayRateLimited(message)) this.setConnectionStatus(RELAY_RECONNECTING);
+    else this.setStatus("Resize: " + message);
    });
   };
   this.fitTerminal = fit;
@@ -2264,7 +2277,7 @@ class Detail {
      }
      this.outgoing = [];
      if (this.statusSend && this.statusSend.tracking === "outbox") this.statusSend.tracking = "detached";
-     if (!this.statusSend && detachedFallback && detachedFallback === this.latestPaneSend && !this.statusText && this.mode === "chat" && !this.plainTerminal) {
+     if (!this.statusSend && detachedFallback && detachedFallback === this.latestPaneSend && this.mode === "chat" && !this.plainTerminal) {
       this.statusSend = detachedFallback;
      }
     }
@@ -2307,7 +2320,7 @@ class Detail {
    if (this.statusSend?.tracking === "matched") {
     this.statusSend = null;
    }
-   if (this.statusText === RELAY_RECONNECTING) this.statusText = "";
+   this.connectionStatus = "";
    this.chatError = "";
    this.renderStatus();
    this.drawChat(true, false);
