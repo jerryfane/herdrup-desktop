@@ -28,7 +28,8 @@ func (c *Client) SplitPane(ctx context.Context, cwd *string) (herdrapi.PaneInfo,
 // StartAgentWhenShellReady follows the native client's bounded shell-rc retry.
 // Only a definitive agent_pane_busy response is retried, while the shell still
 // owns the foreground process group. An uncertain start is never repeated.
-func (c *Client) StartAgentWhenShellReady(ctx context.Context, name, kind, pane string) (herdrapi.AgentInfo, error) {
+func (c *Client) StartAgentWhenShellReady(ctx context.Context, start herdrapi.AgentStartParams) (herdrapi.AgentInfo, error) {
+	pane := start.PaneID
 	var deadline time.Time
 	var previous error
 	unsupported := false
@@ -67,7 +68,7 @@ func (c *Client) StartAgentWhenShellReady(ctx context.Context, name, kind, pane 
 				return herdrapi.AgentInfo{}, previous
 			}
 		}
-		result, err := call[herdrapi.ResponseResultAgentStarted](ctx, c, "agent.start", herdrapi.AgentStartParams{Name: name, Kind: kind, PaneID: pane})
+		result, err := call[herdrapi.ResponseResultAgentStarted](ctx, c, "agent.start", start)
 		if err == nil {
 			return result.Agent, nil
 		}

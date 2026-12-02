@@ -311,18 +311,31 @@ export const createDesk = {
   }
   return JSON.stringify(kinds.map(k => ({ installed: k.installed, kind: k.kind })));
  },
+ /** desk_create.go CreationAccounts: accounts.list, {"accounts": […]}; none from a host without it,
+  *  so every kind starts with its default credentials. */
+ async creationAccounts(token: string): Promise<string> {
+  const v = creationView(token);
+  try {
+   return JSON.stringify({ accounts: (await call<{ accounts?: unknown[] }>(v, "accounts.list", {}, "accounts_list")).accounts ?? [] });
+  } catch (error) {
+   if (!(error instanceof ErrUnsupported)) throw error;
+   return JSON.stringify({ accounts: [] });
+  }
+ },
  async creationDirectory(token: string, folder: string): Promise<string> {
   const v = creationView(token);
   const listing = await call<{ entries: { is_dir: boolean; name: string }[]; path: string }>(v, "fs.list_dir", folder !== "" ? { path: folder } : {}, "dir_list");
   return JSON.stringify({ entries: listing.entries.map(e => ({ is_dir: e.is_dir, name: e.name })), path: listing.path });
  },
- async createAgent(token: string, folder: string, kind: string): Promise<AgentCreationResult> {
+ /** A non-empty account names the credential account of that kind to start under (agent.start
+  *  account); empty keeps the harness default. */
+ async createAgent(token: string, folder: string, kind: string, account: string): Promise<AgentCreationResult> {
   const v = creationView(token);
   if (v.busy) throw new Error("an agent is already starting");
   v.busy = true;
   try {
    if (v.used) throw new Error("this creation already started or has an uncertain result; inspect the board before creating another agent");
-   folder = folder.trim(); kind = kind.trim();
+   folder = folder.trim(); kind = kind.trim(); account = account.trim();
    if (kind === "" || (folder !== "" && !folder.startsWith("/"))) throw new Error("choose an agent kind and an absolute folder path, or leave the folder empty");
    const name = normalizeAgentName(folder !== "" && folder !== "/" ? pathBase(folder) : kind);
    v.used = true;
@@ -350,7 +363,7 @@ export const createDesk = {
    let agent: AgentInfo;
    try {
     agent = await startAgentWhenShellReady({
-     start: () => pane.start(async () => (await call<{ agent: AgentInfo }>(v, "agent.start", { name, kind, pane_id: pane.id }, "agent_started")).agent),
+     start: () => pane.start(async () => (await call<{ agent: AgentInfo }>(v, "agent.start", { name, kind, pane_id: pane.id, ...(account !== "" ? { account } : {}) }, "agent_started")).agent),
      probe: async (signal) => (await call<{ process_info?: PaneProcessInfo }>(v, "pane.process_info", { pane_id: pane.id }, "pane_process_info", signal)).process_info,
     }, v.signal);
    } catch (error) {

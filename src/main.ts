@@ -243,7 +243,7 @@ async function buildTopBar() {
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
-      const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session }); });
+      const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session, machine: state.machine }); });
       const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); });
       creates = [terminal, add];
       actionNodes.push(terminal, add);

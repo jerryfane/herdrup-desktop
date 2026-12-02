@@ -1,22 +1,162 @@
-.new-agent-sheet { width:min(560px, calc(100vw - 32px)); color:var(--color-text); }
-.new-agent-form { display:flex; flex-direction:column; gap:16px; }
-.new-agent-form[hidden] { display:none; }
-.new-agent-field { display:flex; flex-direction:column; gap:8px; }
-.new-agent-label { color:var(--color-text-dim); font:600 calc(13px * var(--ui-font-scale, 1)) var(--font-app); }
-.new-agent-field input, .new-agent-field select, .new-agent-field textarea { min-width:0; width:100%; box-sizing:border-box; padding:12px; border:1px solid var(--color-hairline); border-radius:12px; color:var(--color-text); background:var(--color-surface); font:400 calc(15px * var(--ui-font-scale, 1))/1.4 var(--font-app); }
-.new-agent-field textarea { resize:vertical; min-height:120px; }
-.new-agent-folder { display:flex; align-items:center; gap:8px; }
-.new-agent-folder input { flex:1; }
-.new-agent-folder button { flex:none; }
-.new-agent-sheet .new-agent-hint, .new-agent-sheet .new-agent-status { margin:0; color:var(--color-text-dim); font:400 calc(13px * var(--ui-font-scale, 1))/1.4 var(--font-app); overflow-wrap:anywhere; }
-.new-agent-browser { display:flex; flex-direction:column; gap:12px; }
-.new-agent-folder-actions { display:flex; flex-wrap:wrap; gap:8px; }
-.new-agent-sheet .new-agent-path { margin:0; color:var(--color-text-dim); font:400 calc(13px * var(--ui-font-scale, 1)) var(--font-machine); overflow-wrap:anywhere; }
-.new-agent-start { display:inline-flex; align-items:center; justify-content:center; gap:8px; }
-.new-agent-directories { display:flex; flex-direction:column; gap:8px; }
-.new-agent-directories button { text-align:left; border-radius:12px; padding:12px; cursor:pointer; transition:background-color var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
-.new-agent-directories button:hover { background:var(--color-surface-raised); }
-.new-agent-directories button:active { transform:scale(0.98); }
-@media (prefers-reduced-motion: reduce) { .new-agent-directories button { transition:none; } .new-agent-directories button:active { transform:none; } }
-.holds-still .new-agent-directories button { transition:none; }
-.holds-still .new-agent-directories button:active { transform:none; }
+/* New agent (create.ts showNewAgent): overlay.ts's dialog holding a composer like the chat's.
+   The machine and the folder chip above; the agent and account chips, the task and Start in one
+   box; one line under it. The chips' lists are menus.css menus inside the dialog. Tokens only. */
+.new-agent-dialog .new-agent-glyph {
+  flex: none;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.new-agent-dialog .new-agent-mono { font-family: var(--font-machine); }
+.new-agent-dialog .new-agent-dim { color: var(--color-text-dim); }
+
+/* Where it starts: the machine (mono), then the folder chip. */
+.new-agent-dialog .new-agent-context { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-stack-small); min-width: 0; }
+.new-agent-dialog .new-agent-machine {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-stack-small);
+  margin: 0;
+  color: var(--color-text-dim);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
+}
+.new-agent-dialog .new-agent-machine > span { min-width: 0; color: var(--color-text); overflow-wrap: anywhere; }
+.new-agent-dialog .new-agent-sep { color: var(--color-text-faint); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-machine); }
+
+/* A chip: a quiet bordered button with its glyph, value and caret. */
+.new-agent-dialog button.new-agent-chip {
+  --button-edge: var(--color-hairline);
+  --button-edge-hover: var(--color-hairline);
+  --button-ink: var(--color-text);
+  --button-ink-hover: var(--color-text);
+  --button-edge-disabled: var(--color-hairline-quiet);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-stack-small);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-stack-tight) var(--space-stack-medium);
+  text-align: start;
+  font-weight: var(--text-pill-detail-weight);
+}
+.new-agent-dialog button.new-agent-chip[hidden] { display: none; }
+/* A long path or account wraps inside its chip rather than hiding its end. */
+.new-agent-dialog button.new-agent-chip > span { min-width: 0; overflow-wrap: anywhere; }
+.new-agent-dialog button.new-agent-chip > .new-agent-glyph:last-child { color: var(--color-text-faint); }
+.new-agent-dialog button.new-agent-chip > .new-agent-glyph:first-child:not(:last-child) { color: var(--color-text-dim); }
+.new-agent-dialog button.new-agent-chip > .spinner { color: var(--color-text-dim); }
+
+/* The harness tile: the agent avatar's gradient (style.css .tint-N), the one gradient allowed. */
+.new-agent-dialog .new-agent-kind {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-status-badge);
+  height: var(--size-status-badge);
+  border-radius: var(--radius-badge-square);
+  color: var(--color-on-accent);
+  font: var(--text-pill-name-weight) var(--text-card-subtitle-size) var(--font-app);
+}
+.new-agent-dialog button.new-agent-chip .new-agent-kind { width: var(--size-icon); height: var(--size-icon); }
+
+/* The composer: a surface box, its edge violet while it holds the focus. */
+.new-agent-dialog .new-agent-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-stack-medium);
+  padding: var(--space-stack-medium);
+  background: var(--color-surface);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  transition: border-color var(--motion-quick-duration) var(--motion-quick-ease), box-shadow var(--motion-quick-duration) var(--motion-quick-ease);
+}
+.new-agent-dialog .new-agent-composer:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.new-agent-dialog .new-agent-composer.busy { border-color: var(--color-hairline-quiet); box-shadow: none; background: var(--color-ground); }
+.new-agent-dialog .new-agent-chips { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-stack-small); }
+.new-agent-dialog .new-agent-composer textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0 var(--space-stack-small);
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--color-text);
+  font: var(--text-empty-weight) var(--text-empty-size)/var(--leading-app) var(--font-app);
+}
+.new-agent-dialog .new-agent-composer textarea::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
+.new-agent-dialog .new-agent-composer textarea:disabled { color: var(--color-text-faint); }
+.new-agent-dialog .new-agent-composer-foot { display: flex; align-items: center; gap: var(--space-stack-medium); padding-left: var(--space-stack-small); }
+.new-agent-dialog .new-agent-keys {
+  margin-right: auto;
+  color: var(--color-text-faint);
+  font: var(--text-account-label-weight) var(--text-account-label-size) var(--text-account-label-font);
+}
+
+/* The line under the composer: the hint, why Start waits, what it is doing, or the error. */
+.new-agent-dialog .new-agent-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-dim);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
+}
+.new-agent-dialog .new-agent-note .new-agent-mono { color: var(--color-text); }
+.new-agent-dialog > .form-field-error { overflow-wrap: anywhere; }
+
+/* A chip's list, under it inside the dialog (the dialog is the top layer it sits in). */
+/* The dialog is the lists' containing block on purpose (not through its open animation's transform). */
+.new-agent-dialog { position: fixed; }
+.new-agent-dialog .new-agent-pop {
+  position: absolute;
+  min-width: min(var(--size-menu-min), calc(100% - 2 * var(--space-row-lead)));
+  max-width: calc(100% - 2 * var(--space-row-lead));
+}
+.new-agent-dialog .new-agent-pop .ui-menu-item > .new-agent-glyph:first-child { color: var(--color-text-dim); }
+.new-agent-dialog .new-agent-pop .ui-menu-item > .new-agent-glyph:last-child:not(:first-child) { margin-left: auto; color: var(--color-text-faint); }
+.new-agent-dialog .new-agent-pop .new-agent-tag { flex: none; margin-left: auto; color: var(--color-text-faint); }
+.new-agent-dialog .new-agent-pop .new-agent-tag + .ui-menu-check { margin-left: 0; }
+.new-agent-dialog .new-agent-pop-head { display: flex; align-items: center; gap: var(--space-stack-small); padding-right: var(--space-stack-medium); }
+.new-agent-dialog .new-agent-pop-head .icon-button {
+  flex: none;
+  width: calc(var(--size-control) - var(--space-stack-medium));
+  height: calc(var(--size-control) - var(--space-stack-medium));
+}
+.new-agent-dialog .new-agent-path {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-stack-tight) var(--space-stack-small);
+  border: var(--size-hairline) solid transparent;
+  border-radius: var(--radius-badge-square);
+  outline: none;
+  background: none;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-machine);
+}
+.new-agent-dialog .new-agent-path::placeholder { color: var(--color-text-faint); opacity: 1; }
+.new-agent-dialog .new-agent-path:focus { border-color: var(--color-brand); }
+.new-agent-dialog .new-agent-menu-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  gap: var(--space-stack-tight);
+  max-height: calc(4.5 * var(--size-control) + 4 * var(--space-stack-tight));
+  overflow-y: auto;
+}
+.new-agent-dialog .new-agent-menu-scroll > p {
+  margin: 0;
+  padding: var(--space-stack-small) var(--space-stack-medium);
+  overflow-wrap: anywhere;
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app);
+}
+.new-agent-dialog .new-agent-menu-scroll > .new-agent-pop-note { color: var(--color-text-faint); }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -48,7 +49,7 @@ func creationState(t *testing.T, fixture *fakeherdr.Creation) map[string]any {
 
 func TestCreatedAgentOpensBeforeRosterRefreshWithoutInventingAgents(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
-	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp")
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp", "")
 	if err != nil || result.Phase != "started" || result.Name != "my-project" {
 		t.Fatalf("creation: %+v %v", result, err)
 	}
@@ -75,14 +76,14 @@ func TestCreatedAgentOpensBeforeRosterRefreshWithoutInventingAgents(t *testing.T
 
 func TestAgentCreationCleansOnlyDefinitivelyRefusedPane(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
-	result, err := d.CreateAgent(context.Background(), "create", "/reject", "claude")
+	result, err := d.CreateAgent(context.Background(), "create", "/reject", "claude", "")
 	if err != nil || result.Phase != "failed" || !strings.Contains(result.Message, "another folder") {
 		t.Fatalf("refusal: %+v %v", result, err)
 	}
 	if state := creationState(t, fixture); len(state["panes"].([]string)) != 0 {
 		t.Fatalf("refused start left an empty pane: %+v", state)
 	}
-	result, err = d.CreateAgent(context.Background(), "create", "/home/ci/working", "claude")
+	result, err = d.CreateAgent(context.Background(), "create", "/home/ci/working", "claude", "")
 	if err != nil || result.Phase != "started" {
 		t.Fatalf("definitive failure could not be retried safely: %+v %v", result, err)
 	}
@@ -90,11 +91,11 @@ func TestAgentCreationCleansOnlyDefinitivelyRefusedPane(t *testing.T) {
 
 func TestAgentCreationUncertainStartNeitherClosesNorRepeats(t *testing.T) {
 	d, fixture, starts := creationDesk(t, true)
-	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude")
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", "")
 	if err != nil || result.Phase != "uncertain" || result.PaneID == "" {
 		t.Fatalf("uncertain start misreported: %+v %v", result, err)
 	}
-	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude"); err == nil {
+	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", ""); err == nil {
 		t.Fatal("uncertain start offered an unsafe retry")
 	}
 	state := creationState(t, fixture)
@@ -106,10 +107,78 @@ func TestAgentCreationUncertainStartNeitherClosesNorRepeats(t *testing.T) {
 func TestAgentCreationRejectsClosedScopeBeforeCreatingPane(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
 	d.CloseCreation("create")
-	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude"); err == nil {
+	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", ""); err == nil {
 		t.Fatal("closed dialog started a pane")
 	}
 	if state := creationState(t, fixture); len(state["panes"].([]string)) != 0 || strings.Contains(state["calls"].(string), "pane.split") {
 		t.Fatalf("closed scope reached the daemon: %+v", state)
+	}
+}
+
+func TestAgentCreationStartsUnderChosenAccount(t *testing.T) {
+	fixture := fakeherdr.NewCreation(nil)
+	var mu sync.Mutex
+	var starts []map[string]any
+	accounts := true
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			mu.Lock()
+			switch method {
+			case "accounts.list":
+				if !accounts {
+					mu.Unlock()
+					return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+				}
+				mu.Unlock()
+				return map[string]any{"type": "accounts_list", "accounts": []any{map[string]any{"id": "claude-work", "kind": "claude", "label": "work", "config_dir": "/home/ci/.claude", "active": true}}}, nil
+			case "agent.start":
+				var params map[string]any
+				_ = json.Unmarshal(raw, &params)
+				starts = append(starts, params)
+			}
+			mu.Unlock()
+			if value, err, handled := fixture.Handle(method, raw); handled {
+				return value, err
+			}
+			return previous(method, raw)
+		}
+	})
+	board := d.Board()
+	open := func(token string) {
+		if err := d.OpenCreation(board.MachineID, board.Session, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open("first")
+	listed, err := d.CreationAccounts(context.Background(), "first")
+	if err != nil || !strings.Contains(listed, `"id":"claude-work"`) {
+		t.Fatalf("creation accounts: %s %v", listed, err)
+	}
+	result, err := d.CreateAgent(context.Background(), "first", "/home/ci/work", "claude", " claude-work ")
+	if err != nil || result.Phase != "started" {
+		t.Fatalf("account start: %+v %v", result, err)
+	}
+	d.CloseCreation("first")
+	open("second")
+	mu.Lock()
+	accounts = false
+	mu.Unlock()
+	if listed, err := d.CreationAccounts(context.Background(), "second"); err != nil || listed != `{"accounts":[]}` {
+		t.Fatalf("host without accounts.list: %s %v", listed, err)
+	}
+	if result, err := d.CreateAgent(context.Background(), "second", "/home/ci/default", "codex", ""); err != nil || result.Phase != "started" {
+		t.Fatalf("default start: %+v %v", result, err)
+	}
+	d.CloseCreation("second")
+	var sent []any
+	mu.Lock()
+	for _, start := range starts {
+		sent = append(sent, start["account"])
+	}
+	mu.Unlock()
+	// Each start is tried twice: the fixture shell is still initializing first.
+	if len(sent) != 4 || sent[0] != "claude-work" || sent[1] != "claude-work" || sent[2] != nil || sent[3] != nil {
+		t.Fatalf("account on the wire: %v", sent)
 	}
 }

@@ -115,7 +115,7 @@ test("an agent's name from its folder is the name Rename would save: İstanbul s
  const desk = await connected(h.relay);
  try {
   await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c1");
-  expect((await createDesk.createAgent("c1", "/home/jerry/İstanbul", "omp")).phase).toBe("started");
+  expect((await createDesk.createAgent("c1", "/home/jerry/İstanbul", "omp", "")).phase).toBe("started");
   expect(h.called("agent.start")[0]!.params.name).toBe(renameField("İstanbul").effective);
   expect(renameField("İstanbul").effective).toBe("i-stanbul");
  } finally { desk.disconnectOwner(); h.relay.stop(); }
@@ -518,7 +518,7 @@ test.each([["server_unavailable", true], ["timeout", true], ["pane_not_found", f
  const machineID = `owner:${h.relay.hostID}`, p8 = { machineID, session: "", paneID: "p8" };
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  await createDesk.createAgent("c1", "", "omp");
+  await createDesk.createAgent("c1", "", "omp", "");
   await desk.openAgentView(p8, "v1");
   await desk.startTerminal("v1", "s1").catch(() => undefined);
   // A gone pane says so to the open view at once; a passing failure changes nothing.
@@ -539,7 +539,7 @@ test("a start acknowledged after the roster already listed and then dropped its 
  try {
   await desk.openAgentView({ machineID, session: "", paneID: "p1" }, "k");
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "", "omp");
+  const pending = createDesk.createAgent("c1", "", "omp", "");
   await asked.promise;
   roster = [...roster, { pane_id: "p8", name: "omp" }];
   await listOnce(desk, "k");
@@ -652,7 +652,7 @@ test("a closed creation sends nothing", async () => {
   await createDesk.openCreation(machineID, "", "t1");
   await createDesk.closeCreation("t1");
   expect(await createDesk.createTerminal("t1").catch(e => e)).toBeInstanceOf(Error);
-  expect(await createDesk.createAgent("t1", "", "omp").catch(e => e)).toBeInstanceOf(Error);
+  expect(await createDesk.createAgent("t1", "", "omp", "").catch(e => e)).toBeInstanceOf(Error);
   expect(h.called("pane.split")).toHaveLength(0);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
@@ -671,7 +671,7 @@ test("a new agent splits a pane in its folder, starts there, opens before the li
   await createDesk.openCreation(machineID, "", "c1");
   expect(JSON.parse(await createDesk.creationKinds("c1"))).toEqual([{ installed: true, kind: "omp" }]);
   // The link lists again as soon as the agent started, not at the next poll (15 s).
-  const result = await createDesk.createAgent("c1", " /home/ci/My Project ", "omp");
+  const result = await createDesk.createAgent("c1", " /home/ci/My Project ", "omp", "");
   const relisted = h.nextList();
   expect(result).toEqual({ phase: "started", paneID: "p8", name: "my-project", message: "" });
   expect(h.called("pane.split")[0]!.params).toEqual({ direction: "down", cwd: "/home/ci/My Project", focus: true });
@@ -707,7 +707,7 @@ test("a started agent the roster hasn't caught up with opens and runs, after its
  };
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  expect((await createDesk.createAgent("c1", "", "omp")).phase).toBe("started");
+  expect((await createDesk.createAgent("c1", "", "omp", "")).phase).toBe("started");
   await createDesk.closeCreation("c1");
   await desk.openAgentView(p8, "v1");
   await listOnce();
@@ -731,15 +731,15 @@ test("a refused start closes the new pane and lets the sheet try again; a pane t
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const failed = await createDesk.createAgent("c1", "", "omp");
+  const failed = await createDesk.createAgent("c1", "", "omp", "");
   expect(failed).toEqual({ phase: "failed", paneID: "", name: "", message: "herdr: agent_start_failed: agent start failed" });
   expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p8" }]);
   closes = fail("pane_busy");
-  const uncertain = await createDesk.createAgent("c1", "", "omp");
+  const uncertain = await createDesk.createAgent("c1", "", "omp", "");
   expect(uncertain.phase).toBe("uncertain");
   expect(uncertain.paneID).toBe("p8");
   expect(uncertain.message).toContain("Could not close empty pane p8");
-  expect(String(await createDesk.createAgent("c1", "", "omp").catch(e => e))).toContain("uncertain result");
+  expect(String(await createDesk.createAgent("c1", "", "omp", "").catch(e => e))).toContain("uncertain result");
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -750,7 +750,7 @@ test("a sheet closed while its agent starts ends the start's request: uncertain,
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "", "omp");
+  const pending = createDesk.createAgent("c1", "", "omp", "");
   await startAsked.promise;
   await createDesk.closeCreation("c1");
   const result = await pending;
@@ -769,7 +769,7 @@ test("a host without pane.split fails a new terminal and a new agent alike: no p
  try {
   await createDesk.openCreation(machineID, "", "c1");
   expect((await createDesk.createTerminal("c1")).phase).toBe("failed");
-  expect((await createDesk.createAgent("c1", "", "omp")).phase).toBe("failed");
+  expect((await createDesk.createAgent("c1", "", "omp", "")).phase).toBe("failed");
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -788,7 +788,7 @@ test("a start whose outcome is unknown neither closes nor repeats", async () => 
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const result = await createDesk.createAgent("c1", "", "omp");
+  const result = await createDesk.createAgent("c1", "", "omp", "");
   expect(result.phase).toBe("uncertain");
   expect(result.message).toContain("Start outcome is unknown for pane p8");
   expect(h.called("pane.close")).toHaveLength(0);
@@ -802,23 +802,42 @@ test("a chat-scope link's split is refused in the owner's words, and the sheet m
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  expect(await createDesk.createAgent("c1", "", "omp")).toEqual({ phase: "failed", paneID: "", name: "", message: OWNER_REFUSED });
+  expect(await createDesk.createAgent("c1", "", "omp", "")).toEqual({ phase: "failed", paneID: "", name: "", message: OWNER_REFUSED });
   expect(await createDesk.createTerminal("c1")).toEqual({ phase: "failed", message: OWNER_REFUSED });
   expect(h.called("pane.split")).toHaveLength(2);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
-test("a host without agent.kinds offers none (the sheet's own list applies); the folder browser lists a remote folder", async () => {
- const h = host({ answers: req => req.method === "agent.kinds" ? fail("unknown_method") : req.method === "fs.list_dir" ? ok({ type: "dir_list", path: "/srv", entries: [{ name: "app", is_dir: true }] }) : undefined });
+test("a host without agent.kinds or accounts.list offers none (the sheet's own list applies); the folder browser lists a remote folder", async () => {
+ const h = host({ answers: req => req.method === "agent.kinds" || req.method === "accounts.list" ? fail("unknown_method") : req.method === "fs.list_dir" ? ok({ type: "dir_list", path: "/srv", entries: [{ name: "app", is_dir: true }] }) : undefined });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
   expect(JSON.parse(await createDesk.creationKinds("c1"))).toEqual([]);
+  expect(JSON.parse(await createDesk.creationAccounts("c1"))).toEqual({ accounts: [] });
   expect(JSON.parse(await createDesk.creationDirectory("c1", "/srv"))).toEqual({ entries: [{ is_dir: true, name: "app" }], path: "/srv" });
   expect(h.called("fs.list_dir")[0]!.params).toEqual({ path: "/srv" });
   await createDesk.creationDirectory("c1", "");
   expect(h.called("fs.list_dir")[1]!.params).toEqual({});
+ } finally { desk.disconnectOwner(); h.relay.stop(); }
+});
+
+test("a new agent starts under the account chosen for it, and without one under the harness default", async () => {
+ const work = { id: "claude-work", kind: "claude", label: "work", config_dir: "/home/ci/.claude", active: true };
+ const h = host({
+  answers: req => req.method === "pane.split" ? split("p8") : req.method === "agent.start" ? started("p8", "work") : req.method === "accounts.list" ? ok({ type: "accounts_list", accounts: [work] }) : undefined,
+ });
+ const desk = await connected(h.relay);
+ const machineID = `owner:${h.relay.hostID}`;
+ try {
+  await createDesk.openCreation(machineID, "", "c1");
+  expect(JSON.parse(await createDesk.creationAccounts("c1"))).toEqual({ accounts: [work] });
+  expect((await createDesk.createAgent("c1", "/srv/work", "claude", " claude-work ")).phase).toBe("started");
+  expect(h.called("agent.start")[0]!.params).toEqual({ name: "work", kind: "claude", pane_id: "p8", account: "claude-work" });
+  await createDesk.openCreation(machineID, "", "c2");
+  expect((await createDesk.createAgent("c2", "/srv/work", "claude", "")).phase).toBe("started");
+  expect(h.called("agent.start")[1]!.params).toEqual({ name: "work", kind: "claude", pane_id: "p8" });
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -1021,11 +1040,11 @@ test("a busy start whose shell the link can't see (a gate refusing the probe, a 
   const machineID = `owner:${h.relay.hostID}`;
   try {
    await createDesk.openCreation(machineID, "", "c1");
-   expect(await createDesk.createAgent("c1", "/srv", "omp")).toEqual({ phase: "failed", paneID: "", name: "", message: "The new pane's shell is still starting; try again in a moment." });
+   expect(await createDesk.createAgent("c1", "/srv", "omp", "")).toEqual({ phase: "failed", paneID: "", name: "", message: "The new pane's shell is still starting; try again in a moment." });
    expect(h.called("pane.close")).toHaveLength(0);
    const starts = h.called("agent.start").length;
    h.startsNow();
-   expect(await createDesk.createAgent("c1", "/srv", "omp")).toEqual({ phase: "started", paneID: "p8", name: "srv", message: "" });
+   expect(await createDesk.createAgent("c1", "/srv", "omp", "")).toEqual({ phase: "started", paneID: "p8", name: "srv", message: "" });
    expect(h.called("pane.split")).toHaveLength(1);
    expect(h.called("agent.start").map(c => c.params.pane_id)).toEqual(Array(starts + 1).fill("p8"));
    expect(h.called("pane.close")).toHaveLength(0);
@@ -1039,8 +1058,8 @@ test("a pane kept for a busy start is closed when the sheet takes another folder
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  await createDesk.createAgent("c1", "/srv", "omp");
-  await createDesk.createAgent("c1", "/home", "omp");
+  await createDesk.createAgent("c1", "/srv", "omp", "");
+  await createDesk.createAgent("c1", "/home", "omp", "");
   expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p8" }]);
   expect(h.called("pane.split").map(c => c.params.cwd)).toEqual(["/srv", "/home"]);
   const closed = h.closed();
@@ -1056,7 +1075,7 @@ test("a pane kept for a busy start is closed while the owner link ends, before i
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  await createDesk.createAgent("c1", "/srv", "omp");
+  await createDesk.createAgent("c1", "/srv", "omp", "");
   const closed = h.closed();
   desk.disconnectOwner();
   await createDesk.closeCreation("c1");
@@ -1071,7 +1090,7 @@ test("a kept pane has one cleanup, whoever ends it: the sheet closing and then i
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  await createDesk.createAgent("c1", "/srv", "omp");
+  await createDesk.createAgent("c1", "/srv", "omp", "");
   const closed = h.closed(), ended = h.sessionEnded();
   await createDesk.closeCreation("c1");
   await closed;
@@ -1096,7 +1115,7 @@ test("a close the closed sheet sent keeps the owner link's connection until it s
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  await createDesk.createAgent("c1", "/srv", "omp");
+  await createDesk.createAgent("c1", "/srv", "omp", "");
   await createDesk.closeCreation("c1");
   await asked.promise;
   const ended = h.sessionEnded();
@@ -1135,7 +1154,7 @@ test("an owner link that ends in the turn its split answered closes the new pane
  setLink(web, link);
  try {
   await createDesk.openCreation("owner:host-s", "", "c1");
-  const creating = createDesk.createAgent("c1", "", "omp");
+  const creating = createDesk.createAgent("c1", "", "omp", "");
   await asked.promise;
   // The split's answer is decoded, and in that same turn the link ends as desk.ts disconnect ends
   // it: its groups' cleanup first (the connection carries requests until it settles), then its end.
@@ -1199,7 +1218,7 @@ test("a link that ends after New agent's split went out still hears its answer a
  const desk = await connected(h.relay);
  try {
   await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c1");
-  const creating = createDesk.createAgent("c1", "", "omp");
+  const creating = createDesk.createAgent("c1", "", "omp", "");
   await asked;
   desk.disconnectOwner();
   answer();
@@ -1239,7 +1258,7 @@ test("an owner link that ends while a busy start's probe is out closes the known
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "/srv", "omp");
+  const pending = createDesk.createAgent("c1", "/srv", "omp", "");
   await probing.promise;
   desk.disconnectOwner();
   await closed.promise;
@@ -1260,7 +1279,7 @@ test.each([[true, "while its start is out"], [false, "once an agent started in i
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "/srv", "omp");
+  const pending = createDesk.createAgent("c1", "/srv", "omp", "");
   await asked.promise;
   if (!held) await pending;
   // Every request the link's own client sends from here: a close would go out as the link ends.
@@ -1281,7 +1300,7 @@ test("a busy start on a gate that serves the probe waits for the shell as the de
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  expect((await createDesk.createAgent("c1", "", "omp")).phase).toBe("started");
+  expect((await createDesk.createAgent("c1", "", "omp", "")).phase).toBe("started");
   expect(h.called("agent.start")).toHaveLength(2);
   expect(h.called("pane.process_info")).toHaveLength(2);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
@@ -1307,13 +1326,13 @@ test.each([[true, "Start again uses it"], [false, "the link's end closes it"]] a
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  expect((await createDesk.createAgent("c1", "/srv", "omp")).phase).toBe("failed");
+  expect((await createDesk.createAgent("c1", "/srv", "omp", "")).phase).toBe("failed");
   expect(h.called("agent.start")).toHaveLength(0);
   // The relay admits again, and its backoff has passed.
   refuse = false;
   at += 60_000;
   if (retry) {
-   expect(await createDesk.createAgent("c1", "/srv", "omp")).toEqual({ phase: "started", paneID: "p8", name: "srv", message: "" });
+   expect(await createDesk.createAgent("c1", "/srv", "omp", "")).toEqual({ phase: "started", paneID: "p8", name: "srv", message: "" });
    expect(h.called("pane.split")).toHaveLength(1);
    expect(h.called("pane.close")).toHaveLength(0);
   } else {
@@ -1337,7 +1356,7 @@ test("a sheet dismissed while a busy start's probe is out closes the empty pane 
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "/srv", "omp");
+  const pending = createDesk.createAgent("c1", "/srv", "omp", "");
   await probing.promise;
   await createDesk.closeCreation("c1");
   expect((await pending).phase).toBe("failed");
@@ -1364,7 +1383,7 @@ test.each(["dismiss", "disconnect"] as const)("a start whose connect is still in
  const machineID = `owner:${h.relay.hostID}`;
  try {
   await createDesk.openCreation(machineID, "", "c1");
-  const pending = createDesk.createAgent("c1", "/srv", "omp");
+  const pending = createDesk.createAgent("c1", "/srv", "omp", "");
   await held.promise;
   if (end === "dismiss") await createDesk.closeCreation("c1");
   else desk.disconnectOwner();
@@ -1430,7 +1449,7 @@ test("a busy start whose first probe the host holds settles within the readiness
   await createDesk.openCreation(machineID, "", "c1");
   // The readiness wait is the behaviour: it settles SHELL_READY_MS after the busy answer, the held
   // probe included (a probe the deadline didn't end would hold it past this test's time limit).
-  const result = await createDesk.createAgent("c1", "", "omp");
+  const result = await createDesk.createAgent("c1", "", "omp", "");
   expect(result.phase).toBe("failed");
   expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p8" }]);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
