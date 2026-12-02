@@ -25,7 +25,10 @@ func smokeGuestInvite(desk *Desk, win *mygo.Window, capture string) error {
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-			v, _ := win.Page().Eval(`return window.__herdrupSmokeShare ?? ""`)
+			// Expressions, not statements (a leading return): Eval compiles the code as an
+			// expression first, and WebKit reports that failed compile to the page as an
+			// uncaught "Script error.", once per poll.
+			v, _ := win.Page().Eval(`window.__herdrupSmokeShare ?? ""`)
 			req, _ := v.(string)
 			if req == "" || req == last {
 				continue
@@ -39,7 +42,7 @@ func smokeGuestInvite(desk *Desk, win *mygo.Window, capture string) error {
 			}
 		}
 	}()
-	value, err := win.Page().Eval(`return await (async () => {
+	value, err := win.Page().Eval(`(async () => {
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const until = async (read, label) => {
     const end = performance.now() + 10000;
