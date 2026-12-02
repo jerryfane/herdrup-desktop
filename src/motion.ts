@@ -98,8 +98,8 @@ export const SPEC = {
 /** How motion draws now: "still" in reference captures (html.holds-still), "reduced" under
  *  prefers-reduced-motion, else "full". */
 export function motionMode(): "full" | "reduced" | "still" {
-  if (document.documentElement.classList.contains("holds-still")) return "still";
-  return matchMedia("(prefers-reduced-motion: reduce)").matches ? "reduced" : "full";
+  if (typeof document !== "undefined" && document.documentElement?.classList?.contains?.("holds-still")) return "still";
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "reduced" : "full";
 }
 
 /** CSS cubic-bezier(x1, y1, x2, y2) as a function of time fraction `x` (0 to 1), for motion
@@ -128,6 +128,7 @@ export function applyMotions(root: HTMLElement, reduce: boolean) {
 
 /** A motion's current duration in seconds (0 under Reduce Motion or before applyMotions). */
 export function motionSeconds(name: string): number {
+  if (typeof getComputedStyle !== "function" || typeof document === "undefined") return 0;
   const value = getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}-duration`).trim();
   return value.endsWith("ms") ? parseFloat(value) / 1000 : parseFloat(value) || 0;
 }
@@ -160,6 +161,7 @@ export function glide(from: number, target: () => number, curve: (x: number) => 
 /** Animates `el` from `from` px tall to the height it has now, as SwiftUI animates a view
  *  whose content grew or shrank inside `withAnimation`. */
 export function animateHeight(el: HTMLElement, from: number, name: string) {
+  if (motionMode() === "still") return;
   const seconds = motionSeconds(name);
   const to = el.getBoundingClientRect().height;
   if (!seconds || Math.abs(to - from) < 1) return;
@@ -168,29 +170,109 @@ export function animateHeight(el: HTMLElement, from: number, name: string) {
   void el.offsetHeight;
   s.transition = `height var(--motion-${name}-duration) var(--motion-${name}-ease)`;
   s.height = `${to}px`;
-  let timer = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const done = (event?: TransitionEvent) => {
     if (event && (event.target !== el || event.propertyName !== "height")) return;
     s.height = s.overflow = s.transition = "";
     el.removeEventListener("transitionend", done); clearTimeout(timer);
   };
   el.addEventListener("transitionend", done);
-  timer = window.setTimeout(done, seconds * 1000 + 100);
+  timer = setTimeout(done, seconds * 1000 + 100);
+}
+
+const wiredDisclosures = new WeakSet<HTMLElement>();
+
+function detailsForSummaryTarget(target: EventTarget | null): HTMLDetailsElement | null {
+  const summary = (target as { closest?: (s: string) => Element | null } | null)?.closest?.("summary");
+  const parent = summary?.parentElement;
+  if (!parent) return null;
+  if (typeof HTMLDetailsElement !== "undefined" && parent instanceof HTMLDetailsElement) return parent;
+  return parent.tagName?.toLowerCase() === "details" ? (parent as unknown as HTMLDetailsElement) : null;
+}
+
+function isDetailsElement(target: EventTarget | null): target is HTMLDetailsElement {
+  if (!target) return false;
+  if (typeof HTMLDetailsElement !== "undefined" && target instanceof HTMLDetailsElement) return true;
+  return (target as { tagName?: string }).tagName?.toLowerCase() === "details";
 }
 
 /** Every <details> under `root` opens and closes with ChatView's disclosure motion
  *  (`withAnimation(.easeInOut(duration: 0.15))`, ChatView.swift 1051/1116). */
 export function animateDisclosures(root: HTMLElement) {
+  if (wiredDisclosures.has(root)) return;
+  wiredDisclosures.add(root);
   const before = new WeakMap<HTMLDetailsElement, number>();
-  root.addEventListener("click", event => {
-    const details = (event.target as Element | null)?.closest?.("summary")?.parentElement;
-    if (details instanceof HTMLDetailsElement) before.set(details, details.getBoundingClientRect().height);
+  const capture = (target: EventTarget | null) => {
+    const details = detailsForSummaryTarget(target);
+    if (details) before.set(details, details.getBoundingClientRect().height);
+  };
+  root.addEventListener("click", event => capture(event.target), true);
+  root.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") capture(event.target);
   }, true);
   // toggle does not bubble; a capturing listener still sees it.
   root.addEventListener("toggle", event => {
     const details = event.target;
-    if (!(details instanceof HTMLDetailsElement) || !before.has(details)) return;
+    if (!isDetailsElement(details) || !before.has(details)) return;
     animateHeight(details, before.get(details)!, "quick");
     before.delete(details);
   }, true);
+}
+
+const pillExit = new WeakMap<HTMLElement, { cancel: () => void }>();
+
+/** Shows or hides a floating pill or sliding bar with smooth enter/exit via `data-shown`,
+ *  keeping `hidden`, `inert`, and `aria-hidden` synced. Under `holds-still`, reduced 0s motion,
+ *  or headless tests without CSS durations, hides synchronously so `.hidden` assertions stay exact. */
+export function setPillVisible(el: HTMLElement, visible: boolean, opts?: { onHidden?: () => void }) {
+  const pending = pillExit.get(el);
+  if (pending) { pending.cancel(); pillExit.delete(el); }
+  if (visible) {
+    const wasHidden = el.hidden || el.dataset.shown !== "true";
+    el.inert = false;
+    el.removeAttribute("aria-hidden");
+    if (wasHidden && motionMode() !== "still" && motionSeconds("quick") > 0) {
+      el.dataset.shown = "false";
+      el.hidden = false;
+      void el.offsetHeight;
+    } else {
+      el.hidden = false;
+    }
+    el.dataset.shown = "true";
+    return;
+  }
+  const ms = motionMode() === "still" ? 0 : Math.round(motionSeconds("quick") * 1000);
+  const alreadyHidden = el.hidden && el.dataset.shown !== "true";
+  el.dataset.shown = "false";
+  el.inert = true;
+  el.setAttribute("aria-hidden", "true");
+  if (alreadyHidden || ms <= 0) {
+    el.hidden = true;
+    opts?.onHidden?.();
+    return;
+  }
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    pillExit.delete(el);
+    el.removeEventListener("transitionend", onEnd);
+    clearTimeout(timer);
+    el.hidden = true;
+    opts?.onHidden?.();
+  };
+  const onEnd = (event: Event) => {
+    const te = event as TransitionEvent;
+    if (te.target !== el || (te.propertyName && te.propertyName !== "opacity" && te.propertyName !== "max-height")) return;
+    finish();
+  };
+  const timer = setTimeout(finish, ms + 80);
+  el.addEventListener("transitionend", onEnd);
+  pillExit.set(el, {
+    cancel: () => {
+      done = true;
+      el.removeEventListener("transitionend", onEnd);
+      clearTimeout(timer);
+    },
+  });
 }

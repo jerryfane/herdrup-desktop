@@ -5,6 +5,7 @@
 // restarts on a poll.
 import { inlineMarkdown } from "./chatMarkdown";
 import { modelLine, type TranscriptModel, type TranscriptRecap } from "./interactionModel";
+import { motionMode, SPEC } from "./motion";
 
 function el(tag: string, cls: string, text?: string): HTMLElement {
  const node = document.createElement(tag); node.className = cls; if (text !== undefined) node.textContent = text; return node;
@@ -19,18 +20,34 @@ export function workingDots(compact = false): HTMLElement {
 
 export class ChatTail {
  private workingRow: HTMLElement | null = null;
+ private workingDotsNode: HTMLElement | null = null;
+ private workingTextNode: HTMLElement | null = null;
  private recapRow: HTMLElement | null = null;
  private modelRow: HTMLElement | null = null;
 
  /** ChatWorkingDots (ChatWorkingDots.swift) with what the agent does now; null when it doesn't
-  *  work (the caller's rule: the Inbox's board status, a topic's state). */
+  *  work (the caller's rule: the Inbox's board status, a topic's state). The 3 pulsing dots are
+  *  created once and kept attached across intent changes so their animation phase never restarts. */
  working(working: boolean, intent: string): HTMLElement | null {
   if (!working) return null;
   const row = this.workingRow ??= el("div", "chat-working");
-  if (row.dataset.intent !== intent || !row.firstChild) {
+  const dots = this.workingDotsNode ??= workingDots();
+  const text = this.workingTextNode ??= el("span", "chat-working-text", intent || "Working");
+  if (!row.firstChild) {
+   row.replaceChildren(dots, text);
+   row.setAttribute("role", "status");
+  }
+  if (row.dataset.intent !== intent) {
+   const hadIntent = row.dataset.intent !== undefined;
    row.dataset.intent = intent;
-   row.replaceChildren(workingDots(), el("span", "chat-working-text", intent || "Working"));
-   row.setAttribute("role", "status"); row.setAttribute("aria-label", intent ? `Working: ${intent}` : "Working");
+   const label = intent || "Working";
+   if (text.textContent !== label) {
+    text.textContent = label;
+    if (hadIntent && motionMode() !== "still") {
+     text.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: SPEC.receipt.duration, easing: "ease-out" });
+    }
+   }
+   row.setAttribute("aria-label", intent ? `Working: ${intent}` : "Working");
   }
   return row;
  }

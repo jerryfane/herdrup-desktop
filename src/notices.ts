@@ -1,4 +1,5 @@
 import type { Access } from "./mygo";
+import { motionMode, motionSeconds } from "./motion";
 import { CLOSE_GLYPH } from "./overlay";
 
 /** The window's notices, the Topics switch's (agentActions.ts) and a browser asking to be approved
@@ -112,15 +113,41 @@ export function showToast(o: ToastOptions): Toast {
     since = Date.now(); timer = setTimeout(dismiss, Math.max(left, 0));
   };
   const onVisibility = () => { if (document.visibilityState === "hidden") pause(); else resume(); };
+  let dismissing = false;
   function dismiss() {
-    if (!toast.isConnected) return;
+    if (dismissing || !toast.isConnected) return;
+    dismissing = true;
     pause();
     document.removeEventListener("visibilitychange", onVisibility);
     const at = timedToasts.indexOf(handle);
     if (at >= 0) timedToasts.splice(at, 1);
     const holding = toast.contains(document.activeElement);
-    toast.remove();
     if (holding) region.focus();
+    const ms = motionMode() === "still" ? 0 : Math.round(motionSeconds("quick") * 1000);
+    if (ms <= 0 || typeof toast.animate !== "function") {
+      toast.remove();
+      return;
+    }
+    toast.inert = true;
+    toast.setAttribute("aria-hidden", "true");
+    const h = toast.getBoundingClientRect().height;
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(toast) : null;
+    const mb = cs ? parseFloat(cs.marginBottom) || 0 : 0;
+    const pt = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+    const pb = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
+    toast.style.overflow = "hidden";
+    toast.style.boxSizing = "border-box";
+    let removed = false;
+    const finish = () => { if (removed) return; removed = true; clearTimeout(fallback); toast.remove(); };
+    const fallback = setTimeout(finish, ms + 80);
+    const anim = toast.animate(
+      [
+        { opacity: 1, height: `${h}px`, paddingTop: `${pt}px`, paddingBottom: `${pb}px`, marginBottom: `${mb}px`, transform: "translateY(0)" },
+        { opacity: 0, height: "0px", paddingTop: "0px", paddingBottom: "0px", marginBottom: "0px", transform: "translateY(4px)" },
+      ],
+      { duration: ms, easing: "ease-out", fill: "forwards" },
+    );
+    void anim.finished.then(finish, finish);
   }
   const handle: Toast = { element: toast, dismiss };
   if (duration !== null) {

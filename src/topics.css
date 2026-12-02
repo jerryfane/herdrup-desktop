@@ -10,10 +10,13 @@
 .topics-side { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .topics-column[hidden], .topics-side[hidden] { display: none; }
 /* Apple clean's 299 px column (owner picks 2026-11-24, item 11) widened to 320: the capsules
-   (Before's buttons) need the room beside the fold and the heading. */
-.topics-surface[data-layout="wide"] > .topics-column { flex: none; width: 320px; }
+   (Before's buttons) need the room beside the fold and the heading. Smoothly folds/unfolds on wide layout. */
+.topics-surface[data-layout="wide"] > .topics-column { flex: none; width: 320px; overflow: hidden; transition: width var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+.topics-surface[data-layout="wide"] > .topics-column[data-folded="true"] { width: 0; opacity: 0; pointer-events: none; }
 /* The list and the chat meet at a 1px rule; folded, the rule goes with the column. */
 .topics-rule { flex: none; width: 1px; background: var(--color-hairline-quiet); }
+.topics-surface[data-layout="wide"] > .topics-rule { transition: width var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+.topics-surface[data-layout="wide"] > .topics-column[data-folded="true"] + .topics-rule { width: 0; opacity: 0; }
 .topics-surface[data-layout="narrow"] > .topics-rule, .topics-column[hidden] + .topics-rule { display: none; }
 
 /* The bar: [fold] Topics (i) … Organise  New topic, 50 px. The heading never shrinks under its
@@ -32,7 +35,7 @@
 .agent-detail .topics-about-button:hover, .agent-detail .topics-about-button[aria-expanded="true"] { color: var(--color-text); }
 .topics-about-glyph { display: block; width: 15px; height: 15px; background: currentColor; mask: var(--about-icon) center/contain no-repeat; }
 .agent-detail :is(.topics-new, .topics-organise) { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
-.topics-search-field { box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border: var(--size-hairline) solid transparent; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); }
+.topics-search-field { box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border: var(--size-hairline) solid transparent; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); transition: border-color var(--motion-quick-duration) var(--motion-quick-ease), box-shadow var(--motion-quick-duration) var(--motion-quick-ease); }
 /* A text field: its edge steps to the brand while focused (components/forms.css), no ring. */
 .topics-search-field:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .topics-search-glyph { display: grid; place-items: center; flex: none; }
@@ -46,7 +49,7 @@
 
 /* Rows: rounded when selected or hovered, a quiet hairline between neighbours (not beside the
    selected one), title and time, then status · newest step. */
-.agent-detail :is(.topics-inbox, .topic-row) { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--color-text); text-align: left; font: inherit; }
+.agent-detail :is(.topics-inbox, .topic-row) { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--color-text); text-align: left; font: inherit; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .agent-detail :is(.topics-inbox, .topic-row) + .topic-row::before { content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 1px; background: var(--color-hairline-quiet); }
 .agent-detail .topic-row:is([aria-current="true"], :hover)::before, .agent-detail :is(.topics-inbox, .topic-row):is([aria-current="true"], :hover) + .topic-row::before { display: none; }
 .agent-detail .topic-row[aria-current="true"], .agent-detail :is(.topics-inbox, .topic-row):hover { background: var(--color-surface-raised); }
@@ -119,8 +122,9 @@ dialog.subagent-sheet.topics-about { height: fit-content; }
 .topics-about-body { display: flex; flex-direction: column; gap: 14px; min-height: 0; padding: 0 20px 20px; overflow: auto; }
 .topics-about-body h3 { margin: 0 0 3px; color: var(--color-text); font: 600 14px var(--font-app); }
 .topics-about-body p { margin: 0; color: var(--color-text-dim); font: 400 14px/1.4 var(--font-app); }
-dialog.topics-about-popover { position: fixed; inset: auto; z-index: 100; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); }
-dialog.topics-about-popover[open] { display: flex; flex-direction: column; }
+dialog.topics-about-popover { position: fixed; inset: auto; z-index: 100; margin: 0; padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-surface-raised); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); transform-origin: top left; }
+dialog.topics-about-popover[open] { display: flex; flex-direction: column; animation: topics-popover-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+@keyframes topics-popover-in { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
 dialog.topics-about:focus { outline: none; }
 .topics-about-popover > header { padding: 14px 16px 10px; font: 600 15px var(--font-app); }
 .topics-about-popover .topics-about-body { gap: 12px; padding: 0 16px 16px; }
@@ -134,13 +138,28 @@ dialog.topics-about:focus { outline: none; }
 .agent-detail .topics-organise[hidden] { display: none; }
 .agent-detail .topics-organise:disabled { color: var(--color-text-dim); }
 .topics-organise .ring-spinner { --ring-size: 10px; }
-.agent-detail .topics-proposal { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px; border: 0; border-radius: 9px; background: none; color: var(--color-text); text-align: left; font: inherit; }
+.agent-detail .topics-proposal { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px; border: 0; border-radius: 9px; background: none; color: var(--color-text); text-align: left; font: inherit; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .agent-detail .topics-proposal:hover { background: var(--color-surface-raised); }
 .agent-detail .topics-proposal[aria-checked="false"] .topic-row-title { color: var(--color-text-dim); }
 .topics-proposal-tick { display: grid; place-items: center; flex: none; width: 24px; height: 24px; color: var(--color-text); }
 .topics-proposal[aria-checked="false"] .topics-proposal-tick { color: var(--color-text-faint); }
 .topics-proposal-reason { color: var(--color-text-dim); font: 400 13px var(--font-app); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.topics-proposals-bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: 55px; padding: 0 16px; border-top: 1px solid var(--color-hairline-quiet); background: color-mix(in srgb, var(--color-surface) 55%, var(--color-ground)); }
+.topics-proposals-bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: 55px; max-height: 0; overflow: hidden; padding: 0 16px; border-top: 1px solid var(--color-hairline-quiet); background: color-mix(in srgb, var(--color-surface) 55%, var(--color-ground)); opacity: 0; transform: translateY(100%); pointer-events: none; transition: max-height var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
+.topics-proposals-bar[data-shown="true"] { max-height: 55px; opacity: 1; transform: none; pointer-events: auto; }
 .topics-proposals-bar[hidden] { display: none; }
 .agent-detail .topics-proposals-bar > button { min-height: 30px; padding: 0 14px; font-size: 13px; }
 .topics-proposal-glyph { display: block; width: 20px; height: 20px; background: currentColor; mask: var(--tick-icon) center/contain no-repeat; }
+@media (prefers-reduced-motion: reduce) {
+  .topics-surface[data-layout="wide"] > .topics-column,
+  .topics-surface[data-layout="wide"] > .topics-rule,
+  .topics-search-field,
+  .agent-detail :is(.topics-inbox, .topic-row, .topics-proposal) { transition: none; }
+  .topics-proposals-bar { transform: none; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+  dialog.topics-about-popover[open] { animation: motion-fade 120ms ease-out both; }
+}
+.holds-still .topics-surface[data-layout="wide"] > .topics-column,
+.holds-still .topics-surface[data-layout="wide"] > .topics-rule,
+.holds-still .topics-search-field,
+.holds-still .agent-detail :is(.topics-inbox, .topic-row, .topics-proposal),
+.holds-still .topics-proposals-bar,
+.holds-still dialog.topics-about-popover[open] { transition: none; animation: none; }

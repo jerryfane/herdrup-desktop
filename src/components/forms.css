@@ -96,7 +96,7 @@ textarea.text-input {
   border-radius: var(--size-status-badge);
   background: var(--color-hairline);
   cursor: pointer;
-  transition: background-color .15s;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .settings-switch::before {
   content: "";
@@ -105,13 +105,15 @@ textarea.text-input {
   left: var(--space-stack-tight);
   width: var(--size-icon);
   height: var(--size-icon);
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--color-text);
-  transition: transform .15s;
+  transition: transform var(--motion-pill-duration) var(--motion-pill-ease), width var(--motion-quick-duration) var(--motion-quick-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
+.settings-switch:active:not(:disabled)::before { width: calc(var(--size-icon) + 4px); }
 .settings-switch:hover:not(:disabled)::before { box-shadow: 0 0 0 var(--size-hairline) var(--color-hairline-quiet); }
 .settings-switch:checked { background: var(--color-brand); }
 .settings-switch:checked::before { background: var(--color-on-accent); transform: translateX(calc(var(--size-switch-width) - var(--size-status-badge))); }
+.settings-switch:checked:active:not(:disabled)::before { transform: translateX(calc(var(--size-switch-width) - var(--size-status-badge) - 4px)); }
 .settings-switch:disabled { background: var(--color-surface-raised); cursor: not-allowed; }
 .settings-switch:disabled::before { background: var(--color-text-faint); }
 
@@ -138,4 +140,7 @@ textarea.text-input {
 
 @media (prefers-reduced-motion: reduce) {
   .text-input, .search, :is(.chat-composer, .gcard), .settings-switch, .settings-switch::before, :is(.gram, .agent-detail) :is(.gcode-copy, .gcode-copy-glyph) { transition: none; }
+  .settings-switch:active:not(:disabled)::before { width: var(--size-icon); }
+  .settings-switch:checked:active:not(:disabled)::before { transform: translateX(calc(var(--size-switch-width) - var(--size-status-badge))); }
 }
+.holds-still .text-input, .holds-still .search, .holds-still :is(.chat-composer, .gcard), .holds-still .settings-switch, .holds-still .settings-switch::before, .holds-still :is(.gram, .agent-detail) :is(.gcode-copy, .gcode-copy-glyph) { transition: none; }

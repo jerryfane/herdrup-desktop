@@ -14,7 +14,7 @@ import { ComposerEditor, composerGlyph as glyph, composerRing as ring, composerA
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
-import { animateHeight, motionSeconds } from "./motion";
+import { animateHeight, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { onTextSizeChanged } from "./textSize";
 import {
   activeQuery,
@@ -551,14 +551,16 @@ function savedFileName(s: SavedGram): string | null {
   return s.expiredFile ? `${s.expiredFile.name} (expired)` : null;
 }
 
+let savedToggled = false;
 function setSaved(saved: boolean) {
   if (saved === showingSaved) return;
   showingSaved = saved;
+  savedToggled = true;
   landed = false;
   renderAll();
   // GramView.swift 751: withAnimation(.easeInOut(duration: 0.15)) { showingSaved.toggle() }.
   const quick = motionSeconds("quick");
-  if (quick) content.animate([{ opacity: 0 }, { opacity: 1 }], { duration: quick * 1000, easing: "ease-in-out" });
+  if (quick && motionMode() !== "still") content.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: quick * 1000, easing: "ease-in-out" });
 }
 
 // ---- Page (iPadBody) ----
@@ -570,12 +572,12 @@ function buildPage(): HTMLElement {
   header = el("header", "gram-header gcol");
   newButton = button("gnew glass glass-pill", "New messages", () => {
     showingNew = false;
-    newButton.hidden = true;
+    setPillVisible(newButton, false);
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   });
   newButton.setAttribute("data-glass-lens", "");
   newButton.append(icon("chevron.down", 13, "semibold"), el("span", "", "New messages"));
-  newButton.hidden = true;
+  setPillVisible(newButton, false);
   column = new ConversationColumn(page, () => measureFolds(page));
   body.append(content, header, newButton, ...column.handles, column.readout);
   banner = el("div", "gram-banner gcol");
@@ -626,6 +628,15 @@ function renderHeader() {
   toggle.append(icon(showingSaved ? "bookmark.fill" : "bookmark", 15, "semibold"));
   trailing.append(toggle);
   header.replaceChildren(identity, trailing);
+  if (savedToggled) {
+    savedToggled = false;
+    if (motionMode() === "full") {
+      toggle.firstElementChild?.animate?.(
+        [{ transform: "scale(0.75)" }, { transform: "scale(1.18)", offset: 0.55 }, { transform: "scale(1)" }],
+        { duration: 240, easing: "ease-out" },
+      );
+    }
+  }
 }
 
 function renderBanner() {
@@ -742,7 +753,7 @@ function renderContent() {
 function showState(node: HTMLElement) {
   scroller = null;
   feedObserver?.disconnect();
-  newButton.hidden = true;
+  setPillVisible(newButton, false);
   content.replaceChildren(node);
 }
 
@@ -765,6 +776,7 @@ const onScreen = new Set<string>();
 
 function ensureScroller(kind: "inbox" | "saved") {
   if (scroller && scroller.dataset.kind === kind && scroller.parentElement === content) return;
+  const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
   onScreen.clear();
   scroller = el("div", "gram-scroll");
@@ -777,10 +789,13 @@ function ensureScroller(kind: "inbox" | "saved") {
   scroller.addEventListener("scroll", () => {
     if (atBottom()) {
       showingNew = false;
-      newButton.hidden = true;
+      setPillVisible(newButton, false);
     }
   });
   content.replaceChildren(scroller);
+  if (fromSkeleton && motionMode() !== "still") {
+    scroller.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+  }
   observeFeed();
 }
 
@@ -980,7 +995,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     restoreAnchor(keep);
   }
   pageAnchor = null;
-  newButton.hidden = !showingNew;
+  setPillVisible(newButton, showingNew);
 }
 
 function isOnScreen(n: HTMLElement): boolean {
@@ -1137,7 +1152,7 @@ function renderSaved() {
     });
   } else restoreAnchor(keep);
   pageAnchor = null;
-  newButton.hidden = true;
+  setPillVisible(newButton, false);
 }
 
 function revealOlderSaved() {
@@ -1722,6 +1737,8 @@ function layoutComposer() {
   mirror.style.height = input.style.height;
 }
 
+let seenChipPaths = new Set<string>();
+let prevGramHasSend: boolean | null = null;
 function chip(a: GramAttachment): HTMLElement {
   return composerAttachment(model.mergeChip(a, uploads.get(a.path)), snap?.sending ?? false,
     () => void Desk.gramCancelAttachment(a.path).catch(() => undefined),
@@ -1772,7 +1789,24 @@ function renderComposer() {
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
-  strip.replaceChildren(...attachments.map(chip));
+  const mode = motionMode();
+  const nextSeen = new Set<string>();
+  const chipNodes = attachments.map(a => {
+    nextSeen.add(a.path);
+    const node = chip(a);
+    if (!seenChipPaths.has(a.path) && mode !== "still") {
+      const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
+      node.animate?.(
+        mode === "full"
+          ? [{ opacity: 0, transform: "scale(0.92) translateY(4px)" }, { opacity: 1, transform: "none" }]
+          : [{ opacity: 0 }, { opacity: 1 }],
+        { duration: ms, easing: "ease-out" },
+      );
+    }
+    return node;
+  });
+  seenChipPaths = nextSeen;
+  strip.replaceChildren(...chipNodes);
 
   const sending = snap?.sending ?? false;
   const attach = actionIcon("attach", "Attach file", () => void pickFiles());
@@ -1783,7 +1817,9 @@ function renderComposer() {
   input.disabled = !!dictation?.busy;
   const nodes: HTMLElement[] = dictation ? [attach, dictation.button] : [attach];
   // Send takes the saved prompts' place once there is something to send.
-  if (attachments.length > 0 || draft.trim() !== "") {
+  const hasSend = attachments.length > 0 || draft.trim() !== "";
+  let swappedAction: HTMLElement | null = null;
+  if (hasSend) {
     const s = actionIcon("primary", "Send gram", () => void send());
     if (sending && snap?.sendProgressShown) s.append(ring(18, snap.sendProgress));
     else if (sending) s.append(glyph("sending", 18));
@@ -1791,11 +1827,23 @@ function renderComposer() {
     s.classList.toggle("busy", sending);
     s.disabled = !!dictation?.busy || !model.canSend(a, attachments.length, sending, picking);
     nodes.push(s);
+    swappedAction = s;
   } else if (prompts) {
     prompts.button.disabled = sending || picking || !!dictation?.busy;
     nodes.push(prompts.button);
+    swappedAction = prompts.button;
   }
   actions.replaceChildren(...nodes);
+  if (prevGramHasSend !== null && hasSend !== prevGramHasSend && swappedAction && mode !== "still") {
+    const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
+    swappedAction.animate?.(
+      mode === "full"
+        ? [{ transform: "scale(0.84)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }]
+        : [{ opacity: 0 }, { opacity: 1 }],
+      { duration: ms, easing: "ease-out" },
+    );
+  }
+  prevGramHasSend = hasSend;
   layoutComposer();
 }
 

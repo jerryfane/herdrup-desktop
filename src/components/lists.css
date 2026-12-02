@@ -13,6 +13,7 @@
   z-index: -1;
   border-radius: var(--radius-selection);
   pointer-events: none;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .row[role="button"]:not([aria-disabled="true"]):hover::before { background: var(--color-surface); }
 .row[role="button"]:not([aria-disabled="true"]):active::before { background: var(--color-surface-raised); }
@@ -28,6 +29,7 @@
   z-index: -1;
   border-radius: var(--radius-selection);
   pointer-events: none;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .disclosure:hover::before { background: var(--color-surface); }
 .disclosure:active::before { background: var(--color-surface-raised); }
@@ -46,9 +48,14 @@
 
 /* ---- Rows inside a surface group (Settings, accounts) and the machine card ----
    One step up from the group: hover raised, pressed highlight. */
+.settings-row, .settings-machine-card { transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 button.settings-row:not(:disabled):hover, button.settings-machine-card:not(:disabled):hover { background: var(--color-surface-raised); }
 button.settings-row:not(:disabled):active, button.settings-machine-card:not(:disabled):active { background: var(--color-highlight); }
 .settings-group :is(.settings-row, .settings-account-row):focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
+@media (prefers-reduced-motion: reduce) {
+  .row::before, .disclosure::before, .settings-row, .settings-machine-card { transition: none; }
+}
+.holds-still .row::before, .holds-still .disclosure::before, .holds-still .settings-row, .holds-still .settings-machine-card { transition: none; }
 
 /* ---- Skeleton (skeleton.ts, proposed/skeleton.html) ---- */
 .sr-only {

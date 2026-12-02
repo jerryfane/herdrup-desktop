@@ -25,6 +25,10 @@
 }
 .overlay-dialog[open],
 .overlay-dialog-form { display: flex; flex-direction: column; gap: var(--space-stack-large); }
+.overlay-dialog[open] { animation: overlay-dialog-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
+.overlay-dialog[open]::backdrop,
+.overlay-sheet[open]::backdrop { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
+@keyframes overlay-dialog-in { from { opacity: 0; transform: scale(0.96) translateY(4px); } }
 .overlay-dialog-form { margin: 0; }
 .overlay-dialog .dialog-title {
   margin: 0;
@@ -100,7 +104,7 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
   font-family: var(--font-app);
 }
 .overlay-sheet.overlay-sheet--wide { width: min(calc(var(--size-sidebar-max) + var(--size-hairline)), 100%); }
-.overlay-sheet[open] { display: flex; flex-direction: column; animation: overlay-sheet-in 0.2s ease-out; }
+.overlay-sheet[open] { display: flex; flex-direction: column; animation: overlay-sheet-in var(--motion-sidebar-duration) var(--motion-sidebar-ease) both; }
 @keyframes overlay-sheet-in { from { transform: translateX(100%); } }
 .overlay-sheet .sheet-head {
   flex: none;
@@ -168,6 +172,7 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
   background: none;
   font: inherit;
   text-align: start;
+  transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .gsheet .gsheet-row + .gsheet-row::before {
   content: "";
@@ -198,9 +203,17 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
 .gsheet .gsheet-spin { display: flex; color: var(--color-text-dim); }
 
 @media (prefers-reduced-motion: reduce) {
+  .overlay-dialog[open],
   .overlay-sheet[open],
-  .toast { animation: none; }
+  .toast { animation: motion-fade 120ms ease-out both; }
+  .gsheet button.gsheet-row { transition: none; }
 }
+.holds-still .overlay-dialog[open],
+.holds-still .overlay-dialog[open]::backdrop,
+.holds-still .overlay-sheet[open],
+.holds-still .overlay-sheet[open]::backdrop,
+.holds-still .toast { animation: none; }
+.holds-still .gsheet button.gsheet-row { transition: none; }
 
 /* Toast: one card per notice, newest last, over the sidebar's foot (style.css .notices). A small
    status dot, its title and detail, at most one text action and the dismiss (X). */

@@ -64,7 +64,7 @@
 .settings-machine-hero { display:flex; flex-direction:column; align-items:center; padding:6px 16px; text-align:center; }
 .settings-machine-hero-name { margin:12px 0 2px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--color-text); font:var(--text-machine-hero-title-weight) var(--text-machine-hero-title-size)/var(--leading-app) var(--text-machine-hero-title-font); }
 .settings-machine-connection { display:flex; align-items:center; gap:6px; margin:0; color:var(--color-text-dim); font:400 15px/var(--leading-app) var(--font-app); }
-.settings-status-dot { flex:none; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-text-faint); }
+.settings-status-dot { flex:none; display:inline-block; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-text-faint); transition:background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .settings-status-dot[data-state="reachable"] { background:var(--status-done); }
 .settings-status-dot[data-state="degraded"] { background:var(--status-waiting); }
 .settings-status-dot[data-state="offline"] { background:var(--color-text-dim); }
@@ -184,3 +184,5 @@
 .settings-update-steps > div { flex:1; min-width:0; }
 .settings-update-steps .progress { margin-bottom:var(--space-stack-small); }
 .settings-update-steps span { color:var(--color-text-dim); font:400 calc(12px * var(--ui-font-scale, 1)) var(--font-app); }
+@media (prefers-reduced-motion: reduce) { .settings-status-dot { transition:none; } }
+.holds-still .settings-status-dot { transition:none; }
