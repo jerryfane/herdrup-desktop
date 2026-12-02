@@ -11,14 +11,19 @@ export interface FormField {
   invalid(message: string | null): void;
 }
 
-export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement, hint?: string, descriptions: readonly HTMLElement[] = []): FormField {
+/** `labelEnd`: shown at the end of the label row (form-field-label-row), as the password prompt
+ *  puts the host's address there. */
+export function formField(label: string, control: HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement, hint?: string, descriptions: readonly HTMLElement[] = [], labelEnd?: HTMLElement): FormField {
   const id = control.id || `form-field-${++serial}`;
   control.id = id;
   control.classList.add("text-input");
   const root = document.createElement("div"); root.className = "form-field";
   const caption = document.createElement("label"); caption.className = "form-field-label"; caption.htmlFor = id; caption.textContent = label;
   const described: string[] = [];
-  root.append(caption, control);
+  if (labelEnd) {
+    const row = document.createElement("div"); row.className = "form-field-label-row";
+    row.append(caption, labelEnd); root.append(row, control);
+  } else root.append(caption, control);
   if (hint) {
     const note = document.createElement("p"); note.className = "form-field-hint"; note.id = `${id}-hint`; note.textContent = hint;
     root.append(note); described.push(note.id);

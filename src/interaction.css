@@ -59,7 +59,7 @@
 .agent-detail .chat-terminal-switch button { position: relative; z-index: 1; height: 26px; padding: 0 16px; border: 0; border-radius: 99px; font: 600 13px var(--font-app); color: var(--color-text-dim); background: none; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
 .agent-detail .chat-terminal-switch button[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); text-decoration: none; }
 .agent-detail .chat-terminal-switch[data-thumb="ready"] button[aria-pressed="true"] { background: transparent; }
-.agent-detail input, .agent-detail select, .host-password input { min-width: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 7px; padding: 7px; font: inherit; }
+.agent-detail input, .agent-detail select { min-width: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 7px; padding: 7px; font: inherit; }
 /* Quiet centered caption below the composer (Notice=N3, owner picks 2026-12-02): zero chat
    overlap, centered under the composer column in Chat mode. */
 .interaction-status { padding: 0 16px; font: 400 12px/var(--leading-app) var(--font-app); color: var(--color-text-dim); white-space: pre-wrap; }
@@ -328,8 +328,6 @@
 .composer-expand-handle:not([hidden]) { animation: motion-handle var(--motion-rearrange-duration) var(--motion-rearrange-ease) both; transform-origin: 50% 0; }
 @keyframes motion-handle { from { opacity: 0; transform: scale(0.6); } }
 .gcard.has-editor-handle, .chat-composer.has-editor-handle { padding-top: 20px; }
-.host-password { color: var(--color-text); background: var(--color-ground); border: 1px solid var(--color-hairline); border-radius: 14px; padding: 22px; }
-.host-password::backdrop { background: color-mix(in srgb, var(--color-ground-machine) 75%, transparent); }
 .agent-detail .terminal-history-load { position:absolute; z-index:2; top:12px; left:50%; transform:translateX(-50%); padding:8px 14px; font:600 12px var(--font-app); }
 .terminal-history-load[hidden] { display:none; }
 /* TerminalHistoryCapsule's states cross-fade (HerdrApp.swift 5952, .easeInOut(duration: 0.15)). */
@@ -339,8 +337,6 @@
 .host-list p { color: var(--color-text-dim); }
 .host-row { background: var(--color-surface); border: 1px solid var(--color-hairline); border-radius: 10px; padding: 14px; margin: 12px 0; }
 .host-row button { margin-right: 6px; }
-.host-password label { display: flex; flex-direction: column; gap: 8px; }
-.host-password form { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
 .subagent-sheet .chat-earlier { display: block; margin: 0 auto 12px; }
 /* ChatView.topSentinel: "Loading earlier messages" with a small spinner, or the Retry, in the dim
  * text colour at 13 pt × the chat's text size. */

@@ -84,19 +84,46 @@
 .host-home .host-invite-paste { display:flex; align-items:center; justify-content:center; gap:6px; }
 .host-action-glyph { display:block; flex:none; background:currentColor; mask:var(--host-icon) center/contain no-repeat; -webkit-mask:var(--host-icon) center/contain no-repeat; }
 .host-home-message { font-size:14px; color:var(--color-text-dim); }
-.host-editor { width:min(520px,calc(100vw - 40px)); max-height:calc(100vh - 40px); overflow:auto; padding:0; border:1px solid var(--color-hairline); border-radius:20px; color:var(--color-text); background:var(--color-ground); }
-.host-editor-header { display:flex; align-items:center; justify-content:center; position:relative; min-height:56px; }
-.host-editor-header button { position:absolute; left:16px; }
-.host-editor .form { display:flex; flex-direction:column; gap:10px; padding:0 20px 20px; margin:0; background:none; box-shadow:none; border-radius:0; }
-/* HostEditor.fieldRow (herdrup App/HostEditor.swift 185-196): the label in app 15 textDim, the value
-   in machine 15 text; captions app 12 (440-443); the title is the inline navigation title. */
-.host-editor-header { font: 600 17px var(--font-app); }
-.host-editor .form > label { display:flex; flex-direction:row; align-items:center; gap:12px; min-height:52px; font: 400 15px var(--font-app); color: var(--color-text-dim); }
-.host-editor .form > label .faint { font: 400 12px var(--font-app); }
-.host-editor .form > label > input { margin:0; margin-left:auto; min-width:0; width:60%; flex:none; font: 400 15px var(--font-machine); color: var(--color-text); }
-.host-editor .form-actions { display:flex; flex-direction:column; }
-.host-editor-error { font-size:14px; margin:0; }
-.host-editor::backdrop { background:color-mix(in srgb,var(--color-ground) 65%,transparent); }
+/* The Add / Edit host dialog (hosts.ts edit, modal review 3B) on overlay.ts's dialog: Nickname,
+   User and Host on one row, the "Sign in with" segmented choice over its one field, More options
+   folded between hairlines, then the "Connect after saving" switch row. */
+.host-editor-form { display: flex; flex-direction: column; gap: var(--space-stack-large); margin: 0; }
+.host-editor-fields { display: flex; flex-direction: column; }
+.host-editor-fields > :is(.host-editor-pair, .host-editor-auth, .host-editor-more) { margin-top: var(--space-row-trail); }
+.host-editor-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-stack-large); }
+.host-editor-pair.host-editor-pair--wide { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.host-editor-auth { display: flex; flex-direction: column; gap: var(--space-stack-small); }
+.host-editor-segmented { display: flex; gap: var(--space-stack-tight); box-sizing: border-box; height: var(--size-control); padding: var(--space-stack-tight); background: var(--color-surface); border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-tile); }
+.host-editor-segmented > button.button-plain {
+  --button-fill: transparent; --button-fill-hover: var(--color-surface-raised); --button-fill-pressed: var(--color-surface-raised);
+  --button-ink: var(--color-text-dim); --button-ink-hover: var(--color-text); --button-edge: transparent; --button-edge-hover: transparent; --button-pressed-opacity: 1;
+  flex: 1; min-width: 0; min-height: 0; padding: 0 var(--space-stack-medium); border-radius: calc(var(--radius-tile) - var(--space-stack-tight)); font-weight: var(--text-pill-detail-weight);
+}
+.host-editor-segmented > button.button-plain[aria-checked="true"] { --button-fill: var(--color-highlight); --button-fill-hover: var(--color-highlight); --button-ink: var(--color-text); font-weight: var(--text-pill-name-weight); }
+.host-editor-segmented > button:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
+.host-editor-more { border-top: var(--size-hairline) solid var(--color-hairline-quiet); }
+.host-editor-more > summary { display: flex; align-items: center; gap: var(--space-stack-medium); min-height: var(--size-disclosure-row); list-style: none; cursor: pointer; color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-detail-size) var(--font-app); }
+.host-editor-more > summary::-webkit-details-marker { display: none; }
+.host-editor-more > summary > span:not(.host-editor-more-end) { flex: none; white-space: nowrap; }
+.host-editor-more-end { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-faint); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size) var(--font-machine); }
+.host-editor-more[open] .host-editor-more-end { display: none; }
+.host-editor-chev { flex: none; width: var(--size-icon); height: var(--size-icon); fill: none; stroke: var(--color-text-faint); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--motion-quick-duration) var(--motion-quick-ease); }
+.host-editor-more[open] .host-editor-chev { transform: rotate(90deg); }
+.host-editor-more[open] > .host-editor-pair { padding-bottom: var(--space-row-trail); }
+.host-editor-switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-stack-large); min-height: var(--size-disclosure-row); border-top: var(--size-hairline) solid var(--color-hairline-quiet); color: var(--color-text); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); cursor: pointer; }
+/* The password prompt (hosts.ts password): the host's address at the end of the label row. */
+.host-password .form-field-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-stack-medium); min-width: 0; }
+.host-password-address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-dim); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size) var(--font-machine); }
+/* The remove confirm (hosts.ts remove): the host as a list row between hairlines. */
+.host-remove-host { display: flex; align-items: center; gap: var(--space-stack-large); padding: var(--space-stack-large) 0; border-block: var(--size-hairline) solid var(--color-hairline-quiet); }
+.host-remove-icon { flex: none; display: flex; color: var(--color-text-dim); }
+.host-remove-lines { display: flex; flex-direction: column; gap: var(--space-stack-tight); flex: 1; min-width: 0; }
+/* A long unbroken nickname wraps in its own column (and in the title) rather than widening the
+   dialog over the Connected status. */
+.host-remove .dialog-title, .host-password .dialog-title { overflow-wrap: anywhere; }
+.host-remove-name { overflow-wrap: anywhere; color: var(--color-text); font: var(--text-pill-name-weight) var(--text-pill-name-size)/var(--leading-app) var(--font-app); }
+.host-remove-address { overflow-wrap: anywhere; color: var(--color-text-dim); font: var(--text-card-subtitle-weight) var(--text-card-subtitle-size)/var(--leading-machine) var(--text-card-subtitle-font); }
+.host-remove-state { flex: none; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); }
 .host-context-menu { position:fixed; z-index:100; min-width:180px; padding:6px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); }
 .host-context-menu button { display:block; width:100%; text-align:left; border:0; background:none; color:var(--color-text); font-size:15px; font-weight:400; padding:10px 12px; }
 body.host-home-visible > .detail { left:0; }
