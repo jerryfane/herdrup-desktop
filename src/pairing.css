@@ -1,22 +1,149 @@
-.pairing-sheet { width:min(520px, calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow:auto; color:var(--color-text); }
-.pairing-content { display:flex; flex-direction:column; gap:14px; }
-.pairing-content h3, .pairing-content p { margin:0; }
-.pairing-content p { color:var(--color-text-dim); font:400 calc(15px * var(--ui-font-scale, 1))/1.45 var(--font-app); overflow-wrap:anywhere; }
-.pairing-camera { position:relative; overflow:hidden; border-radius:16px; background:var(--color-surface); border:1px solid var(--color-hairline); aspect-ratio:4/3; }
-.pairing-camera video { display:block; width:100%; height:100%; object-fit:cover; }
-.pairing-guide { position:absolute; width:min(230px, 75%); aspect-ratio:1; top:50%; left:50%; transform:translate(-50%, -50%); border:3px solid var(--color-text); border-radius:20px; pointer-events:none; }
-.pairing-command { display:block; padding:12px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); color:var(--color-text); font:400 calc(15px * var(--ui-font-scale, 1)) var(--font-machine); }
-/* A pasted pairing code (pairing.ts paste) and what it names before Connect (confirm). */
-.pairing-paste { width:100%; box-sizing:border-box; resize:vertical; min-height:96px; padding:10px 12px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); color:var(--color-text); font:400 calc(13px * var(--ui-font-scale, 1))/1.4 var(--font-machine); }
-.pairing-confirm-row { display:flex; flex-direction:column; gap:4px; padding:10px 12px; border:1px solid var(--color-hairline); border-radius:12px; background:var(--color-surface); }
-.pairing-confirm-label { color:var(--color-text-dim); font:500 calc(12px * var(--ui-font-scale, 1)) var(--font-app); }
-.pairing-confirm-value { color:var(--color-text); font:500 calc(15px * var(--ui-font-scale, 1)) var(--font-app); overflow-wrap:anywhere; user-select:text; -webkit-user-select:text; }
-.pairing-confirm-value.pairing-fingerprint { font:400 calc(13px * var(--ui-font-scale, 1)) var(--font-machine); }
-/* Pair this device (pairing.ts showPairChoice, n2): the two ways as large capsules, each over a
-   faint note; the password footnote apart. */
-.pairing-choice-sheet .settings-sheet-header { min-height:56px; }
-.pairing-choice-sheet .pairing-content { gap:10px; padding-bottom:2px; }
-.pairing-content .pairing-choice { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; margin-top:6px; }
-.pairing-content .pairing-choice-lead { color:var(--color-text-dim); margin-bottom:6px; }
-.pairing-content .pairing-choice-note { color:var(--color-text-faint); font:400 calc(13px * var(--ui-font-scale, 1))/1.45 var(--font-app); }
-.pairing-content .pairing-choice-footnote { margin-top:8px; }
+/* Pairing (pairing.ts showPairing, guestAccept.ts showGuestScan, pairWizard.ts): the overlay.ts
+   dialog with the wizard's pieces, and the Pair this device sheet (showPairChoice). Tokens only. */
+
+/* ---- the pairing dialog: Step N of 3, Scan | Paste, Check the computer, Connected ---- */
+.pairing-body { display: flex; flex-direction: column; gap: var(--space-stack-large); min-width: 0; }
+.pairing-dialog .dialog-desc { line-height: var(--leading-app); }
+.pairing-dialog .dialog-desc:focus { outline: none; }
+/* The leading ghost: its words line up with the content edge, its padding hangs into the margin. */
+.pairing-dialog .dialog-footer .pairing-start {
+  margin-inline-start: calc(-1 * (var(--space-row-trail) + var(--size-hairline)));
+  margin-inline-end: auto;
+}
+.pairing-cmd { font-family: var(--font-machine); font-size: inherit; color: var(--color-text); overflow-wrap: anywhere; }
+.pairing-glyph {
+  flex: none;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--size-focus-ring);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pairing-stepper {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  margin: 0;
+  color: var(--color-text-dim);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--font-app);
+}
+.pairing-stepper-bars { display: flex; gap: var(--space-stack-small); }
+.pairing-stepper-bars span { width: var(--size-control); height: var(--space-stack-small); border-radius: var(--radius-badge-square); background: var(--color-hairline); }
+.pairing-stepper-bars span[data-on] { background: var(--color-text); }
+
+/* Scan | Paste: two segments in one hairline track, the chosen one raised. */
+.pairing-switch {
+  display: flex;
+  gap: var(--space-stack-tight);
+  padding: var(--space-stack-tight);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-surface);
+}
+.pairing-switch button {
+  --button-fill: transparent;
+  --button-fill-hover: var(--color-surface-raised);
+  --button-fill-pressed: var(--color-surface-raised);
+  --button-ink: var(--color-text-dim);
+  --button-ink-hover: var(--color-text);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-pressed-opacity: 1;
+  flex: 1;
+  border-radius: var(--radius-badge-square);
+  padding: var(--space-stack-small) var(--space-stack-large);
+}
+.pairing-switch button[aria-pressed="true"] { --button-fill: var(--color-surface-raised); --button-ink: var(--color-text); --button-edge: var(--color-hairline); --button-edge-hover: var(--color-hairline); }
+
+/* The viewfinder: the feed on the machine ground, the square guide over it. */
+.pairing-camera {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  background: var(--color-ground-machine);
+}
+.pairing-camera:focus { outline: none; }
+.pairing-camera video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pairing-guide {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 60%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: var(--size-focus-ring) solid var(--color-text);
+  border-radius: var(--radius-card);
+  pointer-events: none;
+}
+.pairing-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  margin: 0;
+  color: var(--color-text-dim);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--font-app);
+}
+.pairing-note { align-items: baseline; line-height: var(--leading-app); }
+.pairing-note::before { transform: translateY(calc(-1 * var(--size-hairline))); }
+.pairing-paste { resize: vertical; }
+
+/* What the code names: one neutral group, label over value, rows split by the quiet hairline. */
+.pairing-facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.pairing-facts:focus { outline: none; }
+.pairing-fact { display: flex; flex-direction: column; gap: var(--space-stack-tight); padding: var(--space-stack-large) var(--space-row-trail); }
+.pairing-fact + .pairing-fact { border-top: var(--size-hairline) solid var(--color-hairline-quiet); }
+.pairing-fact dt { color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--font-app); }
+.pairing-fact dd {
+  margin: 0;
+  color: var(--color-text);
+  font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-machine) var(--font-machine);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pairing-fp { display: flex; flex-direction: column; gap: var(--space-stack-small); }
+.pairing-fp-algo { color: var(--color-text-dim); }
+.pairing-fp-grid {
+  display: grid;
+  grid-template-columns: repeat(5, max-content);
+  gap: var(--space-stack-small) var(--space-stack-large);
+  color: var(--color-text);
+  font: var(--text-card-title-weight) var(--text-card-title-size)/var(--leading-machine) var(--font-machine);
+}
+
+/* The command to run there, with its Copy. */
+.pairing-command {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  padding: var(--space-stack-tight) var(--space-stack-tight) var(--space-stack-tight) var(--space-stack-large);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-surface);
+}
+.pairing-command .pairing-cmd { flex: 1; min-width: 0; font: var(--text-pill-detail-weight) var(--text-empty-size)/var(--leading-machine) var(--font-machine); }
+.pairing-command button { display: inline-flex; align-items: center; gap: var(--space-stack-small); padding: var(--space-stack-small) var(--space-stack-medium); }
+
+/* ---- Pair this device (pairing.ts showPairChoice, n2): the two ways as large capsules, each over
+   a faint note; the password footnote apart. ---- */
+.pairing-sheet { color: var(--color-text); }
+.pairing-content { display: flex; flex-direction: column; gap: var(--space-stack-large); }
+.pairing-content h3, .pairing-content p { margin: 0; }
+.pairing-content p { color: var(--color-text-dim); font: var(--text-empty-weight) var(--text-empty-size)/var(--leading-app) var(--font-app); overflow-wrap: anywhere; }
+.pairing-choice-sheet .settings-sheet-header { min-height: calc(var(--size-control) + var(--space-row-lead)); }
+.pairing-choice-sheet .pairing-content { gap: var(--space-stack-medium); padding-bottom: var(--space-stack-tight); }
+.pairing-content .pairing-choice { display: flex; align-items: center; justify-content: center; gap: var(--space-stack-medium); width: 100%; margin-top: var(--space-stack-small); }
+.pairing-content .pairing-choice-lead { color: var(--color-text-dim); margin-bottom: var(--space-stack-small); }
+.pairing-content .pairing-choice-note { color: var(--color-text-faint); font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--font-app); }
+.pairing-content .pairing-choice-footnote { margin-top: var(--space-stack-medium); }

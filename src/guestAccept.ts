@@ -5,8 +5,8 @@ import { grantKey } from "./grantKey";
 import { providerButtons } from "./herdrupAccount";
 import { accountShareWords, showAccountShareNotice } from "./notices";
 import "./guest.css";
-import { scanQR } from "./qrScanner";
-import "./pairing.css";
+import { dialogShell, footerButton } from "./overlay";
+import { codeFinder } from "./pairWizard";
 
 export function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const el = document.createElement(tag); el.className = cls; el.textContent = text; return el; }
 export function action(text: string, run: () => void) { const el = node("button", "", text); el.type = "button"; el.onclick = run; return el; }
@@ -89,40 +89,23 @@ export async function acceptChoices(invite: Pick<GuestInvitation, "account">, re
  return done;
 }
 
+/** Scan invite: the pairing dialog's Scan | Paste step (pairWizard.ts) for an invitation code or
+ *  its link; a camera that can't start switches to Paste and says why. The code goes on to the
+ *  invitation's review (showGuestAccept). */
 export function showGuestScan(saved: () => Promise<void>, opened: () => void) {
  active?.close();
- const sheet = node("dialog", "settings-sheet pairing-sheet");
- active = sheet;
- let disposed = false, stopCamera: (() => void) | undefined;
- const stop = () => { stopCamera?.(); stopCamera = undefined; };
- const header = node("header", "settings-sheet-header");
- const title = node("h2", "", "Scan invite"); title.id = "guest-scan-title";
- sheet.setAttribute("aria-labelledby", title.id);
- header.append(title, action("Cancel", () => { stop(); sheet.close(); }));
- const content = node("div", "pairing-content"); content.setAttribute("aria-live", "polite");
- function start() {
-  if (disposed || !sheet.open) return;
-  stop();
-  const camera = node("div", "pairing-camera"), video = node("video");
-  video.muted = true; video.playsInline = true; video.autoplay = true;
-  video.setAttribute("aria-label", "Invitation code camera");
-  const frame = node("div", "pairing-guide"); frame.setAttribute("aria-hidden", "true");
-  camera.append(video, frame);
-  content.replaceChildren(camera, node("p", "", "Point the camera at the invitation code shared by the owner."));
-  stopCamera = scanQR(video, text => {
-   if (disposed || !sheet.open) return;
-   stop(); sheet.close();
-   showGuestAccept(saved, opened, text);
-  }, message => {
-   if (disposed || !sheet.open) return;
-   stop();
-   content.replaceChildren(node("h3", "", "Can't use the camera"), node("p", "", message), action("Try again", start));
-  });
- }
- sheet.append(header, content);
- sheet.addEventListener("cancel", stop);
- sheet.addEventListener("close", () => { disposed = true; stop(); if (active === sheet) active = null; sheet.remove(); }, { once: true });
- document.body.append(sheet); sheet.showModal(); start();
+ let disposed = false, shown = false, initial: HTMLElement | null = null;
+ const shell = dialogShell({ kind: "dialog", title: "Scan invite", description: "Scan the invitation code the owner shared, or paste its link.", cls: "pairing-dialog" }), dialog = shell.dialog;
+ const body = node("div", "pairing-body"); body.setAttribute("aria-live", "polite"); shell.add(body);
+ const next = footerButton("Continue", "primary"); shell.footer.append(next);
+ const finder = codeFinder(body, next, {
+  kind: "guest", live: () => !disposed, focus: target => { if (shown) target.focus(); else initial = target; },
+  found: text => { dialog.close(); showGuestAccept(saved, opened, text); },
+ });
+ dialog.addEventListener("close", () => { disposed = true; finder.stop(); if (active === dialog) active = null; dialog.remove(); }, { once: true });
+ finder.show("scan");
+ active = dialog; document.body.append(dialog);
+ shell.show({ initial }); shown = true;
 }
 
 /** A reviewed invitation's words (the sheet's, and the browser's bind choice, web/bindChoice.ts):
