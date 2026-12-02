@@ -1596,9 +1596,9 @@ test("a Rename that goes through late leaves a newer Close refusal over the list
  const renamed = Promise.withResolvers<void>();
  answers["Desk.TopicsRename"] = () => renamed.promise;
  await fromRow("Rename…");
- const sheet = doc.body.all().find(n => n.className.includes("topics-rename"))!;
- sheet.all().find(n => n.tagName === "input")!.value = "Board pack 2";
- sheet.all().find(n => n.tagName === "button" && n.className === "topics-sheet-start")!.click();
+ const field = doc.body.all().find(n => n.className.includes("topic-rename-field"))!;
+ type(field, "Board pack 2");
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-rename-save"))!.click();
  await settle();
  expect(calls.filter(c => c.method === "Desk.TopicsRename").map(c => c.args[2])).toEqual(["Board pack 2"]);
  const close = Promise.withResolvers<void>();
@@ -1610,6 +1610,145 @@ test("a Rename that goes through late leaves a newer Close refusal over the list
  renamed.resolve();
  await settle();
  expect([listNotice().hidden, listNotice().text()]).toEqual([false, "The topic has a turn running."]);
+});
+
+// topics-new D "Draft in the pane" (owner pick 2026-12-02): New topic is a draft row and the pane,
+// no sheet; Rename edits the row.
+const key = (k: string, more: Record<string, unknown> = {}) => Object.assign(new Event("keydown", { cancelable: true }), { key: k, ...more });
+const draftPane = () => doc.body.all().find(n => n.className === "topic-draft");
+const draftRow = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-draft-row"));
+const inDraft = (cls: string) => draftPane()!.all().find(n => n.className.split(" ").includes(cls))!;
+async function newTopic() {
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-new"))!.click();
+ await settle();
+}
+
+test("New topic drafts in the pane: its row leads the list, and Start waits for a title and a message", async () => {
+ await wideTopic();
+ await newTopic();
+ expect(draftPane()?.connected()).toBe(true);
+ expect(doc.body.all().some(n => n.className === "topic-chat" && n.connected())).toBe(false);
+ expect(doc.body.all().some(n => n.tagName === "dialog" && n.open)).toBe(false);
+ const row = draftRow()!;
+ expect([row.text(), row.getAttribute("aria-current")]).toEqual(["New topicDraft", "true"]);
+ expect(doc.activeElement).toBe(inDraft("topic-draft-title"));
+ const start = inDraft("topic-draft-start");
+ expect(start.disabled).toBe(true);
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ expect(row.text()).toBe("Q4 board packDraft");
+ expect(start.disabled).toBe(true);
+ inDraft("topic-draft-title").dispatchEvent(key("Enter"));
+ expect(doc.activeElement).toBe(inDraft("topic-draft-input"));
+ type(inDraft("topic-draft-input"), "Draft the pack");
+ expect(start.disabled).toBe(false);
+ answers["Desk.TopicsNew"] = () => "t9";
+ inDraft("topic-draft-input").dispatchEvent(key("Enter", { metaKey: true }));
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicsNew").map(c => c.args.slice(1))).toEqual([["Q4 board pack", "Draft the pack"]]);
+ expect(draftPane()).toBeUndefined();
+ expect(draftRow()).toBeUndefined();
+ const opened = doc.body.all().find(n => n.tagName === "button" && n.dataset.topic === "t9")!;
+ expect([opened.text().includes("Q4 board pack"), opened.getAttribute("aria-current")]).toEqual([true, "true"]);
+});
+
+test("a refused Start keeps the draft and shows why above its composer", async () => {
+ await wideTopic();
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ type(inDraft("topic-draft-input"), "x".repeat(33 * 1024));
+ inDraft("topic-draft-start").click();
+ await settle();
+ expect(calls.some(c => c.method === "Desk.TopicsNew")).toBe(false);
+ expect([inDraft("topic-draft-problem").hidden, inDraft("topic-draft-problem").text()]).toEqual([false, "Messages are limited to 32 KB. Send it in parts."]);
+ const started = Promise.withResolvers<string>();
+ answers["Desk.TopicsNew"] = () => started.promise;
+ type(inDraft("topic-draft-input"), "Draft the pack");
+ inDraft("topic-draft-start").click();
+ await settle();
+ expect([inDraft("topic-draft-problem").hidden, inDraft("topic-draft-start").text(), inDraft("topic-draft-start").getAttribute("aria-busy")]).toEqual([true, "Starting…", "true"]);
+ started.reject(new Error("Topic limit reached (12 active topics). Close an older topic first."));
+ await settle();
+ expect([inDraft("topic-draft-problem").hidden, inDraft("topic-draft-problem").text()]).toEqual([false, "Topic limit reached (12 active topics). Close an older topic first."]);
+ expect([inDraft("topic-draft-start").text(), inDraft("topic-draft-start").disabled]).toEqual(["Start", false]);
+ expect(inDraft("topic-draft-title").value).toBe("Q4 board pack");
+});
+
+test("Esc discards an empty draft at once and asks before discarding one with a title", async () => {
+ await wideTopic();
+ await newTopic();
+ draftPane()!.dispatchEvent(key("Escape"));
+ await settle();
+ expect([draftPane(), draftRow()]).toEqual([undefined, undefined]);
+ expect(doc.body.all().some(n => n.tagName === "dialog")).toBe(false);
+ expect(doc.body.all().find(n => n.className === "topics-placeholder")?.connected()).toBe(true);
+ expect(doc.activeElement?.className).toContain("topics-new");
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ draftPane()!.dispatchEvent(key("Escape"));
+ await settle();
+ const ask = () => doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+ expect(ask().text()).toContain("Discard this draft?");
+ ask().all().find(n => n.tagName === "button" && n.text() === "Cancel")!.click();
+ await settle();
+ expect(inDraft("topic-draft-title").value).toBe("Q4 board pack");
+ inDraft("topic-draft-close").click();
+ await settle();
+ ask().all().find(n => n.tagName === "button" && n.text() === "Discard")!.click();
+ await settle();
+ expect([draftPane(), draftRow()]).toEqual([undefined, undefined]);
+});
+
+test("opening another topic keeps the draft's row, and the row brings the draft back as it was", async () => {
+ await wideTopic();
+ await newTopic();
+ type(inDraft("topic-draft-title"), "Q4 board pack");
+ await openRow("Beta");
+ expect(draftPane()).toBeUndefined();
+ expect([draftRow()?.connected(), draftRow()?.getAttribute("aria-current")]).toEqual([true, null]);
+ draftRow()!.click();
+ await settle();
+ expect([draftPane()?.connected(), inDraft("topic-draft-title").value, draftRow()?.getAttribute("aria-current")]).toEqual([true, "Q4 board pack", "true"]);
+ expect(doc.activeElement).toBe(inDraft("topic-draft-input"));
+});
+
+test("a narrow page shows the draft in place of the list, and discarding it brings the list back", async () => {
+ const { token } = await openTopic();
+ twoTopics(token);
+ await openRow("Beta");
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
+ await settle();
+ const column = doc.body.all().find(n => n.className === "topics-column")!;
+ expect(column.hidden).toBe(false);
+ await newTopic();
+ expect([column.hidden, draftPane()?.shown()]).toEqual([true, true]);
+ inDraft("topic-draft-close").click();
+ await settle();
+ expect([column.hidden, draftPane()]).toEqual([false, undefined]);
+});
+
+test("Rename edits the title in its row: Save waits for a change, Esc leaves it as it was", async () => {
+ await wideTopic();
+ await fromRow("Rename…");
+ expect(doc.body.all().some(n => n.tagName === "dialog" && n.open)).toBe(false);
+ const field = doc.body.all().find(n => n.className.includes("topic-rename-field"))!;
+ const save = doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-rename-save"))!;
+ expect([field.value, doc.activeElement === field, save.disabled]).toEqual([TOPIC.title, true, true]);
+ type(field, " Board pack ");
+ expect(save.disabled).toBe(true);
+ type(field, "Board pack 2");
+ expect(save.disabled).toBe(false);
+ field.dispatchEvent(key("Escape"));
+ await settle();
+ expect(field.connected()).toBe(false);
+ expect(calls.some(c => c.method === "Desk.TopicsRename")).toBe(false);
+ expect(doc.activeElement?.dataset.topic).toBe("t1");
+ answers["Desk.TopicsRename"] = () => undefined;
+ await fromRow("Rename…");
+ const again = doc.body.all().find(n => n.className.includes("topic-rename-field"))!;
+ type(again, "Board pack 2");
+ again.dispatchEvent(key("Enter"));
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicsRename").map(c => c.args.slice(1))).toEqual([["t1", "Board pack 2"]]);
 });
 
 test("Not now that goes through while a row's Close is out leaves that Close's later refusal shown", async () => {

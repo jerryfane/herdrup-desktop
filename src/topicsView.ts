@@ -11,10 +11,12 @@ import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
 import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptPage, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
-import { activityMs, canFold, foldShortcutLabel, listedTopics, messageTooLong, searchTopics, seededTopics, statusDot, statusText, topicSections, topicsLayout, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
+import { activityMs, canFold, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, listedTopics, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicsLayout, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
 import { appleSymbols } from "./platform";
 import { showAnchoredDialog } from "./anchoredDialog";
+import { CLOSE_GLYPH, confirmAlert } from "./overlay";
+import { setBusy } from "./spinner";
 import infoIcon from "../third_party/phosphor/web/info.svg?url";
 import tickedIcon from "../third_party/phosphor/web/check-circle-fill.svg?url";
 import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
@@ -123,6 +125,8 @@ function storedFold(): boolean {
 }
 /** The fold's shortcut as the header shows it beside the "Topics" button. */
 const FOLD_HINT = foldShortcutLabel(navigator.platform.startsWith("Mac"));
+/** Start's shortcut as the draft's composer names it (Ctrl+Return off the Mac). */
+const START_KEY = navigator.platform.startsWith("Mac") ? "⌘↩" : "Ctrl+↩";
 
 export class TopicsPane {
  readonly root = el("div", "topics-surface");
@@ -160,6 +164,13 @@ export class TopicsPane {
  private readonly foldButton = button("", "topics-fold", () => this.setFolded(true));
  private readonly resize: ResizeObserver;
  private sheet: HTMLDialogElement | null = null;
+ private readonly create = button("New topic", "topics-new button-compact", () => this.openDraft());
+ /** New topic's draft (TopicDraft) until it starts or is discarded; `drafting` while the pane shows
+  *  it (no topic open then). */
+ private draft: TopicDraft | null = null;
+ private drafting = false;
+ /** Rename… in a topic's row: the row is its title's field with Save until saved or cancelled. */
+ private renaming: { topicID: string; root: HTMLElement; field: HTMLInputElement } | null = null;
  // Organise (herdrup #788, TopicsView.swift proposal 3): the agent proposes topics from its Inbox.
  private readonly organiseButton = button("", "topics-organise button-compact", () => void this.organise());
  private readonly bar = el("div", "topics-proposals-bar");
@@ -186,9 +197,8 @@ export class TopicsPane {
   // Organise and New topic as capsules (owner picks 2026-11-24: all buttons are capsules); Organise
   // only where the agent's suggestions are served. No plus glyph: beside an open topic the 320 px
   // column holds the fold, the heading and both capsules on one line only without it.
-  const create = button("New topic", "topics-new button-compact", () => this.openNewTopic());
   this.organiseButton.hidden = true;
-  head.append(this.organiseButton, create);
+  head.append(this.organiseButton, this.create);
   this.searchInput.type = "search"; this.searchInput.placeholder = "Search topics";
   this.searchInput.setAttribute("aria-label", "Search topics");
   this.searchInput.oninput = () => this.drawList();
@@ -297,7 +307,7 @@ export class TopicsPane {
    if (cached) cached.setTopic(topic);
   }
   if (this.chat && u.changed === this.chat.topicID) this.chat.refresh();
-  if (this.wide && !this.chat) this.drawPlaceholder();
+  if (this.wide && !this.chat && !this.drafting) this.drawPlaceholder();
  }
 
  private topics(): TopicInfo[] { return listedTopics(this.update, this.seeded); }
@@ -325,7 +335,8 @@ export class TopicsPane {
 
  private layout() {
   this.root.dataset.layout = this.wide ? "wide" : "narrow";
-  const shown = topicsLayout(this.wide, this.folded, this.selected !== null);
+  // The draft keeps the list beside it: its row is the selection (a fold is a topic's only).
+  const shown = topicsLayout(this.wide, this.folded && !this.drafting, this.selected !== null || this.drafting);
   if (!this.column.hidden && this.column.dataset.folded !== "true") this.listScroll = this.rows.scrollTop;
   if (this.wide) {
    const foldedWide = !shown.list;
@@ -345,7 +356,7 @@ export class TopicsPane {
   this.foldButton.hidden = !foldable;
   // The hint names the shortcut only where it acts (a narrow page has no column to fold).
   this.chat?.setListButton(!shown.list, foldable);
-  if (this.wide && !this.chat) this.drawPlaceholder();
+  if (this.wide && !this.chat && !this.drafting) this.drawPlaceholder();
   this.drawList();
   if (shown.list) this.rows.scrollTop = this.listScroll;
  }
@@ -389,7 +400,10 @@ export class TopicsPane {
  }
 
  private select(id: string | null) {
-  if (id === this.selected && (id === null || this.chat)) { this.chat?.focus(); return; }
+  // Choosing a row (or the list, narrow) leaves the draft as it is: its row opens it again.
+  const fromDraft = this.drafting;
+  this.drafting = false;
+  if (!fromDraft && id === this.selected && (id === null || this.chat)) { this.chat?.focus(); return; }
   if (this.chat) {
    this.chat.saveScroll();
    this.chat.setActive(false);
@@ -462,13 +476,31 @@ export class TopicsPane {
    nodes.push(heading, ...suggestions.map(s => this.proposalRow(s)));
   }
   const shown = searchTopics(this.topics(), query);
-  for (const section of topicSections(shown, new Date())) {
-   nodes.push(el("h3", "topics-section", section.id));
-   for (const topic of section.topics) nodes.push(this.row(topic));
+  const sections = topicSections(shown, new Date());
+  // The draft's row leads Today (selected while the pane shows it), its title as typed.
+  const draft = this.draft?.matches(query) ? this.draft : null;
+  if (draft) {
+   draft.setCurrent(this.wide && this.drafting);
+   if (sections[0]?.id !== "Today") sections.unshift({ id: "Today", topics: [] });
   }
-  if (this.update?.loaded && !this.topics().length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
-  else if (query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
+  // A row being renamed is its field, kept across redraws with what was typed and the caret.
+  const renaming = this.renaming;
+  const typing = renaming && document.activeElement === renaming.field ? [renaming.field.selectionStart, renaming.field.selectionEnd] as const : null;
+  let renamed = false;
+  for (const [i, section] of sections.entries()) {
+   nodes.push(el("h3", "topics-section", section.id));
+   if (draft && i === 0) nodes.push(draft.row);
+   for (const topic of section.topics) {
+    if (renaming?.topicID === topic.topic_id) { renamed = true; nodes.push(renaming.root); }
+    else nodes.push(this.row(topic));
+   }
+  }
+  if (renaming && !renamed) this.renaming = null;
+  // The draft is a row: neither empty line applies beside it.
+  if (!draft && this.update?.loaded && !this.topics().length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
+  else if (!draft && query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
   this.rows.replaceChildren(...nodes);
+  if (renaming && typing && this.renaming === renaming) { renaming.field.focus(); renaming.field.setSelectionRange(typing[0], typing[1]); }
   this.drawBar();
  }
 
@@ -671,67 +703,154 @@ export class TopicsPane {
   body.scrollTop = 0;
  }
 
- /** New topic: a title and the first message, which starts its first turn (NewTopicSheet). */
- private openNewTopic() {
-  this.sheet?.close();
-  const dialog = el("dialog", "subagent-sheet topics-sheet"); this.sheet = dialog;
-  dialog.setAttribute("aria-label", "New topic");
-  const title = el("input"), message = el("textarea"), problem = el("p", "topics-sheet-problem");
-  title.placeholder = "e.g. Q4 board pack"; title.maxLength = 200;
-  message.placeholder = "What should this topic work on?"; message.rows = 5;
-  problem.hidden = true;
-  let starting = false;
-  const start = button("Start", "topics-sheet-start", () => { void go(); });
-  const cancel = button("Cancel", "topics-sheet-cancel", () => dialog.close());
-  const ready = () => { start.disabled = starting || title.value.trim() === "" || message.value.trim() === ""; };
-  title.oninput = ready; message.oninput = ready;
-  const go = async () => {
-   if (start.disabled) return;
-   starting = true; start.textContent = "Starting…"; problem.hidden = true; ready();
-   try {
-    if (messageTooLong(message.value.trim())) throw new Error(TOO_LONG);
-    const id = await Desk.topicsNew(this.host.token, title.value, message.value);
-    if (this.disposed) return;
-    dialog.close();
-    // Its row arrives with the list the start publishes; the chat opens on it now.
-    if (!this.topics().some(t => t.topic_id === id)) {
-     const now = Date.now();
-     this.update = { ...(this.update ?? { token: this.host.token, loaded: true, topics: [], suggestions: [], suggestionsServed: false, requestedMs: 0 }),
-      offered: true, stale: false,
-      topics: [{ topic_id: id, title: title.value.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
-    }
-    this.select(id);
-   } catch (error) {
-    problem.textContent = errorText(error); problem.hidden = false;
-   } finally { starting = false; start.textContent = "Start"; ready(); }
-  };
-  message.onkeydown = event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void go(); } };
-  title.onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); message.focus(); } };
-  const header = el("header"); header.append(cancel, el("strong", "", "New topic"), start);
-  const field = (label: string, input: HTMLElement) => { const f = el("label", "topics-field"); f.append(el("span", "", label), input); return f; };
-  const body = el("div", "topics-sheet-body"); body.append(field("TITLE", title), field("FIRST MESSAGE", message), problem);
-  dialog.append(header, body); document.body.append(dialog);
-  dialog.addEventListener("close", () => { dialog.remove(); if (this.sheet === dialog) this.sheet = null; }, { once: true });
-  ready(); dialog.showModal(); title.focus();
+ /** New topic and the draft's row: the pane shows the draft, the one already begun if there is one. */
+ private openDraft() {
+  if (!this.draft) {
+   const draft: TopicDraft = new TopicDraft(this.host.agentName, {
+    open: () => this.openDraft(),
+    discard: () => void this.discardDraft(draft),
+    start: (title, message) => this.startDraft(draft, title, message),
+   });
+   this.draft = draft;
+  }
+  if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
+  this.selected = null;
+  this.drafting = true;
+  this.side.replaceChildren(this.draft.root);
+  this.layout();
+  this.draft.focus();
  }
 
+ /** The draft's X or Esc: it goes, after asking when it holds a title or a message; the focus goes
+  *  back to New topic. */
+ private async discardDraft(draft: TopicDraft) {
+  if (draft.hasContent() && !await confirmAlert("Discard this draft?", "The title and first message you wrote are not kept.", "Discard")) return;
+  if (this.disposed || this.draft !== draft) return;
+  this.draft = null;
+  if (!this.drafting) { this.drawList(); return; }
+  this.drafting = false;
+  if (this.wide) this.drawPlaceholder(); else this.side.replaceChildren();
+  this.layout();
+  this.create.focus();
+ }
+
+ /** The draft's Start: the topic starts with its first message and opens; a refusal is the draft's
+  *  to show (TopicDraft.go). */
+ private async startDraft(draft: TopicDraft, title: string, message: string) {
+  if (messageTooLong(message.trim())) throw new Error(TOO_LONG);
+  const id = await Desk.topicsNew(this.host.token, title, message);
+  if (this.disposed) return;
+  if (this.draft === draft) this.draft = null;
+  // Its row arrives with the list the start publishes; the chat opens on it now.
+  if (!this.topics().some(t => t.topic_id === id)) {
+   const now = Date.now();
+   this.update = { ...(this.update ?? { token: this.host.token, loaded: true, topics: [], suggestions: [], suggestionsServed: false, requestedMs: 0 }),
+    offered: true, stale: false,
+    topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
+  }
+  this.select(id);
+ }
+
+ /** Rename… from a row's menu, in the row itself (topics-new D, owner pick 2026-12-02): its title's
+  *  field and Save, which waits for a changed title; Enter saves, Esc cancels, and the row comes
+  *  back with the focus. */
  private openRename(topic: TopicInfo) {
-  this.sheet?.close();
-  const dialog = el("dialog", "subagent-sheet topics-sheet topics-rename"); this.sheet = dialog;
-  dialog.setAttribute("aria-label", "Rename topic");
-  const field = el("input"); field.value = topic.title; field.placeholder = "Title"; field.setAttribute("aria-label", "Title");
-  const rename = () => {
+  const field = el("input", "text-input topic-rename-field");
+  field.value = topic.title; field.maxLength = 200; field.autocomplete = "off"; field.placeholder = "Title"; field.setAttribute("aria-label", "Title");
+  const save = button("Save", "button-filled topic-rename-save", () => done(true));
+  const bar = el("div", "topic-rename-bar");
+  bar.append(el("span", "topics-key-hint", "↩ saves · Esc cancels"), save);
+  const root = el("div", "topic-rename");
+  root.setAttribute("role", "group"); root.setAttribute("aria-label", "Rename topic");
+  root.append(field, bar);
+  const ready = () => { save.disabled = !renameSavable(field.value, topic.title); };
+  const done = (keep: boolean) => {
+   if (this.renaming?.root !== root) return;
    const title = field.value.trim();
-   dialog.close();
-   if (title === "" || title === topic.title) return;
-   void this.act(() => Desk.topicsRename(this.host.token, topic.topic_id, title));
+   this.renaming = null;
+   this.drawList();
+   ([...this.rows.children] as HTMLElement[]).find(n => n.dataset.topic === topic.topic_id)?.focus();
+   if (keep && renameSavable(title, topic.title)) void this.act(() => Desk.topicsRename(this.host.token, topic.topic_id, title));
   };
-  field.onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); rename(); } };
-  const header = el("header"); header.append(button("Cancel", "topics-sheet-cancel", () => dialog.close()), el("strong", "", "Rename topic"), button("Rename", "topics-sheet-start", rename));
-  const body = el("div", "topics-sheet-body"); body.append(field);
-  dialog.append(header, body); document.body.append(dialog);
-  dialog.addEventListener("close", () => { dialog.remove(); if (this.sheet === dialog) this.sheet = null; }, { once: true });
-  dialog.showModal(); field.select();
+  field.addEventListener("input", ready);
+  field.addEventListener("keydown", event => {
+   if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); done(true); }
+   else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); done(false); }
+  });
+  ready();
+  this.renaming = { topicID: topic.topic_id, root, field };
+  this.drawList();
+  field.focus(); field.select();
+ }
+}
+
+/** New topic as a draft where its conversation will live (topics-new D "Draft in the pane", owner
+ *  pick 2026-12-02): no sheet. Its row leads the list ("Draft", its title as typed); the pane holds
+ *  the title at the top with an X that discards the draft, and at the bottom a composer with the
+ *  first message and the one violet Start. Enter in the title goes to the message, ⌘↩ (Ctrl+↩)
+ *  starts, Esc discards (TopicsPane.discardDraft asks first when the draft holds something). */
+class TopicDraft {
+ readonly root = el("section", "topic-draft");
+ readonly row = button("", "topic-row topic-draft-row", () => this.o.open());
+ private readonly rowTitle = el("strong", "topic-row-title", draftRowTitle(""));
+ private readonly title = el("input", "text-input topic-draft-title");
+ private readonly message = el("textarea", "topic-draft-input");
+ private readonly start = button("", "button-filled topic-draft-start", () => void this.go());
+ private readonly label = document.createTextNode("Start");
+ private readonly problem = el("p", "form-field-error topic-draft-problem");
+ private starting = false;
+ constructor(agentName: string, private readonly o: { open(): void; discard(): void; start(title: string, message: string): Promise<void> }) {
+  const rowTop = el("span", "topic-row-top");
+  rowTop.append(this.rowTitle);
+  this.row.append(rowTop, el("span", "topic-row-line", "Draft"));
+  this.row.setAttribute("aria-label", this.rowTitle.textContent ?? ""); this.row.setAttribute("aria-description", "Draft");
+  this.title.autocomplete = "off"; this.title.maxLength = 200; this.title.placeholder = "Topic title"; this.title.setAttribute("aria-label", "Title");
+  const discard = button("", "icon-button topic-draft-close", () => o.discard());
+  discard.setAttribute("aria-label", "Discard draft"); discard.innerHTML = CLOSE_GLYPH; tooltip(discard, "Discard draft", "Esc");
+  const head = el("div", "topic-draft-head");
+  head.append(this.title, discard);
+  const empty = el("div", "topic-draft-empty");
+  empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"), el("p", "", "Its own conversation beside the Inbox. The first message starts its first turn."));
+  const body = el("div", "topic-draft-body");
+  body.append(empty);
+  this.problem.setAttribute("role", "alert"); this.problem.hidden = true;
+  this.message.rows = 3; this.message.placeholder = "What should this topic work on?"; this.message.setAttribute("aria-label", "First message");
+  this.start.append(this.label);
+  const bar = el("div", "topic-draft-bar");
+  bar.append(el("span", "topics-key-hint", `${START_KEY} to start`), this.start);
+  const composer = el("div", "topic-draft-composer");
+  composer.append(this.message, bar);
+  const foot = el("div", "topic-draft-foot");
+  foot.append(this.problem, composer);
+  this.root.setAttribute("aria-label", "New topic");
+  this.root.append(head, body, foot);
+  this.title.addEventListener("input", () => {
+   const shown = draftRowTitle(this.title.value);
+   this.rowTitle.textContent = shown; this.row.setAttribute("aria-label", shown);
+   this.ready();
+  });
+  this.message.addEventListener("input", () => this.ready());
+  this.title.addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); this.message.focus(); } });
+  this.message.addEventListener("keydown", event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void this.go(); } });
+  this.root.addEventListener("keydown", event => { if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) { event.preventDefault(); o.discard(); } });
+  this.ready();
+ }
+
+ /** The title while it has none, else the message. */
+ focus() { (this.title.value.trim() === "" ? this.title : this.message).focus(); }
+ hasContent(): boolean { return draftHasContent(this.title.value, this.message.value); }
+ matches(query: string): boolean { return draftMatches(this.title.value, query); }
+ setCurrent(current: boolean) { if (current) this.row.setAttribute("aria-current", "true"); else this.row.removeAttribute("aria-current"); }
+
+ /** Start waits for a title and a message; while it works it keeps the focus (setBusy). */
+ private ready() { this.start.disabled = !this.starting && !draftStartable(this.title.value, this.message.value); }
+
+ private async go() {
+  if (this.starting || !draftStartable(this.title.value, this.message.value)) return;
+  this.starting = true; setBusy(this.start, true); this.label.textContent = "Starting…"; this.problem.hidden = true; this.ready();
+  try { await this.o.start(this.title.value, this.message.value); }
+  catch (error) { this.problem.textContent = errorText(error); this.problem.hidden = false; }
+  finally { this.starting = false; setBusy(this.start, false); this.label.textContent = "Start"; this.ready(); }
  }
 }
 
