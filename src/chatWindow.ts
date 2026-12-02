@@ -49,15 +49,17 @@ export function revealedFrom(rows: readonly WindowRow[], start: number): string 
  *  extending its run rekey it, and a day's mark goes with the earliest prompt of its day (it is
  *  never the top here). The first drawn row still loaded, in the order drawn before, is looked up:
  *  not the first loaded row among the drawn ones, as a row the merge moved (a suggestion that now
- *  goes with an older prompt) would reveal above rows that were never on top. Null when none of
- *  them is loaded. */
+ *  goes with an older prompt) would reveal above rows that were never on top. The drawn rows are
+ *  ranked, then the loaded ones scanned once for the best rank. Null when none of them is loaded. */
 export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
- const index = new Map(rows.flatMap((row, i) => row.kind === "day" ? [] : [[row.id, i] as const]));
- for (const row of drawn) {
-  const at = row.kind === "day" ? undefined : index.get(row.id);
-  if (at !== undefined) return windowStarting(rows, at - RENDER_WINDOW);
+ const rank = new Map<string, number>();
+ for (let i = 0; i < drawn.length; i++) if (drawn[i]!.kind !== "day" && !rank.has(drawn[i]!.id)) rank.set(drawn[i]!.id, i);
+ let best = drawn.length, at = -1;
+ for (let i = 0; i < rows.length && best > 0; i++) {
+  const r = rows[i]!.kind === "day" ? undefined : rank.get(rows[i]!.id);
+  if (r !== undefined && r < best) { best = r; at = i; }
  }
- return null;
+ return at < 0 ? null : windowStarting(rows, at - RENDER_WINDOW);
 }
 
 /** Whether the pending question shows as its own card: unless its transcript row is drawn (a row
