@@ -490,6 +490,8 @@ endpoint is not live) waits for the next start or focus; there is no retry loop.
 Turning the switch off ends a ping in flight and deletes the ID; turning it on
 makes a new one. Smoke builds, reference captures and tests send nothing unless
 `HERDRUP_USAGE_PING_URL` names a stub endpoint, which then replaces the relay.
+The browser guest counts itself the same way as `"app":"web"`, under the same switch
+(Web guest).
 A Linux native-window check against a local stub saw one ping on start with the
 contract body, none on a same-day X focus change, `{"off":true}` and no ping after
 switching off, and a new ID pinged on the next day's focus after switching on.
@@ -869,6 +871,22 @@ is not offered.
   SHA-256 of every file) for the relay's copy. No inline script and no `eval`: the relay sends
   `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
   and `web/index.html` repeats it as a meta policy (without `frame-ancestors`).
+- The anonymous usage count is the desktop's (`src/web/usagePing.ts` follows `usage_ping.go`):
+  once a UTC day, when the page starts or its window regains focus, it POSTs
+  `{"v":1,"install":…,"app":"web","version":…,"build":…}` to `/v1/ping` on its own origin (the
+  relay serving it), without cookies or referrer; `version` and `build` are both the
+  `package.json` version. The install ID is 16 random bytes from `crypto.getRandomValues`
+  (base64url), kept with the date of the last accepted ping in localStorage
+  `herdrup.usagePing`. A failed ping (refused, unreachable, or no answer within 10 s) waits for
+  the next start or focus; one tab's ping out keeps the others' from starting (Web Locks). The
+  switch is Settings › About's “Share anonymous usage count”, the same row as the desktop's
+  (without its crash sentence: the browser sends no crash reports); off ends this page's ping in
+  flight and deletes the ID, on makes a new one. Only the release build pings:
+  `vite.web.config.ts` defines `__HERDRUP_USAGE_PING__` true for `vite build`
+  (`bun run build:guest-web`, the build the guest relay's vendor workflow copies) and false for
+  the dev server, and bun test runs without it; even that build pings only when served from an
+  origin in `internal/webrelay/relays.json`, so a local copy of the bundle (the relay's tests, a
+  reference run) sends nothing.
 - `bun run dev:guest-web` serves it on port 24750. `test/webDeskLive.test.ts` runs it against
   `cmd/fakeherdr -interactions -guest-relay 127.0.0.1:0`.
 

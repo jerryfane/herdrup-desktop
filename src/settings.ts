@@ -47,7 +47,7 @@ import warningIcon from "../third_party/phosphor/web/warning.svg?url";
 import { agentGuideFooter } from "./copyForAgent";
 import { federationAddCommand, federationAgentPrompt } from "./agentPrompts";
 import { errorText } from "./errors";
-import { appleSymbols } from "./platform";
+import { appleSymbols, webGuest } from "./platform";
 import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts, promptLogOffered } from "./shellModel";
 import type { BrowserAccess } from "./hostHome";
 import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
@@ -160,10 +160,13 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   const notifications = new NotificationsSettings(report, (value, header, warn) => {
     notificationSummary.textContent = value; notificationSummary.classList.toggle("warn", warn); setHeader("notifications", header, warn);
   }, select => menuPicker(select));
-  // usageCountRow (HerdrApp.swift): on by default; Go keeps the install ID and deletes it when off.
+  // usageCountRow (HerdrApp.swift): on by default; Go keeps the install ID and deletes it when off,
+  // the browser localStorage (web/usagePing.ts), which sends no crash reports.
   const usageCount = new SavedSwitch(glyph("chart.bar", 18), {
     title: "Share anonymous usage count", fallback: true,
-    subtitle: () => "Once a day: a random ID, the app version and the platform. After a crash: where in the app it happened. Nothing about your agents or machines.",
+    subtitle: () => webGuest
+      ? "Once a day: a random ID, the app version and the platform. Nothing about your agents or machines."
+      : "Once a day: a random ID, the app version and the platform. After a crash: where in the app it happened. Nothing about your agents or machines.",
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";
@@ -385,7 +388,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       link("Terms of Service", "doc.text", "https://herdrup.app/legal/terms"),
       link("Open source on GitHub", "chevron.left.forwardslash.chevron.right", "https://github.com/themartianapp/herdrup"),
       ...(appUpdatesShown ? [appUpdatesRow] : []),
-      ...(parts.usageCount ? [usageCount.root] : []),
+      usageCount.root,
     ]), footer);
     updateConnection();
   }
@@ -632,7 +635,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       updateConnection();
       if (reload) {
         openDialog?.close(); message.hidden = true; machine = null; statuses = []; peers = []; renderIndex(); renderPage(); void refresh();
-        if (parts.usageCount) void usageCount.refresh();
+        void usageCount.refresh();
         if (served.notifications) void notifications.refresh();
       }
     },

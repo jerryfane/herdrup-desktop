@@ -16,8 +16,8 @@ const owner = (scope?: string): Pick<ConnState, "guest"> => ({
 });
 
 test("the desktop keeps every desktop-only part; the browser has none", () => {
- expect(shellParts(false)).toEqual({ sessionPills: true, appUpdates: true, starAsk: true, usageCount: true, federation: true });
- expect(shellParts(true)).toEqual({ sessionPills: false, appUpdates: false, starAsk: false, usageCount: false, federation: false });
+ expect(shellParts(false)).toEqual({ sessionPills: true, appUpdates: true, starAsk: true, federation: true });
+ expect(shellParts(true)).toEqual({ sessionPills: false, appUpdates: false, starAsk: false, federation: false });
 });
 
 test("a guest share shows the guest home on desktop and browser; a browser owner link stays in the owner shell", () => {

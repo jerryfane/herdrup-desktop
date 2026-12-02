@@ -16,8 +16,11 @@ import "./web.css";
 import { Desk, ownerAccess } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, loadPage, signedInBefore } from "./bootChoice";
 import { pendingBindWaits } from "./start";
+import { startUsagePing } from "./usagePing";
 
 const marks = bootMarks();
+// The anonymous daily usage count, on either page (usagePing.ts: the release build only).
+startUsagePing();
 
 /** The plain screen's card (#welcome, the guest page's welcome), shown over everything. */
 function showCard(...parts: HTMLElement[]): HTMLElement {
