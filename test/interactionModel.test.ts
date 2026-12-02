@@ -47,8 +47,8 @@ test("chat work groups end at a visible reply and keep only the unfinished run l
   { kind: "step", id: "next", ts_ms: 6000, tool: "bash", intent: "Checking callers", status: "running" },
  ], true);
  expect(rows.map(row => row.id)).toEqual(["day:u", "u", "t", "r", "next"]);
- expect(rows[2]).toMatchObject({ kind: "work", thoughts: ["Read the changed paths."], startMs: 2000, endMs: 5000, live: false });
- expect(rows[4]).toMatchObject({ kind: "work", steps: [{ id: "next", status: "running" }], live: true });
+ expect(rows[2]).toMatchObject({ kind: "work", members: ["t", "s"], thoughts: ["Read the changed paths."], startMs: 2000, endMs: 5000, live: false });
+ expect(rows[4]).toMatchObject({ kind: "work", members: ["next"], steps: [{ id: "next", status: "running" }], live: true });
 });
 
 test("chat plans replace within a turn without erasing previous turns or summaries", () => {

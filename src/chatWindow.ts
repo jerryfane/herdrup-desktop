@@ -37,18 +37,22 @@ export function slidWindow(rows: readonly WindowRow[], from: string | null, foll
  return windowStarting(rows, rows.length - RENDER_WINDOW);
 }
 
-/** The window after revealing RENDER_WINDOW more rows above the drawn ones (`drawn`, top first,
- *  as drawn before older rows merged above them, if any): above the first of them still loaded.
- *  A merge can take the top's key away (#835 review): a work group is keyed by its first thought
- *  or step, so older ones extending its run rekey it, and a day's mark goes with the earliest
- *  prompt of its day (it is never the top here). Null when none of them is loaded. */
+/** The window after revealing RENDER_WINDOW more rows above the drawn ones, the first of which
+ *  is row `start` (drawnStart: a day's label draws with the row under it). */
+export function revealedFrom(rows: readonly WindowRow[], start: number): string | null {
+ return windowStarting(rows, (rows[start]?.kind === "day" ? start + 1 : start) - RENDER_WINDOW);
+}
+
+/** After older rows merged above the drawn ones (`drawn`, top first, as drawn before), the window
+ *  revealing RENDER_WINDOW more rows above the first of them still loaded. A merge can take the
+ *  top's key away (#835 review): a work group is keyed by its first thought or step, so older ones
+ *  extending its run rekey it, and a day's mark goes with the earliest prompt of its day (it is
+ *  never the top here). Merged rows keep their order, so the first loaded row among the drawn
+ *  ones is the first drawn one still loaded. Null when none of them is loaded. */
 export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
- const index = new Map(rows.map((row, i) => [row.id, i]));
- for (const row of drawn) {
-  const at = row.kind === "day" ? undefined : index.get(row.id);
-  if (at !== undefined) return windowStarting(rows, at - RENDER_WINDOW);
- }
- return null;
+ const keys = new Set(drawn.flatMap(row => row.kind === "day" ? [] : [row.id]));
+ const at = rows.findIndex(row => row.kind !== "day" && keys.has(row.id));
+ return at < 0 ? null : windowStarting(rows, at - RENDER_WINDOW);
 }
 
 /** Whether the pending question shows as its own card: unless its transcript row is drawn (a row

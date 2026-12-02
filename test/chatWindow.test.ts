@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { drawnStart, FOLLOWED_WINDOW_CAP, pendingCardShown, RENDER_WINDOW, revealedAbove, slidWindow, topAction, windowStarting, type WindowRow } from "../src/chatWindow";
+import { drawnStart, FOLLOWED_WINDOW_CAP, pendingCardShown, RENDER_WINDOW, revealedAbove, revealedFrom, slidWindow, topAction, windowStarting, type WindowRow } from "../src/chatWindow";
 
 // herdrup #672: a chat following an agent for hours kept every row it ever merged on the page.
 // Desktop now draws a window of rows (herdrup ChatView drawWindow / slideWindowToTail).
@@ -35,10 +35,15 @@ test("a day label draws with the row under it and is never the window's top", ()
  expect(drawnStart(all, "e5")).toBe(5);
 });
 
+// #852 review P3: Earlier messages knows the drawn window's start; only a merge looks the drawn
+// rows up among the loaded ones.
 test("Earlier messages reveals one window above the row on top, also after older rows merged above it", () => {
  const all = rows(200);
- expect(drawnStart(all, revealedAbove(all, all.slice(150)))).toBe(150 - RENDER_WINDOW);
- expect(drawnStart(all, revealedAbove(all, all.slice(10)))).toBe(0);
+ expect(drawnStart(all, revealedFrom(all, 150))).toBe(150 - RENDER_WINDOW);
+ expect(drawnStart(all, revealedFrom(all, 10))).toBe(0);
+ // A day's mark on top draws with the row under it (e150): the window reveals above that row.
+ const marked: WindowRow[] = [...rows(150), { kind: "day", id: "day:e150" }, ...rows(50, 150)];
+ expect(drawnStart(marked, revealedFrom(marked, drawnStart(marked, "e150")))).toBe(151 - RENDER_WINDOW);
  // A page of 100 older rows merged above e0.
  const merged = [...rows(100, -100), ...all];
  expect(revealedAbove(merged, all)).toBe(`e${-RENDER_WINDOW}`);
