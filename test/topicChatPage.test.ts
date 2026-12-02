@@ -4,6 +4,7 @@
 // files pasted or dropped as chips, saved prompts and the mic); and a handover between the Inbox
 // and a topic (relay) as both chats draw it; and the chat's up arrow to the owner's previous prompt.
 import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
+import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
@@ -2996,5 +2997,149 @@ test("P2 #845 streamless Enter failure blocks queued subsequent ChatPrompt and s
   await settle();
   expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
   expect(status().text()).toBe("An earlier key send failed. Reconnect before sending again.");
+ });
+});
+
+test("P1 #1 streamed Press Enter failing after terminal stream reconnect withdraws button without poisoning new stream", async () => {
+ const realOpen = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+ try {
+  await withHeldPoll(async () => {
+   await openChatMode(topicPage());
+   const startedStreams: string[] = [];
+   answers["Desk.StartTerminal"] = (_token: unknown, streamID: unknown) => { startedStreams.push(String(streamID)); };
+   answers["Desk.StopTerminal"] = () => undefined;
+   answers["Desk.ResizeTerminal"] = () => undefined;
+   answers["Desk.TerminalHistory"] = () => JSON.stringify({ lines: [], before: "" });
+
+   // Open Terminal once so a real terminal stream (stream1) is mounted and ready, then return to Chat.
+   doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+   await settle();
+   expect(startedStreams).toHaveLength(1);
+   const stream1 = startedStreams[0]!;
+   const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+
+   doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+   await settle();
+
+   const send = (text: string) => {
+    const input = doc.body.all().find(n => n.tagName === "textarea")!;
+    input.value = text;
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+   };
+   const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+   const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+   let rejectEnter!: (err: Error) => void;
+   answers["Desk.TerminalInput"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
+
+   send("prompt needing enter");
+   await settle();
+   const enterBtn = pressBtn()!;
+   expect(enterBtn).toBeDefined();
+
+   // Click Press Enter -> dispatches streamed Desk.TerminalInput on stream1.
+   enterBtn.click();
+   await settle();
+   const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+   expect(inputCalls).toHaveLength(1);
+   expect(inputCalls[0]!.args.slice(1)).toEqual([stream1, "\r"]);
+
+   // Terminal stream reconnects to a replacement stream (stream2) while stream1's Enter write is still in flight.
+   emit("terminal:changed", { token, streamID: stream1, error: "slow reader", reconnect: true });
+   await settle();
+   expect(startedStreams).toHaveLength(2);
+   expect(startedStreams[1]).not.toBe(stream1);
+
+   // Old stream1's Enter RPC rejects -> must withdraw Press Enter (never re-enable it!), show guidance,
+   // and keep the replacement stream healthy (not marked inputFailed).
+   rejectEnter(new Error("stream closed"));
+   await settle();
+   expect(pressBtn()).toBeUndefined();
+   expect(status().text()).toBe("Couldn't confirm Enter — check Terminal before sending again.");
+
+   // Replacement stream is NOT poisoned: a subsequent ChatPrompt dispatches normally.
+   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+   send("follow-up on healthy stream");
+   await settle();
+   expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(2);
+   expect(status().text()).not.toContain("An earlier key send failed");
+  });
+ } finally {
+  Terminal.prototype.open = realOpen;
+ }
+});
+
+test("P1 #2 needsEnter before session rollover downgrades Press Enter to Terminal guidance instead of erasing it", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  await openChatMode(() => topicPage({ session_id: sessionID }));
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  send("needs enter before rollover");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+
+  // Session rolls over while Press Enter is still live -> downgrade in place, never erase footer!
+  sessionID = "s2";
+  await poll();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ });
+});
+
+test("P1 #2 submitted arriving after session rollover shows Accepted by agent footer receipt instead of silence", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  await openChatMode(() => topicPage({ session_id: sessionID }));
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+
+  // Case A: ChatPrompt resolves submitted AFTER session rollover dropped its outbox bubble.
+  let resolveSubmitted!: (v: string) => void;
+  answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveSubmitted = r; });
+  send("submitted across rollover");
+  await settle();
+
+  sessionID = "s2";
+  await poll();
+  resolveSubmitted(JSON.stringify({ delivery: "submitted" }));
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(0);
+  expect(status().text()).toBe("Accepted by agent");
+  expect(status().all().some(n => n.className === "interaction-status-action")).toBe(false);
+
+  // Case B: ChatPrompt resolves submitted BEFORE session rollover removes its unmatched outbox bubble.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+  send("submitted before rollover");
+  await settle();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(1);
+  expect(status().text()).toBe("");
+
+  sessionID = "s3";
+  await poll();
+  expect(doc.body.all().filter(n => n.className === "chat-send-receipt")).toHaveLength(0);
+  expect(status().text()).toBe("Accepted by agent");
  });
 });
