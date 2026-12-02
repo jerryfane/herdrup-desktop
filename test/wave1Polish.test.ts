@@ -213,7 +213,8 @@ test("setPillVisible animates exit before hiding when motion is active and hides
 
 test("placeFloating sets transformOrigin toward its anchor across flip/align positions", () => {
   const menu = doc.createElement("div");
-  menu.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 160, width: 200, height: 160 });
+  // Its layout size: placeFloating reads offsetWidth/Height, not the drawn (entry-scaled) box.
+  Object.assign(menu, { offsetWidth: 200, offsetHeight: 160 });
 
   placeFloating(menu as unknown as HTMLElement, { left: 100, top: 100, right: 160, bottom: 132 }, "bottom", "start", 6);
   expect(menu.style.transformOrigin).toBe("top left");

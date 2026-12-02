@@ -50,19 +50,23 @@ export class AccountSettings {
     if (token) void this.refresh();
   }
   closeDialogs() { this.menu = null; this.modal?.close(); }
-  private dialog(title: string) {
-    this.closeDialogs(); const modal = el("dialog", "settings-sheet");
-    const header = el("header", "settings-sheet-header"); header.append(el("h2", "", title), button("Close", () => modal.close()));
-    modal.append(header); document.body.append(modal); this.modal = modal;
+  /** Puts modal in the page as the one open dialog, closing the one before: closeDialogs and a
+   *  scope change close it, and it leaves the page once closed. */
+  private track(modal: HTMLDialogElement) {
+    this.closeDialogs(); document.body.append(modal); this.modal = modal;
     modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true });
+  }
+  private dialog(title: string) {
+    const modal = el("dialog", "settings-sheet");
+    const header = el("header", "settings-sheet-header"); header.append(el("h2", "", title), button("Close", () => modal.close()));
+    modal.append(header); this.track(modal);
     return modal;
   }
   /** A dialog in the one overlay shell (overlay.ts): title, X, body, footer, in a form whose submit
-   *  the caller handles. Tracked like dialog(), so a scope change closes it. */
+   *  the caller handles. */
   private shell(title: string) {
-    this.closeDialogs(); const shell = dialogShell({ kind: "dialog", title, form: true, cls: "settings-account-dialog" }), modal = shell.dialog;
-    document.body.append(modal); this.modal = modal;
-    modal.addEventListener("close", () => { if (this.modal === modal) this.modal = null; modal.remove(); }, { once: true });
+    const shell = dialogShell({ kind: "dialog", title, form: true, cls: "settings-account-dialog" });
+    this.track(shell.dialog);
     return shell;
   }
   private async refresh() {
@@ -166,8 +170,8 @@ export class AccountSettings {
     const token = this.token, shell = this.shell("Add account"), modal = shell.dialog, form = shell.form!;
     const kind = el("select");
     for (const [value, name] of Object.entries(KINDS)) { const option = el("option", "", name); option.value = value; kind.append(option); }
-    const kindField = formField("Kind", kind);
-    kind.replaceWith(selectPicker(kind, this.glyph("chevron.up.chevron.down", 13, "medium"), "settings-account-kind"));
+    // The select is only the value model; the field labels the picker's button drawn for it.
+    const kindField = formField("Kind", selectPicker(kind, this.glyph("chevron.up.chevron.down", 13, "medium"), "settings-account-kind"));
     const label = el("input"); label.placeholder = "Claude · work"; label.required = true;
     const labelField = formField("Label", label, "You can log in to it next, or later from Accounts.");
     label.oninput = () => labelField.invalid(null);
@@ -201,8 +205,10 @@ export class AccountSettings {
     // Progress (getting a link, signing in, signed in) as a dim note; a refused code or a failed call as the field's red-dot error line.
     const note = el("p", "dialog-note"); note.setAttribute("aria-live", "polite");
     const say = (message: string, problem = false) => { codeField.invalid(problem ? message : null); note.textContent = problem ? "" : message; note.hidden = problem || !message; };
+    // The setup-token question goes with this login: whatever closes the login (a scope change, signing in) closes it too.
+    const asking = new AbortController();
     const setup = footerButton("Use a setup token…", "ghost", () => {
-      void confirmAlert("Log in with a setup token?", SETUP_WARNING, "Use setup token", { cancel: "Back", trigger: setup }).then(chosen => { if (chosen) void start(true); });
+      void confirmAlert("Log in with a setup token?", SETUP_WARNING, "Use setup token", { cancel: "Back", trigger: setup, signal: asking.signal }).then(chosen => { if (chosen) void start(true); });
     });
     setup.classList.add("settings-account-footer-start");
     const submit = footerButton("Sign in", "primary"); submit.type = "submit"; submit.disabled = true;
@@ -240,7 +246,7 @@ export class AccountSettings {
         .catch(error => { if (valid() && at === serial) say(errorText(error), true); })
         .finally(() => { sending = false; if (valid() && at === serial && current) { submit.disabled = current.phase === "submitting" || current.phase === "signedIn"; void poll(at); } });
     };
-    modal.addEventListener("close", () => { closed = true; serial++; window.clearTimeout(timer); code.value = ""; void Desk.closeAccountLogin(token, loginID).catch(() => undefined); }, { once: true });
+    modal.addEventListener("close", () => { closed = true; asking.abort(); serial++; window.clearTimeout(timer); code.value = ""; void Desk.closeAccountLogin(token, loginID).catch(() => undefined); }, { once: true });
     shell.show({ initial: code }); void start(false);
   }
   private guide() {

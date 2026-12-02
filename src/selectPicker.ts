@@ -36,7 +36,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
  const enabled = () => [...select.options].filter((option) => !option.disabled);
 
  const id = `ui-listbox-${++listID}`;
- let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null } | null = null;
+ let list: { element: HTMLElement; items: HTMLElement[]; options: Map<HTMLElement, HTMLOptionElement>; highlighted: HTMLElement | null; modal: Element | null } | null = null;
  const typing = { typed: "", typedAt: 0 };
  const resetTyping = () => { typing.typed = ""; typing.typedAt = 0; };
  const highlight = (item: HTMLElement) => {
@@ -73,9 +73,14 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
    options.set(item, option);
    element.append(item);
   });
-  list = { element, items, options, highlighted: null };
-  document.body.append(element);
+  // In the open modal dialog holding the button, so the list is in its top layer: in the page
+  // behind it the list would be inert under the dialog, out of the pointer's reach. It closes with
+  // the dialog. placeFloating's viewport coordinates hold there: the dialog is fixed, untransformed.
+  const modal = trigger.closest("dialog[open]");
+  list = { element, items, options, highlighted: null, modal };
+  (modal ?? document.body).append(element);
   placeFloating(element, trigger.getBoundingClientRect(), "bottom", "end", tokenPx("--space-stack-small", 6));
+  modal?.addEventListener("close", close);
   trigger.setAttribute("aria-expanded", "true"); trigger.setAttribute("aria-controls", id);
   addEventListener("keydown", keys, true); addEventListener("pointerdown", dismiss, true); addEventListener("blur", blur);
   const first = selected && items.includes(selected) ? selected : items[0];
@@ -85,6 +90,7 @@ export function selectPicker(select: HTMLSelectElement, caret: Node, className: 
   if (!list) return;
   resetTyping();
   removeEventListener("keydown", keys, true); removeEventListener("pointerdown", dismiss, true); removeEventListener("blur", blur);
+  list.modal?.removeEventListener("close", close);
   const active = document.activeElement;
   const refocus = !active || active === document.body || list.element.contains(active);
   list.element.remove(); list = null;

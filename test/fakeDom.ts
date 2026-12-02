@@ -47,8 +47,8 @@ export class FakeDocument extends EventTarget {
 
 /** The DOM the page code uses, behaving as a browser's does where that code depends on it: events
  *  reach listeners and on* handlers; click() does nothing on a disabled or hidden control and ticks
- *  a radio (unticking the rest of its group) or checkbox, and a click on a label activates its
- *  control (for/id, or the one inside it);
+ *  a radio (unticking the rest of its group) or checkbox, a click on a label activates its
+ *  control (for/id, or the one inside it), and a click on a submit button submits its form;
  *  focus() needs an enabled element in the document; showModal() needs a dialog in the document
  *  that isn't open, and moves the focus into it (the dialog itself here: its focusing steps' last
  *  resort); close() fires "close". Text appended to an element adds to its textContent;
@@ -62,6 +62,7 @@ export class FakeElement extends Listened {
  clientWidth = 0; clientHeight = 0; offsetWidth = 0; offsetHeight = 0; scrollHeight = 0; scrollTop = 0;
  inserted = 0;
  onclick: ((e: Event) => void) | null = null; onchange: ((e: Event) => void) | null = null; oninput: ((e: Event) => void) | null = null;
+ onsubmit: ((e: Event) => void) | null = null;
  parent: FakeElement | null = null;
  readonly children: FakeElement[] = [];
  readonly attributes = new Map<string, string>();
@@ -132,12 +133,20 @@ export class FakeElement extends Listened {
   return this.all().find(n => n !== this && (!tag || n.tagName === tag) && wanted.every(c => n.className.split(" ").includes(c))) ?? null;
  }
  querySelectorAll(tag: string) { return this.all().filter(n => n !== this && n.tagName === tag); }
+ /** The nearest of it and what holds it with a tag, open when the selector asks ("form",
+  *  "dialog[open]"); null for any other selector. */
+ closest(selector: string): FakeElement | null {
+  const m = /^([a-z0-9]+)(\[open\])?$/i.exec(selector);
+  if (!m) return null;
+  for (let n: FakeElement | null = this; n; n = n.parent) if (n.tagName === m[1] && (!m[2] || n.open)) return n;
+  return null;
+ }
  /** Drawn: neither it nor anything it sits in is hidden. */
  shown(): boolean { return !this.hidden && (this.parent?.shown() ?? true); }
  connected(): boolean { return this === this.ownerDocument.body || (this.parent?.connected() ?? false); }
  override dispatchEvent(e: Event): boolean {
   const ok = super.dispatchEvent(e);
-  ({ click: this.onclick, change: this.onchange, input: this.oninput } as Record<string, ((e: Event) => void) | null>)[e.type]?.call(this, e);
+  ({ click: this.onclick, change: this.onchange, input: this.oninput, submit: this.onsubmit } as Record<string, ((e: Event) => void) | null>)[e.type]?.call(this, e);
   if (e.type === "pointerup" || e.type === "pointercancel") this.holding.delete((e as PointerEvent).pointerId);
   return ok;
  }
@@ -149,6 +158,7 @@ export class FakeElement extends Listened {
   this.dispatchEvent(new Event("click"));
   if (ticks) this.dispatchEvent(new Event("change"));
   if (this.tagName === "label") this.control()?.click();
+  if (this.tagName === "button" && this.type === "submit") this.closest("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
  }
  /** A label's control: the element in the document whose id is its for, else the input inside it. */
  control(): FakeElement | undefined {
