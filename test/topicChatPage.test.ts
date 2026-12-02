@@ -887,8 +887,8 @@ test("an older page that rekeys and closes the open work group the reader is in 
 // #892 review P1: a live after page without `resent` that may replay unloaded history makes the
 // chat read its newest page again, which both extends and rekeys the work group (k2 -> k1) at the
 // front and appends replies after it. The old group was the only row the place noted (one row
-// from the end): counting from the end would bring the last new reply to the view's top. Rows
-// arrived after the group, so the count tells nothing; the rows' end keeps its distance instead.
+// from the end): counting from the end would bring the last new reply to the view's top. The
+// group whose run holds the old key (k1's) comes to the view's top instead.
 test("a live reread that rekeys the work group and appends replies does not anchor to the last reply", async () => {
  const session = "s892-reread", thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
  let newest = [thought("k2", NOON - 5_000)];
@@ -908,17 +908,16 @@ test("a live reread that rekeys the work group and appends replies does not anch
    newest = [thought("k1", NOON - 9_000), thought("k2", NOON - 5_000), reply("r1", "one"), reply("r2", "two")];
    await poll();
    // Not r2 at the top (the offset stopped at the chat's end, 700, group 700 px above the view):
-   // the rows' end keeps its distance. These fake rows report no end (chatContentEnd 0 before and
-   // after), so the offset stays; the geometry is checked in Chromium and WebKit (open-anchor.mjs).
-   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 24, -24]);
+   // the rekeyed group k1, which holds k2, at the view's top.
+   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 0, 0]);
   } finally { undo(); page.closeInteraction(); }
  });
 });
 
 // #900 review P1: the group read was last. The newest page read again extends and rekeys it (k2 ->
 // k1) and appends its reply and a new prompt whose own work group (k3) is now last. The group's
-// count from the end (1) would bring k3 to the view's top; entries were appended, so the count is
-// not used and the rows' end keeps its distance (no end on these fake rows: the offset stays).
+// count from the end (1) would bring k3 to the view's top; k3's run does not hold the old key k2,
+// k1's does: k1 comes to the view's top.
 test("a live reread that appends a new turn with its own work group does not anchor to the new group", async () => {
  const session = "s900-reread", thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
  let newest = [thought("k2", NOON - 5_000)];
@@ -937,9 +936,54 @@ test("a live reread that appends a new turn with its own work group does not anc
    expect(y("k2")).toBe(-24);
    newest = [thought("k1", NOON - 9_000), thought("k2", NOON - 5_000), reply("r1", "one"), ownerPrompt("u2", "next", { ts_ms: NOON - 1_000 }), thought("k3", NOON - 900)];
    await poll();
-   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 24, -24]);
+   expect([inboxTranscript().children.some(n => n.dataset.id === "k2"), chatScrollTop(), y("k1")]).toEqual([false, 0, 0]);
   } finally { undo(); page.closeInteraction(); }
  });
+});
+
+/** #901 review P1: a work-only newest page (k2, k3), its Thought opened and the reader 24 px into
+ *  it. A live after page that may replay unloaded history makes the chat read its newest page
+ *  again: ten older rows and k1 before k2 (rekeying the group k2 -> k1 and closing it), then
+ *  `appended`. Whether k2 is still drawn, whether k1 is open, and k1's top. */
+async function rereadOpenGroup(session: string, appended: Record<string, unknown>[]): Promise<unknown[]> {
+ const thought = (id: string, ts_ms: number) => ({ kind: "thinking", id, ts_ms, text: `Weighing ${id}.` });
+ let newest: Record<string, unknown>[] = [thought("k2", NOON - 5_000), thought("k3", NOON - 4_900)];
+ emit("state:changed", { phase: "idle" });
+ let shown: unknown[] = [];
+ await withHeldPoll(async poll => {
+  await openPage("chat", topicPage(), async (_token: unknown, after: unknown, before: unknown) => {
+   if (before === "b1") return new Promise<string>(() => {});
+   if (after === "a1") return topicPage({ session_id: session, after: "a2", entries: [ownerPrompt("g0", "replayed", { origin: "other", ts_ms: NOON - 60_000 })] });
+   return topicPage({ session_id: session, before: "b1", entries: newest });
+  }, { topicSessions: [] }, { "Desk.TopicsAvailable": () => false });
+  // A work group 2000 px high while a disclosure in it is open, else 100; a day's mark 40; every
+  // other keyed row 300.
+  const open = (node: FakeElement) => node.querySelectorAll("details").some(d => d.open);
+  const { scroll, row, y, undo } = layOutColumn(node => !node.dataset.id ? 0 : node.className.includes("chat-work") ? (open(node) ? 2000 : 100) : node.className.includes("chat-day") ? 40 : 300);
+  try {
+   resized(scroll);
+   row("k2").querySelectorAll("details")[0]!.open = true; resized(row("k2"));
+   scroll.scrollTop = 24; scroll.onscroll!(new Event("scroll"));
+   expect(y("k2")).toBe(-24);
+   const talk = Array.from({ length: 10 }, (_, i) => i % 2 ? { ...reply(`o${i}`, "ok"), ts_ms: NOON - 20_000 + i * 100 } : ownerPrompt(`o${i}`, `ask ${i}`, { ts_ms: NOON - 20_000 + i * 100 }));
+   newest = [...talk, thought("k1", NOON - 9_000), ...newest, ...appended];
+   await poll();
+   shown = [inboxTranscript().children.some(n => n.dataset.id === "k2"), open(row("k1")), y("k1")];
+  } finally { undo(); page.closeInteraction(); }
+ });
+ return shown;
+}
+
+// #901 review P1: the reread also appends a thought to the same run. The raw tail changed, yet the
+// group drawn now (k1) still holds the old key k2: it comes to the view's top as far as the rows
+// reach (the closed group, 100 px, last at the view's bottom), not screens above it.
+test("a reread that rekeys the open work group and extends its run keeps the group in view", async () => {
+ expect(await rereadOpenGroup("s901-same-run", [{ kind: "thinking", id: "k4", ts_ms: NOON - 4_800, text: "Weighing k4." }])).toEqual([false, false, 500]);
+});
+
+// #901 review P1: the reread also appends a successful turn_end marker, which draws no row.
+test("a reread that rekeys the open work group and appends a done turn end keeps the group in view", async () => {
+ expect(await rereadOpenGroup("s901-turn-end", [{ kind: "turn_end", id: "e1", ts_ms: NOON - 4_800, status: "done" }])).toEqual([false, false, 500]);
 });
 
 // #852 review P1: a page of another session (a rollover) replaces the transcript. None of the old
