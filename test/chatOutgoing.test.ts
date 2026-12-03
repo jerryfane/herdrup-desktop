@@ -79,3 +79,16 @@ test("while the agent is actively working, an unmatched follow-up keeps Accepted
  expect(ids(reconcileOutgoing(duringWork, new Set(), [user("u10", "follow-up")], 95_000, { working: true, onMatched: id => matched.push(id) }))).toEqual(["pending"]);
  expect(matched).toEqual(["follow-up"]);
 });
+
+test("reconcileOutgoing reports remaining ambiguous same-text send ids to onMatched for #1049 P1 #2", () => {
+ const events: { id: string; ambiguous: readonly string[] }[] = [];
+ const first = sent("line1\nline2", { id: "s1", state: "unconfirmed" });
+ const second = sent("line1\r\nline2", { id: "s2", state: "unconfirmed" });
+ const other = sent("different", { id: "s3", state: "unconfirmed" });
+ const guestSame = sent("line1\nline2", { id: "s4", guest: "nike", state: "unconfirmed" });
+ const left = reconcileOutgoing([first, second, other, guestSame], new Set(), [user("u1", "line1\nline2")], 1_000, {
+  onMatched: (id, ambiguous) => events.push({ id, ambiguous }),
+ });
+ expect(ids(left)).toEqual(["s2", "s3", "s4"]);
+ expect(events).toEqual([{ id: "s1", ambiguous: ["s2"] }]);
+});

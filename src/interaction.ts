@@ -22,7 +22,7 @@ import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
-import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
+import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, normalizeOutgoingText, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
@@ -340,9 +340,13 @@ const PROMPT_PAGES = 10;
  *  reconnects stay unambiguous. */
 interface PaneSendRecord {
  id: string;
+ text: string;
+ hasFiles: boolean;
+ guest: string;
  tracking: "outbox" | "matched" | "detached";
  receipt: "pending" | "needsEnter" | "unconfirmed" | "submitted";
  enterState: "none" | "sending" | "sent";
+ recoveryInvalidated: boolean;
  note: string;
 }
 class Detail {
@@ -411,6 +415,9 @@ class Detail {
  latestPaneSend: PaneSendRecord | null = null;
  /** Live outbox-tracked pane sends keyed by outgoing entry ID. */
  paneSends = new Map<string, PaneSendRecord>();
+ /** True after herdr expires the transcript cursor until a live newest-page reload succeeds and
+  *  re-establishes a verified session boundary for inline Press Enter recovery. */
+ private recoveryBaselineExpired = false;
  body = el("div", "interaction-body");
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
@@ -696,9 +703,18 @@ class Detail {
  private canPressEnter(): boolean {
   return this.terminalTyping && !this.inputFailed && !this.guestPaused;
  }
+ /** Disarms inline Press Enter recovery synchronously when the held transcript cursor expires
+  *  so CR is never dispatched before a replacement newest-page reload confirms the session. */
+ private invalidateRecoveryBaseline() {
+  this.recoveryBaselineExpired = true;
+  for (const rec of this.paneSends.values()) rec.recoveryInvalidated = true;
+  if (this.statusSend) this.statusSend.recoveryInvalidated = true;
+  if (this.latestPaneSend) this.latestPaneSend.recoveryInvalidated = true;
+  this.renderStatus();
+ }
  /** Whether `send` is still the active, outbox-tracked, unmatched pane send that owns Press Enter. */
  private isActiveEnterTarget(send: PaneSendRecord): boolean {
-  if (send.tracking !== "outbox" || send.enterState !== "none") return false;
+  if (send.tracking !== "outbox" || send.enterState !== "none" || send.recoveryInvalidated) return false;
   if (this.statusSend !== send) return false;
   if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
   return this.outgoing.some(o => o.id === send.id);
@@ -741,7 +757,7 @@ class Detail {
       text = "Sending Enter…";
      } else if (send.enterState === "sent") {
       text = "";
-     } else if (this.canPressEnter() && this.mode === "chat" && !this.plainTerminal) {
+     } else if (this.isActiveEnterTarget(send) && this.canPressEnter() && this.mode === "chat" && !this.plainTerminal) {
       text = send.note || "Waiting for Enter in terminal";
       enterSend = send;
      } else {
@@ -1698,7 +1714,7 @@ class Detail {
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
- dispose() { this.disposed = true; this.paneSends.clear(); this.statusText = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
+ dispose() { this.disposed = true; this.paneSends.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface { return this.mode === "terminal" ? "terminal" : "chat"; }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
@@ -2273,6 +2289,9 @@ class Detail {
     const read: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, after, "", "", after ? this.oldestCursor ?? "" : ""));
     return stale() ? null : read;
    }, () => {
+    if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch) return false;
+    // Disarm Press Enter synchronously BEFORE awaiting the replacement newest-page read.
+    if (this.chatLandedPoll < poll) this.invalidateRecoveryBaseline();
     // A poll Refresh or a later poll superseded reads nothing more.
     if (stale()) return false;
     this.setPaging(this.oldestCursor, true); this.newestPoll = poll;
@@ -2284,6 +2303,7 @@ class Detail {
    // entries can be the send.
    const held = new Set(this.entries.map(entry => entry.id));
    if (live.reset) {
+    this.recoveryBaselineExpired = false;
     if (this.chat && this.chat.session_id !== page.session_id) {
      // A session rollover detaches old-session outbox tracking without marking any send matched in
      // transcript or erasing its footer receipt: `renderStatus()` downgrades any live Press Enter
@@ -2335,11 +2355,22 @@ class Detail {
    const working = this.agentWorking();
    this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), {
     working,
-    onMatched: id => {
+    onMatched: (id, ambiguousIds) => {
      const rec = this.paneSends.get(id);
      if (rec) {
       rec.tracking = "matched";
       this.paneSends.delete(id);
+     }
+     for (const ambiguousID of ambiguousIds) {
+      const other = this.paneSends.get(ambiguousID);
+      if (other) other.recoveryInvalidated = true;
+     }
+     if (rec) {
+      for (const other of this.paneSends.values()) {
+       if (other.guest === rec.guest && other.hasFiles === rec.hasFiles && other.text === rec.text) {
+        other.recoveryInvalidated = true;
+       }
+      }
      }
     },
    });
@@ -2360,6 +2391,7 @@ class Detail {
    if (this === current) shownChatListener();
   } catch(e) {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
+    if (cursorExpired(e)) this.invalidateRecoveryBaseline();
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
     this.renderStatus();
@@ -2496,6 +2528,7 @@ class Detail {
   *  from its newest page: "restarting". */
  private olderPageInvalid(generation: number): "restarting" {
   const owed = this.newestOwed;
+  this.invalidateRecoveryBaseline();
   this.olderLoad = "idle"; this.setPaging(this.oldestCursor, true);
   if (!owed) void this.refreshChat(generation);
   return "restarting";
@@ -3470,11 +3503,24 @@ class Detail {
   const outgoing: Outgoing | null = topic || (this.mode === "chat" && !this.plainTerminal && this.chat)
    ? { id: `outgoing:${++this.outgoingCount}`, text: text.trim(), files: this.attachments.map(a => ({ name: a.name, isImage: a.isImage })), guest: this.view?.guest ? this.view.guestSelf ?? "" : "", state: "sending", until: Date.now() + CHAT_SEND_FOLLOW_MS } : null;
   const staged = outgoing && topic ? topic.stage(outgoing) : null;
+  let sameTextConflict = false;
+  if (outgoing && !staged) {
+   for (const existing of this.outgoing) {
+    if (!outgoingTextMatches(existing, outgoing)) continue;
+    sameTextConflict = true;
+    const existingRecord = this.paneSends.get(existing.id);
+    if (existingRecord) existingRecord.recoveryInvalidated = true;
+   }
+  }
   const record: PaneSendRecord = {
    id: outgoing?.id ?? `send:${++this.outgoingCount}`,
+   text: normalizeOutgoingText(outgoing ? outgoing.text : text),
+   hasFiles: outgoing ? outgoing.files.length > 0 : this.attachments.length > 0,
+   guest: outgoing ? outgoing.guest : (this.view?.guest ? this.view.guestSelf ?? "" : ""),
    tracking: outgoing !== null && !staged ? "outbox" : "detached",
    receipt: "pending",
    enterState: "none",
+   recoveryInvalidated: this.recoveryBaselineExpired || sameTextConflict,
    note: "",
   };
   if (!topic) {

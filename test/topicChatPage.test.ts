@@ -3807,3 +3807,125 @@ test("P1 #2 relay reconnect backoff and recovery never erases Press Enter or rol
   win.setTimeout = realTimeout;
  }
 });
+
+test("P1 #1 1049: cursor_expired disarms Press Enter synchronously before newest-page reload returns and keeps late needsEnter disarmed until reload succeeds", async () => {
+ await withHeldPoll(async poll => {
+  let expireAfter = false;
+  let newestReload: PromiseWithResolvers<string> | null = null;
+  const session = "s-1049-cursor-a";
+  await openChatMode((_token: unknown, after: unknown) => {
+   if (expireAfter && after) return Promise.reject(new Error(EXPIRED));
+   if (newestReload && !after) return newestReload.promise;
+   return topicPage({ session_id: session, after: "a1" });
+  });
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  // Send #1 arms Press Enter in session A.
+  send("prompt before expiry");
+  await settle();
+  const armedBtn = pressBtn()!;
+  expect(armedBtn).toBeDefined();
+
+  // Next poll hits cursor_expired and holds the replacement newest-page read in flight.
+  expireAfter = true;
+  newestReload = Promise.withResolvers<string>();
+  await poll();
+
+  // Press Enter MUST disarm synchronously BEFORE the replacement newest-page read resolves.
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  armedBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // A new send staged while the replacement newest-page read is still in flight stays disarmed too.
+  send("late prompt while reload pending");
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+
+  // If the replacement newest-page read fails, recoveryBaselineExpired stays set.
+  newestReload.reject(new Error("herdr: unavailable: reconnecting"));
+  newestReload = null;
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+
+  // A send staged after the failed reload also inherits recoveryInvalidated.
+  send("prompt after failed reload");
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+
+  // Once a live newest-page reload finally succeeds (even in the same session), previously
+  // invalidated sends stay disarmed, while a fresh send staged afterwards can arm Press Enter.
+  expireAfter = false;
+  await poll();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+
+  send("fresh prompt after verified reload");
+  await settle();
+  const freshBtn = pressBtn()!;
+  expect(freshBtn).toBeDefined();
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ });
+});
+
+test("P1 #2 1049: identical-text unresolved sends never arm Press Enter before or after a single echo arrives in Chat", async () => {
+ await withHeldPoll(async poll => {
+  let entries: Record<string, unknown>[] = [];
+  await openChatMode(() => topicPage({ session_id: "s-1049-dup", entries }));
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  // Send #1 stays unconfirmed in outgoing.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" });
+  answers["Desk.TerminalInput"] = () => undefined;
+  send("run tests");
+  await settle();
+
+  // Send #2 has the exact same normalized text and receives needsEnter -> must NOT arm Press Enter!
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  send("  run tests  ");
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+
+  // A single echo arrives in Chat (e.g. Send #2 submitted from Terminal; FIFO reconciles Send #1).
+  // Send #2 must STILL have zero armed Press Enter buttons and direct the user to Terminal.
+  entries = [{ kind: "user", id: "u-dup-1", ts_ms: Date.now(), text: "run tests", author: "owner" }];
+  await poll();
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // Once the second echo lands too, Send #2 clears, and a later unambiguous send can arm Press Enter.
+  entries = [...entries, { kind: "user", id: "u-dup-2", ts_ms: Date.now() + 1, text: "run tests", author: "owner" }];
+  await poll();
+  expect(status().text()).toBe("");
+  expect(pressBtn()).toBeUndefined();
+
+  send("run tests");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+ });
+});
