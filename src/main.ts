@@ -485,8 +485,15 @@ function linkControls(nodes: HTMLElement[]) {
   });
 }
 
-// The roster's rows take arrow keys (listNav.ts): one row in the Tab order.
-const rosterNav = rovingList(rowsEl, ".row[role=button], .disclosure");
+// The roster's rows take arrow keys (listNav.ts): one row in the Tab order. With no row left,
+// a focus the roster owes goes to the search field while it shows.
+const rosterNav = rovingList(rowsEl, ".row[role=button], .disclosure", () => searchField.hidden ? null : searchInput);
+/** A dialog opened from a pane's row gives the focus back by pane ID (terminals.ts Manage
+ *  terminal): the roster gives it to that pane's row once it is drawn, at the commit of the
+ *  redraw that wins when one is on its way; the row gone, to the Tab stop (listNav.ts owe). */
+function focusPane(paneID: string) {
+  rosterNav.owe(() => rowsEl.querySelector<HTMLElement>(`.row[data-id="${CSS.escape(paneID)}"]`), committedGeneration === rowsGeneration);
+}
 
 async function archivedCard(r: Row): Promise<HTMLElement> {
   const c = el("div", "archived");
@@ -562,7 +569,7 @@ async function renderRows() {
       }
     }
     try {
-      const terminals = await terminalRows(scope, query, symbol, renderRows);
+      const terminals = await terminalRows(scope, query, symbol, renderRows, focusPane);
       if (terminals) prepared.push({ kind: "node", node: terminals });
     } catch (error) {
       prepared.push({ kind: "node", node: el("p", "empty-line t-empty", `Saved terminals: ${errorText(error)}`) });
@@ -606,8 +613,10 @@ async function renderRows() {
     applyFlip(rowsEl.querySelectorAll<HTMLElement>(".row[data-id]:not(.folder)"), beforeTops, (n) => n.dataset.id);
   }
   const refocus = focused ? rowsEl.querySelector<HTMLElement>(focused) : null;
-  rosterNav.settle(refocus);
   refocus?.focus({ preventScroll: true });
+  // This redraw won: what it drew is the roster, and settle gives the focus the roster owes.
+  committedGeneration = generation;
+  rosterNav.settle(refocus);
   applyFolderMotion();
   turnDisclosure();
   renderSessionPills();
@@ -620,6 +629,8 @@ async function renderRows() {
   revealPendingAgent();
 }
 let rowsGeneration = 0;
+/** The generation of the last redraw that committed (focusPane: is the roster drawn). */
+let committedGeneration = 0;
 let drawn = false;
 
 // A folder's picture shows its first members' avatars without the status
