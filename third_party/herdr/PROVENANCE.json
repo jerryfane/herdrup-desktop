@@ -1,8 +1,8 @@
 {
   "repo": "jerryfane/herdr",
-  "commit": "6b6982b1e0fb2aaec9192c2a1fcf49f368948470",
+  "commit": "7f67dfc288e2c24f41b3987c30314af5e1efa324",
   "path": "docs/next/api/herdr-api.schema.json",
-  "sha256": "596eba54b154a42def3c59c9113b3e9887a55ab0841ecbbc6a0589a5eea28431",
+  "sha256": "4bc0a37dbe9118cdeec3f7a74accde3aa6ce6433dff4f5187ef43bcfa82c73a2",
   "protocol": 22,
   "schema_version": 1
 }

@@ -11,10 +11,11 @@ import (
 )
 
 // The origin-updates contract (owner 2026-12-03): an after page's
-// origin_updates, which the pinned schema leaves out, reach the chat
+// origin_updates (herdrapi.TranscriptOriginUpdate) reach the chat
 // (interactionModel.ts applyOriginUpdates) through ChatTranscript and
-// TopicTranscript as herdr sent them, null included; a page without them
-// comes back without the field.
+// TopicTranscript; a null origin (no mark) comes back without the field,
+// which the chat reads as null, and a page without them comes back without
+// origin_updates.
 func TestTranscriptCarriesOriginUpdates(t *testing.T) {
 	const updates = `[{"id":"u1","origin":"mine"},{"id":"u2","origin":"other"},{"id":"u3","origin":null}]`
 	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
@@ -43,7 +44,7 @@ func TestTranscriptCarriesOriginUpdates(t *testing.T) {
 	}
 	ctx := context.Background()
 	var want any
-	if err := json.Unmarshal([]byte(updates), &want); err != nil {
+	if err := json.Unmarshal([]byte(`[{"id":"u1","origin":"mine"},{"id":"u2","origin":"other"},{"id":"u3"}]`), &want); err != nil {
 		t.Fatal(err)
 	}
 	for name, read := range map[string]func() (string, error){

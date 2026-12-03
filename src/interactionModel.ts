@@ -43,9 +43,10 @@ export interface TranscriptPage {
   *  it on a later page of the same session (#555): sameHandovers. */
  relay_entries?: boolean;
 }
-/** One origin change herdr sends by id (TranscriptPage.origin_updates): null is no mark, read as
- *  an unmarked turn is (ownerOriginMayBe). */
-export interface OriginUpdate { id: string; origin: string | null }
+/** One origin change herdr sends by id (TranscriptPage.origin_updates): null or absent (the app
+ *  drops a null origin when it passes the page on) is no mark, read as an unmarked turn is
+ *  (ownerOriginMayBe). */
+export interface OriginUpdate { id: string; origin?: string | null }
 /** The held entries with each origin update applied by id: a value sets the entry's `origin`,
  *  null clears it, and an id the chat does not hold is ignored (history not loaded, which an older
  *  page brings current). Only a changed entry becomes a new object, so only its row's signature
