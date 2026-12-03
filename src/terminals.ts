@@ -93,7 +93,7 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
   function ask(action: TerminalAction) {
     const copy = confirmCopy(action, terminal.label, where);
     cTitle.textContent = copy.title; cText.textContent = copy.message; go.textContent = copy.go;
-    go.onclick = () => { void perform(() => action === "close" ? Desk.closeTerminal(target) : Desk.forgetTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; }); };
+    go.onclick = () => { void perform(() => action === "close" ? Desk.closeTerminal(target) : Desk.forgetTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; cancel.focus(); }); };
     step = "confirm"; status.hidden = true; form.hidden = true; x.hidden = true; confirm.hidden = false;
     dialog.setAttribute("role", "alertdialog"); labelled(cTitle, cText);
     cancel.focus();
@@ -103,18 +103,20 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
     dialog.removeAttribute("role"); labelled(shell.title, shell.description);
     asks[0]!.focus();
   }
+  const working = (on: boolean) => {
+    busy = on; input.disabled = on;
+    dialog.querySelectorAll("button").forEach(node => { node.disabled = on; });
+  };
+  // A refused change gives the controls back before it is reported, so the report can put the
+  // focus in them (a disabled control can't take it): Name for a rename, Cancel for a confirm.
   async function perform(work: () => Promise<void>, nextLabel: string | null, report: (error: unknown) => void) {
     if (busy || disposed) return;
-    busy = true; input.disabled = true;
-    dialog.querySelectorAll("button").forEach(node => { node.disabled = true; });
+    working(true);
     try {
       await work(); if (disposed) return;
       savedTerminalChanged(target, nextLabel);
       await changed(); if (!disposed) dialog.close();
-    } catch (error) { if (!disposed) report(error); }
-    finally {
-      busy = false; if (!disposed) { input.disabled = false; dialog.querySelectorAll("button").forEach(node => { node.disabled = false; }); }
-    }
+    } catch (error) { if (!disposed) { working(false); report(error); } }
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
@@ -130,10 +132,17 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
     if (next === "close") return;
     event.preventDefault(); if (next === "back") back();
   });
-  // A change on its way finishes in the dialog: the scrim does not close it then.
-  dialog.addEventListener("click", event => { if (busy) event.stopImmediatePropagation(); }, { capture: true });
-  dialog.addEventListener("close", () => { disposed = true; if (active === owner) active = null; dialog.remove(); }, { once: true });
-  const row = document.querySelector<HTMLElement>(`.saved-terminal-row[data-id="${CSS.escape(target.paneID)}"]`);
-  shell.show({ initial: offer.rename ? input : asks[0], trigger: row });
+  const rowOf = () => document.querySelector<HTMLElement>(`.saved-terminal-row[data-id="${CSS.escape(target.paneID)}"]`);
+  const row = rowOf();
+  dialog.addEventListener("close", () => {
+    disposed = true; if (active === owner) active = null; dialog.remove();
+    // A change redraws the roster, which replaces the row this opened from (the shell gives the
+    // focus back to it only while it is still there): the row drawn for this terminal takes it,
+    // or once Close or Forget removed it, the roster's Tab stop (listNav.ts settle).
+    if (!row?.isConnected) (rowOf() ?? document.getElementById("rows")?.querySelector<HTMLElement>('.row[tabindex="0"]'))?.focus();
+  }, { once: true });
+  // The scrim closes the form, never the confirm (an alert dialog asks for an explicit choice)
+  // nor a change on its way, which finishes in the dialog.
+  shell.show({ initial: offer.rename ? input : asks[0], trigger: row, dismissible: () => step === "form" && !busy });
   if (offer.rename) input.select();
 }

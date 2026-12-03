@@ -66,6 +66,7 @@ export class FakeDocument extends Listened {
  /** A text node: an element of tag "#text" holding the text. */
  createTextNode(text: string) { const node = new FakeElement("#text", this); node.textContent = text; return node; }
  getElementById(id: string) { return this.body.all().find(n => n.id === id) ?? null; }
+ querySelector(selector: string) { return this.body.matches(selector) ? this.body : this.body.querySelector(selector); }
  /** The element under a point: the one a test points at (a file dropped there, say). */
  pointed: FakeElement | null = null;
  elementFromPoint(_x: number, _y: number) { return this.pointed; }
@@ -89,6 +90,8 @@ export class FakeElement extends Listened {
  innerHTML = ""; title = ""; src = ""; alt = ""; href = ""; target = ""; rel = ""; readOnly = false; placeholder = ""; rows = 0;
  clientWidth = 0; clientHeight = 0; offsetWidth = 0; offsetHeight = 0; scrollHeight = 0; scrollTop = 0;
  inserted = 0;
+ /** Set by the page where it gives an element a tab stop (none by default). */
+ tabIndex?: number;
  onclick: ((e: Event) => void) | null = null; onchange: ((e: Event) => void) | null = null; oninput: ((e: Event) => void) | null = null;
  onsubmit: ((e: Event) => void) | null = null;
  parent: FakeElement | null = null;
@@ -153,16 +156,23 @@ export class FakeElement extends Listened {
  all(): FakeElement[] { return [this, ...this.children.flatMap(c => c.all())]; }
  contains(n: unknown): boolean { return this.all().includes(n as FakeElement); }
  text(): string { return this.all().map(n => n.textContent).join(""); }
- /** The first element inside matching a tag and classes ("div", ".a.b", "div.a") or a data-id
-  *  (`[data-id="…"]`, as a chat finds its kept row); null for any other selector. */
+ /** The first element inside matching a tag and classes ("div", ".a.b", "div.a"), with at most
+  *  one attribute: a data-id (`[data-id="…"]`, as a chat finds its kept row, or
+  *  `.row[data-id="…"]`), a tabindex (`.row[tabindex="0"]`), or any other attribute set; null for
+  *  any other selector. */
  querySelector(selector: string): FakeElement | null {
-  const id = /^\[data-id="(.*)"\]$/.exec(selector);
-  if (id) return this.all().find(n => n !== this && n.dataset.id === id[1]) ?? null;
-  const m = /^([a-z0-9]*)((?:\.[\w-]+)*)$/i.exec(selector);
-  if (!m) return null;
-  const [, tag, classes] = m;
-  const wanted = classes!.split(".").filter(Boolean);
-  return this.all().find(n => n !== this && (!tag || n.tagName === tag) && wanted.every(c => n.className.split(" ").includes(c))) ?? null;
+  return this.all().find(n => n !== this && n.matches(selector)) ?? null;
+ }
+ /** Whether it fits a selector querySelector reads; false for any other. */
+ matches(selector: string): boolean {
+  const m = /^([a-z0-9]*)((?:\.[\w-]+)*)(?:\[([\w-]+)="(.*)"\])?$/i.exec(selector);
+  if (!m) return false;
+  const [, tag, classes, attr, value] = m;
+  if (tag && this.tagName !== tag) return false;
+  if (!classes!.split(".").filter(Boolean).every(c => this.className.split(" ").includes(c))) return false;
+  if (attr === undefined) return true;
+  const held = attr === "data-id" ? this.dataset.id : attr === "tabindex" ? this.tabIndex?.toString() : this.getAttribute(attr) ?? undefined;
+  return held === value;
  }
  querySelectorAll(tag: string) { return this.all().filter(n => n !== this && n.tagName === tag); }
  /** The nearest of it and what holds it with a tag, open when the selector asks ("form",
