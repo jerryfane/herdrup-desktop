@@ -473,7 +473,7 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, h
 			p.RelayEntries = new(true)
 		}
 	}
-	page, err := v.client.AgentTranscript(ctx, p)
+	page, originUpdates, err := v.client.AgentTranscript(ctx, p)
 	if apiErr := (*bridge.APIError)(nil); topic != "" && errors.As(err, &apiErr) && apiErr.Code == "topic_not_found" {
 		return "", errors.New(topicGone)
 	}
@@ -483,8 +483,15 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, h
 	if _, err = d.agentView(token); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(page)
+	raw, err := json.Marshal(transcriptReply{page, originUpdates})
 	return string(raw), err
+}
+
+// transcriptReply is the page the frontend reads (interactionModel.ts TranscriptPage): herdr's
+// page with its origin_updates, which the pinned schema leaves out, omitted when it has none.
+type transcriptReply struct {
+	herdrapi.ResponseResultAgentTranscript
+	OriginUpdates []engine.TranscriptOriginUpdate `json:"origin_updates,omitempty"`
 }
 
 func (d *Desk) ChatPrompt(ctx context.Context, token, text string) (string, error) {

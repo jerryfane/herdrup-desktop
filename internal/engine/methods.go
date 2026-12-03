@@ -90,9 +90,31 @@ func (c *Client) AgentRead(ctx context.Context, p herdrapi.AgentReadParams) (her
 	return call[herdrapi.ResponseResultPaneRead](ctx, c, "agent.read", p)
 }
 
-// AgentTranscript is agent.transcript (capability agent_transcript).
-func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscriptParams) (herdrapi.ResponseResultAgentTranscript, error) {
-	return call[herdrapi.ResponseResultAgentTranscript](ctx, c, "agent.transcript", p)
+// TranscriptOriginUpdate is one of an agent.transcript after page's
+// origin_updates (capability transcript_origin_updates), which the pinned
+// schema leaves out: the entry with ID, delivered to this cursor's client on
+// an earlier page of the session, now has Origin; nil is no mark (read
+// fail-closed, as an unmarked turn).
+type TranscriptOriginUpdate struct {
+	ID     string               `json:"id"`
+	Origin *herdrapi.TurnOrigin `json:"origin"`
+}
+
+// AgentTranscript is agent.transcript (capability agent_transcript), and the
+// page's origin_updates (TranscriptOriginUpdate), nil when it has none or the
+// host predates them.
+func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscriptParams) (herdrapi.ResponseResultAgentTranscript, []TranscriptOriginUpdate, error) {
+	page, raw, err := callRaw[herdrapi.ResponseResultAgentTranscript](ctx, c, "agent.transcript", p)
+	if err != nil {
+		return page, nil, err
+	}
+	var extra struct {
+		OriginUpdates []TranscriptOriginUpdate `json:"origin_updates"`
+	}
+	if err := json.Unmarshal(raw, &extra); err != nil {
+		return page, nil, &DecodeError{Method: "agent.transcript", Err: err}
+	}
+	return page, extra.OriginUpdates, nil
 }
 
 // AgentPrompt is agent.prompt, carrying this client's input_source.
