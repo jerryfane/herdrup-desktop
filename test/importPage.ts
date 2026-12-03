@@ -7,7 +7,11 @@ type Runtime = { on(name: string, listener: Listener): () => void };
 /** The page's globals, where each test file puts its fake runtime (globalThis's type has no mygo). */
 const page = globalThis as { mygo?: Runtime };
 /** Each subscription a module made as it loaded, with the runtime it was made under. */
-const subscribed: { name: string; listener: Listener; runtime: Runtime }[] = [];
+type Subscription = { name: string; listener: Listener; runtime: Runtime };
+const subscribed: Subscription[] = [];
+/** The subscriptions each runtime already holds, made under it or replayed to it: a runtime
+ *  hears each once, however many times its file calls importPage. */
+const holds = new WeakMap<Runtime, Set<Subscription>>();
 
 /** Runs load (the page's dynamic imports) under the fake runtime in globalThis.mygo: it gets the
  *  subscriptions of the modules an earlier runtime saw load, and those of the modules loading now
@@ -15,8 +19,18 @@ const subscribed: { name: string; listener: Listener; runtime: Runtime }[] = [];
 export async function importPage<T>(load: () => Promise<T>): Promise<T> {
   const runtime = page.mygo;
   if (!runtime) throw new Error("importPage: no fake runtime in globalThis.mygo");
-  for (const s of subscribed) if (s.runtime !== runtime) runtime.on(s.name, s.listener);
+  let held = holds.get(runtime);
+  if (!held) holds.set(runtime, held = new Set());
+  for (const s of subscribed) {
+    if (held.has(s)) continue;
+    held.add(s);
+    runtime.on(s.name, s.listener);
+  }
   const on = runtime.on;
-  runtime.on = (name, listener) => { subscribed.push({ name, listener, runtime }); return on.call(runtime, name, listener); };
+  runtime.on = (name, listener) => {
+    const s = { name, listener, runtime };
+    subscribed.push(s); held.add(s);
+    return on.call(runtime, name, listener);
+  };
   try { return await load(); } finally { runtime.on = on; }
 }

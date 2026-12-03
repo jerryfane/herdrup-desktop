@@ -14,6 +14,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# One Bun for every job that sets it up.
+env:
+  BUN_VERSION: 1.3.14
+
 jobs:
   # The former single "check" job, split into three parallel jobs; "check"
   # remains as an aggregate so the "Test and cross-build" status still posts.
@@ -46,7 +50,7 @@ jobs:
           go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - name: Vendored MyGo correction matches its pinned source patch
         run: |
@@ -70,7 +74,7 @@ jobs:
           go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - name: Install NSIS for the Windows installer
         run: sudo apt-get update && sudo apt-get install -y nsis
@@ -97,10 +101,12 @@ jobs:
     steps:
       - name: All split jobs succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          GO: ${{ needs.go.result }}
+          BUN: ${{ needs.bun.result }}
+          BUILD: ${{ needs.build.result }}
         run: |
-          echo "go/bun/build: $RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          echo "go: $GO, bun: $BUN, build: $BUILD"
+          for r in "$GO" "$BUN" "$BUILD"; do [ "$r" = success ] || exit 1; done
 
   # Opens the real window on each OS against cmd/fakeherdr, a canned herdr
   # served over SSH, and saves a screenshot once the board shows agents.
@@ -130,7 +136,7 @@ jobs:
           go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.14
+          bun-version: ${{ env.BUN_VERSION }}
       # mygo's npm launcher (node_modules/.bin/mygo) is a Node script. With no
       # Node on the machine, Bun runs it, and Bun's process.execve without an
       # env argument starts mygo with an empty environment (no PATH), so it

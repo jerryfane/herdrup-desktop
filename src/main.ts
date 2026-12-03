@@ -40,10 +40,13 @@ import { initPromptLog, promptLogButton, promptLogChatChanged, updatePromptLog }
 import type { OpenedPrompt } from "./chatJumpMine";
 import { focusedKey, rovingList } from "./listNav";
 import { rosterSkeleton } from "./skeleton";
+import { wireTooltipWindow } from "./tooltip";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Calibrated @themartianapp/glass v0.1.1 bootstrap (matches owner-tuned smoked glass defaults).
 initGlass(document, { bevelPx: 24, refractScale: 0, dispersion: 0 });
+// Tooltips hear the window's keys and presses from the start (every page that shows one is this).
+wireTooltipWindow(window);
 
 const rowsEl = $("rows");
 const searchField = $("search-field");
