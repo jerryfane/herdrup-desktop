@@ -73,15 +73,26 @@ export function outgoingReceipt(state: OutgoingState): string {
 }
 
 /** TranscriptOutbox.normalized: CRLF as LF, trimmed. */
-function normalized(text: string): string {
+export function normalizeOutgoingText(text: string): string {
  return text.replace(/\r\n?/g, "\n").trim();
+}
+
+/** Whether two outgoing sends share the same author, attachment shape, and normalized text,
+ *  making FIFO transcript echo matching ambiguous between them. */
+export function outgoingTextMatches(
+ a: Pick<Outgoing, "text" | "files" | "guest">,
+ b: Pick<Outgoing, "text" | "files" | "guest">,
+): boolean {
+ return (a.guest ? `guest:${a.guest}` : "owner") === (b.guest ? `guest:${b.guest}` : "owner")
+  && (a.files.length > 0) === (b.files.length > 0)
+  && normalizeOutgoingText(a.text) === normalizeOutgoingText(b.text);
 }
 
 /** Whether `recorded` (normalized) is the prompt an outgoing message became. A send with files
  *  goes out as its caption, a blank line and the files' reference, or the reference alone
  *  (paneAttachmentPrompt, desk_interaction_compose.go): "[… attached via Herdr Gram …]". */
 function sentAs(o: Outgoing, recorded: string): boolean {
- const caption = normalized(o.text);
+ const caption = normalizeOutgoingText(o.text);
  if (!o.files.length) return caption === recorded;
  // The caption goes out untrimmed (only the whole prompt is normalized here), so whatever
  // whitespace ended it sits before the blank line and the reference (#138).
@@ -103,18 +114,20 @@ export function reconcileOutgoing(
  held: ReadonlySet<string>,
  page: readonly Entry[],
  now: number,
- options: { working?: boolean; onMatched?: (id: string) => void } = {},
+ options: { working?: boolean; onMatched?: (id: string, ambiguousIds: readonly string[]) => void } = {},
 ): Outgoing[] {
  const left = [...outgoing];
  for (const entry of page) {
   if (entry.kind !== "user" || held.has(entry.id)) continue;
   const guest = entry.author === "guest" ? (typeof entry.author_name === "string" ? entry.author_name : "") : "";
   const author = entry.author === "guest" ? `guest:${guest}` : "owner";
-  const text = normalized(entry.text ?? "");
-  const index = left.findIndex(o => (o.guest ? `guest:${o.guest}` : "owner") === author && sentAs(o, text));
+  const text = normalizeOutgoingText(entry.text ?? "");
+  const matches = (o: Outgoing) => (o.guest ? `guest:${o.guest}` : "owner") === author && sentAs(o, text);
+  const index = left.findIndex(matches);
   if (index >= 0) {
    const [matched] = left.splice(index, 1);
-   options.onMatched?.(matched!.id);
+   const ambiguousIds = left.filter(matches).map(o => o.id);
+   options.onMatched?.(matched!.id, ambiguousIds);
   }
  }
  const working = !!options.working;
