@@ -135,11 +135,11 @@ test("an empty resent list keeps every entry", () => {
 test("the re-read keeps the ambiguous page's updates to held entries", () => {
  const prompt = at("p", 1500, "user", { author: "owner" }), u = at("u", 2000, "user", { author: "owner" });
  const marked = at("p", 1500, "user", { author: "guest", origin: "other" }), replay = at("old", 900, "user", { author: "guest", origin: "other" });
- const merged = rereadMerge([prompt, u], [replay, marked], [u, at("r", 2100)])!;
+ const merged = rereadMerge([prompt, u], { entries: [replay, marked] }, [u, at("r", 2100)])!;
  expect(merged.map(e => e.id)).toEqual(["p", "u", "r"]);
  expect(merged[0]!.origin).toBe("other");
  // A newest page that shares nothing starts the chat over, as mergeNewest does.
- expect(rereadMerge([prompt, u], [marked], [at("x", 5000)])).toBeNull();
+ expect(rereadMerge([prompt, u], { entries: [marked] }, [at("x", 5000)])).toBeNull();
 });
 
 // readLive is the live read of both the agent's chat and a topic's (#749 review F2): the captured

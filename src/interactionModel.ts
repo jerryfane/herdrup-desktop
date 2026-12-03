@@ -23,6 +23,10 @@ export interface TranscriptPage {
  /** On an after page from herdr with #452: the ids of the entries re-sent from before the cursor
   *  (origin-mark replays, changed steps), `[]` when none. Absent on older servers. */
  resent?: string[];
+ /** On an after page from a herdr with transcript_origin_updates: entries this cursor's client
+  *  holds from earlier pages whose origin changed since (a held turn resolved, a mark evicted
+  *  fail-closed), oldest change first, one per id; absent when none. applyOriginUpdates. */
+ origin_updates?: OriginUpdate[];
  plan?: PlanItem[] | null;
  /** `dismissable`: this caller may close the ask as cancelled (agent.dismiss_ask, herdr #484);
   *  absent from an older herdr, which offers no Dismiss. */
@@ -38,6 +42,30 @@ export interface TranscriptPage {
   *  as the user entries or notes they were sent as. herdr may leave it off a fallback page and set
   *  it on a later page of the same session (#555): sameHandovers. */
  relay_entries?: boolean;
+}
+/** One origin change herdr sends by id (TranscriptPage.origin_updates): null or absent (the app
+ *  drops a null origin when it passes the page on) is no mark, read as an unmarked turn is
+ *  (ownerOriginMayBe). */
+export interface OriginUpdate { id: string; origin?: string | null }
+/** The held entries with each origin update applied by id: a value sets the entry's `origin`,
+ *  null clears it, and an id the chat does not hold is ignored (history not loaded, which an older
+ *  page brings current). Only a changed entry becomes a new object, so only its row's signature
+ *  changes and only it is drawn again (drawChat); nothing changed leaves the array itself, whose
+ *  identity says the transcript is unchanged (PromptSeeker). */
+export function applyOriginUpdates(entries: Entry[], updates: readonly OriginUpdate[] | undefined): Entry[] {
+ if (!updates?.length) return entries;
+ // One per id per reply, oldest first; were one repeated, the later one is the latest value.
+ const latest = new Map(updates.map(u => [u.id, u.origin ?? null]));
+ let applied: Entry[] | null = null;
+ for (let i = 0; i < entries.length; i++) {
+  const entry = entries[i]!;
+  if (!latest.has(entry.id)) continue;
+  const origin = latest.get(entry.id)!;
+  if ((entry.origin ?? null) === origin) continue;
+  const { origin: _cleared, ...rest } = entry;
+  (applied ??= entries.slice())[i] = origin === null ? rest as Entry : { ...rest, origin };
+ }
+ return applied ?? entries;
 }
 export interface TranscriptModel { id: string; provider: string; harness?: string | null; thinking_level?: string | null; thinking_auto?: boolean | null }
 export interface TranscriptRecap { turn_id: string; text: string }
@@ -131,12 +159,12 @@ export function replayUnknown(current: readonly Entry[], page: TranscriptPage, h
  return (page.entries ?? []).some(e => !held.has(e.id) && e.kind === "user" && e.origin === "other" && e.ts_ms > 0 && e.ts_ms < oldest);
 }
 /** The ambiguous after page (replayUnknown) replaced by the newest page read after it: first the
- *  ambiguous page's updates to entries the chat holds (a prompt newly marked, a changed step; no
- *  later poll sends them again, herdrup-desktop #242), then the newest page by position
- *  (mergeNewest); null when the newest page shares nothing with the chat. */
-export function rereadMerge(current: Entry[], ambiguous: readonly Entry[], newest: Entry[]): Entry[] | null {
+ *  ambiguous page's updates to entries the chat holds (a prompt newly marked, a changed step, an
+ *  origin update; no later poll sends them again, herdrup-desktop #242), then the newest page by
+ *  position (mergeNewest); null when the newest page shares nothing with the chat. */
+export function rereadMerge(current: Entry[], ambiguous: Pick<TranscriptPage, "entries" | "origin_updates">, newest: Entry[]): Entry[] | null {
  const held = new Set(current.map(e => e.id));
- return mergeNewest(mergeTranscript(current, ambiguous.filter(e => held.has(e.id))), newest);
+ return mergeNewest(applyOriginUpdates(mergeTranscript(current, (ambiguous.entries ?? []).filter(e => held.has(e.id))), ambiguous.origin_updates), newest);
 }
 /** The newest page read in place of an ambiguous after page (replayUnknown), merged by position:
  *  herdr renders it in conversation order, so entries before the first one the chat holds are
@@ -164,8 +192,9 @@ export function sameHandovers(a: Pick<TranscriptPage, "relay_entries">, b: Pick<
 /** One live read of a chat's tail, the agent's or a topic's (herdrup #736 / #749 review F2).
  *  `read(after)` fetches a page after that cursor ("" for the newest page) and returns null once
  *  the reply is stale. An after page that may re-send unloaded history (replayUnknown) is replaced
- *  by the newest page, merged by position (rereadMerge). `reset`: the chat starts over from
- *  `page` (a new session, a first read, or a newest page sharing nothing with it).
+ *  by the newest page, merged by position (rereadMerge). A page continuing the held entries
+ *  applies its origin updates after its entries (applyOriginUpdates). `reset`: the chat starts
+ *  over from `page` (a new session, a first read, or a newest page sharing nothing with it).
  *  A null `held` is the one way a chat starts over from its newest page, dropping its history and
  *  cursors: a first read, Refresh, a read whose cursor herdr expired (cursorExpired), and a page
  *  that shows handovers otherwise than the held one (sameHandovers).
@@ -189,7 +218,7 @@ export async function readLive(held: TranscriptPage | null, current: () => { ent
  if (held && held.session_id === page.session_id && !sameHandovers(held, page)) return restart() ? readLive(null, current, read, restart) : null;
  const now = current();
  const reread = !!held && held.session_id === page.session_id && replayUnknown(now.entries, page, now.hasOlder);
- const ambiguous = page.entries ?? [];
+ const ambiguous = page;
  if (reread) {
   const newest = await read("");
   if (!newest) return null;
@@ -199,8 +228,10 @@ export async function readLive(held: TranscriptPage | null, current: () => { ent
  // The newest page that replaced the after page is merged only when it shows handovers alike.
  const kept = !!held && held.session_id === page.session_id && sameHandovers(held, page);
  const merged = reread && kept ? rereadMerge(entries, ambiguous, page.entries ?? []) : undefined;
+ if (merged) return { page, reset: false, entries: merged };
  const reset = !kept || merged === null;
- return { page, reset, entries: merged ?? mergeTranscript(reset ? [] : entries, page.entries ?? [], { resent: page.resent }) };
+ const live = mergeTranscript(reset ? [] : entries, page.entries ?? [], { resent: page.resent });
+ return { page, reset, entries: reset ? live : applyOriginUpdates(live, page.origin_updates) };
 }
 /** An older page merged above the chat's entries; null when it shows handovers otherwise than the
  *  chat's newest page `held` (sameHandovers): it is not merged, and the chat starts over from its
