@@ -23,17 +23,13 @@ function handClock(start: number) {
  return clock;
 }
 
-let diag = () => "";
+// Everything initWebAccess awaits here is a promise (the mygo calls are async functions), so
+// yielding microtasks lets it settle. It must not wait on setImmediate: on CI, Bun 1.3.14 with
+// fake timers installed left one setImmediate unrun for the whole 5 s test timeout (run
+// 47064275814), and the timed-out test's finally then turned fake timers off under the next test.
 async function until(what: string, reached: () => boolean): Promise<void> {
- const t0 = Bun.nanoseconds();
- let i = 0;
- for (; i < 1000 && !reached(); i++) {
-  const { promise, resolve } = Promise.withResolvers<void>(); setImmediate(resolve); await promise;
-  const ms = (Bun.nanoseconds() - t0) / 1e6;
-  if (ms > 2000) throw new Error(`DIAG stalled ${what}: i=${i} ms=${ms.toFixed(0)} ${diag()}`);
- }
- console.error(`DIAG ${what}: i=${i} ms=${((Bun.nanoseconds() - t0) / 1e6).toFixed(1)} ${diag()}`);
- if (!reached()) throw new Error(`never reached ${what}: ${diag()}`);
+ for (let i = 0; i < 1000 && !reached(); i++) await Promise.resolve();
+ if (!reached()) throw new Error(`never reached ${what}`);
 }
 
 test("initWebAccess backs off on 429 and honors cooldown across visibilitychange and own pairing", async () => {
@@ -41,7 +37,6 @@ test("initWebAccess backs off on 429 and honors cooldown across visibilitychange
  const doc = new FakeDocument();
  const on = new Map<string, (payload: unknown) => void>();
  let approvalCalls = 0;
- diag = () => `calls=${approvalCalls} timers=${jest.getTimerCount()}`;
  let failWith: Error | null = new Error("account service: 429 too_many_requests");
  let ownPairing = false;
  G.document = doc;
@@ -109,7 +104,6 @@ test("sync-only account:changed preserves 429 cooldown and failure count while s
  const doc = new FakeDocument();
  const on = new Map<string, (payload: unknown) => void>();
  let approvalCalls = 0;
- diag = () => `calls=${approvalCalls} timers=${jest.getTimerCount()}`;
  let signedIn = true;
  let displayHint = "owner@example.com";
  G.document = doc;

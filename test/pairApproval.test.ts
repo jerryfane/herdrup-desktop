@@ -67,7 +67,8 @@ function handClock(start: number) {
 }
 
 async function until(what: string, reached: () => boolean): Promise<void> {
- for (let i = 0; i < 1000 && !reached(); i++) { const { promise, resolve } = Promise.withResolvers<void>(); setImmediate(resolve); await promise; }
+ // Microtasks only, as in webAccessBackoff.test.ts: under fake timers a setImmediate can go unrun on CI.
+ for (let i = 0; i < 1000 && !reached(); i++) await Promise.resolve();
  if (!reached()) throw new Error(`the sheet never showed ${what}`);
 }
 

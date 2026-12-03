@@ -296,7 +296,8 @@ test("the code field follows one primary press until release, cancel or close; a
 
 /** Waits for the sheet to reach a state a person would see; what says what never came. */
 async function until(what: string, reached: () => boolean): Promise<void> {
- for (let i = 0; i < 1000 && !reached(); i++) { const { promise, resolve } = Promise.withResolvers<void>(); setImmediate(resolve); await promise; }
+ // Microtasks only, as in webAccessBackoff.test.ts: under fake timers a setImmediate can go unrun on CI.
+ for (let i = 0; i < 1000 && !reached(); i++) await Promise.resolve();
  if (!reached()) throw new Error(`the sheet never showed ${what}`);
 }
 
