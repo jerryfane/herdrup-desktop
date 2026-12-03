@@ -23,8 +23,12 @@ function handClock(start: number) {
  return clock;
 }
 
+// Everything initWebAccess awaits here is a promise (the mygo calls are async functions), so
+// yielding microtasks lets it settle. It must not wait on setImmediate: on CI, Bun 1.3.14 with
+// fake timers installed left one setImmediate unrun for the whole 5 s test timeout (run
+// 47064275814), and the timed-out test's finally then turned fake timers off under the next test.
 async function until(what: string, reached: () => boolean): Promise<void> {
- for (let i = 0; i < 1000 && !reached(); i++) { const { promise, resolve } = Promise.withResolvers<void>(); setImmediate(resolve); await promise; }
+ for (let i = 0; i < 1000 && !reached(); i++) await Promise.resolve();
  if (!reached()) throw new Error(`never reached ${what}`);
 }
 
