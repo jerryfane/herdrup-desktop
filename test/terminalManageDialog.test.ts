@@ -1,16 +1,19 @@
 // Manage terminal (terminals.ts) drawn on the fake document against a fake Desk: where the focus
-// goes once a change redrew the roster (the row it opened from is gone) or was refused, and the
-// scrim against the confirm, which asks for an explicit choice.
+// goes once a change redrew the roster (the row it opened from is gone) or was refused, with the
+// roster's own focus restore (rosterFocus.ts), and the scrim against the confirm, which asks for
+// an explicit choice.
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import { rovingList } from "../src/listNav";
+import { rosterFocus } from "../src/rosterFocus";
 import type * as Terminals from "../src/terminals";
 import type { SavedTerminal } from "../src/mygo";
 
 type Handler = (...args: unknown[]) => unknown;
 const globals = globalThis as unknown as Record<string, unknown>;
-const saved = { mygo: globals.mygo, document: globals.document, CSS: globals.CSS };
+const saved = { mygo: globals.mygo, document: globals.document, CSS: globals.CSS, getComputedStyle: globals.getComputedStyle };
 let handlers: Record<string, Handler> = {};
 let terminalRows: typeof Terminals.terminalRows;
 
@@ -18,11 +21,12 @@ beforeAll(async () => {
   globals.mygo = { call: async (method: string, ...args: unknown[]) => handlers[method]?.(...args), on: () => () => {}, once: () => () => {} };
   globals.document = new FakeDocument();
   globals.CSS = { escape: (value: string) => value };
+  globals.getComputedStyle = () => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px" });
   ({ terminalRows } = await importPage(() => import("../src/terminals")));
 });
 afterAll(() => {
   for (const dialog of (globals.document as FakeDocument).body.all().filter(n => n.tagName === "dialog")) dialog.close();
-  globals.mygo = saved.mygo; globals.document = saved.document; globals.CSS = saved.CSS;
+  globals.mygo = saved.mygo; globals.document = saved.document; globals.CSS = saved.CSS; globals.getComputedStyle = saved.getComputedStyle;
 });
 
 /** Lets the fake Desk answer and the roster draw (promise turns, no clock) until `done` holds;
@@ -35,16 +39,20 @@ async function until(done: () => boolean): Promise<void> {
 const SCOPE = { machineID: "dev@box:22", session: "" };
 const terminal = (paneID: string, label: string): SavedTerminal => ({ id: paneID, paneID, label, createdUnixMs: 0 });
 
-/** The roster (main.ts #rows, below the search field) with a collapsed "Idle" disclosure when
- *  asked and the saved terminals' section matching `query`, drawn again on every change as
- *  renderRows does: a draw a newer one overtook commits nothing, the one that commits settles the
- *  Tab stop. Manage terminal opens from the first row's options. */
-async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTerminal[]; query?: string; idle?: boolean } = {}) {
+/** The roster (main.ts #roster: the search field above #rows) with a collapsed "Idle"
+ *  disclosure when asked and the saved terminals' section matching `query`, drawn again on every
+ *  change as renderRows does: a draw a newer one overtook commits nothing, the one that commits
+ *  settles the Tab stop and commits the focus restore (rosterFocus.ts). `view` is the roster's
+ *  visible box (every fake row's box is at 0). Manage terminal opens from the first row's options. */
+async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTerminal[]; query?: string; idle?: boolean; view?: { top: number; bottom: number } } = {}) {
   const doc = new FakeDocument();
   globals.document = doc;
+  const roster = doc.createElement("div"); roster.id = "roster";
   const search = doc.createElement("input"); search.id = "search";
   const rows = doc.createElement("div"); rows.id = "rows";
-  doc.body.append(search, rows);
+  roster.append(search, rows);
+  doc.body.append(roster);
+  if (o.view) { const { top, bottom } = o.view; Object.assign(roster, { getBoundingClientRect: () => ({ left: 0, right: 300, top, bottom, width: 300, height: bottom - top }) }); }
   let list = o.list ?? [terminal("p1", "deploy-shell"), terminal("p2", "logs")];
   // Held lists: the next `holds` reads wait until released, oldest first.
   let holds = 0;
@@ -61,17 +69,24 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTermin
   // The roster's rows (main.ts rosterNav, `[role=button]` quoted for the fake matcher): the fake
   // document's querySelectorAll reads a tag only, so the roster looks them up by selector list.
   Object.assign(rows, { querySelectorAll: (list: string) => rows.all().filter(n => n !== rows && list.split(",").some(s => n.matches(s.trim()))) });
-  const nav = rovingList(rows as unknown as HTMLElement, '.row[role="button"], .disclosure', () => search.hidden ? null : search as unknown as HTMLElement);
+  const nav = rovingList(rows as unknown as HTMLElement, '.row[role="button"], .disclosure');
   let generation = 0, committed = 0;
-  const focusPane = (paneID: string) => nav.owe(() => rows.querySelector(`.row[data-id="${paneID}"]`) as unknown as HTMLElement | null, committed === generation);
+  const focus = rosterFocus({
+    newest: () => generation,
+    row: paneID => rows.querySelector(`.row[data-id="${paneID}"]`) as unknown as HTMLElement | null,
+    tabStop: nav.tabStop,
+    search: () => search.hidden ? null : search as unknown as HTMLElement,
+    viewport: roster as unknown as HTMLElement,
+  });
   const draw = async () => {
     const at = ++generation;
-    const section = await terminalRows(SCOPE, o.query ?? "", symbol, draw, focusPane) as unknown as FakeElement | null;
+    const section = await terminalRows(SCOPE, o.query ?? "", symbol, draw, focus.request) as unknown as FakeElement | null;
     if (at !== generation) return;
     const idle = doc.createElement("button"); idle.className = "disclosure"; idle.textContent = "Idle"; idle.setAttribute("aria-expanded", "false");
     rows.replaceChildren(...(o.idle ? [idle] : []), ...(section ? [section] : []));
     committed = at;
     nav.settle();
+    focus.commit(at);
   };
   await draw();
   const row = (paneID: string) => doc.querySelector(`.saved-terminal-row[data-id="${paneID}"]`);
@@ -121,6 +136,17 @@ test("a close that went through gives the focus to the roster tab stop", async (
   await until(() => !m.dialog.open && m.idle());
   expect(m.row("p1")).toBeNull();
   expect(m.doc.activeElement).toBe(m.row("p2"));
+  // The row shows in the roster's view already: the roster stays where it is.
+  expect(m.doc.scrolled).toEqual([]);
+});
+
+test("a close that leaves the tab stop out of the roster view scrolls it into view", async () => {
+  const m = await manage({ view: { top: 58, bottom: 620 } });
+  m.press("Close terminal…");
+  m.press("Close terminal");
+  await until(() => !m.dialog.open && m.idle());
+  expect(m.doc.activeElement).toBe(m.row("p2"));
+  expect(m.doc.scrolled).toEqual([{ node: m.row("p2")!, block: "nearest" }]);
 });
 
 test("closing the only saved terminal gives the focus to the collapsed Idle disclosure", async () => {
@@ -160,6 +186,39 @@ test("a newer redraw that drops the renamed terminal gives the focus to the rost
   await until(() => m.idle());
   expect(m.row("p1")).toBeNull();
   expect(m.doc.activeElement).toBe(m.row("p2"));
+});
+
+test("a deferred restore leaves the focus where the user moved it after the dialog closed", async () => {
+  const m = await manage();
+  m.hold(2);
+  m.name.value = "daily-build";
+  m.press("Save");
+  // A board update overtakes the rename's redraw; the dialog closes before the newer one commits
+  // and the user goes to Search in between.
+  await until(() => m.waiting() === 1);
+  void m.draw();
+  await until(() => m.waiting() === 2);
+  m.release();
+  await until(() => !m.dialog.open);
+  m.search.focus();
+  m.release();
+  await until(() => m.idle());
+  expect(m.row("p1")!.getAttribute("aria-label")).toBe("daily-build");
+  expect(m.doc.activeElement).toBe(m.search);
+});
+
+test("the roster commits the focus restore only once the winning redraw is drawn", () => {
+  // main.ts renderRows drives rosterFocus.ts as the fixture above does: Manage terminal asks
+  // through it, and the redraw commits it past the last generation check and its DOM commit.
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const body = main.slice(main.indexOf("async function renderRows()"), main.indexOf("let rowsGeneration = 0;"));
+  expect(body).toContain("terminalRows(scope, query, symbol, renderRows, paneFocus.request)");
+  const guard = body.indexOf("if (generation !== rowsGeneration) return; // a newer render won");
+  const drawn = body.indexOf("reconcileChildren(rowsEl, nodes)", guard);
+  const settled = body.indexOf("rosterNav.settle(refocus)", drawn);
+  expect([guard, drawn, settled].every(at => at > 0)).toBe(true);
+  expect(body.indexOf("paneFocus.commit(generation)")).toBeGreaterThan(settled);
+  expect(body.split("paneFocus.commit(").length).toBe(2);
 });
 
 test("the scrim leaves the confirm open while Escape and Cancel go back to the form", async () => {

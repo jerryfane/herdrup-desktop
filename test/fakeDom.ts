@@ -58,6 +58,8 @@ export class FakeDocument extends Listened {
  readonly body: FakeElement;
  readonly defaultView = new Listened();
  activeElement: FakeElement | null = null;
+ /** The elements scrolled into view (scrollIntoView), oldest first, with the block asked for. */
+ readonly scrolled: { node: FakeElement; block?: ScrollLogicalPosition }[] = [];
  visibilityState = "visible";
  /** The root element (getComputedStyle reads its custom properties: none here). */
  readonly documentElement: FakeElement;
@@ -241,6 +243,7 @@ export class FakeElement extends Listened {
  focus(): void { if (!this.disabled && this.connected()) this.ownerDocument.activeElement = this; }
  setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; }
  getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 100, height: 100 }; }
+ scrollIntoView(o?: ScrollIntoViewOptions) { this.ownerDocument.scrolled.push({ node: this, block: o?.block }); }
  /** One box while drawn in the document, none otherwise (a browser's for an element not rendered). */
  getClientRects() { return this.connected() && this.shown() ? [this.getBoundingClientRect()] : []; }
  /** An animation that ends at once: what it animated stays as drawn. */
