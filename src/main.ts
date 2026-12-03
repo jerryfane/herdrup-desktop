@@ -628,7 +628,9 @@ async function renderRows() {
   drawn = true;
   revealPendingAgent();
 }
-let rowsGeneration = 0, committedGeneration = 0;
+let rowsGeneration = 0;
+/** The generation of the last redraw that committed (focusPane: is the roster drawn). */
+let committedGeneration = 0;
 let drawn = false;
 
 // A folder's picture shows its first members' avatars without the status
