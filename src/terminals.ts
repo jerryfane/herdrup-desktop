@@ -25,7 +25,9 @@ void Desk.state().then(state => { machine ||= state.machine; }).catch(() => {});
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
 function button(text: string, action: () => void) { const node = el("button", "", text); node.type = "button"; node.onclick = action; return node; }
 
-export async function terminalRows(scope: Scope, query: string, symbol: SymbolRenderer, changed: () => Promise<void>): Promise<HTMLElement | null> {
+/** The saved terminals' rows for the roster (main.ts renderRows): `redraw` draws the roster
+ *  again, `focusPane` has it give the focus to a pane's row once drawn (listNav.ts owe). */
+export async function terminalRows(scope: Scope, query: string, symbol: SymbolRenderer, redraw: () => Promise<void>, focusPane: (paneID: string) => void): Promise<HTMLElement | null> {
   // The browser lists saved terminals once its terminals group is registered (shellModel.ts).
   if (!deskOffers("savedTerminals")) return null;
   const saved = await Desk.savedTerminals(scope.machineID, scope.session);
@@ -41,7 +43,7 @@ export async function terminalRows(scope: Scope, query: string, symbol: SymbolRe
     const icon = el("span", "saved-terminal-icon"); icon.setAttribute("aria-hidden", "true"); icon.append(await symbol("terminal", 17, "semibold"));
     const label = el("span", "saved-terminal-label t-card-title", entry.label);
     const text = el("span", "saved-terminal-text"); text.append(label, el("span", "saved-terminal-kind t-card-subtitle", "shell"));
-    const manage = () => manageTerminal(target, entry, changed);
+    const manage = () => manageTerminal(target, entry, row, redraw, focusPane);
     // The shell opens where the connection may stream and write it (ownerWrites, as Rename and
     // Close); elsewhere the row offers what this device can do: Forget.
     const open = writes ? () => { void selectInteraction(target, undefined, true).then(() => { document.getElementById("select")!.hidden = true; }).catch(error => { label.textContent = `${entry.label}: ${errorText(error)}`; }); } : manage;
@@ -62,9 +64,9 @@ export async function terminalRows(scope: Scope, query: string, symbol: SymbolRe
 /** Manage terminal, a dialog (overlay.ts) as Rename agent: the Name field, quiet "Close
  *  terminal…" and "Forget…" at the footer's start, the one violet Save at its end. Close or
  *  Forget turns the same box into a confirm (Cancel, then the violet action); Esc goes back. */
-function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: () => Promise<void>) {
+function manageTerminal(target: AgentTarget, terminal: SavedTerminal, row: HTMLElement, redraw: () => Promise<void>, focusPane: (paneID: string) => void) {
   active?.close();
-  let disposed = false, busy = false, step: "form" | "confirm" = "form";
+  let disposed = false, busy = false, changed = false, step: "form" | "confirm" = "form";
   const offer = manageOffer(writes), where = machine || "this machine";
   const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}, saved on this device.`, form: true, cls: "terminal-manage-dialog" });
   const { dialog } = shell, form = shell.form!;
@@ -114,8 +116,8 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
     working(true);
     try {
       await work(); if (disposed) return;
-      savedTerminalChanged(target, nextLabel);
-      await changed(); if (!disposed) dialog.close();
+      changed = true; savedTerminalChanged(target, nextLabel);
+      await redraw(); if (!disposed) dialog.close();
     } catch (error) { if (!disposed) { working(false); report(error); } }
   }
   form.addEventListener("submit", event => {
@@ -132,14 +134,13 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, changed: (
     if (next === "close") return;
     event.preventDefault(); if (next === "back") back();
   });
-  const rowOf = () => document.querySelector<HTMLElement>(`.saved-terminal-row[data-id="${CSS.escape(target.paneID)}"]`);
-  const row = rowOf();
   dialog.addEventListener("close", () => {
     disposed = true; if (active === owner) active = null; dialog.remove();
-    // A change redraws the roster, which replaces the row this opened from (the shell gives the
-    // focus back to it only while it is still there): the row drawn for this terminal takes it,
-    // or once Close or Forget removed it, the roster's Tab stop (listNav.ts settle).
-    if (!row?.isConnected) (rowOf() ?? document.getElementById("rows")?.querySelector<HTMLElement>('.row[tabindex="0"]'))?.focus();
+    // A change redraws the roster, which replaces the row this opened from, maybe after the
+    // dialog closed (a newer redraw won); the shell gives the focus back to the row only while
+    // it is still there. Past a change, or with the row gone, the roster gives it back by pane
+    // ID, its fallback included (main.ts focusPane).
+    if (changed || !row.isConnected) focusPane(target.paneID);
   }, { once: true });
   // The scrim closes the form, never the confirm (an alert dialog asks for an explicit choice)
   // nor a change on its way, which finishes in the dialog.
