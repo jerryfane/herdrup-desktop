@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { tooltip } from "../src/tooltip";
+import { tooltip, wireTooltipWindow } from "../src/tooltip";
 import { FakeDocument, FakeElement } from "./fakeDom";
 
 // A page has HTMLElement: window listeners other modules wired earlier in the run (menu.ts) test
@@ -7,6 +7,8 @@ import { FakeDocument, FakeElement } from "./fakeDom";
 const G = globalThis as { document?: unknown; getComputedStyle?: unknown; innerWidth?: unknown; HTMLElement?: unknown };
 const saved = { document: G.document, getComputedStyle: G.getComputedStyle, innerWidth: G.innerWidth, HTMLElement: G.HTMLElement };
 afterEach(() => { Object.assign(G, saved); });
+// As main.ts does at startup: this file's window events reach the tooltips.
+wireTooltipWindow(globalThis as unknown as Window);
 
 function page() {
  const doc = new FakeDocument();
