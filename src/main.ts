@@ -225,8 +225,11 @@ let topBarGeneration = 0;
 // when closed or on Esc with an empty query.
 let agentSearchOpen = false;
 let agentSearchButton: HTMLButtonElement | null = null;
+function agentSearchAvailable(): boolean {
+  return !!board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden;
+}
 function syncAgentSearchVisibility() {
-  const available = !!board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden;
+  const available = agentSearchAvailable();
   const shown = available && (agentSearchOpen || searchInput.value !== "");
   searchField.hidden = !shown;
   $("sidebar").classList.toggle("search-open", shown);
@@ -237,9 +240,9 @@ function syncAgentSearchVisibility() {
     else agentSearchButton.setAttribute("aria-disabled", "true");
   }
 }
-function toggleAgentSearch(open?: boolean) {
+function toggleAgentSearch(open?: boolean, returnFocus = false) {
   const next = open ?? !(agentSearchOpen || searchInput.value !== "");
-  if (next && (!board || guestBar || tab !== "agents" || choosingHost)) return;
+  if (next && !agentSearchAvailable()) return;
   agentSearchOpen = next;
   if (!next && searchInput.value !== "") {
     searchInput.value = "";
@@ -247,6 +250,7 @@ function toggleAgentSearch(open?: boolean) {
   }
   syncAgentSearchVisibility();
   if (next) searchInput.focus();
+  else if (returnFocus) agentSearchButton?.focus();
 }
 // The bar's New agent and New terminal, while it shows them: built once per bar, they follow the
 // connection and the board from render (markCreateButtons), as their clicks do.
@@ -533,7 +537,7 @@ const paneFocus = rosterFocus({
   newest: () => rowsGeneration,
   row: (paneID) => rowsEl.querySelector<HTMLElement>(`.row[data-id="${CSS.escape(paneID)}"]`),
   tabStop: rosterNav.tabStop,
-  search: () => searchField.hidden ? null : searchInput,
+  search: () => !searchField.hidden ? searchInput : (agentSearchButton && !agentSearchButton.hidden && agentSearchAvailable() ? agentSearchButton : null),
   viewport: $("roster"),
 });
 
@@ -662,7 +666,7 @@ async function renderRows() {
   applyFolderMotion();
   turnDisclosure();
   renderSessionPills();
-  const needsYou = tab === "agents" && !choosingHost && board && searchInput.value === "" ? (board.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? []) : [];
+  const needsYou = agentSearchAvailable() && !agentSearchOpen && searchInput.value === "" ? (board!.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? []) : [];
   const waitingRows = [...rowsEl.querySelectorAll<HTMLElement>('[data-section="needsYou"]')];
   const last = waitingRows[waitingRows.length - 1];
   await Promise.all([placeInitials(rowsEl), updateNeedsYou(needsYou, last ? last.offsetTop + last.offsetHeight : null)]);
@@ -883,7 +887,7 @@ function render() {
 
 
 searchInput.addEventListener("input", () => { syncAgentSearchVisibility(); void renderRows(); });
-wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false));
+wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false, true));
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).
@@ -1052,21 +1056,24 @@ window.addEventListener("resize", () => {
 });
 
 // ⌘F (Ctrl+F off the Mac) focuses Gram search on Gram, or opens the floating Agents search
-// when the roster is visible and no agent detail is capturing find (or focus is inside the sidebar).
+// when the roster is visible and either focus is in the sidebar or no agent detail is open.
+// Registered in capture phase so focus inside the sidebar routes here before interaction.ts.
 window.addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
   if (gramShowing()) {
     e.preventDefault();
+    e.stopPropagation();
     focusGramSearch();
     return;
   }
-  const activeInSidebar = document.activeElement instanceof Node && $("sidebar").contains(document.activeElement);
-  if (board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden && (!interactionVisible() || activeInSidebar)) {
+  const active = document.activeElement;
+  const activeInSidebar = !!active && $("sidebar").contains(active as Node);
+  if (agentSearchAvailable() && (!interactionVisible() || activeInSidebar)) {
     e.preventDefault();
     e.stopPropagation();
     toggleAgentSearch(true);
   }
-});
+}, true);
 
 // ⌘R (Ctrl+R off the Mac) on an agent's page is its Refresh: the app's webview reloads nothing.
 // The key the page takes never reaches the macOS menu bar, whose View > Refresh holds ⌘R for
@@ -1177,7 +1184,6 @@ async function init(rendered: () => void) {
   await initListExtras({
     symbol,
     roster: $("roster"),
-    searchField,
     sidebar: $("sidebar"),
     face: (r, size) => {
       const a = el("div", "avatar");

@@ -11,9 +11,8 @@ type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElem
 
 interface Host {
   symbol: SymbolFn;
-  /** The roster's scroll view, whose content starts with the search field. */
+  /** The roster's scroll view; session pills prepend directly inside it. */
   roster: HTMLElement;
-  searchField: HTMLElement;
   sidebar: HTMLElement;
   /** The agent's avatar at a size, without its badge. */
   face: (r: Row, size: number) => HTMLElement;
