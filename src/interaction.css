@@ -91,7 +91,7 @@
 /* Only the resting composer reserves height. Extra lines overlay both viewports;
    the warm terminal keeps its quick-key allowance even while Chat covers it. */
 .terminal-surface, .chat-surface { position: absolute; inset: 0 0 calc(68px + var(--footer-height, var(--note-height, 0px))); display: flex; flex-direction: column; background: var(--color-ground-machine); }
-.terminal-surface { bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); }
+.terminal-surface { top: var(--pane-header-inset, 56px); bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); }
 .terminal-surface.covered { opacity: 0; pointer-events: none; }
 .chat-surface[hidden] { display: none; }
 .interaction-body > .chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; }

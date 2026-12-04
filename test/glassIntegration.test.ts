@@ -74,7 +74,8 @@ describe("@themartianapp/glass integration", () => {
     expect(interactionCss).toContain("container-name: agent-detail;");
     expect(interactionCss).toMatch(/\.interaction-toolbar\s*\{[^}]*position:\s*absolute;/s);
     expect(interactionCss).toContain("@container agent-detail (max-width: 680px)");
-    expect(interactionCss).toContain("padding-top: var(--pane-header-inset, 56px);");
+    expect(interactionCss).toMatch(/\.terminal-surface\s*\{[^}]*top:\s*var\(--pane-header-inset,\s*56px\);/s);
+    expect(interactionCss).not.toMatch(/\.terminal-surface\s*\{[^}]*padding-top:\s*var\(--pane-header-inset/s);
     expect(topicsCss).toContain("padding-top: var(--pane-header-inset, 56px);");
   });
 });
