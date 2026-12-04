@@ -10,7 +10,7 @@ import { importPage } from "./importPage";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
-import { CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
+import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
 
 // DOMPurify needs a real DOM, which Bun lacks: a message's markdown is its text here.
 mock.module("../src/chatMarkdown", () => ({
@@ -1236,13 +1236,14 @@ test("the subagent sheet whose older cursor herdr expired hides Earlier messages
 // next read starting over too, never resending the expired cursor, and the error it showed goes
 // once a page lands. A poll Refresh took over reads nothing more when its cursor expires.
 function statusText() { return doc.body.all().find(n => n.className === "interaction-status")!.textContent; }
-/** Runs body with the page's owner poll timer (chatPollDelay) held, never run by the clock:
+const CHAT_POLL_DELAYS = new Set([CHAT_POLL_OWNER_MS, CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS]);
+/** Runs body with the page's chat poll timer (chatPollDelay) held, never run by the clock:
  *  `poll()` runs the Inbox's next read now. */
 async function withHeldPoll(body: (poll: () => Promise<void>) => Promise<void>) {
  const win = G.window as { setTimeout: (run: () => void, ms?: number) => unknown };
  const real = win.setTimeout;
  let held: (() => void) | null = null;
- win.setTimeout = (run, ms) => { if (ms !== CHAT_POLL_OWNER_MS) return real(run, ms); held = run; return 0; };
+ win.setTimeout = (run, ms) => { if (ms === undefined || !CHAT_POLL_DELAYS.has(ms)) return real(run, ms); held = run; return 0; };
  try {
   await body(async () => { const run = held!; held = null; run(); await settle(); });
  } finally { win.setTimeout = real; }
@@ -3931,17 +3932,7 @@ test("P1 #2 1049: identical-text unresolved sends never arm Press Enter before o
 });
 
 test("P1 917: superseded cursor_expired after owner-web delta read disarms Press Enter and reloads newest page", async () => {
- const win = G.window as { setTimeout: (run: () => void, ms?: number) => unknown };
- const realSetTimeout = win.setTimeout;
- let heldPoll: (() => void) | null = null;
- win.setTimeout = (run, ms) => {
-  if (ms === CHAT_POLL_OWNER_MS || ms === 3_000 || ms === 30_000) {
-   heldPoll = run;
-   return 0;
-  }
-  return realSetTimeout(run, ms);
- };
- try {
+ await withHeldPoll(async poll => {
   let scheduledRead: PromiseWithResolvers<string> | null = null;
   let newestReload: PromiseWithResolvers<string> | null = null;
   let holdScheduledOnce = false;
@@ -3987,11 +3978,7 @@ test("P1 917: superseded cursor_expired after owner-web delta read disarms Press
 
   // Fire the scheduled delta poll and hold it in flight.
   holdScheduledOnce = true;
-  expect(heldPoll).not.toBeNull();
-  const runScheduled = heldPoll!;
-  heldPoll = null;
-  runScheduled();
-  await settle();
+  await poll();
   expect(scheduledRead).not.toBeNull();
 
   // Owner-web send arms Press Enter and triggers a newer delta read that lands in session A
@@ -4026,7 +4013,196 @@ test("P1 917: superseded cursor_expired after owner-web delta read disarms Press
   await settle();
   expect(pressBtn()).toBeDefined();
   expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
- } finally {
-  win.setTimeout = realSetTimeout;
- }
+ });
+});
+
+test("P1 919: same-session Refresh landing the same cursor does not mask superseded cursor_expired", async () => {
+ await withHeldPoll(async poll => {
+  let scheduledRead: PromiseWithResolvers<string> | null = null;
+  let newestReload: PromiseWithResolvers<string> | null = null;
+  let holdScheduledOnce = false;
+  let newestReadCount = 0;
+  let currentSession = "s-919-a";
+
+  await openPage(
+   "chat",
+   topicPage(),
+   (_token: unknown, after: unknown) => {
+    if (!after) {
+     newestReadCount++;
+     if (newestReload) return newestReload.promise;
+     return topicPage({ session_id: currentSession, after: currentSession === "s-919-a" ? "a1" : "b1" });
+    }
+    if (holdScheduledOnce) {
+     holdScheduledOnce = false;
+     scheduledRead = Promise.withResolvers<string>();
+     return scheduledRead.promise;
+    }
+    // Follow-up delta read lands in the current session with the same cursor.
+    return topicPage({ session_id: currentSession, after: currentSession === "s-919-a" ? "a1" : "b1" });
+   },
+   { guest: true, guestSelf: "", topicSessions: [] },
+   {
+    "Desk.TopicsAvailable": () => false,
+    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+    "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "terminal" } }),
+   },
+  );
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  // Hold a scheduled delta read of cursor a1 in session A.
+  holdScheduledOnce = true;
+  await poll();
+  expect(scheduledRead).not.toBeNull();
+
+  // Refresh lands the newest page in session A with the same cursor a1.
+  refreshButton().click();
+  await settle();
+
+  // Owner-web send arms Press Enter, and its follow-up delta also lands in session A.
+  send("prompt in session A");
+  await settle();
+  const armedBtn = pressBtn()!;
+  expect(armedBtn).toBeDefined();
+
+  // Roll over to session B and fail the held read of a1 with cursor_expired.
+  newestReload = Promise.withResolvers<string>();
+  const newestBefore = newestReadCount;
+  scheduledRead!.reject(new Error(EXPIRED));
+  await settle();
+
+  // Press Enter MUST disarm synchronously, dispatch 0 CR writes, and start a newest-page reload.
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(newestReadCount).toBe(newestBefore + 1);
+  armedBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // Once the replacement newest-page reload lands in session B, old send stays disarmed and a
+  // fresh send in session B can arm Press Enter.
+  currentSession = "s-919-b";
+  newestReload.resolve(topicPage({ session_id: "s-919-b", after: "b1" }));
+  newestReload = null;
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+
+  send("fresh prompt in session B");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ });
+});
+
+test("P1 919: same-session Refresh with newer cursor still disarms armed Press Enter on superseded cursor_expired and cross-session Refresh keeps new session armed", async () => {
+ await withHeldPoll(async poll => {
+  let scheduledRead: PromiseWithResolvers<string> | null = null;
+  let newestReload: PromiseWithResolvers<string> | null = null;
+  let holdScheduledOnce = false;
+  let newestReadCount = 0;
+  let currentSession = "s-919-c";
+  let refreshAfter = "a1";
+
+  await openPage(
+   "chat",
+   topicPage(),
+   (_token: unknown, after: unknown) => {
+    if (!after) {
+     newestReadCount++;
+     if (newestReload) return newestReload.promise;
+     return topicPage({ session_id: currentSession, after: refreshAfter });
+    }
+    if (holdScheduledOnce) {
+     holdScheduledOnce = false;
+     scheduledRead = Promise.withResolvers<string>();
+     return scheduledRead.promise;
+    }
+    return topicPage({ session_id: currentSession, after: refreshAfter });
+   },
+   { guest: true, guestSelf: "", topicSessions: [] },
+   {
+    "Desk.TopicsAvailable": () => false,
+    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+    "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "terminal" } }),
+   },
+  );
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  // 1) Hold scheduled read of a1; same-session Refresh moves cursor to a2; send arms Press Enter.
+  holdScheduledOnce = true;
+  await poll();
+  const heldA1 = scheduledRead!;
+  scheduledRead = null;
+
+  refreshAfter = "a2";
+  refreshButton().click();
+  await settle();
+
+  send("prompt after same-session refresh to a2");
+  await settle();
+  const armedBtn = pressBtn()!;
+  expect(armedBtn).toBeDefined();
+
+  // Held a1 returns cursor_expired -> must still disarm and reload because an outbox send depends on session A.
+  newestReload = Promise.withResolvers<string>();
+  const newestBefore = newestReadCount;
+  heldA1.reject(new Error(EXPIRED));
+  await settle();
+
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(newestReadCount).toBe(newestBefore + 1);
+  armedBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // Land reload in session C (same session) then hold a scheduled read in C before rolling to D via Refresh.
+  newestReload.resolve(topicPage({ session_id: currentSession, after: "a3" }));
+  newestReload = null;
+  await settle();
+
+  holdScheduledOnce = true;
+  await poll();
+  const heldSessionC = scheduledRead!;
+  scheduledRead = null;
+
+  // 2) Cross-session Refresh lands session D; fresh send arms Press Enter in D.
+  currentSession = "s-919-d";
+  refreshAfter = "d1";
+  refreshButton().click();
+  await settle();
+
+  send("prompt in session D");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+
+  // Stale session C cursor_expired must NOT disarm session D's send or trigger an extra reload.
+  const newestBeforeStaleC = newestReadCount;
+  heldSessionC.reject(new Error(EXPIRED));
+  await settle();
+  expect(pressBtn()).toBeDefined();
+  expect(newestReadCount).toBe(newestBeforeStaleC);
+ });
 });
