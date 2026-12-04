@@ -22,7 +22,7 @@ import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
-import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, normalizeOutgoingText, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
+import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
@@ -340,9 +340,6 @@ const PROMPT_PAGES = 10;
  *  reconnects stay unambiguous. */
 interface PaneSendRecord {
  id: string;
- text: string;
- hasFiles: boolean;
- guest: string;
  tracking: "outbox" | "matched" | "detached";
  receipt: "pending" | "needsEnter" | "unconfirmed" | "submitted";
  enterState: "none" | "sending" | "sent";
@@ -455,6 +452,7 @@ class Detail {
   *  chat remembered from an earlier visit is not read): prompt history's Open outlines a prompt
   *  only from a read started after it was pressed. */
  private chatLandedPoll = 0;
+ private chatResetLandedPoll = 0;
  /** The refusal the chat's current read drops once its page lands (refreshChat): a Refresh's,
   *  carried by any read that supersedes it before it settles (Open's, a restart's); null with
   *  none. */
@@ -2081,6 +2079,7 @@ class Detail {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
   this.chatPlace = null;
   this.chatLandedPoll = 0;
+  this.chatResetLandedPoll = 0;
   this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
@@ -2290,12 +2289,21 @@ class Detail {
     return stale() ? null : read;
    }, () => {
     if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch) return false;
+    // Only a newer newest-page reload (live.reset) verifies a fresh baseline; a newer delta read
+    // from the old session must not suppress disarming or reloading on cursor_expired.
+    if (this.chatResetLandedPoll > poll) return false;
     // Disarm Press Enter synchronously BEFORE awaiting the replacement newest-page read.
-    if (this.chatLandedPoll < poll) this.invalidateRecoveryBaseline();
-    // A poll Refresh or a later poll superseded reads nothing more.
-    if (stale()) return false;
-    this.setPaging(this.oldestCursor, true); this.newestPoll = poll;
-    return true;
+    this.invalidateRecoveryBaseline();
+    const owed = this.newestOwed;
+    this.setPaging(this.oldestCursor, true);
+    if (!stale()) {
+     this.newestPoll = poll;
+     return true;
+    }
+    // A superseded poll (e.g. a send-triggered delta read bumped chatPoll) still starts a
+    // newest-page reload unless the active poll is already reading the newest page (`owed`).
+    if (!owed && !this.guestPaused && this.mode === "chat") void this.refreshChat(generation);
+    return false;
    });
    if (!live || stale()) return;
    const page = live.page;
@@ -2304,6 +2312,7 @@ class Detail {
    const held = new Set(this.entries.map(entry => entry.id));
    if (live.reset) {
     this.recoveryBaselineExpired = false;
+    this.chatResetLandedPoll = poll;
     if (this.chat && this.chat.session_id !== page.session_id) {
      // A session rollover detaches old-session outbox tracking without marking any send matched in
      // transcript or erasing its footer receipt: `renderStatus()` downgrades any live Press Enter
@@ -2364,13 +2373,6 @@ class Detail {
      for (const ambiguousID of ambiguousIds) {
       const other = this.paneSends.get(ambiguousID);
       if (other) other.recoveryInvalidated = true;
-     }
-     if (rec) {
-      for (const other of this.paneSends.values()) {
-       if (other.guest === rec.guest && other.hasFiles === rec.hasFiles && other.text === rec.text) {
-        other.recoveryInvalidated = true;
-       }
-      }
      }
     },
    });
@@ -3514,9 +3516,6 @@ class Detail {
   }
   const record: PaneSendRecord = {
    id: outgoing?.id ?? `send:${++this.outgoingCount}`,
-   text: normalizeOutgoingText(outgoing ? outgoing.text : text),
-   hasFiles: outgoing ? outgoing.files.length > 0 : this.attachments.length > 0,
-   guest: outgoing ? outgoing.guest : (this.view?.guest ? this.view.guestSelf ?? "" : ""),
    tracking: outgoing !== null && !staged ? "outbox" : "detached",
    receipt: "pending",
    enterState: "none",

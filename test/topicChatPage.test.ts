@@ -3929,3 +3929,104 @@ test("P1 #2 1049: identical-text unresolved sends never arm Press Enter before o
   expect(status().text()).toContain("Waiting for Enter in terminal");
  });
 });
+
+test("P1 917: superseded cursor_expired after owner-web delta read disarms Press Enter and reloads newest page", async () => {
+ const win = G.window as { setTimeout: (run: () => void, ms?: number) => unknown };
+ const realSetTimeout = win.setTimeout;
+ let heldPoll: (() => void) | null = null;
+ win.setTimeout = (run, ms) => {
+  if (ms === CHAT_POLL_OWNER_MS || ms === 3_000 || ms === 30_000) {
+   heldPoll = run;
+   return 0;
+  }
+  return realSetTimeout(run, ms);
+ };
+ try {
+  let scheduledRead: PromiseWithResolvers<string> | null = null;
+  let newestReload: PromiseWithResolvers<string> | null = null;
+  let holdScheduledOnce = false;
+  let newestReadCount = 0;
+  let currentSession = "s-917-a";
+
+  await openPage(
+   "chat",
+   topicPage(),
+   (_token: unknown, after: unknown) => {
+    if (!after) {
+     newestReadCount++;
+     if (newestReload) return newestReload.promise;
+     return topicPage({ session_id: currentSession, after: "a1" });
+    }
+    if (holdScheduledOnce) {
+     holdScheduledOnce = false;
+     scheduledRead = Promise.withResolvers<string>();
+     return scheduledRead.promise;
+    }
+    // Send-triggered delta read lands in the current session.
+    return topicPage({ session_id: currentSession, after: currentSession === "s-917-a" ? "a2" : "b2" });
+   },
+   { guest: true, guestSelf: "", topicSessions: [] },
+   {
+    "Desk.TopicsAvailable": () => false,
+    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+    "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "terminal" } }),
+   },
+  );
+
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  answers["Desk.TerminalInput"] = () => undefined;
+
+  // Fire the scheduled delta poll and hold it in flight.
+  holdScheduledOnce = true;
+  expect(heldPoll).not.toBeNull();
+  const runScheduled = heldPoll!;
+  heldPoll = null;
+  runScheduled();
+  await settle();
+  expect(scheduledRead).not.toBeNull();
+
+  // Owner-web send arms Press Enter and triggers a newer delta read that lands in session A
+  // (advancing chatLandedPoll past the held scheduled poll without resetting the baseline).
+  send("prompt in session A");
+  await settle();
+  const armedBtn = pressBtn()!;
+  expect(armedBtn).toBeDefined();
+
+  // Now the pane moves to session B and the superseded scheduled poll returns cursor_expired.
+  newestReload = Promise.withResolvers<string>();
+  const newestBefore = newestReadCount;
+  scheduledRead!.reject(new Error(EXPIRED));
+  await settle();
+
+  // Press Enter MUST disarm synchronously, dispatch 0 carriage returns, and start a newest-page reload.
+  expect(pressBtn()).toBeUndefined();
+  expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
+  expect(newestReadCount).toBe(newestBefore + 1);
+  armedBtn.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+  // Once the replacement newest-page read lands in session B, a fresh send can arm Press Enter.
+  currentSession = "s-917-b";
+  newestReload.resolve(topicPage({ session_id: "s-917-b", after: "b1" }));
+  newestReload = null;
+  await settle();
+  expect(pressBtn()).toBeUndefined();
+
+  send("fresh prompt in session B");
+  await settle();
+  expect(pressBtn()).toBeDefined();
+  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ } finally {
+  win.setTimeout = realSetTimeout;
+ }
+});

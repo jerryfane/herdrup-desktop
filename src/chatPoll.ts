@@ -126,8 +126,9 @@ export function reconcileOutgoing(
   const index = left.findIndex(matches);
   if (index >= 0) {
    const [matched] = left.splice(index, 1);
-   const ambiguousIds = left.filter(matches).map(o => o.id);
-   options.onMatched?.(matched!.id, ambiguousIds);
+   if (options.onMatched) {
+    options.onMatched(matched!.id, left.filter(matches).map(o => o.id));
+   }
   }
  }
  const working = !!options.working;
