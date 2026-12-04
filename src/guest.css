@@ -34,6 +34,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding-top: var(--topbar-inset);
   /* agentsTab's ScrollView: 24 below its content, which runs under the floating tab bar. */
   padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px) + 24px);
   scrollbar-width: none;

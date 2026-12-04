@@ -2662,7 +2662,7 @@ test("an owner link whose Chat check failed opens Chat on Refresh, with the arro
  const chat = () => { if (checks++ === 0) throw new Error("try again"); return { available: true, ownerOrigin: true }; };
  const { scroll, jump } = await openChat({ guest: true }, live, { ownerScope: "chat", chat });
  const reads = () => calls.filter(c => c.method === "Desk.ChatTranscript").length;
- const modes = doc.body.all().find(n => n.className === "chat-terminal-switch")!;
+ const modes = doc.body.all().find(n => n.classList.contains("chat-terminal-switch"))!;
  expect([checks, reads(), modes.hidden, jump.hidden]).toEqual([1, 0, true, true]);
  refreshButton().click();
  await settle();
@@ -2700,7 +2700,7 @@ test("a Refresh while the opening's reply is held asks nothing; the Refresh afte
  share.resolve();
  await opened;
  await settle();
- const modes = doc.body.all().find(n => n.className === "chat-terminal-switch")!;
+ const modes = doc.body.all().find(n => n.classList.contains("chat-terminal-switch"))!;
  // The opening took its failed check: Terminal, and Chat was never shown and taken back.
  expect([checks, reads(), modes.hidden]).toEqual([1, 0, true]);
  refreshButton().click();
@@ -2972,7 +2972,7 @@ test("staged composer attachments are isolated per topic and Inbox", async () =>
 
 test("Cmd+F and Ctrl+F are ignored in Topics mode and do not hijack the header", async () => {
  await openTopic();
- const findBar = doc.body.all().find(n => n.className === "pane-find")!;
+ const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
  const titleBlock = doc.body.all().find(n => n.className === "pane-title-block")!;
  expect(findBar.hidden).toBe(true);
  expect(titleBlock.hidden).toBe(false);
@@ -4205,4 +4205,39 @@ test("P1 919: same-session Refresh with newer cursor still disarms armed Press E
   expect(pressBtn()).toBeDefined();
   expect(newestReadCount).toBe(newestBeforeStaleC);
  });
+});
+
+test("floating glass agent header places mode switcher inside .interaction-toolbar with bare title and tracks find/topics state", async () => {
+ await openChat({}, { entries: [GITMOOT, ownerPrompt("u1", "Hello"), reply("r1", "Hi")] });
+ const toolbar = doc.body.all().find(n => n.classList.contains("interaction-toolbar"))!;
+ const back = doc.body.all().find(n => n.classList.contains("pane-back"))!;
+ const titleBlock = doc.body.all().find(n => n.classList.contains("pane-title-block"))!;
+ const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
+ const modes = doc.body.all().find(n => n.classList.contains("chat-terminal-switch"))!;
+ const capsule = doc.body.all().find(n => n.classList.contains("pane-header-capsule"))!;
+
+ expect(toolbar).toBeDefined();
+ expect(modes.parent).toBe(toolbar);
+ expect(back.classList.contains("glass")).toBe(true);
+ expect(back.classList.contains("glass-pill")).toBe(true);
+ expect(back.getAttribute("data-glass-lens")).toBe("");
+ expect(findBar.classList.contains("glass")).toBe(true);
+ expect(findBar.classList.contains("glass-pill")).toBe(true);
+ expect(findBar.getAttribute("data-glass-lens")).toBe("");
+ expect(modes.classList.contains("glass")).toBe(true);
+ expect(modes.classList.contains("glass-pill")).toBe(true);
+ expect(modes.getAttribute("data-glass-lens")).toBe("");
+ expect(capsule.classList.contains("glass")).toBe(true);
+ // Bare title: no glass pill around agent title/status.
+ expect(titleBlock.classList.contains("glass")).toBe(false);
+
+ // Opening and closing Find sets data-find-open on the toolbar without mutating modes.hidden.
+ const searchToggle = capsule.all().find(n => n.getAttribute("aria-label") === "Search")!;
+ searchToggle.click();
+ expect(toolbar.dataset.findOpen).toBe("true");
+ expect(findBar.hidden).toBe(false);
+ expect(modes.hidden).toBe(false);
+ searchToggle.click();
+ expect(toolbar.dataset.findOpen).toBe("false");
+ expect(findBar.hidden).toBe(true);
 });

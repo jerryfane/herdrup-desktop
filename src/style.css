@@ -27,6 +27,8 @@
   /* The sidebar lists end above the bar: it is their bottom safe-area inset, 62 pt with
      6 pt above and 12 below (HerdrApp.swift 2401, 2843), over the home inset. */
   --tabbar-inset: calc(var(--size-tab-bar) + var(--tabbar-bottom) + 6px);
+  /* The floating sidebar top bar's resting inset (50 pt bar + 8 pt stack gap). */
+  --topbar-inset: calc(var(--size-top-bar) + var(--space-stack-medium));
   /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass v0.1.1). */
   --glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));
   --glass-fill: color-mix(in srgb, var(--color-on-accent) 5%, var(--color-surface-raised));
@@ -140,31 +142,50 @@ html, body {
   flex-direction: column;
 }
 
-/* SectionTopBar: a 44 pt row 6 pt down a 50 pt bar, 16 pt sides, 8 below.
-   Laid out as [back][title flex:1, centred in the free space][actions]. */
+/* SectionTopBar: floating smoked glass capsules and bare title over the sidebar scroll views,
+   with a soft top gradient scrim so content glides underneath cleanly. */
 .topbar {
-  flex: none;
-  height: var(--size-top-bar);
-  margin: 0 var(--space-screen-inset) var(--space-stack-medium);
-  position: relative;
-}
-.bar-row {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
-  top: var(--space-stack-small);
+  z-index: 4;
+  padding: var(--space-stack-small) var(--space-screen-inset) var(--space-stack-medium);
+  pointer-events: none;
+}
+@media (min-width: 701px) {
+  .topbar:has(.capsule > :nth-child(5)) {
+    padding-inline: var(--space-stack-large);
+  }
+}
+.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -18px 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-ground) 84%, transparent) 0%,
+    color-mix(in srgb, var(--color-ground) 48%, transparent) 58%,
+    transparent 100%
+  );
+}
+.bar-row {
+  position: relative;
   height: var(--size-top-bar-row);
   display: flex;
   align-items: center;
-  gap: var(--space-stack-medium);
+  gap: var(--space-stack-small);
 }
 .capsule {
   position: relative;
   flex: none;
   height: 100%;
   display: flex;
+  align-items: center;
   padding: 0 var(--space-stack-tight);
-  /* Background: a continuous Capsule() in surfaceRaised (paintShape). */
+  pointer-events: auto;
 }
 .bar-title {
   flex: 1;
@@ -189,25 +210,37 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Resting content starts cleanly below the floating top bar (and floating search pill when open)
+     and scrolls underneath the smoked glass capsules. */
+  padding-top: var(--topbar-inset);
+  scroll-padding-top: var(--topbar-inset);
   /* The tab bar floats over the list's end (safeAreaInset), and so do the window's notices while
      they show (notices.ts noticeRegion's observer sets --foot-notice). */
   padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px));
   scroll-padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px));
   scrollbar-width: none;
 }
+.sidebar.search-open .roster {
+  padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
+  scroll-padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
+}
 .roster::-webkit-scrollbar { display: none; }
 
-/* Sidebar search: a 42 pt capsule, 16 pt sides, 6 pt below. */
+/* Sidebar search: a 42 pt capsule, 16 pt sides, 6 pt below (or floating inside .topbar). */
 .search {
   display: flex;
   align-items: center;
   gap: var(--space-stack-small);
   height: var(--size-search-field);
   margin: 0 var(--space-screen-inset) var(--space-stack-small);
-  padding: 0 10px;
+  padding: 0 12px;
   /* Background, border and clear button: components/forms.css. */
   position: relative;
   color: var(--color-text-dim);
+}
+.topbar > .search {
+  margin: var(--space-stack-small) 0 0;
+  pointer-events: auto;
 }
 .search input {
   flex: 1;
@@ -855,12 +888,13 @@ code { font-family: var(--font-machine); font-size: 12px; }
    waiting ring at 0.55 inside, and a black 0.45 shadow, radius 12, y 8
    (App/NeedsYouPill.swift). Moves in from the top with a fade. */
 .needs-you-pill {
-  /* Centred: the pill hugs its content in a full-width overlay. */
+  /* Centred: the pill hugs its content in a full-width overlay, pinned under the floating top bar. */
   position: absolute;
+  top: var(--topbar-inset);
   left: var(--space-screen-inset);
   right: var(--space-screen-inset);
   width: fit-content;
-  margin: var(--space-stack-medium) auto 0;
+  margin: 0 auto;
   height: var(--size-needs-you-pill);
   box-sizing: border-box;
   display: flex;
@@ -874,7 +908,7 @@ code { font-family: var(--font-machine); font-size: 12px; }
      twice that. */
   box-shadow: 0 8px 24px var(--needs-you-shadow); /* sessions.ts */
   cursor: pointer;
-  z-index: 2;
+  z-index: 3;
   opacity: 0;
   transform: translateY(-100%);
   pointer-events: none;

@@ -15,9 +15,25 @@ function topBarDom() {
  });
  G.document = doc;
  const row = doc.createElement("div"); row.className = "bar-row";
- const leading = doc.createElement("div"); leading.id = "bar-leading"; leading.className = "capsule";
- const title = doc.createElement("div"); title.id = "bar-title"; title.className = "bar-title";
- const actions = doc.createElement("div"); actions.id = "bar-actions"; actions.className = "capsule";
+ function attachClassList(el: FakeElement) {
+  const classes = () => el.className.split(/\s+/).filter(Boolean);
+  Object.defineProperty(el, "classList", {
+   value: {
+    add: (...names: string[]) => { el.className = [...new Set([...classes(), ...names])].join(" "); },
+    remove: (...names: string[]) => { el.className = classes().filter(c => !names.includes(c)).join(" "); },
+    contains: (name: string) => classes().includes(name),
+    toggle: (name: string, force?: boolean) => {
+     const next = force ?? !classes().includes(name);
+     if (next) el.className = [...new Set([...classes(), name])].join(" ");
+     else el.className = classes().filter(c => c !== name).join(" ");
+     return next;
+    },
+   },
+  });
+ }
+ const leading = doc.createElement("div"); leading.id = "bar-leading"; leading.className = "capsule"; attachClassList(leading);
+ const title = doc.createElement("div"); title.id = "bar-title"; title.className = "bar-title"; attachClassList(title);
+ const actions = doc.createElement("div"); actions.id = "bar-actions"; actions.className = "capsule"; attachClassList(actions);
  // Needed when verifying against older code that measured rects in placeTitle():
  for (const el of [row, leading, title, actions]) {
   Object.assign(el, { getBoundingClientRect: () => ({ width: el === row ? 288 : el === actions ? 164 : 44, height: 44 }) });
@@ -38,6 +54,13 @@ test("commitTopBar wraps text title nodes in .bar-title-text without inline left
 
  expect(leading.hidden).toBe(false);
  expect(actions.hidden).toBe(false);
+ expect(leading.classList.contains("glass")).toBe(true);
+ expect(leading.classList.contains("glass-pill")).toBe(true);
+ expect(leading.getAttribute("data-glass-lens")).toBe("");
+ expect(actions.classList.contains("glass")).toBe(true);
+ expect(actions.classList.contains("glass-pill")).toBe(true);
+ expect(actions.getAttribute("data-glass-lens")).toBe("");
+ expect(title.classList.contains("glass")).toBe(false);
  expect(title.children.length).toBe(1);
  expect(title.children[0]!.className).toBe("bar-title-text");
  expect(title.text()).toBe("Agents");

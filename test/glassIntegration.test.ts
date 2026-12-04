@@ -37,12 +37,43 @@ describe("@themartianapp/glass integration", () => {
 
     expect(indexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
     expect(webIndexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
+    expect(indexHtml).toContain('class="capsule glass glass-pill" id="bar-leading" data-glass-lens');
+    expect(indexHtml).toContain('class="capsule glass glass-pill" id="bar-actions" data-glass-lens');
+    expect(indexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="capsule glass glass-pill" id="bar-leading" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="capsule glass glass-pill" id="bar-actions" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
+    // Bare titles: neither the sidebar title nor the agent title block is wrapped in a glass pill.
+    expect(indexHtml).toContain('<div class="bar-title" id="bar-title">');
+    expect(styleCss).not.toContain("--glass-rim-strength:");
 
+    expect(interactionTs).toContain("pane-back icon-button-round glass glass-pill");
+    expect(interactionTs).toContain("pane-find glass glass-pill");
+    expect(interactionTs).toContain("chat-terminal-switch glass glass-pill");
     expect(interactionTs).toContain("pane-header-capsule glass glass-pill");
     expect(interactionTs).toContain("${className} glass glass-pill");
+    expect(interactionTs).toContain('el("div", "pane-title-block")');
     expect(gramTs).toContain("gpill glass glass-pill");
     expect(gramTs).toContain("gtrailing glass glass-pill");
     expect(gramTs).toContain("gnew glass glass-pill");
     expect(topicsTs).toContain("chat-jump-latest topic-jump-latest glass glass-pill");
+  });
+
+  test("floats sidebar topbar and agent toolbar over viewports with inline wide mode switcher", () => {
+    const styleCss = readFileSync(resolve(root, "src/style.css"), "utf8");
+    const interactionCss = readFileSync(resolve(root, "src/interaction.css"), "utf8");
+    const topicsCss = readFileSync(resolve(root, "src/topics.css"), "utf8");
+    const mainTs = readFileSync(resolve(root, "src/main.ts"), "utf8");
+
+    expect(styleCss).toContain("--topbar-inset:");
+    expect(styleCss).toMatch(/\.topbar\s*\{[^}]*position:\s*absolute;/s);
+    expect(styleCss).toContain("padding-top: var(--topbar-inset);");
+    expect(mainTs).toContain('barSlot("magnifyingglass", "Search agents", () => toggleAgentSearch())');
+
+    expect(interactionCss).toContain("container-name: agent-detail;");
+    expect(interactionCss).toMatch(/\.interaction-toolbar\s*\{[^}]*position:\s*absolute;/s);
+    expect(interactionCss).toContain("@container agent-detail (max-width: 640px)");
+    expect(interactionCss).toContain("padding-top: var(--pane-header-inset, 56px);");
+    expect(topicsCss).toContain("padding-top: var(--pane-header-inset, 56px);");
   });
 });

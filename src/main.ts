@@ -220,6 +220,34 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 // ---- Top bar (SectionTopBar) ----
 
 let topBarGeneration = 0;
+// The Agents sidebar's collapsible floating search bar: opened from the Search icon in #bar-actions
+// (or ⌘F/Ctrl+F when focused in the sidebar / with no agent open), collapsed back into the icon
+// when closed or on Esc with an empty query.
+let agentSearchOpen = false;
+let agentSearchButton: HTMLButtonElement | null = null;
+function syncAgentSearchVisibility() {
+  const available = !!board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden;
+  const shown = available && (agentSearchOpen || searchInput.value !== "");
+  searchField.hidden = !shown;
+  $("sidebar").classList.toggle("search-open", shown);
+  if (agentSearchButton) {
+    agentSearchButton.setAttribute("aria-pressed", String(shown));
+    agentSearchButton.setAttribute("aria-label", shown ? "Close search" : "Search agents");
+    if (available) agentSearchButton.removeAttribute("aria-disabled");
+    else agentSearchButton.setAttribute("aria-disabled", "true");
+  }
+}
+function toggleAgentSearch(open?: boolean) {
+  const next = open ?? !(agentSearchOpen || searchInput.value !== "");
+  if (next && (!board || guestBar || tab !== "agents" || choosingHost)) return;
+  agentSearchOpen = next;
+  if (!next && searchInput.value !== "") {
+    searchInput.value = "";
+    void renderRows();
+  }
+  syncAgentSearchVisibility();
+  if (next) searchInput.focus();
+}
 // The bar's New agent and New terminal, while it shows them: built once per bar, they follow the
 // connection and the board from render (markCreateButtons), as their clicks do.
 let createButtons: HTMLButtonElement[] = [];
@@ -230,10 +258,12 @@ function markCreateButtons() {
     if (enabled) b.removeAttribute("aria-disabled");
     else b.setAttribute("aria-disabled", "true");
   }
+  syncAgentSearchVisibility();
 }
 async function buildTopBar() {
   const generation = ++topBarGeneration, guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   let titleNodes: Node[], actionNodes: HTMLElement[], creates: HTMLButtonElement[] = [];
+  let searchToggle: HTMLButtonElement | null = null;
   const chooseHost = guestView ? guestActions.hosts : () => { closeWriter(); choosingHost = true; settingsAsked = false; render(); };
   const back = await barSlot("chevron.left", guestView ? "Machines" : "Choose host", chooseHost);
   if (selectedTab === "gram") {
@@ -244,6 +274,11 @@ async function buildTopBar() {
   } else {
     titleNodes = [document.createTextNode(selectedTab === "settings" ? "Settings" : "Agents")];
     actionNodes = [await barSlot("sidebar.leading", "Minimise sidebar", () => rail?.minimize())];
+    if (!guestView && selectedTab === "agents") {
+      searchToggle = await barSlot("magnifyingglass", "Search agents", () => toggleAgentSearch());
+      searchToggle.setAttribute("aria-pressed", String(agentSearchOpen || searchInput.value !== ""));
+      actionNodes.push(searchToggle);
+    }
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
@@ -258,6 +293,7 @@ async function buildTopBar() {
   // Symbol loads can overlap another tab change. Commit one complete, current bar.
   if (generation !== topBarGeneration) return;
   createButtons = creates;
+  agentSearchButton = searchToggle;
   markCreateButtons();
   // Agents and Gram carry the back to the host list (hidden for a signed-out browser guest who has no host list).
   const showBack = selectedTab !== "settings" && !(guestView && webGuest && !accountSignedIn);
@@ -605,7 +641,7 @@ async function renderRows() {
   });
   // herdrup shows the loading rows or the error in place of the whole list, search
   // field included (App/HerdrApp.swift: `loading && agents.isEmpty`).
-  searchField.hidden = !board;
+  syncAgentSearchVisibility();
   linkControls(nodes);
   // The focused row is drawn again: its replacement takes the focus back.
   const focused = focusedKey(rowsEl, (n) => n.id ? `#${CSS.escape(n.id)}` : n.dataset.id ? `.row[data-id="${CSS.escape(n.dataset.id)}"]` : undefined);
@@ -801,6 +837,7 @@ function render() {
     rail?.update(guestTab, board?.board ?? null, true);
     field.hidden = true; select.hidden = guestTab !== "agents" || interactionVisible();
     $("roster").hidden = true;
+    syncAgentSearchVisibility();
     updateAsks(false);
     // The app's own Settings, with the share's card and page in place of the machine's.
     const share = guestTab === "settings" && guestHome ? guestHome.shareSettings(state.guest!, (!webGuest || accountSignedIn) ? guestActions.hosts : undefined) : null;
@@ -834,6 +871,7 @@ function render() {
   select.hidden = showConnect || showsGram || showsSettings || interactionVisible();
   showInteraction(!showConnect && !showsGram && !showsSettings);
   $("roster").hidden = showConnect || showsGram || showsSettings;
+  syncAgentSearchVisibility();
   updateAsks(!$("roster").hidden);
   showGram(showsGram);
   settings?.show(showsSettings, state, board);
@@ -844,8 +882,8 @@ function render() {
 // ---- Wiring ----
 
 
-searchInput.addEventListener("input", () => void renderRows());
-wireSearch(searchField, searchInput, "Search agents", () => void renderRows());
+searchInput.addEventListener("input", () => { syncAgentSearchVisibility(); void renderRows(); });
+wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false));
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).
@@ -989,6 +1027,8 @@ function revealPendingAgent() {
   const row = rowsEl.querySelector<HTMLElement>(`:is(.row, .archived)[data-id="${CSS.escape(target.paneID)}"]`);
   if (!row && searchInput.value !== "") {
     searchInput.value = "";
+    agentSearchOpen = false;
+    syncAgentSearchVisibility();
     void renderRows();
     return;
   }
@@ -1011,11 +1051,20 @@ window.addEventListener("resize", () => {
   drawField();
 });
 
-// ⌘F (Ctrl+F off the Mac) on Gram puts the cursor in the sidebar search.
+// ⌘F (Ctrl+F off the Mac) focuses Gram search on Gram, or opens the floating Agents search
+// when the roster is visible and no agent detail is capturing find (or focus is inside the sidebar).
 window.addEventListener("keydown", (e) => {
-  if (e.key.toLowerCase() === "f" && (e.metaKey || e.ctrlKey) && !e.altKey && gramShowing()) {
+  if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  if (gramShowing()) {
     e.preventDefault();
     focusGramSearch();
+    return;
+  }
+  const activeInSidebar = document.activeElement instanceof Node && $("sidebar").contains(document.activeElement);
+  if (board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden && (!interactionVisible() || activeInSidebar)) {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleAgentSearch(true);
   }
 });
 

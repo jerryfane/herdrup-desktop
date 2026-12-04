@@ -7,14 +7,19 @@
   src: url("/herdrup/fonts/HerdrupSymbols-Regular.ttf") format("truetype");
   font-display: block;
 }
-.agent-detail { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--color-ground-machine); color: var(--color-text); min-width: 0; }
+.agent-detail { position: absolute; inset: 0; display: flex; flex-direction: column; container-type: inline-size; container-name: agent-detail; background: var(--color-ground-machine); color: var(--color-text); min-width: 0; }
 .agent-detail[hidden] { display: none; }
 /* Opening an agent: its page fades in from 40 pt to the right (HerdrApp.swift 3160-3179,
    .easeOut(duration: 0.26)); interaction.ts adds .opening for a newly opened agent only. */
 .agent-detail.opening:not([hidden]) { animation: motion-page var(--motion-page-duration) var(--motion-page-ease) both; }
 @keyframes motion-page { from { opacity: 0; transform: translateX(40px); } }
 .terminal-tools, .chat-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--color-hairline); }
-.interaction-toolbar { position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 16px 8px; min-height: calc(var(--pane-header-content-height, 44px) + 14px); background: var(--color-ground-machine); }
+/* Floating smoked glass header (@themartianapp/glass): single-row with inline mode switcher when
+   the detail column has room, gracefully wrapping the mode switcher to a centred second floating
+   row when narrow. The agent title remains bare text; controls sit in smoked glass pills. */
+.interaction-toolbar { position: absolute; top: 0; left: 0; right: 0; z-index: 6; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: var(--space-stack-small) var(--space-screen-inset); pointer-events: none; }
+.interaction-toolbar::before { content: ""; position: absolute; inset: 0 0 -22px 0; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, color-mix(in srgb, var(--color-ground-machine) 82%, transparent) 0%, color-mix(in srgb, var(--color-ground-machine) 46%, transparent) 58%, transparent 100%); }
+.interaction-toolbar > :is(.pane-back, .pane-find, .chat-terminal-switch, .pane-header-capsule) { pointer-events: auto; }
 .interaction-toolbar strong { flex: 1; min-width: 0; font: 600 16px var(--font-app); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* The agent's status under its name (Apple clean, owner picks 2026-11-24, item 5): sentence-case
@@ -29,9 +34,10 @@
 .pane-state[data-group="needsYou"] .pane-state-dot { background: var(--status-waiting); }
 .pane-state[data-group="stopped"] .pane-state-dot { background: var(--status-died); }
 .pane-state[data-group="stopped"] .pane-state-label { color: var(--color-text-dim); }
-.pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 10px; min-height: var(--size-control); border: var(--size-hairline) solid var(--color-hairline-quiet); border-radius: var(--radius-group); background: var(--color-surface); transition: border-color var(--motion-quick-duration) var(--motion-quick-ease), box-shadow var(--motion-quick-duration) var(--motion-quick-ease); }
+.pane-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 14px; height: var(--size-top-bar-row); transition: outline-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .pane-find:not([hidden]) { animation: pane-find-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
-.pane-find:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
+.pane-find:focus-within { outline: var(--size-hairline) solid var(--color-brand); outline-offset: calc(-1 * var(--size-hairline)); }
+.interaction-toolbar[data-find-open="true"] .chat-terminal-switch { display: none; }
 @keyframes pane-find-in { from { opacity: 0; transform: translateX(8px); } }
 .agent-detail .pane-find input { flex: 1; min-width: 40px; border: 0; background: none; padding: 0; outline: none; font: 400 16px var(--font-app); }
 .pane-find-count { color: var(--color-text-faint); font: 400 11px var(--font-machine); white-space: nowrap; }
@@ -50,15 +56,34 @@
 .agent-detail .gchip-remove:hover:not(:disabled) { color: var(--color-text); }
 .agent-detail .gchip-remove:disabled { opacity: 0.25; }
 .pane-muted-glyph { width: 15px; height: 15px; background: currentColor; mask: var(--muted-icon) center/contain no-repeat; -webkit-mask: var(--muted-icon) center/contain no-repeat; }
-/* Topics | Chat | Terminal as Before's outlined pill (owner picks 2026-11-24, item 7; 1182f1e4): a
-   hairline capsule track, 26 px capsule segments, the chosen one raised on a sliding thumb. */
-.chat-terminal-switch { position: relative; display: flex; align-self: center; flex: none; gap: 0; padding: 3px; margin: 2px 0 4px; border: 0; outline: 1px solid var(--color-hairline); outline-offset: -1px; border-radius: 99px; background: var(--color-surface); }
+/* Topics | Chat | Terminal in a floating smoked glass pill (@themartianapp/glass): matches the
+   44 pt top-bar height inline when wide, stepping down to a compact 36 pt centred pill on row 2
+   when narrow. The sliding thumb matches the floating tab bar's neutral selection fill. */
+.chat-terminal-switch { position: relative; display: flex; align-items: center; flex: none; height: var(--size-top-bar-row); gap: 0; padding: var(--space-stack-tight); }
 .chat-terminal-switch[hidden] { display: none; }
-.chat-terminal-switch .mode-thumb { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 99px; background: var(--color-surface-raised); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--motion-tab-duration) var(--motion-tab-ease), width var(--motion-tab-duration) var(--motion-tab-ease); will-change: transform, width; }
+.chat-terminal-switch .mode-thumb { position: absolute; top: var(--space-stack-tight); bottom: var(--space-stack-tight); left: 0; border-radius: 999px; background: color-mix(in srgb, var(--color-on-accent) 12%, transparent); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--motion-tab-duration) var(--motion-tab-ease), width var(--motion-tab-duration) var(--motion-tab-ease); will-change: transform, width; }
 .chat-terminal-switch[data-thumb="ready"] .mode-thumb { opacity: 1; }
-.agent-detail .chat-terminal-switch button { position: relative; z-index: 1; height: 26px; padding: 0 16px; border: 0; border-radius: 99px; font: 600 13px var(--font-app); color: var(--color-text-dim); background: none; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
-.agent-detail .chat-terminal-switch button[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); text-decoration: none; }
+.agent-detail .chat-terminal-switch button { position: relative; z-index: 1; height: 100%; padding: 0 16px; border: 0; border-radius: 999px; font: 600 13.5px var(--font-app); color: var(--color-text-dim); background: none; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
+.agent-detail .chat-terminal-switch button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-on-accent) 12%, transparent); color: var(--color-text); text-decoration: none; }
 .agent-detail .chat-terminal-switch[data-thumb="ready"] button[aria-pressed="true"] { background: transparent; }
+@container agent-detail (max-width: 640px) {
+  .interaction-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: var(--space-stack-medium); }
+  .interaction-toolbar > .pane-back { grid-column: 1; grid-row: 1; }
+  .interaction-toolbar > :is(.pane-title-block, .pane-find) { grid-column: 2; grid-row: 1; }
+  .interaction-toolbar > .pane-header-capsule { grid-column: 3; grid-row: 1; }
+  .interaction-toolbar > .chat-terminal-switch { grid-column: 1 / -1; grid-row: 2; justify-self: center; height: 36px; padding: 3px; }
+  .interaction-toolbar > .chat-terminal-switch .mode-thumb { top: 3px; bottom: 3px; }
+  .agent-detail .chat-terminal-switch button { padding: 0 15px; font-size: 13px; }
+}
+@container agent-detail (max-width: 720px) {
+  .interaction-toolbar[data-has-topics="true"] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: var(--space-stack-medium); }
+  .interaction-toolbar[data-has-topics="true"] > .pane-back { grid-column: 1; grid-row: 1; }
+  .interaction-toolbar[data-has-topics="true"] > :is(.pane-title-block, .pane-find) { grid-column: 2; grid-row: 1; }
+  .interaction-toolbar[data-has-topics="true"] > .pane-header-capsule { grid-column: 3; grid-row: 1; }
+  .interaction-toolbar[data-has-topics="true"] > .chat-terminal-switch { grid-column: 1 / -1; grid-row: 2; justify-self: center; height: 36px; padding: 3px; }
+  .interaction-toolbar[data-has-topics="true"] > .chat-terminal-switch .mode-thumb { top: 3px; bottom: 3px; }
+  .agent-detail .interaction-toolbar[data-has-topics="true"] .chat-terminal-switch button { padding: 0 15px; font-size: 13px; }
+}
 .agent-detail input, .agent-detail select { min-width: 0; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 7px; padding: 7px; font: inherit; }
 /* Quiet centered caption below the composer (Notice=N3, owner picks 2026-12-02): zero chat
    overlap, centered under the composer column in Chat mode. */
@@ -75,7 +100,7 @@
 /* Only the resting composer reserves height. Extra lines overlay both viewports;
    the warm terminal keeps its quick-key allowance even while Chat covers it. */
 .terminal-surface, .chat-surface { position: absolute; inset: 0 0 calc(68px + var(--footer-height, var(--note-height, 0px))); display: flex; flex-direction: column; background: var(--color-ground-machine); }
-.terminal-surface { bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); }
+.terminal-surface { bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); }
 .terminal-surface.covered { opacity: 0; pointer-events: none; }
 .chat-surface[hidden] { display: none; }
 .interaction-body > .chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; }
@@ -126,17 +151,15 @@
 .interaction-body:has(> .interaction-status:not(:empty)) > .guest-question-banner { display: none; }
 .interaction-body:has(> .interaction-status:empty):has(> .guest-question-banner:not([hidden])) > .chat-surface { bottom: calc(68px + var(--footer-height, 0px) + 26px); }
 .interaction-body:has(> .interaction-status:empty):has(> .guest-question-banner:not([hidden]):not([data-keys="false"])) > .terminal-surface { bottom: calc(118px + var(--footer-height, 0px) + 26px); }
-.chat-transcript { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px 12px; scroll-behavior: auto; }
+.chat-transcript { flex: 1; min-height: 0; overflow: auto; padding: calc(var(--pane-header-inset, 56px) + 8px) 16px 12px; scroll-behavior: auto; }
 /* The app anchors the chat itself: the row the reader reads stays put as rows above it are drawn
    anew, paged or revealed, or resize later (interaction.ts keepChatPlace, #824 review). The
    browser's own anchoring would move it with no app write, which reads as the reader's scroll and
    ends a prompt history Open (interaction.ts readerScrolled, #823). */
-.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; }
+.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; scroll-padding-top: calc(var(--pane-header-inset, 56px) + 8px); }
 .chat-scroll > .chat-transcript { min-height:100%; overflow:visible; }
-/* ChatView's fixed viewport fades; neither layer owns pointer interaction. */
-.chat-surface::before, .chat-surface::after { content:""; position:absolute; left:0; right:0; z-index:1; pointer-events:none; }
-.chat-surface::before { top:0; height:26px; background:linear-gradient(to bottom,var(--color-ground-machine),transparent); }
-.chat-surface::after { bottom:0; height:48px; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+/* ChatView's bottom viewport fade; the floating header's ::before supplies the soft top scrim. */
+.chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:0; z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-surface:not(.away-from-tail)::after { opacity:0; }
 .chat-transcript > :last-child { margin-bottom: 0; }
 /* JumpToLatestButton (JumpToLatestButton.swift:6-27), 16 pt above the bottom of the chat or the
