@@ -154,7 +154,7 @@ html, body {
   pointer-events: none;
 }
 @media (min-width: 701px) {
-  .topbar:has(.capsule > :nth-child(5)) {
+  .topbar:has(.capsule > :nth-child(5 of :not([hidden]))) {
     padding-inline: var(--space-stack-large);
   }
 }
@@ -916,6 +916,7 @@ code { font-family: var(--font-machine); font-size: 12px; }
   transition: opacity var(--motion-pill-duration) var(--motion-pill-ease), transform var(--motion-pill-duration) var(--motion-pill-ease);
 }
 .needs-you-pill.shown { opacity: 1; transform: none; pointer-events: auto; }
+.sidebar.search-open .needs-you-pill { display: none; }
 .needs-you-pill .faces { display: flex; flex: none; }
 /* Overlapping by 10, each ringed 2 pt in the pill's fill. */
 .needs-you-pill .face-ring { display: block; border-radius: 50%; box-shadow: 0 0 0 2px var(--color-surface-raised); }
@@ -1003,7 +1004,10 @@ code { font-family: var(--font-machine); font-size: 12px; }
     font: 500 17px/1 var(--font-app);
   }
   .desk body.compact-back .settings-detail { padding-top: 50px; }
-  /* Touch: no target under 44 px (Apple HIG), as the iPhone app's rows and buttons. */
+  /* Touch: no target under 44 px (Apple HIG), as the iPhone app's rows and buttons.
+     Trim horizontal topbar/capsule padding on phones so bare "Agents" still fits cleanly at 320 px. */
+  .desk .topbar { padding-inline: var(--space-stack-medium); }
+  .desk .topbar .capsule { padding-inline: 0; }
   .desk .topbar button.icon-button { min-width: 44px; min-height: 44px; }
   .desk .gsetup-close, .desk .gcode-copy, .desk .gcode-copy-glyph { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }

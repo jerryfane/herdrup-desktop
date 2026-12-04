@@ -171,11 +171,11 @@ button.icon-button.glass {
   height: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
   border-radius: var(--radius-group);
 }
-/* When a desktop sidebar action capsule carries 5+ controls (e.g. minimise, search, terminal,
-   new agent, history), tighten button width slightly so the bare "Agents" title never truncates
-   at the 320 px minimum sidebar width. */
+/* When a desktop sidebar action capsule carries 5+ visible controls (e.g. minimise, search,
+   terminal, new agent, history), tighten button width slightly so the bare "Agents" title never
+   truncates at the 320 px minimum sidebar width. */
 @media (min-width: 701px) {
-  .topbar .capsule:has(> :nth-child(5)) > button.icon-button {
+  .topbar .capsule:has(> :nth-child(5 of :not([hidden]))) > button.icon-button {
     width: 30px;
   }
 }

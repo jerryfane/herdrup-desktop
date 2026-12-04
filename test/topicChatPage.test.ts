@@ -4241,3 +4241,52 @@ test("floating glass agent header places mode switcher inside .interaction-toolb
  expect(toolbar.dataset.findOpen).toBe("false");
  expect(findBar.hidden).toBe(true);
 });
+
+test("Ctrl-F from a focused sidebar roster row does not open agent Find", async () => {
+ await openChat({}, { entries: [GITMOOT, ownerPrompt("u1", "Hello"), reply("r1", "Hi")] });
+ const sidebar = doc.createElement("aside");
+ sidebar.id = "sidebar";
+ const row = doc.createElement("div");
+ row.className = "row";
+ sidebar.append(row);
+ doc.body.append(sidebar);
+ const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
+
+ // Focus inside #sidebar: interaction.ts capture listener must yield Ctrl+F to sidebar search.
+ row.focus();
+ const fromSidebar = Object.assign(new Event("keydown", { cancelable: true, bubbles: true }), { key: "f", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
+ doc.defaultView.dispatchEvent(fromSidebar);
+ expect(findBar.hidden).toBe(true);
+ expect(fromSidebar.defaultPrevented).toBe(false);
+
+ // Focus outside #sidebar: Ctrl+F opens the agent detail Find bar as usual.
+ doc.body.focus();
+ const fromDetail = Object.assign(new Event("keydown", { cancelable: true, bubbles: true }), { key: "f", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
+ doc.defaultView.dispatchEvent(fromDetail);
+ expect(findBar.hidden).toBe(false);
+ expect(fromDetail.defaultPrevented).toBe(true);
+});
+
+test("previous-prompt arrow targets prompts obscured under the floating header and lands below it", async () => {
+ const live = {
+  entries: [
+   GITMOOT,
+   ownerPrompt("u1", "Earlier prompt", { origin: "mine" }),
+   reply("r1", "Reply 1"),
+   ownerPrompt("u2", "Covered prompt", { origin: "mine" }),
+   reply("r2", "Reply 2"),
+  ],
+ };
+ const { scroll, jump } = await openChat({}, live);
+ const toolbar = doc.body.all().find(n => n.classList.contains("interaction-toolbar"))!;
+ Object.defineProperty(toolbar, "offsetHeight", { configurable: true, get: () => 56 });
+
+ // layOut sets scrollTop=2400: u1 is at 600, u2 is at 2420 (y=+20, hidden under the 56px floating header).
+ layOut(scroll, { u1: 600, r1: 700, u2: 2420, r2: 2520 });
+ expect(jump.hidden).toBe(false);
+
+ // Clicking the up arrow selects u2 (not skipping to u1!) and lands 12px below the 56px header.
+ jump.click();
+ await settle();
+ expect(scroll.scrollTop).toBe(2420 - 12 - 56);
+});

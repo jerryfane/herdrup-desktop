@@ -207,6 +207,9 @@ events.stateChanged.on(state => {
    return;
   }
   if (event.key.toLowerCase() === "f" && (event.metaKey || event.ctrlKey) && !event.altKey) {
+   const sidebar = document.getElementById("sidebar");
+   const active = document.activeElement;
+   if (sidebar && active && sidebar.contains(active as Node)) return;
    if (current.mode === "topics") return;
    event.preventDefault(); event.stopPropagation(); current.toggleFind(true);
   }
@@ -1388,7 +1391,7 @@ class Detail {
   this.chatSurface.classList.toggle("away-from-tail", away);
   setPillVisible(this.chatJump, away && !this.findOpen);
   const first = this.mineNodes(1)[0];
-  const above = !!first && this.chatTop(first) < this.chatScroll.scrollTop - 1;
+  const above = !!first && this.chatTop(first) < this.chatVisibleTop() - 1;
   setPillVisible(this.chatJumpMine, !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine && (above || this.hasEarlier() || this.mineBusy));
   this.chatJumpMine.disabled = this.mineBusy;
   this.chatJumpMine.classList.toggle("busy", this.mineBusy);
@@ -1409,6 +1412,10 @@ class Detail {
  private chatTop(node: HTMLElement) {
   return node.getBoundingClientRect().top - this.chatScroll.getBoundingClientRect().top + this.chatScroll.scrollTop;
  }
+ /** The unobscured top of the chat scroller in content coordinates (just below the floating header). */
+ private chatVisibleTop() {
+  return this.chatScroll.scrollTop + this.floatingHeaderHeight();
+ }
  /** The drawn row `id`, if it is drawn. */
  private chatRow(id: string) {
   return this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
@@ -1424,7 +1431,7 @@ class Detail {
   try {
    for (;;) {
     if (stale()) return;
-    const target = previousMine(this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) })), this.chatScroll.scrollTop);
+    const target = previousMine(this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) })), this.chatVisibleTop());
     if (target !== null) {
      this.glideChatToRow(target, () => this.pulseFoundRow(target));
      return;
@@ -1775,7 +1782,6 @@ class Detail {
   if (this.mode === "chat" && this.chat) this.drawChat(false);
   if (update.startFailed?.problem && this.mode === "chat") this.setStatus(update.startFailed.problem);
   this.topicsButton.hidden = !this.topicsAvailable();
-  if (this.toolbar) this.toolbar.dataset.hasTopics = String(!this.topicsButton.hidden);
   this.syncToolbarInset();
   this.positionModeThumb(true);
   if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
@@ -2307,10 +2313,8 @@ class Detail {
    this.guestChat = chatAvailable;
    modes.replaceChildren(this.modeThumb, ...(chatAvailable ? (ompHarness(view.harness) ? [this.topicsButton, this.chatButton] : [this.chatButton]) : []), this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
   }
-  if (this.toolbar) this.observeToolbar(this.toolbar, modes);
   this.asked = chatAvailable ? (modeChoices.get(JSON.stringify(this.target)) ?? defaultChatMode()) : "terminal";
   this.topicsButton.hidden = !this.topicsAvailable();
-  if (this.toolbar) this.toolbar.dataset.hasTopics = String(!this.topicsButton.hidden);
   await this.switchMode(this.resolvedMode());
   this.syncToolbarInset();
   this.positionModeThumb(true);
