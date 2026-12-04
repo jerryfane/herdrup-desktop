@@ -1790,6 +1790,11 @@ class Detail {
  }
  private observeToolbar(bar: HTMLElement, modes: HTMLElement) {
   this.modeResize?.disconnect();
+  if (typeof ResizeObserver === "undefined") {
+   this.modeResize = null;
+   this.syncToolbarInset();
+   return;
+  }
   this.modeResize = new ResizeObserver(() => {
    this.syncToolbarInset();
    this.positionModeThumb(true);
