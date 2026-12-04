@@ -40,10 +40,10 @@ describe("@themartianapp/glass integration", () => {
     expect(webIndexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
     expect(indexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-leading" data-glass-lens');
     expect(indexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-actions" data-glass-lens');
-    expect(indexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
+    expect(indexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden inert');
     expect(webIndexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-leading" data-glass-lens hidden');
     expect(webIndexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-actions" data-glass-lens hidden');
-    expect(webIndexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden inert');
     // Bare titles: neither the sidebar title nor the agent title block is wrapped in a glass pill.
     expect(indexHtml).toContain('<div class="bar-title" id="bar-title">');
     // Owner-tuned dual glass presets: Preset 1 (Menu Bar .glass) vs Preset 2 (Small Controls .glass-control).
@@ -124,17 +124,29 @@ describe("@themartianapp/glass integration", () => {
     let searchTransition = "";
     let hiddenOpacity = "";
     let hasStartingStyle = false;
-    parsedForms.walkRules(rule => {
-      if (rule.parent?.type === "root" && rule.selector === ".topbar > .search.glass") {
-        rule.walkDecls("transition", d => { searchTransition = d.value; });
-      }
-      if (rule.selector === ".topbar > .search.glass[hidden]") {
-        rule.walkDecls("opacity", d => { hiddenOpacity = d.value; });
+    let hasSupportsDiscrete = false;
+    let hasFallbackKeyframe = false;
+    parsedForms.walkAtRules("supports", at => {
+      if (at.params.includes("transition-behavior: allow-discrete")) {
+        hasSupportsDiscrete = true;
+        at.walkRules(rule => {
+          if (rule.selector === ".topbar > .search.glass") {
+            rule.walkDecls("transition", d => { searchTransition = d.value; });
+          }
+          if (rule.selector === ".topbar > .search.glass[hidden]") {
+            rule.walkDecls("opacity", d => { hiddenOpacity = d.value; });
+          }
+        });
+        at.walkAtRules("starting-style", st => {
+          if (st.toString().includes(".topbar > .search.glass:not([hidden])")) hasStartingStyle = true;
+        });
       }
     });
-    parsedForms.walkAtRules("starting-style", at => {
-      if (at.toString().includes(".topbar > .search.glass:not([hidden])")) hasStartingStyle = true;
+    parsedForms.walkAtRules("keyframes", kf => {
+      if (kf.params === "topbar-search-in") hasFallbackKeyframe = true;
     });
+    expect(hasSupportsDiscrete).toBe(true);
+    expect(hasFallbackKeyframe).toBe(true);
     expect(searchTransition).toContain("allow-discrete");
     expect(hiddenOpacity).toBe("0");
     expect(hasStartingStyle).toBe(true);
