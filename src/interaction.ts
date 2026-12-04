@@ -452,7 +452,7 @@ class Detail {
   *  chat remembered from an earlier visit is not read): prompt history's Open outlines a prompt
   *  only from a read started after it was pressed. */
  private chatLandedPoll = 0;
- private chatResetLandedPoll = 0;
+ private chatResetLanded: { poll: number; after: string } | null = null;
  /** The refusal the chat's current read drops once its page lands (refreshChat): a Refresh's,
   *  carried by any read that supersedes it before it settles (Open's, a restart's); null with
   *  none. */
@@ -709,6 +709,21 @@ class Detail {
   if (this.statusSend) this.statusSend.recoveryInvalidated = true;
   if (this.latestPaneSend) this.latestPaneSend.recoveryInvalidated = true;
   this.renderStatus();
+ }
+ /** Whether any outbox-tracked pane send still depends on the current transcript session baseline. */
+ private hasPendingRecovery(): boolean {
+  return this.paneSends.size > 0 || this.statusSend?.tracking === "outbox";
+ }
+ /** Whether a newer newest-page reset (`live.reset`) already supersedes `poll`'s expired `held`
+  *  cursor without risking a stale session baseline. Poll start order does not establish server
+  *  processing order, so a same-session Refresh only supersedes `held` when it moved to a
+  *  different cursor and no outbox pane send relies on the current session baseline. */
+ private cursorExpirySuperseded(poll: number, held: TranscriptPage | null): boolean {
+  const reset = this.chatResetLanded;
+  if (!held || !reset || reset.poll <= poll) return false;
+  if (this.chat && this.chat.session_id !== held.session_id) return true;
+  if (reset.after === held.after || this.chat?.after === held.after) return false;
+  return !this.hasPendingRecovery();
  }
  /** Whether `send` is still the active, outbox-tracked, unmatched pane send that owns Press Enter. */
  private isActiveEnterTarget(send: PaneSendRecord): boolean {
@@ -2079,7 +2094,7 @@ class Detail {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
   this.chatPlace = null;
   this.chatLandedPoll = 0;
-  this.chatResetLandedPoll = 0;
+  this.chatResetLanded = null;
   this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
@@ -2284,35 +2299,23 @@ class Detail {
    // held_from: the oldest page held, "" once nothing is older (herdr #430). A server without
    // `resent` may re-send a prompt the chat has not loaded: readLive reads the newest page then.
    const stale = () => this.disposed || generation !== this.generation || epoch !== this.chatEpoch || poll !== this.chatPoll;
-   const live = await readLive(this.chatRestart ? null : this.chat, () => ({ entries: this.entries, hasOlder: !!this.oldestCursor }), async after => {
+   const held = this.chatRestart ? null : this.chat;
+   const live = await readLive(held, () => ({ entries: this.entries, hasOlder: !!this.oldestCursor }), async after => {
     const read: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, after, "", "", after ? this.oldestCursor ?? "" : ""));
     return stale() ? null : read;
    }, () => {
     if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch) return false;
-    // Only a newer newest-page reload (live.reset) verifies a fresh baseline; a newer delta read
-    // from the old session must not suppress disarming or reloading on cursor_expired.
-    if (this.chatResetLandedPoll > poll) return false;
-    // Disarm Press Enter synchronously BEFORE awaiting the replacement newest-page read.
-    this.invalidateRecoveryBaseline();
-    const owed = this.newestOwed;
-    this.setPaging(this.oldestCursor, true);
-    if (!stale()) {
-     this.newestPoll = poll;
-     return true;
-    }
-    // A superseded poll (e.g. a send-triggered delta read bumped chatPoll) still starts a
-    // newest-page reload unless the active poll is already reading the newest page (`owed`).
-    if (!owed && !this.guestPaused && this.mode === "chat") void this.refreshChat(generation);
-    return false;
+    if (this.cursorExpirySuperseded(poll, held)) return false;
+    return this.restartFromNewestPage(generation, stale() ? null : poll);
    });
    if (!live || stale()) return;
    const page = live.page;
    // What the page held before this read, older history included: only the live tail's new user
    // entries can be the send.
-   const held = new Set(this.entries.map(entry => entry.id));
+   const heldEntries = new Set(this.entries.map(entry => entry.id));
    if (live.reset) {
     this.recoveryBaselineExpired = false;
-    this.chatResetLandedPoll = poll;
+    this.chatResetLanded = { poll, after: page.after };
     if (this.chat && this.chat.session_id !== page.session_id) {
      // A session rollover detaches old-session outbox tracking without marking any send matched in
      // transcript or erasing its footer receipt: `renderStatus()` downgrades any live Press Enter
@@ -2360,9 +2363,9 @@ class Detail {
     if (entry.answer) this.localAnswers.delete(entry.id);
     if (entry.form_answer || entry.form_status) { this.localFormAnswers.delete(entry.id); this.formStates.delete(entry.id); this.localDismissed.delete(entry.id); }
    }
-   if (this.sendFollow && sendShown(held, this.entries)) this.sendFollow = null;
+   if (this.sendFollow && sendShown(heldEntries, this.entries)) this.sendFollow = null;
    const working = this.agentWorking();
-   this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), {
+   this.outgoing = reconcileOutgoing(this.outgoing, heldEntries, this.entries, Date.now(), {
     working,
     onMatched: (id, ambiguousIds) => {
      const rec = this.paneSends.get(id);
@@ -2522,6 +2525,21 @@ class Detail {
   *  newest page (Refresh, or a read that started over), from which the chat starts over; else
   *  "none". */
  private get noPage(): OlderPage { return this.newestOwed ? "restarting" : "none"; }
+ /** Shared cursor-expiry / history-reset recovery transition: disarms Press Enter receipts
+  *  synchronously, stops older-page paging until a newest page lands, and either lets the caller's
+  *  active poll perform the newest-page reload (`takeOverPoll`), joins an in-flight newest-page
+  *  read (`newestOwed`), or starts a fresh newest-page read. */
+ private restartFromNewestPage(generation: number, takeOverPoll: number | null = null): boolean {
+  const owed = this.newestOwed;
+  this.invalidateRecoveryBaseline();
+  this.setPaging(this.oldestCursor, true);
+  if (takeOverPoll !== null) {
+   this.newestPoll = takeOverPoll;
+   return true;
+  }
+  if (!owed && !this.guestPaused && this.mode === "chat") void this.refreshChat(generation);
+  return false;
+ }
  /** An older page showed the history can't be paged on (its cursor expired, or it shows
   *  handovers otherwise): paging stops and the chat starts over from its newest page, unless the
   *  poll that owns the chat is reading the newest page now (Refresh, or a live read that started
@@ -2529,10 +2547,8 @@ class Detail {
   *  once that read failed, the chat starts over at once (#582). Either way the chat starts over
   *  from its newest page: "restarting". */
  private olderPageInvalid(generation: number): "restarting" {
-  const owed = this.newestOwed;
-  this.invalidateRecoveryBaseline();
-  this.olderLoad = "idle"; this.setPaging(this.oldestCursor, true);
-  if (!owed) void this.refreshChat(generation);
+  this.olderLoad = "idle";
+  this.restartFromNewestPage(generation);
   return "restarting";
  }
  /** The top of the chat as olderLoad says: nothing while idle, the loading line, or the Retry;
