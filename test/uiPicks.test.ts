@@ -260,3 +260,30 @@ test("CSS picks: Focus=F1 inset ring, MarkRead=P3 hover swap + touch fallback, C
   expect(chatStatusWidth).toContain("var(--gram-column, 720px) - 24px");
   expect(composerLinesBottom).toBe("var(--note-height, 0px)");
 });
+
+test("Host list: outer host-home-row corners match host-home-rows card radius so connecting/focus rings are not clipped", () => {
+  const hostsCss = postcss.parse(readFileSync(new URL("../src/hosts.css", import.meta.url), "utf8"));
+  let cardRadius = "";
+  let firstTopLeft = "";
+  let firstTopRight = "";
+  let lastBottomLeft = "";
+  let lastBottomRight = "";
+  hostsCss.walkRules(rule => {
+    if (rule.selector === ".host-home-rows") {
+      rule.walkDecls("border-radius", d => { cardRadius = d.value; });
+    }
+    if (rule.selector.includes(".host-home-rows > .host-home-row:nth-child(1")) {
+      rule.walkDecls("border-top-left-radius", d => { firstTopLeft = d.value; });
+      rule.walkDecls("border-top-right-radius", d => { firstTopRight = d.value; });
+    }
+    if (rule.selector.includes(".host-home-rows > .host-home-row:nth-last-child(1")) {
+      rule.walkDecls("border-bottom-left-radius", d => { lastBottomLeft = d.value; });
+      rule.walkDecls("border-bottom-right-radius", d => { lastBottomRight = d.value; });
+    }
+  });
+  expect(cardRadius).toBe("18px");
+  expect(firstTopLeft).toBe(cardRadius);
+  expect(firstTopRight).toBe(cardRadius);
+  expect(lastBottomLeft).toBe(cardRadius);
+  expect(lastBottomRight).toBe(cardRadius);
+});

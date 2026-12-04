@@ -21,6 +21,10 @@
 .host-home-saved h2 { font-family:inherit; font-size:calc(12px * var(--ui-font-scale, 1)); line-height:var(--leading-system); font-weight:600; letter-spacing:1.4px; color:var(--color-text-dim); margin:0 18px 8px; }
 .host-home-rows { overflow:hidden; border-radius:18px; outline:1px solid var(--color-hairline-quiet); outline-offset:-.5px; background:var(--color-surface); }
 .host-home .host-home-row { position:relative; display:flex; align-items:center; gap:14px; width:100%; min-height:60px; box-sizing:border-box; padding:10px 18px; text-align:left; border:0; border-radius:0; background:none; color:var(--color-text); font-family:inherit; font-weight:400; }
+/* Match the outer card's 18 pt radius on the first/last visible row so the inset connecting
+   ring and keyboard focus ring hug the rounded corners instead of getting clipped square. */
+.host-home-rows > .host-home-row:nth-child(1 of :not([hidden])) { border-top-left-radius:18px; border-top-right-radius:18px; }
+.host-home-rows > .host-home-row:nth-last-child(1 of :not([hidden])) { border-bottom-left-radius:18px; border-bottom-right-radius:18px; }
 .host-home-row + .host-home-row { margin-top:1px; }
 .host-home-row + .host-home-row::before { content:""; position:absolute; top:-1px; left:54px; right:0; height:1px; background:var(--color-hairline-quiet); }
 /* ConnectRowButtonStyle (HerdrApp.swift 763-771): surfaceRaised while pressed, in 0.05 s
