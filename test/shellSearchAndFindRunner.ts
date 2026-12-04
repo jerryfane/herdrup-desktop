@@ -408,6 +408,7 @@ if (scenario === "compact-ctrl-f") {
   await settle(30);
   assert.equal(searchInput.value, "");
   assert.equal(searchField.hidden, false);
+  assert.equal((searchField as FakeElement & { inert?: boolean }).inert, false, "open Search field must not be inert");
   assert.equal(sidebar.classList.contains("search-open"), true);
 
   // Give the waiting row layout geometry and scroll past Waiting while Search is still open.
@@ -424,6 +425,7 @@ if (scenario === "compact-ctrl-f") {
   searchInput.dispatchEvent(keyEvent("Escape"));
   await settle(40);
   assert.equal(searchField.hidden, true, "Search field should close on second Escape");
+  assert.equal((searchField as FakeElement & { inert?: boolean }).inert, true, "closing Search field must immediately become inert so Tab skips it during exit animation");
   assert.equal(sidebar.classList.contains("search-open"), false);
   assert.equal(doc.activeElement, searchToggle, "dismissing focused Search restores focus to Search toggle");
   assert.equal(pill.classList.contains("shown"), true, "Needs You pill should be restored after Search closes");

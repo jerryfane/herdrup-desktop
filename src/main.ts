@@ -233,6 +233,7 @@ function syncAgentSearchVisibility() {
   const available = agentSearchAvailable();
   const shown = available && (agentSearchOpen || searchInput.value !== "");
   searchField.hidden = !shown;
+  searchField.inert = !shown;
   $("sidebar").classList.toggle("search-open", shown);
   if (agentSearchButton) {
     agentSearchButton.setAttribute("aria-pressed", String(shown));

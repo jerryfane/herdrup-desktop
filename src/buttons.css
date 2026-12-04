@@ -155,39 +155,19 @@ button.icon-button.icon-button-secondary {
 button.glass,
 .agent-detail button.glass,
 .gram button.glass {
-  --button-fill:
-    linear-gradient(
-      180deg,
-      var(--glass-sheen-top, transparent) 0%,
-      var(--glass-sheen-mid, transparent) 28%,
-      var(--glass-sheen-dark, transparent) 55%,
-      var(--glass-sheen-bottom, transparent) 100%
-    ),
-    color-mix(in srgb, var(--glass-base) var(--glass-alpha), transparent);
-  --button-fill-hover:
-    linear-gradient(
-      180deg,
-      var(--glass-sheen-top, transparent) 0%,
-      var(--glass-sheen-mid, transparent) 28%,
-      var(--glass-sheen-dark, transparent) 55%,
-      var(--glass-sheen-bottom, transparent) 100%
-    ),
-    color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 10%), transparent);
-  --button-fill-pressed:
-    linear-gradient(
-      180deg,
-      var(--glass-sheen-top, transparent) 0%,
-      var(--glass-sheen-mid, transparent) 28%,
-      var(--glass-sheen-dark, transparent) 55%,
-      var(--glass-sheen-bottom, transparent) 100%
-    ),
-    color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 16%), transparent);
+  --glass-button-sheen: linear-gradient(
+    180deg,
+    var(--glass-sheen-top, transparent) 0%,
+    var(--glass-sheen-mid, transparent) 28%,
+    var(--glass-sheen-dark, transparent) 55%,
+    var(--glass-sheen-bottom, transparent) 100%
+  );
+  --button-fill: var(--glass-button-sheen), color-mix(in srgb, var(--glass-base) var(--glass-alpha), transparent);
+  --button-fill-hover: var(--glass-button-sheen), color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 10%), transparent);
+  --button-fill-pressed: var(--glass-button-sheen), color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 16%), transparent);
   --button-fill-disabled: color-mix(in srgb, var(--glass-base) var(--glass-alpha), transparent);
   --button-ink: var(--color-text);
   --button-ink-hover: var(--color-text);
-  --button-edge: transparent;
-  --button-edge-hover: transparent;
-  --button-edge-disabled: transparent;
   --button-pressed-opacity: 1;
   background: var(--button-now, var(--button-fill));
   border: none;
