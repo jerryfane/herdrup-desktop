@@ -29,9 +29,72 @@
   --tabbar-inset: calc(var(--size-tab-bar) + var(--tabbar-bottom) + 6px);
   /* The floating sidebar top bar's resting inset (50 pt bar + 8 pt stack gap). */
   --topbar-inset: calc(var(--size-top-bar) + var(--space-stack-medium));
-  /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass v0.1.1). */
+  /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass). */
   --glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));
   --glass-fill: color-mix(in srgb, var(--color-on-accent) 5%, var(--color-surface-raised));
+}
+
+@layer glass {
+  /* Preset 1 — Menu Bar / Primary Nav (.glass, owner-tuned 2026-12-04). */
+  :root:not([data-theme="light"]) {
+    --glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));
+    --glass-blur: 1.8px;
+    --glass-alpha: 43%;
+    --glass-brightness: 0.84;
+    --glass-saturate: 145%;
+    --glass-rim-strength: 0.16;
+    --glass-rim-width: 1px;
+    --glass-outer-hairline: transparent;
+    --glass-inner-hairline: color-mix(in srgb, var(--color-on-accent) 3%, transparent);
+    --glass-sheen-top: color-mix(in srgb, var(--color-on-accent) 3%, transparent);
+    --glass-sheen-mid: color-mix(in srgb, var(--color-on-accent) 0.6%, transparent);
+    --glass-sheen-dark: color-mix(in srgb, var(--color-ground-machine) 4%, transparent);
+    --glass-sheen-bottom: color-mix(in srgb, var(--color-on-accent) 2.6%, transparent);
+    --glass-shadow:
+      0 14px 34px -10px color-mix(in srgb, var(--color-ground-machine) 52%, transparent),
+      0 3px 10px -2px color-mix(in srgb, var(--color-ground-machine) 35%, transparent);
+  }
+
+  /* Preset 2 — Small Controls (.glass-control: arrows, round buttons, action capsules). */
+  :root:not([data-theme="light"]) .glass-control {
+    --glass-base: color-mix(in srgb, var(--color-on-accent) 2%, var(--color-surface-raised));
+    --glass-blur: 1.8px;
+    --glass-alpha: 22%;
+    --glass-brightness: 0.67;
+    --glass-saturate: 155%;
+    --glass-rim-strength: 0.34;
+    --glass-rim-width: 1.4px;
+    --glass-outer-hairline: transparent;
+    --glass-inner-hairline: transparent;
+    --glass-sheen-top: color-mix(in srgb, var(--color-on-accent) 1%, transparent);
+    --glass-sheen-mid: color-mix(in srgb, var(--color-on-accent) 0.2%, transparent);
+    --glass-sheen-dark: color-mix(in srgb, var(--color-ground-machine) 4%, transparent);
+    --glass-sheen-bottom: color-mix(in srgb, var(--color-on-accent) 0.9%, transparent);
+    --glass-shadow:
+      0 14px 34px -10px color-mix(in srgb, var(--color-ground-machine) 28%, transparent),
+      0 3px 10px -2px color-mix(in srgb, var(--color-ground-machine) 19%, transparent);
+  }
+
+  @media not (prefers-reduced-transparency: reduce) {
+    :root:not([data-theme="light"]):not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass {
+      background:
+        linear-gradient(
+          180deg,
+          var(--glass-sheen-top) 0%,
+          var(--glass-sheen-mid) 28%,
+          var(--glass-sheen-dark) 55%,
+          var(--glass-sheen-bottom) 100%
+        ),
+        var(--_glass-fill);
+      box-shadow:
+        0 0 0 1px var(--glass-outer-hairline),
+        inset 0 0 0 1px var(--glass-inner-hairline),
+        inset 0 1.5px 3px var(--glass-bevel-top),
+        inset 0 -2px 4px var(--glass-bevel-bottom),
+        inset 0 0 12px var(--glass-bevel-ambient),
+        var(--glass-shadow);
+    }
+  }
 }
 
 * { box-sizing: border-box; }

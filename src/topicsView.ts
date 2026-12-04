@@ -1116,7 +1116,7 @@ class TopicChat {
    stage: message => this.stage(message),
   };
   this.column = new ConversationColumn(this.root, () => this.layout());
-  this.jumpLatest = button("", "chat-jump-latest topic-jump-latest glass glass-pill", () => {
+  this.jumpLatest = button("", "chat-jump-latest topic-jump-latest glass glass-control glass-pill", () => {
    this.messages.scrollTop = this.messages.scrollHeight;
    this.updateJump();
   });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import postcss from "postcss";
 import { initGlass, roundedRectSDF, snellMeniscusProfile } from "@themartianapp/glass";
 
 const root = resolve(import.meta.dir, "..");
@@ -37,26 +38,34 @@ describe("@themartianapp/glass integration", () => {
 
     expect(indexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
     expect(webIndexHtml).toContain('class="tabbar glass glass-pill" id="tabbar" data-glass-lens');
-    expect(indexHtml).toContain('class="capsule glass glass-pill" id="bar-leading" data-glass-lens');
-    expect(indexHtml).toContain('class="capsule glass glass-pill" id="bar-actions" data-glass-lens');
+    expect(indexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-leading" data-glass-lens');
+    expect(indexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-actions" data-glass-lens');
     expect(indexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
-    expect(webIndexHtml).toContain('class="capsule glass glass-pill" id="bar-leading" data-glass-lens hidden');
-    expect(webIndexHtml).toContain('class="capsule glass glass-pill" id="bar-actions" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-leading" data-glass-lens hidden');
+    expect(webIndexHtml).toContain('class="capsule glass glass-control glass-pill" id="bar-actions" data-glass-lens hidden');
     expect(webIndexHtml).toContain('class="search glass glass-pill" id="search-field" data-glass-lens hidden');
     // Bare titles: neither the sidebar title nor the agent title block is wrapped in a glass pill.
     expect(indexHtml).toContain('<div class="bar-title" id="bar-title">');
-    expect(styleCss).not.toContain("--glass-rim-strength:");
+    // Owner-tuned dual glass presets: Preset 1 (Menu Bar .glass) vs Preset 2 (Small Controls .glass-control).
+    expect(styleCss).toContain("--glass-blur: 1.8px;");
+    expect(styleCss).toContain("--glass-alpha: 43%;");
+    expect(styleCss).toContain("--glass-rim-strength: 0.16;");
+    expect(styleCss).toContain(':root:not([data-theme="light"]) .glass-control');
+    expect(styleCss).toContain("--glass-alpha: 22%;");
+    expect(styleCss).toContain("--glass-brightness: 0.67;");
+    expect(styleCss).toContain("--glass-rim-strength: 0.34;");
+    expect(styleCss).toContain("--glass-rim-width: 1.4px;");
 
-    expect(interactionTs).toContain("pane-back icon-button-round glass glass-pill");
+    expect(interactionTs).toContain("pane-back icon-button-round glass glass-control glass-pill");
     expect(interactionTs).toContain("pane-find glass glass-pill");
     expect(interactionTs).toContain("chat-terminal-switch glass glass-pill");
-    expect(interactionTs).toContain("pane-header-capsule glass glass-pill");
-    expect(interactionTs).toContain("${className} glass glass-pill");
+    expect(interactionTs).toContain("pane-header-capsule glass glass-control glass-pill");
+    expect(interactionTs).toContain("${className} glass glass-control glass-pill");
     expect(interactionTs).toContain('el("div", "pane-title-block")');
     expect(gramTs).toContain("gpill glass glass-pill");
-    expect(gramTs).toContain("gtrailing glass glass-pill");
-    expect(gramTs).toContain("gnew glass glass-pill");
-    expect(topicsTs).toContain("chat-jump-latest topic-jump-latest glass glass-pill");
+    expect(gramTs).toContain("gtrailing glass glass-control glass-pill");
+    expect(gramTs).toContain("gnew glass glass-control glass-pill");
+    expect(topicsTs).toContain("chat-jump-latest topic-jump-latest glass glass-control glass-pill");
   });
 
   test("floats sidebar topbar and agent toolbar over viewports with inline wide mode switcher", () => {
@@ -74,8 +83,23 @@ describe("@themartianapp/glass integration", () => {
     expect(interactionCss).toContain("container-name: agent-detail;");
     expect(interactionCss).toMatch(/\.interaction-toolbar\s*\{[^}]*position:\s*absolute;/s);
     expect(interactionCss).toContain("@container agent-detail (max-width: 680px)");
-    expect(interactionCss).toMatch(/\.terminal-surface\s*\{[^}]*top:\s*var\(--pane-header-inset,\s*56px\);/s);
-    expect(interactionCss).not.toMatch(/\.terminal-surface\s*\{[^}]*padding-top:\s*var\(--pane-header-inset/s);
+    // Keep terminal-surface at top: 0 with padding-top so terminalSurface.clientHeight retains full
+    // composer expansion room while terminal-history-load and terminal-last-screen clear the toolbar.
+    const parsedInteraction = postcss.parse(interactionCss);
+    const declsOf = (selector: string) => {
+      const map = new Map<string, string>();
+      parsedInteraction.walkRules(rule => {
+        if (rule.selector === selector) rule.walkDecls(d => { map.set(d.prop, d.value); });
+      });
+      return map;
+    };
+    const termSurface = declsOf(".terminal-surface");
+    const termCanvas = declsOf(".terminal-canvas");
+    const histLoad = declsOf(".agent-detail .terminal-history-load");
+    expect(termSurface.get("padding-top")).toBe("var(--pane-header-inset, 56px)");
+    expect(termSurface.has("top")).toBe(false);
+    expect(termCanvas.get("position")).toBe("relative");
+    expect(histLoad.get("top")).toBe("calc(var(--pane-header-inset, 56px) + 12px)");
     expect(topicsCss).toContain("padding-top: var(--pane-header-inset, 56px);");
   });
 });

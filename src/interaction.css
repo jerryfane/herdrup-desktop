@@ -91,7 +91,10 @@
 /* Only the resting composer reserves height. Extra lines overlay both viewports;
    the warm terminal keeps its quick-key allowance even while Chat covers it. */
 .terminal-surface, .chat-surface { position: absolute; inset: 0 0 calc(68px + var(--footer-height, var(--note-height, 0px))); display: flex; flex-direction: column; background: var(--color-ground-machine); }
-.terminal-surface { top: var(--pane-header-inset, 56px); bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); }
+/* Keep top: 0 so terminalSurface.clientHeight retains full body room for ComposerEditor expansion;
+   padding-top pushes .terminal-canvas below the floating toolbar while .terminal-history-load
+   and .terminal-last-screen offset against the same --pane-header-inset. */
+.terminal-surface { bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); }
 .terminal-surface.covered { opacity: 0; pointer-events: none; }
 .chat-surface[hidden] { display: none; }
 .interaction-body > .chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; }
@@ -105,7 +108,7 @@
 /* Plain text: it outranks `.agent-detail button` (the window's button look). */
 .agent-detail .composer-line-action, .composer-line-action { flex: none; padding: 0; border: 0; border-radius: 0; background: none; color: var(--color-text); font: inherit; cursor: pointer; }
 .agent-detail .composer-line-action:hover { text-decoration: underline; }
-.terminal-canvas { flex: 1; min-height: 0; min-width: 0; padding: 0 8px; background: var(--color-ground-machine); overflow: hidden; }
+.terminal-canvas { position: relative; flex: 1; min-height: 0; min-width: 0; padding: 0 8px; background: var(--color-ground-machine); overflow: hidden; }
 .terminal-tools { font-size: 12px; }
 .terminal-tools input { width: 160px; }
 .terminal-key-row { position: absolute; left: 0; right: 0; bottom: var(--composer-height, 68px); display: flex; align-items: center; gap: 8px; height: 50px; }
@@ -342,7 +345,7 @@
 .composer-expand-handle:not([hidden]) { animation: motion-handle var(--motion-rearrange-duration) var(--motion-rearrange-ease) both; transform-origin: 50% 0; }
 @keyframes motion-handle { from { opacity: 0; transform: scale(0.6); } }
 .gcard.has-editor-handle, .chat-composer.has-editor-handle { padding-top: 20px; }
-.agent-detail .terminal-history-load { position:absolute; z-index:2; top:12px; left:50%; transform:translateX(-50%); padding:8px 14px; font:600 12px var(--font-app); }
+.agent-detail .terminal-history-load { position:absolute; z-index:2; top:calc(var(--pane-header-inset, 56px) + 12px); left:50%; transform:translateX(-50%); padding:8px 14px; font:600 12px var(--font-app); }
 .terminal-history-load[hidden] { display:none; }
 /* TerminalHistoryCapsule's states cross-fade (HerdrApp.swift 5952, .easeInOut(duration: 0.15)). */
 .terminal-history-load:not([hidden]) { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
