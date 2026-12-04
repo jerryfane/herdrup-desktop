@@ -570,7 +570,7 @@ function buildPage(): HTMLElement {
   const body = el("div", "gram-body");
   content = el("div", "gram-content");
   header = el("header", "gram-header gcol");
-  newButton = button("gnew glass glass-pill", "New messages", () => {
+  newButton = button("gnew glass glass-control glass-pill", "New messages", () => {
     showingNew = false;
     setPillVisible(newButton, false);
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
@@ -622,7 +622,7 @@ function renderHeader() {
   identity.append(cluster, pill);
   identity.addEventListener("click", openAgentsSheet);
   // headerTrailing: Saved alone, since the sidebar owns search here.
-  const trailing = el("div", "gtrailing glass glass-pill");
+  const trailing = el("div", "gtrailing glass glass-control glass-pill");
   trailing.setAttribute("data-glass-lens", "");
   const toggle = button("gsaved-toggle" + (showingSaved ? " on" : ""), "Saved", () => setSaved(!showingSaved));
   toggle.append(icon(showingSaved ? "bookmark.fill" : "bookmark", 15, "semibold"));

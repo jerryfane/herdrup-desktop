@@ -84,7 +84,7 @@ function button(text: string, action: () => void) {
  *  chat's up arrow to the owner's previous message is the same button with arrow.up. */
 function jumpToLatestButton(className: string, label: string, action: () => void, sf = "arrow.down", glyph = arrowDownIcon) {
  const jump = button("", action);
- jump.className = `${className} glass glass-pill`; jump.hidden = true;
+ jump.className = `${className} glass glass-control glass-pill`; jump.hidden = true;
  jump.setAttribute("data-glass-lens", "");
  jump.setAttribute("aria-label", label); tooltip(jump, label);
  if (appleSymbols()) void symbol(sf, 18, "medium").then(icon => jump.replaceChildren(icon));
@@ -1080,10 +1080,10 @@ class Detail {
    b.className = `icon-button ${cls}`.trim(); b.setAttribute("aria-label", label); tooltip(b, label);
    return b;
   };
-  const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round glass glass-pill");
+  const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round glass glass-control glass-pill");
   back.setAttribute("data-glass-lens", "");
   back.append(await symbol("chevron.left", 16, "semibold"));
-  const capsule = el("div", "pane-header-capsule glass glass-pill");
+  const capsule = el("div", "pane-header-capsule glass glass-control glass-pill");
   capsule.setAttribute("data-glass-lens", "");
   const refresh = iconButton("Refresh", () => this.refresh());
   refresh.append(await symbol("arrow.clockwise", 15, "medium"));
