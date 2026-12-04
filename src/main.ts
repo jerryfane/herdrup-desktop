@@ -6,6 +6,7 @@ import { symbol, symbolNow } from "./symbol";
 import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
 import { paintShape } from "./continuous";
 import { searchField as wireSearch } from "./searchField";
+import { wireFindShortcut } from "./findShortcut";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
@@ -13,7 +14,7 @@ import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAg
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat } from "./interaction";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
@@ -240,17 +241,27 @@ function syncAgentSearchVisibility() {
     else agentSearchButton.setAttribute("aria-disabled", "true");
   }
 }
-function toggleAgentSearch(open?: boolean, returnFocus = false) {
+function syncNeedsYou(): Promise<void> {
+  const needsYou = agentSearchAvailable() && !agentSearchOpen && searchInput.value === ""
+    ? (board!.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? [])
+    : [];
+  const waitingRows = [...rowsEl.querySelectorAll<HTMLElement>('[data-section="needsYou"]')];
+  const last = waitingRows[waitingRows.length - 1];
+  return updateNeedsYou(needsYou, last ? last.offsetTop + last.offsetHeight : null);
+}
+function toggleAgentSearch(open?: boolean) {
   const next = open ?? !(agentSearchOpen || searchInput.value !== "");
   if (next && !agentSearchAvailable()) return;
+  const hadQuery = searchInput.value !== "";
+  if (!next && !agentSearchOpen && !hadQuery) return;
+  const hadFocus = !next && searchField.contains(document.activeElement);
   agentSearchOpen = next;
-  if (!next && searchInput.value !== "") {
-    searchInput.value = "";
-    void renderRows();
-  }
+  if (!next && hadQuery) searchInput.value = "";
   syncAgentSearchVisibility();
+  if (!next && hadQuery) void renderRows();
+  else void syncNeedsYou();
   if (next) searchInput.focus();
-  else if (returnFocus) agentSearchButton?.focus();
+  else if (hadFocus && agentSearchButton && !agentSearchButton.hidden) agentSearchButton.focus();
 }
 // The bar's New agent and New terminal, while it shows them: built once per bar, they follow the
 // connection and the board from render (markCreateButtons), as their clicks do.
@@ -666,10 +677,7 @@ async function renderRows() {
   applyFolderMotion();
   turnDisclosure();
   renderSessionPills();
-  const needsYou = agentSearchAvailable() && !agentSearchOpen && searchInput.value === "" ? (board!.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? []) : [];
-  const waitingRows = [...rowsEl.querySelectorAll<HTMLElement>('[data-section="needsYou"]')];
-  const last = waitingRows[waitingRows.length - 1];
-  await Promise.all([placeInitials(rowsEl), updateNeedsYou(needsYou, last ? last.offsetTop + last.offsetHeight : null)]);
+  await Promise.all([placeInitials(rowsEl), syncNeedsYou()]);
   if (generation !== rowsGeneration) return;
   drawn = true;
   revealPendingAgent();
@@ -887,7 +895,7 @@ function render() {
 
 
 searchInput.addEventListener("input", () => { syncAgentSearchVisibility(); void renderRows(); });
-wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false, true));
+wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false));
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).
@@ -1055,25 +1063,25 @@ window.addEventListener("resize", () => {
   drawField();
 });
 
-// ⌘F (Ctrl+F off the Mac) focuses Gram search on Gram, or opens the floating Agents search
-// when the roster is visible and either focus is in the sidebar or no agent detail is open.
-// Registered in capture phase so focus inside the sidebar routes here before interaction.ts.
-window.addEventListener("keydown", (e) => {
-  if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-  if (gramShowing()) {
-    e.preventDefault();
-    e.stopPropagation();
-    focusGramSearch();
-    return;
-  }
+// ⌘F (Ctrl+F off the Mac) routes once by visible surface (Gram, floating Agents search, or
+// open agent Find); a covered compact sidebar or minimised desktop sidebar never claims it.
+wireFindShortcut(window, () => {
+  const sidebar = $("sidebar");
   const active = document.activeElement;
-  const activeInSidebar = !!active && $("sidebar").contains(active as Node);
-  if (agentSearchAvailable() && (!interactionVisible() || activeInSidebar)) {
-    e.preventDefault();
-    e.stopPropagation();
-    toggleAgentSearch(true);
-  }
-}, true);
+  return {
+    compact: compactQuery.matches,
+    detail: document.body.dataset.detail ?? "",
+    sidebarMinimized: sidebar.inert || document.body.classList.contains("sidebar-minimized"),
+    gramShowing: gramShowing(),
+    agentSearchAvailable: agentSearchAvailable(),
+    agentDetailVisible: interactionShowing(),
+    focusInSidebar: !!active && sidebar.contains(active as Node),
+  };
+}, {
+  gram: focusGramSearch,
+  sidebar: () => toggleAgentSearch(true),
+  agent: openInteractionFind,
+});
 
 // ⌘R (Ctrl+R off the Mac) on an agent's page is its Refresh: the app's webview reloads nothing.
 // The key the page takes never reaches the macOS menu bar, whose View > Refresh holds ⌘R for

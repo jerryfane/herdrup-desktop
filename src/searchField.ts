@@ -27,7 +27,12 @@ export function searchField(field: HTMLElement, input: HTMLInputElement, label: 
     if (e.key !== "Escape" || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
-    if (input.value === "") { input.blur(); onDismiss?.(); return; }
+    if (input.value === "") {
+      const prev = document.activeElement;
+      onDismiss?.();
+      if (document.activeElement === prev || document.activeElement === input) input.blur();
+      return;
+    }
     input.value = "";
     changed();
   });

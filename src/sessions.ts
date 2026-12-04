@@ -43,6 +43,7 @@ needsYouEl.dataset.testid = "needs-you-pill";
 needsYouEl.style.setProperty("--needs-you-shadow", "rgb(0 0 0 / 0.45)");
 let waiting: Row[] = [];
 let waitingBottom: number | null = null;
+let waitingGeneration = 0;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
   const e = document.createElement(tag);
@@ -184,6 +185,7 @@ export function accountLine(r: Row): HTMLElement | null {
  * too; none while searching) and the bottom of their section in the roster's
  * content, null when it is not drawn. */
 export async function updateNeedsYou(rows: Row[], sectionBottom: number | null) {
+  const gen = ++waitingGeneration;
   waiting = rows;
   waitingBottom = sectionBottom;
   const n = rows.length;
@@ -208,7 +210,7 @@ export async function updateNeedsYou(rows: Row[], sectionBottom: number | null) 
   const chev = el("span", "chev");
   chev.append(await host.symbol(n === 1 ? "chevron.right" : "chevron.up", 12, "semibold"));
   parts.push(chev);
-  if (waiting !== rows) return; // a newer update won
+  if (gen !== waitingGeneration) return; // a newer update won
   needsYouEl.replaceChildren(...parts);
   needsYouEl.title = only ? `${only.title} needs you` : needsYouText(n);
   sight();

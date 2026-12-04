@@ -2970,26 +2970,19 @@ test("staged composer attachments are isolated per topic and Inbox", async () =>
  expect(scopes).toContain("");
 });
 
-test("Cmd+F and Ctrl+F are ignored in Topics mode and do not hijack the header", async () => {
+test("openInteractionFind is ignored in Topics mode and opens Find in Chat mode", async () => {
  await openTopic();
  const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
  const titleBlock = doc.body.all().find(n => n.className === "pane-title-block")!;
  expect(findBar.hidden).toBe(true);
  expect(titleBlock.hidden).toBe(false);
- const fireFind = (meta: boolean) => {
-  const ev = Object.assign(new Event("keydown"), { key: "f", metaKey: meta, ctrlKey: !meta, altKey: false, preventDefault() { prevented = true; }, stopPropagation() {} });
-  let prevented = false;
-  doc.defaultView.dispatchEvent(ev);
-  return prevented;
- };
- expect(fireFind(true)).toBe(false);
- expect(fireFind(false)).toBe(false);
+ expect(page.openInteractionFind()).toBe(false);
  expect(findBar.hidden).toBe(true);
  expect(titleBlock.hidden).toBe(false);
- // In Chat (Inbox) mode, Cmd+F still opens Find as expected.
+ // In Chat (Inbox) mode, openInteractionFind opens Find as expected.
  doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
  await settle();
- expect(fireFind(true)).toBe(true);
+ expect(page.openInteractionFind()).toBe(true);
  expect(findBar.hidden).toBe(false);
  expect(titleBlock.hidden).toBe(true);
  // Restore saved mode choice for subsequent tests sharing `target`.
@@ -4240,31 +4233,6 @@ test("floating glass agent header places mode switcher inside .interaction-toolb
  searchToggle.click();
  expect(toolbar.dataset.findOpen).toBe("false");
  expect(findBar.hidden).toBe(true);
-});
-
-test("Ctrl-F from a focused sidebar roster row does not open agent Find", async () => {
- await openChat({}, { entries: [GITMOOT, ownerPrompt("u1", "Hello"), reply("r1", "Hi")] });
- const sidebar = doc.createElement("aside");
- sidebar.id = "sidebar";
- const row = doc.createElement("div");
- row.className = "row";
- sidebar.append(row);
- doc.body.append(sidebar);
- const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
-
- // Focus inside #sidebar: interaction.ts capture listener must yield Ctrl+F to sidebar search.
- row.focus();
- const fromSidebar = Object.assign(new Event("keydown", { cancelable: true, bubbles: true }), { key: "f", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
- doc.defaultView.dispatchEvent(fromSidebar);
- expect(findBar.hidden).toBe(true);
- expect(fromSidebar.defaultPrevented).toBe(false);
-
- // Focus outside #sidebar: Ctrl+F opens the agent detail Find bar as usual.
- doc.body.focus();
- const fromDetail = Object.assign(new Event("keydown", { cancelable: true, bubbles: true }), { key: "f", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
- doc.defaultView.dispatchEvent(fromDetail);
- expect(findBar.hidden).toBe(false);
- expect(fromDetail.defaultPrevented).toBe(true);
 });
 
 test("previous-prompt arrow targets prompts obscured under the floating header and lands below it", async () => {

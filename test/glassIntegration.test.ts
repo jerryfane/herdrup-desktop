@@ -70,7 +70,6 @@ describe("@themartianapp/glass integration", () => {
     expect(styleCss).toContain("padding-top: var(--topbar-inset);");
     expect(styleCss).toContain(".sidebar.search-open .needs-you-pill { display: none; }");
     expect(mainTs).toContain('barSlot("magnifyingglass", "Search agents", () => toggleAgentSearch())');
-    expect(mainTs).toContain("toggleAgentSearch(false, true)");
 
     expect(interactionCss).toContain("container-name: agent-detail;");
     expect(interactionCss).toMatch(/\.interaction-toolbar\s*\{[^}]*position:\s*absolute;/s);
