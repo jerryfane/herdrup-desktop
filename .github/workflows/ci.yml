@@ -99,14 +99,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Every job in needs, read from needs itself: a job added there can't be left out.
       - name: All split jobs succeeded
         env:
-          GO: ${{ needs.go.result }}
-          BUN: ${{ needs.bun.result }}
-          BUILD: ${{ needs.build.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "go: $GO, bun: $BUN, build: $BUILD"
-          for r in "$GO" "$BUN" "$BUILD"; do [ "$r" = success ] || exit 1; done
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
 
   # Opens the real window on each OS against cmd/fakeherdr, a canned herdr
   # served over SSH, and saves a screenshot once the board shows agents.

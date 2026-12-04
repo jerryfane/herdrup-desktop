@@ -35,15 +35,16 @@ export function tooltip(trigger: HTMLElement, text: string, shortcut?: string): 
   trigger.addEventListener("blur", () => hide(trigger));
 }
 
-const wiredWindows = new WeakSet<Window>();
+let windowWired = false;
 
-/** Wires `win`'s keys, presses, scrolls and blur to the tooltips: a key marks focus as keyboard
- *  focus, Escape hides the tooltip, a press marks it as pointer focus, and a scroll or blur hides
- *  it. main.ts calls it at startup, before input can arrive; importing this module wires nothing,
- *  so it imports where there is no window. A second call on the same window does nothing. */
+/** Wires the window's keys, presses, scrolls and blur to the tooltips: a key marks focus as
+ *  keyboard focus, Escape hides the tooltip, a press marks it as pointer focus, and a scroll or
+ *  blur hides it. main.ts calls it once at startup, before input can arrive; importing this module
+ *  wires nothing, so it imports where there is no window. The tooltip and the input modality are
+ *  one per module, like the app's one window, so only the first call wires; later ones do nothing. */
 export function wireTooltipWindow(win: Window): void {
-  if (wiredWindows.has(win)) return;
-  wiredWindows.add(win);
+  if (windowWired) return;
+  windowWired = true;
   win.addEventListener("keydown", (event) => {
     keyboard = true;
     if (event.key !== "Escape" || !owner) return;
