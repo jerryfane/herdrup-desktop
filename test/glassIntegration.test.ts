@@ -102,4 +102,42 @@ describe("@themartianapp/glass integration", () => {
     expect(histLoad.get("top")).toBe("calc(var(--pane-header-inset, 56px) + 12px)");
     expect(topicsCss).toContain("padding-top: var(--pane-header-inset, 56px);");
   });
+
+  test("preserves translucent glass fill on floating glass buttons and animates Search close symmetrically", () => {
+    const buttonsCss = readFileSync(resolve(root, "src/buttons.css"), "utf8");
+    const formsCss = readFileSync(resolve(root, "src/components/forms.css"), "utf8");
+    const styleCss = readFileSync(resolve(root, "src/style.css"), "utf8");
+
+    const parsedButtons = postcss.parse(buttonsCss);
+    let glassButtonRuleFill = "";
+    let glassButtonBorder = "";
+    parsedButtons.walkRules(rule => {
+      if (rule.parent?.type === "root" && !rule.selector.includes("data-glass-mode") && rule.selector.includes(".agent-detail button.glass") && rule.selector.includes(".gram button.glass")) {
+        rule.walkDecls("--button-fill", d => { glassButtonRuleFill = d.value; });
+        rule.walkDecls("border", d => { glassButtonBorder = d.value; });
+      }
+    });
+    expect(glassButtonRuleFill).toContain("color-mix(in srgb, var(--glass-base) var(--glass-alpha), transparent)");
+    expect(glassButtonBorder).toBe("none");
+
+    const parsedForms = postcss.parse(formsCss);
+    let searchTransition = "";
+    let hiddenOpacity = "";
+    let hasStartingStyle = false;
+    parsedForms.walkRules(rule => {
+      if (rule.parent?.type === "root" && rule.selector === ".topbar > .search.glass") {
+        rule.walkDecls("transition", d => { searchTransition = d.value; });
+      }
+      if (rule.selector === ".topbar > .search.glass[hidden]") {
+        rule.walkDecls("opacity", d => { hiddenOpacity = d.value; });
+      }
+    });
+    parsedForms.walkAtRules("starting-style", at => {
+      if (at.toString().includes(".topbar > .search.glass:not([hidden])")) hasStartingStyle = true;
+    });
+    expect(searchTransition).toContain("allow-discrete");
+    expect(hiddenOpacity).toBe("0");
+    expect(hasStartingStyle).toBe(true);
+    expect(styleCss).toContain("transition: padding-top var(--motion-pill-duration) var(--motion-pill-ease);");
+  });
 });
