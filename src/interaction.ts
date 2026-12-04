@@ -206,13 +206,6 @@ events.stateChanged.on(state => {
    current.changeTextSize("terminal", event.key === "0" ? "reset" : event.key === "-" ? -1 : 1);
    return;
   }
-  if (event.key.toLowerCase() === "f" && (event.metaKey || event.ctrlKey) && !event.altKey) {
-   const sidebar = document.getElementById("sidebar");
-   const active = document.activeElement;
-   if (sidebar && active && sidebar.contains(active as Node)) return;
-   if (current.mode === "topics") return;
-   event.preventDefault(); event.stopPropagation(); current.toggleFind(true);
-  }
   // ⌥⌘T (Ctrl+Alt+T off the Mac) folds or unfolds the topics column where there is one to fold;
   // the key held down folds once.
   const topics = current.mode === "topics" ? current.topics : null;
@@ -222,6 +215,15 @@ events.stateChanged.on(state => {
  }, true);
 }
 export function interactionVisible() { return current !== null; }
+/** Whether an agent's page is currently open and drawn (not hidden behind Gram, Settings, or host home). */
+export function interactionShowing(): boolean { return current !== null && !root.hidden; }
+/** ⌘F (Ctrl+F off the Mac) routed here by the shell (main.ts): opens Chat/Terminal Find when
+ *  shown and not on Topics (Topics has no header Find bar). */
+export function openInteractionFind(): boolean {
+ if (!current || root.hidden || current.mode === "topics") return false;
+ current.toggleFind(true);
+ return true;
+}
 /** The agent whose Chat the page shows: an agent's page (not a plain terminal's) on Chat, the
  *  page not hidden; null otherwise. Prompt history marks its replies read (promptLog.ts), and
  *  only those the rendered transcript holds: `turns` draws none until a read of the chat has
@@ -1795,18 +1797,14 @@ class Detail {
   if (height > 0) this.body.style.setProperty("--pane-header-inset", `${height}px`);
  }
  private observeToolbar(bar: HTMLElement, modes: HTMLElement) {
-  this.modeResize?.disconnect();
-  if (typeof ResizeObserver === "undefined") {
-   this.modeResize = null;
-   this.syncToolbarInset();
-   return;
+  if (typeof ResizeObserver !== "undefined") {
+   this.modeResize = new ResizeObserver(() => {
+    this.syncToolbarInset();
+    this.positionModeThumb(true);
+   });
+   this.modeResize.observe(bar);
+   this.modeResize.observe(modes);
   }
-  this.modeResize = new ResizeObserver(() => {
-   this.syncToolbarInset();
-   this.positionModeThumb(true);
-  });
-  this.modeResize.observe(bar);
-  this.modeResize.observe(modes);
   this.syncToolbarInset();
  }
  /** Positions the sliding `.mode-thumb` pill behind the active visible segment (handles 2- and 3-segment layouts). */
