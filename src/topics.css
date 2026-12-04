@@ -3,7 +3,7 @@
    labels, two-line rows whose status leads with the activity indicator or a grey idle dot, a plain
    search field with its glyph, and every button a capsule (Before's buttons). The column folds
    fully away (⌥⌘T). */
-.topics-surface { position: absolute; inset: 0; z-index: 3; display: flex; background: var(--color-ground-machine); color: var(--color-text); }
+.topics-surface { position: absolute; inset: 0; z-index: 3; box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); display: flex; background: var(--color-ground-machine); color: var(--color-text); }
 .topics-surface[hidden] { display: none; }
 .interaction-body[data-mode="topics"] > :is(.chat-composer, .composer-lines, .terminal-key-row, .guest-question-banner, .interaction-status) { display: none; }
 .topics-column { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }

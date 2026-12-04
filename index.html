@@ -38,16 +38,16 @@
     <aside class="sidebar" id="sidebar">
       <header class="topbar">
         <div class="bar-row">
-          <div class="capsule" id="bar-leading"></div>
+          <div class="capsule glass glass-pill" id="bar-leading" data-glass-lens></div>
           <div class="bar-title" id="bar-title"><span class="bar-title-text">Agents</span></div>
-          <div class="capsule" id="bar-actions"></div>
+          <div class="capsule glass glass-pill" id="bar-actions" data-glass-lens></div>
         </div>
-      </header>
-      <div class="roster" id="roster">
-        <label class="search" id="search-field">
+        <label class="search glass glass-pill" id="search-field" data-glass-lens hidden>
           <span class="search-icon" id="search-icon"></span>
           <input id="search" type="text" placeholder="Search" autocomplete="off" spellcheck="false" />
         </label>
+      </header>
+      <div class="roster" id="roster">
         <div id="rows"></div>
       </div>
       <!-- The foot floats the glass tab bar over the lists' end; notices.ts adds the notices over it. -->

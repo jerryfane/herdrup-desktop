@@ -386,7 +386,8 @@ class Detail {
  stateLine = el("div", "pane-state");
  stateAge = el("span", "pane-state-age");
  statusTimer: number | undefined;
- findBar = el("div", "pane-find");
+ findBar = el("div", "pane-find glass glass-pill");
+ toolbar: HTMLElement | null = null;
  findInput = el("input");
  findCount = el("span", "pane-find-count");
  findOpen = false;
@@ -1067,14 +1068,15 @@ class Detail {
  async open() {
   this.attach.setAttribute("aria-label", "Attach file");
   this.attach.append(await symbol("paperclip", 18, "regular"));
-  const bar = el("header", "interaction-toolbar");
+  const bar = this.toolbar = el("header", "interaction-toolbar");
   // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
   const iconButton = (label: string, action: () => void, cls = "") => {
    const b = button("", action);
    b.className = `icon-button ${cls}`.trim(); b.setAttribute("aria-label", label); tooltip(b, label);
    return b;
   };
-  const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round icon-button-secondary");
+  const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round glass glass-pill");
+  back.setAttribute("data-glass-lens", "");
   back.append(await symbol("chevron.left", 16, "semibold"));
   const capsule = el("div", "pane-header-capsule glass glass-pill");
   capsule.setAttribute("data-glass-lens", "");
@@ -1093,6 +1095,7 @@ class Detail {
   this.more = more; void this.showMuted(false);
   // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
   capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton()] : []), more);
+  this.findBar.setAttribute("data-glass-lens", "");
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
   this.findInput.onkeydown = event => {
@@ -1103,14 +1106,16 @@ class Detail {
   const next = iconButton("Next match", () => this.updateFind(false, 1)); next.append(await symbol("chevron.down", 12, "semibold"));
   this.findBar.append(this.findInput, this.findCount, previous, next); this.findBar.hidden = true;
   this.titleBlock.append(this.title, this.stateLine);
-  bar.append(back, this.titleBlock, this.findBar, capsule);
-  const modes = this.modeSwitch = el("div", "chat-terminal-switch");
+  const modes = this.modeSwitch = el("div", "chat-terminal-switch glass glass-pill");
+  modes.setAttribute("data-glass-lens", "");
   this.modeThumb.setAttribute("aria-hidden", "true");
   modes.append(this.modeThumb, this.topicsButton, this.chatButton, this.terminalButton);
   modes.hidden = true; this.topicsButton.hidden = true;
+  bar.append(back, this.titleBlock, this.findBar, modes, capsule);
   if (this.disposed) return;
-  // The note sits above the key row and composer, as herdrup's actionNote (HerdrApp.swift 5849-5855).
-  root.replaceChildren(bar, modes, this.body);
+  // The floating header sits above the body; the note sits above the key row and composer.
+  root.replaceChildren(bar, this.body);
+  this.observeToolbar(bar, modes);
   this.body.append(this.status);
   try {
    const view = await (this.plainTerminal ? Desk.openTerminalView(this.target, this.token) : Desk.openAgentView(this.target, this.token));
@@ -1315,10 +1320,12 @@ class Detail {
   if (open !== this.findOpen) { this.findGeneration++; if (open) this.promptSeek.cancel(); }
   this.findOpen = open;
   this.findBar.hidden = !open; this.titleBlock.hidden = open;
+  if (this.toolbar) this.toolbar.dataset.findOpen = String(open);
   this.findToggle?.setAttribute("aria-pressed", String(open));
   this.findToggle?.setAttribute("aria-label", open ? "Close search" : "Search");
   if (open) { this.findInput.focus(); if (this.chat && this.mode === "chat") this.drawChat(false); this.updateFind(true); }
-  else { this.findInput.value = ""; this.pinWindowToView(); this.updateFind(true); if (this.mode === "terminal") this.terminal?.focus(); }
+  else { this.findInput.value = ""; this.pinWindowToView(); this.updateFind(true); if (this.mode === "terminal") this.terminal?.focus(); this.positionModeThumb(true); }
+  this.syncToolbarInset();
   this.updateChatJump();
  }
  /** `reveal`: bring the current match into view. Only the owner's own Find actions do; a redraw
@@ -1632,7 +1639,7 @@ class Detail {
   let to = 0;
   const target = () => {
    const node = this.chatRow(id);
-   if (node) to = Math.max(0, Math.min(this.chatTop(node) - 12, scroll.scrollHeight - scroll.clientHeight));
+   if (node) to = Math.max(0, Math.min(this.chatTop(node) - 12 - this.floatingHeaderHeight(), scroll.scrollHeight - scroll.clientHeight));
    return to;
   };
   const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); onLand?.(); };
@@ -1768,8 +1775,33 @@ class Detail {
   if (this.mode === "chat" && this.chat) this.drawChat(false);
   if (update.startFailed?.problem && this.mode === "chat") this.setStatus(update.startFailed.problem);
   this.topicsButton.hidden = !this.topicsAvailable();
+  if (this.toolbar) this.toolbar.dataset.hasTopics = String(!this.topicsButton.hidden);
+  this.syncToolbarInset();
   this.positionModeThumb(true);
   if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
+ }
+ /** Height of the floating glass header so chat jumps land below it (0 in headless fake-DOM tests). */
+ private floatingHeaderHeight(): number {
+  return this.toolbar?.offsetHeight ?? 0;
+ }
+ private syncToolbarInset() {
+  const height = this.toolbar?.offsetHeight ?? 0;
+  if (height > 0) this.body.style.setProperty("--pane-header-inset", `${height}px`);
+ }
+ private observeToolbar(bar: HTMLElement, modes: HTMLElement) {
+  this.modeResize?.disconnect();
+  if (typeof ResizeObserver === "undefined") {
+   this.modeResize = null;
+   this.syncToolbarInset();
+   return;
+  }
+  this.modeResize = new ResizeObserver(() => {
+   this.syncToolbarInset();
+   this.positionModeThumb(true);
+  });
+  this.modeResize.observe(bar);
+  this.modeResize.observe(modes);
+  this.syncToolbarInset();
  }
  /** Positions the sliding `.mode-thumb` pill behind the active visible segment (handles 2- and 3-segment layouts). */
  private positionModeThumb(instant = false) {
@@ -2275,12 +2307,12 @@ class Detail {
    this.guestChat = chatAvailable;
    modes.replaceChildren(this.modeThumb, ...(chatAvailable ? (ompHarness(view.harness) ? [this.topicsButton, this.chatButton] : [this.chatButton]) : []), this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
   }
-  this.modeResize?.disconnect();
-  this.modeResize = new ResizeObserver(() => this.positionModeThumb(true));
-  this.modeResize.observe(modes);
+  if (this.toolbar) this.observeToolbar(this.toolbar, modes);
   this.asked = chatAvailable ? (modeChoices.get(JSON.stringify(this.target)) ?? defaultChatMode()) : "terminal";
   this.topicsButton.hidden = !this.topicsAvailable();
+  if (this.toolbar) this.toolbar.dataset.hasTopics = String(!this.topicsButton.hidden);
   await this.switchMode(this.resolvedMode());
+  this.syncToolbarInset();
   this.positionModeThumb(true);
   // Ask the agent once whether it has topics (#745 .task): the answer may add the Topics button.
   if (this.topicsCapable && this.mode !== "topics") void Desk.topicsRefresh(this.token).catch(() => undefined);

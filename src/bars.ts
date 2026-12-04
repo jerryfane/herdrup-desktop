@@ -2,7 +2,6 @@
 // window (main.ts) and the browser guest (web/main.ts) fill the same #bar-leading, #bar-title,
 // #bar-actions and #tabbar.
 
-import { paintShape } from "./continuous";
 import { symbol, symbolNow } from "./symbol";
 import { tooltip } from "./tooltip";
 
@@ -46,9 +45,11 @@ export function commitTopBar(leadingShown: boolean, back: HTMLElement | null, ti
   actions.replaceChildren(...actionNodes);
   // The guest home's bar has no actions (GuestHomeView.swift 166-171): no empty capsule.
   actions.hidden = actionNodes.length === 0;
-  // The capsules' shapes go with their children.
-  paintShape(leading, { radius: "capsule", fill: "var(--color-surface-raised)" });
-  paintShape(actions, { radius: "capsule", fill: "var(--color-surface-raised)" });
+  // Floating smoked glass capsules (@themartianapp/glass); titles remain bare text.
+  for (const capsule of [leading, actions]) {
+    capsule.classList.add("glass", "glass-pill");
+    capsule.setAttribute("data-glass-lens", "");
+  }
 }
 
 export type TabKey = "agents" | "gram" | "settings";

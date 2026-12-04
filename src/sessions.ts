@@ -54,7 +54,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
 
 export async function initListExtras(h: Host) {
   host = h;
-  h.searchField.after(pillsEl);
+  h.roster.prepend(pillsEl);
   h.sidebar.append(needsYouEl);
   if (typeof ResizeObserver !== "undefined" && !pillsResizeObserver) {
     pillsResizeObserver = new ResizeObserver(() => placeSessionThumb(true));
@@ -212,7 +212,6 @@ export async function updateNeedsYou(rows: Row[], sectionBottom: number | null) 
   if (waiting !== rows) return; // a newer update won
   needsYouEl.replaceChildren(...parts);
   needsYouEl.title = only ? `${only.title} needs you` : needsYouText(n);
-  needsYouEl.style.top = `${host.roster.offsetTop}px`;
   sight();
 }
 

@@ -5,8 +5,8 @@
 import { symbolNow } from "./symbol";
 
 /** Wires `input` in `field`; `changed` runs after a clear, typing stays the caller's input
- *  listener. */
-export function searchField(field: HTMLElement, input: HTMLInputElement, label: string, changed: () => void): void {
+ *  listener. `onDismiss` runs when Esc is pressed on an already-empty field. */
+export function searchField(field: HTMLElement, input: HTMLInputElement, label: string, changed: () => void, onDismiss?: () => void): void {
   input.type = "search";
   input.setAttribute("aria-label", label);
   const clear = document.createElement("button");
@@ -27,7 +27,7 @@ export function searchField(field: HTMLElement, input: HTMLInputElement, label: 
     if (e.key !== "Escape" || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
-    if (input.value === "") { input.blur(); return; }
+    if (input.value === "") { input.blur(); onDismiss?.(); return; }
     input.value = "";
     changed();
   });

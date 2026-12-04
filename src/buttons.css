@@ -150,15 +150,34 @@ button.icon-button.icon-button-secondary {
   --button-edge: var(--color-hairline);
   --button-edge-hover: var(--color-hairline);
 }
-/* In a raised capsule (the sidebar bar's, the pane header's) the hover steps up to the hairline,
+/* Floating smoked glass icon button (e.g. .pane-back): preserves @themartianapp/glass translucent
+   fill instead of resetting background to transparent. */
+button.icon-button.glass {
+  --button-fill: color-mix(in srgb, var(--glass-base) var(--glass-alpha), transparent);
+  --button-fill-hover: color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 12%), transparent);
+  --button-fill-pressed: color-mix(in srgb, var(--glass-base) calc(var(--glass-alpha) + 18%), transparent);
+  --button-ink: var(--color-text);
+  --button-ink-hover: var(--color-text);
+  border: none;
+}
+/* In a glass capsule (the sidebar bar's, the pane header's) the hover steps up softly,
    and the button sits 2 pt inside the capsule's 44 pt with the group radius, so it follows the
    capsule's curve. */
 .capsule > button.icon-button, .pane-header-capsule > button.icon-button {
-  --button-fill-hover: var(--color-hairline);
+  --button-fill-hover: color-mix(in srgb, var(--color-on-accent) 10%, transparent);
+  --button-fill-pressed: color-mix(in srgb, var(--color-on-accent) 14%, transparent);
   align-self: center;
   width: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
   height: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
   border-radius: var(--radius-group);
+}
+/* When a desktop sidebar action capsule carries 5+ controls (e.g. minimise, search, terminal,
+   new agent, history), tighten button width slightly so the bare "Agents" title never truncates
+   at the 320 px minimum sidebar width. */
+@media (min-width: 701px) {
+  .topbar .capsule:has(> :nth-child(5)) > button.icon-button {
+    width: 30px;
+  }
 }
 
 /* States. Hover only where there is a pointer that hovers (no sticky hover after a tap). */
