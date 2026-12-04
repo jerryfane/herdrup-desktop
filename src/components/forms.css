@@ -56,10 +56,30 @@ textarea.text-input {
 .search:not(.glass):hover { border-color: var(--color-hairline); }
 .search:not(.glass):focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .search.glass:focus-within { outline: var(--size-hairline) solid var(--color-brand); outline-offset: calc(-1 * var(--size-hairline)); }
-.topbar > .search.glass:not([hidden]) { animation: topbar-search-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
-@keyframes topbar-search-in { from { opacity: 0; transform: translateY(-6px); } }
-@media (prefers-reduced-motion: reduce) { .topbar > .search.glass:not([hidden]) { animation: none; } }
-.holds-still .topbar > .search.glass:not([hidden]) { animation: none; }
+.topbar > .search.glass {
+  opacity: 1;
+  transform: none;
+  transform-origin: top center;
+  transition:
+    opacity var(--motion-quick-duration) var(--motion-quick-ease),
+    transform var(--motion-pill-duration) var(--motion-pill-ease),
+    display var(--motion-pill-duration) allow-discrete,
+    outline-color .12s;
+}
+.topbar > .search.glass[hidden] {
+  display: none;
+  opacity: 0;
+  transform: translateY(-10px) scale(0.96);
+  pointer-events: none;
+}
+@starting-style {
+  .topbar > .search.glass:not([hidden]) {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) { .topbar > .search.glass { transition: none; } }
+.holds-still .topbar > .search.glass { transition: none; }
 .search input::-webkit-search-cancel-button, .search input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .search .search-clear {
   flex: none;

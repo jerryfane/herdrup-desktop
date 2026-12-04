@@ -277,6 +277,7 @@ html, body {
      and scrolls underneath the smoked glass capsules. */
   padding-top: var(--topbar-inset);
   scroll-padding-top: var(--topbar-inset);
+  transition: padding-top var(--motion-pill-duration) var(--motion-pill-ease);
   /* The tab bar floats over the list's end (safeAreaInset), and so do the window's notices while
      they show (notices.ts noticeRegion's observer sets --foot-notice). */
   padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px));
@@ -1021,12 +1022,12 @@ code { font-family: var(--font-machine); font-size: 12px; }
 @keyframes motion-push { from { transform: translateX(100vw); } }
 @keyframes motion-pop { from { transform: translateX(-100vw); } }
 @media (prefers-reduced-motion: reduce) {
-  .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill { transition: none; }
+  .roster, .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill { transition: none; }
   .tab:active .icon { transform: none; }
   .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
   .pushing > .sidebar, .pushing > .detail, .pushing > .sidebar-rail:not([hidden]), .popping > .detail { animation: motion-fade var(--motion-fade-duration) ease-out both; }
 }
-.holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill, .holds-still .session-thumb, .holds-still .session-pills, .holds-still .star-ask, .holds-still .app-update-progress-fill { transition: none; }
+.holds-still .roster, .holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill, .holds-still .session-thumb, .holds-still .session-pills, .holds-still .star-ask, .holds-still .app-update-progress-fill { transition: none; }
 .holds-still .tab:active .icon { transform: none; }
 .holds-still .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
 .holds-still .pushing > .sidebar, .holds-still .pushing > .detail, .holds-still .pushing > .sidebar-rail:not([hidden]), .holds-still .popping > .detail { animation: none; }
