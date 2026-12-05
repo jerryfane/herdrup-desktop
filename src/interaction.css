@@ -162,6 +162,7 @@
 .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%) translateY(8px) scale(0.92); opacity:0; pointer-events:none; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
 .agent-detail .chat-jump-latest[data-shown="true"], .agent-detail .terminal-jump-latest[data-shown="true"] { opacity:1; transform:translateX(-50%); pointer-events:auto; }
 .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform:translateX(-50%) scale(0.92); }
+.agent-detail :is(.chat-jump-latest, .terminal-jump-latest).glass[data-glisse-interactive][data-shown="true"]:active:not(:disabled) { transform:translateX(-50%); }
 /* The up arrow to the owner's previous message, placement C (owner 2026-11-07, ChatView.swift at
    herdrup a7887c1): a 40 pt glass circle in a 44 pt hit target, bottom-right in the composer's
    column, its right edge on the composer's (a 2 px clear ring) and 12 pt above it. It sits over
@@ -172,6 +173,7 @@
   border-radius:50%; color:var(--color-text); opacity:0; transform:translateY(8px) scale(0.92); pointer-events:none; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
 .agent-detail .chat-jump-previous-mine[data-shown="true"] { opacity:1; transform:none; pointer-events:auto; }
 .agent-detail .chat-jump-previous-mine[data-shown="true"]:active:not(:disabled) { transform:scale(0.92); }
+.agent-detail .chat-jump-previous-mine.glass[data-glisse-interactive][data-shown="true"]:active:not(:disabled) { transform:none; }
 .agent-detail .chat-jump-previous-mine.busy[data-shown="true"] { opacity:0.5; cursor:progress; }
 .chat-jump-latest[hidden], .terminal-jump-latest[hidden], .chat-jump-previous-mine[hidden] { display:none; }
 .jump-latest-glyph { width:18px; height:18px; background:currentColor; mask:var(--jump-glyph) center/contain no-repeat; }

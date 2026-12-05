@@ -255,6 +255,10 @@ button.icon-button:active:not(:disabled, [aria-disabled="true"]),
 .agent-detail :is(.topics-fold, .topics-about-button, .topic-actions):active:not(:disabled, [aria-disabled="true"]) {
   transform: scale(0.92);
 }
+/* Interactive Glisse glass buttons use spring-driven individual scale/translate instead of static :active scale. */
+button.icon-button.glass[data-glisse-interactive]:active:not(:disabled, [aria-disabled="true"]) {
+  transform: none;
+}
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
   button:is(.button-filled, .button-secondary, .button-plain, .button-text, .button-large, .button-compact, .icon-button):active,
