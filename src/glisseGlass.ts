@@ -2,7 +2,7 @@
  * Pure-TypeScript Glisse Liquid Glass controller for Herdrup Desktop and Guest Web.
  *
  * Ported from `0kzh/glisse` (`src/internal/refraction.ts` and `src/internal/press.ts`),
- * MIT License — Copyright (c) 0kzh / Glisse contributors.
+ * MIT License — Copyright (c) 2026 Kelvin Zhang (full license in `third_party/glisse/LICENSE`).
  *
  * Features:
  *   1. Directional iOS 26.1 SDF specular rim + 0.5px edge hairline rendered once onto an
@@ -10,8 +10,9 @@
  *      LRU cache (`--glass-rim-image` + `[data-glisse-rim]`). Uses PNG data URLs to comply
  *      with Desktop's `img-src 'self' data:` CSP and falls back seamlessly to CSS conic rims.
  *   2. Lightweight pointer-following radial specular glow (`--glass-press-x`, `--glass-press-y`,
- *      `--glass-press-alpha`, `[data-glass-pressed]`) and spring-damped press/drag flex
- *      (`scale` / `translate`) that settles to identity with 0 idle RAF loops.
+ *      `--glass-press-alpha`, `[data-glass-pressed]`) on interactive glass surfaces, plus
+ *      spring-damped press/drag flex (`scale` / `translate`) strictly on leaf single-target
+ *      buttons (never on multi-control container bars, so child hitboxes never move).
  *   3. Zero React, zero CPU-bound SVG `feDisplacementMap` on scrolling backdrops (60 fps safe
  *      in macOS WKWebView), and full teardown when elements leave the DOM.
  */
@@ -74,12 +75,19 @@ export interface GlisseGlassHandle {
 }
 
 const GLASS_SELECTOR = ".glass, .glass-control";
+const INTERACTIVE_DESCENDANT_SELECTOR = 'button, a, input, select, textarea, [role="tab"], [role="button"]';
+const INTERACTIVE_TAGS = new Set(["button", "a", "input", "select", "textarea"]);
+const DEFAULT_RIM_STRENGTH = 0.16;
 const MAX_RIM_PIXELS = 1_000_000;
 const MIN_ELEMENT_PX = 4;
+const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
+const MIN_PNG_DATA_URL_LENGTH = 32;
+const DRAG_STRETCH_DEADZONE_PX = 3;
 
 /**
  * Pure math helper from `0kzh/glisse` (`src/internal/press.ts`) computing target
  * `[scaleX, scaleY, translateX, translateY]` for a press or drag displacement.
+ * Keeps both scale axes >= 1 so a pressed leaf control never shrinks under the pointer.
  */
 export function computePressTarget(
   box: { width: number; height: number },
@@ -98,7 +106,7 @@ export function computePressTarget(
   const dy = clientY - startY;
   const length = Math.hypot(dx, dy);
 
-  if (!length || !allowStretch) {
+  if (length <= DRAG_STRETCH_DEADZONE_PX || !allowStretch) {
     return [base, base, 0, 0];
   }
 
@@ -109,8 +117,8 @@ export function computePressTarget(
   const horizontal = Math.abs(nx) > Math.abs(ny);
 
   return [
-    base * (horizontal ? stretch : 1 / stretch),
-    base * (horizontal ? 1 / stretch : stretch),
+    Math.max(1, base * (horizontal ? stretch : 1 / stretch)),
+    Math.max(1, base * (horizontal ? 1 / stretch : stretch)),
     nx * 8 * rubber,
     ny * 8 * rubber,
   ];
@@ -147,11 +155,58 @@ function isInteractiveGlassElement(el: HTMLElement): boolean {
     el.classList.contains("glass-control") ||
     el.classList.contains("glass-interactive") ||
     el.classList.contains("tabbar") ||
-    el.classList.contains("chat-terminal-switch") ||
-    el.classList.contains("nav-capsule") ||
-    el.classList.contains("mode-switcher")
+    el.classList.contains("chat-terminal-switch")
   ) {
     return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `el` is a container bar (`.tabbar`, `.chat-terminal-switch`,
+ * `.capsule`, etc.) or holds child interactive controls. Geometric transforms (`scale` /
+ * `translate`) are never applied to containers so child button hitboxes never shift under
+ * a stationary pointer.
+ */
+export function isMultiControlContainer(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag !== "button" && tag !== "a") return true;
+  if (typeof el.querySelector === "function") {
+    try {
+      if (el.querySelector(INTERACTIVE_DESCENDANT_SELECTOR) !== null) return true;
+    } catch {
+      // Minimal DOM without full selector support: walk children below.
+    }
+  }
+  const stack: Element[] = Array.from(el.children ?? []);
+  while (stack.length > 0) {
+    const child = stack.pop()!;
+    const childTag = child.tagName?.toLowerCase() ?? "";
+    const role = typeof child.getAttribute === "function" ? child.getAttribute("role") : null;
+    if (INTERACTIVE_TAGS.has(childTag) || role === "tab" || role === "button") return true;
+    if (child.children) {
+      for (let i = 0; i < child.children.length; i++) {
+        stack.push(child.children[i]!);
+      }
+    }
+  }
+  return false;
+}
+
+function prefersReducedTransparency(win: Window | null, doc: Document): boolean {
+  const rootEl = doc.documentElement;
+  if (rootEl && typeof rootEl.getAttribute === "function") {
+    if (rootEl.getAttribute("data-glass-mode") === "solid") return true;
+    if (rootEl.getAttribute("data-reduced-transparency") === "on") return true;
+  }
+  if (win && typeof win.matchMedia === "function") {
+    try {
+      // Positive query only: WebKit/Safari do not support prefers-reduced-transparency
+      // and evaluate `not (prefers-reduced-transparency: reduce)` to false.
+      return win.matchMedia("(prefers-reduced-transparency: reduce)").matches === true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -200,6 +255,14 @@ function readElementGeometry(el: HTMLElement): { width: number; height: number }
   return { width, height };
 }
 
+function isValidPngDataUrl(url: unknown): url is string {
+  return (
+    typeof url === "string" &&
+    url.startsWith(PNG_DATA_URL_PREFIX) &&
+    url.length > MIN_PNG_DATA_URL_LENGTH
+  );
+}
+
 function renderBitmapToDataURL(
   doc: Document,
   columns: number,
@@ -207,21 +270,25 @@ function renderBitmapToDataURL(
   data: Uint8ClampedArray,
 ): string | null {
   if (typeof doc.createElement !== "function") return null;
-  const canvas = doc.createElement("canvas");
-  if (!canvas || typeof canvas.getContext !== "function" || typeof canvas.toDataURL !== "function") {
+  try {
+    const canvas = doc.createElement("canvas");
+    if (!canvas || typeof canvas.getContext !== "function" || typeof canvas.toDataURL !== "function") {
+      return null;
+    }
+    canvas.width = columns;
+    canvas.height = rows;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || typeof ctx.createImageData !== "function" || typeof ctx.putImageData !== "function") {
+      return null;
+    }
+    const image = ctx.createImageData(columns, rows);
+    image.data.set(data);
+    ctx.putImageData(image, 0, 0);
+    const url = canvas.toDataURL("image/png");
+    return isValidPngDataUrl(url) ? url : null;
+  } catch {
     return null;
   }
-  canvas.width = columns;
-  canvas.height = rows;
-  const ctx = canvas.getContext("2d");
-  if (!ctx || typeof ctx.createImageData !== "function" || typeof ctx.putImageData !== "function") {
-    return null;
-  }
-  const image = ctx.createImageData(columns, rows);
-  image.data.set(data);
-  ctx.putImageData(image, 0, 0);
-  const url = canvas.toDataURL("image/png");
-  return typeof url === "string" && url.length > 0 ? url : null;
 }
 
 interface InteractiveBinding {
@@ -240,12 +307,12 @@ function attachInteractivePress(
     startY: number;
     box: { left: number; top: number; width: number; height: number };
     feel: PressFeel;
-    stretches: boolean;
+    transformsHitbox: boolean;
     pointerType: string;
   } | null = null;
 
   const paintTransform = () => {
-    if (checkReducedMotion()) {
+    if (checkReducedMotion() || isMultiControlContainer(el)) {
       removeStyleProp(el, "scale");
       removeStyleProp(el, "translate");
       return;
@@ -265,37 +332,50 @@ function attachInteractivePress(
     setStyleProp(el, "translate", `${values[2]!.toFixed(2)}px ${values[3]!.toFixed(2)}px`);
   };
 
-  const springs: Spring[] = values.map((initial, i) =>
-    createSpring(
-      initial,
-      POINTER_FEEL.release[0],
-      POINTER_FEEL.release[1],
-      (next) => {
-        values[i] = next;
-        paintTransform();
-      },
-      { isReducedMotion: checkReducedMotion },
-    ),
-  );
+  let springs: Spring[] | null = null;
+  const ensureSprings = (): Spring[] => {
+    if (!springs) {
+      springs = values.map((initial, i) =>
+        createSpring(
+          initial,
+          POINTER_FEEL.release[0],
+          POINTER_FEEL.release[1],
+          (next) => {
+            values[i] = next;
+            paintTransform();
+          },
+          { isReducedMotion: checkReducedMotion },
+        ),
+      );
+    }
+    return springs;
+  };
+
+  const resetTransforms = () => {
+    values[0] = 1;
+    values[1] = 1;
+    values[2] = 0;
+    values[3] = 0;
+    if (springs) {
+      for (const s of springs) s.stop();
+    }
+    removeStyleProp(el, "scale");
+    removeStyleProp(el, "translate");
+  };
 
   const driveSprings = (
     next: readonly [number, number, number, number],
     [stiffness, damping]: readonly [number, number],
     instant = false,
   ) => {
-    if (checkReducedMotion()) {
-      values[0] = 1;
-      values[1] = 1;
-      values[2] = 0;
-      values[3] = 0;
-      for (const s of springs) s.stop();
-      removeStyleProp(el, "scale");
-      removeStyleProp(el, "translate");
+    if (checkReducedMotion() || isMultiControlContainer(el)) {
+      resetTransforms();
       return;
     }
+    const list = ensureSprings();
     for (let i = 0; i < 4; i++) {
-      springs[i]!.tune(stiffness, damping);
-      springs[i]!.set(next[i]!, instant);
+      list[i]!.tune(stiffness, damping);
+      list[i]!.set(next[i]!, instant);
     }
   };
 
@@ -312,6 +392,7 @@ function attachInteractivePress(
   const onWindowMove = (event: PointerEvent) => {
     if (!activePointer || event.pointerId !== activePointer.id) return;
     updatePointerGlow(event.clientX, event.clientY, activePointer.box);
+    if (!activePointer.transformsHitbox) return;
     const target = computePressTarget(
       activePointer.box,
       activePointer.startX,
@@ -319,14 +400,14 @@ function attachInteractivePress(
       event.clientX,
       event.clientY,
       activePointer.feel,
-      activePointer.stretches,
+      true,
     );
     driveSprings(target, activePointer.feel.press);
   };
 
   const endPress = (instant = false) => {
     if (!activePointer) return;
-    const feel = activePointer.feel;
+    const { feel, transformsHitbox } = activePointer;
     activePointer = null;
     delete el.dataset.glassPressed;
     setStyleProp(el, "--glass-press-alpha", "0");
@@ -334,7 +415,9 @@ function attachInteractivePress(
     win?.removeEventListener("pointerup", onWindowUp);
     win?.removeEventListener("pointercancel", onWindowUp);
     win?.removeEventListener("blur", onWindowBlur);
-    driveSprings([1, 1, 0, 0], feel.release, instant);
+    if (transformsHitbox) {
+      driveSprings([1, 1, 0, 0], feel.release, instant);
+    }
   };
 
   const onWindowUp = (event: PointerEvent) => {
@@ -362,9 +445,8 @@ function attachInteractivePress(
       height: rawBox.height || el.offsetHeight || 44,
     };
 
-    const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
-    const stretchProp = cs?.getPropertyValue("--glass-press-stretch")?.trim();
     const feel = event.pointerType === "touch" || event.pointerType === "pen" ? TOUCH_FEEL : POINTER_FEEL;
+    const transformsHitbox = !isMultiControlContainer(el);
 
     activePointer = {
       id: event.pointerId ?? 1,
@@ -372,14 +454,16 @@ function attachInteractivePress(
       startY: event.clientY,
       box,
       feel,
-      stretches: stretchProp !== "none",
+      transformsHitbox,
       pointerType: event.pointerType ?? "mouse",
     };
 
     el.dataset.glassPressed = "";
     updatePointerGlow(event.clientX, event.clientY, box);
-    const target = computePressTarget(box, event.clientX, event.clientY, event.clientX, event.clientY, feel, activePointer.stretches);
-    driveSprings(target, feel.press);
+    if (transformsHitbox) {
+      const target = computePressTarget(box, event.clientX, event.clientY, event.clientX, event.clientY, feel, true);
+      driveSprings(target, feel.press);
+    }
 
     win?.addEventListener("pointermove", onWindowMove, { passive: true });
     win?.addEventListener("pointerup", onWindowUp, { passive: true });
@@ -417,7 +501,7 @@ function attachInteractivePress(
   return {
     cleanup() {
       endPress(true);
-      for (const s of springs) s.stop();
+      resetTransforms();
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("pointerleave", onPointerLeave);
       el.removeEventListener("pointermove", onElementPointerMove);
@@ -494,51 +578,69 @@ export function initGlisseGlass(
   const clearRim = (el: HTMLElement) => {
     appliedKeys.delete(el);
     el.removeAttribute("data-glisse-rim");
+    el.removeAttribute("data-glisse-rim-edge");
     removeStyleProp(el, "--glass-rim-image");
   };
 
   const paintRim = (el: HTMLElement, force = false) => {
-    const { width, height } = readElementGeometry(el);
-    if (width < MIN_ELEMENT_PX || height < MIN_ELEMENT_PX) return;
-
-    const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
-    const rawShine = cs ? parseFloat(cs.getPropertyValue("--glass-rim-strength")) : NaN;
-    const defaultShine = el.classList.contains("glass-control") ? 0.34 : 0.16;
-    const shine = Number.isFinite(rawShine) ? Math.min(1, Math.max(0, rawShine)) : defaultShine;
-
-    const rawRimWidth = cs ? parseFloat(cs.getPropertyValue("--glass-rim-width")) : NaN;
-    const defaultRimWidth = el.classList.contains("glass-control") ? 1.4 : DEFAULT_RIM_WIDTH;
-    const rimWidth = Number.isFinite(rawRimWidth) ? Math.min(16, Math.max(0, rawRimWidth)) : defaultRimWidth;
-
-    const rawRadius = cs?.borderTopLeftRadius ?? (el.classList.contains("glass-pill") ? "9999px" : "0px");
-    const radius = parseCornerRadius(rawRadius, width, height);
-
-    const rawEdge = cs?.getPropertyValue("--glass-inner-hairline")?.trim() ?? "";
-    const edge: Colour = rawEdge ? parseCssColour(rawEdge, getPalette()) : [0, 0, 0, 0];
-
-    const rawDpr = win && typeof win.devicePixelRatio === "number" && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1;
-    let dpr = Math.min(maxDpr, Math.max(1, rawDpr));
-    // Keep canvas memory strictly bounded on very large surfaces.
-    const rawPixels = width * height * dpr * dpr;
-    if (rawPixels > MAX_RIM_PIXELS) {
-      dpr = Math.max(0.5, Math.sqrt(MAX_RIM_PIXELS / (width * height)));
+    if (prefersReducedTransparency(win, doc)) {
+      clearRim(el);
+      return;
     }
 
-    const key = makeRimCacheKey({ width, height, radius, shine, rimWidth, dpr, edge });
-    if (!force && appliedKeys.get(el) === key) return;
+    try {
+      const { width, height } = readElementGeometry(el);
+      if (width < MIN_ELEMENT_PX || height < MIN_ELEMENT_PX) return;
 
-    let url = cache.get(key);
-    if (!url) {
-      const bitmap = rimMap({ width, height, radius }, shine, dpr, edge, rimWidth);
-      const rendered = renderBitmapToDataURL(doc, bitmap.columns, bitmap.rows, bitmap.data);
-      if (!rendered) return;
-      url = rendered;
-      cache.set(key, url);
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+      const rawShine = cs ? parseFloat(cs.getPropertyValue("--glass-rim-strength")) : NaN;
+      const shine = Number.isFinite(rawShine) ? Math.min(1, Math.max(0, rawShine)) : DEFAULT_RIM_STRENGTH;
+
+      const rawRimWidth = cs ? parseFloat(cs.getPropertyValue("--glass-rim-width")) : NaN;
+      const rimWidth = Number.isFinite(rawRimWidth) ? Math.min(16, Math.max(0, rawRimWidth)) : DEFAULT_RIM_WIDTH;
+
+      const rawRadius = cs?.borderTopLeftRadius ?? (el.classList.contains("glass-pill") ? "9999px" : "0px");
+      const radius = parseCornerRadius(rawRadius, width, height);
+
+      const rawEdge = cs?.getPropertyValue("--glass-inner-hairline")?.trim() ?? "";
+      const parsedEdge = rawEdge ? parseCssColour(rawEdge, getPalette()) : ([0, 0, 0, 0] as Colour);
+      const edge: Colour = parsedEdge ?? [0, 0, 0, 0];
+      const bitmapPaintsEdge = parsedEdge !== null && parsedEdge[3] > 0;
+
+      const rawDpr = win && typeof win.devicePixelRatio === "number" && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1;
+      let dpr = Math.min(maxDpr, Math.max(1, rawDpr));
+      // Keep canvas memory strictly bounded on very large surfaces.
+      const rawPixels = width * height * dpr * dpr;
+      if (rawPixels > MAX_RIM_PIXELS) {
+        dpr = Math.max(0.5, Math.sqrt(MAX_RIM_PIXELS / (width * height)));
+      }
+
+      const key = makeRimCacheKey({ width, height, radius, shine, rimWidth, dpr, edge });
+      if (!force && appliedKeys.get(el) === key) return;
+
+      let url = cache.get(key);
+      if (!url) {
+        const bitmap = rimMap({ width, height, radius }, shine, dpr, edge, rimWidth);
+        const rendered = renderBitmapToDataURL(doc, bitmap.columns, bitmap.rows, bitmap.data);
+        if (!rendered) {
+          clearRim(el);
+          return;
+        }
+        url = rendered;
+        cache.set(key, url);
+      }
+
+      appliedKeys.set(el, key);
+      setStyleProp(el, "--glass-rim-image", `url("${url}")`);
+      el.setAttribute("data-glisse-rim", "");
+      if (bitmapPaintsEdge) {
+        el.setAttribute("data-glisse-rim-edge", "");
+      } else {
+        el.removeAttribute("data-glisse-rim-edge");
+      }
+    } catch {
+      clearRim(el);
     }
-
-    appliedKeys.set(el, key);
-    setStyleProp(el, "--glass-rim-image", `url("${url}")`);
-    el.setAttribute("data-glisse-rim", "");
   };
 
   const ro =
@@ -593,19 +695,8 @@ export function initGlisseGlass(
     if ("classList" in root && isGlassElement(root as HTMLElement)) {
       add(root);
     }
-
-    // Query both classes separately as well as combined so synthetic FakeDOMs that only support
-    // single-class selectors still discover every glass surface.
-    try {
-      for (const el of Array.from(root.querySelectorAll(GLASS_SELECTOR))) add(el);
-    } catch {
-      // Fallback for minimal test DOMs.
-      for (const el of Array.from(root.querySelectorAll(".glass"))) add(el);
-      for (const el of Array.from(root.querySelectorAll(".glass-control"))) add(el);
-    }
-    if (out.length === 0) {
-      for (const el of Array.from(root.querySelectorAll(".glass"))) add(el);
-      for (const el of Array.from(root.querySelectorAll(".glass-control"))) add(el);
+    for (const el of Array.from(root.querySelectorAll(GLASS_SELECTOR))) {
+      add(el);
     }
     return out;
   };
@@ -633,25 +724,86 @@ export function initGlisseGlass(
     }
   };
 
-  let scanQueued = false;
-  let scanFrame = 0;
-  const scheduleScan = (repaint = false) => {
-    if (repaint) {
-      repaintAll();
-      return;
-    }
-    if (scanQueued) return;
-    scanQueued = true;
+  const pendingSync = new Set<HTMLElement>();
+  const pendingDetach = new Set<HTMLElement>();
+  let pendingRepaint = false;
+  let flushQueued = false;
+  let flushFrame = 0;
+
+  const scheduleFlush = () => {
+    if (flushQueued) return;
+    flushQueued = true;
     const flush = () => {
-      scanQueued = false;
-      scanFrame = 0;
-      scan();
+      flushQueued = false;
+      flushFrame = 0;
+      if (pendingDetach.size > 0) {
+        const toDetach = [...pendingDetach];
+        pendingDetach.clear();
+        for (const el of toDetach) {
+          if (el.isConnected === false || !isGlassElement(el)) {
+            detachElement(el);
+          }
+        }
+      }
+      if (pendingSync.size > 0) {
+        const toSync = [...pendingSync];
+        pendingSync.clear();
+        for (const el of toSync) {
+          if (el.isConnected !== false && isGlassElement(el)) {
+            syncElement(el);
+          } else if (tracked.has(el)) {
+            detachElement(el);
+          }
+        }
+      }
+      if (pendingRepaint) {
+        pendingRepaint = false;
+        repaintAll();
+      }
     };
     if (typeof requestAnimationFrame === "function") {
-      scanFrame = requestAnimationFrame(flush);
+      flushFrame = requestAnimationFrame(flush);
     } else {
       queueMicrotask(flush);
     }
+  };
+
+  const collectAddedGlass = (node: Node): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const el = node as HTMLElement;
+    if (!el.classList) return false;
+    let found = false;
+    if (isGlassElement(el)) {
+      pendingSync.add(el);
+      found = true;
+    }
+    if (el.childElementCount !== 0 && typeof el.querySelectorAll === "function") {
+      for (const child of Array.from(el.querySelectorAll(GLASS_SELECTOR))) {
+        pendingSync.add(child as HTMLElement);
+        found = true;
+      }
+    }
+    return found;
+  };
+
+  const collectRemovedGlass = (node: Node): boolean => {
+    if (tracked.size === 0 || !node || typeof node !== "object") return false;
+    const el = node as HTMLElement;
+    if (!el.classList) return false;
+    let found = false;
+    if (tracked.has(el)) {
+      pendingDetach.add(el);
+      found = true;
+    }
+    if (typeof el.contains === "function") {
+      for (const t of tracked) {
+        if (t !== el && el.contains(t)) {
+          pendingDetach.add(t);
+          found = true;
+        }
+      }
+    }
+    return found;
   };
 
   let mo: MutationObserver | null = null;
@@ -659,8 +811,7 @@ export function initGlisseGlass(
     const observeTarget = root === doc ? doc.documentElement ?? doc.body : root;
     if (observeTarget) {
       mo = new MutationObserver((records) => {
-        let needsScan = false;
-        let themeChanged = false;
+        let changed = false;
         for (const rec of records) {
           if (rec.type === "attributes") {
             if (
@@ -668,16 +819,25 @@ export function initGlisseGlass(
               rec.attributeName === "data-glass-mode" ||
               rec.attributeName === "data-reduced-transparency"
             ) {
-              themeChanged = true;
+              pendingRepaint = true;
+              changed = true;
             } else {
-              needsScan = true;
+              const target = rec.target as HTMLElement;
+              if (target?.classList && (tracked.has(target) || isGlassElement(target))) {
+                pendingSync.add(target);
+                changed = true;
+              }
             }
-          } else if (rec.addedNodes.length > 0 || rec.removedNodes.length > 0) {
-            needsScan = true;
+          } else if (rec.type === "childList") {
+            for (let i = 0; i < rec.addedNodes.length; i++) {
+              if (collectAddedGlass(rec.addedNodes[i]!)) changed = true;
+            }
+            for (let i = 0; i < rec.removedNodes.length; i++) {
+              if (collectRemovedGlass(rec.removedNodes[i]!)) changed = true;
+            }
           }
         }
-        if (needsScan) scheduleScan(false);
-        if (themeChanged) scheduleScan(true);
+        if (changed) scheduleFlush();
       });
       mo.observe(observeTarget, {
         childList: true,
@@ -695,13 +855,20 @@ export function initGlisseGlass(
   }
 
   let colorSchemeMedia: MediaQueryList | null = null;
-  const onColorSchemeChange = () => repaintAll();
+  let reducedTransparencyMedia: MediaQueryList | null = null;
+  const onAppearanceChange = () => repaintAll();
   if (win && typeof win.matchMedia === "function") {
     try {
       colorSchemeMedia = win.matchMedia("(prefers-color-scheme: dark)");
-      colorSchemeMedia.addEventListener?.("change", onColorSchemeChange);
+      colorSchemeMedia.addEventListener?.("change", onAppearanceChange);
     } catch {
       colorSchemeMedia = null;
+    }
+    try {
+      reducedTransparencyMedia = win.matchMedia("(prefers-reduced-transparency: reduce)");
+      reducedTransparencyMedia.addEventListener?.("change", onAppearanceChange);
+    } catch {
+      reducedTransparencyMedia = null;
     }
   }
 
@@ -718,15 +885,20 @@ export function initGlisseGlass(
       return interactive.size;
     },
     destroy() {
-      if (scanFrame && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(scanFrame);
-        scanFrame = 0;
+      if (flushFrame && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(flushFrame);
+        flushFrame = 0;
       }
-      scanQueued = false;
+      flushQueued = false;
+      pendingSync.clear();
+      pendingDetach.clear();
+      pendingRepaint = false;
       mo?.disconnect();
       mo = null;
-      colorSchemeMedia?.removeEventListener?.("change", onColorSchemeChange);
+      colorSchemeMedia?.removeEventListener?.("change", onAppearanceChange);
       colorSchemeMedia = null;
+      reducedTransparencyMedia?.removeEventListener?.("change", onAppearanceChange);
+      reducedTransparencyMedia = null;
       for (const el of [...tracked]) {
         detachElement(el);
       }

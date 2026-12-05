@@ -59,6 +59,38 @@ function maxAlphaInRegion(
   return peak;
 }
 
+function makeCanvasEnabledFakeDoc() {
+  const doc = new FakeDocument();
+  const origCreate = doc.createElement.bind(doc);
+  let drawCount = 0;
+
+  doc.createElement = (tag: string) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      const canvasEl = Object.assign(el, {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: "",
+          createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+          putImageData: () => { drawCount++; },
+        }),
+        toDataURL: () => `data:image/png;base64,iVBORw0KGgoRIM_${canvasEl.width}x${canvasEl.height}_${drawCount}`,
+      });
+    }
+    return el;
+  };
+
+  Object.assign(doc, {
+    querySelectorAll: (selector: string) => {
+      const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+      return doc.body.all().filter((n) => n !== doc.body && parts.some((p) => n.matches(p)));
+    },
+  });
+
+  return { doc, getDrawCount: () => drawCount };
+}
+
 describe("glisseRim SDF math & LRU cache", () => {
   test("lights top-left and bottom-right corners while skipping interior center pixels", () => {
     const w = 120;
@@ -196,6 +228,81 @@ describe("glisseRim SDF math & LRU cache", () => {
     expect(parseCssColour("#ffffff")).toEqual([255, 255, 255, 1]);
     expect(parseCssColour("rgba(255, 255, 255, 0.25)")).toEqual([255, 255, 255, 0.25]);
   });
+
+  test("parses Chromium color(srgb 1 1 1 / 0.03) edge colour and paints inner hairline pixels", () => {
+    const parsed = parseCssColour("color(srgb 1 1 1 / 0.03)");
+    expect(parsed).not.toBeNull();
+    expect(parsed![0]).toBeCloseTo(255, 5);
+    expect(parsed![1]).toBeCloseTo(255, 5);
+    expect(parsed![2]).toBeCloseTo(255, 5);
+    expect(parsed![3]).toBeCloseTo(0.03, 5);
+
+    const pct = parseCssColour("color(srgb 100% 50% 0% / 25%)");
+    expect(pct).not.toBeNull();
+    expect(pct![0]).toBeCloseTo(255, 5);
+    expect(pct![1]).toBeCloseTo(127.5, 5);
+    expect(pct![2]).toBeCloseTo(0, 5);
+    expect(pct![3]).toBeCloseTo(0.25, 5);
+
+    const modernRgb = parseCssColour("rgb(255 255 255 / 3%)");
+    expect(modernRgb).toEqual([255, 255, 255, 0.03]);
+
+    // Unparseable non-transparent CSS value returns null instead of silently pretending transparent.
+    expect(parseCssColour("oklch(0.9 0.02 250 / 0.03)")).toBeNull();
+
+    // Unlit top-right corner (where directional light nx + ny ≈ 0) must still paint the 0.5px edge hairline.
+    const w = 120;
+    const h = 44;
+    const r = 22;
+    const density = 2;
+    const withEdge = rimMap({ width: w, height: h, radius: r }, 0.16, density, parsed!, 1.0);
+    const noEdge = rimMap({ width: w, height: h, radius: r }, 0.16, density, [0, 0, 0, 0], 1.0);
+
+    const insetPx = Math.round(r * (1 - Math.SQRT1_2) * density);
+    const topRightNoEdge = alphaAt(noEdge, noEdge.columns - 1 - insetPx, insetPx);
+    const topRightWithEdge = alphaAt(withEdge, withEdge.columns - 1 - insetPx, insetPx);
+    expect(topRightWithEdge).toBeGreaterThan(topRightNoEdge);
+    expect(topRightWithEdge).toBeGreaterThan(0);
+
+    // initGlisseGlass sets [data-glisse-rim-edge] only when the bitmap can represent the parsed edge hairline.
+    const { doc } = makeCanvasEnabledFakeDoc();
+    const barParsed = doc.createElement("nav");
+    barParsed.className = "tabbar glass glass-pill";
+    barParsed.offsetWidth = 300;
+    barParsed.offsetHeight = 62;
+    const barUnknown = doc.createElement("div");
+    barUnknown.className = "glass glass-pill";
+    barUnknown.offsetWidth = 200;
+    barUnknown.offsetHeight = 44;
+    doc.body.append(barParsed, barUnknown);
+
+    const origGcs = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = ((target: Element) =>
+      ({
+        borderTopLeftRadius: "9999px",
+        getPropertyValue: (prop: string) => {
+          if (prop === "--glass-rim-strength") return "0.16";
+          if (prop === "--glass-rim-width") return "1px";
+          if (prop === "--glass-inner-hairline") {
+            return target === (barParsed as unknown as Element)
+              ? "color(srgb 1 1 1 / 0.03)"
+              : "oklch(0.95 0.01 250 / 0.03)";
+          }
+          return "";
+        },
+      }) as CSSStyleDeclaration) as typeof getComputedStyle;
+
+    try {
+      const handle = initGlisseGlass(doc as unknown as Document, { isReducedMotion: () => true });
+      expect(barParsed.getAttribute("data-glisse-rim")).toBe("");
+      expect(barParsed.getAttribute("data-glisse-rim-edge")).toBe("");
+      expect(barUnknown.getAttribute("data-glisse-rim")).toBe("");
+      expect(barUnknown.getAttribute("data-glisse-rim-edge")).toBeNull();
+      handle.destroy();
+    } finally {
+      globalThis.getComputedStyle = origGcs;
+    }
+  });
 });
 
 describe("glisseSpring analytical integrator & zero-idle scheduler", () => {
@@ -284,42 +391,6 @@ describe("glisseSpring analytical integrator & zero-idle scheduler", () => {
 });
 
 describe("initGlisseGlass lifecycle, rim caching, and interactive press", () => {
-  function makeCanvasEnabledFakeDoc() {
-    const doc = new FakeDocument();
-    const origCreate = doc.createElement.bind(doc);
-    let drawCount = 0;
-
-    doc.createElement = (tag: string) => {
-      const el = origCreate(tag);
-      if (tag === "canvas") {
-        let width = 0;
-        let height = 0;
-        Object.assign(el, {
-          get width() { return width; },
-          set width(v: number) { width = v; },
-          get height() { return height; },
-          set height(v: number) { height = v; },
-          getContext: () => ({
-            fillStyle: "",
-            createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
-            putImageData: () => { drawCount++; },
-          }),
-          toDataURL: () => `data:image/png;base64,RIM_${width}x${height}_${drawCount}`,
-        });
-      }
-      return el;
-    };
-
-    Object.assign(doc, {
-      querySelectorAll: (selector: string) => {
-        const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
-        return doc.body.all().filter((n) => n !== doc.body && parts.some((p) => n.matches(p)));
-      },
-    });
-
-    return { doc, getDrawCount: () => drawCount };
-  }
-
   test("renders and caches rim bitmaps, enforces cache cap, and cleans up on DOM removal and destroy", () => {
     const { doc, getDrawCount } = makeCanvasEnabledFakeDoc();
 
@@ -435,27 +506,283 @@ describe("initGlisseGlass lifecycle, rim caching, and interactive press", () => 
     expect(activeSpringCount()).toBe(0);
   });
 
-  test("wires Glisse rim CSS, preserves dual owner presets and tabbar ::before, and disables SVG displacement", () => {
-    const styleCss = readFileSync(resolve(rootDir, "src/style.css"), "utf8");
-    const mainTs = readFileSync(resolve(rootDir, "src/main.ts"), "utf8");
+  test("never applies spring scale or translate transforms to multi-control containers while preserving leaf button spring", () => {
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    let nextId = 1;
+    const queue = new Map<number, FrameRequestCallback>();
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++;
+      queue.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      queue.delete(id);
+    }) as typeof cancelAnimationFrame;
 
-    expect(mainTs).toContain('import { initGlisseGlass } from "./glisseGlass";');
-    expect(mainTs).toContain("initGlisseGlass(document);");
-    // No CPU-bound SVG displacement maps enabled on scrolling backdrops.
-    expect(mainTs).toContain("refractScale: 0, dispersion: 0");
+    const { doc } = makeCanvasEnabledFakeDoc();
+    const tabbar = doc.createElement("nav");
+    tabbar.className = "tabbar glass glass-pill";
+    tabbar.offsetWidth = 358;
+    tabbar.offsetHeight = 62;
+    const tabSettings = doc.createElement("button");
+    tabSettings.textContent = "Settings";
+    tabbar.append(tabSettings);
 
-    // Preserves calibrated Preset 1 (.glass) and Preset 2 (.glass-control) values.
-    expect(styleCss).toContain("--glass-rim-strength: 0.16;");
-    expect(styleCss).toContain("--glass-rim-width: 1px;");
-    expect(styleCss).toContain("--glass-rim-strength: 0.34;");
-    expect(styleCss).toContain("--glass-rim-width: 1.4px;");
+    const capsule = doc.createElement("div");
+    capsule.className = "capsule glass glass-control glass-pill";
+    capsule.offsetWidth = 150;
+    capsule.offsetHeight = 44;
+    const capBtn = doc.createElement("button");
+    capsule.append(capBtn);
 
-    // Glisse directional rim bitmap replaces ::after only once [data-glisse-rim] attaches.
-    expect(styleCss).toContain(".glass[data-glisse-rim]::after");
-    expect(styleCss).toContain("var(--glass-rim-image, none)");
-    // Interactive press glow avoids clobbering .tabbar::before's sliding selection pill.
-    expect(styleCss).toContain(".glass[data-glisse-interactive]:not(.tabbar)::before");
-    expect(styleCss).toContain("var(--glass-press-x, 50%)");
-    expect(styleCss).toContain("var(--glass-press-alpha, 0)");
+    const leafBtn = doc.createElement("button");
+    leafBtn.className = "pane-back glass glass-control glass-pill";
+    leafBtn.offsetWidth = 44;
+    leafBtn.offsetHeight = 44;
+
+    doc.body.append(tabbar, capsule, leafBtn);
+
+    try {
+      const handle = initGlisseGlass(doc as unknown as Document, {
+        isReducedMotion: () => false,
+      });
+
+      // Press on tabbar Settings child: visual glow activates, ZERO scale/translate or springs on container.
+      const downTab = new Event("pointerdown", { cancelable: true, bubbles: true }) as PointerEvent;
+      Object.assign(downTab, { isPrimary: true, button: 0, pointerId: 1, pointerType: "mouse", clientX: 247, clientY: 737 });
+      tabSettings.dispatchEvent(downTab);
+
+      expect(tabbar.dataset.glassPressed).toBe("");
+      expect(tabbar.style["--glass-press-alpha"]).toBe("1");
+      expect(tabbar.style["scale"]).toBeUndefined();
+      expect(tabbar.style["translate"]).toBeUndefined();
+      expect(activeSpringCount()).toBe(0);
+      expect(queue.size).toBe(0);
+
+      const upTab = new Event("pointerup") as PointerEvent;
+      Object.assign(upTab, { pointerId: 1 });
+      doc.defaultView.dispatchEvent(upTab);
+      expect(tabbar.dataset.glassPressed).toBeUndefined();
+
+      // Press on .capsule.glass.glass-control container: ZERO scale/translate or springs on container.
+      const downCap = new Event("pointerdown", { cancelable: true, bubbles: true }) as PointerEvent;
+      Object.assign(downCap, { isPrimary: true, button: 0, pointerId: 2, pointerType: "mouse", clientX: 20, clientY: 20 });
+      capBtn.dispatchEvent(downCap);
+      expect(capsule.dataset.glassPressed).toBe("");
+      expect(capsule.style["scale"]).toBeUndefined();
+      expect(capsule.style["translate"]).toBeUndefined();
+      expect(activeSpringCount()).toBe(0);
+      const upCap = new Event("pointerup") as PointerEvent;
+      Object.assign(upCap, { pointerId: 2 });
+      doc.defaultView.dispatchEvent(upCap);
+
+      // Press on leaf <button class="glass glass-control">: centered spring scale >= 1 DOES run.
+      const downLeaf = new Event("pointerdown", { cancelable: true }) as PointerEvent;
+      Object.assign(downLeaf, { isPrimary: true, button: 0, pointerId: 3, pointerType: "mouse", clientX: 22, clientY: 22 });
+      leafBtn.dispatchEvent(downLeaf);
+      expect(leafBtn.dataset.glassPressed).toBe("");
+      expect(activeSpringCount()).toBeGreaterThan(0);
+
+      // Step one frame and confirm centered scale >= 1 with 0 translation.
+      const firstBatch = [...queue.entries()];
+      queue.clear();
+      const t = performance.now() + 32;
+      for (const [, cb] of firstBatch) cb(t);
+      expect(leafBtn.style["scale"]).toBeDefined();
+      const [sxStr, syStr] = leafBtn.style["scale"]!.split(" ");
+      expect(Number(sxStr)).toBeGreaterThan(1);
+      expect(Number(syStr)).toBeGreaterThan(1);
+      expect(leafBtn.style["translate"]).toBe("0.00px 0.00px");
+
+      handle.destroy();
+      expect(activeSpringCount()).toBe(0);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
+    }
+  });
+
+  test("recovers cleanly from throwing toDataURL and data:, sentinel without aborting startup or stripping CSS fallback", () => {
+    // Case 1: throwing toDataURL() must not abort initGlisseGlass or attach [data-glisse-rim].
+    {
+      const doc = new FakeDocument();
+      const origCreate = doc.createElement.bind(doc);
+      doc.createElement = (tag: string) => {
+        const el = origCreate(tag);
+        if (tag === "canvas") {
+          Object.assign(el, {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              fillStyle: "",
+              createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+              putImageData: () => {},
+            }),
+            toDataURL: () => {
+              throw new Error("SecurityError: canvas tainted");
+            },
+          });
+        }
+        return el;
+      };
+      Object.assign(doc, {
+        querySelectorAll: (selector: string) => {
+          const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+          return doc.body.all().filter((n) => n !== doc.body && parts.some((p) => n.matches(p)));
+        },
+      });
+
+      const bar = doc.createElement("nav");
+      bar.className = "tabbar glass glass-pill";
+      bar.offsetWidth = 300;
+      bar.offsetHeight = 62;
+      doc.body.append(bar);
+
+      let handle!: ReturnType<typeof initGlisseGlass>;
+      expect(() => {
+        handle = initGlisseGlass(doc as unknown as Document, { isReducedMotion: () => true });
+      }).not.toThrow();
+      expect(handle.trackedCount).toBe(1);
+      expect(bar.getAttribute("data-glisse-rim")).toBeNull();
+      expect(bar.style["--glass-rim-image"]).toBeUndefined();
+      handle.destroy();
+    }
+
+    // Case 2: "data:," sentinel must leave [data-glisse-rim] unset, and clear any prior stale rim on repaint failure.
+    {
+      const doc = new FakeDocument();
+      const origCreate = doc.createElement.bind(doc);
+      let encoderMode: "empty" | "ok" = "empty";
+      doc.createElement = (tag: string) => {
+        const el = origCreate(tag);
+        if (tag === "canvas") {
+          Object.assign(el, {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              fillStyle: "",
+              createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+              putImageData: () => {},
+            }),
+            toDataURL: () =>
+              encoderMode === "empty"
+                ? "data:,"
+                : "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+          });
+        }
+        return el;
+      };
+      Object.assign(doc, {
+        querySelectorAll: (selector: string) => {
+          const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+          return doc.body.all().filter((n) => n !== doc.body && parts.some((p) => n.matches(p)));
+        },
+      });
+
+      const bar = doc.createElement("nav");
+      bar.className = "tabbar glass glass-pill";
+      bar.offsetWidth = 300;
+      bar.offsetHeight = 62;
+      doc.body.append(bar);
+
+      const handle = initGlisseGlass(doc as unknown as Document, { isReducedMotion: () => true });
+      expect(bar.getAttribute("data-glisse-rim")).toBeNull();
+      expect(bar.style["--glass-rim-image"]).toBeUndefined();
+
+      // Succeeds when encoder returns valid PNG, then clears cleanly if a later size fails encoding.
+      encoderMode = "ok";
+      handle.repaintAll();
+      expect(bar.getAttribute("data-glisse-rim")).toBe("");
+      expect(bar.style["--glass-rim-image"]).toContain("data:image/png;base64,");
+
+      encoderMode = "empty";
+      bar.offsetWidth = 340;
+      handle.repaintAll();
+      expect(bar.getAttribute("data-glisse-rim")).toBeNull();
+      expect(bar.style["--glass-rim-image"]).toBeUndefined();
+      handle.destroy();
+    }
+  });
+
+  test("ignores unrelated non-glass DOM mutations without rescanning the document", async () => {
+    const origMO = globalThis.MutationObserver;
+    let observerCallback: MutationCallback | null = null;
+    class FakeMutationObserver {
+      constructor(cb: MutationCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    }
+    globalThis.MutationObserver = FakeMutationObserver as unknown as typeof MutationObserver;
+
+    const { doc } = makeCanvasEnabledFakeDoc();
+    let queryCount = 0;
+    const baseQsa = (doc as unknown as { querySelectorAll: (s: string) => FakeElement[] }).querySelectorAll;
+    Object.assign(doc, {
+      querySelectorAll: (selector: string) => {
+        queryCount++;
+        return baseQsa(selector);
+      },
+    });
+
+    const bar = doc.createElement("nav");
+    bar.className = "tabbar glass glass-pill";
+    bar.offsetWidth = 300;
+    bar.offsetHeight = 62;
+    doc.body.append(bar);
+
+    try {
+      const handle = initGlisseGlass(doc as unknown as Document, { isReducedMotion: () => true });
+      const afterInitQueries = queryCount;
+      expect(observerCallback).not.toBeNull();
+
+      // Unrelated DOM insertion and unrelated class toggle must NOT trigger document-wide querySelectorAll.
+      const chatRow = doc.createElement("div");
+      chatRow.className = "chat-message";
+      doc.body.append(chatRow);
+      observerCallback!(
+        [
+          { type: "childList", target: doc.body, addedNodes: [chatRow], removedNodes: [] } as unknown as MutationRecord,
+          { type: "attributes", target: chatRow, attributeName: "class", addedNodes: [], removedNodes: [] } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      await Promise.resolve();
+      expect(queryCount).toBe(afterInitQueries);
+
+      // Adding a new glass element incrementally attaches it without a full document rescan.
+      const newBtn = doc.createElement("button");
+      newBtn.className = "gnew glass glass-control glass-pill";
+      newBtn.offsetWidth = 44;
+      newBtn.offsetHeight = 44;
+      doc.body.append(newBtn);
+      observerCallback!(
+        [{ type: "childList", target: doc.body, addedNodes: [newBtn], removedNodes: [] } as unknown as MutationRecord],
+        {} as MutationObserver,
+      );
+      await Promise.resolve();
+      expect(queryCount).toBe(afterInitQueries);
+      expect(handle.trackedCount).toBe(2);
+      expect(newBtn.getAttribute("data-glisse-rim")).toBe("");
+
+      handle.destroy();
+    } finally {
+      globalThis.MutationObserver = origMO;
+    }
+  });
+
+  test("includes verbatim 0kzh/glisse MIT license notice in third_party/glisse/LICENSE and preserved source banner", () => {
+    const licenseFile = readFileSync(resolve(rootDir, "third_party/glisse/LICENSE"), "utf8");
+    const rimSrc = readFileSync(resolve(rootDir, "src/glisseRim.ts"), "utf8");
+
+    expect(licenseFile).toContain("Copyright (c) 2026 Kelvin Zhang");
+    expect(licenseFile).toContain("Permission is hereby granted, free of charge, to any person obtaining a copy");
+    expect(licenseFile).toContain('THE SOFTWARE IS PROVIDED "AS IS"');
+
+    // Legal banner uses /*! @license ... */ so production bundlers preserve it in dist/ and dist-web/.
+    expect(rimSrc).toMatch(/^\/\*![\s\S]*Copyright \(c\) 2026 Kelvin Zhang[\s\S]*Permission is hereby granted, free of charge[\s\S]*\*\//);
   });
 });

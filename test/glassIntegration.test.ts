@@ -153,7 +153,7 @@ describe("@themartianapp/glass integration", () => {
     expect(styleCss).toContain("transition: padding-top var(--motion-pill-duration) var(--motion-pill-ease);");
   });
 
-  test("wires Glisse directional SDF rim CSS, interactive press glow, and zero-displacement bootstrap", () => {
+  test("wires Glisse directional SDF rim CSS outside negated reduced-transparency media queries with positive opt-out", () => {
     const styleCss = readFileSync(resolve(root, "src/style.css"), "utf8");
     const buttonsCss = readFileSync(resolve(root, "src/buttons.css"), "utf8");
     const interactionCss = readFileSync(resolve(root, "src/interaction.css"), "utf8");
@@ -163,12 +163,61 @@ describe("@themartianapp/glass integration", () => {
     expect(mainTs).toContain("initGlisseGlass(document);");
     expect(mainTs).toContain("refractScale: 0, dispersion: 0");
 
-    expect(styleCss).toContain(".glass[data-glisse-rim]::after");
-    expect(styleCss).toContain("var(--glass-rim-image, none)");
-    expect(styleCss).toContain(".glass[data-glisse-interactive]:not(.tabbar)::before");
-    expect(styleCss).toContain("var(--glass-press-x, 50%)");
-    expect(styleCss).toContain("var(--glass-press-alpha, 0)");
-    expect(styleCss).toContain(".tabbar.glass[data-glisse-rim][data-glass-pressed]::after");
+    const parsedStyle = postcss.parse(styleCss);
+    let hasNegatedReducedTransparency = false;
+    let hasPositiveReducedTransparencyOptOut = false;
+    let rimRuleOutsideMedia = false;
+    let pressGlowRuleOutsideMedia = false;
+    let tabbarPressRuleOutsideMedia = false;
+    let hairlineToggleUsesVar = false;
+
+    const insideMedia = (node: postcss.Node | undefined): postcss.AtRule | null => {
+      let cur = node?.parent;
+      while (cur) {
+        if (cur.type === "atrule" && (cur as postcss.AtRule).name === "media") return cur as postcss.AtRule;
+        cur = cur.parent;
+      }
+      return null;
+    };
+
+    parsedStyle.walkAtRules("media", at => {
+      if (/not\s*\(\s*prefers-reduced-transparency/i.test(at.params)) {
+        hasNegatedReducedTransparency = true;
+      }
+      if (/^\(\s*prefers-reduced-transparency:\s*reduce\s*\)$/i.test(at.params.trim())) {
+        let hidesGlisse = false;
+        let setsFallbackBg = false;
+        at.walkRules(rule => {
+          if (rule.selector.includes(".glass[data-glisse-rim]::after") && rule.selector.includes(".glass[data-glisse-interactive]")) {
+            rule.walkDecls("display", d => { if (d.value === "none") hidesGlisse = true; });
+          }
+          if (rule.selector.includes(".glass")) {
+            rule.walkDecls("background", d => { if (d.value === "var(--glass-fallback-bg)") setsFallbackBg = true; });
+          }
+        });
+        if (hidesGlisse && setsFallbackBg) hasPositiveReducedTransparencyOptOut = true;
+      }
+    });
+
+    parsedStyle.walkRules(rule => {
+      const media = insideMedia(rule);
+      if (!media) {
+        if (rule.selector.includes(".glass[data-glisse-rim]::after")) rimRuleOutsideMedia = true;
+        if (rule.selector.includes(".glass[data-glisse-interactive]:not(.tabbar)::before")) pressGlowRuleOutsideMedia = true;
+        if (rule.selector.includes(".tabbar.glass[data-glisse-rim][data-glass-pressed]::after")) tabbarPressRuleOutsideMedia = true;
+        if (rule.selector.includes(".glass[data-glisse-rim][data-glisse-rim-edge]")) {
+          rule.walkDecls("--glass-inner-hairline-active", d => { if (d.value === "transparent") hairlineToggleUsesVar = true; });
+        }
+      }
+    });
+
+    // WebKit/Safari do not support prefers-reduced-transparency and evaluate `not (...)` to false.
+    expect(hasNegatedReducedTransparency).toBe(false);
+    expect(rimRuleOutsideMedia).toBe(true);
+    expect(pressGlowRuleOutsideMedia).toBe(true);
+    expect(tabbarPressRuleOutsideMedia).toBe(true);
+    expect(hasPositiveReducedTransparencyOptOut).toBe(true);
+    expect(hairlineToggleUsesVar).toBe(true);
 
     expect(buttonsCss).toContain("button.icon-button.glass[data-glisse-interactive]:active");
     expect(interactionCss).toContain(".glass[data-glisse-interactive][data-shown=\"true\"]:active");
