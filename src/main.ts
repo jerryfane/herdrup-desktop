@@ -1,5 +1,6 @@
 import "core-js/actual/promise/with-resolvers";
 import { initGlass } from "@themartianapp/glass";
+import { initGlisseGlass } from "./glisseGlass";
 import { errorDetail, startWithFallback } from "./startup";
 import { markFirstRender } from "./shellRendered";
 import { symbol, symbolNow } from "./symbol";
@@ -47,6 +48,8 @@ import { wireTooltipWindow } from "./tooltip";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Calibrated @themartianapp/glass v0.1.1 bootstrap (matches owner-tuned smoked glass defaults).
 initGlass(document, { bevelPx: 24, refractScale: 0, dispersion: 0 });
+// Glisse iOS 26.1 directional SDF rim + interactive specular press & spring flex (0kzh/glisse, MIT).
+initGlisseGlass(document);
 // Tooltips hear the window's keys and presses from the start (every page that shows one is this).
 wireTooltipWindow(window);
 

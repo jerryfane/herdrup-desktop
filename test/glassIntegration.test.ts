@@ -152,4 +152,25 @@ describe("@themartianapp/glass integration", () => {
     expect(hasStartingStyle).toBe(true);
     expect(styleCss).toContain("transition: padding-top var(--motion-pill-duration) var(--motion-pill-ease);");
   });
+
+  test("wires Glisse directional SDF rim CSS, interactive press glow, and zero-displacement bootstrap", () => {
+    const styleCss = readFileSync(resolve(root, "src/style.css"), "utf8");
+    const buttonsCss = readFileSync(resolve(root, "src/buttons.css"), "utf8");
+    const interactionCss = readFileSync(resolve(root, "src/interaction.css"), "utf8");
+    const mainTs = readFileSync(resolve(root, "src/main.ts"), "utf8");
+
+    expect(mainTs).toContain('import { initGlisseGlass } from "./glisseGlass";');
+    expect(mainTs).toContain("initGlisseGlass(document);");
+    expect(mainTs).toContain("refractScale: 0, dispersion: 0");
+
+    expect(styleCss).toContain(".glass[data-glisse-rim]::after");
+    expect(styleCss).toContain("var(--glass-rim-image, none)");
+    expect(styleCss).toContain(".glass[data-glisse-interactive]:not(.tabbar)::before");
+    expect(styleCss).toContain("var(--glass-press-x, 50%)");
+    expect(styleCss).toContain("var(--glass-press-alpha, 0)");
+    expect(styleCss).toContain(".tabbar.glass[data-glisse-rim][data-glass-pressed]::after");
+
+    expect(buttonsCss).toContain("button.icon-button.glass[data-glisse-interactive]:active");
+    expect(interactionCss).toContain(".glass[data-glisse-interactive][data-shown=\"true\"]:active");
+  });
 });
