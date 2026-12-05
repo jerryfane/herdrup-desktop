@@ -75,80 +75,94 @@
       0 3px 10px -2px color-mix(in srgb, var(--color-ground-machine) 19%, transparent);
   }
 
-  @media not (prefers-reduced-transparency: reduce) {
-    :root:not([data-theme="light"]):not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass {
-      background:
-        linear-gradient(
-          180deg,
-          var(--glass-sheen-top) 0%,
-          var(--glass-sheen-mid) 28%,
-          var(--glass-sheen-dark) 55%,
-          var(--glass-sheen-bottom) 100%
-        ),
-        var(--_glass-fill);
-      box-shadow:
-        0 0 0 1px var(--glass-outer-hairline),
-        inset 0 0 0 1px var(--glass-inner-hairline),
-        inset 0 1.5px 3px var(--glass-bevel-top),
-        inset 0 -2px 4px var(--glass-bevel-bottom),
-        inset 0 0 12px var(--glass-bevel-ambient),
-        var(--glass-shadow);
-    }
+  /* Apply calibrated dark glass, Glisse directional SDF rim, and press sheen unconditionally
+     by default: WebKit/Safari do not support `prefers-reduced-transparency`, so wrapping rules
+     in `@media not (prefers-reduced-transparency: reduce)` evaluates to false and suppresses
+     paint entirely. Opt out explicitly via the positive media query below. */
+  :root:not([data-theme="light"]):not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass {
+    background:
+      linear-gradient(
+        180deg,
+        var(--glass-sheen-top) 0%,
+        var(--glass-sheen-mid) 28%,
+        var(--glass-sheen-dark) 55%,
+        var(--glass-sheen-bottom) 100%
+      ),
+      var(--_glass-fill);
+    box-shadow:
+      0 0 0 1px var(--glass-outer-hairline),
+      inset 0 0 0 1px var(--glass-inner-hairline-active, var(--glass-inner-hairline)),
+      inset 0 1.5px 3px var(--glass-bevel-top),
+      inset 0 -2px 4px var(--glass-bevel-bottom),
+      inset 0 0 12px var(--glass-bevel-ambient),
+      var(--glass-shadow);
+  }
 
-    /* Glisse directional SDF rim (0kzh/glisse, MIT): once rendered onto an offscreen canvas
-       and attached via --glass-rim-image, replace the CSS conic-gradient fallback on ::after
-       with the exact iOS 26.1 directional rim + 0.5px edge hairline. */
-    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-rim] {
-      box-shadow:
-        0 0 0 1px var(--glass-outer-hairline),
-        inset 0 1.5px 3px var(--glass-bevel-top),
-        inset 0 -2px 4px var(--glass-bevel-bottom),
-        inset 0 0 12px var(--glass-bevel-ambient),
-        var(--glass-shadow);
-    }
+  /* Glisse directional SDF rim (0kzh/glisse, MIT): once rendered onto an offscreen canvas
+     and attached via --glass-rim-image, replace the CSS conic-gradient fallback on ::after
+     with the exact iOS 26.1 directional rim + 0.5px edge hairline. Suppress the CSS 1px inner
+     hairline only when the bitmap painted the parsed edge colour ([data-glisse-rim-edge]). */
+  :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-rim][data-glisse-rim-edge] {
+    --glass-inner-hairline-active: transparent;
+  }
 
-    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-rim]::after {
-      padding: 0;
-      opacity: 1;
-      background: var(--glass-rim-image, none) 0 0 / 100% 100% no-repeat;
-      -webkit-mask: none;
-      mask: none;
-    }
+  :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-rim]::after {
+    padding: 0;
+    opacity: 1;
+    background: var(--glass-rim-image, none) 0 0 / 100% 100% no-repeat;
+    -webkit-mask: none;
+    mask: none;
+  }
 
-    /* Interactive press specular glow (0kzh/glisse, MIT): radial pointer-following highlight.
-       Uses ::before on non-.tabbar glass controls so .tabbar::before's sliding pill is untouched. */
-    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-interactive]:not(.tabbar)::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      pointer-events: none;
-      z-index: 3;
-      background: radial-gradient(
-        circle 180px at var(--glass-press-x, 50%) var(--glass-press-y, 50%),
-        color-mix(in srgb, var(--color-on-accent) 18%, transparent),
-        color-mix(in srgb, var(--color-on-accent) 6%, transparent) 55%,
+  /* Interactive press specular glow (0kzh/glisse, MIT): radial pointer-following highlight.
+     Uses ::before on non-.tabbar glass controls so .tabbar::before's sliding pill is untouched. */
+  :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-interactive]:not(.tabbar)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 3;
+    background: radial-gradient(
+      circle 180px at var(--glass-press-x, 50%) var(--glass-press-y, 50%),
+      color-mix(in srgb, var(--color-on-accent) 18%, transparent),
+      color-mix(in srgb, var(--color-on-accent) 6%, transparent) 55%,
+      transparent
+    );
+    opacity: var(--glass-press-alpha, 0);
+    transition: opacity 200ms ease-out;
+  }
+
+  :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-interactive]:not(.tabbar)[data-glass-pressed]::before {
+    transition-duration: 0s;
+  }
+
+  /* On .tabbar (whose ::before is the sliding selected tab pill), layer the press specular
+     glow behind the directional rim bitmap on ::after while actively pressed. */
+  :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .tabbar.glass[data-glisse-rim][data-glass-pressed]::after {
+    background:
+      var(--glass-rim-image, none) 0 0 / 100% 100% no-repeat,
+      radial-gradient(
+        circle 220px at var(--glass-press-x, 50%) var(--glass-press-y, 50%),
+        color-mix(in srgb, var(--color-on-accent) 12%, transparent),
+        color-mix(in srgb, var(--color-on-accent) 4%, transparent) 55%,
         transparent
       );
-      opacity: var(--glass-press-alpha, 0);
-      transition: opacity 200ms ease-out;
+  }
+
+  /* Positive reduced-transparency opt-out for browsers that support the media feature. */
+  @media (prefers-reduced-transparency: reduce) {
+    :root:not([data-theme="light"]):not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass {
+      background: var(--glass-fallback-bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border: var(--size-hairline) solid var(--glass-fallback-border);
+      box-shadow: 0 6px 20px color-mix(in srgb, var(--color-ground-machine) 25%, transparent);
     }
 
-    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-interactive]:not(.tabbar)[data-glass-pressed]::before {
-      transition-duration: 0s;
-    }
-
-    /* On .tabbar (whose ::before is the sliding selected tab pill), layer the press specular
-       glow behind the directional rim bitmap on ::after while actively pressed. */
-    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .tabbar.glass[data-glisse-rim][data-glass-pressed]::after {
-      background:
-        var(--glass-rim-image, none) 0 0 / 100% 100% no-repeat,
-        radial-gradient(
-          circle 220px at var(--glass-press-x, 50%) var(--glass-press-y, 50%),
-          color-mix(in srgb, var(--color-on-accent) 12%, transparent),
-          color-mix(in srgb, var(--color-on-accent) 4%, transparent) 55%,
-          transparent
-        );
+    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-rim]::after,
+    :root:not([data-glass-mode="solid"]):not([data-reduced-transparency="on"]) .glass[data-glisse-interactive]:not(.tabbar)::before {
+      display: none;
     }
   }
 

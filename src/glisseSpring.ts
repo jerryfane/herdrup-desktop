@@ -2,7 +2,7 @@
  * Exact analytical damped harmonic oscillator spring with zero-idle RAF scheduler.
  *
  * Ported from `0kzh/glisse` (`src/internal/spring.ts`),
- * MIT License — Copyright (c) 0kzh / Glisse contributors.
+ * MIT License — Copyright (c) 2026 Kelvin Zhang (full license in `third_party/glisse/LICENSE`).
  * Pure TypeScript, zero React; stops its `requestAnimationFrame` loop as soon as
  * all springs reach rest.
  */

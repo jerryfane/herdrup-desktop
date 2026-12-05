@@ -1,9 +1,33 @@
+/*!
+ * @license 0kzh/glisse — MIT License
+ *
+ * Copyright (c) 2026 Kelvin Zhang
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
 /**
  * Directional Liquid Glass rim lighting (iOS 26.1 `.glassEffect()` SDF math)
  * and strict LRU rim-bitmap cache.
  *
- * Ported from `0kzh/glisse` (`src/internal/lens.ts` and `src/internal/refraction.ts`),
- * MIT License — Copyright (c) 0kzh / Glisse contributors.
+ * Ported from `0kzh/glisse` (`src/internal/lens.ts` and `src/internal/refraction.ts`).
+ * Full license copy in `third_party/glisse/LICENSE`.
  * Pure TypeScript, zero React, zero DOM required for the SDF/bitmap math.
  */
 
@@ -313,60 +337,132 @@ export function createRimCache<V = string>(
   };
 }
 
-/**
- * Parses a CSS colour string to `[r, g, b, a]`.
- * Uses direct hex / rgb(a) parsing when possible and falls back to Canvas2D's native
- * CSS colour parser (supporting `color-mix(...)`, `oklch(...)`, etc.) when `context` is available.
- */
-export function parseCssColour(cssValue: string, context?: CanvasRenderingContext2D | null): Colour {
-  const trimmed = cssValue.trim();
-  if (!trimmed || trimmed === "transparent" || trimmed === "none") return TRANSPARENT;
-
-  let resolved = trimmed;
-  if (context) {
-    try {
-      context.fillStyle = "rgba(0, 0, 0, 0)";
-      context.fillStyle = trimmed;
-      resolved = String(context.fillStyle);
-    } catch {
-      resolved = trimmed;
-    }
+function parseUnitValue(token: string): number {
+  const lower = token.trim().toLowerCase();
+  if (!lower) return Number.NaN;
+  if (lower === "none") return 0;
+  if (lower.endsWith("%")) {
+    const n = Number(lower.slice(0, -1));
+    return Number.isFinite(n) ? n / 100 : Number.NaN;
   }
+  const n = Number(lower);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
 
-  if (resolved.startsWith("#")) {
-    const hex = resolved.slice(1);
+function parseRgbChannel(token: string): number {
+  const lower = token.trim().toLowerCase();
+  if (!lower) return Number.NaN;
+  if (lower === "none") return 0;
+  if (lower.endsWith("%")) {
+    const n = Number(lower.slice(0, -1));
+    return Number.isFinite(n) ? (n / 100) * 255 : Number.NaN;
+  }
+  const n = Number(lower);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+function parseDirectCssColour(value: string): Colour | null {
+  const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === "transparent" || lower === "none") return TRANSPARENT;
+
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
     if (hex.length === 3 || hex.length === 4) {
+      if (!/^[0-9a-f]+$/i.test(hex)) return null;
       const r = parseInt(hex[0]! + hex[0]!, 16);
       const g = parseInt(hex[1]! + hex[1]!, 16);
       const b = parseInt(hex[2]! + hex[2]!, 16);
       const a = hex.length === 4 ? parseInt(hex[3]! + hex[3]!, 16) / 255 : 1;
       if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
     } else if (hex.length === 6 || hex.length === 8) {
+      if (!/^[0-9a-f]+$/i.test(hex)) return null;
       const r = parseInt(hex.slice(0, 2), 16);
       const g = parseInt(hex.slice(2, 4), 16);
       const b = parseInt(hex.slice(4, 6), 16);
       const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
       if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
     }
+    return null;
   }
 
-  const rgbMatch = /^rgba?\((.+)\)$/i.exec(resolved);
-  if (rgbMatch) {
-    const nums = (rgbMatch[1]!.match(/[\d.]+%?/g) ?? []).map((token, idx) => {
-      if (token.endsWith("%")) {
-        const pct = parseFloat(token) / 100;
-        return idx < 3 ? pct * 255 : pct;
+  // CSS Color Level 4 `color(srgb r g b)` / `color(srgb r g b / a)` (Chromium & WebKit Canvas2D
+  // serialization for `color-mix(in srgb, ...)`).
+  const srgbMatch = /^color\(\s*srgb\s+([^/]+?)(?:\s*\/\s*([^)]+?))?\s*\)$/i.exec(trimmed);
+  if (srgbMatch) {
+    const chTokens = srgbMatch[1]!.trim().split(/\s+/).filter(Boolean);
+    if (chTokens.length === 3) {
+      const r = parseUnitValue(chTokens[0]!);
+      const g = parseUnitValue(chTokens[1]!);
+      const b = parseUnitValue(chTokens[2]!);
+      const a = srgbMatch[2] !== undefined ? parseUnitValue(srgbMatch[2]!) : 1;
+      if ([r, g, b, a].every(Number.isFinite)) {
+        return [
+          clamp(r * 255, 0, 255),
+          clamp(g * 255, 0, 255),
+          clamp(b * 255, 0, 255),
+          clamp(a, 0, 1),
+        ];
       }
-      return parseFloat(token);
-    });
-    const r = nums[0] ?? 0;
-    const g = nums[1] ?? 0;
-    const b = nums[2] ?? 0;
-    const a = nums[3] ?? 1;
+    }
+    return null;
+  }
+
+  const rgbMatch = /^rgba?\(\s*(.+?)\s*\)$/i.exec(trimmed);
+  if (rgbMatch) {
+    const body = rgbMatch[1]!;
+    let chTokens: string[];
+    let alphaToken: string | undefined;
+    if (body.includes(",")) {
+      const parts = body.split(",").map((s) => s.trim());
+      if (parts.length !== 3 && parts.length !== 4) return null;
+      chTokens = parts.slice(0, 3);
+      alphaToken = parts[3];
+    } else {
+      const slashParts = body.split("/");
+      if (slashParts.length > 2) return null;
+      chTokens = slashParts[0]!.trim().split(/\s+/).filter(Boolean);
+      if (chTokens.length !== 3) return null;
+      alphaToken = slashParts[1]?.trim();
+    }
+    const r = parseRgbChannel(chTokens[0]!);
+    const g = parseRgbChannel(chTokens[1]!);
+    const b = parseRgbChannel(chTokens[2]!);
+    const a = alphaToken !== undefined ? parseUnitValue(alphaToken) : 1;
     if ([r, g, b, a].every(Number.isFinite)) {
       return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255), clamp(a, 0, 1)];
     }
+    return null;
   }
 
-  return TRANSPARENT;
+  return null;
+}
+
+/**
+ * Parses a CSS colour string to `[r, g, b, a]`, or returns `null` when a non-empty,
+ * non-transparent value cannot be resolved (so callers can preserve CSS fallbacks).
+ * Supports `#hex`, `rgb()` / `rgba()` (comma and space/slash syntax), CSS Color Level 4
+ * `color(srgb r g b / a)`, and falls back to Canvas2D's native CSS colour parser
+ * (supporting `color-mix(...)`, `oklch(...)`, etc.) when `context` is available.
+ */
+export function parseCssColour(cssValue: string, context?: CanvasRenderingContext2D | null): Colour | null {
+  const trimmed = cssValue.trim();
+  const direct = parseDirectCssColour(trimmed);
+  if (direct !== null) return direct;
+
+  if (context) {
+    try {
+      const sentinel = "#010203";
+      context.fillStyle = sentinel;
+      context.fillStyle = trimmed;
+      const resolved = String(context.fillStyle);
+      if (resolved && resolved !== sentinel) {
+        return parseDirectCssColour(resolved);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }

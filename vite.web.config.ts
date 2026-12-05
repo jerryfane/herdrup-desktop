@@ -124,8 +124,10 @@ export default defineConfig(({ command }) => ({
     modulePreload: { polyfill: false },
     assetsInlineLimit: 0,
     sourcemap: false,
-    rollupOptions: {
+    // Preserve `/*! @license ... */` third-party notices (e.g. 0kzh/glisse MIT) in shipped bundles.
+    rolldownOptions: {
       output: {
+        comments: { legal: true },
         entryFileNames: "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",
         assetFileNames: "assets/[name]-[hash][extname]",
