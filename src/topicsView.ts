@@ -92,6 +92,8 @@ export interface TopicsHost {
  overlays(): boolean;
  /** The page offers Topics now: a topic is no destination once it does not. */
  available(): boolean;
+ /** Puts the focus on the visible Inbox composer, or the toolbar's Topics button when it can't take focus. */
+ focusInbox(): void;
  /** Puts the focus on the toolbar's Topics button, for when nothing in the list is on screen. */
  focusTopicsButton(): void;
  symbol(name: string, size: number, weight: string): Promise<Element>;
@@ -197,7 +199,7 @@ export class TopicsPane {
  /** The topic's (or the draft's) conversation covers the Inbox chat (host.covered). */
  private covering = false;
  private disposed = false;
- private readonly hideButton = barButton("Hide topics", () => { this.beginNav(); this.host.setSidebar(false); });
+ private readonly hideButton = barButton("Hide topics", () => this.setSidebar(false));
  private sheet: HTMLDialogElement | null = null;
  private readonly create = barButton("New topic", () => this.openDraft());
  /** New topic's draft (TopicDraft) until it starts or is discarded; `drafting` while the pane shows
@@ -320,10 +322,18 @@ export class TopicsPane {
   this.layout();
  }
 
- /** Where the sidebar covers the conversation, choosing a topic or the draft puts the list away
-  *  first, so the conversation and its composer are what the focus goes to. */
- private dismissOverlay() {
-  if (this.open && this.host.overlays()) this.host.setSidebar(false);
+ /** A user control inside the Topics pane that shows or hides the sidebar. */
+ private setSidebar(open: boolean) {
+  this.beginNav();
+  this.host.setSidebar(open);
+ }
+
+ /** Where the sidebar covers the conversation, choosing a conversation or the draft puts the list
+  *  away first, so the conversation and its composer are what the focus goes to. */
+ private dismissOverlay(): boolean {
+  if (!this.open || !this.host.overlays()) return false;
+  this.host.setSidebar(false);
+  return true;
  }
 
  private dropChat(topicID: string) {
@@ -379,7 +389,7 @@ export class TopicsPane {
   }
   this.drawList();
   const pending = this.pending();
-  if (pending && topics.some(t => t.topic_id === pending.id)) { this.pendingOpen = null; this.select(pending.id); }
+  if (pending && topics.some(t => t.topic_id === pending.id)) { this.pendingOpen = null; this.choose(pending.id); }
   for (const topic of topics) {
    const cached = this.chats.get(topic.topic_id);
    if (cached) cached.setTopic(topic);
@@ -409,7 +419,7 @@ export class TopicsPane {
   *  checked against the navigation sequence): one that just started opens once the list brings it. */
  openTopic(id: string) {
   if (!this.host.available()) return;
-  if (this.topics().some(t => t.topic_id === id)) { this.pendingOpen = null; this.select(id); return; }
+  if (this.topics().some(t => t.topic_id === id)) { this.pendingOpen = null; this.choose(id); return; }
   this.pendingOpen = { id, nav: this.nav, at: Date.now() };
   void Desk.topicsRefresh(this.host.token).catch(() => undefined);
  }
@@ -420,9 +430,9 @@ export class TopicsPane {
   this.chat?.refresh(true);
  }
 
- /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows. It
-  *  is a topic among the rest, so the sidebar stays as it is. */
- showInbox() { this.beginNav(); this.select(null); }
+ /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows; an
+  *  overlaying phone sidebar is put away. */
+ showInbox() { this.choose(null); }
 
  private layout() {
   this.sidebar.dataset.open = String(this.open);
@@ -457,13 +467,28 @@ export class TopicsPane {
   }
  }
 
+ /** Explicit user choice of a conversation (a row, the Inbox row, a topic link, a fresh Start):
+  *  claims navigation, switches the conversation, puts an overlaying phone sidebar away, and moves
+  *  focus to the visible conversation instead of letting an inert row drop it to BODY. */
+ private choose(id: string | null) {
+  if (id !== null && !this.host.available()) return;
+  this.beginNav();
+  this.select(id);
+  const dismissed = this.dismissOverlay();
+  if (this.chat) { if (!this.chat.focus() && dismissed) this.host.focusTopicsButton(); }
+  else if (dismissed) this.host.focusInbox();
+ }
+
+ /** Changes which conversation is open without touching sidebar visibility: server-driven recovery
+  *  (start_failed, disappearance) and stale completions call this directly; explicit user choices
+  *  go through choose(). */
  private select(id: string | null) {
   // A topic is no destination while the page does not offer Topics.
   if (id !== null && !this.host.available()) return;
   // Choosing a row (or the list, narrow) leaves the draft as it is: its row opens it again.
   const fromDraft = this.drafting;
   this.drafting = false;
- if (!fromDraft && id === this.selected && (id === null || this.chat)) { this.dismissOverlay(); this.chat?.focus(); return; }
+  if (!fromDraft && id === this.selected && (id === null || this.chat)) return;
   if (this.chat) {
    this.chat.saveScroll();
    this.chat.setActive(false);
@@ -482,7 +507,7 @@ export class TopicsPane {
     chat.drawNote("send", this.notes.send.get(topicID) ?? null);
     chat.drawNote("lifecycle", this.notes.lifecycle.get(topicID) ?? null);
    } else {
-    chat = new TopicChat(this.host, topic, () => this.host.setSidebar(true), () => this.showInbox(), {
+    chat = new TopicChat(this.host, topic, () => this.setSidebar(true), () => this.showInbox(), {
      read: slot => this.notes[slot].get(topicID) ?? null,
      send: note => this.setNote(topicID, "send", note),
      lifecycle: item => this.lifecycle(topicID, item, false),
@@ -498,10 +523,8 @@ export class TopicsPane {
    this.content.replaceChildren();
   }
   this.layout();
-  // Only now is the topic's pane drawn: a hidden element takes no focus and a hidden scroller
-  // keeps no offset.
- this.dismissOverlay();
- if (this.chat) { this.chat.restoreScroll(); this.chat.focus(); }
+  // Only now is the topic's pane drawn: a hidden scroller keeps no offset.
+  if (this.chat) this.chat.restoreScroll();
  }
 
  /** A topic's note in one slot, drawn now when that topic is the one open (and over the list, when
@@ -717,7 +740,7 @@ export class TopicsPane {
   let kept = this.rowNodes.get(id);
   if (!kept) {
    // Opening a row clears the notice over the list, drawn now: an open row's select changes nothing.
-   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.beginNav(); this.select(id); });
+   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.choose(id); });
    node.dataset.topic = id;
    node.setAttribute("aria-haspopup", "menu");
    this.pressable(node);
@@ -821,7 +844,7 @@ export class TopicsPane {
     open: () => { if (this.draft === draft) this.openDraft(); },
     discard: () => void this.discardDraft(draft),
     start: (title, message) => this.startDraft(draft, title, message),
-    list: () => this.host.setSidebar(true),
+    list: () => this.setSidebar(true),
     edited: () => { if (this.searchInput.value.trim() !== "") this.drawList(); },
    });
    this.draft = draft;
@@ -870,7 +893,7 @@ export class TopicsPane {
     topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
   }
   // Its row's focus goes to the new topic's row (heir), or the search field where the search leaves it out.
-  if (current) this.select(id);
+  if (current) this.choose(id);
   else { this.heir = { node: draft.row, topicID: id }; this.drawList(); if (showing) this.select(null); }
  }
 
@@ -1178,7 +1201,7 @@ class TopicChat {
   this.list.hidden = !shown;
   this.listButton.title = `Show topics (${FOLD_HINT})`;
  }
- focus() { const input = this.composerSlot.querySelectorAll("textarea")[0]; if (input && !input.disabled) input.focus(); }
+ focus(): boolean { const input = this.composerSlot.querySelectorAll("textarea")[0]; if (!input || input.disabled) return false; input.focus(); return true; }
 
  /** On screen (Topics shows it): it reads its conversation and the page's composer writes here. */
  setActive(active: boolean) {
