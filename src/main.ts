@@ -931,12 +931,18 @@ events.stateChanged.on((s) => {
   if (staleShares) void refreshShared();
   render();
 });
-events.boardChanged.on((b) => {
+/** The ONE way a board becomes the shell's: the board events, the startup snapshot and a folder's
+ *  reply all come through here, so the agent page (its Inbox row's line) sees every one. */
+function adoptBoard(b: BoardUpdate | null) {
+  if (!b) { board = null; return; }
   if (board && (board.machineID !== b.machineID || board.session !== b.session)) endAgentActionScope();
   boardShown(b.session);
   board = b;
   expireSwitchToast();
   interactionBoard(b);
+}
+events.boardChanged.on((b) => {
+  adoptBoard(b);
   if (autoOpenShareID !== null && b.machineID === `guest:${autoOpenShareID}`) {
     const first = b.board.sections.find(sec => sec.rows.length > 0)?.rows[0] ?? b.board.archived[0];
     if (first) {
@@ -1220,8 +1226,7 @@ async function init(rendered: () => void) {
   state = s;
   // The session of a board the page opens on is recorded too, so a photo
   // that fails on it is forgotten at the first switch (#49).
-  if (b) boardShown(b.session);
-  board = b ?? null;
+  adoptBoard(b ?? null);
   startupStep("fonts");
   await Promise.all([loadGlyphFieldFonts(cssVar("--font-machine")), document.fonts.ready]);
   drawField();
@@ -1262,8 +1267,7 @@ window.herdrupRef = {
       void Desk.setFolderOpen(key.slice("folder:".length), isOpen)
         .then(() => Desk.board())
         .then((b) => {
-          if (b) boardShown(b.session);
-          board = b ?? null;
+          adoptBoard(b ?? null);
           return renderRows();
         });
       return;

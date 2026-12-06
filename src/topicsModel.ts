@@ -53,19 +53,37 @@ export function withSidebar(choice: PageChoice, open: boolean): PageChoice {
  return { mode: open ? "chat" : choice.mode, sidebar: open };
 }
 
-/** A press on the page's switch. Topics toggles the sidebar (from Terminal it brings Chat back
- *  with the sidebar open); Chat and Terminal change the view and leave the sidebar as it was, so
- *  the sidebar is there again when Chat comes back. */
-export function picked(choice: PageChoice, pick: ChatMode): PageChoice {
- if (pick === "topics") return withSidebar(choice, !(choice.mode === "chat" && choice.sidebar));
+/** A press on the page's Chat or Terminal switch: it changes the view and leaves the sidebar as it
+ *  was, so the sidebar is there again when Chat comes back. Topics is not a pick: its one route is
+ *  withSidebar (the button, the shortcut and the sidebar's own hide and show). */
+export function picked(choice: PageChoice, pick: "chat" | "terminal"): PageChoice {
  return { mode: pick, sidebar: choice.sidebar };
 }
 
-/** The page width (px) up to which the sidebar covers the conversation instead of sitting beside
- *  it (topics.css's `@container agent-detail (max-width: 640px)`). 0, an undrawn page, is wide. */
-export const SIDEBAR_OVERLAY_MAX_WIDTH = 640;
-export function sidebarOverlays(pageWidth: number): boolean {
- return pageWidth > 0 && pageWidth <= SIDEBAR_OVERLAY_MAX_WIDTH;
+/** What decides whether the Inbox conversation is on screen. */
+export interface InboxScreen {
+ /** The page is an agent's (not a plain terminal's), alive, and showing Chat. */
+ chat: boolean;
+ /** A topic's or the draft's conversation covers it. */
+ topicOpen: boolean;
+ /** The sidebar is open, and `overlays`: out over the conversation rather than beside it. */
+ sidebar: boolean;
+ overlays: boolean;
+ /** The page itself is hidden (behind Gram, Settings, the host home). */
+ hidden: boolean;
+}
+/** The ONE predicate for "the Inbox conversation is on screen" (Prompt History's auto-read and
+ *  anything else that asks): Chat shows, no topic or draft covers it, the open sidebar does not
+ *  overlay it, and the page is not hidden. */
+export function inboxVisible(v: InboxScreen): boolean {
+ return v.chat && !v.topicOpen && !(v.sidebar && v.overlays) && !v.hidden;
+}
+
+/** An async path that started a navigation (a list lookup, Start, a transcript link) may only
+ *  carry it out when no newer navigation happened meanwhile (`started` is the sequence it captured
+ *  before awaiting) and Topics is still offered; otherwise it only updates the list. */
+export function mayNavigate(started: number, now: number, topicsOffered: boolean): boolean {
+ return started === now && topicsOffered;
 }
 
 /** The choice as this agent can show it (ChatPreference.resolved): the sidebar only where the

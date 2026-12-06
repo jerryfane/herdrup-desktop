@@ -31,6 +31,9 @@ let answers: Record<string, Answer> = {};
 /** Every ResizeObserver the page made, with the elements it watches. */
 const observers: { run: () => void; watched: Set<unknown> }[] = [];
 let page: typeof Interaction;
+/** Whether topics.css's container query puts the sidebar over the conversation (a phone): what the
+ *  page reads as the sidebar's --topics-overlay, which the fake document cannot compute. */
+let overlayCSS = false;
 
 function emit(name: string, payload: unknown) { for (const l of listeners.get(name) ?? []) l(payload); }
 /** Lets the page's pending calls and their follow-ups run (no clock involved). */
@@ -55,7 +58,7 @@ beforeAll(async () => {
   // The ask form's chevrons (symbol.ts symbolNow) read the page's pixel ratio.
   devicePixelRatio: 1,
   localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, String(v)); }, removeItem: (k: string) => { stored.delete(k); } },
-  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  getComputedStyle: () => ({ getPropertyValue: (name: string) => name === "--topics-overlay" && overlayCSS ? "1" : "" }),
   CSS: { escape: (text: string) => text },
   // Reduced motion: a send plays no press animation (the fake elements have no animate()).
   matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
@@ -92,7 +95,7 @@ beforeAll(async () => {
  page.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
 });
 afterAll(() => { page.closeInteraction(); for (const [k, v] of Object.entries(saved)) G[k] = v; });
-beforeEach(() => { page.closeInteraction(); calls = []; stored.clear(); });
+beforeEach(() => { page.closeInteraction(); calls = []; stored.clear(); overlayCSS = false; });
 
 /** Opens the agent's page on its saved choice (Topics or the Inbox's chat); topic is a topic's
  *  page, inbox the Inbox's, or how the Inbox answers its reads (token, after, before, …); view
@@ -4309,7 +4312,7 @@ test("the measured toolbar height is written where the sidebar and the topic's c
 
 test("on a page the sidebar covers, choosing a topic or the draft puts the list away and focuses the composer; a wide page keeps it open", async () => {
  await openPage("topics", topicPage());
- sidebar().parentElement!.offsetWidth = 320;
+ overlayCSS = true;
  await sidebarIs(true);
  await openRow(TOPIC.title);
  expect([sidebar().dataset.open, topicsContent().hidden, !!composerInput() && doc.activeElement === composerInput()]).toEqual(["false", false, true]);
@@ -4320,7 +4323,7 @@ test("on a page the sidebar covers, choosing a topic or the draft puts the list 
  await settle();
  expect([sidebar().dataset.open, topicsContent().hidden]).toEqual(["false", false]);
  // Wide: the sidebar stays beside the conversation.
- sidebar().parentElement!.offsetWidth = 1000;
+ overlayCSS = false;
  await sidebarIs(true);
  await openRow(TOPIC.title);
  expect([sidebar().dataset.open, topicsContent().hidden]).toEqual(["true", false]);
@@ -4419,4 +4422,123 @@ test("Ctrl+Alt+T takes the Topics button's route: it toggles over Chat and opens
   expect([sidebar().dataset.open, bodyNode().dataset.mode]).toEqual(["true", "chat"]);
  });
  await sidebarIs(false);
+});
+
+// ---- Navigation owner: one inboxVisible predicate, one navigation sequence, one overlay source ----
+
+test("a phone's open Topics list hides the Inbox: it is not on screen for Prompt History until the list goes, nor after a resize into that layout", async () => {
+ let told = 0;
+ page.onShownChatChanged(() => { told++; });
+ try {
+  await openPage("chat", topicPage());
+  overlayCSS = true;
+  await sidebarIs(true);
+  expect(page.shownChat()).toBeNull();
+  const covered = told;
+  await sidebarIs(false);
+  expect(page.shownChat()?.paneID).toBe("p1");
+  expect(told).toBeGreaterThan(covered);
+  // Wide, the list sits beside the Inbox, which stays on screen; the window narrowing then covers it.
+  overlayCSS = false;
+  await sidebarIs(true);
+  expect(page.shownChat()?.paneID).toBe("p1");
+  const beforeResize = told;
+  overlayCSS = true;
+  resized(sidebar().parentElement as unknown as FakeElement);
+  expect(page.shownChat()).toBeNull();
+  expect(told).toBe(beforeResize + 1);
+  overlayCSS = false;
+  resized(sidebar().parentElement as unknown as FakeElement);
+  expect(page.shownChat()?.paneID).toBe("p1");
+  await sidebarIs(false);
+ } finally { page.onShownChatChanged(() => {}); }
+});
+
+test("choosing the Inbox on a phone puts the list away like a topic does", async () => {
+ // From the Inbox itself (nothing to switch to) and from a topic.
+ await openPage("topics", topicPage());
+ overlayCSS = true;
+ await sidebarIs(true);
+ inboxRow().click();
+ await settle();
+ expect([sidebar().dataset.open, bodyNode().dataset.sidebar, page.shownChat()?.paneID]).toEqual(["false", "closed", "p1"]);
+ await sidebarIs(true);
+ await openRow(TOPIC.title);
+ expect(sidebar().dataset.open).toBe("false");
+ await sidebarIs(true);
+ inboxRow().click();
+ await settle();
+ expect([sidebar().dataset.open, topicsContent().hidden, page.shownChat()?.paneID]).toEqual(["false", true, "p1"]);
+});
+
+test("a slow suggestion Start that lands after a newer selection does not navigate; the list still gets the topic", async () => {
+ const open = { kind: "topic_suggestion", id: "sg1", state: "open", title: "Later", reason: "", message_ids: [], ts_ms: Date.now() - 500 };
+ const arrive = (token: string) => emit("topics:changed", { token, topics: [
+  { topic_id: "t1", title: TOPIC.title, state: "idle", turns: 1, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1 },
+  { topic_id: "t9", title: "Later", state: "idle", turns: 1, queued: 0, created_unix_ms: 2, last_activity_unix_ms: 2 }],
+  offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 1000 });
+ const start = async () => {
+  await openPage("chat", topicPage(), () => topicPage({ entries: [open] }));
+  let landed!: (topicID: string) => void;
+  answers["Desk.TopicsAcceptSuggestion"] = () => new Promise<string>(resolve => { landed = resolve; });
+  const card = doc.body.all().find(n => n.className.includes("chat-suggestion-card"))!;
+  card.all().find(n => n.tagName === "button" && n.text() === "Start")!.click();
+  await settle();
+  return { landed, token: String(calls.filter(c => c.method === "Desk.OpenAgentView").at(-1)!.args[1]) };
+ };
+ const rows = () => doc.body.all().filter(n => n.tagName === "button" && n.className.includes("topic-row")).map(n => n.text());
+ // A draft chosen while Start was out.
+ let started = await start();
+ await sidebarIs(true);
+ labelled("New topic").click(); await settle();
+ started.landed("t9"); arrive(started.token); await settle();
+ expect(topicsContent().all().some(n => n.className === "topic-chat")).toBe(false);
+ expect(topicsContent().all().some(n => n.className.includes("topic-draft"))).toBe(true);
+ expect(rows().some(text => text.includes("Later"))).toBe(true);
+ // The Inbox chosen again while Start was out.
+ page.closeInteraction();
+ started = await start();
+ await sidebarIs(true);
+ inboxRow().click(); await settle();
+ started.landed("t9"); arrive(started.token); await settle();
+ expect([topicsContent().hidden, inboxRow().getAttribute("aria-current")]).toEqual([true, "true"]);
+ expect(rows().some(text => text.includes("Later"))).toBe(true);
+ // Left alone, the same Start opens its topic.
+ page.closeInteraction();
+ started = await start();
+ started.landed("t9"); arrive(started.token); await settle();
+ expect(topicsContent().all().some(n => n.className === "topic-chat" && n.text().includes("Later"))).toBe(true);
+});
+
+test("a Continued-in-topic link is plain text once Topics is withdrawn, and a click already on its way opens nothing", async () => {
+ const accepted = { kind: "topic_suggestion", id: "sg9", state: "accepted", title: "Later", reason: "", message_ids: [], topic_id: "t9", ts_ms: Date.now() - 500 };
+ await openPage("chat", topicPage(), () => topicPage({ entries: [accepted] }));
+ const continued = () => doc.body.all().filter(n => n.className === "chat-suggestion-continued");
+ const link = continued()[0]!;
+ expect([continued().length, link.tagName]).toEqual([1, "a"]);
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ emit("topics:changed", { token, topics: [], offered: false, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 1000 });
+ await settle();
+ expect(continued().map(n => [n.tagName, n.getAttribute("href")])).toEqual([["span", null]]);
+ link.click();
+ await settle();
+ expect([sidebar().dataset.open, topicsContent().hidden, bodyNode().dataset.topic, page.shownChat()?.paneID]).toEqual(["false", true, undefined, "p1"]);
+});
+
+test("discarding a draft on a phone, where the list is away, leaves the focus on the toolbar's Topics button; with the list showing, on New topic", async () => {
+ await openPage("topics", topicPage());
+ overlayCSS = true;
+ await sidebarIs(true);
+ await newTopic();
+ expect([sidebar().dataset.open, !!draftPane()]).toEqual(["false", true]);
+ draftPane()!.dispatchEvent(key("Escape"));
+ await settle();
+ expect([draftPane(), doc.activeElement === topicsToggle()]).toEqual([undefined, true]);
+ // Wide, the list is beside the draft: back to New topic.
+ overlayCSS = false;
+ await sidebarIs(true);
+ await newTopic();
+ draftPane()!.dispatchEvent(key("Escape"));
+ await settle();
+ expect(doc.activeElement).toBe(labelled("New topic"));
 });

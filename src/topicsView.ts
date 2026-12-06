@@ -11,7 +11,7 @@ import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
 import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptPage, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
-import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
+import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
 import { appleSymbols } from "./platform";
 import { showAnchoredDialog } from "./anchoredDialog";
@@ -87,8 +87,13 @@ export interface TopicsHost {
  setSidebar(open: boolean): void;
 /** The open topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
  covered(covering: boolean): void;
- /** The sidebar covers the conversation (a phone) rather than sitting beside it. */
+ /** The sidebar covers the conversation (a phone) rather than sitting beside it: the page reads it
+  *  from the CSS (topics.css `--topics-overlay`). */
  overlays(): boolean;
+ /** The page offers Topics now: a topic is no destination once it does not. */
+ available(): boolean;
+ /** Puts the focus on the toolbar's Topics button, for when nothing in the list is on screen. */
+ focusTopicsButton(): void;
  symbol(name: string, size: number, weight: string): Promise<Element>;
 }
 
@@ -192,7 +197,7 @@ export class TopicsPane {
  /** The topic's (or the draft's) conversation covers the Inbox chat (host.covered). */
  private covering = false;
  private disposed = false;
- private readonly hideButton = barButton("Hide topics", () => this.host.setSidebar(false));
+ private readonly hideButton = barButton("Hide topics", () => { this.beginNav(); this.host.setSidebar(false); });
  private sheet: HTMLDialogElement | null = null;
  private readonly create = barButton("New topic", () => this.openDraft());
  /** New topic's draft (TopicDraft) until it starts or is discarded; `drafting` while the pane shows
@@ -242,7 +247,7 @@ export class TopicsPane {
   void host.symbol("sidebar.leading", 15, "medium").then(icon => this.hideButton.append(icon));
   void host.symbol("plus", 15, "medium").then(icon => this.create.append(icon));
   this.organiseButton.hidden = true;
-  head.append(el("strong", "topics-title", "Topics"), barCapsule([this.hideButton, this.organiseButton, this.create, this.aboutButton()]));
+  head.append(el("strong", "t-bar-title", "Topics"), barCapsule([this.hideButton, this.organiseButton, this.create, this.aboutButton()]));
   this.searchInput.type = "search"; this.searchInput.placeholder = "Search topics";
   this.searchInput.setAttribute("aria-label", "Search topics");
   this.searchInput.oninput = () => this.drawList();
@@ -303,9 +308,11 @@ export class TopicsPane {
   this.inbox = activity; this.drawList();
  }
 
- /** Topics went away (the agent stopped offering them): no topic or draft covers the Inbox chat. */
+ /** Topics went away (the agent stopped offering them): no topic or draft covers the Inbox chat,
+  *  and no navigation that started before goes on to land. */
  withdraw() {
   if (this.disposed) return;
+  this.beginNav();
   this.pendingOpen = null;
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null; this.drafting = false;
@@ -338,8 +345,8 @@ export class TopicsPane {
   // pendingOpen / deselect the failed topic and return cleanly to Inbox where the suggestion reopens.
   if (u.startFailed?.topicID) {
    const failedID = u.startFailed.topicID;
-   const wasWatching = this.pendingOpen === failedID || this.selected === failedID;
-   if (this.pendingOpen === failedID) this.pendingOpen = null;
+   const wasWatching = this.pending()?.id === failedID || this.selected === failedID;
+   if (this.pendingOpen?.id === failedID) this.pendingOpen = null;
    if (this.selected === failedID) this.select(null);
    this.dropChat(failedID);
    this.drawList();
@@ -362,7 +369,8 @@ export class TopicsPane {
     this.drawList();
     return;
    }
-   if (this.pendingOpen && !live.has(this.pendingOpen) && u.requestedMs > this.pendingOpenAt) {
+   const pending = this.pending();
+   if (pending && !live.has(pending.id) && u.requestedMs > pending.at) {
     this.pendingOpen = null;
     this.drawList();
     this.select(null);
@@ -370,7 +378,8 @@ export class TopicsPane {
    }
   }
   this.drawList();
-  if (this.pendingOpen && topics.some(t => t.topic_id === this.pendingOpen)) { const id = this.pendingOpen; this.pendingOpen = null; this.select(id); }
+  const pending = this.pending();
+  if (pending && topics.some(t => t.topic_id === pending.id)) { this.pendingOpen = null; this.select(pending.id); }
   for (const topic of topics) {
    const cached = this.chats.get(topic.topic_id);
    if (cached) cached.setTopic(topic);
@@ -380,16 +389,30 @@ export class TopicsPane {
 
  private topics(): TopicInfo[] { return listedTopics(this.update, this.seeded); }
 
- /** Opens a topic by id (a suggestion's Start or its "Continued in topic" line): one that just
-  *  started opens once the list brings it. */
+ /** The sequence of the conversation area's navigation (Inbox, a topic, the draft): every
+  *  user-initiated navigation (a row, the Inbox row, New topic, a draft's or a suggestion's Start,
+  *  a "Continued in topic" link, the Topics button and shortcut) bumps it through beginNav. An async
+  *  path (a list lookup, a Start request, a link's resolution) captures it BEFORE it awaits and may
+  *  navigate only when it is unchanged and Topics is still offered (mayNavigate); else it only
+  *  updates the list. */
+ private nav = 0;
+ navSeq(): number { return this.nav; }
+ beginNav(): number { return ++this.nav; }
+ /** A topic that just started, opening once the list brings it; void once a newer navigation ran. */
+ private pendingOpen: { id: string; nav: number; at: number } | null = null;
+ private pending(): { id: string; at: number } | null {
+  const pending = this.pendingOpen;
+  if (pending && !mayNavigate(pending.nav, this.nav, this.host.available())) this.pendingOpen = null;
+  return this.pendingOpen;
+ }
+ /** Opens a topic by id (a suggestion's Start or its "Continued in topic" line, which the page has
+  *  checked against the navigation sequence): one that just started opens once the list brings it. */
  openTopic(id: string) {
+  if (!this.host.available()) return;
   if (this.topics().some(t => t.topic_id === id)) { this.pendingOpen = null; this.select(id); return; }
-  this.pendingOpen = id;
-  this.pendingOpenAt = Date.now();
+  this.pendingOpen = { id, nav: this.nav, at: Date.now() };
   void Desk.topicsRefresh(this.host.token).catch(() => undefined);
  }
- private pendingOpen: string | null = null;
- private pendingOpenAt = 0;
  /** Refresh (the page's button, ⌘R): the list is read again, and the open topic starts over from
   *  its newest page. */
  refresh() {
@@ -399,7 +422,7 @@ export class TopicsPane {
 
  /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows. It
   *  is a topic among the rest, so the sidebar stays as it is. */
- showInbox() { this.pendingOpen = null; this.select(null); }
+ showInbox() { this.beginNav(); this.select(null); }
 
  private layout() {
   this.sidebar.dataset.open = String(this.open);
@@ -435,10 +458,12 @@ export class TopicsPane {
  }
 
  private select(id: string | null) {
+  // A topic is no destination while the page does not offer Topics.
+  if (id !== null && !this.host.available()) return;
   // Choosing a row (or the list, narrow) leaves the draft as it is: its row opens it again.
   const fromDraft = this.drafting;
   this.drafting = false;
- if (!fromDraft && id === this.selected && (id === null || this.chat)) { if (this.chat) this.dismissOverlay(); this.chat?.focus(); return; }
+ if (!fromDraft && id === this.selected && (id === null || this.chat)) { this.dismissOverlay(); this.chat?.focus(); return; }
   if (this.chat) {
    this.chat.saveScroll();
    this.chat.setActive(false);
@@ -475,7 +500,8 @@ export class TopicsPane {
   this.layout();
   // Only now is the topic's pane drawn: a hidden element takes no focus and a hidden scroller
   // keeps no offset.
- if (this.chat) { this.dismissOverlay(); this.chat.restoreScroll(); this.chat.focus(); }
+ this.dismissOverlay();
+ if (this.chat) { this.chat.restoreScroll(); this.chat.focus(); }
  }
 
  /** A topic's note in one slot, drawn now when that topic is the one open (and over the list, when
@@ -691,7 +717,7 @@ export class TopicsPane {
   let kept = this.rowNodes.get(id);
   if (!kept) {
    // Opening a row clears the notice over the list, drawn now: an open row's select changes nothing.
-   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.pendingOpen = null; this.select(id); });
+   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.beginNav(); this.select(id); });
    node.dataset.topic = id;
    node.setAttribute("aria-haspopup", "menu");
    this.pressable(node);
@@ -787,6 +813,7 @@ export class TopicsPane {
 
  /** New topic and the draft's row: the pane shows the draft, the one already begun if there is one. */
  private openDraft() {
+  if (!this.host.available()) return;
   if (!this.draft) {
    const draft: TopicDraft = new TopicDraft(this.host, {
     // Its row opens this draft while it is the pane's: once it started (or went), a click its row
@@ -800,7 +827,7 @@ export class TopicsPane {
    this.draft = draft;
    this.pressable(draft.row);
   }
-  this.pendingOpen = null;
+  this.beginNav();
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null;
   this.drafting = true;
@@ -811,7 +838,8 @@ export class TopicsPane {
  }
 
  /** The draft's X or Esc: it goes, after asking when it holds a title or a message; the focus goes
-  *  back to New topic. */
+  *  back to New topic when the list shows, else to the toolbar's Topics button (a narrow page has
+  *  put the list away, and what had the focus went with the draft). */
  private async discardDraft(draft: TopicDraft) {
   if (draft.hasContent() && !await confirmAlert("Discard this draft?", "The title and first message you wrote are not kept.", "Discard")) return;
   if (this.disposed || this.draft !== draft) return;
@@ -820,17 +848,19 @@ export class TopicsPane {
   this.drafting = false;
   this.content.replaceChildren();
   this.layout();
-  this.create.focus();
+  if (this.open) this.create.focus(); else this.host.focusTopicsButton();
  }
 
  /** The draft's Start: the topic starts with its first message and opens while the pane still shows
   *  that draft; a refusal is the draft's to show (TopicDraft.go). */
  private async startDraft(draft: TopicDraft, title: string, message: string) {
   if (messageTooLong(message.trim())) throw new Error(TOO_LONG);
+  const nav = this.beginNav();
   const id = await Desk.topicsNew(this.host.token, title, message);
   if (this.disposed) return;
-  // A topic chosen or the list shown while Start was out keeps the screen: the new row joins the list.
-  const current = this.drafting && this.draft === draft;
+  // A topic chosen, the Inbox or the list shown while Start was out keeps the screen: the new row joins the list.
+  const showing = this.drafting && this.draft === draft;
+  const current = showing && mayNavigate(nav, this.nav, this.host.available());
   if (this.draft === draft) this.draft = null;
   // Its row arrives with the list the start publishes; the chat opens on it now.
   if (!this.topics().some(t => t.topic_id === id)) {
@@ -840,7 +870,8 @@ export class TopicsPane {
     topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
   }
   // Its row's focus goes to the new topic's row (heir), or the search field where the search leaves it out.
-  if (current) { this.pendingOpen = null; this.select(id); } else { this.heir = { node: draft.row, topicID: id }; this.drawList(); }
+  if (current) this.select(id);
+  else { this.heir = { node: draft.row, topicID: id }; this.drawList(); if (showing) this.select(null); }
  }
 
  /** Rename… from a row's menu, in the row itself (topics-new D, owner pick 2026-12-02): its title's
