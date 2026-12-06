@@ -1776,6 +1776,7 @@ class Detail {
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
    overlays: () => this.sidebarOverlays(),
    available: () => this.topicsAvailable(),
+   focusInbox: () => { if (this.input.isConnected && !this.input.disabled && !this.composerCard?.hidden) this.input.focus(); else this.topicsButton.focus(); },
    focusTopicsButton: () => this.topicsButton.focus(),
    covered: covering => this.topicCovers(covering),
    // The page's one composer, lent to the open topic (null: it closed): placed and sent there.

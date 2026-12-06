@@ -4542,3 +4542,77 @@ test("discarding a draft on a phone, where the list is away, leaves the focus on
  await settle();
  expect(doc.activeElement).toBe(labelled("New topic"));
 });
+
+test("start_failed and starting-topic disappearance while the list is open on a phone clear to Inbox without closing the list", async () => {
+ await openPage("topics", topicPage());
+ overlayCSS = true;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ const starting = { topic_id: "t-start", title: "Starting topic", state: "starting", turns: 0, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1 };
+ emit("topics:changed", { token, topics: [starting], offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 100 });
+ await settle();
+ await sidebarIs(true);
+ await openRow("Starting topic");
+ expect([sidebar().dataset.open, topicsContent().hidden]).toEqual(["false", false]);
+ // Reopen Topics list, then receive start_failed for the starting topic.
+ topicsContent().all().find(n => n.className.includes("topic-list-open"))!.click();
+ await settle();
+ expect(sidebar().dataset.open).toBe("true");
+ emit("topics:changed", { token, topics: [], offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 200, startFailed: { topicID: "t-start", problem: "Failed to start" } });
+ await settle();
+ expect([sidebar().dataset.open, bodyNode().dataset.sidebar, topicsContent().hidden, bodyNode().dataset.topic, inboxRow().getAttribute("aria-current")]).toEqual(["true", "open", true, undefined, "true"]);
+ // Same when a 0-turn starting topic disappears from a fresh list without startFailed.
+ emit("topics:changed", { token, topics: [starting], offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 300 });
+ await settle();
+ await openRow("Starting topic");
+ await sidebarIs(true);
+ emit("topics:changed", { token, topics: [], offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 400 });
+ await settle();
+ expect([sidebar().dataset.open, bodyNode().dataset.sidebar, topicsContent().hidden, inboxRow().getAttribute("aria-current")]).toEqual(["true", "open", true, "true"]);
+});
+
+test("a delayed draft Start after reopening Topics on a phone keeps the list open and replaces the draft row without navigating", async () => {
+ const run = async (reopen: () => void, topicID: string) => {
+  page.closeInteraction();
+  await openPage("topics", topicPage());
+  overlayCSS = true;
+  await sidebarIs(true);
+  await newTopic();
+  expect([sidebar().dataset.open, !!draftPane()]).toEqual(["false", true]);
+  type(inDraft("topic-draft-title"), "Delayed draft");
+  type(inDraft("topic-draft-input"), "First message");
+  let resolveStart!: (id: string) => void;
+  answers["Desk.TopicsNew"] = () => new Promise<string>(resolve => { resolveStart = resolve; });
+  inDraft("topic-draft-start").click();
+  await settle();
+  reopen();
+  await settle();
+  expect(sidebar().dataset.open).toBe("true");
+  resolveStart(topicID);
+  await settle();
+  expect([sidebar().dataset.open, bodyNode().dataset.sidebar, topicsContent().hidden, draftPane(), draftRow()]).toEqual(["true", "open", true, undefined, undefined]);
+  expect(doc.body.all().some(n => n.tagName === "button" && n.dataset.topic === topicID)).toBe(true);
+  expect(inboxRow().getAttribute("aria-current")).toBe("true");
+ };
+ // Via the draft's own Topics button.
+ await run(() => inDraft("topic-list-open").click(), "t-draft-btn");
+ // Via the toolbar Topics button.
+ await run(() => topicsToggle().click(), "t-toolbar-btn");
+});
+
+test("choosing Inbox on a phone moves focus to the visible Inbox composer or the toolbar Topics button", async () => {
+ await openPage("topics", topicPage());
+ overlayCSS = true;
+ await sidebarIs(true);
+ inboxRow().focus();
+ inboxRow().click();
+ await settle();
+ const composer = doc.body.all().find(n => n.tagName === "textarea")!;
+ expect([sidebar().dataset.open, doc.activeElement === composer]).toEqual(["false", true]);
+ // When the composer cannot take focus (hidden, or a closed topic), focus falls back to the toolbar Topics button instead of BODY.
+ await sidebarIs(true);
+ composer.parentElement!.hidden = true;
+ inboxRow().focus();
+ inboxRow().click();
+ await settle();
+ expect([sidebar().dataset.open, doc.activeElement === topicsToggle()]).toEqual(["false", true]);
+});
