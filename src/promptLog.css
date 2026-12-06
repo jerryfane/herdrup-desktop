@@ -4,7 +4,8 @@
 .prompt-log-button { position: relative; cursor: pointer; }
 .prompt-log-glyph { display: block; width: 16px; height: 16px; background: currentColor; mask: var(--prompt-log-icon) center/contain no-repeat; -webkit-mask: var(--prompt-log-icon) center/contain no-repeat; }
 /* The tab bar's count (.tab-badge), over the clock's top right. */
-.prompt-log-badge { position: absolute; top: 4px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; display: grid; place-items: center; border-radius: 999px; background: var(--system-red); color: var(--color-on-accent); font: var(--text-badge-count-weight) var(--text-badge-count-size)/1 var(--text-badge-count-font); font-variant-numeric: var(--text-badge-count-numeric); pointer-events: none; }
+.prompt-log-badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; display: grid; place-items: center; border-radius: 999px; background: var(--system-red); color: var(--color-on-accent); font: var(--text-badge-count-weight) var(--text-badge-count-size)/1 var(--text-badge-count-font); font-variant-numeric: var(--text-badge-count-numeric); pointer-events: none; }
+#bar-actions .prompt-log-badge { left: 13px; right: auto; }
 .prompt-log-badge[hidden] { display: none; }
 
 /* A floating panel (STYLE.md): raised, one hairline, no shadow; non-modal, so it stacks by z-index

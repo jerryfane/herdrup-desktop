@@ -101,20 +101,33 @@ function draw(el: HTMLElement) {
   const style = painted.get(el);
   const svg = el.querySelector<SVGSVGElement>(":scope > svg.continuous-shape");
   if (!style || !svg) return;
-  const w = el.offsetWidth, h = el.offsetHeight;
+  const w = el.offsetWidth || 0, h = el.offsetHeight || 0;
+  if (!w || !h) return;
   const r = style.radius === "capsule" ? Math.min(w, h) / 2 : style.radius;
   svg.setAttribute("width", String(w + 2 * PAD));
   svg.setAttribute("height", String(h + 2 * PAD));
   svg.setAttribute("viewBox", `0 0 ${w + 2 * PAD} ${h + 2 * PAD}`);
   const d = continuousPath(w, h, r, PAD, PAD);
   for (const path of svg.querySelectorAll("path")) path.setAttribute("d", d);
-  if (style.clip) el.style.clipPath = `path("${continuousPath(w, h, r)}")`;
+  if (style.clip) {
+    const inner = continuousPath(w, h, r);
+    el.style.clipPath = `path("${inner}")`;
+    const edge = el.querySelector<SVGSVGElement>(":scope > svg.continuous-shape-edge");
+    if (edge) {
+      edge.setAttribute("width", String(w));
+      edge.setAttribute("height", String(h));
+      edge.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      for (const path of edge.querySelectorAll("path")) path.setAttribute("d", inner);
+    }
+  }
 }
 
 /** Draws `style` behind `el`'s content as an SVG continuous shape that follows
  * the element's size. The element must be positioned and must not paint its
  * own background; `.shaped` makes it a stacking context with the shape at
- * z-index -1, under all of its content. */
+ * z-index -1, under all of its content. When `clip` and `stroke` are both set,
+ * the stroke is drawn on top of content at 2x width so the clip keeps the exact
+ * inner stroke above scrolling or opaque children. */
 export function paintShape(el: HTMLElement, style: ShapeStyle) {
   painted.set(el, style);
   el.classList.add("shaped");
@@ -122,17 +135,46 @@ export function paintShape(el: HTMLElement, style: ShapeStyle) {
   if (!svg) {
     svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.classList.add("continuous-shape");
+    svg.setAttribute("aria-hidden", "true");
     svg.style.inset = `${-PAD}px`;
     el.prepend(svg);
   }
+  const existingEdge = el.querySelector<SVGSVGElement>(":scope > svg.continuous-shape-edge");
   // Colours go in style, not presentation attributes, so custom properties work.
-  const stroke = style.stroke
-    ? `<path style="fill: none; stroke: ${style.stroke}; stroke-width: ${style.strokeWidth ?? 1}px"/>`
-    : "";
-  svg.innerHTML = `<path style="fill: ${style.fill}"/>${stroke}`;
+  if (style.clip && style.stroke) {
+    svg.innerHTML = `<path style="fill: ${style.fill}"/>`;
+    let edge = existingEdge;
+    if (!edge) {
+      edge = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      edge.classList.add("continuous-shape-edge");
+      edge.setAttribute("aria-hidden", "true");
+      el.append(edge);
+    }
+    const width = (style.strokeWidth ?? 1) * 2;
+    edge.innerHTML = `<path style="fill: none; stroke: ${style.stroke}; stroke-width: ${width}px"/>`;
+  } else {
+    existingEdge?.remove();
+    const stroke = style.stroke
+      ? `<path style="fill: none; stroke: ${style.stroke}; stroke-width: ${style.strokeWidth ?? 1}px"/>`
+      : "";
+    svg.innerHTML = `<path style="fill: ${style.fill}"/>${stroke}`;
+  }
+  if (!style.clip) el.style.clipPath = "";
   draw(el);
-  resized ??= new ResizeObserver((entries) => {
-    for (const e of entries) draw(e.target as HTMLElement);
-  });
-  resized.observe(el);
+  if (typeof ResizeObserver !== "undefined") {
+    resized ??= new ResizeObserver((entries) => {
+      for (const e of entries) draw(e.target as HTMLElement);
+    });
+    resized.observe(el);
+  }
+}
+
+/** Removes any continuous shape painted on `el`. */
+export function clearShape(el: HTMLElement) {
+  painted.delete(el);
+  resized?.unobserve(el);
+  el.classList.remove("shaped");
+  el.style.clipPath = "";
+  el.querySelector<SVGSVGElement>(":scope > svg.continuous-shape")?.remove();
+  el.querySelector<SVGSVGElement>(":scope > svg.continuous-shape-edge")?.remove();
 }

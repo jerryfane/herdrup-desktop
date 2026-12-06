@@ -311,7 +311,12 @@ function symbolAvatar(name: string): HTMLElement {
 /** The Gram section bar's actions: hide-sidebar (where there is a sidebar rail to minimise), then
  * Read all while the inbox shows with something unread, then Refresh. */
 export async function barActions(minimize: (() => void) | null): Promise<HTMLElement[]> {
-  const out = minimize ? [await barSlot("sidebar.leading", "Minimise sidebar", minimize)] : [];
+  const hide = minimize ? await barSlot("sidebar.leading", "Hide sidebar", minimize) : null;
+  if (hide) {
+    hide.classList.add("sidebar-hide-slot");
+    hide.setAttribute("aria-expanded", String(!document.body.classList.contains("sidebar-minimized")));
+  }
+  const out = hide ? [hide] : [];
   if (!showingSaved && (snap?.unreadCount ?? 0) > 0) {
     out.push(await barSlot("envelope.open", "Read all", () => void markAllRead()));
   }

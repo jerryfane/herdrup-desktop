@@ -1,32 +1,49 @@
-.sidebar-minimized .sidebar { visibility:hidden; pointer-events:none; }
-.sidebar-minimized .detail { left:var(--size-rail); }
-.sidebar-rail { position:fixed; inset:0 auto 0 0; z-index:2; width:var(--size-rail); display:flex; align-items:center; flex-direction:column; gap:6px; padding-top:12px; background:var(--color-ground); }
-.sidebar-rail::after { content:""; position:absolute; inset:0 0 0 auto; width:var(--pixel); background:var(--color-hairline-quiet); pointer-events:none; }
-.sidebar-rail button { flex:none; display:flex; align-items:center; justify-content:center; padding:0; border:0; color:var(--color-text); cursor:pointer; transition:background-color var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
-.sidebar-rail button:hover { background:color-mix(in srgb, var(--color-on-accent) 8%, transparent); }
-.sidebar-rail button:active { transform:scale(0.92); }
-.sidebar-expand { width:44px; height:44px; border-radius:50%; margin-bottom:2px; background:var(--color-surface-raised); }
-.sidebar-expand:hover { background:var(--color-highlight); }
-.sidebar-rail-section { position:relative; width:44px; height:40px; border-radius:99px; background:none; }
-.sidebar-rail-section[aria-current="false"] { color:var(--color-text-dim); }
-.sidebar-rail-section[aria-current="page"] { background:color-mix(in srgb, var(--color-on-accent) 12%, transparent); }
-.sidebar-rail-badge { position:absolute; right:-3px; top:1px; min-width:16px; padding:1px 4px; border-radius:99px; background:var(--system-red); color:var(--color-on-accent); font:600 11px var(--font-app); }
-.sidebar-rail hr { flex:none; width:44px; height:var(--pixel); border:0; margin:4px 0; background:var(--color-hairline-quiet); }
-.sidebar-rail-count { flex:none; display:flex; align-items:center; flex-direction:column; gap:2px; width:40px; padding:2px 0; color:var(--color-text); font:600 13px var(--font-machine); }
-.sidebar-rail-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); }
-.sidebar-rail-count.working .sidebar-rail-dot { background:var(--status-working); }
-/* The split view's column divider (HerdrApp.swift iPadLayout, navigationSplitViewColumnWidth):
-   a 6 px hit strip on the sidebar's edge with a centered 2 px brand glow on hover/drag. */
-.sidebar-resizer { position:fixed; z-index:20; top:0; bottom:var(--sidebar-inset); left:calc(var(--sidebar-inset) + var(--sidebar-width) - 3px); width:6px; cursor:col-resize; touch-action:none; }
+/* Floating sidebar collapse, Show-sidebar glass button, and trailing-edge resizer (proposal v3). */
+.sidebar-minimized .sidebar { transform:translateX(calc(-100% - var(--sidebar-inset) - 24px)); visibility:hidden; pointer-events:none; }
+.sidebar-minimized .detail { left:0; }
+
+/* Round glass "Show sidebar" button at the leading end of the detail header as the panel leaves. */
+button.sidebar-show.icon-button {
+  position:absolute;
+  top:var(--space-stack-small);
+  left:var(--space-screen-inset);
+  z-index:10;
+  width:var(--size-top-bar-row);
+  height:var(--size-top-bar-row);
+  --button-ink:var(--color-text);
+  --button-ink-hover:var(--color-text);
+  opacity:0;
+  transform:translateX(-14px) scale(0.7);
+  pointer-events:none;
+}
+.sidebar-moving button.sidebar-show.icon-button {
+  transition:opacity var(--motion-sidebar-duration) var(--motion-sidebar-ease), transform var(--motion-sidebar-duration) var(--motion-sidebar-ease);
+}
+.sidebar-minimized button.sidebar-show.icon-button {
+  opacity:1;
+  transform:none;
+  pointer-events:auto;
+}
+.sidebar-minimized .interaction-toolbar {
+  padding-left:calc(var(--space-screen-inset) + var(--size-top-bar-row) + var(--space-stack-large));
+}
+.sidebar-moving .interaction-toolbar {
+  transition:padding-left var(--motion-sidebar-duration) var(--motion-sidebar-ease);
+}
+
+/* Trailing-edge resizer: 6 px hit strip between the continuous corners, 2 px brand glow on hover/focus/drag. */
+.sidebar-resizer { position:fixed; z-index:20; top:calc(var(--sidebar-inset) + var(--radius-group)); bottom:calc(var(--sidebar-inset) + var(--radius-group)); left:calc(var(--sidebar-inset) + var(--sidebar-width) - 3px); width:6px; cursor:col-resize; touch-action:none; outline:none; }
 .sidebar-resizer::after { content:""; position:absolute; top:0; bottom:0; left:2px; width:2px; border-radius:1px; background:var(--color-brand); opacity:0; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); pointer-events:none; }
 .sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizing .sidebar-resizer::after { opacity:0.85; }
+@media (pointer:coarse) {
+  .sidebar-resizer { width:22px; left:calc(var(--sidebar-inset) + var(--sidebar-width) - 11px); }
+  .sidebar-resizer::after { left:10px; }
+}
 .sidebar-resizing, .sidebar-resizing * { cursor:col-resize !important; user-select:none; }
 .sidebar-resetting .sidebar { transition:width var(--motion-quick-duration) var(--motion-quick-ease); }
 .sidebar-resetting .detail { transition:left var(--motion-quick-duration) var(--motion-quick-ease); }
 .sidebar-resetting .sidebar-resizer { transition:left var(--motion-quick-duration) var(--motion-quick-ease); }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-rail button, .sidebar-resizer::after, .sidebar-resetting .sidebar, .sidebar-resetting .detail, .sidebar-resetting .sidebar-resizer { transition:none; }
-  .sidebar-rail button:active { transform:none; }
+  .sidebar-moving .sidebar-show, .sidebar-moving .interaction-toolbar, .sidebar-resizer::after, .sidebar-resetting .sidebar, .sidebar-resetting .detail, .sidebar-resetting .sidebar-resizer { transition:none; }
 }
-.holds-still .sidebar-rail button, .holds-still .sidebar-resizer::after, .holds-still .sidebar-resetting .sidebar, .holds-still .sidebar-resetting .detail, .holds-still .sidebar-resetting .sidebar-resizer { transition:none; }
-.holds-still .sidebar-rail button:active { transform:none; }
+.holds-still .sidebar-moving .sidebar-show, .holds-still .sidebar-moving .interaction-toolbar, .holds-still .sidebar-resizer::after, .holds-still .sidebar-resetting .sidebar, .holds-still .sidebar-resetting .detail, .holds-still .sidebar-resetting .sidebar-resizer { transition:none; }

@@ -15,15 +15,16 @@
   --home-inset: 20px;
   /* A hairline is one device pixel (SwiftUI 1 / displayScale). */
   --pixel: 1px;
-  /* iOS 27's accepted regular-width references start the 320 pt sidebar
-     at the window edge, without the former floating card's inset. */
-  --sidebar-inset: 0px;
+  /* Floating sidebar panel inset (proposal v3): 8 pt from top, leading and bottom edges. */
+  --sidebar-inset: 8px;
+  /* Default sidebar width (proposal v3): 400 pt within sidebarMin…sidebarMax (320…460). */
+  --size-sidebar-default: 400px;
   /* The column's width, the one every surface beside or over it reads (the sidebar, the
      notices, the detail's edge): the desktop's dragged and remembered width (sidebar.ts sets
      --sidebar-width-preference inline), the screen's on a phone (Phone layout below). */
-  --sidebar-width: var(--sidebar-width-preference, var(--size-sidebar-min));
-  /* The tab bar sits 12 pt above the safe area's bottom (H:2786-2861). */
-  --tabbar-bottom: calc(var(--home-inset) + 12px - var(--sidebar-inset));
+  --sidebar-width: var(--sidebar-width-preference, var(--size-sidebar-default));
+  /* The tab bar sits 12 pt above the floating panel's bottom (proposal v3). */
+  --tabbar-bottom: var(--space-stack-large);
   /* The sidebar lists end above the bar: it is their bottom safe-area inset, 62 pt with
      6 pt above and 12 below (HerdrApp.swift 2401, 2843), over the home inset. */
   --tabbar-inset: calc(var(--size-tab-bar) + var(--tabbar-bottom) + 6px);
@@ -247,6 +248,7 @@ html, body {
    content, which needs no positioning of its own. */
 .shaped { isolation: isolate; }
 .shaped > .continuous-shape { position: absolute; z-index: -1; pointer-events: none; }
+.shaped > .continuous-shape-edge { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
 
 /* ---- Detail column (App/HerdrApp.swift detailColumn) ---- */
 .detail {
@@ -271,19 +273,20 @@ html, body {
   pointer-events: none;
 }
 
-/* ---- Sidebar card ---- */
+/* ---- Floating sidebar panel (proposal v3: 8 pt inset, continuous radius 18, hairline, no shadow) ---- */
 .sidebar {
   position: fixed;
   left: var(--sidebar-inset);
-  top: 0;
+  top: var(--sidebar-inset);
   bottom: var(--sidebar-inset);
   width: var(--sidebar-width);
-  /* HerdrApp.iPadLayout paints Palette.ground directly behind the column. */
   background: var(--color-ground);
+  box-shadow: none;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
+.sidebar.shaped { border-radius: 0; }
 
 /* SectionTopBar: floating smoked glass capsules and bare title over the sidebar scroll views,
    with a soft top gradient scrim so content glides underneath cleanly. */
@@ -655,7 +658,7 @@ html, body {
   flex-direction: column;
   gap: var(--space-stack-medium);
 }
-.sidebar-minimized > .notices { left: var(--size-rail); right: 0; width: auto; bottom: var(--home-inset); }
+.sidebar-minimized > .notices { left: 0; right: 0; width: auto; bottom: var(--home-inset); }
 .sidebar-minimized > .detail { bottom: calc(var(--home-inset) + var(--foot-notice, 0px)); }
 /* Sidebar tab bar: a 62 pt Liquid Glass capsule (@themartianapp/glass) at most 320 wide,
    14 pt sides; the selected pill slides on ::before while the Fresnel rim lives on ::after. */
@@ -1087,30 +1090,28 @@ code { font-family: var(--font-machine); font-size: 12px; }
 
 /* ==== Motion: herdrup's animations (motion.ts sets each duration and curve; every
    duration is 0 under Reduce Motion). ==== */
-/* Minimising the sidebar slides the columns (HerdrApp.swift toggleSidebar); only a toggle
-   (sidebar.ts adds .sidebar-moving), not the column hiding for the host home. */
-.sidebar-minimized .sidebar { transform: translateX(-100%); opacity: 0; }
+/* Minimising the floating sidebar slides the panel out with smooth(0.3) (motion.ts sidebar);
+   only a toggle (sidebar.ts adds .sidebar-moving), not the panel hiding for the host home. */
 .sidebar-moving .detail { transition: left var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
-.sidebar-moving .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s; }
-.sidebar-moving.sidebar-minimized .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
-.sidebar-moving .sidebar-rail:not([hidden]) { animation: motion-fade var(--motion-sidebar-duration) var(--motion-sidebar-ease) both; }
+.sidebar-moving .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear 0s; }
+.sidebar-moving.sidebar-minimized .sidebar { transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
 /* Opening a machine pushes in from the trailing edge; returning to the host list slides back
    from the leading edge (popping). */
-.pushing > .sidebar, .pushing > .detail, .pushing > .sidebar-rail:not([hidden]) { animation: motion-push var(--motion-home-duration) var(--motion-home-ease) both; }
+.pushing > .sidebar, .pushing > .detail { animation: motion-push var(--motion-home-duration) var(--motion-home-ease) both; }
 .popping > .detail { animation: motion-pop var(--motion-home-duration) var(--motion-home-ease) both; }
 @keyframes motion-fade { from { opacity: 0; } }
 @keyframes motion-push { from { transform: translateX(100vw); } }
 @keyframes motion-pop { from { transform: translateX(-100vw); } }
 @media (prefers-reduced-motion: reduce) {
-  .roster, .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill { transition: none; }
+  .roster, .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill, .sidebar-moving .detail, .sidebar-moving .sidebar { transition: none; }
   .tab:active .icon { transform: none; }
   .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
-  .pushing > .sidebar, .pushing > .detail, .pushing > .sidebar-rail:not([hidden]), .popping > .detail { animation: motion-fade var(--motion-fade-duration) ease-out both; }
+  .pushing > .sidebar, .pushing > .detail, .popping > .detail { animation: motion-fade var(--motion-fade-duration) ease-out both; }
 }
-.holds-still .roster, .holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill, .holds-still .session-thumb, .holds-still .session-pills, .holds-still .star-ask, .holds-still .app-update-progress-fill { transition: none; }
+.holds-still .roster, .holds-still .row-selection, .holds-still .tab .icon, .holds-still .session-pill, .holds-still .session-thumb, .holds-still .session-pills, .holds-still .star-ask, .holds-still .app-update-progress-fill, .holds-still .sidebar-moving .detail, .holds-still .sidebar-moving .sidebar { transition: none; }
 .holds-still .tab:active .icon { transform: none; }
 .holds-still .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
-.holds-still .pushing > .sidebar, .holds-still .pushing > .detail, .holds-still .pushing > .sidebar-rail:not([hidden]), .holds-still .popping > .detail { animation: none; }
+.holds-still .pushing > .sidebar, .holds-still .pushing > .detail, .holds-still .popping > .detail { animation: none; }
 
 /* ==== Phone layout (rover, gitmoot 456087: RoverOS boots a phone into herdrup): at 700 px
    and narrower, herdrup's iPhone navigation (HerdrApp.swift, the compact TabView). One
@@ -1125,8 +1126,8 @@ code { font-family: var(--font-machine); font-size: 12px; }
   /* --phone-layout: read by ConversationColumn, so this rule alone decides the phone layout.
      The column is the screen: the sidebar and the notices, which read --sidebar-width, span it,
      never the desktop preference (#490, #496). */
-  :root.desk { --home-inset: 0px; --sidebar-width: 100vw; --phone-layout: 1; }
-  .desk .sidebar-resizer, .desk .select, .desk .field { display: none !important; }
+  :root.desk { --home-inset: 0px; --sidebar-inset: 0px; --sidebar-width: 100vw; --phone-layout: 1; }
+  .desk .sidebar-resizer, .desk .sidebar-show, .desk .select, .desk .field { display: none !important; }
   .desk .detail { left: 0; bottom: 0; z-index: 2; }
   .desk .detail > .gram::after { display: none; }
   .desk body:not([data-detail="page"]):not([data-detail="bars"]) > .detail { display: none; }
@@ -1138,7 +1139,7 @@ code { font-family: var(--font-machine); font-size: 12px; }
   .desk body[data-detail="page"] > .notices { bottom: 0; }
   /* The sidebar can't be minimised: it is the screen. Gram's conversation rows give way to
      its page, whose header has the Saved bookmark (GramView.swift headerTrailing). */
-  .desk .topbar [aria-label="Minimise sidebar"] { display: none; }
+  .desk .topbar .sidebar-hide-slot { display: none; }
   .desk .gram-side { display: none; }
   /* A Settings page's back to the index (main.ts compactBack): iOS's back, top leading. */
   .desk .compact-back-button:not([hidden]) {
