@@ -201,11 +201,10 @@ button.glass,
   height: calc(var(--size-top-bar-row) - 2 * var(--space-stack-tight));
   border-radius: var(--radius-group);
 }
-/* When a desktop sidebar action capsule carries 5+ visible controls (e.g. minimise, search,
-   terminal, new agent, history), tighten button width slightly so the bare "Agents" title never
-   truncates at the 320 px minimum sidebar width. */
+/* Desktop sidebar action capsule slots are 30 pt wide (owner-approved v3 exception) so the
+   bare "Agents" title never truncates even at the 320 px minimum sidebar width. */
 @media (min-width: 701px) {
-  .topbar .capsule:has(> :nth-child(5 of :not([hidden]))) > button.icon-button {
+  #bar-actions > button.icon-button {
     width: 30px;
   }
 }

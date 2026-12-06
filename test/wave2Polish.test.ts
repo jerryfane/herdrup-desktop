@@ -381,7 +381,7 @@ describe("Wave 2 motion & micro-interaction upgrades (#13-#26)", () => {
     });
   });
 
-  test("#16 double-clicking sidebar resizer resets width preference back to min", async () => {
+  test("#16 double-clicking sidebar resizer resets width preference back to default (400)", async () => {
     await withTestEnv(async ({ doc }) => {
       localStorage.setItem(sidebarMod.SIDEBAR_WIDTH_KEY, "460");
       const sidebar = doc.createElement("aside");
@@ -397,8 +397,8 @@ describe("Wave 2 motion & micro-interaction upgrades (#13-#26)", () => {
       expect(doc.documentElement.style.getPropertyValue("--sidebar-width-preference")).toBe("460px");
       expect(typeof handle.ondblclick).toBe("function");
       handle.ondblclick!();
-      expect(doc.documentElement.style.getPropertyValue("--sidebar-width-preference")).toBe("320px");
-      expect(handle.getAttribute("aria-valuenow")).toBe("320");
+      expect(doc.documentElement.style.getPropertyValue("--sidebar-width-preference")).toBe("400px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("400");
     });
   });
 

@@ -292,7 +292,10 @@ async function buildTopBar() {
     actionNodes = await barActions(() => rail?.minimize());
   } else {
     titleNodes = [document.createTextNode(selectedTab === "settings" ? "Settings" : "Agents")];
-    actionNodes = [await barSlot("sidebar.leading", "Minimise sidebar", () => rail?.minimize())];
+    const hide = await barSlot("sidebar.leading", "Hide sidebar", () => rail?.minimize());
+    hide.classList.add("sidebar-hide-slot");
+    hide.setAttribute("aria-expanded", String(!document.body.classList.contains("sidebar-minimized")));
+    actionNodes = [hide];
     if (!guestView && selectedTab === "agents") {
       searchToggle = await barSlot("magnifyingglass", "Search agents", () => toggleAgentSearch());
       searchToggle.setAttribute("aria-pressed", String(agentSearchOpen || searchInput.value !== ""));

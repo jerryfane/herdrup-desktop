@@ -25,8 +25,9 @@
    top bar and the floating tab bar, which stay. The guest page's only: the owner's shell
    (html.desk, boot.ts) has style.css's own phone layout. */
 @media (max-width: 700px) {
+  :root:not(.desk) { --sidebar-inset: 0px; }
   :root:not(.desk) .sidebar { width: 100vw !important; }
-  :root:not(.desk) .sidebar-resizer { display: none; }
+  :root:not(.desk) .sidebar-resizer, :root:not(.desk) .sidebar-show { display: none; }
   :root:not(.desk) .detail { left: 0; bottom: 0; z-index: 2; }
   :root:not(.desk) .select { display: none; }
   :root:not(.desk) body:not([data-web-detail="page"]):not([data-web-detail="bars"]) .detail { display: none; }
