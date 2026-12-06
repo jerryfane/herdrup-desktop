@@ -37,7 +37,7 @@ import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, 
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
-import { chatAvailableFor, chatHarness, choiceOf, foldKey, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, type PageChoice, type TopicsOffer } from "./topicsModel";
+import { chatAvailableFor, chatHarness, choiceOf, foldKey, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, sidebarOverlays, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
@@ -206,10 +206,11 @@ events.stateChanged.on(state => {
    current.changeTextSize("terminal", event.key === "0" ? "reset" : event.key === "-" ? -1 : 1);
    return;
   }
-  // ⌥⌘T (Ctrl+Alt+T off the Mac) is the Topics toggle: the sidebar slides in or out of Chat; the
-  // key held down toggles once.
-  const fold = foldKey(event, current.mode === "chat" && current.topicsAvailable());
-  if (fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") void current.chooseMode("topics"); }
+  // ⌥⌘T (Ctrl+Alt+T off the Mac) is the Topics toggle, the button's own route: the sidebar slides
+  // in or out of Chat, and from Terminal it brings Chat back with the sidebar open; the key held
+  // down toggles once.
+  const fold = foldKey(event, current.topicsAvailable());
+  if (fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") void current.toggleSidebar(); }
   if (event.key === "Escape" && current.findOpen) { event.preventDefault(); event.stopPropagation(); current.toggleFind(false); }
  }, true);
 }
@@ -229,7 +230,8 @@ export function openInteractionFind(): boolean {
  *  landed (a loading, timed-out or failed chat leaves them unread). */
 export function shownChat(): (AgentTarget & { turns: (entry: PromptLogListEntry) => readonly string[] }) | null {
  const detail = current;
- if (!detail || detail.disposed || detail.plainTerminal || detail.mode !== "chat" || root.hidden) return null;
+ // A topic's (or the draft's) conversation covers the Inbox chat: its replies are not on screen.
+ if (!detail || detail.disposed || detail.plainTerminal || detail.mode !== "chat" || detail.topicOpen || root.hidden) return null;
  return { ...detail.target, turns: entry => detail.shownTurns(entry) };
 }
 let shownChatListener = () => {};
@@ -269,9 +271,12 @@ export function closeInteraction(animated = false) {
 }
 /** The newest board, for what a page reads from it when it opens (the Inbox row's line). */
 let lastBoard: BoardUpdate | null = null;
-function boardActivity(board: BoardUpdate | null, paneID: string): string {
- for (const section of board?.board.sections ?? []) {
-  const row = section.rows.find(row => row.id === paneID);
+/** What the agent's board row says it does: the Inbox row's line, for the board as it stands at
+ *  mount and as it changes (one path for both). */
+function boardActivity(board: BoardUpdate | null, target: AgentTarget): string {
+ if (!board || board.machineID !== target.machineID || (board.session === "default" ? "" : board.session) !== target.session) return "";
+ for (const section of board.board.sections) {
+  const row = section.rows.find(row => row.id === target.paneID);
   if (row) return row.activity ?? "";
  }
  return "";
@@ -282,7 +287,7 @@ export function interactionBoard(board: BoardUpdate | null) {
  if (current?.view && board) {
   for (const section of board.board.sections) {
    const row = section.rows.find(row => row.id === current!.target.paneID);
-   if (row) { current.updateStatus(section.key, section.label, row.statusSinceUnixMs); current.topics?.setInboxPreview(row.activity ?? ""); }
+   if (row) { current.updateStatus(section.key, section.label, row.statusSinceUnixMs); current.topics?.setInboxPreview(boardActivity(board, current.target)); }
   }
  }
 }
@@ -496,7 +501,7 @@ class Detail {
  terminalOpened = false;
  terminalStartup: Promise<void> | null = null;
  terminalReconnect: Promise<void> | null = null;
- topicsButton = Object.assign(button("Topics", () => { void this.chooseMode("topics"); }), { className: "mode-topics" });
+ topicsButton = Object.assign(button("Topics", () => { void this.toggleSidebar(); }), { className: "mode-topics" });
  chatButton = button("Chat", () => { void this.chooseMode("chat"); });
  terminalButton = button("Terminal", () => { void this.chooseMode("terminal"); });
  terminal: Terminal | null = null;
@@ -1767,13 +1772,15 @@ class Detail {
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
-   setSidebar: open => { if (open !== this.sidebar) void this.chooseMode("topics"); },
+   setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
+   overlays: () => sidebarOverlays(this.body.parentElement?.offsetWidth ?? 0),
    covered: covering => this.topicCovers(covering),
    // The page's one composer, lent to the open topic (null: it closed): placed and sent there.
    composer: target => { this.topicComposer = target; this.placeComposer(); },
    symbol: (name, size, weight) => symbol(name, size, weight),
   });
  this.topics = pane; this.body.append(pane.content);
+ pane.setInboxPreview(boardActivity(lastBoard, this.target));
  this.body.parentElement?.append(pane.sidebar);
 }
 /** A topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
@@ -1787,6 +1794,8 @@ private topicCovers(covering: boolean) {
  if (covering) this.chatSurface.setAttribute("aria-hidden", "true"); else this.chatSurface.removeAttribute("aria-hidden");
  this.placeComposer();
  this.syncInboxFollow();
+ // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
+ if (this === current) shownChatListener();
 }
 /** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
 private syncInboxFollow() {
@@ -1806,6 +1815,8 @@ private syncInboxFollow() {
   if (this.mode === "chat" && this.chat) this.drawChat(false);
   if (update.startFailed?.problem && this.mode === "chat") this.setStatus(update.startFailed.problem);
   this.topicsButton.hidden = !this.topicsAvailable();
+  // Topics withdrawn: the Inbox is the page again, with no topic or draft over it.
+  if (!this.topicsAvailable()) this.topics.withdraw();
   this.syncToolbarInset();
   this.positionModeThumb(true);
  const resolved = this.resolvedChoice();
@@ -1815,9 +1826,10 @@ private syncInboxFollow() {
  private floatingHeaderHeight(): number {
   return this.toolbar?.offsetHeight ?? 0;
  }
- private syncToolbarInset() {
+private syncToolbarInset() {
   const height = this.toolbar?.offsetHeight ?? 0;
-  if (height > 0) this.body.style.setProperty("--pane-header-inset", `${height}px`);
+  // On the toolbar's parent, which the sidebar and the topic's conversation share with it.
+  if (height > 0) this.toolbar?.parentElement?.style.setProperty("--pane-header-inset", `${height}px`);
  }
  private observeToolbar(bar: HTMLElement, modes: HTMLElement) {
   if (typeof ResizeObserver !== "undefined") {
@@ -1852,7 +1864,19 @@ private syncInboxFollow() {
   modes.dataset.thumb = "ready";
  }
 async chooseMode(pick: ChatMode) {
- this.asked = picked(this.asked, pick);
+ await this.applyChoice(picked(this.asked, pick));
+}
+/** The Topics sidebar set to `open` (idempotent): the one route of the button, the shortcut and the
+ *  sidebar's own hide and show. */
+async setSidebar(open: boolean) {
+ await this.applyChoice(withSidebar(this.asked, open));
+}
+/** The Topics button and shortcut: out where it is in, in (over Chat) where it is out. */
+async toggleSidebar() {
+ await this.setSidebar(!(this.mode === "chat" && this.sidebar));
+}
+private async applyChoice(choice: PageChoice) {
+ this.asked = choice;
  modeChoices.set(JSON.stringify(this.target), this.asked);
  await this.switchMode(this.resolvedChoice());
 }
@@ -1889,7 +1913,9 @@ async switchMode(choice: PageChoice) {
    const surface = mode === "chat" ? this.chatSurface : this.terminalSurface;
    surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
   }
-  clearTimeout(this.refreshTimer);
+  // The Inbox poll runs on while Chat stays selected: only a real mode change stops it (the sidebar
+  // opening or closing is not one).
+  if (prevMode !== mode) clearTimeout(this.refreshTimer);
   if (!this.mounted) {
    this.mounted = true;
    this.body.append(this.terminalSurface, this.chatSurface, ...this.column.handles, this.column.readout);
@@ -2717,7 +2743,7 @@ async switchMode(choice: PageChoice) {
  }
  /** Opens a topic by id in the Topics view (a suggestion's Start, its "Continued in topic"). */
  async openTopic(topicID: string) {
-  if (!this.sidebar) await this.chooseMode("topics");
+ if (!this.sidebar) await this.setSidebar(true);
   this.topics?.openTopic(topicID);
  }
  /** Draws the chat's window. `notify`: tell prompt history when the draw adds a reply row

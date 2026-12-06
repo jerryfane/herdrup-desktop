@@ -4249,3 +4249,174 @@ test("previous-prompt arrow targets prompts obscured under the floating header a
  await settle();
  expect(scroll.scrollTop).toBe(2420 - 12 - 56);
 });
+
+// ---- Post-merge review of #953 (P1s and P2s) ----
+
+const bodyNode = () => doc.body.all().find(n => n.className === "interaction-body")!;
+const toolbarNode = () => doc.body.all().find(n => n.className === "interaction-toolbar")!;
+const composerInput = () => doc.body.all().find(n => n.className === "topic-composer-slot")?.all().find(n => n.tagName === "textarea");
+/** Ctrl+Alt+T as the window's keydown listener sees it. */
+function foldKeyPress() {
+ doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "t", code: "KeyT", ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, repeat: false }));
+}
+const terminalButton = () => doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!;
+/** Terminal mode without xterm's real DOM (the fake document has no fragments): its open does nothing. */
+async function withoutTerminalDom(body: () => Promise<void>) {
+ for (const method of ["StartTerminal", "StopTerminal", "ResizeTerminal"]) answers[`Desk.${method}`] = () => undefined;
+ answers["Desk.TerminalHistory"] = () => JSON.stringify({ lines: [], before: "" });
+ const real = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+ try { await body(); } finally { Terminal.prototype.open = real; }
+}
+
+test("toggling the Topics sidebar leaves the Inbox poll timer running while Chat stays selected", async () => {
+ const win = G.window as { setTimeout: (run: () => void, ms?: number) => unknown };
+ const realSet = win.setTimeout, realClear = G.clearTimeout as (id: unknown) => void;
+ const timers = new Map<number, () => void>();
+ let next = 1000;
+ win.setTimeout = (run, ms) => { if (ms === undefined || !CHAT_POLL_DELAYS.has(ms)) return realSet(run, ms); const id = next++; timers.set(id, run); return id; };
+ G.clearTimeout = (id: unknown) => { if (typeof id === "number" && timers.delete(id)) return; realClear(id); };
+ try {
+  await openPage("chat", topicPage());
+  expect(timers.size).toBe(1);
+  await sidebarIs(true);
+  expect(timers.size).toBe(1);
+  await sidebarIs(false);
+  expect(timers.size).toBe(1);
+  // A real mode change still stops it: Terminal reads nothing.
+  await withoutTerminalDom(async () => { terminalButton().click(); await settle(); });
+  expect(timers.size).toBe(0);
+  // The saved choice outlives the test: back to Chat.
+  doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+  await settle();
+ } finally { win.setTimeout = realSet; G.clearTimeout = realClear; }
+});
+
+test("the measured toolbar height is written where the sidebar and the topic's conversation both inherit it", async () => {
+ await openPage("topics", topicPage());
+ const toolbar = toolbarNode();
+ toolbar.offsetHeight = 100;
+ resized(toolbar);
+ expect(sidebar().parentElement).toBe(toolbar.parentElement);
+ expect(topicsContent().parentElement!.parentElement).toBe(toolbar.parentElement);
+ expect(toolbar.parentElement!.style["--pane-header-inset"]).toBe("100px");
+});
+
+test("on a page the sidebar covers, choosing a topic or the draft puts the list away and focuses the composer; a wide page keeps it open", async () => {
+ await openPage("topics", topicPage());
+ sidebar().parentElement!.offsetWidth = 320;
+ await sidebarIs(true);
+ await openRow(TOPIC.title);
+ expect([sidebar().dataset.open, topicsContent().hidden, !!composerInput() && doc.activeElement === composerInput()]).toEqual(["false", false, true]);
+ // The list again, then New topic: the draft takes over the same way.
+ await sidebarIs(true);
+ expect(sidebar().dataset.open).toBe("true");
+ labelled("New topic").click();
+ await settle();
+ expect([sidebar().dataset.open, topicsContent().hidden]).toEqual(["false", false]);
+ // Wide: the sidebar stays beside the conversation.
+ sidebar().parentElement!.offsetWidth = 1000;
+ await sidebarIs(true);
+ await openRow(TOPIC.title);
+ expect([sidebar().dataset.open, topicsContent().hidden]).toEqual(["true", false]);
+});
+
+test("shownChat does not report the Inbox while a topic covers it, and Prompt History is told when that changes", async () => {
+ let told = 0;
+ page.onShownChatChanged(() => { told++; });
+ try {
+  await openPage("topics", topicPage());
+  expect(page.shownChat()?.paneID).toBe("p1");
+  await openRow(TOPIC.title);
+  expect(page.shownChat()).toBeNull();
+  const afterCover = told;
+  inboxRow().click();
+  await settle();
+  expect(page.shownChat()?.paneID).toBe("p1");
+  expect(told).toBeGreaterThan(afterCover);
+  // And back under a topic: not shown, and told.
+  const afterUncover = told;
+  await openRow(TOPIC.title);
+  expect(page.shownChat()).toBeNull();
+  expect(told).toBeGreaterThan(afterUncover);
+ } finally { page.onShownChatChanged(() => {}); }
+});
+
+test("a late topic lookup does not navigate once the user chose the Inbox, another topic or a draft", async () => {
+ const accepted = { kind: "topic_suggestion", id: "sg9", state: "accepted", title: "Later", reason: "", message_ids: [], topic_id: "t9", ts_ms: Date.now() - 500 };
+ const lookup = async () => {
+  await openPage("chat", topicPage(), () => topicPage({ entries: [accepted] }));
+  await sidebarIs(true);
+  const link = doc.body.all().find(n => n.className === "chat-suggestion-continued")!;
+  link.click();
+  await settle();
+  return String(calls.filter(c => c.method === "Desk.OpenAgentView").at(-1)!.args[1]);
+ };
+ const arrives = (token: string) => emit("topics:changed", { token, topics: [
+  { topic_id: "t1", title: TOPIC.title, state: "idle", turns: 1, queued: 0, created_unix_ms: 1, last_activity_unix_ms: 1 },
+  { topic_id: "t9", title: "Later", state: "idle", turns: 1, queued: 0, created_unix_ms: 2, last_activity_unix_ms: 2 }],
+  offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 1000 });
+ // Inbox chosen meanwhile.
+ let token = await lookup();
+ inboxRow().click(); await settle();
+ arrives(token); await settle();
+ expect([topicsContent().hidden, inboxRow().getAttribute("aria-current")]).toEqual([true, "true"]);
+ // Another topic chosen meanwhile.
+ page.closeInteraction();
+ token = await lookup();
+ await openRow(TOPIC.title);
+ arrives(token); await settle();
+ expect(topicsContent().all().some(n => n.className === "topic-chat" && n.text().includes("Later"))).toBe(false);
+ expect(topicsContent().all().some(n => n.className === "topic-chat")).toBe(true);
+ // A draft chosen meanwhile.
+ page.closeInteraction();
+ token = await lookup();
+ labelled("New topic").click(); await settle();
+ arrives(token); await settle();
+ expect(topicsContent().all().some(n => n.className === "topic-chat")).toBe(false);
+ expect(topicsContent().all().some(n => n.className.includes("topic-draft"))).toBe(true);
+ // Left alone, the same late result opens the topic.
+ page.closeInteraction();
+ token = await lookup();
+ arrives(token); await settle();
+ expect(topicsContent().all().some(n => n.className === "topic-chat")).toBe(true);
+});
+
+test("when the agent stops offering Topics the page returns to a usable Inbox chat", async () => {
+ const { token } = await openTopic();
+ expect(bodyNode().dataset.topic).toBe("open");
+ emit("topics:changed", { token, topics: [], offered: false, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 1000 });
+ await settle();
+ const chatSurface = bodyNode().all().find(n => n.className === "chat-surface")!;
+ expect([topicsToggle().hidden, topicsContent().hidden, bodyNode().dataset.topic, !!chatSurface.inert, page.shownChat()?.paneID]).toEqual([true, true, undefined, false, "p1"]);
+});
+
+test("the Inbox row shows the board's activity from the moment the page opens", async () => {
+ const board = { machineID: "m1", session: "default", board: { sections: [{ key: "working", label: "working", rows: [{ id: "p1", activity: "Read the report", statusSinceUnixMs: 1 }] }] } };
+ page.interactionBoard(board as never);
+ try {
+  await openPage("topics", topicPage());
+  expect(inboxRow().text()).toContain("Read the report");
+ } finally { page.closeInteraction(); page.interactionBoard(null); }
+});
+
+test("Ctrl+Alt+T takes the Topics button's route: it toggles over Chat and opens Chat with the sidebar from Terminal", async () => {
+ await openPage("chat", topicPage());
+ await sidebarIs(false);
+ foldKeyPress(); await settle();
+ expect([sidebar().dataset.open, bodyNode().dataset.mode]).toEqual(["true", "chat"]);
+ foldKeyPress(); await settle();
+ expect(sidebar().dataset.open).toBe("false");
+ await withoutTerminalDom(async () => {
+  terminalButton().click(); await settle();
+  expect(bodyNode().dataset.mode).toBe("terminal");
+  foldKeyPress(); await settle();
+  expect([sidebar().dataset.open, bodyNode().dataset.mode]).toEqual(["true", "chat"]);
+ });
+ await sidebarIs(false);
+});

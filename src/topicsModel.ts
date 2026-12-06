@@ -47,12 +47,25 @@ export function choiceOf(preference: ChatMode): PageChoice {
  return { mode: preference === "terminal" ? "terminal" : "chat", sidebar: preference === "topics" };
 }
 
+/** The sidebar set to `open` and nothing else asked of the mode: opening it is Chat with the
+ *  sidebar out (from Terminal it brings Chat back); closing it leaves the view as it is. Idempotent. */
+export function withSidebar(choice: PageChoice, open: boolean): PageChoice {
+ return { mode: open ? "chat" : choice.mode, sidebar: open };
+}
+
 /** A press on the page's switch. Topics toggles the sidebar (from Terminal it brings Chat back
  *  with the sidebar open); Chat and Terminal change the view and leave the sidebar as it was, so
  *  the sidebar is there again when Chat comes back. */
 export function picked(choice: PageChoice, pick: ChatMode): PageChoice {
- if (pick === "topics") return { mode: "chat", sidebar: !(choice.mode === "chat" && choice.sidebar) };
+ if (pick === "topics") return withSidebar(choice, !(choice.mode === "chat" && choice.sidebar));
  return { mode: pick, sidebar: choice.sidebar };
+}
+
+/** The page width (px) up to which the sidebar covers the conversation instead of sitting beside
+ *  it (topics.css's `@container agent-detail (max-width: 640px)`). 0, an undrawn page, is wide. */
+export const SIDEBAR_OVERLAY_MAX_WIDTH = 640;
+export function sidebarOverlays(pageWidth: number): boolean {
+ return pageWidth > 0 && pageWidth <= SIDEBAR_OVERLAY_MAX_WIDTH;
 }
 
 /** The choice as this agent can show it (ChatPreference.resolved): the sidebar only where the

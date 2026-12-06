@@ -85,8 +85,10 @@ export interface TopicsHost {
  /** The sidebar asks to open or close (its header's hide button, a topic's or the draft's
   *  "Topics" while it is closed): the page owns whether it is open (the switch's Topics). */
  setSidebar(open: boolean): void;
- /** The open topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
+/** The open topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
  covered(covering: boolean): void;
+ /** The sidebar covers the conversation (a phone) rather than sitting beside it. */
+ overlays(): boolean;
  symbol(name: string, size: number, weight: string): Promise<Element>;
 }
 
@@ -295,10 +297,26 @@ export class TopicsPane {
   if (!this.disposed) for (const chat of this.chats.values()) chat.refreshLiveness();
  }
 
- /** The Inbox row's second line: what the agent does in its own conversation. */
+/** The Inbox row's second line: what the agent does in its own conversation. */
  setInboxPreview(activity: string) {
   if (activity === this.inbox) return;
   this.inbox = activity; this.drawList();
+ }
+
+ /** Topics went away (the agent stopped offering them): no topic or draft covers the Inbox chat. */
+ withdraw() {
+  if (this.disposed) return;
+  this.pendingOpen = null;
+  if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
+  this.selected = null; this.drafting = false;
+  this.content.replaceChildren();
+  this.layout();
+ }
+
+ /** Where the sidebar covers the conversation, choosing a topic or the draft puts the list away
+  *  first, so the conversation and its composer are what the focus goes to. */
+ private dismissOverlay() {
+  if (this.open && this.host.overlays()) this.host.setSidebar(false);
  }
 
  private dropChat(topicID: string) {
@@ -381,7 +399,7 @@ export class TopicsPane {
 
  /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows. It
   *  is a topic among the rest, so the sidebar stays as it is. */
- showInbox() { this.select(null); }
+ showInbox() { this.pendingOpen = null; this.select(null); }
 
  private layout() {
   this.sidebar.dataset.open = String(this.open);
@@ -420,7 +438,7 @@ export class TopicsPane {
   // Choosing a row (or the list, narrow) leaves the draft as it is: its row opens it again.
   const fromDraft = this.drafting;
   this.drafting = false;
-  if (!fromDraft && id === this.selected && (id === null || this.chat)) { this.chat?.focus(); return; }
+ if (!fromDraft && id === this.selected && (id === null || this.chat)) { if (this.chat) this.dismissOverlay(); this.chat?.focus(); return; }
   if (this.chat) {
    this.chat.saveScroll();
    this.chat.setActive(false);
@@ -457,7 +475,7 @@ export class TopicsPane {
   this.layout();
   // Only now is the topic's pane drawn: a hidden element takes no focus and a hidden scroller
   // keeps no offset.
-  if (this.chat) { this.chat.restoreScroll(); this.chat.focus(); }
+ if (this.chat) { this.dismissOverlay(); this.chat.restoreScroll(); this.chat.focus(); }
  }
 
  /** A topic's note in one slot, drawn now when that topic is the one open (and over the list, when
@@ -673,7 +691,7 @@ export class TopicsPane {
   let kept = this.rowNodes.get(id);
   if (!kept) {
    // Opening a row clears the notice over the list, drawn now: an open row's select changes nothing.
-   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.select(id); });
+   const node = button("", "topic-row", () => { this.listNoticeSeq++; this.listNotice = null; this.drawNotice(); this.pendingOpen = null; this.select(id); });
    node.dataset.topic = id;
    node.setAttribute("aria-haspopup", "menu");
    this.pressable(node);
@@ -782,11 +800,13 @@ export class TopicsPane {
    this.draft = draft;
    this.pressable(draft.row);
   }
+  this.pendingOpen = null;
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null;
   this.drafting = true;
   this.content.replaceChildren(this.draft.root);
   this.layout();
+  this.dismissOverlay();
   this.draft.focus();
  }
 
@@ -820,7 +840,7 @@ export class TopicsPane {
     topics: [{ topic_id: id, title: title.trim(), state: "starting", queued: 0, turns: 0, created_unix_ms: now, last_activity_unix_ms: now }, ...this.topics()] };
   }
   // Its row's focus goes to the new topic's row (heir), or the search field where the search leaves it out.
-  if (current) this.select(id); else { this.heir = { node: draft.row, topicID: id }; this.drawList(); }
+  if (current) { this.pendingOpen = null; this.select(id); } else { this.heir = { node: draft.row, topicID: id }; this.drawList(); }
  }
 
  /** Rename… from a row's menu, in the row itself (topics-new D, owner pick 2026-12-02): its title's
