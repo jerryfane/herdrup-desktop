@@ -1,7 +1,7 @@
 // The Topics view's decisions (src/topicsModel.ts), against herdrup #745: TopicsView.swift
 // (sections, pill, search), HerdrKit AgentTopics.swift (ordering) and ChatPreference.swift.
 import { expect, test } from "bun:test";
-import { canFold, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, renameSavable, seededTopics, topicSendDelivery, topicsLayout, topicsShown, resolvedMode, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
+import { choiceOf, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, inboxSelected, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, picked, renameSavable, seededTopics, topicSendDelivery, topicsShown, resolvedChoice, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
 
 const topic = (id: string, over: Partial<TopicInfo> = {}): TopicInfo => ({
  topic_id: id, title: id, state: "idle", turns: 1, queued: 0, created_unix_ms: 0, last_activity_unix_ms: 0, ...over,
@@ -44,14 +44,6 @@ test("the status reads the state, with what waits; the activity indicator while 
  expect([statusText(topic("a", { state: "unknown" })), statusDot(topic("a", { state: "unknown" }))]).toEqual([null, null]);
 });
 
-test("wide, the column folds away only beside an open topic; narrow, the list or the topic", () => {
- expect(topicsLayout(true, false, true)).toEqual({ list: true, chat: true });
- expect(topicsLayout(true, true, true)).toEqual({ list: false, chat: true });
- expect(topicsLayout(true, true, false)).toEqual({ list: true, chat: true });
- expect(topicsLayout(false, true, false)).toEqual({ list: true, chat: false });
- expect(topicsLayout(false, false, true)).toEqual({ list: false, chat: true });
-});
-
 test("⌥⌘T (Ctrl+Alt+T off the Mac) folds the column, by key position, not by the letter Option types", () => {
  const key = (over: Partial<KeyboardEvent>) => ({ metaKey: false, ctrlKey: false, altKey: true, shiftKey: false, code: "KeyT", ...over });
  expect(isFoldShortcut(key({ metaKey: true }))).toBe(true);
@@ -61,13 +53,6 @@ test("⌥⌘T (Ctrl+Alt+T off the Mac) folds the column, by key position, not by
  expect(isFoldShortcut(key({ altKey: true }))).toBe(false);
  expect(isFoldShortcut(key({ metaKey: true, code: "KeyY" }))).toBe(false);
  expect([foldShortcutLabel(true), foldShortcutLabel(false)]).toEqual(["⌥⌘T", "Ctrl+Alt+T"]);
-});
-
-test("only a wide page with a topic open has a column to fold: button and shortcut alike (#344)", () => {
- expect(canFold(true, true)).toBe(true);
- expect(canFold(true, false)).toBe(false);
- expect(canFold(false, true)).toBe(false);
- expect(canFold(false, false)).toBe(false);
 });
 
 test("the fold key toggles once per press, swallows its auto-repeat, and passes through where nothing folds", () => {
@@ -89,12 +74,33 @@ test("search matches the title or the newest step, ignoring case; a blank query 
  expect(topicTitle(topic("x", { title: "  " }))).toBe("Untitled topic");
 });
 
-test("Topics opens only where the agent has topics; otherwise Chat, or the terminal without Chat", () => {
- expect(resolvedMode("topics", true, true)).toBe("topics");
- expect(resolvedMode("topics", true, false)).toBe("chat");
- expect(resolvedMode("topics", false, false)).toBe("terminal");
- expect(resolvedMode("chat", false, true)).toBe("terminal");
- expect(resolvedMode("terminal", true, true)).toBe("terminal");
+test("Topics opens as a sidebar over Chat only where the agent has topics; otherwise Chat, or the terminal without Chat", () => {
+ expect(resolvedChoice(choiceOf("topics"), true, true)).toEqual({ mode: "chat", sidebar: true });
+ expect(resolvedChoice(choiceOf("topics"), true, false)).toEqual({ mode: "chat", sidebar: false });
+ expect(resolvedChoice(choiceOf("topics"), false, false)).toEqual({ mode: "terminal", sidebar: false });
+ expect(resolvedChoice(choiceOf("chat"), false, true)).toEqual({ mode: "terminal", sidebar: false });
+ expect(resolvedChoice(choiceOf("terminal"), true, true)).toEqual({ mode: "terminal", sidebar: false });
+});
+
+test("the Topics press toggles the sidebar over Chat; Chat and Terminal leave it as it was", () => {
+ const closed = choiceOf("chat");
+ const open = picked(closed, "topics");
+ expect(open).toEqual({ mode: "chat", sidebar: true });
+ expect(picked(open, "topics")).toEqual({ mode: "chat", sidebar: false });
+ expect(picked(open, "chat")).toEqual(open);
+ // Terminal keeps the choice; coming back to Chat shows the sidebar again, and Topics from the
+ // terminal opens it over Chat rather than closing anything.
+ const away = picked(open, "terminal");
+ expect(resolvedChoice(away, true, true)).toEqual({ mode: "terminal", sidebar: false });
+ expect(picked(away, "chat")).toEqual(open);
+ expect(picked(away, "topics")).toEqual(open);
+ expect(picked(picked(closed, "terminal"), "topics")).toEqual(open);
+});
+
+test("the Inbox row is selected whenever no topic and no draft is open, so opening the sidebar starts on the Inbox", () => {
+ expect(inboxSelected(null, false)).toBe(true);
+ expect(inboxSelected("t1", false)).toBe(false);
+ expect(inboxSelected(null, true)).toBe(false);
 });
 
 test("refusals in the app's words; only a queued send leaves a note", () => {

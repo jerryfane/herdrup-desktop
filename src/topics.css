@@ -1,40 +1,37 @@
-/* The Topics view (herdrup #745 TopicsView.swift), drawn as the owner picked on 2026-11-24
-   (ui-compare-20261124/OWNER-PICKS.md, items 11-15): Apple clean, one quiet list with dim section
-   labels, two-line rows whose status leads with the activity indicator or a grey idle dot, a plain
-   search field with its glyph, and every button a capsule (Before's buttons). The column folds
-   fully away (⌥⌘T). */
-.topics-surface { position: absolute; inset: 0; z-index: 3; box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); display: flex; background: var(--color-ground-machine); color: var(--color-text); }
-.topics-surface[hidden] { display: none; }
-.interaction-body[data-mode="topics"] > :is(.chat-composer, .composer-lines, .terminal-key-row, .guest-question-banner, .interaction-status) { display: none; }
-.topics-column { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.topics-side { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.topics-column[hidden], .topics-side[hidden] { display: none; }
-/* Apple clean's 299 px column (owner picks 2026-11-24, item 11) widened to 320: the capsules
-   (Before's buttons) need the room beside the fold and the heading. Smoothly folds/unfolds on wide layout. */
-.topics-surface[data-layout="wide"] > .topics-column { flex: none; width: 320px; overflow: hidden; transition: width var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease); }
-.topics-surface[data-layout="wide"] > .topics-column[data-folded="true"] { width: 0; opacity: 0; pointer-events: none; }
-/* The list and the chat meet at a 1px rule; folded, the rule goes with the column. */
-.topics-rule { flex: none; width: 1px; background: var(--color-hairline-quiet); }
-.topics-surface[data-layout="wide"] > .topics-rule { transition: width var(--motion-sidebar-duration) var(--motion-sidebar-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease); }
-.topics-surface[data-layout="wide"] > .topics-column[data-folded="true"] + .topics-rule { width: 0; opacity: 0; }
-.topics-surface[data-layout="narrow"] > .topics-rule, .topics-column[hidden] + .topics-rule { display: none; }
+/* The Topics sidebar (herdrup #745 TopicsView.swift, owner request 2026-12-06): a 320 px list that
+   slides in from the left over the agent's chat, which stays on the right and usable; the Inbox
+   is its first row. Rows keep the owner's 2026-11-24 picks (Apple clean: one quiet list with dim
+   section labels, two-line rows, a plain search field). Neutral ground, a 1px hairline edge. */
+.topics-sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; box-sizing: border-box; width: 320px; max-width: 100%; padding-top: var(--pane-header-inset, 56px); display: flex; flex-direction: column; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); border-right: var(--size-hairline) solid var(--color-hairline-quiet); transform: translateX(-100%); visibility: hidden; transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
+.topics-sidebar[data-open="true"] { transform: none; visibility: visible; transition-delay: 0s; }
+/* The chat makes room as the sidebar slides in (one motion, the same curve). A narrow page has no
+   room to spare: there the sidebar covers the chat's left edge instead. */
+.interaction-body { transition: margin-left var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
+.interaction-body[data-sidebar="open"] { margin-left: 320px; }
+@container agent-detail (max-width: 640px) {
+  .interaction-body[data-sidebar="open"] { margin-left: 0; }
+}
+/* Reduced motion: no slide, the sidebar fades and the chat snaps. */
+@media (prefers-reduced-motion: reduce) {
+  .topics-sidebar { transform: none; opacity: 0; transition: opacity 120ms ease-out, visibility 0s linear 120ms; }
+  .topics-sidebar[data-open="true"] { opacity: 1; transition-delay: 0s; }
+  .interaction-body { transition: none; }
+}
+.holds-still .topics-sidebar, .holds-still .interaction-body { transition: none; }
+/* A topic's (or the draft's) conversation covers the Inbox chat in the body, its composer inside. */
+.topics-content { position: absolute; inset: 0; z-index: 3; box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); display: flex; min-width: 0; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); }
+.topics-content[hidden] { display: none; }
+.interaction-body[data-topic="open"] > :is(.chat-composer, .composer-lines, .terminal-key-row, .guest-question-banner, .interaction-status) { display: none; }
 
-/* The bar: [fold] Topics (i) … Organise  New topic, 50 px. The heading never shrinks under its
-   content, so About's box and the capsules never overlap; when the capsules don't fit beside it (a
-   busy Organise in the 320 px column), they wrap to a line of their own, at the trailing edge. */
-.topics-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; flex: none; min-height: 50px; box-sizing: border-box; padding: 9px 10px 9px 8px; }
-.topics-surface[data-layout="narrow"] .topics-head { padding-left: 16px; }
-.agent-detail .topics-fold { display: grid; place-items: center; flex: none; width: 32px; height: 32px; margin-right: -6px; padding: 0; border: 0; background: none; color: var(--color-text-dim); }
-.agent-detail .topics-fold:hover { color: var(--color-text); background: var(--color-surface); }
-.agent-detail .topics-fold[hidden] { display: none; }
-.topics-heading { display: flex; align-items: center; gap: 4px; flex: 1 0 auto; }
-.topics-heading > strong { font: 600 17px var(--font-app); letter-spacing: -0.02em; }
-/* The "i": 15 px info.circle in the faint ink, centred in a 24 px button: its hit area is its own
-   box, never reaching into Organise beside the heading. */
-.agent-detail .topics-about-button { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--color-text-faint); cursor: pointer; }
-.agent-detail .topics-about-button:hover, .agent-detail .topics-about-button[aria-expanded="true"] { color: var(--color-text); }
+/* The header: the title at the left, then ONE glass capsule of icon buttons, the agent sidebar's
+   own (bars.ts barCapsule, style.css .capsule, buttons.css .capsule > button.icon-button). */
+.topics-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; min-height: 50px; box-sizing: border-box; padding: 9px 12px 9px 16px; }
+.topics-title { font: 600 17px var(--font-app); letter-spacing: -0.02em; }
+.topics-head .capsule { flex: none; height: var(--size-top-bar-row, 32px); }
+.topics-organise-glyph { display: grid; place-items: center; }
+.topics-organise-glyph svg { display: block; }
+.topics-head .ring-spinner { --ring-size: 12px; }
 .topics-about-glyph { display: block; width: 15px; height: 15px; background: currentColor; mask: var(--about-icon) center/contain no-repeat; }
-.agent-detail :is(.topics-new, .topics-organise) { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
 .topics-search-field { box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex: none; height: 30px; margin: 0 16px 8px; padding: 0 9px; border: var(--size-hairline) solid transparent; border-radius: 9px; background: var(--color-surface); color: var(--color-text-faint); transition: border-color var(--motion-quick-duration) var(--motion-quick-ease), box-shadow var(--motion-quick-duration) var(--motion-quick-ease); }
 /* A text field: its edge steps to the brand while focused (components/forms.css), no ring. */
 .topics-search-field:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
@@ -52,7 +49,7 @@
 .agent-detail :is(.topics-inbox, .topic-row) { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--color-text); text-align: left; font: inherit; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .agent-detail :is(.topics-inbox, .topic-row) + .topic-row::before { content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 1px; background: var(--color-hairline-quiet); }
 .agent-detail .topic-row:is([aria-current="true"], :hover)::before, .agent-detail :is(.topics-inbox, .topic-row):is([aria-current="true"], :hover) + .topic-row::before { display: none; }
-.agent-detail .topic-row[aria-current="true"], .agent-detail :is(.topics-inbox, .topic-row):hover { background: var(--color-surface-raised); }
+.agent-detail :is(.topics-inbox, .topic-row)[aria-current="true"], .agent-detail :is(.topics-inbox, .topic-row):hover { background: var(--color-surface-raised); }
 .topics-row-lines { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .topic-row-title { font: 600 15px/20px var(--font-app); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topic-row-line { display: flex; align-items: center; width: 100%; min-width: 0; color: var(--color-text-dim); font: 400 13px/18px var(--font-app); }
@@ -67,7 +64,6 @@
    status dot (size.statusDot) while idle. */
 .topic-status { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--color-text-dim); font: 400 13px var(--font-app); white-space: nowrap; }
 .topic-status-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
-.topics-placeholder { margin: auto; padding: 24px; max-width: 320px; color: var(--color-text-dim); font: 400 14px var(--font-app); text-align: center; }
 
 /* Its own conversation column (conversationColumn.ts): the Inbox's edge handles and readout, laid
    over the transcript and composer under the 48 px header. */
@@ -103,13 +99,9 @@
 .topic-composer-slot > .composer-lines[hidden] { display: none; }
 .topic-chat[data-closed="true"] .topic-composer-slot > .chat-composer { opacity: 0.45; }
 
-dialog.subagent-sheet.topics-sheet { height: auto; max-height: calc(100vh - 32px); }
-
 /* New topic drafted in the pane and Rename in the row (topics-new D "Draft in the pane", owner pick
    2026-12-02): no sheet. Tokens only (herdrup design/STYLE.md). */
 .topics-key-hint { margin-right: auto; color: var(--color-text-dim); font: var(--text-pill-detail-weight) var(--text-pill-detail-size) var(--font-app); white-space: nowrap; }
-/* A narrow page is a phone's: no keyboard to name a shortcut for. */
-.topics-surface[data-layout="narrow"] .topics-key-hint { display: none; }
 .topic-draft { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .topic-draft-head {
   display: flex;
@@ -182,11 +174,7 @@ dialog.subagent-sheet.topics-sheet { height: auto; max-height: calc(100vh - 32px
 .agent-detail .topic-rename input.topic-rename-field:focus { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .agent-detail .topic-rename button { flex: none; height: var(--size-control); }
 
-/* About topics: neutral surfaces and a hairline only; the same text as a sheet or a popover. */
-.topics-sheet.topics-about > header { justify-content: center; }
-.topics-sheet.topics-about > header button { position: absolute; }
-/* The sheet is as tall as the text (iPhone's medium detent), the body scrolling past the window. */
-dialog.subagent-sheet.topics-about { height: fit-content; }
+/* About topics: neutral surfaces and a hairline only; a popover pointing at the header's "i". */
 .topics-about-body { display: flex; flex-direction: column; gap: 14px; min-height: 0; padding: 0 20px 20px; overflow: auto; }
 .topics-about-body h3 { margin: 0 0 3px; color: var(--color-text); font: 600 14px var(--font-app); }
 .topics-about-body p { margin: 0; color: var(--color-text-dim); font: 400 14px/1.4 var(--font-app); }
@@ -203,9 +191,6 @@ dialog.topics-about:focus { outline: none; }
    bar, proposals ticked in the list itself, and under it the Apple-clean quiet bar (55 px, a
    hairline on top) with Not now and Create N topics as Before's capsules (owner picks 2026-11-24,
    item 13: "Apple clean dimensions, curved like Before"). */
-.agent-detail .topics-organise[hidden] { display: none; }
-.agent-detail .topics-organise:disabled { color: var(--color-text-dim); }
-.topics-organise .ring-spinner { --ring-size: 10px; }
 .agent-detail .topics-proposal { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px; border: 0; border-radius: 9px; background: none; color: var(--color-text); text-align: left; font: inherit; transition: background-color var(--motion-quick-duration) var(--motion-quick-ease); }
 .agent-detail .topics-proposal:hover { background: var(--color-surface-raised); }
 .agent-detail .topics-proposal[aria-checked="false"] .topic-row-title { color: var(--color-text-dim); }
@@ -218,15 +203,11 @@ dialog.topics-about:focus { outline: none; }
 .agent-detail .topics-proposals-bar > button { min-height: 30px; padding: 0 14px; font-size: 13px; }
 .topics-proposal-glyph { display: block; width: 20px; height: 20px; background: currentColor; mask: var(--tick-icon) center/contain no-repeat; }
 @media (prefers-reduced-motion: reduce) {
-  .topics-surface[data-layout="wide"] > .topics-column,
-  .topics-surface[data-layout="wide"] > .topics-rule,
   .topics-search-field,
   .agent-detail :is(.topics-inbox, .topic-row, .topics-proposal) { transition: none; }
   .topics-proposals-bar { transform: none; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
   dialog.topics-about-popover[open] { animation: motion-fade 120ms ease-out both; }
 }
-.holds-still .topics-surface[data-layout="wide"] > .topics-column,
-.holds-still .topics-surface[data-layout="wide"] > .topics-rule,
 .holds-still .topics-search-field,
 .holds-still .agent-detail :is(.topics-inbox, .topic-row, .topics-proposal),
 .holds-still .topics-proposals-bar,

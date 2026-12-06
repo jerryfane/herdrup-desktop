@@ -66,6 +66,8 @@
 .agent-detail .chat-terminal-switch button { position: relative; z-index: 1; height: 100%; padding: 0 16px; border: 0; border-radius: 999px; font: 600 13.5px var(--font-app); color: var(--color-text-dim); background: none; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
 .agent-detail .chat-terminal-switch button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-on-accent) 12%, transparent); color: var(--color-text); text-decoration: none; }
 .agent-detail .chat-terminal-switch[data-thumb="ready"] button[aria-pressed="true"] { background: transparent; }
+/* Topics is a toggle beside the Chat | Terminal choice, not a position of it: pressed, its own pill. */
+.agent-detail .chat-terminal-switch[data-thumb="ready"] button.mode-topics[aria-pressed="true"] { background: color-mix(in srgb, var(--color-on-accent) 12%, transparent); }
 @container agent-detail (max-width: 680px) {
   .interaction-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: var(--space-stack-medium); }
   .interaction-toolbar > .pane-back { grid-column: 1; grid-row: 1; }

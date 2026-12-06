@@ -1,6 +1,6 @@
 // App/ChatPreference.swift: the stored default is separate from a manual
 // per-agent choice, which lives only for this app session. Topics opens only
-// where the agent offers topics (topicsModel.ts resolvedMode); elsewhere a
+// where the agent offers topics (topicsModel.ts resolvedChoice); elsewhere a
 // Topics default opens Chat, so agents without topics look as before.
 export type ChatMode = "topics" | "chat" | "terminal";
 export function chatModeOf(value: string | null): ChatMode {

@@ -37,7 +37,7 @@ import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, 
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
-import { chatAvailableFor, chatHarness, foldKey, nextTopicsOffer, ompHarness, resolvedMode, sendNote, topicsShown, type TopicsOffer } from "./topicsModel";
+import { chatAvailableFor, chatHarness, choiceOf, foldKey, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
@@ -152,7 +152,7 @@ function attachmentBundle(files: PromptFile[]): HTMLElement {
 }
 let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
-const modeChoices = new Map<string, ChatMode>();
+const modeChoices = new Map<string, PageChoice>();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -206,11 +206,10 @@ events.stateChanged.on(state => {
    current.changeTextSize("terminal", event.key === "0" ? "reset" : event.key === "-" ? -1 : 1);
    return;
   }
-  // ⌥⌘T (Ctrl+Alt+T off the Mac) folds or unfolds the topics column where there is one to fold;
-  // the key held down folds once.
-  const topics = current.mode === "topics" ? current.topics : null;
-  const fold = topics ? foldKey(event, topics.foldable()) : null;
-  if (topics && fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") topics.toggleColumn(); }
+  // ⌥⌘T (Ctrl+Alt+T off the Mac) is the Topics toggle: the sidebar slides in or out of Chat; the
+  // key held down toggles once.
+  const fold = foldKey(event, current.mode === "chat" && current.topicsAvailable());
+  if (fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") void current.chooseMode("topics"); }
   if (event.key === "Escape" && current.findOpen) { event.preventDefault(); event.stopPropagation(); current.toggleFind(false); }
  }, true);
 }
@@ -220,7 +219,7 @@ export function interactionShowing(): boolean { return current !== null && !root
 /** ⌘F (Ctrl+F off the Mac) routed here by the shell (main.ts): opens Chat/Terminal Find when
  *  shown and not on Topics (Topics has no header Find bar). */
 export function openInteractionFind(): boolean {
- if (!current || root.hidden || current.mode === "topics") return false;
+ if (!current || root.hidden || current.topicOpen) return false;
  current.toggleFind(true);
  return true;
 }
@@ -355,10 +354,15 @@ class Detail {
  readonly token = crypto.randomUUID();
  view: AgentView | null = null;
  disposed = false;
- mode: ChatMode = "terminal";
- /** The switch position asked for (modeChoices, else the Settings default); `mode` is what it
-  *  resolves to on this agent (topicsModel.ts resolvedMode). */
- asked: ChatMode = "terminal";
+ mode: PageChoice["mode"] = "terminal";
+ /** Topics' sidebar is out over the page's left edge (a Chat-only extra: Terminal has none). */
+ sidebar = false;
+ /** A topic's (or the draft's) conversation covers the Inbox chat: the chat's own composer,
+  *  Find and note lines give way to the topic's. */
+ topicOpen = false;
+ /** The switch position asked for (modeChoices, else the Settings default); `mode` and `sidebar`
+  *  are what it resolves to on this agent (topicsModel.ts resolvedChoice). */
+ asked: PageChoice = { mode: "terminal", sidebar: false };
  chatAvailable = false;
  /** The chat has the owner's up arrow (acceptChat). */
  jumpMine = false;
@@ -492,7 +496,7 @@ class Detail {
  terminalOpened = false;
  terminalStartup: Promise<void> | null = null;
  terminalReconnect: Promise<void> | null = null;
- topicsButton = button("Topics", () => { void this.chooseMode("topics"); });
+ topicsButton = Object.assign(button("Topics", () => { void this.chooseMode("topics"); }), { className: "mode-topics" });
  chatButton = button("Chat", () => { void this.chooseMode("chat"); });
  terminalButton = button("Terminal", () => { void this.chooseMode("terminal"); });
  terminal: Terminal | null = null;
@@ -695,7 +699,7 @@ class Detail {
   if (!stored && !this.disposed) this.composerNote("Draft is kept in this window only: local storage is unavailable.");
  }
  /** The topic the composer writes to now: the open topic while Topics shows it. */
- private sendsToTopic(): TopicComposer | null { return this.mode === "topics" ? this.topicComposer : null; }
+ private sendsToTopic(): TopicComposer | null { return this.topicOpen ? this.topicComposer : null; }
  /** What the composer has to say (a send's, a file's, the draft's): under the open topic it
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
@@ -1119,7 +1123,7 @@ class Detail {
   bar.append(back, this.titleBlock, this.findBar, modes, capsule);
   if (this.disposed) return;
   // The floating header sits above the body; the note sits above the key row and composer.
-  root.replaceChildren(bar, this.body);
+  root.replaceChildren(bar, this.body, ...(this.topics ? [this.topics.sidebar] : []));
   this.observeToolbar(bar, modes);
   this.body.append(this.status);
   try {
@@ -1320,7 +1324,7 @@ class Detail {
   if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || !!this.renderWorking() !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
  }
  toggleFind(open = !this.findOpen) {
-  if (open && this.mode === "topics") return;
+  if (open && this.topicOpen) return;
   // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2).
   if (open !== this.findOpen) { this.findGeneration++; if (open) this.promptSeek.cancel(); }
   this.findOpen = open;
@@ -1463,6 +1467,7 @@ class Detail {
   return this.promptSeek.seek({
    prepare: async () => {
     if (this.mode !== "chat") await this.chooseMode("chat");
+    this.topics?.showInbox();
     if (this.findOpen) this.toggleFind(false);
     generation = this.generation;
    },
@@ -1748,7 +1753,7 @@ class Detail {
  textSurface(): TextSurface { return this.mode === "terminal" ? "terminal" : "chat"; }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
  topicsAvailable(): boolean { return topicsShown(this.topicsCapable, this.topicsOffer, !!this.view?.topicSessions?.length); }
- resolvedMode(): ChatMode { return resolvedMode(this.asked, this.chatAvailable, this.topicsAvailable()); }
+ resolvedChoice(): PageChoice { return resolvedChoice(this.asked, this.chatAvailable, this.topicsAvailable()); }
  mountTopics(view: AgentView) {
   const pane = new TopicsPane({
    token: this.token, guest: view.guest, guestSelf: view.guestSelf ?? "", agentName: view.name,
@@ -1761,14 +1766,31 @@ class Detail {
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
    renderOutgoing: message => this.renderOutgoing(message),
-   openInbox: () => { void this.chooseMode("chat"); },
+   // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
+   setSidebar: open => { if (open !== this.sidebar) void this.chooseMode("topics"); },
+   covered: covering => this.topicCovers(covering),
    // The page's one composer, lent to the open topic (null: it closed): placed and sent there.
    composer: target => { this.topicComposer = target; this.placeComposer(); },
    symbol: (name, size, weight) => symbol(name, size, weight),
   });
-  pane.root.hidden = true;
-  pane.setInboxPreview(boardActivity(lastBoard, this.target.paneID));
-  this.topics = pane; this.body.append(pane.root);
+ this.topics = pane; this.body.append(pane.content);
+ this.body.parentElement?.append(pane.sidebar);
+}
+/** A topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
+private topicCovers(covering: boolean) {
+ if (this.topicOpen === covering) return;
+ this.topicOpen = covering;
+ if (covering) this.body.dataset.topic = "open"; else delete this.body.dataset.topic;
+ if (covering && this.findOpen) this.toggleFind(false);
+ if (this.findToggle) this.findToggle.hidden = covering;
+ this.chatSurface.inert = covering;
+ if (covering) this.chatSurface.setAttribute("aria-hidden", "true"); else this.chatSurface.removeAttribute("aria-hidden");
+ this.placeComposer();
+ this.syncInboxFollow();
+}
+/** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
+private syncInboxFollow() {
+ if (this.topics) void Desk.topicsFollowInbox(this.token, this.mode === "chat" && !this.topicOpen).catch(() => undefined);
  }
  /** The agent's topics changed (Go's TopicsChanged): the list, and whether the page offers them;
   *  an agent that stops offering them goes back to Chat (#745 onChange(of: showsTopics)). */
@@ -1786,7 +1808,8 @@ class Detail {
   this.topicsButton.hidden = !this.topicsAvailable();
   this.syncToolbarInset();
   this.positionModeThumb(true);
-  if (offered !== this.topicsAvailable() && this.resolvedMode() !== this.mode) void this.switchMode(this.resolvedMode());
+ const resolved = this.resolvedChoice();
+ if (offered !== this.topicsAvailable() && (resolved.mode !== this.mode || resolved.sidebar !== this.sidebar)) void this.switchMode(resolved);
  }
  /** Height of the floating glass header so chat jumps land below it (0 in headless fake-DOM tests). */
  private floatingHeaderHeight(): number {
@@ -1812,7 +1835,7 @@ class Detail {
   const modes = this.modeSwitch;
   if (!modes || modes.hidden) return;
   if (this.modeThumb.parentElement !== modes) modes.prepend(this.modeThumb);
-  const active = [this.topicsButton, this.chatButton, this.terminalButton].find(
+ const active = [this.chatButton, this.terminalButton].find(
    b => b.getAttribute("aria-pressed") === "true" && !b.hidden && b.parentElement === modes,
   );
   if (!active) { delete modes.dataset.thumb; return; }
@@ -1828,30 +1851,28 @@ class Detail {
   if (snap) { void this.modeThumb.offsetWidth; this.modeThumb.style.transition = ""; }
   modes.dataset.thumb = "ready";
  }
- async chooseMode(mode: ChatMode) {
-  modeChoices.set(JSON.stringify(this.target), mode);
-  this.asked = mode;
-  await this.switchMode(this.resolvedMode());
- }
- async switchMode(mode: ChatMode) {
+async chooseMode(pick: ChatMode) {
+ this.asked = picked(this.asked, pick);
+ modeChoices.set(JSON.stringify(this.target), this.asked);
+ await this.switchMode(this.resolvedChoice());
+}
+async switchMode(choice: PageChoice) {
+ const { mode, sidebar } = choice;
   const generation = this.generation;
   const wasMounted = this.mounted;
   const prevMode = this.mode;
   this.prediction?.reset();
   if (mode !== "chat") this.promptSeek.cancel();
-  this.mode = mode; this.chatError = ""; this.setStatus("");
+ this.mode = mode; this.sidebar = sidebar;
+ if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
   if (this === current) shownChatListener();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
-  // The Topics list has its own search (#745: no Find over Topics).
-  if (mode === "topics" && this.findOpen) this.toggleFind(false);
-  if (this.findToggle) this.findToggle.hidden = mode === "topics";
-  this.topicsButton.setAttribute("aria-pressed", String(mode === "topics"));
-  if (this.topics) {
-   this.topics.root.hidden = mode !== "topics"; this.topics.show(mode === "topics");
-   // iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides).
-   void Desk.topicsFollowInbox(this.token, mode === "chat").catch(() => undefined);
-  }
+ // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
+ this.topicsButton.setAttribute("aria-pressed", String(sidebar));
+ this.body.dataset.sidebar = sidebar ? "open" : "closed";
+ this.topics?.place(mode === "chat", sidebar);
+ this.syncInboxFollow();
   this.body.dataset.mode = mode;
   this.updateGuestQuestion();
   this.setCtrl(false);
@@ -1865,7 +1886,7 @@ class Detail {
   this.terminalSurface.setAttribute("aria-hidden", String(mode !== "terminal"));
   this.terminalSurface.classList.toggle("covered", mode !== "terminal");
   if (wasMounted && prevMode !== mode && motionMode() !== "still") {
-   const surface = mode === "topics" ? this.topics?.root : mode === "chat" ? this.chatSurface : this.terminalSurface;
+   const surface = mode === "chat" ? this.chatSurface : this.terminalSurface;
    surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
   }
   clearTimeout(this.refreshTimer);
@@ -1877,12 +1898,13 @@ class Detail {
   } else if (mode === "chat") {
    // A chat restored from memory while Terminal showed (openChat draws only in Chat) draws now,
    // at its tail, rather than after the read (review of #212). Retained rows also redraw in place
-   // so liveness changes that arrived while hidden (e.g. Stopped while on Topics) apply immediately.
-   if (this.chat) this.drawChat(!this.transcript.querySelector("[data-id]"));
-   else this.showChatLoading();
-   void this.refreshChat(generation);
-  } else if (mode === "topics") {
-   // Topics draws from Go's list (TopicsChanged); nothing to read here.
+   // so liveness changes that arrived while hidden (e.g. Stopped while in Terminal) apply immediately.
+   // Opening or closing the Topics sidebar leaves the chat as it is.
+   if (prevMode !== "chat") {
+    if (this.chat) this.drawChat(!this.transcript.querySelector("[data-id]"));
+    else this.showChatLoading();
+    void this.refreshChat(generation);
+   }
   } else if (!this.terminalOpened) {
    await this.ensureTerminal(generation);
   } else {
@@ -2278,7 +2300,7 @@ class Detail {
  refresh() {
   if (this.chatUnknown) void this.recheckChat();
   else if (this.mode === "terminal") void this.reconnectTerminal();
-  else if (this.mode === "topics") this.topics?.refresh();
+  else if (this.topicOpen) this.topics?.refresh();
   else { this.setPaging(this.oldestCursor, true); void this.refreshChat(this.generation, this.answerProblem); }
  }
  /** Refresh over a failed Chat check asks again; the first answer to land is taken. A page that
@@ -2311,13 +2333,13 @@ class Detail {
    this.guestChat = chatAvailable;
    modes.replaceChildren(this.modeThumb, ...(chatAvailable ? (ompHarness(view.harness) ? [this.topicsButton, this.chatButton] : [this.chatButton]) : []), this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
   }
-  this.asked = chatAvailable ? (modeChoices.get(JSON.stringify(this.target)) ?? defaultChatMode()) : "terminal";
+  this.asked = chatAvailable ? (modeChoices.get(JSON.stringify(this.target)) ?? choiceOf(defaultChatMode())) : { mode: "terminal", sidebar: false };
   this.topicsButton.hidden = !this.topicsAvailable();
-  await this.switchMode(this.resolvedMode());
+  await this.switchMode(this.resolvedChoice());
   this.syncToolbarInset();
   this.positionModeThumb(true);
   // Ask the agent once whether it has topics (#745 .task): the answer may add the Topics button.
-  if (this.topicsCapable && this.mode !== "topics") void Desk.topicsRefresh(this.token).catch(() => undefined);
+  if (this.topicsCapable) void Desk.topicsRefresh(this.token).catch(() => undefined);
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
  // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
@@ -2695,7 +2717,7 @@ class Detail {
  }
  /** Opens a topic by id in the Topics view (a suggestion's Start, its "Continued in topic"). */
  async openTopic(topicID: string) {
-  await this.chooseMode("topics");
+  if (!this.sidebar) await this.chooseMode("topics");
   this.topics?.openTopic(topicID);
  }
  /** Draws the chat's window. `notify`: tell prompt history when the draw adds a reply row

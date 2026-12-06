@@ -11,7 +11,7 @@ import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
 import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptPage, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
-import { activityMs, canFold, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, listedTopics, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicsLayout, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
+import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
 import { appleSymbols } from "./platform";
 import { showAnchoredDialog } from "./anchoredDialog";
@@ -23,9 +23,8 @@ import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
+import { barButton, barCapsule } from "./bars";
 
-/** iPad's regular width: the list beside the open topic's chat at this page width and above. */
-export const TOPICS_WIDE_PX = 760;
 const TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
 const TOPIC_TRANSCRIPT_UNSUPPORTED = "This server can't show a topic's conversation.";
 const TOPIC_GONE = "This topic's conversation can't be found.";
@@ -83,8 +82,11 @@ export interface TopicsHost {
  /** Lends the page's one composer (the Inbox's: files, dictation, saved prompts, its grow handle,
   *  its drafts and sends) to the open topic, or takes it back (null). */
  composer(topic: TopicComposer | null): void;
- /** Opens the agent's own conversation: the page's Chat view. */
- openInbox(): void;
+ /** The sidebar asks to open or close (its header's hide button, a topic's or the draft's
+  *  "Topics" while it is closed): the page owns whether it is open (the switch's Topics). */
+ setSidebar(open: boolean): void;
+ /** The open topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
+ covered(covering: boolean): void;
  symbol(name: string, size: number, weight: string): Promise<Element>;
 }
 
@@ -138,20 +140,23 @@ function rowView(topic: TopicInfo, current: boolean, now: Date): RowView {
  *  as its last button lifts: that ends the gesture, whichever button began it. */
 interface RowGesture { button: number; row: HTMLElement }
 
-/** The column's fold (⌥⌘T), kept as the sidebar keeps its own (sidebar.ts sidebarMinimized). */
-const FOLDED_KEY = "topicsColumnFolded";
-function storedFold(): boolean {
- try { return localStorage.getItem(FOLDED_KEY) === "true"; } catch { return false; }
-}
-/** The fold's shortcut as the header shows it beside the "Topics" button. */
+/** The sidebar's shortcut as the hide button's tooltip and a topic's "Topics" button show it. */
 const FOLD_HINT = foldShortcutLabel(navigator.platform.startsWith("Mac"));
+
+/** Organise's glyph: a sparkle, drawn here as the page's ••• is (no SF Symbol stand-in off the Mac). */
+function organiseGlyph(): HTMLElement {
+ const glyph = el("span", "topics-organise-glyph"); glyph.setAttribute("aria-hidden", "true");
+ glyph.innerHTML = '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><g fill="currentColor"><path d="M8 3.5C8.6 7.6 9.4 9.4 13.5 11C9.4 12.6 8.6 14.4 8 18.5C7.4 14.4 6.6 12.6 2.5 11C6.6 9.4 7.4 7.6 8 3.5Z"/><path d="M16 1C16.3 3.1 16.9 3.7 19 4C16.9 4.3 16.3 4.9 16 7C15.7 4.9 15.1 4.3 13 4C15.1 3.7 15.7 3.1 16 1Z"/></g></svg>';
+ return glyph;
+}
 /** Start's shortcut as the draft's composer names it (Ctrl+Return off the Mac). */
 const START_KEY = navigator.platform.startsWith("Mac") ? "⌘↩" : "Ctrl+↩";
 
 export class TopicsPane {
- readonly root = el("div", "topics-surface");
- private readonly column = el("div", "topics-column");
- private readonly side = el("div", "topics-side");
+ /** The topics list, which slides in over the page's left edge (the page's body makes room). */
+ readonly sidebar = el("aside", "topics-sidebar");
+ /** The open topic's (or the draft's) conversation, over the Inbox chat in the page's body. */
+ readonly content = el("div", "topics-content");
  private readonly problem = el("p", "topics-problem");
  private readonly rows = el("div", "topics-list");
  private readonly searchInput = el("input", "topics-search");
@@ -176,15 +181,18 @@ export class TopicsPane {
   *  lifecycle note, so an older one that comes back later changes nothing. */
  private readonly lifecycleSeq = new Map<string, number>();
  private inbox = "";
- private wide = false;
+ /** The page shows Chat (not Terminal): a topic's conversation reads and writes only then. */
  private shown = false;
+ /** The sidebar is open (the page's choice). */
+ private open = false;
+ /** Go follows the list: while the sidebar is open or a topic's conversation shows. */
+ private following = false;
+ /** The topic's (or the draft's) conversation covers the Inbox chat (host.covered). */
+ private covering = false;
  private disposed = false;
- /** The column folded away beside an open topic (⌥⌘T); kept across launches. */
- private folded = storedFold();
- private readonly foldButton = button("", "topics-fold", () => this.setFolded(true));
- private readonly resize: ResizeObserver;
+ private readonly hideButton = barButton("Hide topics", () => this.host.setSidebar(false));
  private sheet: HTMLDialogElement | null = null;
- private readonly create = button("New topic", "topics-new button-compact", () => this.openDraft());
+ private readonly create = barButton("New topic", () => this.openDraft());
  /** New topic's draft (TopicDraft) until it starts or is discarded; `drafting` while the pane shows
   *  it (no topic open then). */
  private draft: TopicDraft | null = null;
@@ -205,10 +213,10 @@ export class TopicsPane {
   *  draft's row to its topic's, a rename's editor to its topic's row. */
  private heir: { node: HTMLElement; topicID: string } | null = null;
  private readonly listening = new AbortController();
- private readonly inboxRow = button("", "topics-inbox", () => this.host.openInbox());
+ private readonly inboxRow = button("", "topics-inbox", () => this.showInbox());
  private readonly inboxActivity = el("span", "topics-row-activity");
  // Organise (herdrup #788, TopicsView.swift proposal 3): the agent proposes topics from its Inbox.
- private readonly organiseButton = button("", "topics-organise button-compact", () => void this.organise());
+ private readonly organiseButton = barButton("Organise topics", () => void this.organise());
  private readonly bar = el("div", "topics-proposals-bar");
  private organising = false;
  private organiseText: string | null = null;
@@ -223,18 +231,16 @@ export class TopicsPane {
  private settling = false;
  constructor(private readonly host: TopicsHost) {
   this.seeded = seededTopics(host.topicSessions);
+  // The header is the agent sidebar's: the title, then one glass capsule of icon buttons (bars.ts
+  // barCapsule, style.css .capsule): hide, Organise (only where the agent's suggestions are
+  // served), New topic, About.
   const head = el("div", "topics-head");
-  // The fold: a circle (an icon-only button), shown where there is a column to fold.
-  this.foldButton.setAttribute("aria-label", "Hide topics"); tooltip(this.foldButton, "Hide topics", FOLD_HINT);
-  void host.symbol("sidebar.leading", 16, "medium").then(icon => this.foldButton.append(icon));
-  const heading = el("span", "topics-heading");
-  heading.append(el("strong", "", "Topics"), this.aboutButton());
-  head.append(this.foldButton, heading);
-  // Organise and New topic as capsules (owner picks 2026-11-24: all buttons are capsules); Organise
-  // only where the agent's suggestions are served. No plus glyph: beside an open topic the 320 px
-  // column holds the fold, the heading and both capsules on one line only without it.
+  tooltip(this.hideButton, "Hide topics", FOLD_HINT);
+  this.hideButton.setAttribute("aria-expanded", "true");
+  void host.symbol("sidebar.leading", 15, "medium").then(icon => this.hideButton.append(icon));
+  void host.symbol("plus", 15, "medium").then(icon => this.create.append(icon));
   this.organiseButton.hidden = true;
-  head.append(this.organiseButton, this.create);
+  head.append(el("strong", "topics-title", "Topics"), barCapsule([this.hideButton, this.organiseButton, this.create, this.aboutButton()]));
   this.searchInput.type = "search"; this.searchInput.placeholder = "Search topics";
   this.searchInput.setAttribute("aria-label", "Search topics");
   this.searchInput.oninput = () => this.drawList();
@@ -245,7 +251,8 @@ export class TopicsPane {
   search.append(glyph, this.searchInput);
   this.problem.setAttribute("role", "status"); this.problem.hidden = true;
   setPillVisible(this.bar, false);
-  this.column.append(head, search, this.problem, this.rows, this.bar);
+  this.sidebar.setAttribute("aria-label", "Topics");
+  this.sidebar.append(head, search, this.problem, this.rows, this.bar);
   // The Inbox, first in the list: a plain row like a topic's (Topics A-v2: no icon, no chevron).
   this.inboxRow.title = "Opens the agent's own conversation";
   const inboxTop = el("span", "topic-row-top"); inboxTop.append(el("strong", "topic-row-title", "Inbox"));
@@ -259,32 +266,28 @@ export class TopicsPane {
   window.addEventListener("pointerup", event => this.release(event.pointerId), { capture: true, signal });
   window.addEventListener("pointercancel", event => this.release(event.pointerId), { capture: true, signal });
   window.addEventListener("blur", event => { if (event.target === window) this.release(null); }, { signal });
-  const rule = el("div", "topics-rule"); rule.setAttribute("aria-hidden", "true");
-  this.root.append(this.column, rule, this.side);
-  this.resize = new ResizeObserver(() => {
-   const wide = this.root.clientWidth >= TOPICS_WIDE_PX;
-   if (wide !== this.wide) { this.wide = wide; this.layout(); }
-  });
-  this.resize.observe(this.root);
-  this.wide = this.root.clientWidth >= TOPICS_WIDE_PX;
+  this.content.hidden = true;
   this.layout();
  }
 
- /** Topics shows or hides: Go follows the list only while it shows. */
- show(shown: boolean) {
-  if (this.disposed || shown === this.shown) return;
-  this.shown = shown;
-  void Desk.topicsFollow(this.host.token, shown).catch(() => undefined);
-  this.chat?.setActive(shown);
+ /** The page's place for Topics: `shown` while it shows Chat, `open` while its sidebar is out.
+  *  The open topic reads and writes only while Chat shows; Go follows the list while the sidebar
+  *  or a topic is on screen. */
+ place(shown: boolean, open: boolean) {
+  if (this.disposed) return;
+  const wasShown = this.shown;
+  this.shown = shown; this.open = open;
+  if (shown !== wasShown) this.chat?.setActive(shown);
+  this.layout();
  }
 
  dispose() {
-  this.disposed = true; this.resize.disconnect(); clearTimeout(this.organiseTimer); this.listening.abort();
+  this.disposed = true; clearTimeout(this.organiseTimer); this.listening.abort();
   this.sheet?.close();
   for (const chat of this.chats.values()) chat.dispose();
   this.chats.clear();
   this.chat = null;
-  if (this.shown) void Desk.topicsFollow(this.host.token, false).catch(() => undefined);
+  if (this.following) void Desk.topicsFollow(this.host.token, false).catch(() => undefined);
  }
 
  /** Redraws retained topics in place when host availability (e.g. guest pause/resume) changes. */
@@ -322,7 +325,7 @@ export class TopicsPane {
    if (this.selected === failedID) this.select(null);
    this.dropChat(failedID);
    this.drawList();
-   if (wasWatching) this.host.openInbox();
+   if (wasWatching) this.select(null);
    return;
   }
   const topics = this.topics();
@@ -339,13 +342,12 @@ export class TopicsPane {
     this.select(null);
     this.dropChat(gone);
     this.drawList();
-    this.host.openInbox();
     return;
    }
    if (this.pendingOpen && !live.has(this.pendingOpen) && u.requestedMs > this.pendingOpenAt) {
     this.pendingOpen = null;
     this.drawList();
-    this.host.openInbox();
+    this.select(null);
     return;
    }
   }
@@ -356,7 +358,6 @@ export class TopicsPane {
    if (cached) cached.setTopic(topic);
   }
   if (this.chat && u.changed === this.chat.topicID) this.chat.refresh();
-  if (this.wide && !this.chat && !this.drafting) this.drawPlaceholder();
  }
 
  private topics(): TopicInfo[] { return listedTopics(this.update, this.seeded); }
@@ -378,59 +379,25 @@ export class TopicsPane {
   this.chat?.refresh(true);
  }
 
- /** The list's scroll as it was last shown: a narrow page hides the list under a topic (display
-  *  none drops a scroller's place), so the list comes back where it was left. */
- private listScroll = 0;
+ /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows. It
+  *  is a topic among the rest, so the sidebar stays as it is. */
+ showInbox() { this.select(null); }
 
  private layout() {
-  this.root.dataset.layout = this.wide ? "wide" : "narrow";
-  // The draft keeps the list beside it: its row is the selection (a fold is a topic's only).
-  const shown = topicsLayout(this.wide, this.folded && !this.drafting, this.selected !== null || this.drafting);
-  if (!this.column.hidden && this.column.dataset.folded !== "true") this.listScroll = this.rows.scrollTop;
-  if (this.wide) {
-   const foldedWide = !shown.list;
-   this.column.hidden = false;
-   this.column.dataset.folded = String(foldedWide);
-   this.column.inert = foldedWide;
-   if (foldedWide) this.column.setAttribute("aria-hidden", "true");
-   else this.column.removeAttribute("aria-hidden");
-  } else {
-   this.column.hidden = !shown.list;
-   this.column.dataset.folded = "false";
-   this.column.inert = false;
-   this.column.removeAttribute("aria-hidden");
-  }
-  this.side.hidden = !shown.chat;
-  const foldable = this.foldable();
-  this.foldButton.hidden = !foldable;
-  // The hint names the shortcut only where it acts (a narrow page has no column to fold).
-  this.chat?.setListButton(!shown.list, foldable);
-  this.draft?.setListButton(!shown.list);
-  if (this.wide && !this.chat && !this.drafting) this.drawPlaceholder();
+  this.sidebar.dataset.open = String(this.open);
+  this.sidebar.inert = !this.open;
+  if (this.open) this.sidebar.removeAttribute("aria-hidden"); else this.sidebar.setAttribute("aria-hidden", "true");
+  // A topic's conversation (or the draft) covers the Inbox chat while Chat shows; with no topic
+  // open the Inbox chat is the page's own.
+  const covering = this.shown && (this.selected !== null || this.drafting);
+  this.content.hidden = !covering;
+  // Wherever the sidebar is closed, the header of what shows offers "Topics" to open it.
+  this.chat?.setListButton(!this.open);
+  this.draft?.setListButton(!this.open);
   this.drawList();
-  if (shown.list) this.rows.scrollTop = this.listScroll;
- }
-
- private setFolded(folded: boolean) {
-  this.folded = folded;
-  try { localStorage.setItem(FOLDED_KEY, String(folded)); } catch (error) { console.warn("Topics column fold is session-only", error); }
-  this.layout();
- }
-
- /** The header's "Topics" button: the list comes back (unfolded when wide, in place of the
-  *  topic when narrow). */
- private showList() { if (this.wide) this.setFolded(false); else this.select(null); }
-
- /** The fold button and ⌥⌘T act only beside an open topic on a wide page (canFold). */
- foldable(): boolean { return canFold(this.wide, this.selected !== null); }
-
- /** ⌥⌘T: folds or unfolds the column beside an open topic; elsewhere nothing to fold. */
- toggleColumn() {
-  if (this.foldable()) this.setFolded(!this.folded);
- }
-
- private drawPlaceholder() {
-  this.side.replaceChildren(el("p", "topics-placeholder", this.topics().length ? "Choose a topic." : "Start a topic to give the agent a new line of work."));
+  const following = this.shown && (this.open || covering);
+  if (following !== this.following) { this.following = following; void Desk.topicsFollow(this.host.token, following).catch(() => undefined); }
+  if (covering !== this.covering) { this.covering = covering; this.host.covered(covering); }
  }
 
  private pruneChats() {
@@ -472,7 +439,7 @@ export class TopicsPane {
     chat.drawNote("send", this.notes.send.get(topicID) ?? null);
     chat.drawNote("lifecycle", this.notes.lifecycle.get(topicID) ?? null);
    } else {
-    chat = new TopicChat(this.host, topic, () => this.showList(), {
+    chat = new TopicChat(this.host, topic, () => this.host.setSidebar(true), () => this.showInbox(), {
      read: slot => this.notes[slot].get(topicID) ?? null,
      send: note => this.setNote(topicID, "send", note),
      lifecycle: item => this.lifecycle(topicID, item, false),
@@ -481,15 +448,15 @@ export class TopicsPane {
     this.pruneChats();
    }
    this.chat = chat;
-   this.side.replaceChildren(chat.root);
+   this.content.replaceChildren(chat.root);
    chat.setActive(this.shown);
   } else {
    this.selected = null;
-   if (this.wide) this.drawPlaceholder(); else this.side.replaceChildren();
+   this.content.replaceChildren();
   }
   this.layout();
-  // Only now is the topic's pane drawn (a narrow page had it hidden under the list): a hidden
-  // scroller keeps no offset and a hidden element takes no focus.
+  // Only now is the topic's pane drawn: a hidden element takes no focus and a hidden scroller
+  // keeps no offset.
   if (this.chat) { this.chat.restoreScroll(); this.chat.focus(); }
  }
 
@@ -523,6 +490,7 @@ export class TopicsPane {
   this.drawNotice();
   this.drawOrganise();
   this.inboxActivity.textContent = this.inbox || "The agent's own conversation";
+  if (inboxSelected(this.selected, this.drafting)) this.inboxRow.setAttribute("aria-current", "true"); else this.inboxRow.removeAttribute("aria-current");
   const nodes: HTMLElement[] = [this.inboxRow];
   const suggestions = this.suggestions();
   if (suggestions.length && query === "") {
@@ -540,7 +508,7 @@ export class TopicsPane {
   // The draft's row leads Today (selected while the pane shows it), its title as typed.
   const draft = this.draft?.matches(query) ? this.draft : null;
   if (draft) {
-   draft.setCurrent(this.wide && this.drafting);
+   draft.setCurrent(this.drafting);
    if (sections[0]?.id !== "Today") sections.unshift({ id: "Today", topics: [] });
   }
   const seq = ++this.drawSeq;
@@ -604,14 +572,14 @@ export class TopicsPane {
 
  private suggestions(): AgentTopicSuggestionInfo[] { return this.update?.suggestions ?? []; }
 
- /** Organise in the bar: shown where suggestions are served, dim and disabled while it runs. */
+ /** Organise in the header: shown where suggestions are served, dim and disabled while it runs. */
  private drawOrganise() {
   const b = this.organiseButton;
   b.hidden = !this.update?.suggestionsServed;
   b.disabled = this.organising;
-  b.replaceChildren();
-  if (this.organising) { const spin = el("span", "ring-spinner"); spin.setAttribute("aria-hidden", "true"); b.append(spin); }
-  b.append(document.createTextNode("Organise"));
+  b.setAttribute("aria-busy", String(this.organising));
+  if (this.organising) { const spin = el("span", "ring-spinner"); spin.setAttribute("aria-hidden", "true"); b.replaceChildren(spin); }
+  else b.replaceChildren(organiseGlyph());
  }
 
  /** Asks the agent to propose topics from its Inbox (TopicsModel.organise). */
@@ -724,7 +692,7 @@ export class TopicsPane {
    this.rowNodes.set(id, kept);
   }
   kept.seq = seq;
-  const view = rowView(topic, this.wide && this.selected === id, new Date());
+  const view = rowView(topic, this.selected === id, new Date());
   const row = kept.node;
   const shown = kept.view;
   if (shown && (Object.keys(view) as (keyof RowView)[]).every(key => shown[key] === view[key])) return row;
@@ -770,38 +738,32 @@ export class TopicsPane {
   if (seq === this.listNoticeSeq) this.listNotice = notice;
  }
 
- /** The "i" after the Topics heading: info.circle in the secondary ink (SF on a Mac, Phosphor's
-  *  info elsewhere). */
+ /** The "i" in the header capsule: info.circle (SF on a Mac, Phosphor's info elsewhere). */
  private aboutButton(): HTMLButtonElement {
-  const b = button("", "topics-about-button", () => this.openAbout(b));
-  b.setAttribute("aria-label", "About topics"); b.setAttribute("aria-haspopup", "dialog"); tooltip(b, "About topics");
-  if (appleSymbols()) void this.host.symbol("info.circle", 17, "regular").then(icon => b.append(icon));
+  const b = barButton("About topics", () => this.openAbout(b));
+  b.setAttribute("aria-haspopup", "dialog");
+  if (appleSymbols()) void this.host.symbol("info.circle", 15, "medium").then(icon => b.append(icon));
   else { const mask = el("span", "topics-about-glyph"); mask.style.setProperty("--about-icon", `url("${infoIcon}")`); b.append(mask); }
   return b;
  }
 
- /** About topics: a popover pointing at the "i" when the page is wide (iPad), a sheet with Done
-  *  otherwise (iPhone). Escape or a click outside closes the popover; the list never moves. */
+ /** About topics: a popover pointing at the "i". Escape or a click outside closes it; the list
+  *  never moves. */
  private openAbout(anchor: HTMLElement) {
   this.sheet?.close();
-  const popover = this.wide;
-  const dialog = el("dialog", popover ? "topics-about topics-about-popover" : "subagent-sheet topics-sheet topics-about"); this.sheet = dialog;
+  const dialog = el("dialog", "topics-about topics-about-popover"); this.sheet = dialog;
   dialog.setAttribute("aria-label", "About topics");
   const header = el("header");
   header.append(el("strong", "", "About topics"));
-  if (!popover) header.append(button("Done", "topics-sheet-done", () => dialog.close()));
   const body = el("div", "topics-about-body");
   for (const [title, text] of ABOUT_TOPICS) { const part = el("section"); part.append(el("h3", "", title), el("p", "", text)); body.append(part); }
   dialog.append(header, body);
-  // A resize may also switch Topics to the narrow layout: the popover closes then.
-  showAnchoredDialog(dialog, anchor, popover, () => { if (this.sheet === dialog) this.sheet = null; });
-  if (popover) {
-   const a = anchor.getBoundingClientRect(), width = Math.min(320, innerWidth - 16);
-   const top = a.bottom + 8;
-   dialog.style.left = `${Math.max(8, Math.min(a.left - 16, innerWidth - width - 8))}px`;
-   dialog.style.top = `${top}px`; dialog.style.width = `${width}px`;
-   dialog.style.maxHeight = `${Math.max(160, innerHeight - top - 16)}px`;
-  }
+  showAnchoredDialog(dialog, anchor, true, () => { if (this.sheet === dialog) this.sheet = null; });
+  const a = anchor.getBoundingClientRect(), width = Math.min(320, innerWidth - 16);
+  const top = a.bottom + 8;
+  dialog.style.left = `${Math.max(8, Math.min(a.left - 16, innerWidth - width - 8))}px`;
+  dialog.style.top = `${top}px`; dialog.style.width = `${width}px`;
+  dialog.style.maxHeight = `${Math.max(160, innerHeight - top - 16)}px`;
   body.scrollTop = 0;
  }
 
@@ -814,7 +776,7 @@ export class TopicsPane {
     open: () => { if (this.draft === draft) this.openDraft(); },
     discard: () => void this.discardDraft(draft),
     start: (title, message) => this.startDraft(draft, title, message),
-    list: () => this.leaveDraft(draft),
+    list: () => this.host.setSidebar(true),
     edited: () => { if (this.searchInput.value.trim() !== "") this.drawList(); },
    });
    this.draft = draft;
@@ -823,17 +785,9 @@ export class TopicsPane {
   if (this.chat) { this.chat.saveScroll(); this.chat.setActive(false); this.chat = null; }
   this.selected = null;
   this.drafting = true;
-  this.side.replaceChildren(this.draft.root);
+  this.content.replaceChildren(this.draft.root);
   this.layout();
   this.draft.focus();
- }
-
- /** The draft's "Topics" on a narrow page: the list comes back and the draft stays, its row
-  *  focused (the row opens it again), or the search field where the search leaves the row out. */
- private leaveDraft(draft: TopicDraft) {
-  if (this.draft !== draft || !this.drafting) return;
-  this.select(null);
-  (draft.row.isConnected ? draft.row : this.searchInput).focus();
  }
 
  /** The draft's X or Esc: it goes, after asking when it holds a title or a message; the focus goes
@@ -844,7 +798,7 @@ export class TopicsPane {
   this.draft = null;
   if (!this.drafting) { this.drawList(); return; }
   this.drafting = false;
-  if (this.wide) this.drawPlaceholder(); else this.side.replaceChildren();
+  this.content.replaceChildren();
   this.layout();
   this.create.focus();
  }
@@ -1083,14 +1037,14 @@ class TopicChat {
  /** What the page's composer needs of this topic while it writes here. */
  private readonly composer: TopicComposer;
 
- constructor(private readonly host: TopicsHost, private topic: TopicInfo, showList: () => void, notes: TopicNotes) {
+ constructor(private readonly host: TopicsHost, private topic: TopicInfo, showList: () => void, showInbox: () => void, notes: TopicNotes) {
   // The topic's header (Apple clean, owner picks 2026-11-24, items 14 and 15): [sidebar Topics ⌥⌘T |]
   // ‹ Inbox | title, status … •••, its text buttons capsules.
   this.listButton = topicsButton(host, showList);
   this.hint.setAttribute("aria-hidden", "true");
   const rule = () => { const r = el("span", "topic-chat-rule"); r.setAttribute("aria-hidden", "true"); return r; };
   this.list.append(this.listButton, this.hint, rule());
-  const inbox = button("", "topic-inbox-link button-compact", () => host.openInbox());
+  const inbox = button("", "topic-inbox-link button-compact", () => showInbox());
   inbox.title = "Opens the agent's own conversation";
   const chevron = el("span", "topic-inbox-chevron"); chevron.setAttribute("aria-hidden", "true");
   void host.symbol("chevron.left", 13, "semibold").then(icon => chevron.append(icon));
@@ -1169,9 +1123,9 @@ class TopicChat {
  }
 
  /** The "Topics" button wherever the list is not shown; its ⌥⌘T hint only where the shortcut folds. */
- setListButton(shown: boolean, foldable: boolean) {
-  this.list.hidden = !shown; this.hint.hidden = !foldable;
-  this.listButton.title = foldable ? `Show topics (${FOLD_HINT})` : "Show topics";
+ setListButton(shown: boolean) {
+  this.list.hidden = !shown;
+  this.listButton.title = `Show topics (${FOLD_HINT})`;
  }
  focus() { const input = this.composerSlot.querySelectorAll("textarea")[0]; if (input && !input.disabled) input.focus(); }
 

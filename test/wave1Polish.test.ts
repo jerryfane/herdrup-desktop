@@ -287,7 +287,7 @@ test("Wave 1 motion CSS rules are present across mode switcher, disclosures, top
   };
   expect(hasRule("../src/interaction.css", ".mode-thumb")).toBe(true);
   expect(hasRule("../src/interaction.css", "details[open] > summary > .chat-work-chevron")).toBe(true);
-  expect(hasRule("../src/topics.css", '.topics-column[data-folded="true"]')).toBe(true);
+  expect(hasRule("../src/topics.css", ".topics-sidebar[data-open=\"true\"]")).toBe(true);
   expect(hasRule("../src/topics.css", '.topics-proposals-bar[data-shown="true"]')).toBe(true);
   expect(hasRule("../src/components/forms.css", ".settings-switch:active:not(:disabled)::before")).toBe(true);
   expect(hasRule("../src/components/controls.css", '.tooltip[data-side="bottom"]')).toBe(true);
