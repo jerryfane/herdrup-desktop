@@ -3,13 +3,13 @@
    is its first row. Rows keep the owner's 2026-11-24 picks (Apple clean: one quiet list with dim
    section labels, two-line rows, a plain search field). Neutral ground; the list and the chat
    meet at a 1px rule (its own element, as the column's `.topics-rule` was: no side border). */
-.topics-sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; box-sizing: border-box; width: 320px; max-width: 100%; padding-top: var(--pane-header-inset, 56px); display: flex; flex-direction: column; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); transform: translateX(-100%); visibility: hidden; transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
-.topics-sidebar::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 1px; background: var(--color-hairline-quiet); pointer-events: none; }
+.topics-sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; box-sizing: border-box; width: var(--size-sidebar-min); max-width: 100%; padding-top: var(--pane-header-inset, 56px); display: flex; flex-direction: column; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); transform: translateX(-100%); visibility: hidden; transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
+.topics-sidebar::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: var(--size-hairline); background: var(--color-hairline-quiet); pointer-events: none; }
 .topics-sidebar[data-open="true"] { transform: none; visibility: visible; transition-delay: 0s; }
 /* The chat makes room as the sidebar slides in (one motion, the same curve). A narrow page has no
    room to spare: there the sidebar covers the chat's left edge instead. */
 .interaction-body { transition: margin-left var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
-.interaction-body[data-sidebar="open"] { margin-left: 320px; }
+.interaction-body[data-sidebar="open"] { margin-left: var(--size-sidebar-min); }
 @container agent-detail (max-width: 640px) {
   .interaction-body[data-sidebar="open"] { margin-left: 0; }
 }
@@ -27,8 +27,8 @@
 
 /* The header: the title at the left, then ONE glass capsule of icon buttons, the agent sidebar's
    own (bars.ts barCapsule, style.css .capsule, buttons.css .capsule > button.icon-button). */
-.topics-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; min-height: 50px; box-sizing: border-box; padding: 9px 12px 9px 16px; }
-.topics-title { font: 600 17px var(--font-app); letter-spacing: -0.02em; }
+.topics-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; min-height: 50px; box-sizing: border-box; padding: var(--space-stack-medium) var(--space-stack-large) var(--space-stack-medium) var(--space-screen-inset); }
+.topics-title { font: var(--text-bar-title-weight) var(--text-bar-title-size)/var(--leading-app) var(--text-bar-title-font); }
 .topics-head .capsule { flex: none; height: var(--size-top-bar-row, 32px); }
 .topics-organise-glyph { display: grid; place-items: center; }
 .topics-organise-glyph svg { display: block; }

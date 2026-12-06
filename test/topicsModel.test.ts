@@ -1,7 +1,7 @@
 // The Topics view's decisions (src/topicsModel.ts), against herdrup #745: TopicsView.swift
 // (sections, pill, search), HerdrKit AgentTopics.swift (ordering) and ChatPreference.swift.
 import { expect, test } from "bun:test";
-import { choiceOf, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, inboxSelected, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, picked, renameSavable, seededTopics, topicSendDelivery, topicsShown, resolvedChoice, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
+import { choiceOf, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, inboxSelected, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, picked, sidebarOverlays, withSidebar, renameSavable, seededTopics, topicSendDelivery, topicsShown, resolvedChoice, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
 
 const topic = (id: string, over: Partial<TopicInfo> = {}): TopicInfo => ({
  topic_id: id, title: id, state: "idle", turns: 1, queued: 0, created_unix_ms: 0, last_activity_unix_ms: 0, ...over,
@@ -170,4 +170,18 @@ test("New topic's draft: Start needs both fields, Esc asks once either holds tex
 
 test("Rename in the row saves only a changed, non-empty title", () => {
  expect([renameSavable("Board pack", "Board pack"), renameSavable(" Board pack ", "Board pack"), renameSavable("  ", "Board pack"), renameSavable("Board pack 2", "Board pack")]).toEqual([false, false, false, true]);
+});
+
+test("the sidebar setter is idempotent: opening brings Chat back, closing keeps the view", () => {
+ const terminal = { mode: "terminal", sidebar: false } as const;
+ const open = withSidebar(terminal, true);
+ expect(open).toEqual({ mode: "chat", sidebar: true });
+ expect(withSidebar(open, true)).toEqual(open);
+ expect(withSidebar(open, false)).toEqual({ mode: "chat", sidebar: false });
+ expect(withSidebar(withSidebar(open, false), false)).toEqual({ mode: "chat", sidebar: false });
+ expect(withSidebar({ mode: "terminal", sidebar: true }, false)).toEqual({ mode: "terminal", sidebar: false });
+});
+
+test("the sidebar covers the conversation on a page 640 px wide or narrower, not on an undrawn page", () => {
+ expect([sidebarOverlays(320), sidebarOverlays(640), sidebarOverlays(641), sidebarOverlays(0)]).toEqual([true, true, false, false]);
 });
