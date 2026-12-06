@@ -1,8 +1,10 @@
 /* The Topics sidebar (herdrup #745 TopicsView.swift, owner request 2026-12-06): a 320 px list that
    slides in from the left over the agent's chat, which stays on the right and usable; the Inbox
    is its first row. Rows keep the owner's 2026-11-24 picks (Apple clean: one quiet list with dim
-   section labels, two-line rows, a plain search field). Neutral ground, a 1px hairline edge. */
-.topics-sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; box-sizing: border-box; width: 320px; max-width: 100%; padding-top: var(--pane-header-inset, 56px); display: flex; flex-direction: column; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); border-right: var(--size-hairline) solid var(--color-hairline-quiet); transform: translateX(-100%); visibility: hidden; transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
+   section labels, two-line rows, a plain search field). Neutral ground; the list and the chat
+   meet at a 1px rule (its own element, as the column's `.topics-rule` was: no side border). */
+.topics-sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; box-sizing: border-box; width: 320px; max-width: 100%; padding-top: var(--pane-header-inset, 56px); display: flex; flex-direction: column; min-height: 0; background: var(--color-ground-machine); color: var(--color-text); transform: translateX(-100%); visibility: hidden; transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), visibility 0s linear var(--motion-sidebar-duration); }
+.topics-sidebar::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 1px; background: var(--color-hairline-quiet); pointer-events: none; }
 .topics-sidebar[data-open="true"] { transform: none; visibility: visible; transition-delay: 0s; }
 /* The chat makes room as the sidebar slides in (one motion, the same curve). A narrow page has no
    room to spare: there the sidebar covers the chat's left edge instead. */
