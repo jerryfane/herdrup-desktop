@@ -14,16 +14,31 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** A capsule's button: an icon button (buttons.css) with the symbol at 15 pt medium, named by its
- *  label, which its tooltip shows. Pressing it runs `action`. */
-export async function barSlot(name: string, label: string, action: () => void): Promise<HTMLButtonElement> {
+/** A capsule's icon button (buttons.css), named by its label, which its tooltip shows; the glyph
+ *  comes after (barSlot, or the caller's own symbol). Pressing it runs `action`. */
+export function barButton(label: string, action: () => void): HTMLButtonElement {
   const b = el("button", "icon-button");
   b.type = "button";
   b.setAttribute("aria-label", label);
   tooltip(b, label);
-  b.replaceChildren(await symbol(name, 15, "medium"));
   b.addEventListener("click", action);
   return b;
+}
+
+/** A capsule's button with the symbol at 15 pt medium. */
+export async function barSlot(name: string, label: string, action: () => void): Promise<HTMLButtonElement> {
+  const b = barButton(label, action);
+  b.replaceChildren(await symbol(name, 15, "medium"));
+  return b;
+}
+
+/** The glass capsule that groups a bar's icon buttons: the sidebar's own header (#bar-actions in
+ *  index.html) and the topics sidebar's are this one element and the same CSS (style.css .capsule). */
+export function barCapsule(buttons: readonly HTMLElement[]): HTMLElement {
+  const capsule = el("div", "capsule glass glass-control glass-pill");
+  capsule.setAttribute("data-glass-lens", "");
+  capsule.append(...buttons);
+  return capsule;
 }
 
 /** Puts one complete bar in place. SectionTopBar(title: "Settings") passes no leading slot

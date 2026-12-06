@@ -130,6 +130,11 @@ async function openTopic(transcript: string = topicPage()) {
  return { chat, slot, transcript: transcriptNode, token, input: slot.all().find(n => n.tagName === "textarea") };
 }
 const withClass = (node: FakeElement, cls: string) => node.all().filter(n => n.className.split(" ").includes(cls));
+/** A header button of the Topics sidebar by its accessible label. */
+const labelled = (label: string) => doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === label)!;
+const sidebar = () => doc.body.all().find(n => n.className === "topics-sidebar")!;
+const topicsContent = () => doc.body.all().find(n => n.className === "topics-content")!;
+const inboxRow = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-inbox"))!;
 
 test("an open topic draws the Inbox's working dots and model line under its conversation", async () => {
  const { transcript } = await openTopic(topicPage({ working: { intent: "Reading the deck" }, model: { id: "claude-opus-4", provider: "anthropic", thinking_level: "high" } }));
@@ -1839,7 +1844,7 @@ test("Organise replaces a row's Close refusal over the list; the topic still sho
  await settle();
  expect(listNotice().text()).toBe("The topic has a turn running.");
  answers["Desk.TopicsOrganise"] = () => true;
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-organise"))!.click();
+ labelled("Organise topics").click();
  await settle();
  expect([listNotice().hidden, listNotice().text()]).toEqual([false, "Organise starts when the agent's current turn ends."]);
  await openRow(TOPIC.title);
@@ -1851,8 +1856,6 @@ async function wideTopic(proposals: string[] = []) {
  const { token } = await openTopic();
  twoTopics(token, false, proposals);
  await settle();
- const surface = doc.body.all().find(n => n.className === "topics-surface")!;
- surface.clientWidth = 1200; resized(surface);
  await settle();
  return token;
 }
@@ -1899,7 +1902,7 @@ const draftPane = () => doc.body.all().find(n => n.className === "topic-draft");
 const draftRow = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-draft-row"));
 const inDraft = (cls: string) => draftPane()!.all().find(n => n.className.split(" ").includes(cls))!;
 async function newTopic() {
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-new"))!.click();
+ labelled("New topic").click();
  await settle();
 }
 
@@ -1960,8 +1963,8 @@ test("Esc discards an empty draft at once and asks before discarding one with a 
  await settle();
  expect([draftPane(), draftRow()]).toEqual([undefined, undefined]);
  expect(doc.body.all().some(n => n.tagName === "dialog")).toBe(false);
- expect(doc.body.all().find(n => n.className === "topics-placeholder")?.connected()).toBe(true);
- expect(doc.activeElement?.className).toContain("topics-new");
+ expect([topicsContent().hidden, inboxRow().getAttribute("aria-current")]).toEqual([true, "true"]);
+ expect(doc.activeElement).toBe(labelled("New topic"));
  await newTopic();
  type(inDraft("topic-draft-title"), "Q4 board pack");
  draftPane()!.dispatchEvent(key("Escape"));
@@ -1991,19 +1994,15 @@ test("opening another topic keeps the draft's row, and the row brings the draft 
  expect(doc.activeElement).toBe(inDraft("topic-draft-input"));
 });
 
-test("a narrow page shows the draft in place of the list, and discarding it brings the list back", async () => {
+test("the draft shows beside the open sidebar; discarding it brings the Inbox chat back", async () => {
  const { token } = await openTopic();
  twoTopics(token);
  await openRow("Beta");
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
- await settle();
- const column = doc.body.all().find(n => n.className === "topics-column")!;
- expect(column.hidden).toBe(false);
  await newTopic();
- expect([column.hidden, draftPane()?.shown()]).toEqual([true, true]);
+ expect([sidebar().dataset.open, topicsContent().hidden, draftPane()?.shown(), inDraft("topic-list-open").shown()]).toEqual(["true", false, true, false]);
  inDraft("topic-draft-close").click();
  await settle();
- expect([column.hidden, draftPane()]).toEqual([false, undefined]);
+ expect([sidebar().dataset.open, topicsContent().hidden, draftPane(), inboxRow().getAttribute("aria-current")]).toEqual(["true", true, undefined, "true"]);
 });
 
 test("Rename edits the title in its row: Save waits for a change, Esc leaves it as it was", async () => {
@@ -2077,39 +2076,30 @@ test("a Start that comes back after another topic was chosen lists the new topic
  expect([topicRow("t2")?.getAttribute("aria-current"), topicRow("t9")?.connected(), topicRow("t9")?.getAttribute("aria-current"), draftRow()]).toEqual(["true", true, null, undefined]);
 });
 
-test("on a narrow page the draft's Topics brings the list back and keeps the draft, Start or not", async () => {
+test("with the sidebar closed the draft's Topics opens it and keeps the draft, Start or not", async () => {
  const { token } = await openTopic();
  twoTopics(token);
  await openRow("Beta");
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
- await settle();
- const column = doc.body.all().find(n => n.className === "topics-column")!;
  await newTopic();
- expect([column.hidden, inDraft("topic-list-open").shown()]).toEqual([true, true]);
+ // The sidebar's own Hide closes it: the draft then offers Topics.
+ labelled("Hide topics").click();
+ await settle();
+ expect([sidebar().dataset.open, inDraft("topic-list-open").shown()]).toEqual(["false", true]);
  type(inDraft("topic-draft-title"), "Q4 board pack");
  inDraft("topic-list-open").click();
  await settle();
- expect([column.hidden, draftPane(), draftRow()?.connected(), doc.activeElement === draftRow()]).toEqual([false, undefined, true, true]);
- draftRow()!.click();
- await settle();
- expect([column.hidden, inDraft("topic-draft-title").value]).toEqual([true, "Q4 board pack"]);
- // Start out, then back to the list: its reply lists the topic and doesn't open it.
+ expect([sidebar().dataset.open, draftPane()?.connected(), inDraft("topic-draft-title").value, inDraft("topic-list-open").shown(), draftRow()?.connected()]).toEqual(["true", true, "Q4 board pack", false, true]);
+ // Start out, then the Inbox row: the reply lists the topic and leaves the draft's screen.
  type(inDraft("topic-draft-input"), "Draft the pack");
  const started = Promise.withResolvers<string>();
  answers["Desk.TopicsNew"] = () => started.promise;
  inDraft("topic-draft-start").click();
  await settle();
- inDraft("topic-list-open").click();
+ inboxRow().click();
  await settle();
  started.resolve("t9");
  await settle();
- expect([column.hidden, topicRow("t9")?.connected(), draftRow(), doc.body.all().some(n => n.className === "topic-chat" && n.connected())]).toEqual([false, true, undefined, false]);
- // A wide page has the list beside the draft: no Topics there.
- await newTopic();
- const surface = doc.body.all().find(n => n.className === "topics-surface")!;
- surface.clientWidth = 1200; resized(surface);
- await settle();
- expect(inDraft("topic-list-button").hidden).toBe(true);
+ expect([topicRow("t9")?.connected(), draftRow(), doc.body.all().some(n => n.className === "topic-chat" && n.connected())]).toEqual([true, undefined, false]);
 });
 
 test("draft search membership follows the title as it is typed", async () => {
@@ -2315,17 +2305,12 @@ test("a draft row pressed while its Start is out does nothing when the Start com
  const { token } = await openTopic();
  twoTopics(token);
  await openRow("Beta");
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
- await settle();
- const column = doc.body.all().find(n => n.className === "topics-column")!;
  await newTopic();
  type(inDraft("topic-draft-title"), "Q4 board pack");
  type(inDraft("topic-draft-input"), "Draft the pack");
  const started = Promise.withResolvers<string>();
  answers["Desk.TopicsNew"] = () => started.promise;
  inDraft("topic-draft-start").click();
- await settle();
- inDraft("topic-list-open").click();
  await settle();
  const row = draftRow()!;
  row.dispatchEvent(pointer("pointerdown"));
@@ -2335,31 +2320,15 @@ test("a draft row pressed while its Start is out does nothing when the Start com
  row.click();
  await nextTask();
  await settle();
- expect([column.hidden, !!draftPane(), !!draftRow(), topicRow("t9")?.connected(), doc.activeElement === topicRow("t9")]).toEqual([false, false, false, true, true]);
+ expect([!!draftPane(), !!draftRow(), topicRow("t9")?.connected(), doc.body.all().some(n => n.className === "topic-chat" && n.connected())]).toEqual([false, false, true, true]);
 });
 
 // #869 post-merge review (P2, #873): the focus fell to the page when the element holding it left the
-// list. It goes to the draft's row, the new topic's row, or the search field.
-test("on a narrow page the draft's Topics focuses the search field where the search leaves the draft out", async () => {
+// list. It goes to the new topic's row when the draft's row held it.
+test("a Start that comes back while the draft's row has the focus moves it to the new topic's row", async () => {
  const { token } = await openTopic();
  twoTopics(token);
  await openRow("Beta");
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
- await settle();
- type(searchField(), "Beta");
- await newTopic();
- type(inDraft("topic-draft-title"), "Q4 board pack");
- inDraft("topic-list-open").click();
- await settle();
- expect([draftRow(), doc.activeElement === searchField()]).toEqual([undefined, true]);
-});
-
-test("a Start that comes back after the draft's Topics moves the focus from the draft's row to the new topic's", async () => {
- const { token } = await openTopic();
- twoTopics(token);
- await openRow("Beta");
- doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-list-open"))!.click();
- await settle();
  await newTopic();
  type(inDraft("topic-draft-title"), "Q4 board pack");
  type(inDraft("topic-draft-input"), "Draft the pack");
@@ -2367,8 +2336,9 @@ test("a Start that comes back after the draft's Topics moves the focus from the 
  answers["Desk.TopicsNew"] = () => started.promise;
  inDraft("topic-draft-start").click();
  await settle();
- inDraft("topic-list-open").click();
+ inboxRow().click();
  await settle();
+ draftRow()!.focus();
  expect(doc.activeElement === draftRow()).toBe(true);
  started.resolve("t9");
  await settle();
@@ -2437,7 +2407,7 @@ test("Not now that goes through while a row's Close is out leaves that Close's l
  await wideTopic(["Pricing"]);
  const settled = Promise.withResolvers<string>();
  answers["Desk.TopicsSettleSuggestions"] = () => settled.promise;
- doc.body.all().find(n => n.tagName === "button" && n.text() === "Not now")!.click();
+ sidebar().all().find(n => n.tagName === "button" && n.text() === "Not now")!.click();
  await settle();
  expect(calls.filter(c => c.method === "Desk.TopicsSettleSuggestions").map(c => c.args.slice(1))).toEqual([[[], ["s1"]]]);
  const close = Promise.withResolvers<void>();
@@ -2957,9 +2927,8 @@ test("staged composer attachments are isolated per topic and Inbox", async () =>
  doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
  await settle();
  expect(withClass(doc.body, "gchip")).toHaveLength(0);
- // Switch back to Topics -> Topic A: Topic A's attachment is restored.
- doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
- await settle();
+ // The sidebar stayed open: Topic A is one row away, its attachment restored.
+ expect(sidebar().dataset.open).toBe("true");
  await openRow(TOPIC.title);
  const topicASlot = doc.body.all().find(n => n.className === "topic-composer-slot")!;
  expect(withClass(topicASlot, "gchip").map(c => c.text())).toEqual(["topic-a-updated.pdf2 KB"]);
@@ -2970,7 +2939,38 @@ test("staged composer attachments are isolated per topic and Inbox", async () =>
  expect(scopes).toContain("");
 });
 
-test("openInteractionFind is ignored in Topics mode and opens Find in Chat mode", async () => {
+/** The switch's Topics toggle, and the page with the sidebar out or away (a saved choice outlives a test). */
+const topicsToggle = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("mode-topics"))!;
+async function sidebarIs(open: boolean) {
+ if ((sidebar().dataset.open === "true") === open) return;
+ topicsToggle().click();
+ await settle();
+}
+
+test("Topics slides the sidebar over the Inbox chat and back: the chat stays, the Inbox row is selected, a topic swaps the right side", async () => {
+ await openPage("topics", topicPage());
+ await sidebarIs(true);
+ const body = doc.body.all().find(n => n.className === "interaction-body")!;
+ const chatSurface = body.all().find(n => n.className === "chat-surface")!;
+ expect([sidebar().dataset.open, body.dataset.sidebar, body.dataset.mode, topicsToggle().getAttribute("aria-pressed"), inboxRow().getAttribute("aria-current"), topicsContent().hidden]).toEqual(["true", "open", "chat", "true", "true", true]);
+ expect([chatSurface.hidden, !!chatSurface.inert]).toEqual([false, false]);
+ // A topic takes the right side; the sidebar stays and the Inbox row lets go.
+ await openRow(TOPIC.title);
+ expect([sidebar().dataset.open, topicsContent().hidden, inboxRow().getAttribute("aria-current"), body.dataset.topic, !!chatSurface.inert]).toEqual(["true", false, null, "open", true]);
+ // Topics again slides the sidebar away; the topic stays and widens.
+ topicsToggle().click();
+ await settle();
+ expect([sidebar().dataset.open, body.dataset.sidebar, topicsToggle().getAttribute("aria-pressed"), topicsContent().hidden]).toEqual(["false", "closed", "false", false]);
+ topicsToggle().click();
+ await settle();
+ expect(sidebar().dataset.open).toBe("true");
+ // The Inbox row brings the Inbox chat back, the sidebar still out.
+ inboxRow().click();
+ await settle();
+ expect([sidebar().dataset.open, topicsContent().hidden, inboxRow().getAttribute("aria-current"), body.dataset.topic]).toEqual(["true", true, "true", undefined]);
+});
+
+test("openInteractionFind is ignored while a topic covers the Inbox chat and opens Find over the Inbox chat", async () => {
  await openTopic();
  const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
  const titleBlock = doc.body.all().find(n => n.className === "pane-title-block")!;
@@ -2979,15 +2979,12 @@ test("openInteractionFind is ignored in Topics mode and opens Find in Chat mode"
  expect(page.openInteractionFind()).toBe(false);
  expect(findBar.hidden).toBe(true);
  expect(titleBlock.hidden).toBe(false);
- // In Chat (Inbox) mode, openInteractionFind opens Find as expected.
+ // On the Inbox chat (the sidebar still open), openInteractionFind opens Find as expected.
  doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
  await settle();
  expect(page.openInteractionFind()).toBe(true);
  expect(findBar.hidden).toBe(false);
  expect(titleBlock.hidden).toBe(true);
- // Restore saved mode choice for subsequent tests sharing `target`.
- doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
- await settle();
 });
 
 test("start_failed and disappearance of a 0-turn starting topic return cleanly to Inbox", async () => {
@@ -3010,13 +3007,10 @@ test("start_failed and disappearance of a 0-turn starting topic return cleanly t
  });
  await settle();
  const body = doc.body.all().find(n => n.className === "interaction-body")!;
- expect(body.dataset.mode).toBe("chat");
+ expect([body.dataset.mode, body.dataset.topic, topicsContent().hidden, inboxRow().getAttribute("aria-current")]).toEqual(["chat", undefined, true, "true"]);
  const status = doc.body.all().find(n => n.className === "interaction-status" && !n.className.includes("topic-notice"))!;
  expect(status.textContent).toBe(seedMsg);
 
- // Switch back to Topics before Case 2 (since openInbox saved "chat" in modeChoices).
- doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
- await settle();
 
  // Case 2: guest / missed event — 0-turn starting topic disappears from a fresh list -> returns to Inbox.
  page.closeInteraction();
@@ -3034,10 +3028,7 @@ test("start_failed and disappearance of a 0-turn starting topic return cleanly t
   offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() + 10,
  });
  await settle();
- expect(doc.body.all().find(n => n.className === "interaction-body")!.dataset.mode).toBe("chat");
- // Restore saved mode choice for subsequent tests sharing `target`.
- doc.body.all().find(n => n.tagName === "button" && n.textContent === "Topics")!.click();
- await settle();
+ expect(doc.body.all().find(n => n.className === "interaction-body")!.dataset.topic).toBeUndefined();
 });
 
 test("TopicChat instances are retained across topic switches with scroll position and Jump-to-latest", async () => {

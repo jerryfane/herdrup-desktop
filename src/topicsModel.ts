@@ -37,12 +37,29 @@ export function chatAvailableFor(
  return false;
 }
 
-/** The mode a page shows for the one asked for (ChatPreference.resolved): Topics only where the
- *  agent has them; a Topics or Chat default without Chat opens the terminal. */
-export function resolvedMode(mode: ChatMode, chatAvailable: boolean, topicsAvailable: boolean): ChatMode {
- if (mode === "topics" && topicsAvailable) return "topics";
- if (mode === "terminal") return "terminal";
- return chatAvailable ? "chat" : "terminal";
+/** What a page shows: Chat or Terminal, and whether the topics sidebar is open beside the Chat.
+ *  The sidebar is not a mode: the Inbox is a topic among the rest (the Inbox row of the sidebar),
+ *  so opening it never replaces the conversation. */
+export interface PageChoice { mode: "chat" | "terminal"; sidebar: boolean }
+
+/** The stored default as the page's choice: a Topics default is Chat with the sidebar open. */
+export function choiceOf(preference: ChatMode): PageChoice {
+ return { mode: preference === "terminal" ? "terminal" : "chat", sidebar: preference === "topics" };
+}
+
+/** A press on the page's switch. Topics toggles the sidebar (from Terminal it brings Chat back
+ *  with the sidebar open); Chat and Terminal change the view and leave the sidebar as it was, so
+ *  the sidebar is there again when Chat comes back. */
+export function picked(choice: PageChoice, pick: ChatMode): PageChoice {
+ if (pick === "topics") return { mode: "chat", sidebar: !(choice.mode === "chat" && choice.sidebar) };
+ return { mode: pick, sidebar: choice.sidebar };
+}
+
+/** The choice as this agent can show it (ChatPreference.resolved): the sidebar only where the
+ *  agent has topics and Chat shows; Chat without Chat available opens the terminal. */
+export function resolvedChoice(choice: PageChoice, chatAvailable: boolean, topicsAvailable: boolean): PageChoice {
+ const mode = chatAvailable ? choice.mode : "terminal";
+ return { mode, sidebar: mode === "chat" && topicsAvailable && choice.sidebar };
 }
 
 /** When a topic last did something: its newest step, else when it started (AgentTopic.activityUnixMs). */
@@ -70,33 +87,22 @@ export function statusDot(t: TopicInfo): "working" | "idle" | null {
  return t.state === "idle" ? "idle" : null;
 }
 
-/** Which parts of the Topics view show (Topics A-v2 "fold the column"). Wide: the open topic (or
- *  the placeholder) always, the list beside it unless folded; a fold with no topic open keeps the
- *  list, so the page is never empty. Narrow: the list, or the open topic in its place. Wherever the
- *  list is not shown, the topic's header offers the "Topics" text button that brings it back. */
-export function topicsLayout(wide: boolean, folded: boolean, topicOpen: boolean): { list: boolean; chat: boolean } {
- if (!wide) return { list: !topicOpen, chat: topicOpen };
- return { list: !folded || !topicOpen, chat: true };
+/** Whether the Inbox row is the selected one: no topic open and no draft showing. */
+export function inboxSelected(topicID: string | null, drafting: boolean): boolean {
+ return topicID === null && !drafting;
 }
 
-/** There is a column to fold: wide, beside an open topic. The fold button shows and the shortcut
- *  acts only then, so neither changes the kept preference without changing the page (#344: a
- *  narrow page has no column; leaving its topic would drop the unsent draft). */
-export function canFold(wide: boolean, topicOpen: boolean): boolean {
- return wide && topicOpen;
-}
-
-/** ⌥⌘T on a Mac, Ctrl+Alt+T elsewhere, folds or unfolds the topics column. `code`, not `key`:
+/** ⌥⌘T on a Mac, Ctrl+Alt+T elsewhere, toggles the topics sidebar. `code`, not `key`:
  *  Option turns the T key into "†" on a Mac. */
 export function isFoldShortcut(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">): boolean {
  return (e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && e.code === "KeyT";
 }
 
-/** What a keydown does to the fold: "toggle" once per press where there is a column to fold;
- *  "swallow" for the key held down (auto-repeat), which must not flap the column; null for any
- *  other key, or where nothing can fold, so the key goes on to the page. */
-export function foldKey(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "repeat">, foldable: boolean): "toggle" | "swallow" | null {
- if (!foldable || !isFoldShortcut(e)) return null;
+/** What a keydown does to the sidebar: "toggle" once per press where the page has topics;
+ *  "swallow" for the key held down (auto-repeat), which must not flap the sidebar; null for any
+ *  other key, or where there are no topics, so the key goes on to the page. */
+export function foldKey(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "repeat">, available: boolean): "toggle" | "swallow" | null {
+ if (!available || !isFoldShortcut(e)) return null;
  return e.repeat ? "swallow" : "toggle";
 }
 /** The shortcut as the header's hint shows it. */
