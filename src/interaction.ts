@@ -37,7 +37,7 @@ import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, 
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
-import { chatAvailableFor, chatHarness, choiceOf, foldKey, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, sidebarOverlays, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
+import { chatAvailableFor, chatHarness, choiceOf, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
@@ -230,8 +230,9 @@ export function openInteractionFind(): boolean {
  *  landed (a loading, timed-out or failed chat leaves them unread). */
 export function shownChat(): (AgentTarget & { turns: (entry: PromptLogListEntry) => readonly string[] }) | null {
  const detail = current;
- // A topic's (or the draft's) conversation covers the Inbox chat: its replies are not on screen.
- if (!detail || detail.disposed || detail.plainTerminal || detail.mode !== "chat" || detail.topicOpen || root.hidden) return null;
+ // The one predicate (Detail.inboxVisible): a covering topic or draft, or a sidebar out over the
+ // conversation, leaves the Inbox's replies off screen.
+ if (!detail || !detail.inboxVisible(!!root.hidden)) return null;
  return { ...detail.target, turns: entry => detail.shownTurns(entry) };
 }
 let shownChatListener = () => {};
@@ -1773,7 +1774,9 @@ class Detail {
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
-   overlays: () => sidebarOverlays(this.body.parentElement?.offsetWidth ?? 0),
+   overlays: () => this.sidebarOverlays(),
+   available: () => this.topicsAvailable(),
+   focusTopicsButton: () => this.topicsButton.focus(),
    covered: covering => this.topicCovers(covering),
    // The page's one composer, lent to the open topic (null: it closed): placed and sent there.
    composer: target => { this.topicComposer = target; this.placeComposer(); },
@@ -1781,8 +1784,37 @@ class Detail {
   });
  this.topics = pane; this.body.append(pane.content);
  pane.setInboxPreview(boardActivity(lastBoard, this.target));
- this.body.parentElement?.append(pane.sidebar);
+ const container = this.body.parentElement;
+ container?.append(pane.sidebar);
+ // The layout is the CSS's (topics.css sets --topics-overlay in its container query): a resize or
+ // a container change that flips it tells prompt history what is on screen now.
+ this.overlaid = this.sidebarOverlays();
+ if (container && typeof ResizeObserver !== "undefined") {
+  const watch = new ResizeObserver(() => { if (this.disposed) watch.disconnect(); else this.syncOverlay(); });
+  watch.observe(container);
+ }
 }
+/** Whether the sidebar, were it open, would cover the conversation (a phone) rather than sit beside
+ *  it: topics.css's container query sets `--topics-overlay: 1` on the sidebar, the one source. */
+private sidebarOverlays(): boolean {
+ const sidebar = this.topics?.sidebar;
+ return !!sidebar && getComputedStyle(sidebar).getPropertyValue("--topics-overlay").trim() === "1";
+}
+private overlaid = false;
+private syncOverlay() {
+ const overlays = this.sidebarOverlays();
+ if (overlays === this.overlaid) return;
+ this.overlaid = overlays;
+ this.shownChanged();
+}
+/** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
+ *  no topic or draft over it, no sidebar covering it, the page not hidden. */
+inboxVisible(pageHidden: boolean): boolean {
+ return inboxVisible({ chat: !this.disposed && !this.plainTerminal && this.mode === "chat", topicOpen: this.topicOpen, sidebar: this.sidebar, overlays: this.sidebarOverlays(), hidden: pageHidden });
+}
+/** Every input of inboxVisible (a topic covering, the sidebar opening or closing, the overlay layout
+ *  changing) tells prompt history through here. */
+private shownChanged() { if (this === current) shownChatListener(); }
 /** A topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
 private topicCovers(covering: boolean) {
  if (this.topicOpen === covering) return;
@@ -1795,7 +1827,7 @@ private topicCovers(covering: boolean) {
  this.placeComposer();
  this.syncInboxFollow();
  // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
- if (this === current) shownChatListener();
+ this.shownChanged();
 }
 /** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
 private syncInboxFollow() {
@@ -1863,7 +1895,8 @@ private syncToolbarInset() {
   if (snap) { void this.modeThumb.offsetWidth; this.modeThumb.style.transition = ""; }
   modes.dataset.thumb = "ready";
  }
-async chooseMode(pick: ChatMode) {
+async chooseMode(pick: "chat" | "terminal") {
+ this.topics?.beginNav();
  await this.applyChoice(picked(this.asked, pick));
 }
 /** The Topics sidebar set to `open` (idempotent): the one route of the button, the shortcut and the
@@ -1873,6 +1906,7 @@ async setSidebar(open: boolean) {
 }
 /** The Topics button and shortcut: out where it is in, in (over Chat) where it is out. */
 async toggleSidebar() {
+ this.topics?.beginNav();
  await this.setSidebar(!(this.mode === "chat" && this.sidebar));
 }
 private async applyChoice(choice: PageChoice) {
@@ -1889,7 +1923,7 @@ async switchMode(choice: PageChoice) {
   if (mode !== "chat") this.promptSeek.cancel();
  this.mode = mode; this.sidebar = sidebar;
  if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
-  if (this === current) shownChatListener();
+  this.shownChanged();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
  // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
@@ -2475,7 +2509,7 @@ async switchMode(choice: PageChoice) {
    requestAnimationFrame(() => this.checkTop());
    rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
    this.chatLanded = true;
-   if (this === current) shownChatListener();
+   this.shownChanged();
   } catch(e) {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
     if (cursorExpired(e)) this.invalidateRecoveryBaseline();
@@ -2693,13 +2727,15 @@ async switchMode(choice: PageChoice) {
   if (s.state === "dismissed") return el("div", "chat-day chat-suggestion-dismissed", dismissedText(s));
   if (s.state === "accepted") {
    const line = el("p", "chat-suggestion-continued-row");
-   const link = el("a", "chat-suggestion-continued", title);
-   if (s.topicID) {
-    const topicID = s.topicID;
+   // A topic's name is a link only while Topics is offered: withdrawn, it is plain text (and a
+   // click that was already in flight is refused by openTopic).
+   if (s.topicID && this.topicsAvailable()) {
+    const topicID = s.topicID, link = el("a", "chat-suggestion-continued", title);
     // The target names the topic (copied or opened elsewhere); a click here opens it in place.
     link.href = `#topic=${encodeURIComponent(topicID)}`; link.onclick = event => { event.preventDefault(); void this.openTopic(topicID); };
+    line.append("Continued in topic ", link); return line;
    }
-   line.append("Continued in topic ", link); return line;
+   line.append("Continued in topic ", el("span", "chat-suggestion-continued", title)); return line;
   }
   const card = el("div", "chat-message chat-suggestion-card");
   const head = el("p", "chat-suggestion-title"); head.append("New subject? Start a topic: ", el("strong", "", title));
@@ -2726,6 +2762,7 @@ async switchMode(choice: PageChoice) {
   *  shows at once and yields to the server's state (ChatModel.settleLocally). */
  async settleSuggestion(id: string, start: boolean) {
   if (this.suggestionBusy) return;
+  const nav = start ? this.topics?.beginNav() : undefined;
   this.suggestionBusy = id; this.suggestionProblem = null; this.drawChat(false);
   let topicID = "";
   try {
@@ -2739,12 +2776,18 @@ async switchMode(choice: PageChoice) {
   this.suggestionBusy = null;
   if (this.disposed) return;
   this.drawChat(false);
-  if (topicID) void this.openTopic(topicID);
+  if (topicID) void this.openTopic(topicID, nav);
  }
- /** Opens a topic by id in the Topics view (a suggestion's Start, its "Continued in topic"). */
- async openTopic(topicID: string) {
- if (!this.sidebar) await this.setSidebar(true);
-  this.topics?.openTopic(topicID);
+ /** Opens a topic by id in the Topics view. A navigation of the user's (a click on "Continued in
+  *  topic", which is `nav` by default) or one an earlier press started (a suggestion's Start, whose
+  *  `nav` was captured before its request went out); it carries out only while no newer navigation
+  *  happened and Topics is still offered (mayNavigate), else the list alone takes the news. */
+ async openTopic(topicID: string, nav = this.topics?.beginNav()) {
+  const topics = this.topics;
+  const may = () => !this.disposed && nav !== undefined && !!topics && mayNavigate(nav, topics.navSeq(), this.topicsAvailable());
+  if (!topics || !may()) return;
+  if (!this.sidebar) await this.setSidebar(true);
+  if (may()) topics.openTopic(topicID);
  }
  /** Draws the chat's window. `notify`: tell prompt history when the draw adds a reply row
   *  (refreshChat tells it once the read has landed instead). */
@@ -2790,7 +2833,7 @@ async switchMode(choice: PageChoice) {
    const old = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(row.id)}"]`);
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && live;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
-    : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null]
+    : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive]
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
@@ -2848,7 +2891,7 @@ async switchMode(choice: PageChoice) {
    animateAskFormStep(step.card, step.prevHeight, dir);
   }
   this.drawnReplies = drawnReplies;
-  if (notify && drewReply && this === current) shownChatListener();
+  if (notify && drewReply) this.shownChanged();
   this.fitPromptBubbles();
   // Rows above the reader's place that this draw grew or shrank (an earlier reply streamed, a
   // window revealed or paged above) leave it where it was (keepChatPlace).

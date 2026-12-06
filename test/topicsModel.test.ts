@@ -1,7 +1,7 @@
 // The Topics view's decisions (src/topicsModel.ts), against herdrup #745: TopicsView.swift
 // (sections, pill, search), HerdrKit AgentTopics.swift (ordering) and ChatPreference.swift.
 import { expect, test } from "bun:test";
-import { choiceOf, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, inboxSelected, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, picked, sidebarOverlays, withSidebar, renameSavable, seededTopics, topicSendDelivery, topicsShown, resolvedChoice, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
+import { choiceOf, inboxVisible, mayNavigate, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldKey, foldShortcutLabel, inboxSelected, isFoldShortcut, listedTopics, nextTopicsOffer, orderedTopics, picked, withSidebar, renameSavable, seededTopics, topicSendDelivery, topicsShown, resolvedChoice, searchTopics, sendNote, statusDot, statusText, topicSections, topicsNotOffered, topicsProblem, topicTitle, topicWorking, type TopicInfo } from "../src/topicsModel";
 
 const topic = (id: string, over: Partial<TopicInfo> = {}): TopicInfo => ({
  topic_id: id, title: id, state: "idle", turns: 1, queued: 0, created_unix_ms: 0, last_activity_unix_ms: 0, ...over,
@@ -82,19 +82,19 @@ test("Topics opens as a sidebar over Chat only where the agent has topics; other
  expect(resolvedChoice(choiceOf("terminal"), true, true)).toEqual({ mode: "terminal", sidebar: false });
 });
 
-test("the Topics press toggles the sidebar over Chat; Chat and Terminal leave it as it was", () => {
+test("Chat and Terminal keep the sidebar as it was; the sidebar setter is Topics' one route", () => {
  const closed = choiceOf("chat");
- const open = picked(closed, "topics");
+ const open = withSidebar(closed, true);
  expect(open).toEqual({ mode: "chat", sidebar: true });
- expect(picked(open, "topics")).toEqual({ mode: "chat", sidebar: false });
+ expect(withSidebar(open, false)).toEqual({ mode: "chat", sidebar: false });
  expect(picked(open, "chat")).toEqual(open);
- // Terminal keeps the choice; coming back to Chat shows the sidebar again, and Topics from the
- // terminal opens it over Chat rather than closing anything.
+ // Terminal keeps the choice; coming back to Chat shows the sidebar again, and opening the sidebar
+ // from the terminal brings Chat back rather than closing anything.
  const away = picked(open, "terminal");
  expect(resolvedChoice(away, true, true)).toEqual({ mode: "terminal", sidebar: false });
  expect(picked(away, "chat")).toEqual(open);
- expect(picked(away, "topics")).toEqual(open);
- expect(picked(picked(closed, "terminal"), "topics")).toEqual(open);
+ expect(withSidebar(away, true)).toEqual(open);
+ expect(withSidebar(picked(closed, "terminal"), true)).toEqual(open);
 });
 
 test("the Inbox row is selected whenever no topic and no draft is open, so opening the sidebar starts on the Inbox", () => {
@@ -182,6 +182,17 @@ test("the sidebar setter is idempotent: opening brings Chat back, closing keeps 
  expect(withSidebar({ mode: "terminal", sidebar: true }, false)).toEqual({ mode: "terminal", sidebar: false });
 });
 
-test("the sidebar covers the conversation on a page 640 px wide or narrower, not on an undrawn page", () => {
- expect([sidebarOverlays(320), sidebarOverlays(640), sidebarOverlays(641), sidebarOverlays(0)]).toEqual([true, true, false, false]);
+test("the Inbox is on screen only in shown Chat with no topic over it and no overlaying sidebar open", () => {
+ const on = { chat: true, topicOpen: false, sidebar: false, overlays: false, hidden: false };
+ expect(inboxVisible(on)).toBe(true);
+ expect(inboxVisible({ ...on, sidebar: true })).toBe(true);
+ expect(inboxVisible({ ...on, sidebar: true, overlays: true })).toBe(false);
+ expect(inboxVisible({ ...on, overlays: true })).toBe(true);
+ expect(inboxVisible({ ...on, topicOpen: true })).toBe(false);
+ expect(inboxVisible({ ...on, chat: false })).toBe(false);
+ expect(inboxVisible({ ...on, hidden: true })).toBe(false);
+});
+
+test("a stale async navigation is refused, as is any while Topics is not offered", () => {
+ expect([mayNavigate(3, 3, true), mayNavigate(3, 4, true), mayNavigate(3, 3, false)]).toEqual([true, false, false]);
 });

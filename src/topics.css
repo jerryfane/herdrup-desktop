@@ -7,10 +7,14 @@
 .topics-sidebar::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: var(--size-hairline); background: var(--color-hairline-quiet); pointer-events: none; }
 .topics-sidebar[data-open="true"] { transform: none; visibility: visible; transition-delay: 0s; }
 /* The chat makes room as the sidebar slides in (one motion, the same curve). A narrow page has no
-   room to spare: there the sidebar covers the chat's left edge instead. */
+   room to spare: there the sidebar covers the chat's left edge instead. This container rule is the
+   ONE source of that layout: it also sets --topics-overlay on the sidebar, which the page reads
+   (getComputedStyle, interaction.ts sidebarOverlays) to know the Inbox is covered. */
+.topics-sidebar { --topics-overlay: 0; }
 .interaction-body { transition: margin-left var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
 .interaction-body[data-sidebar="open"] { margin-left: var(--size-sidebar-min); }
 @container agent-detail (max-width: 640px) {
+  .topics-sidebar { --topics-overlay: 1; }
   .interaction-body[data-sidebar="open"] { margin-left: 0; }
 }
 /* Reduced motion: no slide, the sidebar fades and the chat snaps. */
@@ -27,8 +31,7 @@
 
 /* The header: the title at the left, then ONE glass capsule of icon buttons, the agent sidebar's
    own (bars.ts barCapsule, style.css .capsule, buttons.css .capsule > button.icon-button). */
-.topics-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; min-height: 50px; box-sizing: border-box; padding: var(--space-stack-medium) var(--space-stack-large) var(--space-stack-medium) var(--space-screen-inset); }
-.topics-title { font: var(--text-bar-title-weight) var(--text-bar-title-size)/var(--leading-app) var(--text-bar-title-font); }
+.topics-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-stack-medium); flex: none; min-height: var(--size-top-bar); box-sizing: border-box; padding: var(--space-stack-medium) var(--space-stack-large) var(--space-stack-medium) var(--space-screen-inset); }
 .topics-head .capsule { flex: none; height: var(--size-top-bar-row, 32px); }
 .topics-organise-glyph { display: grid; place-items: center; }
 .topics-organise-glyph svg { display: block; }
