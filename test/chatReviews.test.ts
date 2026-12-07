@@ -426,3 +426,56 @@ test("a read with nothing new keeps the drawn sheet, and a refusal for good stop
   pageMod.closeInteraction();
  }
 });
+
+test("a background read keeps Earlier attached, enabled and focused, and an Earlier press waits for it", async () => {
+ const running: TranscriptReview = {
+  run_id: "run-5", repo: "jerryfane/herdr", pull_request: 5, status: "running", location: "remote",
+  requested_ms: Date.now() - 10_000, has_transcript: true,
+ };
+ const reads: unknown[][] = [];
+ let release: () => void = () => {};
+ const { root } = await mountChatWithReviews([running], async (...args: unknown[]) => {
+  reads.push(args);
+  const read = reads.length;
+  if (read === 1) return JSON.stringify({ after: "c1", before: "b0", session_id: "run-5", entries: [{ kind: "reply", id: "r1", ts_ms: 2000, text: "Reading the diff.", final: true }] });
+  if (read === 2) {
+   await new Promise<void>(resolve => { release = resolve; });
+   return JSON.stringify({ after: "c2", session_id: "run-5", entries: [{ kind: "reply", id: "r2", ts_ms: 3000, text: "Checking the tests.", final: true }] });
+  }
+  return JSON.stringify({ after: "c2", before: null, session_id: "run-5", entries: [{ kind: "user", id: "r0", ts_ms: 1000, text: "Review pull request #5.", final: true }] });
+ });
+ const timers = holdTimers();
+ try {
+  timers.held.length = 0;
+  root.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  const earlier = reviewSheet()!.all().find(n => n.classList.contains("chat-earlier"))!;
+  expect(earlier.hidden).toBe(false);
+  const inserted = earlier.inserted;
+  earlier.focus();
+  // A background read starts and is held in flight.
+  const next = timers.held.filter(t => t.ms === 1500); timers.held.length = 0;
+  expect(next).toHaveLength(1);
+  next[0]!.run();
+  await settle();
+  expect(reads).toHaveLength(2);
+  expect(earlier.disabled).toBe(false);
+  // Earlier pressed meanwhile: its read follows the one in flight, with the held cursor.
+  earlier.click();
+  await settle();
+  expect(reads).toHaveLength(2);
+  release();
+  await settle();
+  expect(reads).toHaveLength(3);
+  // args: token, run, topic, after, before, held_from
+  expect(reads[2]!.slice(3, 5)).toEqual(["", "b0"]);
+  expect(reviewSheet()!.text()).toContain("Checking the tests.");
+  expect(reviewSheet()!.text()).toContain("Review pull request #5.");
+  expect(earlier.inserted).toBe(inserted);
+  expect(doc.activeElement).toBe(earlier);
+  reviewSheet()!.close();
+ } finally {
+  timers.restore();
+  pageMod.closeInteraction();
+ }
+});
