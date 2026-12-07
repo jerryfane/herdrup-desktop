@@ -391,7 +391,7 @@ interface MountedView extends GuestView {
 
 /** Whose conversation an agent.transcript page is: the Inbox's, one of its topics' or one of its
  *  subagents' (createGuestDesk transcript). */
-type Conversation = { kind: "inbox" } | { kind: "topic"; topic: string } | { kind: "subagent"; subagent: string } | { kind: "review"; review: string };
+type Conversation = { kind: "inbox" } | { kind: "topic"; topic: string } | { kind: "subagent"; subagent: string } | { kind: "review"; review: string; topic: string };
 
 export function createGuestDesk(env: DeskEnv) {
  const now = env.now ?? Date.now;
@@ -538,18 +538,20 @@ export function createGuestDesk(env: DeskEnv) {
  }
 
  /** desk_interaction.go transcript: one agent.transcript page of the conversation (the Inbox's, a
-  *  topic's or a subagent's) and its cursors; held_from goes with after (herdr #430). The
+  *  topic's, a subagent's or a gitmoot review's, the review's within the topic it was requested
+  *  from) and its cursors; held_from goes with after (herdr #430). The
   *  handovers between the Inbox and its topics come as `relay` entries (herdr #521, chatRelay.ts)
   *  where the host's cached pong serves them; an older herdr keeps today's user/note shape, and a
   *  subagent's page has none. */
  async function transcript(token: string, conversation: Conversation, after: string, before: string, heldFrom: string): Promise<string> {
   const v = viewOf(token);
   const params: Record<string, string | boolean> = { target: v.paneID };
-  if (conversation.kind === "topic") {
+  const topic = conversation.kind === "topic" || conversation.kind === "review" ? conversation.topic : "";
+  if (topic !== "") {
    // The cached pong (engine gate), not a ping per read: each guest read is a relay connect.
    try { await v.active.client.gate("agent.transcript", "agent_transcript_topic", within(v)); }
    catch (error) { throw error instanceof ErrUnsupported ? new Error("This server can't show a topic's conversation.") : error; }
-   params.topic = conversation.topic;
+   params.topic = topic;
   }
   if (conversation.kind === "subagent") params.subagent = conversation.subagent;
   if (conversation.kind === "review") {
@@ -565,7 +567,7 @@ export function createGuestDesk(env: DeskEnv) {
   try { page = await v.active.client.call("agent.transcript", params, "agent_transcript", "agent_transcript", within(v)); }
   catch (error) {
    if (error instanceof HerdrAPIError) {
-    if (conversation.kind === "topic" && error.code === "topic_not_found") throw new Error("This topic's conversation can't be found.");
+    if (topic !== "" && error.code === "topic_not_found") throw new Error("This topic's conversation can't be found.");
     if (conversation.kind === "review" && error.code === "review_not_found") throw new Error("This review's conversation can't be found.");
     if (conversation.kind === "review" && error.code === "review_unavailable") throw new Error("gitmoot can't read this review's conversation right now.");
    }
@@ -1059,9 +1061,9 @@ export function createGuestDesk(env: DeskEnv) {
    return transcript(token, subagent === "" ? { kind: "inbox" } : { kind: "subagent", subagent }, after, before, heldFrom);
   },
 
-  async reviewTranscript(token: string, review: string, after: string, before: string, heldFrom: string): Promise<string> {
+  async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {
    if (review === "") throw new Error("no review");
-   return transcript(token, { kind: "review", review }, after, before, heldFrom);
+   return transcript(token, { kind: "review", review, topic }, after, before, heldFrom);
   },
 
   // ---- Topics (desk_topics.go, herdr #475): a guest polls; the gate has no event stream ----

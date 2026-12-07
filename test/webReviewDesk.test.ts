@@ -74,7 +74,7 @@ test("web desk reviewTranscript refuses without agent_transcript_review and neve
  });
  const desk = await deskAndView(relay);
  try {
-  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "")).rejects.toThrow("This server can't show a review's conversation.");
+  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "", "")).rejects.toThrow("This server can't show a review's conversation.");
   expect(transcriptCalls).toBe(0);
  } finally {
   desk.disconnectOwner();
@@ -91,7 +91,7 @@ test("web desk reviewTranscript sends review param, rejects mismatched session_i
    answer(session, req, {
     result: {
      type: "pong", version: "0.9.9",
-     capabilities: { agent_transcript: true, agent_transcript_review: true, transcript_relay_entries: true },
+     capabilities: { agent_transcript: true, agent_transcript_review: true, agent_transcript_topic: true, transcript_relay_entries: true },
     },
    });
   } else if (req.method === "agent.transcript") {
@@ -112,20 +112,26 @@ test("web desk reviewTranscript sends review param, rejects mismatched session_i
  });
  const desk = await deskAndView(relay);
  try {
-  const page = JSON.parse(await desk.reviewTranscript("view-1", "run-1", "", "", ""));
+  const page = JSON.parse(await desk.reviewTranscript("view-1", "run-1", "", "", "", ""));
   expect(page.session_id).toBe("run-1");
   expect(asked[0]?.review).toBe("run-1");
+  expect(asked[0]?.topic).toBeUndefined();
   expect(asked[0]?.relay_entries).toBeUndefined();
+
+  // A review requested in a topic is paged within that topic.
+  await desk.reviewTranscript("view-1", "run-1", "t1", "", "", "");
+  expect(asked.at(-1)?.review).toBe("run-1");
+  expect(asked.at(-1)?.topic).toBe("t1");
 
   // Downgraded server ignores review and returns parent session_id.
   replySession = "parent-session";
-  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "")).rejects.toThrow("This server can't show a review's conversation.");
+  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "", "")).rejects.toThrow("This server can't show a review's conversation.");
 
   apiError = { code: "review_not_found", message: "missing" };
-  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "")).rejects.toThrow("This review's conversation can't be found.");
+  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "", "")).rejects.toThrow("This review's conversation can't be found.");
 
   apiError = { code: "review_unavailable", message: "busy" };
-  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "")).rejects.toThrow("gitmoot can't read this review's conversation right now.");
+  await expect(desk.reviewTranscript("view-1", "run-1", "", "", "", "")).rejects.toThrow("gitmoot can't read this review's conversation right now.");
  } finally {
   desk.disconnectOwner();
   relay.stop();

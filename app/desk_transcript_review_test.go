@@ -102,7 +102,7 @@ func TestReviewTranscriptCapabilityGateAndErrors(t *testing.T) {
 	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.ReviewTranscript(context.Background(), "view", "run-1", "", "", ""); err == nil || !strings.Contains(err.Error(), reviewUnsupported) {
+	if _, err := d.ReviewTranscript(context.Background(), "view", "run-1", "", "", "", ""); err == nil || !strings.Contains(err.Error(), reviewUnsupported) {
 		t.Fatalf("expected %q without capability, got %v", reviewUnsupported, err)
 	}
 	mu.Lock()
@@ -124,7 +124,7 @@ func TestReviewTranscriptCapabilityGateAndErrors(t *testing.T) {
 			switch method {
 			case "ping":
 				return map[string]any{"type": "pong", "version": "0.9.9", "protocol": 22,
-					"capabilities": map[string]bool{"api_bridge_multi": true, "events_v2": true, "agent_transcript": true, "agent_transcript_review": true, "transcript_relay_entries": true}}, nil
+					"capabilities": map[string]bool{"api_bridge_multi": true, "events_v2": true, "agent_transcript": true, "agent_transcript_review": true, "agent_transcript_topic": true, "transcript_relay_entries": true}}, nil
 			case "agent.transcript":
 				var p map[string]any
 				_ = json.Unmarshal(raw, &p)
@@ -147,7 +147,7 @@ func TestReviewTranscriptCapabilityGateAndErrors(t *testing.T) {
 	if _, err := d2.OpenAgentView(AgentTarget{MachineID: b2.MachineID, Session: b2.Session, PaneID: "w1:p1"}, "view2"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", "")
+	raw, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", "", "")
 	if err != nil {
 		t.Fatalf("matching review page failed: %v", err)
 	}
@@ -155,15 +155,27 @@ func TestReviewTranscriptCapabilityGateAndErrors(t *testing.T) {
 		t.Fatalf("unexpected page: %s", raw)
 	}
 	mu.Lock()
-	if len(sent) != 1 || sent[0]["review"] != "run-1" || sent[0]["relay_entries"] != nil {
-		t.Fatalf("sent params = %v, want review=run-1 and no relay_entries", sent)
+	if len(sent) != 1 || sent[0]["review"] != "run-1" || sent[0]["relay_entries"] != nil || sent[0]["topic"] != nil {
+		t.Fatalf("sent params = %v, want review=run-1, no topic and no relay_entries", sent)
 	}
 	// Downgraded server returns parent session_id instead of review run id.
 	sessionToReturn = "parent-session"
 	mu.Unlock()
-	if _, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", ""); err == nil || !strings.Contains(err.Error(), reviewUnsupported) {
+	if _, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", "", ""); err == nil || !strings.Contains(err.Error(), reviewUnsupported) {
 		t.Fatalf("mismatched session_id: expected %q, got %v", reviewUnsupported, err)
 	}
+	// A review requested in a topic is paged within that topic (herdr finds it there).
+	mu.Lock()
+	sessionToReturn = "run-1"
+	mu.Unlock()
+	if _, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "t1", "", "", ""); err != nil {
+		t.Fatalf("topic review page failed: %v", err)
+	}
+	mu.Lock()
+	if last := sent[len(sent)-1]; last["review"] != "run-1" || last["topic"] != "t1" {
+		t.Fatalf("topic review sent %v, want review=run-1 and topic=t1", last)
+	}
+	mu.Unlock()
 	// Typed refusals.
 	for _, tc := range []struct {
 		code string
@@ -175,7 +187,7 @@ func TestReviewTranscriptCapabilityGateAndErrors(t *testing.T) {
 		mu.Lock()
 		apiErrToReturn = &fakeherdr.APIError{Code: tc.code, Message: "refused"}
 		mu.Unlock()
-		if _, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", ""); err == nil || err.Error() != tc.want {
+		if _, err := d2.ReviewTranscript(context.Background(), "view2", "run-1", "", "", "", ""); err == nil || err.Error() != tc.want {
 			t.Fatalf("%s: got %v, want %q", tc.code, err, tc.want)
 		}
 	}

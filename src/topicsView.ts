@@ -72,11 +72,12 @@ export interface TopicsHost {
  /** The chat's renderer for one transcript row; a question in it is not answered here (#745
   *  ChatModel.answersQuestions: a topic's question is the Inbox's, in the terminal). */
  renderRow(row: ChatRow, unfolded: Set<string>, live: boolean): HTMLElement;
- /** The chat's to-do card and subagents card (interaction.ts), drawn into a topic's transcript as
-  *  into the Inbox's; a topic's subagents don't open. */
+ /** The chat's to-do card, subagents card and Gitmoot review card (interaction.ts), drawn into a
+  *  topic's transcript as into the Inbox's; a topic's subagents don't open, its reviews do (herdr
+  *  pages a review within the topic it was requested from). */
  renderPlan(items: PlanItem[], container: HTMLElement, session: string | undefined): HTMLElement;
  renderSubagents(agents: TranscriptSubagent[], container: HTMLElement): HTMLElement;
- renderReviews?(reviews: TranscriptReview[], container: HTMLElement): HTMLElement;
+ renderReviews?(reviews: TranscriptReview[], container: HTMLElement, topic: string): HTMLElement;
  /** The chat's bubble for a send from its composer (its files folded under it), until the
   *  transcript shows it. */
  renderOutgoing(message: Outgoing): HTMLElement;
@@ -1386,7 +1387,7 @@ class TopicChat {
   const agents = page?.subagents ?? [];
   if (agents.length) nodes.push(this.host.renderSubagents(agents, this.messages));
   const reviews = page?.reviews ?? [];
-  if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages));
+  if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages, this.topic.topic_id));
   const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.

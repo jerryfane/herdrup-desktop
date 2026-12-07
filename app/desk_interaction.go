@@ -634,12 +634,14 @@ const (
 // (herdr #698 agent.transcript review). A server without agent_transcript_review
 // would ignore review and page the agent's own conversation instead, so review
 // is refused here rather than sent; a returned page whose session_id differs
-// from review is refused for the same reason (herdrup #1121).
-func (d *Desk) ReviewTranscript(ctx context.Context, token, review, after, before, heldFrom string) (string, error) {
+// from review is refused for the same reason (herdrup #1121). topic is the topic
+// whose conversation requested the review, empty for the Inbox: herdr finds a
+// review in the conversation it was requested from.
+func (d *Desk) ReviewTranscript(ctx context.Context, token, review, topic, after, before, heldFrom string) (string, error) {
 	if review == "" {
 		return "", errors.New("no review")
 	}
-	return d.transcript(ctx, token, after, before, "", review, heldFrom, "")
+	return d.transcript(ctx, token, after, before, "", review, heldFrom, topic)
 }
 
 // TopicTranscript is ChatTranscript for one of an omp agent's topics (herdr
