@@ -417,9 +417,8 @@ func (b *blockingOpenStreamTransport) OpenStream(context.Context, string, any) (
 
 func (b *blockingOpenStreamTransport) Done() <-chan struct{} { return nil }
 
-// Post-merge #988 F3 (#990): a duplicate StartTerminal joined onto an in-flight opening must
-// return promptly when StopTerminal cancels that opening, even if the original transport call is still stalled.
-func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
+func runJoinedOpenBubble(t *testing.T, streamID string, retErr error, body func(t *testing.T, d *Desk, tr *blockingOpenStreamTransport, firstDone, joinedDone <-chan error, release func())) {
+	t.Helper()
 	d, _ := federatedDesk(t, nil)
 	b := d.Board()
 	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
@@ -434,29 +433,52 @@ func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
 		tr := &blockingOpenStreamTransport{
 			entered: make(chan struct{}, 1),
 			release: make(chan struct{}),
+			retErr:  retErr,
 		}
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(tr.release) }) }
+
 		viewCtx, viewCancel := context.WithCancel(context.Background())
-		defer viewCancel()
 		v.mu.Lock()
 		origCtx := v.ctx
 		v.ctx = viewCtx
 		v.client = engine.New(tr)
 		v.mu.Unlock()
+
+		firstDone := make(chan error, 1)
+		joinedDone := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Add(2)
 		defer func() {
+			release()
+			wg.Wait()
+			viewCancel()
 			v.mu.Lock()
 			v.ctx = origCtx
 			v.mu.Unlock()
 		}()
 
-		firstDone := make(chan error, 1)
-		go func() { firstDone <- d.StartTerminal("view", "join-id") }()
+		go func() {
+			defer wg.Done()
+			firstDone <- d.StartTerminal("view", streamID)
+		}()
 		<-tr.entered
 
-		joinedDone := make(chan error, 1)
-		go func() { joinedDone <- d.StartTerminal("view", "join-id") }()
-		// Wait until both goroutines are durably blocked (first in OpenStream, duplicate on the join).
+		go func() {
+			defer wg.Done()
+			joinedDone <- d.StartTerminal("view", streamID)
+		}()
+		// Deterministically wait until both goroutines are durably blocked (first in OpenStream, duplicate on the join).
 		synctest.Wait()
 
+		body(t, d, tr, firstDone, joinedDone, release)
+	})
+}
+
+// Post-merge #988 F3 (#990) + #995 F5: a duplicate StartTerminal joined onto an in-flight opening must
+// return promptly when StopTerminal cancels that opening, even if the original transport call is still stalled.
+func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
+	runJoinedOpenBubble(t, "join-id", nil, func(t *testing.T, d *Desk, tr *blockingOpenStreamTransport, _ <-chan error, joinedDone <-chan error, _ func()) {
 		d.StopTerminal("view", "join-id")
 		synctest.Wait()
 
@@ -471,56 +493,17 @@ func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
 		if got := tr.openCalls.Load(); got != 1 {
 			t.Fatalf("OpenStream calls = %d, want 1", got)
 		}
-		close(tr.release)
-		<-firstDone
 	})
 }
 
-// Post-merge #991 F2 (#992) + #993 F4: when a StartTerminal open fails with a transport refusal (no StopTerminal),
+// Post-merge #991 F2 (#992) + #993 F4 + #995 F5: when a StartTerminal open fails with a transport refusal (no StopTerminal),
 // a joined duplicate StartTerminal must receive that real refusal error rather than context.Canceled,
 // verified deterministically with testing/synctest and a single OpenStream call assertion.
 func TestJoinedStartTerminalReceivesRealTransportRefusalError(t *testing.T) {
 	wantErr := context.DeadlineExceeded // distinct sentinel error != context.Canceled
-	d, _ := federatedDesk(t, nil)
-	b := d.Board()
-	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
-		t.Fatal(err)
-	}
-	v, err := d.agentView("view")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		tr := &blockingOpenStreamTransport{
-			entered: make(chan struct{}, 1),
-			release: make(chan struct{}),
-			retErr:  wantErr,
-		}
-		viewCtx, viewCancel := context.WithCancel(context.Background())
-		defer viewCancel()
-		v.mu.Lock()
-		origCtx := v.ctx
-		v.ctx = viewCtx
-		v.client = engine.New(tr)
-		v.mu.Unlock()
-		defer func() {
-			v.mu.Lock()
-			v.ctx = origCtx
-			v.mu.Unlock()
-		}()
-
-		firstDone := make(chan error, 1)
-		go func() { firstDone <- d.StartTerminal("view", "err-id") }()
-		<-tr.entered
-
-		joinedDone := make(chan error, 1)
-		go func() { joinedDone <- d.StartTerminal("view", "err-id") }()
-		// Deterministically wait until the duplicate has entered the join select.
-		synctest.Wait()
-
+	runJoinedOpenBubble(t, "err-id", wantErr, func(t *testing.T, _ *Desk, tr *blockingOpenStreamTransport, firstDone, joinedDone <-chan error, release func()) {
 		// Release transport with the real refusal error (NO StopTerminal call).
-		close(tr.release)
+		release()
 		if got := <-firstDone; got != wantErr {
 			t.Fatalf("first StartTerminal err = %v, want %v", got, wantErr)
 		}
