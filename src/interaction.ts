@@ -345,7 +345,7 @@ const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 const TERMINAL_INPUT_WARNING_MS = 6_000;
 type TerminalStreamState =
  | { kind: "closed" }
- | { kind: "opening"; streamID: string; promise: Promise<void>; reconnecting: boolean }
+ | { kind: "opening"; streamID: string; promise: Promise<void>; reconnecting: boolean; retiringStreamID?: string }
  | { kind: "ready"; streamID: string }
  | { kind: "reconnectScheduled"; timer: ReturnType<typeof setTimeout> }
  | { kind: "disconnected" };
@@ -443,6 +443,7 @@ class Detail {
  /** Subtle neutral status while the terminal is reconnecting or showing a non-sticky input warning. */
  terminalStatus = "";
  private terminalStatusKind: TerminalStatusKind = "";
+ private terminalStatusSeq = 0;
  private terminalStatusTimer: number | undefined;
  /** Transient relay/connection backoff status (`RELAY_RECONNECTING`), independent from send receipts. */
  connectionStatus = "";
@@ -529,6 +530,7 @@ class Detail {
  terminalShown = false;
  // The terminal opens the first time it is shown, not under Chat (ensureTerminal).
  terminalOpened = false;
+ private needsInitialTerminalFocus = false;
  private terminalReplaceSeq = 0;
  topicsButton = Object.assign(button("Topics", () => { void this.toggleSidebar(); }), { className: "mode-topics" });
  chatButton = button("Chat", () => { void this.chooseMode("chat"); });
@@ -807,6 +809,7 @@ class Detail {
   clearTimeout(this.terminalStatusTimer);
   this.terminalStatusTimer = undefined;
   const nextKind: TerminalStatusKind = text ? kind : "";
+  const seq = text ? ++this.terminalStatusSeq : this.terminalStatusSeq;
   this.terminalStatusKind = nextKind;
   if (this.terminalStatus !== text) {
    this.terminalStatus = text;
@@ -815,7 +818,7 @@ class Detail {
   if (text && clearAfterMs > 0) {
    this.terminalStatusTimer = window.setTimeout(() => {
     this.terminalStatusTimer = undefined;
-    if (this.terminalStatus === text && this.terminalStatusKind === nextKind && !this.disposed) {
+    if (this.terminalStatusSeq === seq && this.terminalStatus === text && this.terminalStatusKind === nextKind && !this.disposed) {
      this.terminalStatus = "";
      this.terminalStatusKind = "";
      this.renderStatus();
@@ -1104,6 +1107,7 @@ class Detail {
     const generation = this.generation;
     const streamID = this.terminalID;
     const prediction = this.prediction;
+    const statusSeqBeforeWrite = this.terminalStatusSeq;
     const entry = this.pendingTerminalQueue.shift()!;
     this.pendingTerminalBytes = Math.max(0, this.pendingTerminalBytes - entry.bytes);
     const chunk = entry.text;
@@ -1113,7 +1117,9 @@ class Detail {
      await Desk.terminalInput(this.token, streamID, chunk);
      if (this.disposed || generation !== this.generation) return;
      for (const batch of batches) prediction?.acked(batch);
-     if (this.terminalStatusKind === "warning") this.setTerminalStatus("");
+     if (this.terminalStatusKind === "warning" && this.terminalStatusSeq === statusSeqBeforeWrite && streamID === this.terminalID) {
+      this.setTerminalStatus("");
+     }
     } catch (e) {
      for (const batch of batches) prediction?.acked(batch, true);
      if (this.disposed || generation !== this.generation) return;
@@ -2180,11 +2186,21 @@ async switchMode(choice: PageChoice) {
    this.setTerminalStatus("Reconnecting terminal…", "reconnect");
   }
   const { promise, resolve } = Promise.withResolvers<void>();
-  this.setTerminalState({ kind: "opening", streamID, promise, reconnecting: opts.reconnecting });
+  const openingState: Extract<TerminalStreamState, { kind: "opening" }> = {
+   kind: "opening",
+   streamID,
+   promise,
+   reconnecting: opts.reconnecting,
+   ...(oldStreamID ? { retiringStreamID: oldStreamID } : {}),
+  };
+  this.setTerminalState(openingState);
   void (async () => {
    try {
     if (oldStreamID) {
      await Desk.stopTerminal(this.token, oldStreamID).catch(() => undefined);
+     if (this.terminalState === openingState) {
+      delete openingState.retiringStreamID;
+     }
      if (
       this.disposed ||
       generation !== this.generation ||
@@ -2208,7 +2224,10 @@ async switchMode(choice: PageChoice) {
     this.setTerminalState({ kind: "ready", streamID });
     if (this.terminalStatusKind === "reconnect") this.setTerminalStatus("");
     this.fitTerminal?.();
-    if (opts.focusOnReady && this.mode === "terminal") this.terminal?.focus();
+    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal") {
+     this.terminal?.focus();
+     this.needsInitialTerminalFocus = false;
+    }
     void this.drainTerminalInput();
    } catch (e) {
     if (
@@ -2233,6 +2252,7 @@ async switchMode(choice: PageChoice) {
  /** Ends the terminal, remembering its screen first (terminalMemory.ts) when the stream drew one:
   *  every teardown goes through here, so the memory is the latest screen seen (review of #213). */
  disposeTerminal() {
+  this.needsInitialTerminalFocus = false;
   if (this.terminal && this.terminalShown) rememberScreen(JSON.stringify(this.target), screenText(this.terminal));
   try { this.webgl?.dispose(); } catch { /* already disposed */ }
   this.webgl = null;
@@ -2243,6 +2263,7 @@ async switchMode(choice: PageChoice) {
   const seq = ++this.terminalReplaceSeq;
   const oldStreamID = this.terminalID;
   this.terminalID = "";
+  this.needsInitialTerminalFocus = false;
   this.setTerminalState({ kind: "closed" });
   this.setTerminalStatus("");
   this.lastSentTerminalSize = null;
@@ -2272,6 +2293,7 @@ async switchMode(choice: PageChoice) {
  async openTerminal(generation: number) {
   const streamID = crypto.randomUUID();
   this.terminalID = streamID;
+  this.needsInitialTerminalFocus = true;
   const canvas = el("div", "terminal-canvas");
   this.historyButton.className = "terminal-history-load"; this.historyButton.hidden = true;
   setPillVisible(this.terminalJump, false);
@@ -2360,7 +2382,17 @@ async switchMode(choice: PageChoice) {
   await this.beginTerminalStream(generation, { streamID, stopPrevious: false, focusOnReady: true, reconnecting: false });
  }
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
-  if (!this.terminal || event.streamID !== this.terminalID) return;
+  if (!this.terminal) return;
+  if (event.streamID !== this.terminalID) {
+   if (
+    event.inputError &&
+    this.terminalState.kind === "opening" &&
+    this.terminalState.retiringStreamID === event.streamID
+   ) {
+    this.setTerminalStatus("Terminal input failed: " + event.inputError, "asyncInputError", TERMINAL_INPUT_WARNING_MS);
+   }
+   return;
+  }
   if (event.inputError) {
    this.clearPendingTerminalInput(true);
    this.prediction?.reset();

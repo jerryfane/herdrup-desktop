@@ -76,7 +76,7 @@ func TestTerminalCancellationClosesCapturedStream(t *testing.T) {
 		writeBlock: make(chan struct{}),
 		closed:     make(chan struct{}, 2),
 	}
-	input := New(&cancelTestTransport{duplex: stream}).OpenPaneInput(context.Background(), "w1:p1")
+	input := New(&cancelTestTransport{duplex: stream}).OpenPaneInput(context.Background(), "w1:p1", nil)
 	if err := input.Send(ctx, "pending input"); err == nil {
 		t.Fatal("cancelled input reported success")
 	}
@@ -120,7 +120,7 @@ func TestOpenPaneInputCachesPingCapability(t *testing.T) {
 	tr := &pingCountingTransport{}
 	c := New(tr)
 	for range 3 {
-		in := c.OpenPaneInput(context.Background(), "w1:p1")
+		in := c.OpenPaneInput(context.Background(), "w1:p1", nil)
 		in.Close()
 	}
 	tr.mu.Lock()
@@ -134,11 +134,12 @@ func TestOpenPaneInputCachesPingCapability(t *testing.T) {
 // and Close() immediately wakes Next() with EOF, the EOF reader must NEVER win
 // the one-shot failure notification and swallow the stall timeout error.
 type stallEOFDuplex struct {
-	writes  atomic.Int32
-	reads   atomic.Int32
-	closed  chan struct{}
-	eofSent chan struct{}
-	once    sync.Once
+	writes       atomic.Int32
+	reads        atomic.Int32
+	closed       chan struct{}
+	eofSent      chan struct{}
+	releaseClose chan struct{}
+	once         sync.Once
 }
 
 func (d *stallEOFDuplex) WriteLine([]byte) error {
@@ -161,8 +162,7 @@ func (d *stallEOFDuplex) Close() error {
 		case <-d.eofSent:
 		case <-time.After(500 * time.Millisecond):
 		}
-		// Give readAcks a moment after receiving EOF to race s.fail(nil).
-		time.Sleep(5 * time.Millisecond)
+		<-d.releaseClose
 	})
 	return nil
 }
@@ -173,9 +173,12 @@ func TestTerminalInputStallIsNotSwallowedByCloseEOF(t *testing.T) {
 	defer func() { paneInputAckTimeout = prevTimeout }()
 
 	stream := &stallEOFDuplex{
-		closed:  make(chan struct{}),
-		eofSent: make(chan struct{}),
+		closed:       make(chan struct{}),
+		eofSent:      make(chan struct{}),
+		releaseClose: make(chan struct{}),
 	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(stream.releaseClose) }) }
 	gotErr := make(chan error, 1)
 	onErr := func(err error) {
 		select {
@@ -184,18 +187,9 @@ func TestTerminalInputStallIsNotSwallowedByCloseEOF(t *testing.T) {
 		}
 	}
 	client := New(&cancelTestTransport{duplex: stream})
-	var input *PaneInput
-	if opener, ok := any(client).(interface {
-		OpenPaneInput(context.Context, string, ...func(error)) *PaneInput
-	}); ok {
-		input = opener.OpenPaneInput(context.Background(), "w1:p1", onErr)
-	} else {
-		input = client.OpenPaneInput(context.Background(), "w1:p1")
-		if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
-			obs.SetOnError(onErr)
-		}
-	}
+	input := client.OpenPaneInput(context.Background(), "w1:p1", onErr)
 	defer input.Close()
+	defer release()
 
 	if err := input.Send(context.Background(), "cmd\r"); err != nil {
 		t.Fatalf("Send failed: %v", err)
@@ -203,10 +197,11 @@ func TestTerminalInputStallIsNotSwallowedByCloseEOF(t *testing.T) {
 
 	select {
 	case err := <-gotErr:
-		if err == nil {
-			t.Fatal("onError received nil error, want ACK timeout")
+		if !errors.Is(err, errInputAckTimeout) {
+			t.Fatalf("onError received %v, want %v", err, errInputAckTimeout)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ACK stall timeout error was swallowed by Close()/EOF race")
 	}
+	release()
 }

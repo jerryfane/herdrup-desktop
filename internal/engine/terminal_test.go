@@ -87,7 +87,7 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 			}
 		}
 	})
-	input := client.OpenPaneInput(context.Background(), "w1:p1")
+	input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
 	defer input.Close()
 	text := strings.Repeat("a", 8191) + "界🙂\n" + strings.Repeat("z", 9000)
 	if err := input.Send(context.Background(), text); err != nil {
@@ -186,7 +186,7 @@ func TestTerminalInputPipelinesAndRecoversFromAckStall(t *testing.T) {
 	})
 	defer close(holdAcks)
 
-	input := client.OpenPaneInput(context.Background(), "w1:p1")
+	input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
 	defer input.Close()
 
 	// All 3 keystrokes must complete well under 1s even though zero ACKs have been returned.
@@ -242,7 +242,7 @@ func TestFederatedTerminalUsesOrderedTextFallback(t *testing.T) {
 		delivered = append(delivered, p.Text)
 		return map[string]string{"type": "ok"}, nil
 	}, nil)
-	input := client.OpenPaneInput(context.Background(), "peer/w1:p1")
+	input := client.OpenPaneInput(context.Background(), "peer/w1:p1", nil)
 	defer input.Close()
 	for _, text := range []string{"first", "\r", "second"} {
 		if err := input.Send(context.Background(), text); err != nil {
@@ -334,7 +334,7 @@ func TestTerminalInputNeverReplaysDeliveryUncertainWriteLineError(t *testing.T) 
 		duplex: &failingWriteDuplex{closed: make(chan struct{})},
 	}
 	client := engine.New(tr)
-	input := client.OpenPaneInput(context.Background(), "w1:p1")
+	input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
 	defer input.Close()
 
 	err := input.Send(context.Background(), "rm -rf tmp\r")
@@ -408,17 +408,7 @@ func TestTerminalInputSurfacesNegativeAckWithoutReplay(t *testing.T) {
 		default:
 		}
 	}
-	var input *engine.PaneInput
-	if opener, ok := any(client).(interface {
-		OpenPaneInput(context.Context, string, ...func(error)) *engine.PaneInput
-	}); ok {
-		input = opener.OpenPaneInput(context.Background(), "w1:p1", onErr)
-	} else {
-		input = client.OpenPaneInput(context.Background(), "w1:p1")
-		if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
-			obs.SetOnError(onErr)
-		}
-	}
+	input := client.OpenPaneInput(context.Background(), "w1:p1", onErr)
 	defer input.Close()
 
 	if err := input.Send(context.Background(), "cmd\r"); err != nil {

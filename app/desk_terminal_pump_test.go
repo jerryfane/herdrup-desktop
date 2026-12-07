@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -241,4 +242,79 @@ func TestDeskTerminalNegativeAckEmitsInputErrorWithoutReplay(t *testing.T) {
 			t.Fatal("negative ACK never emitted a TerminalEvent with pane_not_found")
 		}
 	}
+}
+
+// Post-merge #985 F4: StartTerminal must release v.mu while awaiting the initial
+// pane.stream ACK so StopTerminal interrupts a hung open immediately instead of
+// deadlocking on v.mu.
+func TestStopTerminalInterruptsBlockedInitialPaneStreamOpen(t *testing.T) {
+	streamEntered := make(chan struct{}, 1)
+	releaseBlocked := make(chan struct{})
+	defer close(releaseBlocked)
+	var calls atomic.Int32
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.Streams = map[string]fakeherdr.StreamFunc{
+			"pane.stream": func(ctx context.Context, id string, _ json.RawMessage, emit func([]byte) error) {
+				if calls.Add(1) == 1 {
+					select {
+					case streamEntered <- struct{}{}:
+					default:
+					}
+					// Hang before sending stream_started ACK until cancelled or test exits.
+					select {
+					case <-ctx.Done():
+					case <-releaseBlocked:
+					}
+					return
+				}
+				ack, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "stream_started"}})
+				_ = emit(ack)
+				<-ctx.Done()
+			},
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+
+	startErr := make(chan error, 1)
+	go func() {
+		startErr <- d.StartTerminal("view", "s-hung")
+	}()
+
+	select {
+	case <-streamEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartTerminal never reached pane.stream handler")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		d.StopTerminal("view", "s-hung")
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("StopTerminal blocked while StartTerminal awaited initial pane.stream ACK")
+	}
+
+	select {
+	case err := <-startErr:
+		if err == nil {
+			t.Fatal("cancelled StartTerminal unexpectedly succeeded")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("StartTerminal did not abort promptly after StopTerminal cancelled it")
+	}
+
+	// Replacement StartTerminal on the same view must now succeed cleanly.
+	if err := d.StartTerminal("view", "s-replacement"); err != nil {
+		t.Fatalf("replacement StartTerminal after cancelling hung open failed: %v", err)
+	}
+	defer d.StopTerminal("view", "s-replacement")
 }
