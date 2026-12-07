@@ -94,6 +94,10 @@ const (
 	// subscription: the owner's prompts and their replies (herdr #574,
 	// 1bc05a52). Owner only: fenced, guest and federation callers are refused.
 	CapabilityPromptLog Capability = "prompt_log"
+	// agent.transcript honours review (herdr #698): a gitmoot review run's
+	// own conversation. A server without it ignores review and pages the
+	// agent's own conversation, so review is never sent there.
+	CapabilityAgentTranscriptReview Capability = "agent_transcript_review"
 	// agent.transcript marks the owner's app turns origin "mine" (herdr #630,
 	// 7f85c729). Owner browsers see it too; guests are never told, and see
 	// only "other" (herdr #633).
@@ -145,6 +149,8 @@ func (c Capability) Supported(caps *ServerCapabilities) bool {
 		return caps.GuestRelabelRev
 	case CapabilityAgentTranscriptTopic:
 		return caps.AgentTranscriptTopic
+	case CapabilityAgentTranscriptReview:
+		return caps.AgentTranscriptReview
 	case CapabilityAgentTopicsSwitch:
 		return caps.AgentTopicsSwitch
 	case CapabilityAgentTopicsSwitchWhenIdle:

@@ -33,6 +33,7 @@ export interface TranscriptPage {
  pending_ask?: { id: string; answerable: boolean; questions: Question[]; form?: AskForm | null; form_answerable?: boolean; dismissable?: boolean };
  working?: TranscriptWorking | null;
  subagents?: TranscriptSubagent[];
+ reviews?: TranscriptReview[];
  /** The model omp runs and its effort (herdr TranscriptModel); the newest page's. */
  model?: TranscriptModel | null;
  /** omp's recap of its last finished turn (herdr TranscriptRecap); the newest page's. */
@@ -110,6 +111,154 @@ export function subagentRow(agent: TranscriptSubagent, nowMs: number): { mark: S
 export function subagentsSummary(agents: TranscriptSubagent[]): string {
  const running = agents.filter(agent => agent.status === "running").length;
  return running ? `${running} running` : `${agents.length - running} finished`;
+}
+export type TranscriptReviewStatus = "queued" | "running" | "approved" | "changes_requested" | "blocked" | "failed" | "cancelled" | "unknown";
+export type TranscriptReviewLocation = "local" | "remote" | "unknown";
+export type ReviewDot = "idle" | "working" | "done" | "waiting" | "died";
+/** A gitmoot review the agent requested (`gitmoot review request`), as herdr reports it;
+ *  a guest gets no `summary` and `has_transcript` is false. */
+export interface TranscriptReview {
+ run_id: string;
+ repo?: string | null;
+ pull_request?: number | null;
+ head_sha?: string | null;
+ reviewer?: string | null;
+ model?: string | null;
+ status?: string;
+ location?: string;
+ machine?: string | null;
+ sandbox?: string | null;
+ requested_ms?: number;
+ finished_ms?: number | null;
+ summary?: string | null;
+ findings?: number | null;
+ has_transcript: boolean;
+}
+const REVIEW_STATUSES = new Set<TranscriptReviewStatus>([
+ "queued", "running", "approved", "changes_requested", "blocked", "failed", "cancelled", "unknown",
+]);
+const REVIEW_LOCATIONS = new Set<TranscriptReviewLocation>(["local", "remote", "unknown"]);
+/** Known gitmoot review status, or "unknown" for an unrecognised/missing one. */
+export function reviewStatus(raw?: string | null): TranscriptReviewStatus {
+ return raw && REVIEW_STATUSES.has(raw as TranscriptReviewStatus) ? raw as TranscriptReviewStatus : "unknown";
+}
+export function reviewLocation(raw?: string | null): TranscriptReviewLocation {
+ return raw && REVIEW_LOCATIONS.has(raw as TranscriptReviewLocation) ? raw as TranscriptReviewLocation : "unknown";
+}
+/** Finished: a final status, or gitmoot's finish time (herdrup #1121). `unknown` without
+ *  `finished_ms` is a newly requested run gitmoot has not answered for yet: it stays pending. */
+export function reviewIsFinished(review: TranscriptReview): boolean {
+ const status = reviewStatus(review.status);
+ if (status === "queued" || status === "running") return false;
+ return status !== "unknown" || review.finished_ms != null;
+}
+/** `PR #697 · herdr`: the pull request and the repo's short name; the repo alone without a
+ *  pull request, the run id without either (ChatView.swift TranscriptReview.chatTitle). */
+export function reviewTitle(review: TranscriptReview): string {
+ const repoName = review.repo ? review.repo.split("/").filter(Boolean).pop() ?? null : null;
+ if (review.pull_request == null) return repoName ?? review.run_id;
+ return [`PR #${review.pull_request}`, repoName].filter(Boolean).join(" · ");
+}
+/** The sandbox template's short name: `gitmoot-omp-review-rust-v1` reads `rust`. */
+export function reviewSandboxName(sandbox?: string | null): string | null {
+ if (!sandbox) return null;
+ let name = sandbox;
+ const prefix = "gitmoot-omp-review-";
+ if (name.startsWith(prefix)) name = name.slice(prefix.length);
+ name = name.replace(/-v\d+$/, "");
+ return name || null;
+}
+/** Sheet header title (ChatView.swift ChatReadOnlySheet.Source.review.title). */
+export function reviewSheetTitle(review: TranscriptReview): string {
+ return review.pull_request != null ? `Gitmoot review · PR #${review.pull_request}` : "Gitmoot review";
+}
+const REVIEW_STATUS_WORD: Record<TranscriptReviewStatus, string> = {
+ queued: "queued",
+ running: "running",
+ approved: "approved",
+ changes_requested: "changes requested",
+ blocked: "blocked",
+ failed: "failed",
+ cancelled: "cancelled",
+ unknown: "status unknown",
+};
+const REVIEW_STATUS_DOT: Record<TranscriptReviewStatus, ReviewDot> = {
+ queued: "idle",
+ running: "working",
+ approved: "done",
+ changes_requested: "waiting",
+ blocked: "died",
+ failed: "died",
+ cancelled: "idle",
+ unknown: "idle",
+};
+/** One row of the chat's Gitmoot review card, worded as ChatReviewRow (ChatView.swift). */
+export function reviewRow(review: TranscriptReview, nowMs: number): {
+ dot: ReviewDot;
+ status: TranscriptReviewStatus;
+ pending: boolean;
+ title: string;
+ reviewer: string | null;
+ location: TranscriptReviewLocation;
+ placePrefix: string;
+ machine: string | null;
+ outcome: string;
+ hasElapsed: boolean;
+ spoken: string;
+} {
+ const status = reviewStatus(review.status);
+ const location = reviewLocation(review.location);
+ const pending = !reviewIsFinished(review);
+ const title = reviewTitle(review);
+ const reviewer = review.reviewer || null;
+ const sandbox = reviewSandboxName(review.sandbox);
+ const machine = location === "local" && review.machine ? review.machine : null;
+ let placePrefix: string;
+ let placeWords: string;
+ const reviewerSpoken = reviewer ? `${reviewer}, ` : "";
+ if (location === "remote") {
+  placePrefix = ["remote sandbox", sandbox].filter(Boolean).join(" · ");
+  placeWords = reviewerSpoken + ["remote sandbox", sandbox].filter(Boolean).join(", ");
+ } else if (location === "local") {
+  placePrefix = "this machine";
+  placeWords = reviewerSpoken + ["this machine", machine].filter(Boolean).join(", ");
+ } else {
+  placePrefix = "location unknown";
+  placeWords = `${reviewerSpoken}location unknown`;
+ }
+ const word = REVIEW_STATUS_WORD[status];
+ const requested = review.requested_ms ?? 0;
+ const hasElapsed = pending && requested > 0 && nowMs > requested;
+ const verdict = review.findings != null && review.findings > 0
+  ? `${word} · ${review.findings} ${review.findings === 1 ? "finding" : "findings"}`
+  : word;
+ const outcome = pending ? (hasElapsed ? chatDuration(nowMs - requested) : word) : verdict;
+ const spoken = [title, placeWords, pending ? word : verdict.replace(" · ", ", ")].join(", ");
+ return {
+  dot: REVIEW_STATUS_DOT[status],
+  status,
+  pending,
+  title,
+  reviewer,
+  location,
+  placePrefix,
+  machine,
+  outcome,
+  hasElapsed,
+  spoken,
+ };
+}
+/** The card's heading count: running/queued pending ones, else finished ones (ChatView.swift). */
+export function reviewsSummary(reviews: TranscriptReview[]): string {
+ const pending = reviews.filter(r => !reviewIsFinished(r));
+ const finished = reviews.length - pending.length;
+ if (!pending.length) return `${finished} finished`;
+ const running = pending.filter(r => reviewStatus(r.status) === "running").length;
+ const queued = pending.length - running;
+ const counts: string[] = [];
+ if (running > 0) counts.push(`${running} running`);
+ if (queued > 0) counts.push(`${queued} queued`);
+ return counts.join(" · ");
 }
 /** The chat's model line, as AgentTranscript.swift TranscriptModel words it:
  *  "omp · claude-opus-5-5 · high", "agy · Gemini 4 Neon · high", "high (auto)" once omp's auto

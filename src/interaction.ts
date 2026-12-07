@@ -17,7 +17,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -27,7 +27,7 @@ import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, typ
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
-import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptSubagent, WorkRow } from "./interactionModel";
+import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
@@ -595,6 +595,11 @@ class Detail {
  subagentsFinishedShown = false;
  // Ticks running subagents' elapsed time each second (ChatSubagentRow's TimelineView).
  subagentTick: number | undefined;
+ // The Gitmoot review card's disclosures (ChatView's "reviews-closed" and "reviews-finished").
+ reviewsClosed = false;
+ reviewsFinishedShown = false;
+ // Ticks pending reviews' elapsed time each second (ChatReviewRow's TimelineView).
+ reviewTick: number | undefined;
  questionSheet: HTMLDialogElement | null = null;
  noteSheet: HTMLDialogElement | null = null;
  selectionSheet: HTMLDialogElement | null = null;
@@ -1746,6 +1751,7 @@ class Detail {
   this.column.dispose();
   clearTimeout(this.refreshTimer);
   clearInterval(this.subagentTick); this.subagentTick = undefined;
+  clearInterval(this.reviewTick); this.reviewTick = undefined;
   clearTimeout(this.resizeTimer);
   clearTimeout(this.historyTimer); this.historyRequest++;
   this.resize?.disconnect(); this.resize = null;
@@ -1771,6 +1777,7 @@ class Detail {
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
+   renderReviews: (reviews, container) => this.renderReviews(reviews, container, false),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
@@ -2890,6 +2897,8 @@ async switchMode(choice: PageChoice) {
   if (plan.length) nodes.push(this.renderPlan(plan));
   const agents = this.chat?.subagents ?? [];
   if (agents.length) nodes.push(this.renderSubagents(agents));
+  const reviews = this.chat?.reviews ?? [];
+  if (reviews.length) nodes.push(this.renderReviews(reviews));
   const working = this.renderWorking();
   if (working) nodes.push(working);
   const recap = this.renderRecap();
@@ -3182,6 +3191,144 @@ async switchMode(choice: PageChoice) {
    if (showsFinished) card.append(...finished.map(row));
   };
   draw(); return card;
+ }
+ /** ChatView.reviewsCard: gitmoot reviews the agent requested (`gitmoot review request`), like
+  *  the Subagents card: each pending one with where it runs and how long it has been pending, the
+  *  finished ones folded into one line. An owner's row with a transcript opens that review's
+  *  conversation read-only; a guest's or topic's rows do not open. */
+ renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = !this.view?.guest): HTMLElement {
+  if (reviews.some(review => !reviewIsFinished(review))) this.reviewTick ??= window.setInterval(() => this.tickReviews(), 1000);
+  const signature = JSON.stringify([reviews, opens]);
+  const previous = container.querySelector<HTMLElement>(".chat-reviews");
+  if (previous?.dataset.signature === signature) return previous;
+  const card = el("section", "chat-reviews chat-message");
+  card.dataset.signature = signature;
+  const pending = reviews.filter(review => !reviewIsFinished(review));
+  const finished = reviews.filter(reviewIsFinished);
+  const summary = reviewsSummary(reviews);
+  const heading = (text: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
+   const control = button("", () => {
+    const from = card.getBoundingClientRect().height, focused = document.activeElement === control;
+    toggle(); draw(); animateHeight(card, from, "quick");
+    if (focused) card.querySelector<HTMLElement>(`[data-disclosure="${className}"]`)?.focus({ preventScroll: true });
+   });
+   control.className = className; control.dataset.disclosure = className;
+   control.setAttribute("aria-expanded", String(open)); control.setAttribute("aria-label", label); control.title = hint;
+   const chevron = el("span", "chat-plan-chevron"); chevron.setAttribute("aria-hidden", "true");
+   void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
+   control.append(chevron, el("span", "", text));
+   return control;
+  };
+  const row = (review: TranscriptReview) => {
+   const words = reviewRow(review, Date.now()), opensRow = opens && review.has_transcript;
+   const item = opensRow ? button("", () => this.openReview(review)) : el("div");
+   item.className = "chat-review-row"; item.dataset.dot = words.dot; item.dataset.status = words.status;
+   item.dataset.runId = review.run_id;
+   item.setAttribute("aria-label", words.spoken);
+   if (opensRow) item.title = "Opens its conversation"; else item.setAttribute("role", "group");
+   const dot = el("span", "chat-review-dot"); dot.dataset.dot = words.dot; dot.setAttribute("aria-hidden", "true");
+   const title = el("span", "chat-review-title", words.title);
+   const place = el("span", "chat-review-place");
+   if (words.reviewer) place.append(document.createTextNode(`${words.reviewer} · `));
+   place.append(document.createTextNode(words.placePrefix));
+   if (words.machine) place.append(document.createTextNode(" · "), el("span", "chat-review-machine", words.machine));
+   const lines = el("span", "chat-review-lines"); lines.append(title, place);
+   const outcome = el("span", "chat-review-outcome", words.outcome);
+   if (words.hasElapsed) outcome.classList.add("chat-review-elapsed");
+   if (words.pending) { outcome.dataset.requested = String(review.requested_ms ?? 0); outcome.dataset.status = words.status; }
+   item.append(dot, lines, outcome);
+   if (opensRow) {
+    const chevron = el("span", "chat-subagent-chevron"); chevron.setAttribute("aria-hidden", "true");
+    void symbol("chevron.right", 10, "bold").then(icon => chevron.append(icon));
+    item.append(chevron);
+   }
+   return item;
+  };
+  const draw = () => {
+   const open = !this.reviewsClosed, showsFinished = this.reviewsFinishedShown;
+   card.replaceChildren(heading(`GITMOOT REVIEW · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Gitmoot review, ${summary}`,
+    open ? "Hides the reviews" : "Shows the reviews", () => { this.reviewsClosed = !this.reviewsClosed; }));
+   if (!open) return;
+   card.append(...pending.map(row));
+   if (!finished.length) return;
+   card.append(heading(`${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
+    showsFinished ? "Hides the finished reviews" : "Shows the finished reviews", () => { this.reviewsFinishedShown = !this.reviewsFinishedShown; }));
+   if (showsFinished) card.append(...finished.map(row));
+  };
+  draw(); return card;
+ }
+ /** Pending reviews' elapsed times, in the chat and in an open topic's. */
+ private tickReviews() {
+  const now = Date.now();
+  for (const outcome of this.body.querySelectorAll<HTMLElement>(".chat-review-outcome[data-requested]")) {
+   const requested = Number(outcome.dataset.requested);
+   const words = reviewRow({ run_id: "", status: outcome.dataset.status, requested_ms: requested, has_transcript: false }, now);
+   outcome.textContent = words.outcome;
+   outcome.classList.toggle("chat-review-elapsed", words.hasElapsed);
+  }
+ }
+ openReview(review: TranscriptReview) {
+  this.subagentSheet?.close();
+  const dialog = el("dialog", "subagent-sheet review-sheet");
+  this.subagentSheet = dialog;
+  const header = el("header"); header.append(el("strong", "", reviewSheetTitle(review)), button("Done", () => dialog.close()));
+  const messages = el("div", "chat-transcript"), notice = el("p", "interaction-status");
+  messages.append(chatSkeleton());
+  const unfolded = new Set<string>();
+  const earlier = button("Earlier messages", () => { void load(true); }); earlier.className = "chat-earlier button-plain button-compact"; earlier.hidden = true;
+  dialog.append(header, notice, messages); document.body.append(dialog);
+  const liveReview = !reviewIsFinished(review);
+  let open = true, busy = false, stopPolling = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
+  const load = async (older: boolean) => {
+   if (busy || !open || this.disposed || (older && !before)) return;
+   busy = true; earlier.disabled = true; clearTimeout(timer);
+   const session = page?.session_id;
+   try {
+    const next: TranscriptPage = JSON.parse(await Desk.reviewTranscript(this.token, review.run_id, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
+    // herdrup #1121: a review's page carries its run id as session_id; never show another session's.
+    if (next.session_id !== review.run_id) throw new Error("This server can't show a review's conversation.");
+    if (!open || this.disposed || (older && (next.session_id !== session || page?.session_id !== session))) return;
+    const fromSkeleton = !!messages.querySelector(".sk-region");
+    const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 8, height = messages.scrollHeight;
+    if (page?.session_id !== next.session_id) { entries = []; before = next.before; }
+    entries = mergeTranscript(entries, next.entries, { older, resent: next.resent });
+    if (!older) entries = applyOriginUpdates(entries, next.origin_updates);
+    if (older) before = next.before; else page = next;
+    const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
+    const reviewLive = (liveReview || !!page?.working) && !this.guestPaused;
+    const nodes = groupTranscript(entries, page?.working).map(row => {
+     const node = this.renderRow(row, unfolded, reviewLive);
+     node.dataset.id = row.id;
+     if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
+     node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+     return node;
+    });
+    const plan = currentPlan(page, entries);
+    if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
+    messages.replaceChildren(earlier, ...nodes);
+    if (fromSkeleton && motionMode() !== "still") {
+     messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
+    }
+    if (older) messages.scrollTop += messages.scrollHeight - height;
+    else if (follow) messages.scrollTop = messages.scrollHeight;
+    notice.textContent = "";
+   } catch (error) {
+    if (cursorExpired(error)) { page = null; entries = []; before = undefined; }
+    else if (open) {
+     const msg = errorText(error);
+     notice.textContent = msg;
+     if (messages.querySelector(".sk-region")) messages.replaceChildren(earlier);
+     if (!page && (msg === "This server can't show a review's conversation." || msg === "This review's conversation can't be found.")) {
+      stopPolling = true;
+     }
+    }
+   } finally {
+    busy = false; earlier.disabled = false; earlier.hidden = !before;
+    if (open && !this.disposed && !stopPolling && (!page || liveReview)) timer = window.setTimeout(() => { void load(false); }, 1500);
+   }
+  };
+  dialog.addEventListener("close", () => { open = false; clearTimeout(timer); dialog.remove(); if (this.subagentSheet === dialog) this.subagentSheet = null; }, { once: true });
+  dialog.showModal(); void load(false);
  }
  /** The running subagents' times, in the chat and in an open topic's (both in the page's body). */
  private tickSubagents() {

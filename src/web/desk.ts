@@ -376,7 +376,7 @@ interface MountedView extends GuestView {
 
 /** Whose conversation an agent.transcript page is: the Inbox's, one of its topics' or one of its
  *  subagents' (createGuestDesk transcript). */
-type Conversation = { kind: "inbox" } | { kind: "topic"; topic: string } | { kind: "subagent"; subagent: string };
+type Conversation = { kind: "inbox" } | { kind: "topic"; topic: string } | { kind: "subagent"; subagent: string } | { kind: "review"; review: string };
 
 export function createGuestDesk(env: DeskEnv) {
  const now = env.now ?? Date.now;
@@ -537,14 +537,31 @@ export function createGuestDesk(env: DeskEnv) {
    params.topic = conversation.topic;
   }
   if (conversation.kind === "subagent") params.subagent = conversation.subagent;
+  if (conversation.kind === "review") {
+   if (!await v.active.client.supports("agent_transcript_review", within(v))) {
+    throw new Error("This server can't show a review's conversation.");
+   }
+   params.review = conversation.review;
+  }
   if (after !== "") { params.after = after; params.held_from = heldFrom; }
   if (before !== "") params.before = before;
-  if (conversation.kind !== "subagent" && await v.active.client.supports("transcript_relay_entries", within(v))) params.relay_entries = true;
+  if (conversation.kind !== "subagent" && conversation.kind !== "review" && await v.active.client.supports("transcript_relay_entries", within(v))) params.relay_entries = true;
   let page: unknown;
   try { page = await v.active.client.call("agent.transcript", params, "agent_transcript", "agent_transcript", within(v)); }
-  catch (error) { throw conversation.kind === "topic" && error instanceof HerdrAPIError && error.code === "topic_not_found" ? new Error("This topic's conversation can't be found.") : error; }
+  catch (error) {
+   if (error instanceof HerdrAPIError) {
+    if (conversation.kind === "topic" && error.code === "topic_not_found") throw new Error("This topic's conversation can't be found.");
+    if (conversation.kind === "review" && error.code === "review_not_found") throw new Error("This review's conversation can't be found.");
+    if (conversation.kind === "review" && error.code === "review_unavailable") throw new Error("gitmoot can't read this review's conversation right now.");
+   }
+   throw error;
+  }
+  const out = untagged(page);
+  if (conversation.kind === "review" && (typeof out !== "object" || out === null || (out as { session_id?: unknown }).session_id !== conversation.review)) {
+   throw new Error("This server can't show a review's conversation.");
+  }
   viewOf(token);
-  return JSON.stringify(untagged(page));
+  return JSON.stringify(out);
  }
 
  /** One agent.topics.* call; a refusal comes back in the app's words (topicsProblem). */
@@ -1025,6 +1042,11 @@ export function createGuestDesk(env: DeskEnv) {
 
   async chatTranscript(token: string, after: string, before: string, subagent: string, heldFrom: string): Promise<string> {
    return transcript(token, subagent === "" ? { kind: "inbox" } : { kind: "subagent", subagent }, after, before, heldFrom);
+  },
+
+  async reviewTranscript(token: string, review: string, after: string, before: string, heldFrom: string): Promise<string> {
+   if (review === "") throw new Error("no review");
+   return transcript(token, { kind: "review", review }, after, before, heldFrom);
   },
 
   // ---- Topics (desk_topics.go, herdr #475): a guest polls; the gate has no event stream ----
