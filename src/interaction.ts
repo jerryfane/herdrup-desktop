@@ -345,7 +345,7 @@ const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 const TERMINAL_INPUT_WARNING_MS = 6_000;
 type TerminalStreamState =
  | { kind: "closed" }
- | { kind: "opening"; streamID: string; promise: Promise<void> }
+ | { kind: "opening"; streamID: string; promise: Promise<void>; reconnecting: boolean }
  | { kind: "ready"; streamID: string }
  | { kind: "reconnectScheduled"; timer: ReturnType<typeof setTimeout> }
  | { kind: "disconnected" };
@@ -2151,7 +2151,7 @@ async switchMode(choice: PageChoice) {
   if (this.guestPaused || this.terminalPaused || !this.terminal) {
    return this.replaceTerminal();
   }
-  if (this.terminalState.kind === "opening") {
+  if (this.terminalState.kind === "opening" && this.terminalState.reconnecting) {
    return this.terminalState.promise;
   }
   return this.beginTerminalStream(this.generation, { stopPrevious: true, focusOnReady: false, reconnecting: true });
@@ -2159,10 +2159,10 @@ async switchMode(choice: PageChoice) {
  /** Single shared stream-opening helper for both initial mount and in-place reconnects. */
  private beginTerminalStream(
   generation: number,
-  opts: { stopPrevious: boolean; focusOnReady: boolean; reconnecting: boolean },
+  opts: { streamID?: string; stopPrevious: boolean; focusOnReady: boolean; reconnecting: boolean },
  ): Promise<void> {
   const oldStreamID = opts.stopPrevious ? this.terminalID : "";
-  const streamID = crypto.randomUUID();
+  const streamID = opts.streamID ?? crypto.randomUUID();
   this.terminalID = streamID;
   this.inputFailed = false;
   this.lastSentTerminalSize = null;
@@ -2180,7 +2180,7 @@ async switchMode(choice: PageChoice) {
    this.setTerminalStatus("Reconnecting terminal…", "reconnect");
   }
   const { promise, resolve } = Promise.withResolvers<void>();
-  this.setTerminalState({ kind: "opening", streamID, promise });
+  this.setTerminalState({ kind: "opening", streamID, promise, reconnecting: opts.reconnecting });
   void (async () => {
    try {
     if (oldStreamID) {
@@ -2270,6 +2270,8 @@ async switchMode(choice: PageChoice) {
   await this.openTerminal(this.generation);
  }
  async openTerminal(generation: number) {
+  const streamID = crypto.randomUUID();
+  this.terminalID = streamID;
   const canvas = el("div", "terminal-canvas");
   this.historyButton.className = "terminal-history-load"; this.historyButton.hidden = true;
   setPillVisible(this.terminalJump, false);
@@ -2355,7 +2357,7 @@ async switchMode(choice: PageChoice) {
   this.fitTerminal = fit;
   this.resize = new ResizeObserver(() => { clearTimeout(this.resizeTimer); this.resizeTimer = window.setTimeout(fit, 120); });
   this.resize.observe(canvas);
-  await this.beginTerminalStream(generation, { stopPrevious: false, focusOnReady: true, reconnecting: false });
+  await this.beginTerminalStream(generation, { streamID, stopPrevious: false, focusOnReady: true, reconnecting: false });
  }
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
   if (!this.terminal || event.streamID !== this.terminalID) return;
