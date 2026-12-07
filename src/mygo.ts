@@ -2143,10 +2143,13 @@ export const Desk = {
   /**
    * CreateAgent starts kind in a new pane at folder (empty: herdr's default).
    * A non-empty account names the credential account of that kind to start
-   * under; empty keeps the harness default.
+   * under; empty keeps the harness default. A non-empty name is the agent's
+   * name (coerced to herdr's grammar) and its pane's label as typed; empty
+   * names the agent after the folder, or the kind without one, and leaves the
+   * pane unlabelled.
    */
-  createAgent(token: string, folder: string, kind: string, account: string): Promise<AgentCreationResult> {
-    return call("Desk.CreateAgent", token, folder, kind, account);
+  createAgent(token: string, folder: string, kind: string, account: string, name: string): Promise<AgentCreationResult> {
+    return call("Desk.CreateAgent", token, folder, kind, account, name);
   },
   /**
    * CreateGuestInvite follows the same session lifetime as terminal/chat writes.

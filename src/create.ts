@@ -121,11 +121,14 @@ export async function showNewAgent(scope: Scope) {
   context.append(folderChip);
   const agentChip = chip(), accountChip = chip();
   const chips = el("div", "new-agent-chips"); chips.append(agentChip, accountChip);
+  // Optional: the agent's name and its pane's label (desk_create.go CreateAgent); empty names it after the folder.
+  const nameField = el("input", "new-agent-name"); nameField.type = "text"; nameField.placeholder = "Name (optional)";
+  nameField.setAttribute("aria-label", "Agent name"); nameField.autocomplete = "off"; nameField.spellcheck = false;
   const task = el("textarea"); task.rows = 5; task.placeholder = "What should the agent do?"; task.setAttribute("aria-label", "Task");
   const start = el("button", "button-filled"); start.type = "button";
   const startLabel = el("span", "", "Start agent"); start.append(startLabel);
   const foot = el("div", "new-agent-composer-foot"); foot.append(el("span", "new-agent-keys", startShortcutLabel(mac)), start);
-  const composer = el("div", "new-agent-composer"); composer.append(chips, task, foot);
+  const composer = el("div", "new-agent-composer"); composer.append(chips, nameField, task, foot);
   const note = el("p"); note.setAttribute("role", "status");
   shell.add(context, composer, note);
   shell.footer.remove();
@@ -174,7 +177,7 @@ export async function showNewAgent(scope: Scope) {
   function update() {
     folderChip.disabled = busy || !ready;
     agentChip.disabled = busy || !ready || !offered.length;
-    accountChip.disabled = busy; task.disabled = busy; closeX.disabled = busy;
+    accountChip.disabled = busy; nameField.disabled = busy; task.disabled = busy; closeX.disabled = busy;
     composer.classList.toggle("busy", busy);
     // A busy Start keeps the focus (setBusy); it is disabled only while it can't start.
     start.disabled = !busy && (!ready || attempted || !kind || !task.value.trim() || accountList.state === "loading" || unlistedAccounts());
@@ -442,7 +445,7 @@ export async function showNewAgent(scope: Scope) {
     start.focus(); update();
     try {
       const draft = task.value.trim();
-      const result = await Desk.createAgent(token, folder, kind, account);
+      const result = await Desk.createAgent(token, folder, kind, account, nameField.value);
       if (disposed) return;
       if (result.phase !== "started") { attempted = result.phase === "uncertain"; problem = result.message; return; }
       attempted = true;
@@ -455,6 +458,10 @@ export async function showNewAgent(scope: Scope) {
   start.addEventListener("click", () => { void submit(); });
   task.addEventListener("input", update);
   task.addEventListener("keydown", event => { if (isStartShortcut(event, mac)) { event.preventDefault(); void submit(); } });
+  nameField.addEventListener("keydown", event => {
+    if (isStartShortcut(event, mac)) { event.preventDefault(); void submit(); }
+    else if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); task.focus(); }
+  });
   modal.addEventListener("cancel", event => { if (busy || escaped) event.preventDefault(); });
   const owner = { scope, close: () => { if (!disposed) modal.close(); } };
   active = owner;
