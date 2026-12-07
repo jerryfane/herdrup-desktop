@@ -654,3 +654,156 @@ test("review982 F4: async inputError survives a pending Desk.TerminalInput IPC r
  await settle();
  expect(statusText()).toContain("pane_not_found");
 });
+
+// Post-merge #985 F1: Refresh before initial StartTerminal ACK carries initial focus obligation to
+// the replacement stream, while a later Refresh after initial focus occurred never steals focus.
+test("review985 F1: Refresh before initial StartTerminal ACK still focuses xterm once ready, while later Refresh never steals focus", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ expect(mountedTerms).toHaveLength(1);
+ const term = mountedTerms[0]!;
+ expect(startedStreams).toHaveLength(1);
+ expect(doc.activeElement).not.toBe(term.textarea);
+
+ // Manual Refresh before initial StartTerminal(stream1) ACKs starts replacement stream2.
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+
+ // Resolving stale stream1 must not focus or mark ready; resolving stream2 must focus xterm.
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+ expect(doc.activeElement).not.toBe(term.textarea);
+
+ startResolvers.shift()!();
+ await settle();
+ expect(doc.activeElement).toBe(term.textarea);
+
+ // Once initial focus has occurred, moving focus away and Refreshing again must NOT steal focus.
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ doc.activeElement = composer;
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(3);
+ startResolvers.shift()!();
+ await settle();
+ expect(doc.activeElement).toBe(composer);
+});
+
+// Post-merge #985 F2: retiring stream emitting inputError while Desk.StopTerminal is still pending
+// must surface the refusal without discarding replacement-stream buffered input.
+test("review985 F2: retiring stream inputError while StopTerminal is pending surfaces refusal without dropping replacement buffered input", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const stopResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.StopTerminal": () => new Promise<void>(r => { stopResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ // Manual Refresh begins stopping stream1 while replacement stream2 is opening.
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(stopResolvers).toHaveLength(1);
+ expect(startedStreams).toHaveLength(1);
+
+ // Buffer replacement-stream input and emit inputError from retiring stream1 while StopTerminal is pending.
+ sendKeys(term, "after-refresh");
+ await settle();
+ emit("terminal:changed", {
+  token,
+  streamID: stream1,
+  inputError: "herdr: pane_not_found: pane gone",
+ });
+ await settle();
+ expect(statusText()).toContain("pane_not_found");
+
+ // Complete StopTerminal(stream1) and StartTerminal(stream2): buffered input drains to stream2 and refusal stays visible.
+ stopResolvers.shift()!();
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ const stream2 = startedStreams[1]!;
+ startResolvers.shift()!();
+ await settle();
+
+ const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(1);
+ expect(inputCalls[0]!.args.slice(1)).toEqual([stream2, "after-refresh"]);
+ expect(statusText()).toContain("pane_not_found");
+});
+
+// Post-merge #985 F3: an older in-flight Desk.TerminalInput resolving after a reconnect paste refusal
+// must never clear the newly raised paste-refused warning.
+test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect paste refusal does not clear the warning", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ // Start an in-flight keystroke on stream1.
+ sendKeys(term, "a");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+
+ // Stream stalls and begins reconnecting to stream2 while stream1's write is still in flight.
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+
+ // Oversized paste while reconnecting raises the paste-refused warning.
+ sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Older stream1 IPC write now resolves: must NOT clear the newer paste-refused warning!
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Completing reconnect keeps the paste-refused warning intact.
+ startResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+});

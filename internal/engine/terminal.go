@@ -95,23 +95,14 @@ func newPaneInput(ctx context.Context, c *Client, pane string, onError func(erro
 	}
 }
 
-func firstOnError(fns []func(error)) func(error) {
-	for _, fn := range fns {
-		if fn != nil {
-			return fn
-		}
-	}
-	return nil
-}
-
 // StreamReady returns a channel closed once the initial duplex input stream has
 // been installed.
 func (p *PaneInput) StreamReady() <-chan struct{} {
 	return p.readyCh
 }
 
-func (c *Client) OpenPaneInput(ctx context.Context, pane string, onError ...func(error)) *PaneInput {
-	p := newPaneInput(ctx, c, pane, firstOnError(onError))
+func (c *Client) OpenPaneInput(ctx context.Context, pane string, onError func(error)) *PaneInput {
+	p := newPaneInput(ctx, c, pane, onError)
 	p.tryOpenStream(p.lifeCtx)
 	return p
 }

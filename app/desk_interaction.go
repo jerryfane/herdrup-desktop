@@ -470,8 +470,12 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		return err
 	}
 	v.mu.Lock()
-	if v.stream != nil {
-		same := v.terminalID == streamID
+	if v.ctx.Err() != nil {
+		v.mu.Unlock()
+		return errors.New("agent view changed; request was not sent")
+	}
+	if v.terminalID != "" || v.stream != nil {
+		same := v.stream != nil && v.terminalID == streamID
 		v.mu.Unlock()
 		if same {
 			return nil
@@ -479,20 +483,47 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		return errors.New("another terminal surface is already open")
 	}
 	ctx, cancel := context.WithCancel(v.ctx)
+	v.terminalID = streamID
+	v.terminalCancel = cancel
+	client := v.client
+	paneID := v.PaneID
+	v.mu.Unlock()
+
 	history := uint64(1000)
-	stream, err := v.client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: v.PaneID, ScrollbackLines: &history, ViewerID: &streamID})
+	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
 	if err != nil {
+		v.mu.Lock()
+		if v.terminalID == streamID {
+			v.terminalID = ""
+			v.terminalCtx = nil
+			v.terminalCancel = nil
+		}
 		v.mu.Unlock()
 		cancel()
 		return err
 	}
+
+	v.mu.Lock()
+	if v.ctx.Err() != nil || v.terminalID != streamID || ctx.Err() != nil {
+		if v.terminalID == streamID {
+			v.terminalID = ""
+			v.terminalCtx = nil
+			v.terminalCancel = nil
+		}
+		v.mu.Unlock()
+		cancel()
+		_ = stream.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return context.Canceled
+	}
 	v.stream = stream
-	v.terminalID, v.terminalCtx = streamID, ctx
-	v.terminalCancel = cancel
+	v.terminalCtx = ctx
 	// Start draining pane.stream immediately before opening pane.input.stream,
 	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
 	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
-	v.input = v.client.OpenPaneInputAsync(ctx, v.PaneID, func(err error) {
+	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
