@@ -170,7 +170,7 @@ beforeEach(() => {
 
 function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer> {
  return {
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.TopicsAvailable": () => false,
   "Desk.PaneMuted": () => false,
   "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
@@ -826,7 +826,7 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
 test("review986 F1: returning from Chat consumes initial focus so later Refresh does not steal focus", async () => {
  const startResolvers: (() => void)[] = [];
  answers = baseAnswers({
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
  });
 
@@ -993,7 +993,7 @@ test("review988 F2: deliberate paste retry after reconnect clears paste-refused 
  expect(statusText()).toContain("Paste too large while reconnecting");
 
  // Deliberate clipboard paste retry after reconnect succeeds -> clears the warning!
- term.instance.paste("\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ term.textarea.dispatchEvent(pasteEvent("x".repeat(5000)));
  await settle();
  expect(inputResolvers).toHaveLength(1);
  inputResolvers.shift()!();
@@ -1009,20 +1009,24 @@ function pasteEvent(text: string): Event {
  return ev;
 }
 
-// Post-merge #991 F1 + #993 F1/F2 (#994): ordinary keys AND IME commits must NOT clear the
-// paste-refused warning; only an actual clipboard paste (including unbracketed 1-char or
-// ESC-prefixed pastes) clears it once acknowledged.
-test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char and ESC clipboard pastes clear it", async () => {
+// Post-merge #991 F1 + #993 F1/F2 (#994) + #995 F1: ordinary keys AND IME commits must NOT clear
+// the paste-refused warning; an actual clipboard paste (including unbracketed 1-char paste) routed
+// synchronously through canvas capture -> term.paste() clears it once acknowledged, without double-emitting.
+test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char clipboard paste clears it", async () => {
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const inputResolvers: (() => void)[] = [];
+ const sentPayloads: string[] = [];
  const startedStreams: string[] = [];
  answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
   },
-  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+  "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
+   sentPayloads.push(String(text));
+   return new Promise<void>(r => { inputResolvers.push(r); });
+  },
  });
 
  const opened = page.selectInteraction(target);
@@ -1078,17 +1082,45 @@ test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char and ESC 
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
 
- // Unbracketed 1-char clipboard paste via DOM paste event DOES clear the warning once acked.
+ // Unbracketed 1-char clipboard paste via DOM paste event emits once and clears the warning once acked.
+ sentPayloads.length = 0;
  term.textarea.dispatchEvent(pasteEvent("z"));
  await settle();
+ expect(sentPayloads).toEqual(["z"]);
  expect(inputResolvers).toHaveLength(1);
  inputResolvers.shift()!();
  await settle();
  expect(statusText()).not.toContain("Paste too large while reconnecting");
+});
 
- // Re-trigger paste refusal on a second reconnect and verify ESC-prefixed unbracketed paste clears it.
- emit("terminal:changed", { token, streamID: startedStreams[1]!, error: "herdr: stream_stalled: slow", reconnect: true });
- await new Promise(r => setTimeout(r, 600));
+// Post-merge #995 F4: independent fast test for ESC-prefixed unbracketed clipboard paste (no backoff sleep).
+test("review995 F4: ESC-prefixed unbracketed clipboard paste clears paste-refused warning", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const sentPayloads: string[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
+   sentPayloads.push(String(text));
+   return new Promise<void>(r => { inputResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.StartTerminal")!.args[0]);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
  await settle();
  term.textarea.dispatchEvent(pasteEvent("y".repeat(5000)));
  await settle();
@@ -1098,10 +1130,58 @@ test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char and ESC 
 
  term.textarea.dispatchEvent(pasteEvent("\x1b[31mhi"));
  await settle();
+ expect(sentPayloads).toEqual(["\x1b[31mhi"]);
  expect(inputResolvers).toHaveLength(1);
  inputResolvers.shift()!();
  await settle();
  expect(statusText()).not.toContain("Paste too large while reconnecting");
+});
+
+// Post-merge #995 F2 (#996): an older small paste buffered during reconnect must NOT dismiss a
+// newer oversized-paste refusal when the replacement stream connects and drains the buffer.
+test("review995 F2: pre-ready buffered paste cannot clear a later paste-refused warning", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const sentPayloads: string[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
+   sentPayloads.push(String(text));
+   return new Promise<void>(r => { inputResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.StartTerminal")!.args[0]);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+
+ // Small paste buffers while reconnecting, then a larger paste is refused.
+ term.textarea.dispatchEvent(pasteEvent("short"));
+ term.textarea.dispatchEvent(pasteEvent("x".repeat(5000)));
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Replacement connects and drains "short"; warning for the refused 5000-byte paste MUST stay!
+ startResolvers.shift()!();
+ await settle();
+ expect(sentPayloads).toEqual(["short"]);
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
 });
 
 // Post-merge #993 F3: paste provenance metadata must NOT split coalesced ready input batches.

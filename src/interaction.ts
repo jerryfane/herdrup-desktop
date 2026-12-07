@@ -1081,19 +1081,21 @@ class Detail {
   }
   this.pendingTerminalBytes += textBytes;
  }
- private appendPreReadyInput(text: string, isPaste: boolean) {
+ private appendPreReadyInput(text: string) {
   const eventBytes = utf8Encoder.encode(text).length;
   if (this.pendingTerminalBytes + eventBytes > MAX_PENDING_TERMINAL_INPUT_BYTES) {
    this.setTerminalStatus("Paste too large while reconnecting — try again once connected", "pasteRefused", TERMINAL_INPUT_WARNING_MS);
    return;
   }
-  this.enqueuePendingTerminalInput(text, eventBytes, isPaste);
+  // Pre-ready buffered input (even a small earlier paste) is never eligible to dismiss a
+  // paste-refused warning raised before the replacement stream finished connecting (#996).
+  this.enqueuePendingTerminalInput(text, eventBytes, false);
  }
  queueTerminalInput(text: string, isPaste = false) {
   if (this.disposed || !this.terminalTyping || this.guestPaused || !text) return;
   if (!this.isTerminalReady()) {
    if (!this.canBufferTerminalInput()) return;
-   this.appendPreReadyInput(text, isPaste);
+   this.appendPreReadyInput(text);
    return;
   }
   const textBytes = utf8Encoder.encode(text).length;
@@ -2337,31 +2339,22 @@ async switchMode(choice: PageChoice) {
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
   term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
-  // Carry clipboard-paste provenance into term.onData instead of guessing from emitted bytes
-  // (IME commits are multi-char non-paste events; unbracketed 1-char or ESC-prefixed clipboard
-  // pastes are real pastes). Capture on canvas runs before xterm's textarea paste handler; the
-  // target-phase listener added after term.open runs right after xterm's handler to clear the
-  // flag even when clipboardData is empty and onData never fires.
+  // Route clipboard text pastes on term.textarea synchronously through term.paste() under a
+  // local provenance scope (avoids Chromium's per-listener microtask checkpoint on trusted
+  // paste events and eliminates byte-guessing so IME commits stay non-paste while unbracketed
+  // 1-char or ESC-prefixed clipboard pastes carry paste provenance).
   canvas.addEventListener("paste", event => {
    if (generation !== this.generation || term !== this.terminal) return;
    if (term.textarea && event.target !== term.textarea) return;
+   const text = (event as ClipboardEvent).clipboardData?.getData("text/plain");
+   if (!text) return;
+   event.preventDefault();
+   event.stopPropagation();
    this.terminalPasteActive = true;
-   queueMicrotask(() => {
+   try { term.paste(text); } finally {
     if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
-   });
-  }, { capture: true });
-  term.textarea?.addEventListener("paste", () => {
-   if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
-  });
-  const nativePaste = term.paste.bind(term);
-  term.paste = (data: string) => {
-   if (generation !== this.generation || term !== this.terminal) { nativePaste(data); return; }
-   const prev = this.terminalPasteActive;
-   this.terminalPasteActive = true;
-   try { nativePaste(data); } finally {
-    if (generation === this.generation && term === this.terminal) this.terminalPasteActive = prev;
    }
-  };
+  }, { capture: true });
   (canvas as HTMLElement & { __terminalText?: () => string }).__terminalText = () => screenText(term);
   try {
    const webgl = new WebglAddon();
