@@ -389,19 +389,21 @@
 .chat-subagent-chevron { display:flex; flex:none; align-self:center; color:var(--color-text-faint); }
 /* ChatView.reviewsCard: neutral card like .chat-subagents, one small status dot per row. */
 .chat-reviews { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
-.agent-detail .chat-review-row { display:flex; align-items:center; gap:8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
+/* A narrow row (a phone, a large chat text) wraps the verdict under the title rather than
+   cutting the title down to "PR #9…": the title keeps room for a PR number and a repo name. */
+.agent-detail .chat-review-row { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
 .agent-detail button.chat-review-row { cursor:pointer; }
 .chat-review-dot { flex:none; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-text-faint); }
 .chat-review-dot[data-dot="working"] { background:var(--status-working); }
 .chat-review-dot[data-dot="done"] { background:var(--status-done); }
 .chat-review-dot[data-dot="waiting"] { background:var(--status-waiting); }
 .chat-review-dot[data-dot="died"] { background:var(--status-died); }
-.chat-review-lines { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
+.chat-review-lines { display:flex; flex-direction:column; gap:2px; flex:1 1 calc(150px * var(--chat-text-scale, 1)); min-width:0; }
 .chat-review-title, .chat-review-place { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-review-title { font:600 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text); }
 .chat-review-place { font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); }
 .chat-review-machine { font-family:var(--font-machine); }
-.chat-review-outcome { flex:none; white-space:nowrap; font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); font-variant-numeric:tabular-nums; }
+.chat-review-outcome { flex:0 1 auto; min-width:0; margin-left:auto; text-align:right; font:400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); color:var(--color-text-faint); font-variant-numeric:tabular-nums; }
 .chat-review-outcome.chat-review-elapsed { font-family:var(--font-machine); font-variant-numeric:tabular-nums; }
 .subagent-sheet { width: min(580px, calc(100vw - 32px)); height: min(660px, calc(100vh - 32px)); padding: 0; overflow: hidden; color: var(--color-text); background: var(--color-ground-machine); border: 1px solid var(--color-hairline); border-radius: 20px; }
 .subagent-sheet[open] { display: flex; flex-direction: column; animation: subagent-sheet-in var(--motion-quick-duration) var(--motion-quick-ease) both; }

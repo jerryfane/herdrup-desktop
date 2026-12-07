@@ -4717,3 +4717,24 @@ test("choosing Inbox on a phone moves focus to the visible Inbox composer or the
  await settle();
  expect([sidebar().dataset.open, doc.activeElement === topicsToggle()]).toEqual(["false", true]);
 });
+
+test("an owner's review row in a topic opens the review within that topic", async () => {
+ const review = {
+  run_id: "local-review-herdr-698-1", repo: "jerryfane/herdr", pull_request: 698, status: "approved", location: "local",
+  requested_ms: Date.now() - 60_000, finished_ms: Date.now() - 1_000, has_transcript: true,
+ };
+ const { chat, token } = await openTopic(topicPage({ reviews: [review] }));
+ answers["Desk.ReviewTranscript"] = (_token: unknown, run: unknown) =>
+  JSON.stringify({ after: "r1", session_id: run, entries: [{ kind: "reply", id: "v1", ts_ms: 1000, text: "Approved at the head.", final: true }] });
+ const card = withClass(chat, "chat-reviews")[0]!;
+ withClass(card, "chat-subagents-finished")[0]!.click();
+ const row = card.all().find(n => n.tagName === "button" && n.className === "chat-review-row");
+ expect(row).toBeDefined();
+ row!.click();
+ await settle();
+ const read = calls.find(c => c.method === "Desk.ReviewTranscript");
+ expect(read?.args.slice(0, 3)).toEqual([token, "local-review-herdr-698-1", "t1"]);
+ const sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("review-sheet"))!;
+ expect(sheet.text()).toContain("Approved at the head.");
+ sheet.close();
+});

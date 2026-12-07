@@ -342,3 +342,87 @@ test("review sheet rejects a mismatched session_id page and shows unavailable no
   pageMod.closeInteraction();
  }
 });
+
+/** The sheet's next read, captured: `window.setTimeout` holds each timer instead of running it. */
+function holdTimers() {
+ const win = G.window as { setTimeout: typeof setTimeout };
+ const real = win.setTimeout;
+ const held: { run: () => void; ms: number }[] = [];
+ win.setTimeout = ((run: () => void, ms: number) => { held.push({ run, ms }); return 0; }) as unknown as typeof setTimeout;
+ return { held, restore: () => { win.setTimeout = real; } };
+}
+
+const reviewSheet = () => doc.body.all().find(n => n.tagName === "dialog" && n.classList.contains("review-sheet"));
+
+test("a finished review's sheet reads again, so a final export served later shows its verdict", async () => {
+ const finished: TranscriptReview = {
+  run_id: "run-9", repo: "jerryfane/herdr", pull_request: 9, status: "approved", location: "local",
+  requested_ms: Date.now() - 60_000, finished_ms: Date.now() - 1_000, has_transcript: true,
+ };
+ const reads: unknown[][] = [];
+ const { root } = await mountChatWithReviews([finished], (...args: unknown[]) => {
+  reads.push(args);
+  // herdr's first answer is the cached export from before the run finished; the next, the final one.
+  return reads.length === 1
+   ? JSON.stringify({ after: "c1", session_id: "run-9", entries: [{ kind: "reply", id: "r1", ts_ms: 1000, text: "Still reviewing.", final: true }] })
+   : JSON.stringify({ after: "c2", session_id: "run-9", entries: [{ kind: "reply", id: "r2", ts_ms: 2000, text: "Verdict: approved.", final: true }] });
+ });
+ const timers = holdTimers();
+ try {
+  const card = root.all().find(n => n.classList.contains("chat-reviews"))!;
+  card.all().find(n => n.classList.contains("chat-subagents-finished"))!.click();
+  timers.held.length = 0;
+  card.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  expect(reviewSheet()!.text()).toContain("Still reviewing.");
+  const next = timers.held.filter(t => t.ms === 5000);
+  expect(next).toHaveLength(1);
+  next[0]!.run();
+  await settle();
+  expect(reads).toHaveLength(2);
+  // args: token, run, topic, after, before, held_from
+  expect(reads[1]!.slice(1, 4)).toEqual(["run-9", "", "c1"]);
+  expect(reviewSheet()!.text()).toContain("Verdict: approved.");
+  reviewSheet()!.close();
+ } finally {
+  timers.restore();
+  pageMod.closeInteraction();
+ }
+});
+
+test("a read with nothing new keeps the drawn sheet, and a refusal for good stops reading", async () => {
+ const running: TranscriptReview = {
+  run_id: "run-7", repo: "jerryfane/herdr", pull_request: 7, status: "running", location: "remote",
+  requested_ms: Date.now() - 10_000, has_transcript: true,
+ };
+ let reads = 0;
+ const { root } = await mountChatWithReviews([running], () => {
+  reads++;
+  if (reads === 1) return JSON.stringify({ after: "c1", session_id: "run-7", entries: [{ kind: "reply", id: "r1", ts_ms: 1000, text: "Reading the diff.", final: true }] });
+  if (reads === 2) return JSON.stringify({ after: "c1", session_id: "run-7", entries: [] });
+  throw new Error("This review's conversation can't be found.");
+ });
+ const timers = holdTimers();
+ try {
+  timers.held.length = 0;
+  root.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  const messages = reviewSheet()!.all().find(n => n.className === "chat-transcript")!;
+  const drawn = [...messages.children];
+  const poll = () => { const next = timers.held.filter(t => t.ms === 1500); timers.held.length = 0; expect(next).toHaveLength(1); next[0]!.run(); };
+  poll();
+  await settle();
+  expect(reads).toBe(2);
+  expect(messages.children).toHaveLength(drawn.length);
+  expect(messages.children.every((node, i) => node === drawn[i])).toBe(true);
+  poll();
+  await settle();
+  expect(reads).toBe(3);
+  expect(reviewSheet()!.all().find(n => n.classList.contains("interaction-status"))?.text()).toContain("This review's conversation can't be found.");
+  expect(timers.held.filter(t => t.ms === 1500)).toHaveLength(0);
+  reviewSheet()!.close();
+ } finally {
+  timers.restore();
+  pageMod.closeInteraction();
+ }
+});

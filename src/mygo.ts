@@ -2828,10 +2828,12 @@ export const Desk = {
    * (herdr #698 agent.transcript review). A server without agent_transcript_review
    * would ignore review and page the agent's own conversation instead, so review
    * is refused here rather than sent; a returned page whose session_id differs
-   * from review is refused for the same reason (herdrup #1121).
+   * from review is refused for the same reason (herdrup #1121). topic is the topic
+   * whose conversation requested the review, empty for the Inbox: herdr finds a
+   * review in the conversation it was requested from.
    */
-  reviewTranscript(token: string, review: string, after: string, before: string, heldFrom: string): Promise<string> {
-    return call("Desk.ReviewTranscript", token, review, after, before, heldFrom);
+  reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {
+    return call("Desk.ReviewTranscript", token, review, topic, after, before, heldFrom);
   },
   revokeGuestAccess(token: string, machine: string, id: string, invite: boolean): Promise<void> {
     return call("Desk.RevokeGuestAccess", token, machine, id, invite);

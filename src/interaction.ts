@@ -1877,7 +1877,7 @@ class Detail {
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
-   renderReviews: (reviews, container) => this.renderReviews(reviews, container, false),
+   renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, !this.view?.guest, topic),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
@@ -3397,10 +3397,11 @@ async switchMode(choice: PageChoice) {
  /** ChatView.reviewsCard: gitmoot reviews the agent requested (`gitmoot review request`), like
   *  the Subagents card: each pending one with where it runs and how long it has been pending, the
   *  finished ones folded into one line. An owner's row with a transcript opens that review's
-  *  conversation read-only; a guest's or topic's rows do not open. */
- renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = !this.view?.guest): HTMLElement {
+  *  conversation read-only, in the Inbox or in the topic (`topic`) it was requested from; a
+  *  guest's rows do not open. */
+ renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = !this.view?.guest, topic = ""): HTMLElement {
   if (reviews.some(review => !reviewIsFinished(review))) this.reviewTick ??= window.setInterval(() => this.tickReviews(), 1000);
-  const signature = JSON.stringify([reviews, opens]);
+  const signature = JSON.stringify([reviews, opens, topic]);
   const previous = container.querySelector<HTMLElement>(".chat-reviews");
   if (previous?.dataset.signature === signature) return previous;
   const card = el("section", "chat-reviews chat-message");
@@ -3423,7 +3424,7 @@ async switchMode(choice: PageChoice) {
   };
   const row = (review: TranscriptReview) => {
    const words = reviewRow(review, Date.now()), opensRow = opens && review.has_transcript;
-   const item = opensRow ? button("", () => this.openReview(review)) : el("div");
+   const item = opensRow ? button("", () => this.openReview(review, topic)) : el("div");
    item.className = "chat-review-row"; item.dataset.dot = words.dot; item.dataset.status = words.status;
    item.dataset.runId = review.run_id;
    item.setAttribute("aria-label", words.spoken);
@@ -3469,7 +3470,11 @@ async switchMode(choice: PageChoice) {
    outcome.classList.toggle("chat-review-elapsed", words.hasElapsed);
   }
  }
- openReview(review: TranscriptReview) {
+ /** The review's conversation in a sheet. It reads again while open, finished or not: herdr can
+  *  serve a finished run's last cached export while it refreshes the final one, so a read that
+  *  stops at the first page could leave the verdict unread. A pending review reads every 1.5 s, a
+  *  finished one every 5 s; a read with nothing new leaves the sheet as it is. */
+ openReview(review: TranscriptReview, topic = "") {
   this.subagentSheet?.close();
   const dialog = el("dialog", "subagent-sheet review-sheet");
   this.subagentSheet = dialog;
@@ -3479,25 +3484,30 @@ async switchMode(choice: PageChoice) {
   const unfolded = new Set<string>();
   const earlier = button("Earlier messages", () => { void load(true); }); earlier.className = "chat-earlier button-plain button-compact"; earlier.hidden = true;
   dialog.append(header, notice, messages); document.body.append(dialog);
-  const liveReview = !reviewIsFinished(review);
+  const pollMs = reviewIsFinished(review) ? 5000 : 1500;
   let open = true, busy = false, stopPolling = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
+  const shown = (from: TranscriptPage | null) => JSON.stringify([from?.working ?? null, currentPlan(from, entries)]);
   const load = async (older: boolean) => {
    if (busy || !open || this.disposed || (older && !before)) return;
    busy = true; earlier.disabled = true; clearTimeout(timer);
    const session = page?.session_id;
    try {
-    const next: TranscriptPage = JSON.parse(await Desk.reviewTranscript(this.token, review.run_id, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
+    const next: TranscriptPage = JSON.parse(await Desk.reviewTranscript(this.token, review.run_id, topic, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
     // herdrup #1121: a review's page carries its run id as session_id; never show another session's.
     if (next.session_id !== review.run_id) throw new Error("This server can't show a review's conversation.");
     if (!open || this.disposed || (older && (next.session_id !== session || page?.session_id !== session))) return;
     const fromSkeleton = !!messages.querySelector(".sk-region");
     const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 8, height = messages.scrollHeight;
+    const prior = page, priorShown = shown(prior);
     if (page?.session_id !== next.session_id) { entries = []; before = next.before; }
     entries = mergeTranscript(entries, next.entries, { older, resent: next.resent });
     if (!older) entries = applyOriginUpdates(entries, next.origin_updates);
     if (older) before = next.before; else page = next;
+    notice.textContent = "";
+    // A poll with nothing new keeps the drawn sheet: its focus, selection and open rows.
+    if (!older && prior && !next.entries.length && !next.origin_updates?.length && !next.resent?.length && shown(page) === priorShown) return;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
-    const reviewLive = (liveReview || !!page?.working) && !this.guestPaused;
+    const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const nodes = groupTranscript(entries, page?.working).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive);
      node.dataset.id = row.id;
@@ -3513,20 +3523,20 @@ async switchMode(choice: PageChoice) {
     }
     if (older) messages.scrollTop += messages.scrollHeight - height;
     else if (follow) messages.scrollTop = messages.scrollHeight;
-    notice.textContent = "";
    } catch (error) {
     if (cursorExpired(error)) { page = null; entries = []; before = undefined; }
     else if (open) {
      const msg = errorText(error);
      notice.textContent = msg;
      if (messages.querySelector(".sk-region")) messages.replaceChildren(earlier);
-     if (!page && (msg === "This server can't show a review's conversation." || msg === "This review's conversation can't be found.")) {
+     // A refusal for good (no review support, the review gone) stops reading, before or after a page.
+     if (msg === "This server can't show a review's conversation." || msg === "This review's conversation can't be found.") {
       stopPolling = true;
      }
     }
    } finally {
     busy = false; earlier.disabled = false; earlier.hidden = !before;
-    if (open && !this.disposed && !stopPolling && (!page || liveReview)) timer = window.setTimeout(() => { void load(false); }, 1500);
+    if (open && !this.disposed && !stopPolling) timer = window.setTimeout(() => { void load(false); }, pollMs);
    }
   };
   dialog.addEventListener("close", () => { open = false; clearTimeout(timer); dialog.remove(); if (this.subagentSheet === dialog) this.subagentSheet = null; }, { once: true });
