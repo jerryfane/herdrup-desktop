@@ -35,7 +35,7 @@ let page: typeof Interaction;
 function emit(name: string, payload: unknown) { for (const l of listeners.get(name) ?? []) l(payload); }
 async function settle() { for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve)); }
 
-const target = { machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget;
+const target = { machineID: "m-term-ux", session: "", paneID: "p-term-ux" } as unknown as AgentTarget;
 
 interface MountedTerm {
  instance: Terminal;
@@ -170,7 +170,7 @@ beforeEach(() => {
 
 function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer> {
  return {
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.TopicsAvailable": () => false,
   "Desk.PaneMuted": () => false,
   "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
@@ -826,7 +826,7 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
 test("review986 F1: returning from Chat consumes initial focus so later Refresh does not steal focus", async () => {
  const startResolvers: (() => void)[] = [];
  answers = baseAnswers({
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
  });
 
