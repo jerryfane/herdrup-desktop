@@ -2222,6 +2222,7 @@ async switchMode(choice: PageChoice) {
   });
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
+  (canvas as HTMLElement & { __terminalText?: () => string }).__terminalText = () => screenText(term);
   try {
    const webgl = new WebglAddon();
    webgl.onContextLoss(() => {
