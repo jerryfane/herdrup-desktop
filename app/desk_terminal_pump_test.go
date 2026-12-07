@@ -145,7 +145,6 @@ func TestDeskTerminalNegativeAckEmitsInputErrorWithoutReplay(t *testing.T) {
 		}
 	}
 
-	duplexReady := make(chan struct{})
 	var mu sync.Mutex
 	var fallbackTexts []string
 
@@ -161,7 +160,6 @@ func TestDeskTerminalNegativeAckEmitsInputErrorWithoutReplay(t *testing.T) {
 		s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
 			ack, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
 			_ = emit(ack)
-			close(duplexReady)
 			line, err := read()
 			if err != nil {
 				return
@@ -206,13 +204,18 @@ func TestDeskTerminalNegativeAckEmitsInputErrorWithoutReplay(t *testing.T) {
 	}
 	defer d.StopTerminal("view", "s-negack")
 
-	select {
-	case <-duplexReady:
-	case <-time.After(3 * time.Second):
-		t.Fatal("pane.input.stream never opened")
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Give installStream a brief moment to publish the open session.
-	time.Sleep(30 * time.Millisecond)
+	v.mu.Lock()
+	input := v.input
+	v.mu.Unlock()
+	select {
+	case <-input.StreamReady():
+	case <-time.After(3 * time.Second):
+		t.Fatal("pane.input.stream never installed")
+	}
 
 	if err := d.TerminalInput(context.Background(), "view", "s-negack", "cmd\r"); err != nil {
 		t.Fatalf("TerminalInput failed: %v", err)

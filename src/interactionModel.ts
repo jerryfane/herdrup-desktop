@@ -605,6 +605,8 @@ export function planWindow(items: PlanItem[]): number[] {
  return shown.sort((a, b) => a - b);
 }
 
+/** Maximum UTF-8 bytes per single terminal input IPC write (matches app/desk_interaction.go). */
+export const MAX_TERMINAL_INPUT_BYTES = 256 * 1024;
 export interface ByteFrame { frame: string; seq: number; epoch: number; data_b64?: string; history_b64?: string; cols?: number; rows?: number; history_cursor?: string }
 type Uint8ArrayWithBase64 = Uint8ArrayConstructor & { fromBase64?: (encoded: string) => Uint8Array };
 export function bytes(encoded: string | undefined): Uint8Array {

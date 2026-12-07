@@ -401,18 +401,25 @@ func TestTerminalInputSurfacesNegativeAckWithoutReplay(t *testing.T) {
 		}
 	})
 
-	input := client.OpenPaneInput(context.Background(), "w1:p1")
-	defer input.Close()
-
 	gotErr := make(chan error, 1)
-	if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
-		obs.SetOnError(func(err error) {
-			select {
-			case gotErr <- err:
-			default:
-			}
-		})
+	onErr := func(err error) {
+		select {
+		case gotErr <- err:
+		default:
+		}
 	}
+	var input *engine.PaneInput
+	if opener, ok := any(client).(interface {
+		OpenPaneInput(context.Context, string, ...func(error)) *engine.PaneInput
+	}); ok {
+		input = opener.OpenPaneInput(context.Background(), "w1:p1", onErr)
+	} else {
+		input = client.OpenPaneInput(context.Background(), "w1:p1")
+		if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
+			obs.SetOnError(onErr)
+		}
+	}
+	defer input.Close()
 
 	if err := input.Send(context.Background(), "cmd\r"); err != nil {
 		t.Fatalf("initial Send failed: %v", err)

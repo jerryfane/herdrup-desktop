@@ -35,6 +35,7 @@ import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./sha
 import { grantKey } from "../grantKey";
 import { panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
+import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
 import { agentView, PEER_NOT_SHARED, setSharedAgents, setView, type GuestView } from "./view";
 
 type DeskFns = typeof GoDesk;
@@ -205,7 +206,7 @@ function terminalTextProblem(text: string): string | null {
 class PaneStreamAPIError extends HerdrAPIError {
  constructor(code: string, apiMessage: string, raw: unknown) {
   super(code, apiMessage, raw);
-  this.message = `pane.stream ended: herdr: ${code}: ${apiMessage}`;
+  this.message = `pane.stream ended: ${this.message}`;
  }
 }
 
@@ -363,7 +364,6 @@ interface Active {
 }
 
 const RECONNECT_STREAM_CODES = new Set(["owner_scope_changed", "stream_stalled", "stream_failed"]);
-const MAX_TERMINAL_INPUT_BYTES = 256 * 1024;
 const utf8Encoder = new TextEncoder();
 
 /** Whether a pane.stream end error code asks the client to reconnect (herdr #410, #497). */
