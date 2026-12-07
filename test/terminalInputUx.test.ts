@@ -898,3 +898,92 @@ test("review986 F2: draining buffered keystroke after reconnect does not clear p
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
 });
+
+// Post-merge #988 F1: opening Find while initial ACK is pending, letting ACK arrive, closing Find
+// (which focuses xterm), moving focus to the composer, and triggering Refresh must NOT steal focus
+// from the composer back to the terminal.
+test("review988 F1: closing Find consumes initial focus and Refresh never steals composer focus", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ expect(startResolvers).toHaveLength(1);
+
+ // Open Find before initial ACK lands.
+ const findToggle = doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Search")!;
+ findToggle.click();
+ await settle();
+
+ // Initial ACK arrives while Find is open (does not steal focus).
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+ expect(doc.activeElement).not.toBe(term.textarea);
+
+ // Close Find: focuses xterm and consumes needsInitialTerminalFocus.
+ findToggle.click();
+ await settle();
+ expect(doc.activeElement).toBe(term.textarea);
+
+ // User moves focus to the reply composer and triggers Refresh.
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ doc.activeElement = composer;
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startResolvers).toHaveLength(1);
+ startResolvers.shift()!();
+ await settle();
+ expect(doc.activeElement).toBe(composer);
+});
+
+// Post-merge #988 F2 (#989): a deliberate paste retry sent after reconnect clears the paste-refused
+// warning once it succeeds, while buffered pre-ready keys still do not.
+test("review988 F2: deliberate paste retry after reconnect clears paste-refused warning on success", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.StartTerminal")!.args[0]);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+
+ // Oversized paste refused while reconnecting.
+ sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Replacement connects.
+ startResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Deliberate paste retry after reconnect succeeds -> clears the warning!
+ sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).not.toContain("Paste too large while reconnecting");
+});

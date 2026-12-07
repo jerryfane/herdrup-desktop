@@ -552,7 +552,7 @@ class Detail {
  // Serializes ChatPrompt and Chat-mode inline Press Enter without blocking terminal keystrokes.
  promptQueue: Promise<void> = Promise.resolve();
  // Coalescing terminal typing queue (capped at 256 KiB UTF-8 per entry) + bounded pre-ready/reconnect buffer.
- private pendingTerminalQueue: { text: string; bytes: number; batches: number[] }[] = [];
+ private pendingTerminalQueue: { text: string; bytes: number; batches: number[]; afterReady: boolean }[] = [];
  private pendingTerminalBytes = 0;
  private terminalInputInFlight = false;
  private terminalState: TerminalStreamState = { kind: "closed" };
@@ -1068,14 +1068,14 @@ class Detail {
   this.pendingTerminalQueue = [];
   this.pendingTerminalBytes = 0;
  }
- private enqueuePendingTerminalInput(text: string, textBytes: number, batch?: number) {
+ private enqueuePendingTerminalInput(text: string, textBytes: number, afterReady: boolean, batch?: number) {
   const last = this.pendingTerminalQueue.at(-1);
-  if (last && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
+  if (last && last.afterReady === afterReady && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
    last.text += text;
    last.bytes += textBytes;
    if (batch !== undefined) last.batches.push(batch);
   } else {
-   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [] });
+   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], afterReady });
   }
   this.pendingTerminalBytes += textBytes;
  }
@@ -1085,7 +1085,7 @@ class Detail {
    this.setTerminalStatus("Paste too large while reconnecting — try again once connected", "pasteRefused", TERMINAL_INPUT_WARNING_MS);
    return;
   }
-  this.enqueuePendingTerminalInput(text, eventBytes);
+  this.enqueuePendingTerminalInput(text, eventBytes, false);
  }
  queueTerminalInput(text: string) {
   if (this.disposed || !this.terminalTyping || this.guestPaused || !text) return;
@@ -1096,7 +1096,7 @@ class Detail {
   }
   const textBytes = utf8Encoder.encode(text).length;
   const batch = this.prediction?.userBytes(text);
-  this.enqueuePendingTerminalInput(text, textBytes, batch);
+  this.enqueuePendingTerminalInput(text, textBytes, true, batch);
   if (!this.terminalInputInFlight) void this.drainTerminalInput();
  }
  private async drainTerminalInput() {
@@ -1117,7 +1117,11 @@ class Detail {
      await Desk.terminalInput(this.token, streamID, chunk);
      if (this.disposed || generation !== this.generation) return;
      for (const batch of batches) prediction?.acked(batch);
-     if (this.terminalStatusKind === "warning" && this.terminalStatusSeq === statusSeqBeforeWrite && streamID === this.terminalID) {
+     if (
+      (this.terminalStatusKind === "warning" || (this.terminalStatusKind === "pasteRefused" && entry.afterReady)) &&
+      this.terminalStatusSeq === statusSeqBeforeWrite &&
+      streamID === this.terminalID
+     ) {
       this.setTerminalStatus("");
      }
     } catch (e) {
@@ -1483,7 +1487,7 @@ class Detail {
   this.findToggle?.setAttribute("aria-pressed", String(open));
   this.findToggle?.setAttribute("aria-label", open ? "Close search" : "Search");
   if (open) { this.findInput.focus(); if (this.chat && this.mode === "chat") this.drawChat(false); this.updateFind(true); }
-  else { this.findInput.value = ""; this.pinWindowToView(); this.updateFind(true); if (this.mode === "terminal") this.terminal?.focus(); this.positionModeThumb(true); }
+  else { this.findInput.value = ""; this.pinWindowToView(); this.updateFind(true); if (this.mode === "terminal") this.focusTerminal(); this.positionModeThumb(true); }
   this.syncToolbarInset();
   this.updateChatJump();
  }
@@ -2224,7 +2228,7 @@ async switchMode(choice: PageChoice) {
     this.setTerminalState({ kind: "ready", streamID });
     if (this.terminalStatusKind === "reconnect") this.setTerminalStatus("");
     this.fitTerminal?.();
-    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal" && !this.findOpen) {
+    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal" && !this.findOpen && !this.focusInOtherTextField()) {
      this.focusTerminal();
     }
     void this.drainTerminalInput();
@@ -2247,6 +2251,12 @@ async switchMode(choice: PageChoice) {
    }
   })().finally(resolve);
   return promise;
+ }
+ private focusInOtherTextField(): boolean {
+  const active = document.activeElement;
+  if (!active || active === this.terminal?.textarea) return false;
+  const tag = active.tagName?.toLowerCase();
+  return tag === "textarea" || tag === "input" || (active as HTMLElement).isContentEditable === true;
  }
  private focusTerminal() {
   if (!this.terminal) return;
@@ -2323,6 +2333,7 @@ async switchMode(choice: PageChoice) {
   });
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
+  term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
   (canvas as HTMLElement & { __terminalText?: () => string }).__terminalText = () => screenText(term);
   try {
    const webgl = new WebglAddon();
@@ -4268,7 +4279,7 @@ async switchMode(choice: PageChoice) {
     const deliveryNote = result.note ?? (result.delivery === "submitted" ? "" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
     topic.note(deliveryNote);
    }
-   if (!this.disposed && this.plainTerminal && result.delivery === "written") this.terminal?.focus();
+   if (!this.disposed && this.plainTerminal && result.delivery === "written") this.focusTerminal();
    // A guest has no events: look for the prompt now rather than at the next poll (GuestPaneView.swift:882-886).
    if (!this.disposed && this.view?.guest && this.mode === "chat") void this.refreshChat(this.generation);
   } catch(e) {

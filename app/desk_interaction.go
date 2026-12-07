@@ -95,7 +95,7 @@ func topicSessions(sessions []herdrapi.AgentTopicSession) []TopicSession {
 }
 
 type terminalOpening struct {
-	id   string
+	ctx  context.Context
 	done chan struct{}
 	err  error
 }
@@ -468,7 +468,7 @@ func runPaneStreamBatcher(
 	}
 }
 
-func (d *Desk) StartTerminal(token, streamID string) error {
+func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	if streamID == "" || len(streamID) > 128 {
 		return errors.New("invalid terminal identity")
 	}
@@ -481,11 +481,15 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		v.mu.Unlock()
 		return errors.New("agent view changed; request was not sent")
 	}
-	if v.terminalOpen != nil && v.terminalOpen.id == streamID {
+	if v.terminalOpen != nil && v.terminalID == streamID {
 		open := v.terminalOpen
 		v.mu.Unlock()
-		<-open.done
-		return open.err
+		select {
+		case <-open.done:
+			return open.err
+		case <-open.ctx.Done():
+			return open.ctx.Err()
+		}
 	}
 	if v.terminalID != "" || v.stream != nil {
 		same := v.stream != nil && v.terminalID == streamID
@@ -496,13 +500,17 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		return errors.New("another terminal surface is already open")
 	}
 	ctx, cancel := context.WithCancel(v.ctx)
-	open := &terminalOpening{id: streamID, done: make(chan struct{})}
+	open := &terminalOpening{ctx: ctx, done: make(chan struct{})}
 	v.terminalOpen = open
 	v.terminalID = streamID
 	v.terminalCancel = cancel
 	client := v.client
 	paneID := v.PaneID
 	v.mu.Unlock()
+	defer func() {
+		open.err = retErr
+		close(open.done)
+	}()
 
 	history := uint64(1000)
 	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
@@ -516,8 +524,6 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		}
 		v.mu.Unlock()
 		cancel()
-		open.err = err
-		close(open.done)
 		return err
 	}
 
@@ -532,13 +538,10 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		v.mu.Unlock()
 		cancel()
 		_ = stream.Close()
-		retErr := context.Canceled
 		if cerr := ctx.Err(); cerr != nil {
-			retErr = cerr
+			return cerr
 		}
-		open.err = retErr
-		close(open.done)
-		return retErr
+		return context.Canceled
 	}
 	v.terminalOpen = nil
 	v.stream = stream
@@ -557,7 +560,6 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		})
 	})
 	v.mu.Unlock()
-	close(open.done)
 	return nil
 }
 
