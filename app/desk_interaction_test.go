@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 )
@@ -491,5 +492,83 @@ func TestChatDismissAskClosesTheOwnersAsk(t *testing.T) {
 	}
 	if len(sent) != 0 {
 		t.Fatal("a herdr without ask_dismiss was sent agent.dismiss_ask")
+	}
+}
+
+// StartTerminal must start reading pane.stream and return without waiting on
+// a slow OpenPaneInput duplex handshake, and TerminalInput must work right away
+// via pane.send_text while pane.input.stream finishes opening in the background.
+func TestStartTerminalDoesNotBlockOnOpenPaneInput(t *testing.T) {
+	releaseDuplex := make(chan struct{})
+	defer close(releaseDuplex)
+	duplexStarted := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var fallbackSent []string
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(dctx context.Context, id, _ string, _ json.RawMessage, _ func() ([]byte, error), emit func([]byte) error) {
+			select {
+			case duplexStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseDuplex:
+			case <-dctx.Done():
+				return
+			}
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "pane.send_text" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				fallbackSent = append(fallbackSent, p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "ok"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.StartTerminal("view", "s1")
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StartTerminal failed: %v", err)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("StartTerminal blocked waiting on OpenPaneInput duplex handshake")
+	}
+	defer d.StopTerminal("view", "s1")
+
+	if err := d.TerminalInput(context.Background(), "view", "s1", "hi"); err != nil {
+		t.Fatalf("TerminalInput failed while pane.input.stream was still opening: %v", err)
+	}
+	mu.Lock()
+	got := strings.Join(fallbackSent, "")
+	mu.Unlock()
+	if got != "hi" {
+		t.Fatalf("fallback pane.send_text got %q, want %q", got, "hi")
 	}
 }

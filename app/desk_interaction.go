@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -252,6 +254,212 @@ func viewRequest(parent, view context.Context) (context.Context, context.CancelF
 	return ctx, func() { stop(); cancel() }
 }
 
+const (
+	defaultPaneStreamSilenceTimeout = 35 * time.Second
+	defaultTerminalBatchWindow      = 12 * time.Millisecond
+	defaultTerminalBatchMaxBytes    = 64 * 1024
+)
+
+var (
+	paneStreamSilenceTimeout = defaultPaneStreamSilenceTimeout
+	terminalBatchWindow      = defaultTerminalBatchWindow
+	terminalBatchMaxBytes    = defaultTerminalBatchMaxBytes
+	emitTerminalEvent        = func(ev TerminalEvent) { _ = TerminalChanged.Broadcast(ev) }
+)
+
+type paneStreamRead struct {
+	frame *herdrapi.PaneStreamFrame
+	err   error
+}
+
+// startPaneStreamPump starts draining stream immediately (with a silence
+// watchdog exceeding herdr's 20s heartbeat) and batches bursty data frames on
+// a short cadence so heavy PTY output never floods mygo's shared IPC outbox.
+func startPaneStreamPump(ctx context.Context, stream *engine.PaneStream, token, streamID string, emit func(TerminalEvent)) {
+	silenceTimeout := paneStreamSilenceTimeout
+	batchWindow := terminalBatchWindow
+	batchMaxBytes := terminalBatchMaxBytes
+
+	reads := make(chan paneStreamRead, 64)
+	go func() {
+		defer close(reads)
+		defer stream.Close()
+		for {
+			var timedOut atomic.Bool
+			var watchdog *time.Timer
+			if silenceTimeout > 0 {
+				watchdog = time.AfterFunc(silenceTimeout, func() {
+					timedOut.Store(true)
+					_ = stream.Close()
+				})
+			}
+			frame, err := stream.Next()
+			if watchdog != nil {
+				watchdog.Stop()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				if timedOut.Load() {
+					err = &engine.StreamError{
+						Method: "pane.stream",
+						APIError: &bridge.APIError{
+							Code:    "stream_stalled",
+							Message: "terminal stream timed out waiting for server activity",
+						},
+					}
+				}
+				select {
+				case reads <- paneStreamRead{err: err}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			select {
+			case reads <- paneStreamRead{frame: frame}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go runPaneStreamBatcher(ctx, reads, token, streamID, batchWindow, batchMaxBytes, emit)
+}
+
+func runPaneStreamBatcher(
+	ctx context.Context,
+	reads <-chan paneStreamRead,
+	token, streamID string,
+	window time.Duration,
+	maxBytes int,
+	emit func(TerminalEvent),
+) {
+	var (
+		pending      []byte
+		pendingEpoch uint64
+		pendingSeq   uint64
+		pendingLag   bool
+		hasPending   bool
+		lastEmit     time.Time
+		timer        *time.Timer
+		timerCh      <-chan time.Time
+	)
+
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer = nil
+			timerCh = nil
+		}
+	}
+
+	flush := func() {
+		stopTimer()
+		if !hasPending {
+			return
+		}
+		encoded := base64.StdEncoding.EncodeToString(pending)
+		frame := &herdrapi.PaneStreamFrame{
+			Stream:  herdrapi.PaneStreamTag,
+			Frame:   herdrapi.PaneStreamFrameData,
+			Epoch:   pendingEpoch,
+			Seq:     pendingSeq,
+			DataB64: &encoded,
+			Lagged:  pendingLag,
+		}
+		if maxBytes > 0 && cap(pending) > 2*maxBytes {
+			pending = nil
+		} else {
+			pending = pending[:0]
+		}
+		pendingLag = false
+		hasPending = false
+		lastEmit = time.Now()
+		emit(TerminalEvent{Token: token, StreamID: streamID, Frame: frame})
+	}
+
+	defer stopTimer()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timerCh:
+			timer = nil
+			timerCh = nil
+			if ctx.Err() != nil {
+				return
+			}
+			flush()
+		case item, ok := <-reads:
+			if !ok || ctx.Err() != nil {
+				return
+			}
+			if item.err != nil {
+				flush()
+				emit(TerminalEvent{
+					Token:     token,
+					StreamID:  streamID,
+					Error:     item.err.Error(),
+					Reconnect: streamEndedForReconnect(item.err),
+				})
+				return
+			}
+			f := item.frame
+			if f == nil {
+				continue
+			}
+			if window <= 0 || f.Frame != herdrapi.PaneStreamFrameData || f.DataB64 == nil {
+				flush()
+				emit(TerminalEvent{Token: token, StreamID: streamID, Frame: f})
+				continue
+			}
+			now := time.Now()
+			if !hasPending && (lastEmit.IsZero() || now.Sub(lastEmit) >= window) {
+				lastEmit = now
+				emit(TerminalEvent{Token: token, StreamID: streamID, Frame: f})
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(*f.DataB64)
+			if err != nil {
+				flush()
+				lastEmit = now
+				emit(TerminalEvent{Token: token, StreamID: streamID, Frame: f})
+				continue
+			}
+			if hasPending && f.Epoch != pendingEpoch {
+				flush()
+			}
+			if !hasPending {
+				pendingEpoch = f.Epoch
+				hasPending = true
+			}
+			pendingSeq = f.Seq
+			pendingLag = pendingLag || f.Lagged
+			pending = append(pending, raw...)
+			if maxBytes > 0 && len(pending) >= maxBytes {
+				flush()
+				continue
+			}
+			if timer == nil {
+				delay := window - now.Sub(lastEmit)
+				if delay <= 0 {
+					flush()
+				} else {
+					timer = time.NewTimer(delay)
+					timerCh = timer.C
+				}
+			}
+		}
+	}
+}
+
 func (d *Desk) StartTerminal(token, streamID string) error {
 	if streamID == "" || len(streamID) > 128 {
 		return errors.New("invalid terminal identity")
@@ -261,9 +469,10 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 		return err
 	}
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	if v.stream != nil {
-		if v.terminalID == streamID {
+		same := v.terminalID == streamID
+		v.mu.Unlock()
+		if same {
 			return nil
 		}
 		return errors.New("another terminal surface is already open")
@@ -272,27 +481,18 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 	history := uint64(1000)
 	stream, err := v.client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: v.PaneID, ScrollbackLines: &history, ViewerID: &streamID})
 	if err != nil {
+		v.mu.Unlock()
 		cancel()
 		return err
 	}
 	v.stream = stream
 	v.terminalID, v.terminalCtx = streamID, ctx
 	v.terminalCancel = cancel
-	v.input = v.client.OpenPaneInput(ctx, v.PaneID)
-	go func() {
-		defer stream.Close()
-		for {
-			frame, err := stream.Next()
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				TerminalChanged.Broadcast(TerminalEvent{Token: token, StreamID: streamID, Error: err.Error(), Reconnect: streamEndedForReconnect(err)})
-				return
-			}
-			TerminalChanged.Broadcast(TerminalEvent{Token: token, StreamID: streamID, Frame: frame})
-		}
-	}()
+	// Start draining pane.stream immediately before opening pane.input.stream,
+	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
+	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	v.input = v.client.OpenPaneInputAsync(ctx, v.PaneID)
+	v.mu.Unlock()
 	return nil
 }
 

@@ -90,9 +90,14 @@ export class TerminalPrediction {
     }, 40);
   }
   private draw() {
-    if (this.disposed || !this.screen()) return;
+    if (this.disposed) return;
     const overlay = this.engine.overlay;
-    if (!overlay.cells.length && !overlay.cursor) { this.canvas.hidden = true; this.engine.takeFirstPaints(); return; }
+    if (!overlay.cells.length && !overlay.cursor) {
+      if (!this.canvas.hidden) this.canvas.hidden = true;
+      this.engine.takeFirstPaints();
+      return;
+    }
+    if (!this.screen()) return;
     const width = this.surface.clientWidth, height = this.surface.clientHeight;
     if (!width || !height) return;
     const scale = window.devicePixelRatio || 1, cw = width / this.term.cols, ch = height / this.term.rows;

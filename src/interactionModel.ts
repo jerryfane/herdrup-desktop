@@ -457,8 +457,15 @@ export function planWindow(items: PlanItem[]): number[] {
 }
 
 export interface ByteFrame { frame: string; seq: number; epoch: number; data_b64?: string; history_b64?: string; cols?: number; rows?: number; history_cursor?: string }
+type Uint8ArrayWithBase64 = Uint8ArrayConstructor & { fromBase64?: (encoded: string) => Uint8Array };
 export function bytes(encoded: string | undefined): Uint8Array {
- return Uint8Array.from(atob(encoded ?? ""), c => c.charCodeAt(0));
+ if (!encoded) return new Uint8Array(0);
+ const fromBase64 = (Uint8Array as Uint8ArrayWithBase64).fromBase64;
+ if (typeof fromBase64 === "function") return fromBase64(encoded);
+ const binary = atob(encoded);
+ const out = new Uint8Array(binary.length);
+ for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+ return out;
 }
 // SSH preserves frame order. A new epoch requires a reset; offsets may not
 // go backwards. A reset is a rendered seed, not a raw offset-length payload.

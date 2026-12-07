@@ -749,7 +749,7 @@ export interface StreamOptions { signal?: AbortSignal; sendSignal?: never }
  *  unsent (waiting for a connection, the relay's admission and the handshake included): once its
  *  frame is handed to the socket herdr may act on it, so its reply is still awaited (within signal)
  *  whatever sendSignal does. */
-export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal }
+export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal; lane?: "default" | "input" }
 
 // tsc's check of the above (test/ isn't type-checked): a RequestOptions isn't a StreamOptions.
 type Holds<T extends true> = T;
@@ -805,6 +805,9 @@ export class GuestTransport {
  #retryAt = 0;
  #refusals = 0;
  #idle: IdleSession | null = null;
+ // Dedicated idle slot for interactive terminal typing (pane.send_text) so background 15s polls
+ // (agent.list, topics, groups) never steal the warm typing socket and force mid-typing reconnects.
+ #typingIdle: IdleSession | null = null;
 
  constructor(link: TransportLink, identity: StaticKey, options: TransportOptions = {}) {
   this.#link = link;
@@ -824,6 +827,9 @@ export class GuestTransport {
   const idle = this.#idle;
   this.#idle = null;
   if (idle !== null) { clearTimeout(idle.timer); idle.session.close(); }
+  const typing = this.#typingIdle;
+  this.#typingIdle = null;
+  if (typing !== null) { clearTimeout(typing.timer); typing.session.close(); }
  }
 
  /** When the transport connects again after a refusal; null when it is not waiting (transport.go:78-87). */
@@ -861,15 +867,16 @@ export class GuestTransport {
   // has the reason that came first, also when both had ended before this call.
   const { signal: unsent, dispose: disposeUnsent } = linkSignals([options.sendSignal, signal]);
   const ends: Ends = { signal, unsent, detach: disposeUnsent };
+  const typing = method === "pane.send_text" || options.lane === "input";
   try {
    const request = await beforeSend(() => this.#request(method, params));
    // In the turn the idle session is taken and the request handed over: a call ended before then
    // sends nothing and leaves the idle session to the next call.
    if (unsent.aborted) throw notSent(unsent.reason);
-   const reused = this.#takeIdle();
+   const reused = typing ? (this.#takeTypingIdle() ?? this.#takeIdle()) : this.#takeIdle();
    if (reused !== null) {
     const outcome = await roundTrip(reused, request, ends);
-    if ("line" in outcome) return this.#decode(reused, outcome);
+    if ("line" in outcome) return this.#decode(reused, outcome, typing);
     if (outcome.sent || unsent.aborted) throw outcome.error;
    }
    // The connection is made under sendSignal too (the relay's admission and the handshake); the
@@ -877,7 +884,7 @@ export class GuestTransport {
    const session = await beforeSend(() => this.#connect(unsent));
    const outcome = await roundTrip(session, request, ends);
    if (!("line" in outcome)) throw outcome.error;
-   return this.#decode(session, outcome);
+   return this.#decode(session, outcome, typing);
   } finally {
    disposeUnsent();
    dispose();
@@ -945,20 +952,20 @@ export class GuestTransport {
 
  /** Decodes the reply line session carried, then leaves session idle for the next call when it is
   *  open and herdr keeps serving it, or closes it (transport.go decode). */
- #decode(session: Session, outcome: { line: string; open: boolean }): unknown {
+ #decode(session: Session, outcome: { line: string; open: boolean }, typing = false): unknown {
   let result: unknown, failure: unknown = null;
   try { result = decodeReply(outcome.line); } catch (error) { failure = error; }
-  if (outcome.open && session.reply.features.multiRequest && keepsSession(failure)) this.#park(session);
+  if (outcome.open && session.reply.features.multiRequest && keepsSession(failure)) this.#park(session, typing);
   else session.close();
   if (failure !== null) throw failure;
   return result;
  }
 
- /** Takes the idle session for a call, or null when there is none fit to carry one: herdr ended it
-  *  or sent on it, or it waited REUSE_IDLE_LIMIT_MS (transport.go takeIdle). */
- #takeIdle(): Session | null {
-  const idle = this.#idle;
-  this.#idle = null;
+ /** Takes the idle session from a slot, or null when there is none fit to carry a call. */
+ #takeSlot(slot: "default" | "typing"): Session | null {
+  const idle = slot === "typing" ? this.#typingIdle : this.#idle;
+  if (slot === "typing") this.#typingIdle = null;
+  else this.#idle = null;
   if (idle === null) return null;
   clearTimeout(idle.timer);
   idle.unpark();
@@ -967,21 +974,31 @@ export class GuestTransport {
   return idle.session;
  }
 
- /** Leaves session idle for the next call, in place of any session idle already, until
+ #takeIdle(): Session | null { return this.#takeSlot("default"); }
+
+ #takeTypingIdle(): Session | null { return this.#takeSlot("typing"); }
+
+ /** Leaves session idle for the next call, in place of any session idle already in that slot, until
   *  REUSE_IDLE_LIMIT_MS passes or herdr ends it (transport.go park). */
- #park(session: Session) {
+ #park(session: Session, typing = false) {
   if (this.#now() - session.handshook >= REUSE_AGE_LIMIT_MS) { session.close(); return; }
   if (this.closed) { session.close(); return; }
-  const previous = this.#idle;
-  if (previous !== null) { clearTimeout(previous.timer); previous.session.close(); }
+  const previous = typing ? this.#typingIdle : this.#idle;
+  if (previous !== null) { clearTimeout(previous.timer); previous.unpark(); previous.session.close(); }
   const drop = () => {
-   if (this.#idle !== idle) return;
-   this.#idle = null;
+   if (typing) {
+    if (this.#typingIdle !== idle) return;
+    this.#typingIdle = null;
+   } else {
+    if (this.#idle !== idle) return;
+    this.#idle = null;
+   }
    clearTimeout(idle.timer);
    session.close();
   };
   const idle: IdleSession = { session, since: this.#now(), timer: setTimeout(drop, REUSE_IDLE_LIMIT_MS), unpark: () => {} };
-  this.#idle = idle;
+  if (typing) this.#typingIdle = idle;
+  else this.#idle = idle;
   idle.unpark = session.whenEnded(drop);
  }
 }
