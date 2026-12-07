@@ -349,7 +349,7 @@ type TerminalStreamState =
  | { kind: "ready"; streamID: string }
  | { kind: "reconnectScheduled"; timer: ReturnType<typeof setTimeout> }
  | { kind: "disconnected" };
-type TerminalStatusKind = "" | "reconnect" | "warning" | "asyncInputError";
+type TerminalStatusKind = "" | "reconnect" | "warning" | "pasteRefused" | "asyncInputError";
 const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
  *  tap's wobble. */
@@ -1082,7 +1082,7 @@ class Detail {
  private appendPreReadyInput(text: string) {
   const eventBytes = utf8Encoder.encode(text).length;
   if (this.pendingTerminalBytes + eventBytes > MAX_PENDING_TERMINAL_INPUT_BYTES) {
-   this.setTerminalStatus("Paste too large while reconnecting — try again once connected", "warning", TERMINAL_INPUT_WARNING_MS);
+   this.setTerminalStatus("Paste too large while reconnecting — try again once connected", "pasteRefused", TERMINAL_INPUT_WARNING_MS);
    return;
   }
   this.enqueuePendingTerminalInput(text, eventBytes);
@@ -2138,7 +2138,7 @@ async switchMode(choice: PageChoice) {
   } else if (!this.terminalOpened) {
    await this.ensureTerminal(generation);
   } else {
-   this.terminal?.focus();
+   this.focusTerminal();
   }
   this.relayout();
  }
@@ -2224,9 +2224,8 @@ async switchMode(choice: PageChoice) {
     this.setTerminalState({ kind: "ready", streamID });
     if (this.terminalStatusKind === "reconnect") this.setTerminalStatus("");
     this.fitTerminal?.();
-    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal") {
-     this.terminal?.focus();
-     this.needsInitialTerminalFocus = false;
+    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal" && !this.findOpen) {
+     this.focusTerminal();
     }
     void this.drainTerminalInput();
    } catch (e) {
@@ -2248,6 +2247,11 @@ async switchMode(choice: PageChoice) {
    }
   })().finally(resolve);
   return promise;
+ }
+ private focusTerminal() {
+  if (!this.terminal) return;
+  this.terminal.focus();
+  this.needsInitialTerminalFocus = false;
  }
  /** Ends the terminal, remembering its screen first (terminalMemory.ts) when the stream drew one:
   *  every teardown goes through here, so the memory is the latest screen seen (review of #213). */
@@ -2383,22 +2387,18 @@ async switchMode(choice: PageChoice) {
  }
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
   if (!this.terminal) return;
-  if (event.streamID !== this.terminalID) {
-   if (
-    event.inputError &&
-    this.terminalState.kind === "opening" &&
-    this.terminalState.retiringStreamID === event.streamID
-   ) {
-    this.setTerminalStatus("Terminal input failed: " + event.inputError, "asyncInputError", TERMINAL_INPUT_WARNING_MS);
-   }
-   return;
-  }
+  const isCurrent = event.streamID === this.terminalID;
+  const isRetiring = !isCurrent && this.terminalState.kind === "opening" && this.terminalState.retiringStreamID === event.streamID;
+  if (!isCurrent && !isRetiring) return;
   if (event.inputError) {
-   this.clearPendingTerminalInput(true);
-   this.prediction?.reset();
+   if (isCurrent) {
+    this.clearPendingTerminalInput(true);
+    this.prediction?.reset();
+   }
    this.setTerminalStatus("Terminal input failed: " + event.inputError, "asyncInputError", TERMINAL_INPUT_WARNING_MS);
    return;
   }
+  if (!isCurrent) return;
   if ((this.terminalState.kind !== "opening" && this.terminalState.kind !== "ready") || this.terminalState.streamID !== event.streamID) return;
   if (event.error && this.view?.guest && isGuestPaused(event.error)) {
    this.setTerminalState({ kind: "disconnected" });

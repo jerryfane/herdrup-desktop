@@ -318,3 +318,73 @@ func TestStopTerminalInterruptsBlockedInitialPaneStreamOpen(t *testing.T) {
 	}
 	defer d.StopTerminal("view", "s-replacement")
 }
+
+// Post-merge #986 F3 (#987): a late canceled StartTerminal must not disown a replacement
+// started with the same streamID, and duplicate concurrent starts with the same streamID join.
+func TestStartTerminalCanceledOpenCannotDisownSameIDReplacement(t *testing.T) {
+	var calls atomic.Int32
+	firstEntered := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	defer close(releaseFirst)
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "pane.send_text" {
+				return map[string]string{"type": "ok"}, nil
+			}
+			return inner(method, raw)
+		}
+		s.Streams = map[string]fakeherdr.StreamFunc{
+			"pane.stream": func(ctx context.Context, id string, _ json.RawMessage, emit func([]byte) error) {
+				if calls.Add(1) == 1 {
+					select {
+					case firstEntered <- struct{}{}:
+					default:
+					}
+					<-releaseFirst
+					return
+				}
+				ack, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "stream_started"}})
+				_ = emit(ack)
+				<-ctx.Done()
+			},
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- d.StartTerminal("view", "same-id") }()
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first StartTerminal never reached pane.stream")
+	}
+
+	// Stop cancels first open, then replacement immediately starts with the SAME streamID while first is still unwinding.
+	d.StopTerminal("view", "same-id")
+	if err := d.StartTerminal("view", "same-id"); err != nil {
+		t.Fatalf("replacement StartTerminal with same ID failed: %v", err)
+	}
+	defer d.StopTerminal("view", "same-id")
+
+	// Let canceled first StartTerminal finish unwinding; it must NOT clear replacement ownership.
+	releaseFirst <- struct{}{}
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first StartTerminal did not finish")
+	}
+
+	// Duplicate StartTerminal with same ID succeeds, and TerminalInput stays connected.
+	if err := d.StartTerminal("view", "same-id"); err != nil {
+		t.Fatalf("duplicate StartTerminal on live stream failed: %v", err)
+	}
+	if err := d.TerminalInput(context.Background(), "view", "same-id", "ok"); err != nil {
+		t.Fatalf("TerminalInput after canceled old open unwound failed: %v", err)
+	}
+}
