@@ -231,11 +231,16 @@ func cleanupCreatedPane(v *creationSession, pane string, cause error) AgentCreat
 	return AgentCreationResult{Phase: "failed", Message: cause.Error()}
 }
 
+// normalizeAgentName coerces raw to herdr's agent-name grammar
+// `^[a-z][a-z0-9_-]{0,31}$` exactly as herdrup's AgentName.normalize and the
+// web's normalizeAgentName (agentActionsModel.ts) do, so one input names the
+// same agent from every client (test/fixtures/agent-names.json): lowercased,
+// anything before the first letter dropped, any other character a "-", 32 at
+// most, "agent" when nothing is left.
 func normalizeAgentName(raw string) string {
 	var result strings.Builder
 	result.Grow(32)
-	for _, r := range raw {
-		r = unicode.ToLower(r)
+	add := func(r rune) bool {
 		if result.Len() == 0 {
 			if r >= 'a' && r <= 'z' {
 				result.WriteByte(byte(r))
@@ -245,7 +250,19 @@ func normalizeAgentName(raw string) string {
 		} else {
 			result.WriteByte('-')
 		}
-		if result.Len() == 32 {
+		return result.Len() < 32
+	}
+	for _, r := range raw {
+		// Swift's lowercased() and JS's toLowerCase() use Unicode's full
+		// lowercase mapping, whose one unconditional multi-rune entry is
+		// U+0130 İ -> "i\u0307"; unicode.ToLower maps it to a bare 'i'.
+		if r == '\u0130' {
+			if !add('i') || !add('\u0307') {
+				break
+			}
+			continue
+		}
+		if !add(unicode.ToLower(r)) {
 			break
 		}
 	}
