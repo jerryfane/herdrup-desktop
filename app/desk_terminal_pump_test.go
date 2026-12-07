@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -386,5 +387,69 @@ func TestStartTerminalCanceledOpenCannotDisownSameIDReplacement(t *testing.T) {
 	}
 	if err := d.TerminalInput(context.Background(), "view", "same-id", "ok"); err != nil {
 		t.Fatalf("TerminalInput after canceled old open unwound failed: %v", err)
+	}
+}
+
+type blockingOpenStreamTransport struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingOpenStreamTransport) Call(context.Context, string, any, any) error {
+	return context.Canceled
+}
+
+func (b *blockingOpenStreamTransport) OpenStream(context.Context, string, any) (engine.Stream, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return nil, context.Canceled
+}
+
+func (b *blockingOpenStreamTransport) Done() <-chan struct{} { return nil }
+
+// Post-merge #988 F3 (#990): a duplicate StartTerminal joined onto an in-flight opening must
+// return promptly when StopTerminal cancels that opening, even if the original transport call is still stalled.
+func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
+	tr := &blockingOpenStreamTransport{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	defer close(tr.release)
+
+	d, _ := federatedDesk(t, nil)
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	v.client = engine.New(tr)
+	v.mu.Unlock()
+
+	go func() { _ = d.StartTerminal("view", "join-id") }()
+	select {
+	case <-tr.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first StartTerminal never reached OpenStream")
+	}
+
+	joinedDone := make(chan error, 1)
+	go func() { joinedDone <- d.StartTerminal("view", "join-id") }()
+	time.Sleep(25 * time.Millisecond)
+
+	d.StopTerminal("view", "join-id")
+	select {
+	case err := <-joinedDone:
+		if err == nil {
+			t.Fatal("joined StartTerminal unexpectedly succeeded after StopTerminal")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("joined StartTerminal stayed blocked after StopTerminal cancelled opening")
 	}
 }
