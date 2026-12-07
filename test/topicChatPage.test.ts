@@ -4497,6 +4497,40 @@ test("a phone's open Topics list leaves the conversation and its composer under 
  await sidebarIs(false);
 });
 
+test("a phone's Topics list coming over the Inbox ends what could act from under it: Saved Prompts and dictation", async () => {
+ await openPage("chat", topicPage());
+ await sidebarIs(false);
+ overlayCSS = true;
+ const promptsButton = () => bodyNode().all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Saved prompts")!;
+ const standup = () => doc.body.all().find(n => n.getAttribute("role") === "menuitem" && n.dataset.label === "Standup");
+ const prompted = () => calls.filter(c => c.method === "Desk.ChatPrompt").length;
+ const before = prompted();
+ // An open menu closes as the list comes over it.
+ promptsButton().click(); await settle();
+ expect(standup()?.shown()).toBe(true);
+ await sidebarIs(true);
+ expect(standup()?.shown() ?? false).toBe(false);
+ await sidebarIs(false);
+ // A lookup still out when the list comes opens nothing after it.
+ const lookup = Promise.withResolvers<unknown>();
+ answers["Desk.SavedPrompts"] = () => lookup.promise;
+ promptsButton().click(); await settle();
+ await sidebarIs(true);
+ lookup.resolve([{ id: "p1", nickname: "Standup", text: "Post the daily standup" }]); await settle();
+ expect(standup()?.shown() ?? false).toBe(false);
+ await sidebarIs(false);
+ expect(prompted()).toBe(before);
+ // A running dictation stops (its Stop is out of reach); its words stay in the field.
+ const input = bodyNode().all().find(n => n.tagName === "textarea")!;
+ const dictation = await dictate(bodyNode());
+ emit("dictation:changed", { token: dictation, state: "recording", text: "Inbox words" });
+ await settle();
+ await sidebarIs(true);
+ expect(calls.filter(c => c.method === "Dictation.Stop").map(c => c.args[0])).toEqual([dictation]);
+ expect(input.value).toBe("Inbox words");
+ await sidebarIs(false);
+});
+
 test("choosing the Inbox on a phone puts the list away like a topic does", async () => {
  // From the Inbox itself (nothing to switch to) and from a topic.
  await openPage("topics", topicPage());
