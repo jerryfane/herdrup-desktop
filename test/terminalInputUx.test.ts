@@ -35,7 +35,7 @@ let page: typeof Interaction;
 function emit(name: string, payload: unknown) { for (const l of listeners.get(name) ?? []) l(payload); }
 async function settle() { for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve)); }
 
-const target = { machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget;
+const target = { machineID: "m-term-ux", session: "", paneID: "p-term-ux" } as unknown as AgentTarget;
 
 interface MountedTerm {
  instance: Terminal;
@@ -105,9 +105,22 @@ beforeAll(async () => {
   (parent as unknown as FakeElement).clientHeight = 400;
   (parent as unknown as FakeElement).append(screen, textarea);
   Object.defineProperty(this, "element", { value: parent, configurable: true });
+  Object.defineProperty(this, "textarea", { value: textarea, configurable: true });
   const rec: MountedTerm = { instance: this, onData: [], onRender: [], screen, textarea, disposed: false };
   termMap.set(this, rec);
   mountedTerms.push(rec);
+  // Mirror xterm 6.0.0 Clipboard.ts pasteHandler: stopPropagation + synchronous onData emit.
+  textarea.addEventListener("paste", event => {
+   event.stopPropagation();
+   const clip = (event as Event & { clipboardData?: { getData(type: string): string } }).clipboardData;
+   const text = clip?.getData("text/plain") ?? "";
+   if (text) for (const cb of rec.onData) cb(text);
+  });
+  Object.defineProperty(this, "paste", {
+   configurable: true,
+   writable: true,
+   value: (data: string) => { if (data) for (const cb of rec.onData) cb(data); },
+  });
   Object.defineProperty(this, "onData", {
    configurable: true,
    value: (cb: (data: string) => void) => { rec.onData.push(cb); return { dispose() {} }; },
@@ -157,7 +170,7 @@ beforeEach(() => {
 
 function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer> {
  return {
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.TopicsAvailable": () => false,
   "Desk.PaneMuted": () => false,
   "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
@@ -813,7 +826,7 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
 test("review986 F1: returning from Chat consumes initial focus so later Refresh does not steal focus", async () => {
  const startResolvers: (() => void)[] = [];
  answers = baseAnswers({
-  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p-term-ux", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
  });
 
@@ -979,8 +992,8 @@ test("review988 F2: deliberate paste retry after reconnect clears paste-refused 
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
 
- // Deliberate paste retry after reconnect succeeds -> clears the warning!
- sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ // Deliberate clipboard paste retry after reconnect succeeds -> clears the warning!
+ term.instance.paste("\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
  await settle();
  expect(inputResolvers).toHaveLength(1);
  inputResolvers.shift()!();
@@ -988,9 +1001,18 @@ test("review988 F2: deliberate paste retry after reconnect clears paste-refused 
  expect(statusText()).not.toContain("Paste too large while reconnecting");
 });
 
-// Post-merge #991 F1: an ordinary key (e.g. Left Arrow or single char) typed after reconnect
-// must NOT clear the paste-refused warning; only an actual paste retry clears it.
-test("review991 F1: ordinary post-ready key does not clear paste-refused warning", async () => {
+function pasteEvent(text: string): Event {
+ const ev = new Event("paste", { bubbles: true, cancelable: true });
+ Object.defineProperty(ev, "clipboardData", {
+  value: { getData: (type: string) => (type === "text/plain" ? text : "") },
+ });
+ return ev;
+}
+
+// Post-merge #991 F1 + #993 F1/F2 (#994): ordinary keys AND IME commits must NOT clear the
+// paste-refused warning; only an actual clipboard paste (including unbracketed 1-char or
+// ESC-prefixed pastes) clears it once acknowledged.
+test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char and ESC clipboard pastes clear it", async () => {
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const inputResolvers: (() => void)[] = [];
@@ -1017,7 +1039,7 @@ test("review991 F1: ordinary post-ready key does not clear paste-refused warning
  expect(startedStreams).toHaveLength(2);
 
  // Oversized paste refused while reconnecting.
- sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ term.textarea.dispatchEvent(pasteEvent("x".repeat(5000)));
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
 
@@ -1025,7 +1047,7 @@ test("review991 F1: ordinary post-ready key does not clear paste-refused warning
  startResolvers.shift()!();
  await settle();
 
- // Pressing Left Arrow or a single character must NOT erase the paste-refused warning!
+ // Left Arrow, single char, and multi-char IME composition commit must NOT erase the warning!
  sendKeys(term, "\x1b[D");
  await settle();
  expect(inputResolvers).toHaveLength(1);
@@ -1039,4 +1061,79 @@ test("review991 F1: ordinary post-ready key does not clear paste-refused warning
  inputResolvers.shift()!();
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
+
+ sendKeys(term, "日本語");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Empty clipboard paste event must not leave paste provenance sticky for the next typed key.
+ term.textarea.dispatchEvent(pasteEvent(""));
+ sendKeys(term, "b");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Unbracketed 1-char clipboard paste via DOM paste event DOES clear the warning once acked.
+ term.textarea.dispatchEvent(pasteEvent("z"));
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).not.toContain("Paste too large while reconnecting");
+
+ // Re-trigger paste refusal on a second reconnect and verify ESC-prefixed unbracketed paste clears it.
+ emit("terminal:changed", { token, streamID: startedStreams[1]!, error: "herdr: stream_stalled: slow", reconnect: true });
+ await new Promise(r => setTimeout(r, 600));
+ await settle();
+ term.textarea.dispatchEvent(pasteEvent("y".repeat(5000)));
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+ startResolvers.shift()!();
+ await settle();
+
+ term.textarea.dispatchEvent(pasteEvent("\x1b[31mhi"));
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).not.toContain("Paste too large while reconnecting");
+});
+
+// Post-merge #993 F3: paste provenance metadata must NOT split coalesced ready input batches.
+test("review993 F3: typing and paste coalesce into one ready IPC batch while preserving paste provenance", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const inputResolvers: (() => void)[] = [];
+ const sentPayloads: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": () => Promise.resolve(),
+  "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
+   sentPayloads.push(String(text));
+   return new Promise<void>(r => { inputResolvers.push(r); });
+  },
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+
+ // Hold first write in flight so subsequent keystroke + paste queue together.
+ sendKeys(term, "1");
+ await settle();
+ expect(sentPayloads).toEqual(["1"]);
+
+ sendKeys(term, "a");
+ term.textarea.dispatchEvent(pasteEvent("bc"));
+ sendKeys(term, "d");
+
+ inputResolvers.shift()!();
+ await settle();
+ expect(sentPayloads).toEqual(["1", "abcd"]);
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
 });

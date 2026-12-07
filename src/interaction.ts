@@ -552,9 +552,10 @@ class Detail {
  // Serializes ChatPrompt and Chat-mode inline Press Enter without blocking terminal keystrokes.
  promptQueue: Promise<void> = Promise.resolve();
  // Coalescing terminal typing queue (capped at 256 KiB UTF-8 per entry) + bounded pre-ready/reconnect buffer.
- private pendingTerminalQueue: { text: string; bytes: number; batches: number[]; isPasteRetry: boolean }[] = [];
+ private pendingTerminalQueue: { text: string; bytes: number; batches: number[]; hasPaste: boolean }[] = [];
  private pendingTerminalBytes = 0;
  private terminalInputInFlight = false;
+ private terminalPasteActive = false;
  private terminalState: TerminalStreamState = { kind: "closed" };
  inputFailed = false;
  sequence = new TerminalSequence();
@@ -1068,38 +1069,36 @@ class Detail {
   this.pendingTerminalQueue = [];
   this.pendingTerminalBytes = 0;
  }
- private enqueuePendingTerminalInput(text: string, textBytes: number, isPasteRetry: boolean, batch?: number) {
+ private enqueuePendingTerminalInput(text: string, textBytes: number, hasPaste: boolean, batch?: number) {
   const last = this.pendingTerminalQueue.at(-1);
-  if (last && last.isPasteRetry === isPasteRetry && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
+  if (last && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
    last.text += text;
    last.bytes += textBytes;
+   last.hasPaste ||= hasPaste;
    if (batch !== undefined) last.batches.push(batch);
   } else {
-   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], isPasteRetry });
+   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], hasPaste });
   }
   this.pendingTerminalBytes += textBytes;
  }
- private static isPastePayload(text: string): boolean {
-  return text.startsWith("\x1b[200~") || (text.length > 1 && !text.startsWith("\x1b"));
- }
- private appendPreReadyInput(text: string) {
+ private appendPreReadyInput(text: string, isPaste: boolean) {
   const eventBytes = utf8Encoder.encode(text).length;
   if (this.pendingTerminalBytes + eventBytes > MAX_PENDING_TERMINAL_INPUT_BYTES) {
    this.setTerminalStatus("Paste too large while reconnecting — try again once connected", "pasteRefused", TERMINAL_INPUT_WARNING_MS);
    return;
   }
-  this.enqueuePendingTerminalInput(text, eventBytes, false);
+  this.enqueuePendingTerminalInput(text, eventBytes, isPaste);
  }
- queueTerminalInput(text: string) {
+ queueTerminalInput(text: string, isPaste = false) {
   if (this.disposed || !this.terminalTyping || this.guestPaused || !text) return;
   if (!this.isTerminalReady()) {
    if (!this.canBufferTerminalInput()) return;
-   this.appendPreReadyInput(text);
+   this.appendPreReadyInput(text, isPaste);
    return;
   }
   const textBytes = utf8Encoder.encode(text).length;
   const batch = this.prediction?.userBytes(text);
-  this.enqueuePendingTerminalInput(text, textBytes, Detail.isPastePayload(text), batch);
+  this.enqueuePendingTerminalInput(text, textBytes, isPaste, batch);
   if (!this.terminalInputInFlight) void this.drainTerminalInput();
  }
  private async drainTerminalInput() {
@@ -1121,7 +1120,7 @@ class Detail {
      if (this.disposed || generation !== this.generation) return;
      for (const batch of batches) prediction?.acked(batch);
      if (
-      (this.terminalStatusKind === "warning" || (this.terminalStatusKind === "pasteRefused" && entry.isPasteRetry)) &&
+      (this.terminalStatusKind === "warning" || (this.terminalStatusKind === "pasteRefused" && entry.hasPaste)) &&
       this.terminalStatusSeq === statusSeqBeforeWrite &&
       streamID === this.terminalID
      ) {
@@ -1910,6 +1909,7 @@ class Detail {
   this.fitTerminal = null;
   this.lastSentTerminalSize = null;
   this.clearPendingTerminalInput();
+  this.terminalPasteActive = false;
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
@@ -2337,6 +2337,31 @@ async switchMode(choice: PageChoice) {
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
   term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
+  // Carry clipboard-paste provenance into term.onData instead of guessing from emitted bytes
+  // (IME commits are multi-char non-paste events; unbracketed 1-char or ESC-prefixed clipboard
+  // pastes are real pastes). Capture on canvas runs before xterm's textarea paste handler; the
+  // target-phase listener added after term.open runs right after xterm's handler to clear the
+  // flag even when clipboardData is empty and onData never fires.
+  canvas.addEventListener("paste", event => {
+   if (generation !== this.generation || term !== this.terminal) return;
+   if (term.textarea && event.target !== term.textarea) return;
+   this.terminalPasteActive = true;
+   queueMicrotask(() => {
+    if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
+   });
+  }, { capture: true });
+  term.textarea?.addEventListener("paste", () => {
+   if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
+  });
+  const nativePaste = term.paste.bind(term);
+  term.paste = (data: string) => {
+   if (generation !== this.generation || term !== this.terminal) { nativePaste(data); return; }
+   const prev = this.terminalPasteActive;
+   this.terminalPasteActive = true;
+   try { nativePaste(data); } finally {
+    if (generation === this.generation && term === this.terminal) this.terminalPasteActive = prev;
+   }
+  };
   (canvas as HTMLElement & { __terminalText?: () => string }).__terminalText = () => screenText(term);
   try {
    const webgl = new WebglAddon();
@@ -2367,8 +2392,10 @@ async switchMode(choice: PageChoice) {
   });
   term.onData(text => {
    if (generation !== this.generation || term !== this.terminal) return;
+   const isPaste = this.terminalPasteActive;
+   this.terminalPasteActive = false;
    if (this.ctrlArmed) { const code = this.controlByte(text); this.setCtrl(false); if (code !== null) text = code; }
-   this.queueTerminalInput(text);
+   this.queueTerminalInput(text, isPaste);
   });
   const fit = () => {
    if (this.disposed || generation !== this.generation || term !== this.terminal || !this.isTerminalReady() || !canvas.clientWidth) return;
