@@ -4454,6 +4454,49 @@ test("a phone's open Topics list hides the Inbox: it is not on screen for Prompt
  } finally { page.onShownChatChanged(() => {}); }
 });
 
+// ---- Post-merge review of herdrup #1136 (desktop preview.52 in the guest web) ----
+
+const chatButton = () => doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!;
+
+test("Chat again from Terminal with a topic open never tells Prompt History the Inbox is on screen", async () => {
+ const seen: (string | undefined)[] = [];
+ await openPage("chat", topicPage());
+ overlayCSS = false;
+ await sidebarIs(true);
+ await openRow(TOPIC.title);
+ await sidebarIs(false);
+ await withoutTerminalDom(async () => {
+  terminalButton().click(); await settle();
+  page.onShownChatChanged(() => { seen.push(page.shownChat()?.paneID); });
+  try {
+   chatButton().click(); await settle();
+  } finally { page.onShownChatChanged(() => {}); }
+ });
+ expect([bodyNode().dataset.mode, bodyNode().dataset.topic]).toEqual(["chat", "open"]);
+ expect(seen.length).toBeGreaterThan(0);
+ expect(seen.filter(id => id !== undefined)).toEqual([]);
+});
+
+test("a phone's open Topics list leaves the conversation and its composer under it untouchable; beside it (wide) they stay live", async () => {
+ await openPage("chat", topicPage());
+ overlayCSS = true;
+ await sidebarIs(true);
+ expect(!!bodyNode().inert).toBe(true);
+ await sidebarIs(false);
+ expect(!!bodyNode().inert).toBe(false);
+ overlayCSS = false;
+ await sidebarIs(true);
+ expect(!!bodyNode().inert).toBe(false);
+ // The window narrowing under the open list covers the conversation; widening frees it.
+ overlayCSS = true;
+ resized(sidebar().parentElement as unknown as FakeElement);
+ expect(!!bodyNode().inert).toBe(true);
+ overlayCSS = false;
+ resized(sidebar().parentElement as unknown as FakeElement);
+ expect(!!bodyNode().inert).toBe(false);
+ await sidebarIs(false);
+});
+
 test("choosing the Inbox on a phone puts the list away like a topic does", async () => {
  // From the Inbox itself (nothing to switch to) and from a topic.
  await openPage("topics", topicPage());
