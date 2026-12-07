@@ -1,0 +1,326 @@
+// Regression tests for P0/P1 desktop terminal input UX:
+// - Coalescing pending keystrokes while IPC is in flight + decoupling from slow ChatPrompt
+// - Buffering keystrokes during initial open and stream_stalled reconnect without dropping them
+// - Non-destructive stream_stalled reconnect preserving the xterm instance and focus + >1 auto-reconnect
+// - Never permanently bricking terminal typing on transient write errors
+// - Deduplicating unchanged ResizeObserver Desk.TerminalSize calls and avoiding idle getClientRects reflows
+import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+setDefaultTimeout(15_000);
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { FakeDocument, FakeElement } from "./fakeDom";
+import { importPage } from "./importPage";
+import type { AgentTarget } from "../src/mygo";
+import type * as Interaction from "../src/interaction";
+import * as chatMarkdown from "../src/chatMarkdown";
+import { bytes } from "../src/interactionModel";
+
+mock.module("../src/chatMarkdown", () => ({
+ ...chatMarkdown,
+ markdown: (text: string) => { const body = document.createElement("div"); body.className = "chat-markdown"; body.textContent = text; return body; },
+}));
+
+type Answer = (...args: unknown[]) => unknown;
+
+const doc = new FakeDocument();
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+const stored = new Map<string, string>();
+const listeners = new Map<string, Set<(payload: unknown) => void>>();
+let calls: { method: string; args: unknown[] }[] = [];
+let answers: Record<string, Answer> = {};
+const observers: { run: () => void; watched: Set<unknown> }[] = [];
+let page: typeof Interaction;
+
+function emit(name: string, payload: unknown) { for (const l of listeners.get(name) ?? []) l(payload); }
+async function settle() { for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve)); }
+
+const target = { machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget;
+
+interface MountedTerm {
+ instance: Terminal;
+ onData: ((data: string) => void)[];
+ onRender: (() => void)[];
+ screen: FakeElement;
+ textarea: FakeElement;
+ disposed: boolean;
+}
+
+let mountedTerms: MountedTerm[] = [];
+let screenRectCalls = 0;
+let realOpen: typeof Terminal.prototype.open;
+let realDispose: typeof Terminal.prototype.dispose;
+let realFocus: typeof Terminal.prototype.focus;
+let realFit: typeof FitAddon.prototype.fit;
+
+beforeAll(async () => {
+ const globals: Record<string, unknown> = {
+  document: doc, HTMLElement: FakeElement, HTMLDetailsElement: class {}, HTMLInputElement: class {}, Node: FakeElement,
+  window: Object.assign(doc.defaultView, { setTimeout, clearTimeout, setInterval, clearInterval, devicePixelRatio: 1 }),
+  devicePixelRatio: 1,
+  localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, String(v)); }, removeItem: (k: string) => { stored.delete(k); } },
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  CSS: { escape: (text: string) => text },
+  matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  requestAnimationFrame: (run: () => void) => setImmediate(run),
+  cancelAnimationFrame: clearImmediate,
+  innerWidth: 1000, innerHeight: 800,
+  ResizeObserver: class {
+   readonly watched = new Set<unknown>();
+   constructor(run: () => void) { observers.push({ run, watched: this.watched }); }
+   observe(node: unknown) { this.watched.add(node); }
+   unobserve(node: unknown) { this.watched.delete(node); }
+   disconnect() { this.watched.clear(); }
+  },
+  mygo: {
+   on: (name: string, l: (payload: unknown) => void) => {
+    if (!listeners.has(name)) listeners.set(name, new Set());
+    listeners.get(name)!.add(l);
+    return () => listeners.get(name)!.delete(l);
+   },
+   once: () => () => {},
+   call: (method: string, ...args: unknown[]) => {
+    calls.push({ method, args });
+    const answer = answers[method];
+    return answer ? Promise.resolve().then(() => answer(...args)) : new Promise(() => {});
+   },
+  },
+ };
+ for (const [k, v] of Object.entries(globals)) { saved[k] = G[k]; G[k] = v; }
+
+ realOpen = Terminal.prototype.open;
+ realDispose = Terminal.prototype.dispose;
+ realFocus = Terminal.prototype.focus;
+ realFit = FitAddon.prototype.fit;
+
+ const termMap = new WeakMap<Terminal, MountedTerm>();
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  const origRects = screen.getClientRects.bind(screen);
+  screen.getClientRects = () => { screenRectCalls++; return origRects(); };
+  const textarea = doc.createElement("textarea");
+  textarea.className = "xterm-helper-textarea";
+  (parent as unknown as FakeElement).clientWidth = 800;
+  (parent as unknown as FakeElement).clientHeight = 400;
+  (parent as unknown as FakeElement).append(screen, textarea);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+  const rec: MountedTerm = { instance: this, onData: [], onRender: [], screen, textarea, disposed: false };
+  termMap.set(this, rec);
+  mountedTerms.push(rec);
+  Object.defineProperty(this, "onData", {
+   configurable: true,
+   value: (cb: (data: string) => void) => { rec.onData.push(cb); return { dispose() {} }; },
+  });
+  Object.defineProperty(this, "onRender", {
+   configurable: true,
+   value: (cb: (ev: { start: number; end: number }) => void) => { rec.onRender.push(() => cb({ start: 0, end: 0 })); return { dispose() {} }; },
+  });
+ };
+ Terminal.prototype.focus = function () {
+  const rec = termMap.get(this);
+  if (rec) doc.activeElement = rec.textarea;
+ };
+ Terminal.prototype.dispose = function () {
+  const rec = termMap.get(this);
+  if (rec) {
+   rec.disposed = true;
+   if (doc.activeElement === rec.textarea) doc.activeElement = null;
+  }
+  realDispose.call(this);
+ };
+ FitAddon.prototype.fit = function () { /* no-op in fake DOM */ };
+
+ page = await importPage(() => import("../src/interaction"));
+ const detail = doc.createElement("div"); doc.body.append(detail);
+ page.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
+});
+
+afterAll(() => {
+ page?.closeInteraction();
+ Terminal.prototype.open = realOpen;
+ Terminal.prototype.dispose = realDispose;
+ Terminal.prototype.focus = realFocus;
+ FitAddon.prototype.fit = realFit;
+ for (const [k, v] of Object.entries(saved)) G[k] = v;
+});
+
+beforeEach(() => {
+ page.closeInteraction();
+ calls = [];
+ stored.clear();
+ mountedTerms = [];
+ screenRectCalls = 0;
+ observers.length = 0;
+ doc.activeElement = null;
+});
+
+function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer> {
+ return {
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.TopicsAvailable": () => false,
+  "Desk.PaneMuted": () => false,
+  "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
+  "Desk.SavedPrompts": () => [],
+  "Desk.StartTerminal": () => undefined,
+  "Desk.StopTerminal": () => undefined,
+  "Desk.TerminalSize": () => undefined,
+  "Desk.TerminalInput": () => undefined,
+  ...extra,
+ };
+}
+
+function sendKeys(term: MountedTerm, text: string) {
+ for (const cb of term.onData) cb(text);
+}
+
+test("terminal input coalesces buffered keystrokes while IPC is in flight and is never blocked by slow ChatPrompt", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ let resolvePrompt!: (v: string) => void;
+ const inputResolvers: (() => void)[] = [];
+ answers = baseAnswers({
+  "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
+  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+ });
+ await page.selectInteraction(target);
+ await settle();
+ expect(mountedTerms).toHaveLength(1);
+ const term = mountedTerms[0]!;
+
+ // Start a slow ChatPrompt (simulating the 6s server wait) from the composer.
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ composer.value = "slow prompt";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
+
+ // While ChatPrompt is still pending, typing "a" must dispatch immediately (0ms wait on ChatPrompt).
+ sendKeys(term, "a");
+ await settle();
+ let inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(1);
+ expect(inputCalls[0]!.args[2]).toBe("a");
+
+ // While "a" is in flight, type "b", "c", "d" — they must coalesce into ONE single Desk.TerminalInput("bcd").
+ sendKeys(term, "b");
+ sendKeys(term, "c");
+ sendKeys(term, "d");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+ inputResolvers.shift()!();
+ await settle();
+ inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(2);
+ expect(inputCalls[1]!.args[2]).toBe("bcd");
+
+ inputResolvers.shift()!();
+ resolvePrompt(JSON.stringify({ delivery: "submitted" }));
+ await settle();
+});
+
+test("terminal buffers pre-ready and reconnect keys, preserves xterm focus on stream_stalled, allows >1 auto-reconnect, and never permanently bricks on transient write errors", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ let failNextInput = false;
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": () => {
+   if (failNextInput) { failNextInput = false; return Promise.reject(new Error("transient blip")); }
+   return undefined;
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ expect(mountedTerms).toHaveLength(1);
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+
+ // Type while initial Desk.StartTerminal is still pending: keys must buffer and flush once ready!
+ sendKeys(term, "pre");
+ sendKeys(term, "-ready");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+ expect(doc.activeElement).toBe(term.textarea);
+ let inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(1);
+ expect(inputCalls[0]!.args.slice(1)).toEqual([startedStreams[0], "pre-ready"]);
+
+ // Transient write error must NOT permanently disable queueTerminalInput!
+ failNextInput = true;
+ sendKeys(term, "x");
+ await settle();
+ sendKeys(term, "y");
+ await settle();
+ inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(3);
+ expect(inputCalls[2]!.args[2]).toBe("y");
+
+ // Trigger stream_stalled reconnect #1: xterm instance must NOT be disposed, focus must stay on
+ // the same textarea, and keys typed while reconnecting must flush to stream #2!
+ emit("terminal:changed", { token, streamID: startedStreams[0], error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ expect(mountedTerms).toHaveLength(1);
+ expect(term.disposed).toBe(false);
+ expect(doc.activeElement).toBe(term.textarea);
+
+ sendKeys(term, "during-reconnect");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(3);
+
+ startResolvers.shift()!();
+ await settle();
+ inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(4);
+ expect(inputCalls[3]!.args.slice(1)).toEqual([startedStreams[1], "during-reconnect"]);
+
+ // Trigger stream_stalled reconnect #2 within 30s (bounded backoff 500ms): must auto-reconnect
+ // instead of showing a permanent disconnect error!
+ emit("terminal:changed", { token, streamID: startedStreams[1], error: "herdr: stream_stalled: slow again", reconnect: true });
+ await new Promise(r => setTimeout(r, 600));
+ await settle();
+ expect(startedStreams).toHaveLength(3);
+ expect(mountedTerms).toHaveLength(1);
+ expect(term.disposed).toBe(false);
+ startResolvers.shift()!();
+ await settle();
+});
+
+test("ResizeObserver deduplicates unchanged terminalSize calls and TerminalPrediction skips getClientRects when idle", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ answers = baseAnswers();
+ await page.selectInteraction(target);
+ await settle();
+ expect(mountedTerms).toHaveLength(1);
+ const term = mountedTerms[0]!;
+
+ // Initial fit sent Desk.TerminalSize once.
+ expect(calls.filter(c => c.method === "Desk.TerminalSize")).toHaveLength(1);
+
+ // Firing ResizeObserver again without cols/rows changing must NOT send duplicate Desk.TerminalSize RPCs.
+ for (const o of observers) o.run();
+ await new Promise(r => setTimeout(r, 160));
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalSize")).toHaveLength(1);
+
+ // Firing term.onRender with no active prediction overlay must NOT call getClientRects()!
+ screenRectCalls = 0;
+ for (const cb of term.onRender) cb();
+ expect(screenRectCalls).toBe(0);
+
+ // Sanity check fast base64 bytes() decoding preserves binary payloads.
+ expect(Array.from(bytes("aGVsbG8="))).toEqual([104, 101, 108, 108, 111]);
+ expect(bytes("").length).toBe(0);
+});

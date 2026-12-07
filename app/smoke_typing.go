@@ -40,9 +40,9 @@ func smokeTyping(win *mygo.Window, capture string) error {
   document.querySelector(".row").click();
   await until(() => Array.from(document.querySelectorAll("button")).some(node => node.textContent === "Terminal"), "agent controls");
   clickText("button", "Terminal");
-  await until(() => document.querySelector(".xterm-rows")?.textContent.includes("input is echoed"), "live SSH fixture");
+  const text = () => document.querySelector(".terminal-canvas")?.__terminalText?.() ?? document.querySelector(".xterm-rows")?.textContent ?? "";
+  await until(() => text().includes("input is echoed"), "live SSH fixture");
   const input = document.querySelector(".xterm-helper-textarea"); input.focus();
-  const text = () => document.querySelector(".xterm-rows").textContent;
   const key = char => {
     const code = char.toUpperCase().charCodeAt(0);
     input.dispatchEvent(new KeyboardEvent("keydown", {key:char,code:"Key"+char.toUpperCase(),keyCode:code,which:code,bubbles:true,cancelable:true}));

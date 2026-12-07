@@ -23,7 +23,7 @@ const (
 	// openPingTimeout bounds the opening ping of a --multi channel. A herdr
 	// without --multi exits instead of answering.
 	openPingTimeout   = 10 * time.Second
-	keepAliveInterval = 30 * time.Second
+	keepAliveInterval = 10 * time.Second
 	// MaxReplyLineBytes bounds one reply line. agent.list on a busy machine runs
 	// to megabytes; anything near this is a broken stream.
 	MaxReplyLineBytes = 64 << 20

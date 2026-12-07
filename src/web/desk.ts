@@ -353,6 +353,21 @@ interface Active {
  ended?: Promise<void>;
 }
 
+/** Whether a pane.stream end error asks the client to reconnect (herdr #410, #497). */
+export function webStreamEndedForReconnect(error: string | undefined): boolean {
+ if (!error) return false;
+ return error.includes("owner_scope_changed") || error.includes("stream_stalled") || error.includes("stream_failed");
+}
+
+interface TerminalInputWaiter { resolve: () => void; reject: (error: unknown) => void }
+interface MountedTerminal {
+ id: string;
+ life: AbortController;
+ pendingText: string;
+ pendingWaiters: TerminalInputWaiter[];
+ draining: boolean;
+}
+
 interface MountedView extends GuestView {
  /** The agent's Topics (desk_topics.go topicsState): the last list and the next read while shown. */
  topics: {
@@ -371,7 +386,7 @@ interface MountedView extends GuestView {
  view: AgentView;
  life: AbortController;
  sending: boolean;
- terminal: { id: string; life: AbortController; input: Promise<void>; failed: string | null } | null;
+ terminal: MountedTerminal | null;
 }
 
 /** Whose conversation an agent.transcript page is: the Inbox's, one of its topics' or one of its
@@ -1378,7 +1393,13 @@ export function createGuestDesk(env: DeskEnv) {
    }
    const life = new AbortController();
    v.life.signal.addEventListener("abort", () => life.abort(), { once: true });
-   const terminal = { id: streamID, life, input: Promise.resolve(), failed: null };
+   const terminal: MountedTerminal = { id: streamID, life, pendingText: "", pendingWaiters: [], draining: false };
+   life.signal.addEventListener("abort", () => {
+    const waiters = terminal.pendingWaiters;
+    terminal.pendingText = "";
+    terminal.pendingWaiters = [];
+    for (const w of waiters) w.reject(new Error("terminal input is not connected"));
+   }, { once: true });
    v.terminal = terminal;
    let lines: AsyncIterator<unknown>;
    try {
@@ -1432,9 +1453,9 @@ export function createGuestDesk(env: DeskEnv) {
       if (life.signal.aborted) return;
       event = { error: message(error) };
      }
-     // herdr #497: a renewal changed the grant's scope and ended the stream; it opens again
-     // under the new one (interaction.ts reconnects on reconnect, once per STREAM_RECONNECT_MS).
-     if (event.error?.includes("owner_scope_changed")) event = { ...event, reconnect: true };
+     // herdr #410, #497: a slow/failed stream or grant scope change ends the stream on purpose
+     // and asks the page to open a new one.
+     if (webStreamEndedForReconnect(event.error)) event = { ...event, reconnect: true };
      if (event.error?.includes(OWNER_PAUSED)) republish(v.active, { availability: "paused" });
      emit("terminalChanged", { token, streamID, ...event });
      if (event.error !== undefined) { life.abort(); void lines.return?.(); return; }
@@ -1449,10 +1470,9 @@ export function createGuestDesk(env: DeskEnv) {
    v.terminal = null;
   },
 
-  /** TerminalInput through engine.PaneInput's fallback, pane.send_text in 8 KiB pieces: a guest
-   *  transport has no duplex input stream. herdr's guest gate and a chat-scope owner's refuse it
-   *  (the page sends only under a terminal-scope owner's grant); the first failure ends input for
-   *  the surface, as PaneInput.failed does. */
+  /** TerminalInput over pane.send_text in <=8 KiB pieces: coalesces concurrent pending writes into
+   *  one RPC while an earlier send is in flight (0ms delay when idle) and never permanently bricks
+   *  the terminal surface on a transient relay 429/backoff or network error. */
   async terminalInput(token: string, streamID: string, text: string): Promise<void> {
    const v = viewOf(token);
    if (new TextEncoder().encode(text).length > 256 * 1024) throw new Error("paste exceeds 256 KiB; paste smaller sections");
@@ -1461,25 +1481,46 @@ export function createGuestDesk(env: DeskEnv) {
     return;
    }
    const terminal = v.terminal?.id === streamID ? v.terminal : null;
-   if (!terminal) throw new Error("terminal input is not connected");
-   const send = terminal.input.then(async () => {
-    if (terminal.failed !== null) throw new Error(terminal.failed);
-    const timeout = AbortSignal.timeout(30_000);
-    for (let rest = text; rest.length > 0;) {
-     let n = Math.min(rest.length, 8 * 1024);
-     if (n < rest.length && rest.charCodeAt(n) >= 0xdc00 && rest.charCodeAt(n) <= 0xdfff) n--;
-     const part = rest.slice(0, n);
-     rest = rest.slice(n);
+   if (!terminal || terminal.life.signal.aborted) throw new Error("terminal input is not connected");
+   if (text === "") return;
+   const { promise, resolve, reject } = Promise.withResolvers<void>();
+   terminal.pendingText += text;
+   terminal.pendingWaiters.push({ resolve, reject });
+   if (!terminal.draining) {
+    terminal.draining = true;
+    void (async () => {
      try {
-      await v.active.link.call("pane.send_text", { pane_id: v.paneID, text: part }, AbortSignal.any([terminal.life.signal, timeout]));
-     } catch (error) {
-      terminal.failed = `input delivery uncertain; not resent: ${message(timeout.aborted ? timedOut() : error)}`;
-      throw new Error(terminal.failed);
+      while (!terminal.life.signal.aborted && terminal.pendingText.length > 0) {
+       const batchText = terminal.pendingText;
+       const waiters = terminal.pendingWaiters;
+       terminal.pendingText = "";
+       terminal.pendingWaiters = [];
+       const timeout = AbortSignal.timeout(30_000);
+       let failed: Error | null = null;
+       for (let rest = batchText; rest.length > 0;) {
+        let n = Math.min(rest.length, 8 * 1024);
+        if (n < rest.length && rest.charCodeAt(n) >= 0xdc00 && rest.charCodeAt(n) <= 0xdfff) n--;
+        const part = rest.slice(0, n);
+        rest = rest.slice(n);
+        try {
+         await v.active.link.call("pane.send_text", { pane_id: v.paneID, text: part }, AbortSignal.any([terminal.life.signal, timeout]));
+        } catch (error) {
+         failed = new Error(`input delivery uncertain; not resent: ${message(timeout.aborted ? timedOut() : error)}`);
+         break;
+        }
+       }
+       if (failed !== null) {
+        for (const w of waiters) w.reject(failed);
+       } else {
+        for (const w of waiters) w.resolve();
+       }
+      }
+     } finally {
+      terminal.draining = false;
      }
-    }
-   });
-   terminal.input = send.catch(() => undefined);
-   return send;
+    })();
+   }
+   return promise;
   },
 
   async terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {
