@@ -78,7 +78,8 @@
 .new-agent-dialog .new-agent-composer:focus-within { border-color: var(--color-brand); box-shadow: 0 0 0 var(--size-hairline) var(--color-brand); }
 .new-agent-dialog .new-agent-composer.busy { border-color: var(--color-hairline-quiet); box-shadow: none; background: var(--color-ground); }
 .new-agent-dialog .new-agent-chips { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-stack-small); }
-.new-agent-dialog .new-agent-composer textarea {
+.new-agent-dialog .new-agent-composer textarea,
+.new-agent-dialog .new-agent-composer input.new-agent-name {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -91,8 +92,12 @@
   color: var(--color-text);
   font: var(--text-empty-weight) var(--text-empty-size)/var(--leading-app) var(--font-app);
 }
-.new-agent-dialog .new-agent-composer textarea::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
-.new-agent-dialog .new-agent-composer textarea:disabled { color: var(--color-text-faint); }
+.new-agent-dialog .new-agent-composer textarea::placeholder,
+.new-agent-dialog .new-agent-composer input.new-agent-name::placeholder { color: var(--color-text-faint); font-weight: var(--text-placeholder-weight); opacity: 1; }
+.new-agent-dialog .new-agent-composer textarea:disabled,
+.new-agent-dialog .new-agent-composer input.new-agent-name:disabled { color: var(--color-text-faint); }
+/* The optional name: one line over the task, a hairline between them. */
+.new-agent-dialog .new-agent-composer input.new-agent-name { padding-bottom: var(--space-stack-small); border-bottom: var(--size-hairline) solid var(--color-hairline-quiet); }
 .new-agent-dialog .new-agent-composer-foot { display: flex; align-items: center; gap: var(--space-stack-medium); padding-left: var(--space-stack-small); }
 .new-agent-dialog .new-agent-keys {
   margin-right: auto;

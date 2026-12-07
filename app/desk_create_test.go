@@ -49,7 +49,7 @@ func creationState(t *testing.T, fixture *fakeherdr.Creation) map[string]any {
 
 func TestCreatedAgentOpensBeforeRosterRefreshWithoutInventingAgents(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
-	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp", "")
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp", "", "")
 	if err != nil || result.Phase != "started" || result.Name != "my-project" {
 		t.Fatalf("creation: %+v %v", result, err)
 	}
@@ -74,16 +74,43 @@ func TestCreatedAgentOpensBeforeRosterRefreshWithoutInventingAgents(t *testing.T
 	}
 }
 
+func TestANamedAgentStartsUnderItsNameAndLabelsItsPane(t *testing.T) {
+	d, fixture, _ := creationDesk(t, false)
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp", "", "  Board Pack ")
+	if err != nil || result.Phase != "started" || result.Name != "board-pack" {
+		t.Fatalf("creation: %+v %v", result, err)
+	}
+	board := d.Board()
+	view, err := d.OpenAgentView(AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: result.PaneID}, "named")
+	if err != nil || view.Name != "board-pack" {
+		t.Fatalf("named agent: %+v %v", view, err)
+	}
+	if labels := creationState(t, fixture)["labels"].(map[string]string); labels[result.PaneID] != "Board Pack" {
+		t.Fatalf("pane label: %+v", labels)
+	}
+}
+
+func TestAnUnnamedAgentLeavesItsPaneUnlabelled(t *testing.T) {
+	d, fixture, _ := creationDesk(t, false)
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/My Project", "omp", "", "   ")
+	if err != nil || result.Phase != "started" || result.Name != "my-project" {
+		t.Fatalf("creation: %+v %v", result, err)
+	}
+	if labels := creationState(t, fixture)["labels"].(map[string]string); len(labels) != 0 {
+		t.Fatalf("an unnamed agent's pane was labelled: %+v", labels)
+	}
+}
+
 func TestAgentCreationCleansOnlyDefinitivelyRefusedPane(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
-	result, err := d.CreateAgent(context.Background(), "create", "/reject", "claude", "")
+	result, err := d.CreateAgent(context.Background(), "create", "/reject", "claude", "", "")
 	if err != nil || result.Phase != "failed" || !strings.Contains(result.Message, "another folder") {
 		t.Fatalf("refusal: %+v %v", result, err)
 	}
 	if state := creationState(t, fixture); len(state["panes"].([]string)) != 0 {
 		t.Fatalf("refused start left an empty pane: %+v", state)
 	}
-	result, err = d.CreateAgent(context.Background(), "create", "/home/ci/working", "claude", "")
+	result, err = d.CreateAgent(context.Background(), "create", "/home/ci/working", "claude", "", "")
 	if err != nil || result.Phase != "started" {
 		t.Fatalf("definitive failure could not be retried safely: %+v %v", result, err)
 	}
@@ -91,11 +118,11 @@ func TestAgentCreationCleansOnlyDefinitivelyRefusedPane(t *testing.T) {
 
 func TestAgentCreationUncertainStartNeitherClosesNorRepeats(t *testing.T) {
 	d, fixture, starts := creationDesk(t, true)
-	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", "")
+	result, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", "", "")
 	if err != nil || result.Phase != "uncertain" || result.PaneID == "" {
 		t.Fatalf("uncertain start misreported: %+v %v", result, err)
 	}
-	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", ""); err == nil {
+	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", "", ""); err == nil {
 		t.Fatal("uncertain start offered an unsafe retry")
 	}
 	state := creationState(t, fixture)
@@ -107,7 +134,7 @@ func TestAgentCreationUncertainStartNeitherClosesNorRepeats(t *testing.T) {
 func TestAgentCreationRejectsClosedScopeBeforeCreatingPane(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
 	d.CloseCreation("create")
-	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", ""); err == nil {
+	if _, err := d.CreateAgent(context.Background(), "create", "/home/ci/project", "claude", "", ""); err == nil {
 		t.Fatal("closed dialog started a pane")
 	}
 	if state := creationState(t, fixture); len(state["panes"].([]string)) != 0 || strings.Contains(state["calls"].(string), "pane.split") {
@@ -155,7 +182,7 @@ func TestAgentCreationStartsUnderChosenAccount(t *testing.T) {
 	if err != nil || !strings.Contains(listed, `"id":"claude-work"`) {
 		t.Fatalf("creation accounts: %s %v", listed, err)
 	}
-	result, err := d.CreateAgent(context.Background(), "first", "/home/ci/work", "claude", " claude-work ")
+	result, err := d.CreateAgent(context.Background(), "first", "/home/ci/work", "claude", " claude-work ", "")
 	if err != nil || result.Phase != "started" {
 		t.Fatalf("account start: %+v %v", result, err)
 	}
@@ -167,7 +194,7 @@ func TestAgentCreationStartsUnderChosenAccount(t *testing.T) {
 	if listed, err := d.CreationAccounts(context.Background(), "second"); err != nil || listed != `{"accounts":[]}` {
 		t.Fatalf("host without accounts.list: %s %v", listed, err)
 	}
-	if result, err := d.CreateAgent(context.Background(), "second", "/home/ci/default", "codex", ""); err != nil || result.Phase != "started" {
+	if result, err := d.CreateAgent(context.Background(), "second", "/home/ci/default", "codex", "", ""); err != nil || result.Phase != "started" {
 		t.Fatalf("default start: %+v %v", result, err)
 	}
 	d.CloseCreation("second")

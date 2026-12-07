@@ -123,6 +123,20 @@ test("a folder listing that comes back after the path was typed leaves the typed
   expect(created[0]?.[1]).toBe("/srv/intended");
 });
 
+test("the optional name goes with the start as typed, and an untouched one goes empty", async () => {
+  useStorage(() => pageStorage); store.clear();
+  desk();
+  const named = await compose("dev@a:22");
+  const name = named.dialog.all().find(n => n.getAttribute("aria-label") === "Agent name")!;
+  name.value = "Board Pack";
+  named.write("draft the board pack"); named.start.click(); await settle();
+  expect(created[0]?.[4]).toBe("Board Pack");
+  desk();
+  const unnamed = await compose("dev@a:22");
+  unnamed.write("fix the build"); unnamed.start.click(); await settle();
+  expect(created[0]?.[4]).toBe("");
+});
+
 test("Use is named for the folder it commits: the path as typed, not the folder last listed", async () => {
   useStorage(() => pageStorage); store.clear();
   desk({ directory: () => JSON.stringify({ path: "/home/current", entries: [] }) });
@@ -330,7 +344,7 @@ test("a page denied storage still opens on the first agent and starts it", async
     c.start.click();
     for (let i = 0; i < 500 && !opened.length; i++) { const tick = Promise.withResolvers<void>(); setImmediate(tick.resolve); await tick.promise; }
   } finally { Object.assign(globals, before); }
-  expect(created).toEqual([[expect.any(String), "", "claude", ""]]);
+  expect(created).toEqual([[expect.any(String), "", "claude", "", ""]]);
   // Remembering the start, which the page can't, doesn't stand between it and opening the agent.
   expect(opened.map(args => args[0])).toEqual([{ machineID: "dev@c:22", session: "", paneID: "p9" }]);
 });

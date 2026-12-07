@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"strings"
 	"sync"
@@ -134,8 +135,11 @@ func (d *Desk) CreationDirectory(ctx context.Context, token, folder string) (str
 
 // CreateAgent starts kind in a new pane at folder (empty: herdr's default).
 // A non-empty account names the credential account of that kind to start
-// under; empty keeps the harness default.
-func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account string) (AgentCreationResult, error) {
+// under; empty keeps the harness default. A non-empty name is the agent's
+// name (coerced to herdr's grammar) and its pane's label as typed; empty
+// names the agent after the folder, or the kind without one, and leaves the
+// pane unlabelled.
+func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account, name string) (AgentCreationResult, error) {
 	v, err := d.creationView(token)
 	if err != nil {
 		return AgentCreationResult{}, err
@@ -154,9 +158,13 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account str
 	if kind == "" || (folder != "" && !strings.HasPrefix(folder, "/")) {
 		return AgentCreationResult{}, errors.New("choose an agent kind and an absolute folder path, or leave the folder empty")
 	}
-	name := kind
-	if folder != "" && folder != "/" {
-		name = path.Base(folder)
+	label := strings.TrimSpace(name)
+	name = label
+	if name == "" {
+		name = kind
+		if folder != "" && folder != "/" {
+			name = path.Base(folder)
+		}
 	}
 	name = normalizeAgentName(name)
 	v.used = true
@@ -193,6 +201,13 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account str
 			return cleanupCreatedPane(v, pane.PaneID, startErr), nil
 		}
 		return AgentCreationResult{Phase: "uncertain", PaneID: pane.PaneID, Message: fmt.Sprintf("Start outcome is unknown for pane %s. It was not closed or retried; inspect the machine: %v", pane.PaneID, startErr)}, nil
+	}
+	// The agent runs under its name either way: a label herdr didn't take
+	// leaves the pane as herdr shows it, and isn't a failed start.
+	if label != "" {
+		if err := v.client.PaneRename(ctx, pane.PaneID, label); err != nil {
+			log.Printf("new agent: labelling pane %s: %v", pane.PaneID, err)
+		}
 	}
 	d.mu.Lock()
 	if d.creation != v || !d.currentLocked(v.at) || v.ctx.Err() != nil {

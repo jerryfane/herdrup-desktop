@@ -328,8 +328,10 @@ export const createDesk = {
   return JSON.stringify({ entries: listing.entries.map(e => ({ is_dir: e.is_dir, name: e.name })), path: listing.path });
  },
  /** A non-empty account names the credential account of that kind to start under (agent.start
-  *  account); empty keeps the harness default. */
- async createAgent(token: string, folder: string, kind: string, account: string): Promise<AgentCreationResult> {
+  *  account); empty keeps the harness default. desk_create.go CreateAgent: a non-empty name is the
+  *  agent's name (normalized) and its pane's label as typed; empty names it after the folder, or
+  *  the kind without one, and leaves the pane unlabelled. */
+ async createAgent(token: string, folder: string, kind: string, account: string, name: string): Promise<AgentCreationResult> {
   const v = creationView(token);
   if (v.busy) throw new Error("an agent is already starting");
   v.busy = true;
@@ -337,7 +339,8 @@ export const createDesk = {
    if (v.used) throw new Error("this creation already started or has an uncertain result; inspect the board before creating another agent");
    folder = folder.trim(); kind = kind.trim(); account = account.trim();
    if (kind === "" || (folder !== "" && !folder.startsWith("/"))) throw new Error("choose an agent kind and an absolute folder path, or leave the folder empty");
-   const name = normalizeAgentName(folder !== "" && folder !== "/" ? pathBase(folder) : kind);
+   const label = name.trim();
+   name = normalizeAgentName(label !== "" ? label : folder !== "" && folder !== "/" ? pathBase(folder) : kind);
    v.used = true;
    let pane: EmptyPane, watch: StartWatch;
    const kept = takeKept(v);
@@ -377,6 +380,11 @@ export const createDesk = {
    pane.release();
    // It opens and runs before the roster lists it, and the roster lists it at once (desk.ts).
    watch.started(agent);
+   // The agent runs under its name either way: a label herdr didn't take leaves the pane as herdr
+   // shows it, and isn't a failed start.
+   if (label !== "") {
+    try { await call(v, "pane.rename", { pane_id: pane.id, label }, "pane_info"); } catch (error) { console.warn(`new agent: labelling pane ${pane.id}:`, error); }
+   }
    return { phase: "started", paneID: agent.pane_id ?? "", name, message: "" };
   } finally { v.busy = false; }
  },
