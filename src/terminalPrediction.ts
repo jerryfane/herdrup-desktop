@@ -43,7 +43,7 @@ export class TerminalPrediction {
     const batch = ++this.batch, id = typingLatency.pressed(this.host);
     this.keys.set(batch, id); this.pending.add(id);
     const screen = this.screen();
-    if (screen && !this.term.modes.synchronizedOutputMode) this.engine.userBytes(this.encoder.encode(text), screen, batch);
+    if (screen && !this.term.modes.synchronizedOutputMode && text.length <= 256) this.engine.userBytes(this.encoder.encode(text), screen, batch);
     else this.reset();
     this.pruneKeys(); this.sync(); return batch;
   }

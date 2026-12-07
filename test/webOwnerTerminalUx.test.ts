@@ -212,3 +212,56 @@ test("GuestTransport keeps a dedicated typing session so background polls cannot
  held.resolve();
  await bgPoll;
 });
+
+// F3 (web): two 150 KiB pastes queued behind an in-flight write are kept as separate <=256 KiB batches in order.
+test("F3: web owner desk.terminalInput bounds coalesced batches at 256 KiB UTF-8 and preserves paste order", async () => {
+ const received: string[] = [];
+ const holdFirst = Promise.withResolvers<void>();
+ const firstArrived = Promise.withResolvers<void>();
+
+ const relay = ownerHost({
+  stream(session, req) {
+   answer(session, req, { result: { type: "stream_started" } });
+  },
+  async other(session, req) {
+   if (req.method === "pane.send_text") {
+    const text = String(req.params?.text ?? "");
+    received.push(text);
+    if (received.length === 1) {
+     firstArrived.resolve();
+     await holdFirst.promise;
+    }
+    answer(session, req, { result: { type: "ok" } });
+    return;
+   }
+   answer(session, req, { error: { code: "unknown_method", message: req.method } });
+  },
+ });
+
+ const { desk, session } = await openOwnerP1(relay);
+ try {
+  await desk.startTerminal("view-1", "s1");
+
+  const paste1 = "A".repeat(150 * 1024);
+  const paste2 = "B".repeat(150 * 1024);
+  const p0 = desk.terminalInput("view-1", "s1", "a");
+  await firstArrived.promise;
+
+  let paste1ResolvedBeforeAnyB = false;
+  const p1 = desk.terminalInput("view-1", "s1", paste1).then(() => {
+   paste1ResolvedBeforeAnyB = !received.some(chunk => chunk.includes("B"));
+  });
+  const p2 = desk.terminalInput("view-1", "s1", paste2);
+
+  holdFirst.resolve();
+  await Promise.all([p0, p1, p2]);
+
+  // No single pane.send_text piece may straddle paste1 ("A") and paste2 ("B") from a merged >256 KiB batch.
+  const straddling = received.filter(chunk => chunk.includes("A") && chunk.includes("B"));
+  expect(straddling).toHaveLength(0);
+  expect(paste1ResolvedBeforeAnyB).toBe(true);
+  expect(received.join("")).toBe("a" + paste1 + paste2);
+ } finally {
+  session.abort();
+ }
+});

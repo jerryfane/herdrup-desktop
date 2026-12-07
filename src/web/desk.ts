@@ -200,6 +200,15 @@ function terminalTextProblem(text: string): string | null {
  return /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text) ? TERMINAL_TEXT_REFUSED : null;
 }
 
+/** Structured API error emitted on a pane.stream end line, keeping Go's formatted message
+ *  while exposing the raw herdr error code before formatting. */
+class PaneStreamAPIError extends HerdrAPIError {
+ constructor(code: string, apiMessage: string, raw: unknown) {
+  super(code, apiMessage, raw);
+  this.message = `pane.stream ended: herdr: ${code}: ${apiMessage}`;
+ }
+}
+
 /** herdrapi.DecodePaneStreamLine and the frame Go re-encodes for TerminalChanged: the frame, or
  *  the error that ends the stream. */
 export function paneStreamFrame(line: unknown): PaneStreamFrame {
@@ -207,7 +216,7 @@ export function paneStreamFrame(line: unknown): PaneStreamFrame {
  const raw = line as Record<string, unknown>;
  if ("error" in raw) {
   const e = typeof raw.error === "object" && raw.error !== null ? raw.error as Record<string, unknown> : {};
-  throw new Error(`pane.stream ended: herdr: ${typeof e.code === "string" ? e.code : ""}: ${typeof e.message === "string" ? e.message : ""}`);
+  throw new PaneStreamAPIError(typeof e.code === "string" ? e.code : "", typeof e.message === "string" ? e.message : "", raw.error);
  }
  if (raw.stream !== "pane.bytes") throw new Error(`pane.stream: pane.stream line has stream ${JSON.stringify(typeof raw.stream === "string" ? raw.stream : "")}, want "pane.bytes"`);
  const frame: PaneStreamFrame = { stream: "pane.bytes", frame: String(raw.frame ?? "") as PaneStreamFrame["frame"], seq: Number(raw.seq ?? 0), epoch: Number(raw.epoch ?? 0) };
@@ -353,18 +362,21 @@ interface Active {
  ended?: Promise<void>;
 }
 
-/** Whether a pane.stream end error asks the client to reconnect (herdr #410, #497). */
-export function webStreamEndedForReconnect(error: string | undefined): boolean {
- if (!error) return false;
- return error.includes("owner_scope_changed") || error.includes("stream_stalled") || error.includes("stream_failed");
+const RECONNECT_STREAM_CODES = new Set(["owner_scope_changed", "stream_stalled", "stream_failed"]);
+const MAX_TERMINAL_INPUT_BYTES = 256 * 1024;
+const utf8Encoder = new TextEncoder();
+
+/** Whether a pane.stream end error code asks the client to reconnect (herdr #410, #497). */
+export function webStreamEndedForReconnect(code: string | undefined): boolean {
+ return !!code && RECONNECT_STREAM_CODES.has(code);
 }
 
 interface TerminalInputWaiter { resolve: () => void; reject: (error: unknown) => void }
+interface PendingTerminalBatch { text: string; bytes: number; waiters: TerminalInputWaiter[] }
 interface MountedTerminal {
  id: string;
  life: AbortController;
- pendingText: string;
- pendingWaiters: TerminalInputWaiter[];
+ pendingBatches: PendingTerminalBatch[];
  draining: boolean;
 }
 
@@ -1415,12 +1427,13 @@ export function createGuestDesk(env: DeskEnv) {
    }
    const life = new AbortController();
    v.life.signal.addEventListener("abort", () => life.abort(), { once: true });
-   const terminal: MountedTerminal = { id: streamID, life, pendingText: "", pendingWaiters: [], draining: false };
+   const terminal: MountedTerminal = { id: streamID, life, pendingBatches: [], draining: false };
    life.signal.addEventListener("abort", () => {
-    const waiters = terminal.pendingWaiters;
-    terminal.pendingText = "";
-    terminal.pendingWaiters = [];
-    for (const w of waiters) w.reject(new Error("terminal input is not connected"));
+    const batches = terminal.pendingBatches;
+    terminal.pendingBatches = [];
+    for (const batch of batches) {
+     for (const w of batch.waiters) w.reject(new Error("terminal input is not connected"));
+    }
    }, { once: true });
    v.terminal = terminal;
    let lines: AsyncIterator<unknown>;
@@ -1467,18 +1480,20 @@ export function createGuestDesk(env: DeskEnv) {
    void (async () => {
     for (;;) {
      let event: { frame?: PaneStreamFrame; error?: string; reconnect?: boolean };
+     let errorCode = "";
      try {
       const next = await lines.next();
       if (life.signal.aborted) return;
       event = next.done ? { error: "EOF" } : { frame: paneStreamFrame(next.value) };
      } catch (error) {
       if (life.signal.aborted) return;
+      if (error instanceof HerdrAPIError) errorCode = error.code;
       event = { error: message(error) };
      }
      // herdr #410, #497: a slow/failed stream or grant scope change ends the stream on purpose
      // and asks the page to open a new one.
-     if (webStreamEndedForReconnect(event.error)) event = { ...event, reconnect: true };
-     if (event.error?.includes(OWNER_PAUSED)) republish(v.active, { availability: "paused" });
+     if (webStreamEndedForReconnect(errorCode)) event = { ...event, reconnect: true };
+     if (errorCode === OWNER_PAUSED) republish(v.active, { availability: "paused" });
      emit("terminalChanged", { token, streamID, ...event });
      if (event.error !== undefined) { life.abort(); void lines.return?.(); return; }
     }
@@ -1492,12 +1507,13 @@ export function createGuestDesk(env: DeskEnv) {
    v.terminal = null;
   },
 
-  /** TerminalInput over pane.send_text in <=8 KiB pieces: coalesces concurrent pending writes into
-   *  one RPC while an earlier send is in flight (0ms delay when idle) and never permanently bricks
-   *  the terminal surface on a transient relay 429/backoff or network error. */
+  /** TerminalInput over pane.send_text in <=8 KiB pieces: coalesces concurrent pending writes up to
+   *  the 256 KiB UTF-8 byte boundary while an earlier send is in flight (0ms delay when idle) and
+   *  never permanently bricks the terminal surface on a transient relay 429/backoff or network error. */
   async terminalInput(token: string, streamID: string, text: string): Promise<void> {
    const v = viewOf(token);
-   if (new TextEncoder().encode(text).length > 256 * 1024) throw new Error("paste exceeds 256 KiB; paste smaller sections");
+   const textBytes = utf8Encoder.encode(text).length;
+   if (textBytes > MAX_TERMINAL_INPUT_BYTES) throw new Error("paste exceeds 256 KiB; paste smaller sections");
    if (streamID === "") {
     await v.active.link.call("pane.send_text", { pane_id: v.paneID, text }, within(v, AbortSignal.timeout(30_000)));
     return;
@@ -1506,20 +1522,23 @@ export function createGuestDesk(env: DeskEnv) {
    if (!terminal || terminal.life.signal.aborted) throw new Error("terminal input is not connected");
    if (text === "") return;
    const { promise, resolve, reject } = Promise.withResolvers<void>();
-   terminal.pendingText += text;
-   terminal.pendingWaiters.push({ resolve, reject });
+   const last = terminal.pendingBatches.at(-1);
+   if (last && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
+    last.text += text;
+    last.bytes += textBytes;
+    last.waiters.push({ resolve, reject });
+   } else {
+    terminal.pendingBatches.push({ text, bytes: textBytes, waiters: [{ resolve, reject }] });
+   }
    if (!terminal.draining) {
     terminal.draining = true;
     void (async () => {
      try {
-      while (!terminal.life.signal.aborted && terminal.pendingText.length > 0) {
-       const batchText = terminal.pendingText;
-       const waiters = terminal.pendingWaiters;
-       terminal.pendingText = "";
-       terminal.pendingWaiters = [];
+      while (!terminal.life.signal.aborted && terminal.pendingBatches.length > 0) {
+       const batch = terminal.pendingBatches.shift()!;
        const timeout = AbortSignal.timeout(30_000);
        let failed: Error | null = null;
-       for (let rest = batchText; rest.length > 0;) {
+       for (let rest = batch.text; rest.length > 0;) {
         let n = Math.min(rest.length, 8 * 1024);
         if (n < rest.length && rest.charCodeAt(n) >= 0xdc00 && rest.charCodeAt(n) <= 0xdfff) n--;
         const part = rest.slice(0, n);
@@ -1532,9 +1551,14 @@ export function createGuestDesk(env: DeskEnv) {
         }
        }
        if (failed !== null) {
-        for (const w of waiters) w.reject(failed);
+        for (const w of batch.waiters) w.reject(failed);
+        const remaining = terminal.pendingBatches;
+        terminal.pendingBatches = [];
+        for (const pending of remaining) {
+         for (const w of pending.waiters) w.reject(failed);
+        }
        } else {
-        for (const w of waiters) w.resolve();
+        for (const w of batch.waiters) w.resolve();
        }
       }
      } finally {

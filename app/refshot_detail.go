@@ -113,7 +113,7 @@ func driveDetailReference(win *mygo.Window, state string) (bool, string) {
     const warmTerminalHeight = terminalHeight();
     if (reference.state === "detail-terminal") {
       mode("Terminal").click();
-      await until(() => mode("Terminal").getAttribute("aria-pressed") === "true" && (document.querySelector(".terminal-canvas")?.__terminalText?.() ?? document.querySelector('.xterm-rows')?.textContent ?? "").includes("mock render"), "real xterm renders native reset bytes");
+      await until(() => mode("Terminal").getAttribute("aria-pressed") === "true" && ` + readTerminalTextJS + `.includes("mock render"), "real xterm renders native reset bytes");
       document.querySelector('.xterm-helper-textarea')?.blur();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       if (Math.abs(terminalHeight() - warmTerminalHeight) > 0.5) throw new Error("Switching Chat to Terminal resized the warm terminal");

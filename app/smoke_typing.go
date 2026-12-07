@@ -8,6 +8,11 @@ import (
 	"github.com/egoist/mygo"
 )
 
+// readTerminalTextJS reads xterm's visible buffer via the canvas helper hook
+// (required when WebGL renders onto <canvas> instead of .xterm-rows DOM text),
+// falling back to .xterm-rows when DOM-rendered.
+const readTerminalTextJS = `(document.querySelector(".terminal-canvas")?.__terminalText?.() ?? document.querySelector(".xterm-rows")?.textContent ?? "")`
+
 // Exercise the production xterm input/SSH/echo path in the native webview.
 // Events are programmatically dispatched; this is not a physical keyboard test.
 func smokeTyping(win *mygo.Window, capture string) error {
@@ -40,7 +45,7 @@ func smokeTyping(win *mygo.Window, capture string) error {
   document.querySelector(".row").click();
   await until(() => Array.from(document.querySelectorAll("button")).some(node => node.textContent === "Terminal"), "agent controls");
   clickText("button", "Terminal");
-  const text = () => document.querySelector(".terminal-canvas")?.__terminalText?.() ?? document.querySelector(".xterm-rows")?.textContent ?? "";
+  const text = () => ` + readTerminalTextJS + `;
   await until(() => text().includes("input is echoed"), "live SSH fixture");
   const input = document.querySelector(".xterm-helper-textarea"); input.focus();
   const key = char => {
