@@ -157,6 +157,13 @@ const modeChoices = new Map<string, PageChoice>();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
+/** A read-only sheet's rows, redrawn under its Earlier button, which stays where it is: taking it
+ *  out and back in (replaceChildren) would drop its keyboard focus at every read. */
+function redrawUnder(messages: HTMLElement, earlier: HTMLElement, nodes: HTMLElement[]) {
+ if (messages.firstChild !== earlier) messages.prepend(earlier);
+ for (const child of [...messages.children]) if (child !== earlier) child.remove();
+ messages.append(...nodes);
+}
 export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol, onSelectionChanged: (target: AgentTarget | null) => void) {
  symbol = renderSymbol;
  selectionChanged = onSelectionChanged;
@@ -3487,11 +3494,13 @@ async switchMode(choice: PageChoice) {
    const outcome = el("span", "chat-review-outcome", words.outcome);
    if (words.hasElapsed) outcome.classList.add("chat-review-elapsed");
    if (words.pending) { outcome.dataset.requested = String(review.requested_ms ?? 0); outcome.dataset.status = words.status; }
-   item.append(dot, lines, outcome);
+   // The verdict and the chevron wrap together, never the chevron alone on a line of its own.
+   const end = el("span", "chat-review-end"); end.append(outcome);
+   item.append(dot, lines, end);
    if (opensRow) {
     const chevron = el("span", "chat-subagent-chevron"); chevron.setAttribute("aria-hidden", "true");
     void symbol("chevron.right", 10, "bold").then(icon => chevron.append(icon));
-    item.append(chevron);
+    end.append(chevron);
    }
    return item;
   };
@@ -3533,11 +3542,14 @@ async switchMode(choice: PageChoice) {
   const earlier = button("Earlier messages", () => { void load(true); }); earlier.className = "chat-earlier button-plain button-compact"; earlier.hidden = true;
   dialog.append(header, notice, messages); document.body.append(dialog);
   const pollMs = reviewIsFinished(review) ? 5000 : 1500;
-  let open = true, busy = false, stopPolling = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
+  let open = true, busy = false, olderQueued = false, stopPolling = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
   const shown = (from: TranscriptPage | null) => JSON.stringify([from?.working ?? null, currentPlan(from, entries)]);
   const load = async (older: boolean) => {
-   if (busy || !open || this.disposed || (older && !before)) return;
-   busy = true; earlier.disabled = true; clearTimeout(timer);
+   if (!open || this.disposed || (older && !before)) return;
+   // Earlier pressed during a background read runs right after it. The button is never
+   // disabled for a read: disabling it would take its keyboard focus.
+   if (busy) { olderQueued ||= older; return; }
+   busy = true; clearTimeout(timer);
    const session = page?.session_id;
    try {
     const next: TranscriptPage = JSON.parse(await Desk.reviewTranscript(this.token, review.run_id, topic, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
@@ -3565,7 +3577,7 @@ async switchMode(choice: PageChoice) {
     });
     const plan = currentPlan(page, entries);
     if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
-    messages.replaceChildren(earlier, ...nodes);
+    redrawUnder(messages, earlier, nodes);
     if (fromSkeleton && motionMode() !== "still") {
      messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
     }
@@ -3576,15 +3588,17 @@ async switchMode(choice: PageChoice) {
     else if (open) {
      const msg = errorText(error);
      notice.textContent = msg;
-     if (messages.querySelector(".sk-region")) messages.replaceChildren(earlier);
+     if (messages.querySelector(".sk-region")) redrawUnder(messages, earlier, []);
      // A refusal for good (no review support, the review gone) stops reading, before or after a page.
      if (msg === "This server can't show a review's conversation." || msg === "This review's conversation can't be found.") {
       stopPolling = true;
      }
     }
    } finally {
-    busy = false; earlier.disabled = false; earlier.hidden = !before;
-    if (open && !this.disposed && !stopPolling) timer = window.setTimeout(() => { void load(false); }, pollMs);
+    busy = false; earlier.hidden = !before;
+    const olderNext = olderQueued && !!before; olderQueued = false;
+    if (olderNext) void load(true);
+    else if (open && !this.disposed && !stopPolling) timer = window.setTimeout(() => { void load(false); }, pollMs);
    }
   };
   dialog.addEventListener("close", () => { open = false; clearTimeout(timer); dialog.remove(); if (this.subagentSheet === dialog) this.subagentSheet = null; }, { once: true });
@@ -3617,10 +3631,12 @@ async switchMode(choice: PageChoice) {
   const unfolded = new Set<string>();
   const earlier = button("Earlier messages", () => { void load(true); }); earlier.className = "chat-earlier button-plain button-compact"; earlier.hidden = true;
   dialog.append(header, notice, messages); document.body.append(dialog);
-  let open = true, busy = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
+  let open = true, busy = false, olderQueued = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
   const load = async (older: boolean) => {
-   if (busy || !open || this.disposed || (older && !before)) return;
-   busy = true; earlier.disabled = true; clearTimeout(timer);
+   if (!open || this.disposed || (older && !before)) return;
+   // As the review sheet: Earlier waits for a read in flight, and is never disabled for one.
+   if (busy) { olderQueued ||= older; return; }
+   busy = true; clearTimeout(timer);
    const session = page?.session_id;
    try {
     const next: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, older ? "" : page?.after ?? "", older ? before! : "", id, older ? "" : before ?? ""));
@@ -3642,7 +3658,7 @@ async switchMode(choice: PageChoice) {
     });
     const plan = currentPlan(page, entries);
     if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
-    messages.replaceChildren(earlier, ...nodes);
+    redrawUnder(messages, earlier, nodes);
     if (fromSkeleton && motionMode() !== "still") {
      messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
     }
@@ -3656,7 +3672,12 @@ async switchMode(choice: PageChoice) {
    }
    // Earlier shows only while a cursor is held, however the read ended: an expired cursor hides
    // it until a newest page brings one, a failed newest-page read included.
-   finally { busy = false; earlier.disabled = false; earlier.hidden = !before; if (open && !this.disposed) timer = window.setTimeout(() => { void load(false); }, 1500); }
+   finally {
+    busy = false; earlier.hidden = !before;
+    const olderNext = olderQueued && !!before; olderQueued = false;
+    if (olderNext) void load(true);
+    else if (open && !this.disposed) timer = window.setTimeout(() => { void load(false); }, 1500);
+   }
   };
   dialog.addEventListener("close", () => { open = false; clearTimeout(timer); dialog.remove(); if (this.subagentSheet === dialog) this.subagentSheet = null; }, { once: true });
   dialog.showModal(); void load(false);
