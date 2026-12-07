@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,24 @@ func TestAnUnnamedAgentLeavesItsPaneUnlabelled(t *testing.T) {
 	}
 	if labels := creationState(t, fixture)["labels"].(map[string]string); len(labels) != 0 {
 		t.Fatalf("an unnamed agent's pane was labelled: %+v", labels)
+	}
+}
+
+// One input names the same agent from the desktop app and the web (and
+// herdrup's AgentName): agentActionsModel.test.ts reads the same cases.
+func TestAgentNamesNormalizeAsTheWebDoes(t *testing.T) {
+	data, err := os.ReadFile("../test/fixtures/agent-names.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases [][2]string
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if got := normalizeAgentName(c[0]); got != c[1] {
+			t.Errorf("normalizeAgentName(%q) = %q, want %q", c[0], got, c[1])
+		}
 	}
 }
 

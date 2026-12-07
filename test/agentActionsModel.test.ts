@@ -5,6 +5,7 @@ import {
 } from "../src/agentActionsModel";
 import { MASCOTS, mascotName } from "../src/avatars";
 import { readdirSync } from "node:fs";
+import agentNames from "./fixtures/agent-names.json";
 
 // herdrup Tests/HerdrKitTests AgentName cases, and what the grammar implies.
 test("normalizeAgentName follows herdr's agent-name grammar", () => {
@@ -18,6 +19,12 @@ test("normalizeAgentName follows herdr's agent-name grammar", () => {
   expect(normalizeAgentName("x".repeat(40))).toBe("x".repeat(32));
   // An emoji is one scalar: one separator, not two.
   expect(normalizeAgentName("a🙂b")).toBe("a-b");
+});
+
+// One input names the same agent from the web and the desktop app: Go's normalizeAgentName
+// (desk_create_test.go) reads the same cases.
+test("normalizeAgentName gives the fixture's names, the ones the desktop app gives", () => {
+  for (const [raw, name] of agentNames as [string, string][]) expect([raw, normalizeAgentName(raw)]).toEqual([raw, name]);
 });
 
 test("renameField shows the preview only when normalising changes the trimmed input", () => {
