@@ -1806,7 +1806,14 @@ private syncOverlay() {
  const overlays = this.sidebarOverlays();
  if (overlays === this.overlaid) return;
  this.overlaid = overlays;
+ this.syncOverlayInert();
  this.shownChanged();
+}
+/** A phone's open sidebar lies over the conversation: what it covers (the Inbox or a topic's
+ *  conversation, and the composer with its Send) takes no input until the list goes. Beside the
+ *  conversation (wide) it covers nothing. The toolbar, outside the body, still puts it away. */
+private syncOverlayInert() {
+ this.body.inert = this.mode === "chat" && this.sidebar && this.sidebarOverlays();
 }
 /** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
  *  no topic or draft over it, no sidebar covering it, the page not hidden. */
@@ -1924,7 +1931,6 @@ async switchMode(choice: PageChoice) {
   if (mode !== "chat") this.promptSeek.cancel();
  this.mode = mode; this.sidebar = sidebar;
  if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
-  this.shownChanged();
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
  // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
@@ -1944,6 +1950,10 @@ async switchMode(choice: PageChoice) {
   this.terminalSurface.inert = mode !== "terminal";
   this.terminalSurface.setAttribute("aria-hidden", String(mode !== "terminal"));
   this.terminalSurface.classList.toggle("covered", mode !== "terminal");
+  this.syncOverlayInert();
+  // Prompt History reads what is on screen once mode, sidebar and topic cover agree: told before
+  // topics.place restored a retained topic, it saw a bare Inbox and marked its replies read.
+  this.shownChanged();
   if (wasMounted && prevMode !== mode && motionMode() !== "still") {
    const surface = mode === "chat" ? this.chatSurface : this.terminalSurface;
    surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
