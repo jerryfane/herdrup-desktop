@@ -286,10 +286,15 @@ export class SavedPromptsMenu {
     sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; }, { once: true });
     shell.show({ initial: nickname, trigger: this.button });
   }
-  /** The owning composer went away: no pending read or open menu can act on its draft. */
-  hide() {
+  /** Something now covers the composer: the open menu, which could send from under it, closes and
+   *  a pending read opens none. A Save prompt form stays: it sends nothing to the conversation. */
+  closeMenu() {
     ++this.revision;
     this.menu?.close(); this.menu = null;
+  }
+  /** The owning composer went away: no pending read or open menu can act on its draft. */
+  hide() {
+    this.closeMenu();
     this.sheet?.close();
   }
   dispose() {

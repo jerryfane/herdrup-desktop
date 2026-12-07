@@ -4531,6 +4531,30 @@ test("a phone's Topics list coming over the Inbox ends what could act from under
  await sidebarIs(false);
 });
 
+test("a Save prompt form being filled in stays, with its text, when the window narrows under the open Topics list", async () => {
+ await openPage("chat", topicPage());
+ overlayCSS = false;
+ await sidebarIs(true);
+ bodyNode().all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Saved prompts")!.click();
+ await settle();
+ doc.body.all().find(n => n.getAttribute("role") === "menuitem" && n.dataset.label === "Save new prompt…")!.click();
+ await settle();
+ const form = () => doc.body.all().find(n => n.className.includes("save-prompt-dialog"));
+ const field = (id: string) => form()?.all().find(n => n.id === id);
+ expect(form()).toBeDefined();
+ field("save-prompt-nickname")!.value = "Standup";
+ field("save-prompt-text")!.value = "Post the daily standup";
+ overlayCSS = true;
+ resized(sidebar().parentElement as unknown as FakeElement);
+ expect(!!bodyNode().inert).toBe(true);
+ expect([field("save-prompt-nickname")?.value, field("save-prompt-text")?.value]).toEqual(["Standup", "Post the daily standup"]);
+ overlayCSS = false;
+ resized(sidebar().parentElement as unknown as FakeElement);
+ form()?.all().find(n => n.tagName === "button" && n.textContent === "Cancel")?.click();
+ await settle();
+ await sidebarIs(false);
+});
+
 test("choosing the Inbox on a phone puts the list away like a topic does", async () => {
  // From the Inbox itself (nothing to switch to) and from a topic.
  await openPage("topics", topicPage());
