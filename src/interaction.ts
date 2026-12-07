@@ -1813,11 +1813,12 @@ private syncOverlay() {
  *  conversation, and the composer with its Send) takes no input until the list goes. Beside the
  *  conversation (wide) it covers nothing. The toolbar, outside the body, still puts it away.
  *  Covering ends what would act from under it, as hiding the page does (showInteraction): a
- *  running dictation, whose Stop is now out of reach (its words stay in the field), and Saved
- *  Prompts, whose menu sits outside the body (an open menu or a pending open could still send). */
+ *  running dictation, whose Stop is now out of reach (its words stay in the field), and the Saved
+ *  Prompts menu, which sits outside the body (an open menu or a pending open could still send).
+ *  A Save prompt form stays open with what was typed: it sends nothing to the conversation. */
 private syncOverlayInert() {
  const covered = this.mode === "chat" && this.sidebar && this.sidebarOverlays();
- if (covered && !this.body.inert) { this.dictation.stop(); this.prompts.hide(); }
+ if (covered && !this.body.inert) { this.dictation.stop(); this.prompts.closeMenu(); }
  this.body.inert = covered;
 }
 /** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
