@@ -324,3 +324,207 @@ test("ResizeObserver deduplicates unchanged terminalSize calls and TerminalPredi
  expect(Array.from(bytes("aGVsbG8="))).toEqual([104, 101, 108, 108, 111]);
  expect(bytes("").length).toBe(0);
 });
+
+function statusText(): string {
+ return doc.body.all().find(n => n.className === "interaction-status")?.textContent ?? "";
+}
+
+// F2 (frontend): async inputError event surfaces refusal/uncertainty immediately without replaying input.
+test("F2: negative ACK inputError event surfaces in terminalStatus without replaying input", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return undefined;
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+
+ emit("terminal:changed", {
+  token,
+  streamID: startedStreams[0],
+  inputError: "herdr: pane_not_found: pane gone",
+ });
+ await settle();
+
+ expect(statusText()).toContain("pane_not_found");
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+});
+
+// F3 (desktop): two 150 KiB pastes queued behind an in-flight key are sent as two separate <=256 KiB IPC writes in order.
+test("F3: coalesced desktop terminal writes respect the 256 KiB UTF-8 byte boundary", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ stored.set("predictiveEcho", "off");
+ const inputResolvers: (() => void)[] = [];
+ answers = baseAnswers({
+  "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
+   const s = String(text);
+   if (new TextEncoder().encode(s).length > 256 * 1024) {
+    return Promise.reject(new Error("paste exceeds 256 KiB; paste smaller sections"));
+   }
+   return new Promise<void>(r => { inputResolvers.push(r); });
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+
+ const paste1 = "A".repeat(150 * 1024);
+ const paste2 = "B".repeat(150 * 1024);
+ sendKeys(term, "a");
+ await settle();
+ sendKeys(term, paste1);
+ sendKeys(term, paste2);
+ await settle();
+
+ // Release in-flight "a", then paste1, then paste2.
+ inputResolvers.shift()!();
+ await settle();
+ inputResolvers.shift()!();
+ await settle();
+ inputResolvers.shift()!();
+ await settle();
+
+ const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(3);
+ expect(inputCalls[0]!.args[2]).toBe("a");
+ expect(inputCalls[1]!.args[2]).toBe(paste1);
+ expect(inputCalls[2]!.args[2]).toBe(paste2);
+ for (const c of inputCalls) {
+  expect(new TextEncoder().encode(String(c.args[2])).length).toBeLessThanOrEqual(256 * 1024);
+ }
+});
+
+// F4: an oversized bracketed paste while opening/reconnecting is rejected whole with a clear notice, never truncated.
+test("F4: oversized bracketed paste while reconnecting is rejected whole with a notice instead of truncated", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ let resolveStart!: () => void;
+ answers = baseAnswers({
+  "Desk.StartTerminal": () => new Promise<void>(r => { resolveStart = r; }),
+ });
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+
+ const bracketedPaste = "\x1b[200~" + "x".repeat(5000) + "\x1b[201~";
+ sendKeys(term, bracketedPaste);
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ resolveStart();
+ await opened;
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+ expect(statusText()).toContain("Paste too large while reconnecting");
+});
+
+// F5: a queued Enter behind a failed write is cleared at the failure boundary and NOT delivered with the next unrelated key.
+test("F5: queued Enter behind a failed write is cleared and never delivered with the next unrelated key", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ let rejectFirst!: (err: Error) => void;
+ let firstCall = true;
+ answers = baseAnswers({
+  "Desk.TerminalInput": () => {
+   if (firstCall) {
+    firstCall = false;
+    return new Promise<void>((_r, reject) => { rejectFirst = reject; });
+   }
+   return undefined;
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+
+ sendKeys(term, "rm -rf tmp");
+ await settle();
+ sendKeys(term, "\r");
+ await settle();
+
+ rejectFirst(new Error("input delivery uncertain; not resent: broken pipe"));
+ await settle();
+ expect(statusText()).toContain("Input failed — check terminal before retyping");
+
+ sendKeys(term, "ls");
+ await settle();
+ const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(2);
+ expect(inputCalls[0]!.args[2]).toBe("rm -rf tmp");
+ expect(inputCalls[1]!.args[2]).toBe("ls");
+});
+
+// F6: keys typed after a final disconnect (no reconnect scheduled) are NOT buffered and do NOT execute on manual Refresh.
+test("F6: keys typed after final disconnect are not buffered and never execute on manual Refresh", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return undefined;
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+
+ // Final disconnect with no reconnect flag.
+ emit("terminal:changed", { token, streamID: startedStreams[0], error: "herdr: connection lost" });
+ await settle();
+
+ // Keys typed while disconnected must NOT buffer.
+ sendKeys(term, "dangerous-cmd\r");
+ await settle();
+
+ // Manual Refresh reconnects the terminal; nothing typed while disconnected may run.
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+});
+
+// F7: late Desk.StartTerminal resolution after early stream_stalled must NOT mark ready or drain buffered input to the ended stream ID.
+test("F7: late StartTerminal resolution after early stream_stalled never drains buffered input to ended stream ID", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+ const stream1 = startedStreams[0]!;
+
+ // Buffer input while stream1 is opening, then receive early stream_stalled BEFORE Desk.StartTerminal(stream1) resolves.
+ sendKeys(term, "hello");
+ await settle();
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+
+ // Now let the stale Desk.StartTerminal(stream1) resolve: must NOT drain "hello" to stream1!
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+ // Reconnect opens stream2; once stream2 resolves, "hello" drains to stream2 (not stream1).
+ expect(startedStreams).toHaveLength(2);
+ const stream2 = startedStreams[1]!;
+ startResolvers.shift()!();
+ await settle();
+ const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(1);
+ expect(inputCalls[0]!.args.slice(1)).toEqual([stream2, "hello"]);
+});

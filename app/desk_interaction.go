@@ -120,10 +120,11 @@ type interaction struct {
 }
 
 type TerminalEvent struct {
-	Token    string                    `json:"token"`
-	StreamID string                    `json:"streamID"`
-	Frame    *herdrapi.PaneStreamFrame `json:"frame,omitempty"`
-	Error    string                    `json:"error,omitempty"`
+	Token      string                    `json:"token"`
+	StreamID   string                    `json:"streamID"`
+	Frame      *herdrapi.PaneStreamFrame `json:"frame,omitempty"`
+	Error      string                    `json:"error,omitempty"`
+	InputError string                    `json:"inputError,omitempty"`
 	// Reconnect: herdr ended the stream on purpose (stream_stalled,
 	// stream_failed; herdr #410) and expects the app to open a new one.
 	Reconnect bool `json:"reconnect,omitempty"`
@@ -492,6 +493,16 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
 	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
 	v.input = v.client.OpenPaneInputAsync(ctx, v.PaneID)
+	v.input.SetOnError(func(err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		emitTerminalEvent(TerminalEvent{
+			Token:      token,
+			StreamID:   streamID,
+			InputError: err.Error(),
+		})
+	})
 	v.mu.Unlock()
 	return nil
 }

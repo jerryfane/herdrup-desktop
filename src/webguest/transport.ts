@@ -749,7 +749,7 @@ export interface StreamOptions { signal?: AbortSignal; sendSignal?: never }
  *  unsent (waiting for a connection, the relay's admission and the handshake included): once its
  *  frame is handed to the socket herdr may act on it, so its reply is still awaited (within signal)
  *  whatever sendSignal does. */
-export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal; lane?: "default" | "input" }
+export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal }
 
 // tsc's check of the above (test/ isn't type-checked): a RequestOptions isn't a StreamOptions.
 type Holds<T extends true> = T;
@@ -867,13 +867,13 @@ export class GuestTransport {
   // has the reason that came first, also when both had ended before this call.
   const { signal: unsent, dispose: disposeUnsent } = linkSignals([options.sendSignal, signal]);
   const ends: Ends = { signal, unsent, detach: disposeUnsent };
-  const typing = method === "pane.send_text" || options.lane === "input";
+  const typing = method === "pane.send_text";
   try {
    const request = await beforeSend(() => this.#request(method, params));
    // In the turn the idle session is taken and the request handed over: a call ended before then
    // sends nothing and leaves the idle session to the next call.
    if (unsent.aborted) throw notSent(unsent.reason);
-   const reused = typing ? (this.#takeTypingIdle() ?? this.#takeIdle()) : this.#takeIdle();
+   const reused = typing ? (this.#takeSlot("typing") ?? this.#takeSlot("default")) : this.#takeSlot("default");
    if (reused !== null) {
     const outcome = await roundTrip(reused, request, ends);
     if ("line" in outcome) return this.#decode(reused, outcome, typing);
@@ -973,10 +973,6 @@ export class GuestTransport {
   if (!idle.session.quiet || now - idle.since >= REUSE_IDLE_LIMIT_MS || now - idle.session.handshook >= REUSE_AGE_LIMIT_MS) { idle.session.close(); return null; }
   return idle.session;
  }
-
- #takeIdle(): Session | null { return this.#takeSlot("default"); }
-
- #takeTypingIdle(): Session | null { return this.#takeSlot("typing"); }
 
  /** Leaves session idle for the next call, in place of any session idle already in that slot, until
   *  REUSE_IDLE_LIMIT_MS passes or herdr ends it (transport.go park). */

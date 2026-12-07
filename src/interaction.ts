@@ -328,14 +328,17 @@ export function savedTerminalChanged(target: AgentTarget, label: string | null) 
 }
 /** Window for counting consecutive stream auto-reconnects before falling back to manual Refresh. */
 const STREAM_RECONNECT_WINDOW_MS = 30_000;
-/** Maximum automatic stream reconnects per window when herdr ends a stream. */
-const STREAM_RECONNECT_MAX_ATTEMPTS = 5;
 /** Backoff delays (ms) for consecutive auto-reconnects; first attempt is immediate. */
 const STREAM_RECONNECT_DELAYS_MS = [0, 500, 1_000, 2_000, 4_000] as const;
+/** Maximum automatic stream reconnects per window when herdr ends a stream. */
+const STREAM_RECONNECT_MAX_ATTEMPTS = STREAM_RECONNECT_DELAYS_MS.length;
+/** Maximum UTF-8 bytes per single Desk.terminalInput IPC call (matches app/desk_interaction.go). */
+const MAX_TERMINAL_INPUT_CALL_BYTES = 256 * 1024;
 /** Bounded buffer for keystrokes typed while the terminal is opening or reconnecting. */
 const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 /** How long a transient non-sticky terminal input warning stays visible before auto-clearing. */
 const TERMINAL_INPUT_WARNING_MS = 6_000;
+const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
  *  tap's wobble. */
 const TOUCH_SCROLL_PX = 4;
@@ -535,11 +538,14 @@ class Detail {
  refreshTimer: number | undefined;
  // Serializes ChatPrompt and Chat-mode inline Press Enter without blocking terminal keystrokes.
  promptQueue: Promise<void> = Promise.resolve();
- // Coalescing terminal typing queue + bounded pre-ready/reconnect buffer, independent of promptQueue.
- private pendingTerminalInput = "";
- private pendingTerminalBatches: number[] = [];
+ // Coalescing terminal typing queue (capped at 256 KiB UTF-8 per entry) + bounded pre-ready/reconnect buffer.
+ private pendingTerminalQueue: { text: string; bytes: number; batches: number[] }[] = [];
+ private pendingTerminalBytes = 0;
  private terminalInputInFlight = false;
  private terminalExited = false;
+ private terminalOpeningStreamID: string | null = null;
+ private terminalReconnectAgain = false;
+ private endedTerminalIDs = new Set<string>();
  inputFailed = false;
  terminalReady = false;
  sequence = new TerminalSequence();
@@ -1028,62 +1034,75 @@ class Detail {
   const code = text.toUpperCase().charCodeAt(0);
   return text === " " ? "\0" : text === "?" ? "\x7f" : code >= 64 && code <= 95 ? String.fromCharCode(code & 31) : null;
  }
+ private isTerminalRecovering(): boolean {
+  return this.terminalOpeningStreamID !== null || this.terminalReconnect !== null || this.streamReconnectTimer !== undefined;
+ }
+ private clearPendingTerminalInput(failed = false) {
+  if (failed && this.prediction) {
+   for (const entry of this.pendingTerminalQueue) {
+    for (const batch of entry.batches) this.prediction.acked(batch, true);
+   }
+  }
+  this.pendingTerminalQueue = [];
+  this.pendingTerminalBytes = 0;
+ }
+ private enqueuePendingTerminalInput(text: string, textBytes: number, batch?: number) {
+  const last = this.pendingTerminalQueue.at(-1);
+  if (last && last.bytes + textBytes <= MAX_TERMINAL_INPUT_CALL_BYTES) {
+   last.text += text;
+   last.bytes += textBytes;
+   if (batch !== undefined) last.batches.push(batch);
+  } else {
+   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [] });
+  }
+  this.pendingTerminalBytes += textBytes;
+ }
  private appendPreReadyInput(text: string) {
-  const encoder = new TextEncoder();
-  const existingBytes = encoder.encode(this.pendingTerminalInput).length;
-  const remaining = MAX_PENDING_TERMINAL_INPUT_BYTES - existingBytes;
-  if (remaining <= 0) return;
-  if (encoder.encode(text).length <= remaining) {
-   this.pendingTerminalInput += text;
+  const eventBytes = utf8Encoder.encode(text).length;
+  if (this.pendingTerminalBytes + eventBytes > MAX_PENDING_TERMINAL_INPUT_BYTES) {
+   this.setTerminalStatus("Paste too large while reconnecting — try again once connected", TERMINAL_INPUT_WARNING_MS);
    return;
   }
-  let end = text.length;
-  while (end > 0) {
-   if (end < text.length && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end--;
-   const slice = text.slice(0, end);
-   if (encoder.encode(slice).length <= remaining) {
-    this.pendingTerminalInput += slice;
-    return;
-   }
-   end--;
-  }
+  this.enqueuePendingTerminalInput(text, eventBytes);
  }
  queueTerminalInput(text: string) {
   if (this.disposed || !this.terminalTyping || this.guestPaused || this.terminalExited || !text) return;
   if (!this.terminalReady) {
-   if (!this.terminalOpened) return;
+   if (!this.isTerminalRecovering()) return;
    this.appendPreReadyInput(text);
    return;
   }
+  const textBytes = utf8Encoder.encode(text).length;
   const batch = this.prediction?.userBytes(text);
-  if (batch !== undefined) this.pendingTerminalBatches.push(batch);
-  this.pendingTerminalInput += text;
+  this.enqueuePendingTerminalInput(text, textBytes, batch);
   if (!this.terminalInputInFlight) void this.drainTerminalInput();
  }
  private async drainTerminalInput() {
   if (this.terminalInputInFlight) return;
   this.terminalInputInFlight = true;
   try {
-   while (!this.disposed && this.terminalReady && this.terminalTyping && !this.guestPaused && !this.terminalExited && this.pendingTerminalInput.length > 0) {
+   while (!this.disposed && this.terminalReady && this.terminalTyping && !this.guestPaused && !this.terminalExited && this.pendingTerminalQueue.length > 0) {
     const generation = this.generation;
     const streamID = this.terminalID;
     const prediction = this.prediction;
-    const chunk = this.pendingTerminalInput;
-    const batches = this.pendingTerminalBatches;
-    this.pendingTerminalInput = "";
-    this.pendingTerminalBatches = [];
+    const entry = this.pendingTerminalQueue.shift()!;
+    this.pendingTerminalBytes = Math.max(0, this.pendingTerminalBytes - entry.bytes);
+    const chunk = entry.text;
+    const batches = entry.batches;
     for (const batch of batches) prediction?.sent(batch);
     try {
      await Desk.terminalInput(this.token, streamID, chunk);
      if (this.disposed || generation !== this.generation) return;
      for (const batch of batches) prediction?.acked(batch);
-     if (this.terminalStatus.startsWith("Terminal input")) this.setTerminalStatus("");
+     if (this.terminalStatus.startsWith("Terminal input") || this.terminalStatus.startsWith("Input failed")) this.setTerminalStatus("");
     } catch (e) {
      for (const batch of batches) prediction?.acked(batch, true);
      if (this.disposed || generation !== this.generation) return;
      if (streamID !== this.terminalID) continue;
+     this.clearPendingTerminalInput(true);
+     this.prediction?.reset();
      const msg = errorText(e);
-     this.setTerminalStatus("Terminal input hiccup: " + msg, TERMINAL_INPUT_WARNING_MS);
+     this.setTerminalStatus("Input failed — check terminal before retyping: " + msg, TERMINAL_INPUT_WARNING_MS);
      if (/not connected|surface changed/i.test(msg) && !this.terminalReconnect) {
       this.terminalReady = false;
       void this.reconnectTerminal();
@@ -1855,8 +1874,10 @@ class Detail {
   this.fitTerminal = null;
   this.lastSentTerminalSize = null;
   this.terminalReady = false;
-  this.pendingTerminalInput = "";
-  this.pendingTerminalBatches = [];
+  this.terminalOpeningStreamID = null;
+  this.terminalReconnectAgain = false;
+  this.endedTerminalIDs.clear();
+  this.clearPendingTerminalInput();
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
@@ -2106,12 +2127,18 @@ async switchMode(choice: PageChoice) {
  }
  // One reconnect at a time: a refresh while one runs joins it rather than opening a second stream.
  // A terminal not yet shown has nothing to reconnect: it opens fresh when shown.
- reconnectTerminal(): Promise<void> {
+ reconnectTerminal(followUp = false): Promise<void> {
   if (!this.terminalOpened) return Promise.resolve();
-  this.terminalReconnect ??= this.reconnectTerminalAdaptive().finally(() => {
+  if (this.terminalReconnect) {
+   if (followUp) this.terminalReconnectAgain = true;
+   return this.terminalReconnect;
+  }
+  this.terminalReconnect = this.reconnectTerminalAdaptive().finally(() => {
+   const again = this.terminalReconnectAgain || (!this.disposed && !!this.guestPaused !== this.terminalPaused);
+   this.terminalReconnectAgain = false;
    this.terminalReconnect = null;
-   // The share paused or resumed while this one ran: follow it.
-   if (!this.disposed && !!this.guestPaused !== this.terminalPaused) void this.reconnectTerminal();
+   // The share paused/resumed or a newer stream ended while this one ran: follow it.
+   if (!this.disposed && again) void this.reconnectTerminal();
   });
   return this.terminalReconnect;
  }
@@ -2142,19 +2169,24 @@ async switchMode(choice: PageChoice) {
   if (this.disposed || generation !== this.generation || !this.terminal || this.guestPaused) return;
   const streamID = crypto.randomUUID();
   this.terminalID = streamID;
+  this.terminalOpeningStreamID = streamID;
   this.sequence = new TerminalSequence();
   this.historyCursor = null; this.historyLoading = false; this.historyArmed = false; this.historyRetryAt = 0;
   this.historyButton.hidden = true;
   try {
    await Desk.startTerminal(this.token, streamID);
-   if (this.disposed || generation !== this.generation || streamID !== this.terminalID) return;
+   if (this.terminalOpeningStreamID === streamID) this.terminalOpeningStreamID = null;
+   if (this.disposed || generation !== this.generation || streamID !== this.terminalID || this.endedTerminalIDs.has(streamID)) return;
    this.terminalReady = true;
-   this.setTerminalStatus("");
+   if (this.terminalStatus === "Reconnecting terminal…") this.setTerminalStatus("");
    this.fitTerminal?.();
    void this.drainTerminalInput();
   } catch (e) {
-   if (this.disposed || generation !== this.generation || streamID !== this.terminalID) return;
-   this.setTerminalStatus("");
+   if (this.terminalOpeningStreamID === streamID) this.terminalOpeningStreamID = null;
+   if (this.disposed || generation !== this.generation || streamID !== this.terminalID || this.endedTerminalIDs.has(streamID)) return;
+   this.endedTerminalIDs.add(streamID);
+   if (this.terminalStatus === "Reconnecting terminal…") this.setTerminalStatus("");
+   if (this.streamReconnectTimer === undefined && !this.terminalReconnectAgain) this.clearPendingTerminalInput();
    if (this.view?.guest && isGuestPaused(errorText(e))) this.applyGuestAvailability("paused");
    else this.setStatus(errorText(e));
   }
@@ -2187,8 +2219,8 @@ async switchMode(choice: PageChoice) {
   this.terminalPaused = !!this.guestPaused;
   if (this.guestPaused) {
    // Unmounted while paused, with the centre message in its place (GuestPaneView.swift:441-445, 487-491).
-   this.terminalStartup = null; this.terminalID = "";
-   this.pendingTerminalInput = ""; this.pendingTerminalBatches = [];
+   this.terminalStartup = null; this.terminalID = ""; this.terminalOpeningStreamID = null;
+   this.clearPendingTerminalInput();
    const { icon, title, detail } = this.guestPaused.center;
    const card = el("div", "guest-home-message guest-paused-message");
    const disc = el("span", "guest-home-message-icon"); disc.append(await symbol(icon, 17, "semibold"));
@@ -2201,6 +2233,7 @@ async switchMode(choice: PageChoice) {
  }
  async openTerminal(generation: number) {
   const streamID = crypto.randomUUID(); this.terminalID = streamID;
+  this.terminalOpeningStreamID = streamID;
   this.terminalExited = false;
   this.lastSentTerminalSize = null;
   const canvas = el("div", "terminal-canvas");
@@ -2291,25 +2324,39 @@ async switchMode(choice: PageChoice) {
   this.resize.observe(canvas);
   try {
    await Desk.startTerminal(this.token, streamID);
-   if (generation !== this.generation || streamID !== this.terminalID || this.disposed) return;
+   if (this.terminalOpeningStreamID === streamID) this.terminalOpeningStreamID = null;
+   if (generation !== this.generation || streamID !== this.terminalID || this.disposed || this.endedTerminalIDs.has(streamID)) return;
    this.terminalReady = true;
-   this.setTerminalStatus("");
+   if (this.terminalStatus === "Reconnecting terminal…") this.setTerminalStatus("");
    fit();
    if (this.mode === "terminal") term.focus();
    void this.drainTerminalInput();
   }
   catch(e) {
-   if (generation !== this.generation || streamID !== this.terminalID || this.disposed) return;
-   this.setTerminalStatus("");
+   if (this.terminalOpeningStreamID === streamID) this.terminalOpeningStreamID = null;
+   if (generation !== this.generation || streamID !== this.terminalID || this.disposed || this.endedTerminalIDs.has(streamID)) return;
+   this.endedTerminalIDs.add(streamID);
+   if (this.terminalStatus === "Reconnecting terminal…") this.setTerminalStatus("");
+   if (!this.isTerminalRecovering()) this.clearPendingTerminalInput();
    // Refused at the start because the agent isn't running (guest_paused, a chat-scope owner's
    // owner_paused): paused, as when the stream ends for it (frame), not an error line.
    if (this.view?.guest && isGuestPaused(errorText(e))) this.applyGuestAvailability("paused");
    else this.setStatus(errorText(e));
   }
  }
- frame(event: { streamID: string; frame?: ByteFrame; error?: string; reconnect?: boolean }) {
+ frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
   if (!this.terminal || event.streamID !== this.terminalID) return;
-  if (event.error && this.view?.guest && isGuestPaused(event.error)) { this.applyGuestAvailability("paused"); return; }
+  if (event.inputError) {
+   this.clearPendingTerminalInput(true);
+   this.prediction?.reset();
+   this.setTerminalStatus("Terminal input failed: " + event.inputError, TERMINAL_INPUT_WARNING_MS);
+   return;
+  }
+  if (event.error) {
+   this.endedTerminalIDs.add(event.streamID);
+   if (this.terminalOpeningStreamID === event.streamID) this.terminalOpeningStreamID = null;
+  }
+  if (event.error && this.view?.guest && isGuestPaused(event.error)) { this.terminalReady = false; this.clearPendingTerminalInput(); this.applyGuestAvailability("paused"); return; }
   // herdr ended the stream for a slow or failed reader and asks for a new one (herdr #410):
   // reconnect non-destructively in place with bounded exponential backoff before manual Refresh.
   if (event.error && event.reconnect) {
@@ -2323,21 +2370,22 @@ async switchMode(choice: PageChoice) {
     this.terminalReady = false;
     this.setTerminalStatus("Reconnecting terminal…");
     clearTimeout(this.streamReconnectTimer);
+    this.streamReconnectTimer = undefined;
     if (delay === 0) {
-     void this.reconnectTerminal();
+     void this.reconnectTerminal(true);
     } else {
      const generation = this.generation;
      this.streamReconnectTimer = window.setTimeout(() => {
       this.streamReconnectTimer = undefined;
-      if (!this.disposed && generation === this.generation) void this.reconnectTerminal();
+      if (!this.disposed && generation === this.generation) void this.reconnectTerminal(true);
      }, delay);
     }
     return;
    }
   }
-  if (event.error) { this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Terminal disconnected: " + event.error); this.terminalReady = false; this.updateHistoryPaging(true); return; }
+  if (event.error) { this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Terminal disconnected: " + event.error); this.terminalReady = false; this.clearPendingTerminalInput(); this.updateHistoryPaging(true); return; }
   const f = event.frame; if (!f) return;
-  if (!this.sequence.accept(f)) { this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Terminal stream changed. Reconnect to obtain a fresh screen."); this.terminalReady = false; this.updateHistoryPaging(true); return; }
+  if (!this.sequence.accept(f)) { this.endedTerminalIDs.add(event.streamID); if (this.terminalOpeningStreamID === event.streamID) this.terminalOpeningStreamID = null; this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Terminal stream changed. Reconnect to obtain a fresh screen."); this.terminalReady = false; this.clearPendingTerminalInput(); this.updateHistoryPaging(true); return; }
   if (f.frame === "ping") return;
   let triggersWriteParsed = false;
   try {
@@ -2359,8 +2407,8 @@ async switchMode(choice: PageChoice) {
     triggersWriteParsed = true;
    }
    else if (f.frame === "resize" && f.cols && f.rows) { this.streamGrid = { cols: f.cols, rows: f.rows }; this.terminal.resize(f.cols, f.rows); }
-   else if (f.frame === "exited") { this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Pane exited."); this.terminalReady = false; this.terminalExited = true; this.pendingTerminalInput = ""; this.pendingTerminalBatches = []; }
-  } catch(e) { this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Invalid terminal frame: " + errorText(e)); this.terminalReady = false; }
+   else if (f.frame === "exited") { this.endedTerminalIDs.add(event.streamID); if (this.terminalOpeningStreamID === event.streamID) this.terminalOpeningStreamID = null; this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Pane exited."); this.terminalReady = false; this.terminalExited = true; this.clearPendingTerminalInput(); }
+  } catch(e) { this.endedTerminalIDs.add(event.streamID); if (this.terminalOpeningStreamID === event.streamID) this.terminalOpeningStreamID = null; this.prediction?.reset(); this.setTerminalStatus(""); this.setStatus("Invalid terminal frame: " + errorText(e)); this.terminalReady = false; this.clearPendingTerminalInput(); }
   if (!triggersWriteParsed) { this.updateHistoryPaging(); this.updateTerminalJump(); }
  }
  /** A refused guest's terminal back on the host's grid, whatever the window fitted it to. */
@@ -2585,7 +2633,7 @@ async switchMode(choice: PageChoice) {
  *  page stays on it (#587). */
  refresh() {
   if (this.chatUnknown) void this.recheckChat();
-  else if (this.mode === "terminal") { this.streamReconnectAttempts = 0; clearTimeout(this.streamReconnectTimer); this.streamReconnectTimer = undefined; void this.reconnectTerminal(); }
+  else if (this.mode === "terminal") { this.streamReconnectAttempts = 0; clearTimeout(this.streamReconnectTimer); this.streamReconnectTimer = undefined; void this.reconnectTerminal(true); }
   else if (this.topicOpen) this.topics?.refresh();
   else { this.setPaging(this.oldestCursor, true); void this.refreshChat(this.generation, this.answerProblem); }
  }

@@ -253,3 +253,183 @@ func TestFederatedTerminalUsesOrderedTextFallback(t *testing.T) {
 		t.Fatalf("input out of order: %q", delivered)
 	}
 }
+
+type failingWriteDuplex struct {
+	mu     sync.Mutex
+	writes int
+	reads  int
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (d *failingWriteDuplex) WriteLine([]byte) error {
+	d.mu.Lock()
+	d.writes++
+	n := d.writes
+	d.mu.Unlock()
+	if n == 1 {
+		return nil // pane.input.stream open request
+	}
+	return errors.New("broken pipe after partial write")
+}
+
+func (d *failingWriteDuplex) CloseWrite() error { return nil }
+
+func (d *failingWriteDuplex) Next() ([]byte, error) {
+	d.mu.Lock()
+	d.reads++
+	n := d.reads
+	d.mu.Unlock()
+	if n == 1 {
+		return []byte(`{"id":"desktop:input","result":{"type":"ok"}}`), nil
+	}
+	<-d.closed
+	return nil, errors.New("stream closed")
+}
+
+func (d *failingWriteDuplex) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	return nil
+}
+
+type failingWriteTransport struct {
+	mu            sync.Mutex
+	duplex        *failingWriteDuplex
+	fallbackTexts []string
+}
+
+func (t *failingWriteTransport) Call(_ context.Context, method string, params, result any) error {
+	if method == "ping" {
+		return json.Unmarshal([]byte(`{"type":"pong","version":"0.9.5","protocol_version":1,"capabilities":{"pane_input_stream":true}}`), result)
+	}
+	if method == "pane.send_text" {
+		raw, _ := json.Marshal(params)
+		var p struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		t.mu.Lock()
+		t.fallbackTexts = append(t.fallbackTexts, p.Text)
+		t.mu.Unlock()
+		return json.Unmarshal([]byte(`{"type":"ok"}`), result)
+	}
+	return errors.New("unexpected call: " + method)
+}
+
+func (t *failingWriteTransport) OpenStream(context.Context, string, any) (engine.Stream, error) {
+	return nil, errors.New("unused")
+}
+
+func (t *failingWriteTransport) Done() <-chan struct{} { return nil }
+
+func (t *failingWriteTransport) OpenDuplex(context.Context) (engine.Duplex, error) {
+	return t.duplex, nil
+}
+
+// F1: A WriteLine error on pane.input.stream is delivery-uncertain and must
+// NEVER be replayed via pane.send_text; subsequent input after teardown may use
+// pane.send_text safely.
+func TestTerminalInputNeverReplaysDeliveryUncertainWriteLineError(t *testing.T) {
+	tr := &failingWriteTransport{
+		duplex: &failingWriteDuplex{closed: make(chan struct{})},
+	}
+	client := engine.New(tr)
+	input := client.OpenPaneInput(context.Background(), "w1:p1")
+	defer input.Close()
+
+	err := input.Send(context.Background(), "rm -rf tmp\r")
+	if err == nil {
+		t.Fatal("Send succeeded after WriteLine error; must return a delivery-uncertain error without replay")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "uncertain") {
+		t.Fatalf("error = %q, want delivery-uncertain wording", err.Error())
+	}
+
+	tr.mu.Lock()
+	replayed := append([]string(nil), tr.fallbackTexts...)
+	tr.mu.Unlock()
+	if len(replayed) != 0 {
+		t.Fatalf("delivery-uncertain WriteLine payload was replayed via pane.send_text: %v", replayed)
+	}
+
+	// Subsequent fresh input (proven not written to the torn-down duplex) must still work via fallback.
+	if err := input.Send(context.Background(), "pwd\r"); err != nil {
+		t.Fatalf("subsequent Send after broken duplex teardown failed: %v", err)
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if strings.Join(tr.fallbackTexts, "") != "pwd\r" {
+		t.Fatalf("fallback texts = %v, want only [\"pwd\\r\"]", tr.fallbackTexts)
+	}
+}
+
+// F2: A negative ACK (e.g. pane_not_found / ok:false) from the background ACK
+// reader must surface to the caller without replaying the rejected input.
+func TestTerminalInputSurfacesNegativeAckWithoutReplay(t *testing.T) {
+	var mu sync.Mutex
+	var fallbackTexts []string
+	_, client := start(t, map[string]bool{"pane_input_stream": true}, func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+		if method == "pane.send_text" {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			mu.Lock()
+			fallbackTexts = append(fallbackTexts, p.Text)
+			mu.Unlock()
+			return map[string]string{"type": "ok"}, nil
+		}
+		return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+	}, func(s *fakeherdr.Server) {
+		s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			line, err := read()
+			if err != nil {
+				return
+			}
+			var frame struct {
+				Seq uint64 `json:"seq"`
+			}
+			_ = json.Unmarshal(line, &frame)
+			rej, _ := json.Marshal(map[string]any{
+				"seq":   frame.Seq,
+				"ok":    false,
+				"error": map[string]string{"code": "pane_not_found", "message": "pane gone"},
+			})
+			_ = emit(rej)
+		}
+	})
+
+	input := client.OpenPaneInput(context.Background(), "w1:p1")
+	defer input.Close()
+
+	gotErr := make(chan error, 1)
+	if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
+		obs.SetOnError(func(err error) {
+			select {
+			case gotErr <- err:
+			default:
+			}
+		})
+	}
+
+	if err := input.Send(context.Background(), "cmd\r"); err != nil {
+		t.Fatalf("initial Send failed: %v", err)
+	}
+
+	select {
+	case err := <-gotErr:
+		if err == nil || !strings.Contains(err.Error(), "pane_not_found") {
+			t.Fatalf("surfaced error = %v, want pane_not_found", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("negative ACK (pane_not_found) was discarded and never surfaced")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(fallbackTexts) != 0 {
+		t.Fatalf("rejected input was replayed via pane.send_text: %v", fallbackTexts)
+	}
+}

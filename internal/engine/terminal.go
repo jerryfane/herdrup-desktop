@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -49,10 +50,13 @@ func (c *Client) PaneSize(ctx context.Context, p herdrapi.PaneSetPtySizeParams) 
 
 // PaneInput is bound to one pane and session. When pane.input.stream is open,
 // Send writes frames without blocking on per-keystroke acknowledgements while a
-// background reader tracks ACKs and tears down stalled or broken streams. A
-// broken stream never permanently bricks PaneInput: subsequent input falls back
-// to pane.send_text and transparently reopens pane.input.stream with bounded
-// backoff. Only Close permanently ends a PaneInput.
+// background reader tracks ACKs and tears down stalled or broken streams. Bytes
+// already attempted on a broken duplex stream are NEVER replayed via
+// pane.send_text (returning an explicit delivery-uncertain error instead); only
+// subsequent input with no open duplex session falls back to pane.send_text
+// while pane.input.stream reopens in the background with bounded backoff.
+// Negative ACKs and ACK timeouts surface via SetOnError without replaying.
+// Only Close permanently ends a PaneInput.
 type PaneInput struct {
 	c          *Client
 	pane       string
@@ -62,12 +66,16 @@ type PaneInput struct {
 
 	sendMu sync.Mutex
 
-	stateMu       sync.Mutex
-	session       *paneInputSession
-	closed        bool
-	reopening     bool
-	reopenBackoff time.Duration
-	nextReopenAt  time.Time
+	stateMu          sync.Mutex
+	session          *paneInputSession
+	closed           bool
+	reopening        bool
+	reopenBackoff    time.Duration
+	nextReopenAt     time.Time
+	reopenTimer      *time.Timer
+	onInputError     func(error)
+	lastErr          error
+	lastErrDelivered bool
 }
 
 func newPaneInput(ctx context.Context, c *Client, pane string) *PaneInput {
@@ -84,6 +92,30 @@ func newPaneInput(ctx context.Context, c *Client, pane string) *PaneInput {
 	}
 }
 
+// SetOnError registers a callback notified when the background ACK reader
+// receives a negative ACK or times out on unconfirmed frames.
+func (p *PaneInput) SetOnError(fn func(error)) {
+	p.stateMu.Lock()
+	p.onInputError = fn
+	var pending error
+	if fn != nil && p.lastErr != nil && !p.lastErrDelivered && !p.closed {
+		pending = p.lastErr
+		p.lastErrDelivered = true
+	}
+	p.stateMu.Unlock()
+	if pending != nil {
+		fn(pending)
+	}
+}
+
+// LastError returns the most recent asynchronous input error observed by the
+// background ACK reader or stall watchdog.
+func (p *PaneInput) LastError() error {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	return p.lastErr
+}
+
 func (c *Client) OpenPaneInput(ctx context.Context, pane string) *PaneInput {
 	p := newPaneInput(ctx, c, pane)
 	p.tryOpenStream(p.lifeCtx)
@@ -96,20 +128,7 @@ func (c *Client) OpenPaneInput(ctx context.Context, pane string) *PaneInput {
 // pane.send_text in strict order.
 func (c *Client) OpenPaneInputAsync(ctx context.Context, pane string) *PaneInput {
 	p := newPaneInput(ctx, c, pane)
-	if p.canOpenStream() {
-		p.stateMu.Lock()
-		p.reopening = true
-		p.stateMu.Unlock()
-		go func() {
-			opened := p.tryOpenStream(p.lifeCtx)
-			p.stateMu.Lock()
-			p.reopening = false
-			if !opened && !p.closed && p.session == nil {
-				p.bumpReopenBackoffLocked()
-			}
-			p.stateMu.Unlock()
-		}()
-	}
+	p.startOpenAsync(false)
 	return p
 }
 
@@ -128,6 +147,51 @@ func (p *PaneInput) bumpReopenBackoffLocked() {
 		p.reopenBackoff = min(p.reopenBackoff*2, paneInputReopenMax)
 	}
 	p.nextReopenAt = time.Now().Add(p.reopenBackoff)
+}
+
+func (p *PaneInput) stopReopenTimerLocked() {
+	if p.reopenTimer != nil {
+		p.reopenTimer.Stop()
+		p.reopenTimer = nil
+	}
+}
+
+func (p *PaneInput) scheduleReopenLocked() {
+	if !p.canOpenStream() || p.closed || p.session != nil || p.reopening {
+		return
+	}
+	delay := time.Until(p.nextReopenAt)
+	if delay < 0 {
+		delay = 0
+	}
+	p.stopReopenTimerLocked()
+	p.reopenTimer = time.AfterFunc(delay, func() {
+		p.startOpenAsync(true)
+	})
+}
+
+func (p *PaneInput) startOpenAsync(respectBackoff bool) {
+	if !p.canOpenStream() {
+		return
+	}
+	now := time.Now()
+	p.stateMu.Lock()
+	if p.closed || p.session != nil || p.reopening || (respectBackoff && now.Before(p.nextReopenAt)) {
+		p.stateMu.Unlock()
+		return
+	}
+	p.reopening = true
+	p.stopReopenTimerLocked()
+	p.stateMu.Unlock()
+	go func() {
+		opened := p.tryOpenStream(p.lifeCtx)
+		p.stateMu.Lock()
+		p.reopening = false
+		if !opened && !p.closed && p.session == nil {
+			p.bumpReopenBackoffLocked()
+		}
+		p.stateMu.Unlock()
+	}()
 }
 
 func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
@@ -185,6 +249,7 @@ func (p *PaneInput) installStream(d Duplex) bool {
 		_ = d.Close()
 		return false
 	}
+	p.stopReopenTimerLocked()
 	timeout := p.ackTimeout
 	if timeout <= 0 {
 		timeout = paneInputAckTimeout
@@ -196,13 +261,30 @@ func (p *PaneInput) installStream(d Duplex) bool {
 	return true
 }
 
-func (p *PaneInput) onSessionBroken(s *paneInputSession) {
+func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
 	p.stateMu.Lock()
+	closed := p.closed
+	var cb func(error)
 	if p.session == s {
 		p.session = nil
-		p.bumpReopenBackoffLocked()
+		if !closed {
+			p.bumpReopenBackoffLocked()
+			p.scheduleReopenLocked()
+		}
+	}
+	if !closed && err != nil {
+		p.lastErr = err
+		if p.onInputError != nil {
+			cb = p.onInputError
+			p.lastErrDelivered = true
+		} else {
+			p.lastErrDelivered = false
+		}
 	}
 	p.stateMu.Unlock()
+	if cb != nil {
+		cb(err)
+	}
 }
 
 func (p *PaneInput) onSessionAck(s *paneInputSession) {
@@ -215,26 +297,7 @@ func (p *PaneInput) onSessionAck(s *paneInputSession) {
 }
 
 func (p *PaneInput) maybeReopenAsync() {
-	if !p.canOpenStream() {
-		return
-	}
-	now := time.Now()
-	p.stateMu.Lock()
-	if p.closed || p.session != nil || p.reopening || now.Before(p.nextReopenAt) {
-		p.stateMu.Unlock()
-		return
-	}
-	p.reopening = true
-	p.stateMu.Unlock()
-	go func() {
-		opened := p.tryOpenStream(p.lifeCtx)
-		p.stateMu.Lock()
-		p.reopening = false
-		if !opened && !p.closed && p.session == nil {
-			p.bumpReopenBackoffLocked()
-		}
-		p.stateMu.Unlock()
-	}()
+	p.startOpenAsync(true)
 }
 
 type inputDuplex struct {
@@ -247,19 +310,20 @@ func (d *inputDuplex) Close() error { d.cancel(); return d.Duplex.Close() }
 type paneInputSession struct {
 	stream     Duplex
 	ackTimeout time.Duration
-	onBroken   func(*paneInputSession)
+	onBroken   func(*paneInputSession, error)
 	onAck      func(*paneInputSession)
 
-	mu        sync.Mutex
-	seq       uint64
-	lastSent  uint64
-	lastAcked uint64
-	timer     *time.Timer
-	timerGen  uint64
-	closed    bool
+	mu         sync.Mutex
+	seq        uint64
+	lastSent   uint64
+	lastAcked  uint64
+	timer      *time.Timer
+	timerGen   uint64
+	closed     bool
+	brokenOnce sync.Once
 }
 
-func newPaneInputSession(stream Duplex, ackTimeout time.Duration, onBroken, onAck func(*paneInputSession)) *paneInputSession {
+func newPaneInputSession(stream Duplex, ackTimeout time.Duration, onBroken func(*paneInputSession, error), onAck func(*paneInputSession)) *paneInputSession {
 	return &paneInputSession{
 		stream:     stream,
 		ackTimeout: ackTimeout,
@@ -285,14 +349,14 @@ func (s *paneInputSession) onStall(gen uint64) {
 	}
 	s.timer = nil
 	s.mu.Unlock()
-	s.fail()
+	s.fail(errors.New("input delivery unconfirmed: timed out waiting for acknowledgement"))
 }
 
-func (s *paneInputSession) write(ctx context.Context, part string) error {
+func (s *paneInputSession) write(ctx context.Context, part string) (attempted bool, err error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return errors.New("input stream closed")
+		return false, errors.New("input stream closed")
 	}
 	s.seq++
 	seq := s.seq
@@ -310,16 +374,23 @@ func (s *paneInputSession) write(ctx context.Context, part string) error {
 		Ack  bool   `json:"ack"`
 	}{seq, part, true})
 	stop := context.AfterFunc(ctx, func() { s.close() })
-	err := s.stream.WriteLine(frame)
+	err = s.stream.WriteLine(frame)
 	stop()
-	return err
+	return true, err
 }
 
 func (s *paneInputSession) readAcks() {
 	for {
 		line, err := s.stream.Next()
 		if err != nil {
-			s.fail()
+			s.mu.Lock()
+			unconfirmed := !s.closed && s.lastAcked < s.lastSent
+			s.mu.Unlock()
+			if unconfirmed {
+				s.fail(fmt.Errorf("input delivery unconfirmed: %w", err))
+			} else {
+				s.fail(nil)
+			}
 			return
 		}
 		var ack struct {
@@ -327,8 +398,18 @@ func (s *paneInputSession) readAcks() {
 			OK    bool             `json:"ok"`
 			Error *bridge.APIError `json:"error"`
 		}
-		if json.Unmarshal(line, &ack) != nil || !ack.OK || ack.Error != nil {
-			s.fail()
+		if uerr := json.Unmarshal(line, &ack); uerr != nil {
+			s.fail(fmt.Errorf("input stream protocol error: %w", uerr))
+			return
+		}
+		if !ack.OK || ack.Error != nil {
+			var rejErr error
+			if ack.Error != nil {
+				rejErr = ack.Error
+			} else {
+				rejErr = errors.New("terminal input rejected")
+			}
+			s.fail(rejErr)
 			return
 		}
 		s.mu.Lock()
@@ -355,11 +436,13 @@ func (s *paneInputSession) readAcks() {
 	}
 }
 
-func (s *paneInputSession) fail() {
+func (s *paneInputSession) fail(err error) {
 	s.close()
-	if s.onBroken != nil {
-		s.onBroken(s)
-	}
+	s.brokenOnce.Do(func() {
+		if s.onBroken != nil {
+			s.onBroken(s, err)
+		}
+	})
 }
 
 func (s *paneInputSession) close() {
@@ -381,6 +464,7 @@ func (s *paneInputSession) close() {
 func (p *PaneInput) Close() {
 	p.stateMu.Lock()
 	p.closed = true
+	p.stopReopenTimerLocked()
 	s := p.session
 	p.session = nil
 	p.stateMu.Unlock()
@@ -420,6 +504,7 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 		}()
 	}
 
+	usedStream := false
 	for len(text) > 0 {
 		// At most 48 KiB even when every byte is JSON-escaped. Never split UTF-8.
 		n := min(len(text), 8*1024)
@@ -438,21 +523,26 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 		p.stateMu.Unlock()
 
 		if s != nil {
-			err := s.write(callCtx, part)
+			attempted, err := s.write(callCtx, part)
 			if err == nil {
+				usedStream = true
 				continue
 			}
-			s.fail()
+			s.fail(nil)
+			if attempted || usedStream {
+				cause := err
+				if callCtx.Err() != nil {
+					cause = callCtx.Err()
+				}
+				return fmt.Errorf("input delivery uncertain; not resent: %w", cause)
+			}
 			if callCtx.Err() != nil {
 				return callCtx.Err()
 			}
-			if p.c == nil {
-				return err
-			}
-			if fbErr := p.c.PaneSendText(callCtx, p.pane, part); fbErr != nil {
-				return fbErr
-			}
-			continue
+			// s was already closed before any bytes of this Send were written
+			// to the duplex stream; fall through to pane.send_text.
+		} else if usedStream {
+			return errors.New("input delivery uncertain; not resent: input stream closed")
 		}
 
 		p.maybeReopenAsync()
