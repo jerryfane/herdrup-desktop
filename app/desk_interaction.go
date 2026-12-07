@@ -616,12 +616,31 @@ const transcriptPageBytes = 32 * 1024
 // the session from its start, so herdr re-sends changed origin marks for the history the reader
 // scrolled in too (herdr #430). Older servers ignore it.
 func (d *Desk) ChatTranscript(ctx context.Context, token, after, before, subagent, heldFrom string) (string, error) {
-	return d.transcript(ctx, token, after, before, subagent, heldFrom, "")
+	return d.transcript(ctx, token, after, before, subagent, "", heldFrom, "")
 }
 
 // topicGone is herdrup #745's words for a topic transcript herdr can't find
 // (ChatModel topicNotFound).
 const topicGone = "This topic's conversation can't be found."
+
+// Review transcript refusal messages (ChatView.swift / herdrup #1115, #1121).
+const (
+	reviewUnsupported = "This server can't show a review's conversation."
+	reviewGone        = "This review's conversation can't be found."
+	reviewUnavailable = "gitmoot can't read this review's conversation right now."
+)
+
+// ReviewTranscript is ChatTranscript for one gitmoot review run's conversation
+// (herdr #698 agent.transcript review). A server without agent_transcript_review
+// would ignore review and page the agent's own conversation instead, so review
+// is refused here rather than sent; a returned page whose session_id differs
+// from review is refused for the same reason (herdrup #1121).
+func (d *Desk) ReviewTranscript(ctx context.Context, token, review, after, before, heldFrom string) (string, error) {
+	if review == "" {
+		return "", errors.New("no review")
+	}
+	return d.transcript(ctx, token, after, before, "", review, heldFrom, "")
+}
 
 // TopicTranscript is ChatTranscript for one of an omp agent's topics (herdr
 // #475 agent.transcript topic). A server without agent_transcript_topic
@@ -631,10 +650,10 @@ func (d *Desk) TopicTranscript(ctx context.Context, token, topic, after, before,
 	if topic == "" {
 		return "", errors.New("no topic")
 	}
-	return d.transcript(ctx, token, after, before, "", heldFrom, topic)
+	return d.transcript(ctx, token, after, before, "", "", heldFrom, topic)
 }
 
-func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, heldFrom, topic string) (string, error) {
+func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, review, heldFrom, topic string) (string, error) {
 	v, err := d.agentView(token)
 	if err != nil {
 		return "", err
@@ -652,6 +671,12 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, h
 	if subagent != "" {
 		p.Subagent = &subagent
 	}
+	if review != "" {
+		if ok, _ := v.client.Supports(ctx, herdrapi.CapabilityAgentTranscriptReview); !ok {
+			return "", errors.New(reviewUnsupported)
+		}
+		p.Review = &review
+	}
 	if topic != "" {
 		if ok, _ := v.client.Supports(ctx, herdrapi.CapabilityAgentTranscriptTopic); !ok {
 			return "", errors.New("This server can't show a topic's conversation.")
@@ -667,18 +692,31 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, h
 	}
 	// Handovers between the Inbox and its topics as `relay` entries (herdr #521), drawn as
 	// chatRelay.ts's "From Inbox" / "From topic <title>" rows. Only where herdr serves them: an
-	// older one keeps today's user/note shape. A subagent's page has no handovers.
-	if subagent == "" {
+	// older one keeps today's user/note shape. A subagent's or review's page has no handovers.
+	if subagent == "" && review == "" {
 		if ok, _ := v.client.Supports(ctx, herdrapi.CapabilityTranscriptRelayEntries); ok {
 			p.RelayEntries = new(true)
 		}
 	}
 	page, err := v.client.AgentTranscript(ctx, p)
-	if apiErr := (*bridge.APIError)(nil); topic != "" && errors.As(err, &apiErr) && apiErr.Code == "topic_not_found" {
-		return "", errors.New(topicGone)
+	if apiErr := (*bridge.APIError)(nil); errors.As(err, &apiErr) {
+		switch {
+		case topic != "" && apiErr.Code == "topic_not_found":
+			return "", errors.New(topicGone)
+		case review != "" && apiErr.Code == "review_not_found":
+			return "", errors.New(reviewGone)
+		case review != "" && apiErr.Code == "review_unavailable":
+			return "", errors.New(reviewUnavailable)
+		}
 	}
 	if err != nil {
 		return "", err
+	}
+	// A review's page carries its run id as session_id. A page with any other
+	// session_id came from a server that ignored `review` (e.g. a downgraded
+	// daemon) and is the agent's own conversation: never return it as the review's.
+	if review != "" && page.SessionID != review {
+		return "", errors.New(reviewUnsupported)
 	}
 	if _, err = d.agentView(token); err != nil {
 		return "", err

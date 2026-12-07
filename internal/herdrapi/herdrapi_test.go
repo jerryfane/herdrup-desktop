@@ -459,7 +459,7 @@ func TestCapabilitySupported(t *testing.T) {
 		CapabilityEventsV2, CapabilityPaneHistory, CapabilityAgentTranscript, CapabilityAgentAnswer,
 		CapabilityAgentAvatar, CapabilityAgentGroups, CapabilityGramUploadStream, CapabilityAPIBridgeMulti,
 		CapabilityServerUpdate, CapabilityAgentSessionTransfer, CapabilityAskForm, CapabilityTranscriptMaxBytes,
-		CapabilityAgentTopics, CapabilityAgentTranscriptTopic, CapabilityAgentTopicsSwitch, CapabilityAgentTopicsSwitchWhenIdle, CapabilityAgentTopicSuggestions,
+		CapabilityAgentTopics, CapabilityAgentTranscriptTopic, CapabilityAgentTranscriptReview, CapabilityAgentTopicsSwitch, CapabilityAgentTopicsSwitchWhenIdle, CapabilityAgentTopicSuggestions,
 		CapabilityTranscriptRelayEntries,
 		CapabilityGuestRelabel, CapabilityGuestRelabelRev, CapabilityPairAddKey, CapabilityPromptLog, CapabilityTranscriptOwnerOrigin,
 	}
