@@ -492,8 +492,7 @@ func (d *Desk) StartTerminal(token, streamID string) error {
 	// Start draining pane.stream immediately before opening pane.input.stream,
 	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
 	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
-	v.input = v.client.OpenPaneInputAsync(ctx, v.PaneID)
-	v.input.SetOnError(func(err error) {
+	v.input = v.client.OpenPaneInputAsync(ctx, v.PaneID, func(err error) {
 		if ctx.Err() != nil {
 			return
 		}

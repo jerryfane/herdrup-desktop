@@ -24,6 +24,7 @@ var (
 	paneInputAckTimeout  = defaultPaneInputAckTimeout
 	paneInputReopenDelay = defaultPaneInputReopenDelay
 	paneInputReopenMax   = defaultPaneInputReopenMax
+	errInputAckTimeout   = errors.New("input delivery unconfirmed: timed out waiting for acknowledgement")
 )
 
 func (c *Client) PaneSendText(ctx context.Context, pane, text string) error {
@@ -55,69 +56,62 @@ func (c *Client) PaneSize(ctx context.Context, p herdrapi.PaneSetPtySizeParams) 
 // pane.send_text (returning an explicit delivery-uncertain error instead); only
 // subsequent input with no open duplex session falls back to pane.send_text
 // while pane.input.stream reopens in the background with bounded backoff.
-// Negative ACKs and ACK timeouts surface via SetOnError without replaying.
-// Only Close permanently ends a PaneInput.
+// Negative ACKs and ACK timeouts surface via the onError callback passed at
+// construction without replaying. Only Close permanently ends a PaneInput.
 type PaneInput struct {
-	c          *Client
-	pane       string
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
-	ackTimeout time.Duration
+	c            *Client
+	pane         string
+	lifeCtx      context.Context
+	lifeCancel   context.CancelFunc
+	ackTimeout   time.Duration
+	onInputError func(error)
+	readyCh      chan struct{}
+	readyOnce    sync.Once
 
 	sendMu sync.Mutex
 
-	stateMu          sync.Mutex
-	session          *paneInputSession
-	closed           bool
-	reopening        bool
-	reopenBackoff    time.Duration
-	nextReopenAt     time.Time
-	reopenTimer      *time.Timer
-	onInputError     func(error)
-	lastErr          error
-	lastErrDelivered bool
+	stateMu       sync.Mutex
+	session       *paneInputSession
+	closed        bool
+	reopening     bool
+	reopenBackoff time.Duration
+	nextReopenAt  time.Time
+	reopenTimer   *time.Timer
 }
 
-func newPaneInput(ctx context.Context, c *Client, pane string) *PaneInput {
+func newPaneInput(ctx context.Context, c *Client, pane string, onError func(error)) *PaneInput {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	lifeCtx, lifeCancel := context.WithCancel(ctx)
 	return &PaneInput{
-		c:          c,
-		pane:       pane,
-		lifeCtx:    lifeCtx,
-		lifeCancel: lifeCancel,
-		ackTimeout: paneInputAckTimeout,
+		c:            c,
+		pane:         pane,
+		lifeCtx:      lifeCtx,
+		lifeCancel:   lifeCancel,
+		ackTimeout:   paneInputAckTimeout,
+		onInputError: onError,
+		readyCh:      make(chan struct{}),
 	}
 }
 
-// SetOnError registers a callback notified when the background ACK reader
-// receives a negative ACK or times out on unconfirmed frames.
-func (p *PaneInput) SetOnError(fn func(error)) {
-	p.stateMu.Lock()
-	p.onInputError = fn
-	var pending error
-	if fn != nil && p.lastErr != nil && !p.lastErrDelivered && !p.closed {
-		pending = p.lastErr
-		p.lastErrDelivered = true
+func firstOnError(fns []func(error)) func(error) {
+	for _, fn := range fns {
+		if fn != nil {
+			return fn
+		}
 	}
-	p.stateMu.Unlock()
-	if pending != nil {
-		fn(pending)
-	}
+	return nil
 }
 
-// LastError returns the most recent asynchronous input error observed by the
-// background ACK reader or stall watchdog.
-func (p *PaneInput) LastError() error {
-	p.stateMu.Lock()
-	defer p.stateMu.Unlock()
-	return p.lastErr
+// StreamReady returns a channel closed once the initial duplex input stream has
+// been installed.
+func (p *PaneInput) StreamReady() <-chan struct{} {
+	return p.readyCh
 }
 
-func (c *Client) OpenPaneInput(ctx context.Context, pane string) *PaneInput {
-	p := newPaneInput(ctx, c, pane)
+func (c *Client) OpenPaneInput(ctx context.Context, pane string, onError ...func(error)) *PaneInput {
+	p := newPaneInput(ctx, c, pane, firstOnError(onError))
 	p.tryOpenStream(p.lifeCtx)
 	return p
 }
@@ -126,9 +120,9 @@ func (c *Client) OpenPaneInput(ctx context.Context, pane string) *PaneInput {
 // pane.input.stream in the background so StartTerminal never blocks on it.
 // Keystrokes sent before the stream finishes opening fall back to
 // pane.send_text in strict order.
-func (c *Client) OpenPaneInputAsync(ctx context.Context, pane string) *PaneInput {
-	p := newPaneInput(ctx, c, pane)
-	p.startOpenAsync(false)
+func (c *Client) OpenPaneInputAsync(ctx context.Context, pane string, onError func(error)) *PaneInput {
+	p := newPaneInput(ctx, c, pane, onError)
+	p.openAsync()
 	return p
 }
 
@@ -166,17 +160,17 @@ func (p *PaneInput) scheduleReopenLocked() {
 	}
 	p.stopReopenTimerLocked()
 	p.reopenTimer = time.AfterFunc(delay, func() {
-		p.startOpenAsync(true)
+		p.openAsync()
 	})
 }
 
-func (p *PaneInput) startOpenAsync(respectBackoff bool) {
+func (p *PaneInput) openAsync() {
 	if !p.canOpenStream() {
 		return
 	}
 	now := time.Now()
 	p.stateMu.Lock()
-	if p.closed || p.session != nil || p.reopening || (respectBackoff && now.Before(p.nextReopenAt)) {
+	if p.closed || p.session != nil || p.reopening || now.Before(p.nextReopenAt) {
 		p.stateMu.Unlock()
 		return
 	}
@@ -258,13 +252,13 @@ func (p *PaneInput) installStream(d Duplex) bool {
 	p.session = s
 	p.stateMu.Unlock()
 	go s.readAcks()
+	p.readyOnce.Do(func() { close(p.readyCh) })
 	return true
 }
 
 func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
 	p.stateMu.Lock()
 	closed := p.closed
-	var cb func(error)
 	if p.session == s {
 		p.session = nil
 		if !closed {
@@ -272,18 +266,9 @@ func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
 			p.scheduleReopenLocked()
 		}
 	}
-	if !closed && err != nil {
-		p.lastErr = err
-		if p.onInputError != nil {
-			cb = p.onInputError
-			p.lastErrDelivered = true
-		} else {
-			p.lastErrDelivered = false
-		}
-	}
 	p.stateMu.Unlock()
-	if cb != nil {
-		cb(err)
+	if !closed && err != nil && p.onInputError != nil {
+		p.onInputError(err)
 	}
 }
 
@@ -294,10 +279,6 @@ func (p *PaneInput) onSessionAck(s *paneInputSession) {
 		p.nextReopenAt = time.Time{}
 	}
 	p.stateMu.Unlock()
-}
-
-func (p *PaneInput) maybeReopenAsync() {
-	p.startOpenAsync(true)
 }
 
 type inputDuplex struct {
@@ -313,14 +294,14 @@ type paneInputSession struct {
 	onBroken   func(*paneInputSession, error)
 	onAck      func(*paneInputSession)
 
-	mu         sync.Mutex
-	seq        uint64
-	lastSent   uint64
-	lastAcked  uint64
-	timer      *time.Timer
-	timerGen   uint64
-	closed     bool
-	brokenOnce sync.Once
+	mu        sync.Mutex
+	seq       uint64
+	lastSent  uint64
+	lastAcked uint64
+	timer     *time.Timer
+	timerGen  uint64
+	closed    bool
+	failed    bool
 }
 
 func newPaneInputSession(stream Duplex, ackTimeout time.Duration, onBroken func(*paneInputSession, error), onAck func(*paneInputSession)) *paneInputSession {
@@ -343,13 +324,18 @@ func (s *paneInputSession) armTimerLocked() {
 
 func (s *paneInputSession) onStall(gen uint64) {
 	s.mu.Lock()
-	if s.closed || s.timerGen != gen || s.lastAcked >= s.lastSent {
+	if s.closed || s.failed || s.timerGen != gen || s.lastAcked >= s.lastSent {
 		s.mu.Unlock()
 		return
 	}
-	s.timer = nil
+	onBroken, needClose := s.failLocked()
 	s.mu.Unlock()
-	s.fail(errors.New("input delivery unconfirmed: timed out waiting for acknowledgement"))
+	if onBroken != nil {
+		onBroken(s, errInputAckTimeout)
+	}
+	if needClose {
+		_ = s.stream.Close()
+	}
 }
 
 func (s *paneInputSession) write(ctx context.Context, part string) (attempted bool, err error) {
@@ -384,12 +370,17 @@ func (s *paneInputSession) readAcks() {
 		line, err := s.stream.Next()
 		if err != nil {
 			s.mu.Lock()
-			unconfirmed := !s.closed && s.lastAcked < s.lastSent
+			var failErr error
+			if !s.closed && s.lastAcked < s.lastSent {
+				failErr = fmt.Errorf("input delivery unconfirmed: %w", err)
+			}
+			onBroken, needClose := s.failLocked()
 			s.mu.Unlock()
-			if unconfirmed {
-				s.fail(fmt.Errorf("input delivery unconfirmed: %w", err))
-			} else {
-				s.fail(nil)
+			if onBroken != nil {
+				onBroken(s, failErr)
+			}
+			if needClose {
+				_ = s.stream.Close()
 			}
 			return
 		}
@@ -436,13 +427,31 @@ func (s *paneInputSession) readAcks() {
 	}
 }
 
+func (s *paneInputSession) failLocked() (onBroken func(*paneInputSession, error), needClose bool) {
+	if s.failed {
+		return nil, false
+	}
+	s.failed = true
+	needClose = !s.closed
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+		s.timerGen++
+	}
+	return s.onBroken, needClose
+}
+
 func (s *paneInputSession) fail(err error) {
-	s.close()
-	s.brokenOnce.Do(func() {
-		if s.onBroken != nil {
-			s.onBroken(s, err)
-		}
-	})
+	s.mu.Lock()
+	onBroken, needClose := s.failLocked()
+	s.mu.Unlock()
+	if onBroken != nil {
+		onBroken(s, err)
+	}
+	if needClose {
+		_ = s.stream.Close()
+	}
 }
 
 func (s *paneInputSession) close() {
@@ -545,7 +554,7 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 			return errors.New("input delivery uncertain; not resent: input stream closed")
 		}
 
-		p.maybeReopenAsync()
+		p.openAsync()
 		if p.c == nil {
 			return errors.New("terminal input stream unavailable")
 		}

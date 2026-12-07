@@ -9,9 +9,8 @@ import (
 )
 
 // readTerminalTextJS reads xterm's visible buffer via the canvas helper hook
-// (required when WebGL renders onto <canvas> instead of .xterm-rows DOM text),
-// falling back to .xterm-rows when DOM-rendered.
-const readTerminalTextJS = `(document.querySelector(".terminal-canvas")?.__terminalText?.() ?? document.querySelector(".xterm-rows")?.textContent ?? "")`
+// (required when WebGL renders onto <canvas> instead of DOM rows).
+const readTerminalTextJS = `(document.querySelector(".terminal-canvas")?.__terminalText?.() ?? "")`
 
 // Exercise the production xterm input/SSH/echo path in the native webview.
 // Events are programmatically dispatched; this is not a physical keyboard test.

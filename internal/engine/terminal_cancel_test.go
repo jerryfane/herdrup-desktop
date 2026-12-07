@@ -129,3 +129,84 @@ func TestOpenPaneInputCachesPingCapability(t *testing.T) {
 		t.Fatalf("OpenPaneInput issued %d ping calls across 3 opens, want 1 cached ping", tr.pings)
 	}
 }
+
+// Post-merge #982 F3: when the ACK stall watchdog closes a silent duplex stream
+// and Close() immediately wakes Next() with EOF, the EOF reader must NEVER win
+// the one-shot failure notification and swallow the stall timeout error.
+type stallEOFDuplex struct {
+	writes  atomic.Int32
+	reads   atomic.Int32
+	closed  chan struct{}
+	eofSent chan struct{}
+	once    sync.Once
+}
+
+func (d *stallEOFDuplex) WriteLine([]byte) error {
+	d.writes.Add(1)
+	return nil
+}
+func (d *stallEOFDuplex) CloseWrite() error { return nil }
+func (d *stallEOFDuplex) Next() ([]byte, error) {
+	if d.reads.Add(1) == 1 {
+		return []byte(`{"id":"desktop:input","result":{"type":"ok"}}`), nil
+	}
+	<-d.closed
+	close(d.eofSent)
+	return nil, io.EOF
+}
+func (d *stallEOFDuplex) Close() error {
+	d.once.Do(func() {
+		close(d.closed)
+		select {
+		case <-d.eofSent:
+		case <-time.After(500 * time.Millisecond):
+		}
+		// Give readAcks a moment after receiving EOF to race s.fail(nil).
+		time.Sleep(5 * time.Millisecond)
+	})
+	return nil
+}
+
+func TestTerminalInputStallIsNotSwallowedByCloseEOF(t *testing.T) {
+	prevTimeout := paneInputAckTimeout
+	paneInputAckTimeout = 20 * time.Millisecond
+	defer func() { paneInputAckTimeout = prevTimeout }()
+
+	stream := &stallEOFDuplex{
+		closed:  make(chan struct{}),
+		eofSent: make(chan struct{}),
+	}
+	gotErr := make(chan error, 1)
+	onErr := func(err error) {
+		select {
+		case gotErr <- err:
+		default:
+		}
+	}
+	client := New(&cancelTestTransport{duplex: stream})
+	var input *PaneInput
+	if opener, ok := any(client).(interface {
+		OpenPaneInput(context.Context, string, ...func(error)) *PaneInput
+	}); ok {
+		input = opener.OpenPaneInput(context.Background(), "w1:p1", onErr)
+	} else {
+		input = client.OpenPaneInput(context.Background(), "w1:p1")
+		if obs, ok := any(input).(interface{ SetOnError(func(error)) }); ok {
+			obs.SetOnError(onErr)
+		}
+	}
+	defer input.Close()
+
+	if err := input.Send(context.Background(), "cmd\r"); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+
+	select {
+	case err := <-gotErr:
+		if err == nil {
+			t.Fatal("onError received nil error, want ACK timeout")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ACK stall timeout error was swallowed by Close()/EOF race")
+	}
+}

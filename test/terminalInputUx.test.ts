@@ -528,3 +528,129 @@ test("F7: late StartTerminal resolution after early stream_stalled never drains 
  expect(inputCalls).toHaveLength(1);
  expect(inputCalls[0]!.args.slice(1)).toEqual([stream2, "hello"]);
 });
+
+// Post-merge #982 F1: second manual Refresh while a replacement stream is opening joins it instead of canceling it.
+test("review982 F1: second manual Refresh while replacement stream is opening joins it and delivers buffered input", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ expect(startedStreams).toHaveLength(1);
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ // First manual Refresh starts replacement stream2 (still opening).
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ const stream2 = startedStreams[1]!;
+
+ // Buffer keystrokes while stream2 is opening, then press manual Refresh a second time.
+ sendKeys(term, "hello");
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+
+ // Resolving stream2 must NOT trigger a 3rd StartTerminal or stop stream2; buffered input drains to stream2.
+ startResolvers.shift()!();
+ await settle();
+ expect(startedStreams).toEqual([startedStreams[0], stream2]);
+ const stoppedStreams = calls.filter(c => c.method === "Desk.StopTerminal").map(c => String(c.args[1]));
+ expect(stoppedStreams).not.toContain(stream2);
+ const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+ expect(inputCalls).toHaveLength(1);
+ expect(inputCalls[0]!.args.slice(1)).toEqual([stream2, "hello"]);
+});
+
+// Post-merge #982 F2: final EOF while replacement StartTerminal is pending stops buffering immediately.
+test("review982 F2: final EOF while replacement StartTerminal is pending stops buffering so keys never run on Refresh", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ // Start replacement stream2 via manual Refresh and leave StartTerminal(stream2) pending.
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ const stream2 = startedStreams[1]!;
+
+ // Final EOF (no reconnect) arrives for stream2 while StartTerminal(stream2) is still pending.
+ emit("terminal:changed", { token, streamID: stream2, error: "EOF" });
+ await settle();
+
+ // Keys typed after final EOF (still before StartTerminal(stream2) settles) must NOT buffer!
+ sendKeys(term, "dangerous-after-eof\r");
+ await settle();
+
+ // Let stale StartTerminal(stream2) resolve, then manually Refresh to stream3: nothing may execute.
+ startResolvers.shift()!();
+ await settle();
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(3);
+ startResolvers.shift()!();
+ await settle();
+
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+});
+
+// Post-merge #982 F4: IPC write success must never erase an async inputError refusal in the footer.
+test("review982 F4: async inputError survives a pending Desk.TerminalInput IPC resolution", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startedStreams: string[] = [];
+ let resolveInput!: () => void;
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return undefined;
+  },
+  "Desk.TerminalInput": () => new Promise<void>(r => { resolveInput = r; }),
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ expect(startedStreams).toHaveLength(1);
+
+ sendKeys(term, "ls\r");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+
+ // Async negative ACK arrives before the pending Desk.TerminalInput IPC promise settles.
+ emit("terminal:changed", {
+  token,
+  streamID: startedStreams[0],
+  inputError: "herdr: pane_not_found: pane gone",
+ });
+ await settle();
+ expect(statusText()).toContain("pane_not_found");
+
+ // IPC write resolves (only confirming the write left the client): must NOT erase the async refusal!
+ resolveInput();
+ await settle();
+ expect(statusText()).toContain("pane_not_found");
+});
