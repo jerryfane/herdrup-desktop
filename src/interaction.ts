@@ -552,7 +552,7 @@ class Detail {
  // Serializes ChatPrompt and Chat-mode inline Press Enter without blocking terminal keystrokes.
  promptQueue: Promise<void> = Promise.resolve();
  // Coalescing terminal typing queue (capped at 256 KiB UTF-8 per entry) + bounded pre-ready/reconnect buffer.
- private pendingTerminalQueue: { text: string; bytes: number; batches: number[]; afterReady: boolean }[] = [];
+ private pendingTerminalQueue: { text: string; bytes: number; batches: number[]; isPasteRetry: boolean }[] = [];
  private pendingTerminalBytes = 0;
  private terminalInputInFlight = false;
  private terminalState: TerminalStreamState = { kind: "closed" };
@@ -1068,16 +1068,19 @@ class Detail {
   this.pendingTerminalQueue = [];
   this.pendingTerminalBytes = 0;
  }
- private enqueuePendingTerminalInput(text: string, textBytes: number, afterReady: boolean, batch?: number) {
+ private enqueuePendingTerminalInput(text: string, textBytes: number, isPasteRetry: boolean, batch?: number) {
   const last = this.pendingTerminalQueue.at(-1);
-  if (last && last.afterReady === afterReady && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
+  if (last && last.isPasteRetry === isPasteRetry && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
    last.text += text;
    last.bytes += textBytes;
    if (batch !== undefined) last.batches.push(batch);
   } else {
-   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], afterReady });
+   this.pendingTerminalQueue.push({ text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], isPasteRetry });
   }
   this.pendingTerminalBytes += textBytes;
+ }
+ private static isPastePayload(text: string): boolean {
+  return text.startsWith("\x1b[200~") || (text.length > 1 && !text.startsWith("\x1b"));
  }
  private appendPreReadyInput(text: string) {
   const eventBytes = utf8Encoder.encode(text).length;
@@ -1096,7 +1099,7 @@ class Detail {
   }
   const textBytes = utf8Encoder.encode(text).length;
   const batch = this.prediction?.userBytes(text);
-  this.enqueuePendingTerminalInput(text, textBytes, true, batch);
+  this.enqueuePendingTerminalInput(text, textBytes, Detail.isPastePayload(text), batch);
   if (!this.terminalInputInFlight) void this.drainTerminalInput();
  }
  private async drainTerminalInput() {
@@ -1118,7 +1121,7 @@ class Detail {
      if (this.disposed || generation !== this.generation) return;
      for (const batch of batches) prediction?.acked(batch);
      if (
-      (this.terminalStatusKind === "warning" || (this.terminalStatusKind === "pasteRefused" && entry.afterReady)) &&
+      (this.terminalStatusKind === "warning" || (this.terminalStatusKind === "pasteRefused" && entry.isPasteRetry)) &&
       this.terminalStatusSeq === statusSeqBeforeWrite &&
       streamID === this.terminalID
      ) {

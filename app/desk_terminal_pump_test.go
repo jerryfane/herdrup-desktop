@@ -393,6 +393,7 @@ func TestStartTerminalCanceledOpenCannotDisownSameIDReplacement(t *testing.T) {
 type blockingOpenStreamTransport struct {
 	entered chan struct{}
 	release chan struct{}
+	retErr  error
 }
 
 func (b *blockingOpenStreamTransport) Call(context.Context, string, any, any) error {
@@ -405,6 +406,9 @@ func (b *blockingOpenStreamTransport) OpenStream(context.Context, string, any) (
 	default:
 	}
 	<-b.release
+	if b.retErr != nil {
+		return nil, b.retErr
+	}
 	return nil, context.Canceled
 }
 
@@ -451,5 +455,50 @@ func TestJoinedStartTerminalReturnsPromptlyWhenStopped(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("joined StartTerminal stayed blocked after StopTerminal cancelled opening")
+	}
+}
+
+// Post-merge #991 F2 (#992): when a StartTerminal open fails with a transport refusal (no StopTerminal),
+// a joined duplicate StartTerminal must receive that real refusal error rather than context.Canceled.
+func TestJoinedStartTerminalReceivesRealTransportRefusalError(t *testing.T) {
+	wantErr := context.DeadlineExceeded // distinct sentinel error != context.Canceled
+	tr := &blockingOpenStreamTransport{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		retErr:  wantErr,
+	}
+
+	d, _ := federatedDesk(t, nil)
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	v.client = engine.New(tr)
+	v.mu.Unlock()
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- d.StartTerminal("view", "err-id") }()
+	select {
+	case <-tr.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first StartTerminal never reached OpenStream")
+	}
+
+	joinedDone := make(chan error, 1)
+	go func() { joinedDone <- d.StartTerminal("view", "err-id") }()
+	time.Sleep(25 * time.Millisecond)
+
+	// Release transport with the real refusal error (NO StopTerminal call).
+	close(tr.release)
+	if got := <-firstDone; got != wantErr {
+		t.Fatalf("first StartTerminal err = %v, want %v", got, wantErr)
+	}
+	if got := <-joinedDone; got != wantErr {
+		t.Fatalf("joined StartTerminal err = %v, want %v", got, wantErr)
 	}
 }

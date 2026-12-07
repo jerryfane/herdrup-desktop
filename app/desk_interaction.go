@@ -95,9 +95,9 @@ func topicSessions(sessions []herdrapi.AgentTopicSession) []TopicSession {
 }
 
 type terminalOpening struct {
-	ctx  context.Context
-	done chan struct{}
-	err  error
+	stopped chan struct{}
+	done    chan struct{}
+	err     error
 }
 
 type interaction struct {
@@ -483,12 +483,15 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	}
 	if v.terminalOpen != nil && v.terminalID == streamID {
 		open := v.terminalOpen
+		viewCtx := v.ctx
 		v.mu.Unlock()
 		select {
 		case <-open.done:
 			return open.err
-		case <-open.ctx.Done():
-			return open.ctx.Err()
+		case <-open.stopped:
+			return context.Canceled
+		case <-viewCtx.Done():
+			return viewCtx.Err()
 		}
 	}
 	if v.terminalID != "" || v.stream != nil {
@@ -500,7 +503,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		return errors.New("another terminal surface is already open")
 	}
 	ctx, cancel := context.WithCancel(v.ctx)
-	open := &terminalOpening{ctx: ctx, done: make(chan struct{})}
+	open := &terminalOpening{stopped: make(chan struct{}), done: make(chan struct{})}
 	v.terminalOpen = open
 	v.terminalID = streamID
 	v.terminalCancel = cancel
@@ -577,7 +580,10 @@ func (d *Desk) StopTerminal(token, streamID string) {
 		v.terminalCancel()
 		v.terminalCancel = nil
 	}
-	v.terminalOpen = nil
+	if v.terminalOpen != nil {
+		close(v.terminalOpen.stopped)
+		v.terminalOpen = nil
+	}
 	v.stream = nil
 	v.terminalID, v.terminalCtx = "", nil
 	if v.input != nil {

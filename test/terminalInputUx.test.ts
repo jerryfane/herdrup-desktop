@@ -987,3 +987,56 @@ test("review988 F2: deliberate paste retry after reconnect clears paste-refused 
  await settle();
  expect(statusText()).not.toContain("Paste too large while reconnecting");
 });
+
+// Post-merge #991 F1: an ordinary key (e.g. Left Arrow or single char) typed after reconnect
+// must NOT clear the paste-refused warning; only an actual paste retry clears it.
+test("review991 F1: ordinary post-ready key does not clear paste-refused warning", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.StartTerminal")!.args[0]);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+
+ // Oversized paste refused while reconnecting.
+ sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Replacement connects.
+ startResolvers.shift()!();
+ await settle();
+
+ // Pressing Left Arrow or a single character must NOT erase the paste-refused warning!
+ sendKeys(term, "\x1b[D");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ sendKeys(term, "a");
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+});
