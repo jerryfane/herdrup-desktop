@@ -807,3 +807,94 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
  await settle();
  expect(statusText()).toContain("Paste too large while reconnecting");
 });
+
+// Post-merge #986 F1: returning to Terminal from Chat consumes needsInitialTerminalFocus so a later
+// Refresh never steals focus back into xterm (e.g. from Find).
+test("review986 F1: returning from Chat consumes initial focus so later Refresh does not steal focus", async () => {
+ const startResolvers: (() => void)[] = [];
+ answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: "p1", name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ const modeButtons = doc.body.all().filter(n => n.tagName === "button");
+ const chatBtn = modeButtons.find(b => b.textContent === "Chat")!;
+ const termBtn = modeButtons.find(b => b.textContent === "Terminal")!;
+
+ // Open Terminal on a slow link (StartTerminal ACK pending).
+ termBtn.click();
+ await settle();
+ const term = mountedTerms[0]!;
+ expect(startResolvers).toHaveLength(1);
+ expect(doc.activeElement).not.toBe(term.textarea);
+
+ // Switch to Chat before initial ACK lands.
+ chatBtn.click();
+ await settle();
+
+ // Initial ACK lands while in Chat (does not focus terminal).
+ startResolvers.shift()!();
+ await settle();
+ expect(doc.activeElement).not.toBe(term.textarea);
+
+ // Return to Terminal: focuses xterm and consumes initial focus obligation.
+ termBtn.click();
+ await settle();
+ expect(doc.activeElement).toBe(term.textarea);
+
+ // Move focus elsewhere (e.g. Find input); manual Refresh must NOT steal focus back into xterm.
+ const other = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ doc.activeElement = other;
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startResolvers).toHaveLength(1);
+ startResolvers.shift()!();
+ await settle();
+ expect(doc.activeElement).toBe(other);
+});
+
+// Post-merge #986 F2: a buffered keystroke typed before a refused paste during reconnect must not
+// erase the paste-refused warning when that buffered keystroke drains and succeeds.
+test("review986 F2: draining buffered keystroke after reconnect does not clear paste-refused warning", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startResolvers: (() => void)[] = [];
+ const inputResolvers: (() => void)[] = [];
+ const startedStreams: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
+   startedStreams.push(String(streamID));
+   return new Promise<void>(r => { startResolvers.push(r); });
+  },
+  "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
+ });
+
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const token = String(calls.find(c => c.method === "Desk.StartTerminal")!.args[0]);
+ const stream1 = startedStreams[0]!;
+ startResolvers.shift()!();
+ await opened;
+ await settle();
+
+ // Stream stalls -> reconnect begins.
+ emit("terminal:changed", { token, streamID: stream1, error: "herdr: stream_stalled: slow", reconnect: true });
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+
+ // Type 'a' (buffered), then paste 5000 bytes (refused with warning).
+ sendKeys(term, "a");
+ sendKeys(term, "\x1b[200~" + "x".repeat(5000) + "\x1b[201~");
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+
+ // Replacement connects and drains 'a'; 'a' succeeding must NOT clear the paste refusal!
+ startResolvers.shift()!();
+ await settle();
+ expect(inputResolvers).toHaveLength(1);
+ inputResolvers.shift()!();
+ await settle();
+ expect(statusText()).toContain("Paste too large while reconnecting");
+});
