@@ -48,6 +48,29 @@ export function askFormState(form: AskForm): AskFormState {
  return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null, stepDir: 0, pickedMark: null };
 }
 
+export const ASK_FOCUS_ATTR = "data-ask-focus";
+
+/** Shared `data-ask-focus` keys used across HTML-form and legacy ask cards in Chat and Question sheet. */
+export const ASK_FOCUS = {
+ submit: "submit",
+ retry: "retry",
+ terminal: "terminal",
+ dismiss: "dismiss",
+ back: "back",
+ next: "next",
+ open: "open",
+ contextSummary: "context-summary",
+ formInput: "form-input",
+ formOtherToggle: "form-other-toggle",
+ formOtherRemove: "form-other-remove",
+ review: (index: number) => `review:${index}`,
+ formOption: (index: number) => `form-option:${index}`,
+ legacyOption: (index: number) => `legacy-option:${index}`,
+} as const;
+
+export type AskSurface = "chat" | "sheet";
+export type AskRecoveryKind = "submit" | "dismiss";
+
 /** Focus captured from an ask card's container BEFORE its DOM is replaced. */
 export type AskCardFocus =
  | { kind: "control"; key: string }
@@ -55,13 +78,141 @@ export type AskCardFocus =
  | { kind: "lost" }
  | { kind: "outside" };
 
-/** Pending focus recovery for an ask submission or dismiss that disabled its triggering button. */
-export interface AskPendingFocus {
- askID: string;
- surface: "chat" | "sheet";
- kind: "submit" | "dismiss";
- /** The `data-ask-focus` key of the control that initiated the action (e.g. "submit", "retry", "legacy-option:0", "dismiss"). */
- trigger: string;
+export interface AskRecoveryEntry {
+ readonly askID: string;
+ readonly surface: AskSurface;
+ readonly kind: AskRecoveryKind;
+ readonly trigger: string;
+ armed: boolean;
+}
+
+function askFocusKeyOf(node: HTMLElement | null, stopAt: HTMLElement | null = document.body): string | null {
+ for (let cur: HTMLElement | null = node; cur && cur !== stopAt; cur = cur.parentElement) {
+  const key = cur.getAttribute(ASK_FOCUS_ATTR);
+  if (key) return key;
+ }
+ return null;
+}
+
+function findFocusableAskControl(container: HTMLElement, key: string): HTMLElement | null {
+ const target = container.querySelector<HTMLElement>(`[${ASK_FOCUS_ATTR}="${key}"]`);
+ if (!target || !target.isConnected) return null;
+ if ("disabled" in target && (target as HTMLButtonElement).disabled) return null;
+ return target;
+}
+
+/** Resolves the single refusal focus target for an ask card container (`submit`/`retry` when
+ *  retryable, else `terminal` on terminal-only refusals; `dismiss` for dismiss refusals). */
+export function resolveRefusalFocusTarget(container: HTMLElement, kind: AskRecoveryKind = "submit"): HTMLElement | null {
+ const keys = kind === "dismiss"
+  ? [ASK_FOCUS.dismiss]
+  : [ASK_FOCUS.submit, ASK_FOCUS.retry, ASK_FOCUS.terminal];
+ for (const key of keys) {
+  const target = findFocusableAskControl(container, key);
+  if (target) return target;
+ }
+ return null;
+}
+
+/** Fail-safe focus recovery tracker for in-flight ask submit/dismiss actions across both Chat and
+ *  the Question sheet. Arms ONLY when `document.activeElement` is the triggering control at submit
+ *  start, and immediately disarms and detaches its capture listeners on ANY subsequent pointerdown,
+ *  keydown, or non-programmatic focusin while the request is in flight. */
+export class AskRecoveryFocus {
+ private entry: AskRecoveryEntry | null = null;
+ private triggerEl: HTMLElement | null = null;
+ private listening = false;
+ private restoring = false;
+
+ private readonly onActivity = () => { this.disarm(); };
+ private readonly onFocusIn = (event: Event) => {
+  if (this.restoring) return;
+  if (event.target === this.triggerEl) return;
+  this.disarm();
+ };
+
+ get current(): Readonly<AskRecoveryEntry> | null { return this.entry; }
+
+ /** Arms recovery ONLY if `document.activeElement` is the triggering control on `surface`. */
+ arm(options: {
+  askID: string;
+  surface: AskSurface;
+  kind: AskRecoveryKind;
+  trigger: string;
+  container?: HTMLElement | null;
+ }): boolean {
+  this.clear();
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !active.isConnected) return false;
+  if (options.container && !options.container.contains(active)) return false;
+  const inDialog = !!active.closest?.("dialog");
+  if ((options.surface === "sheet") !== inDialog) return false;
+  if (askFocusKeyOf(active, options.container ?? document.body) !== options.trigger) return false;
+  this.entry = {
+   askID: options.askID,
+   surface: options.surface,
+   kind: options.kind,
+   trigger: options.trigger,
+   armed: true,
+  };
+  this.triggerEl = active;
+  this.attach();
+  return true;
+ }
+
+ /** Disarms recovery and detaches all document listeners immediately. */
+ disarm() {
+  if (this.entry) this.entry.armed = false;
+  this.triggerEl = null;
+  this.detach();
+ }
+
+ /** Clears recovery state and detaches all document listeners. */
+ clear() {
+  this.entry = null;
+  this.triggerEl = null;
+  this.detach();
+ }
+
+ clearAsk(askID: string) {
+  if (this.entry?.askID === askID) this.clear();
+ }
+
+ retainAsk(askID: string | null) {
+  if (this.entry && this.entry.askID !== askID) this.clear();
+ }
+
+ clearSurface(surface: AskSurface) {
+  if (this.entry?.surface === surface) this.clear();
+ }
+
+ isArmedFor(askID: string, surface: AskSurface): boolean {
+  return this.entry !== null
+   && this.entry.armed
+   && this.entry.askID === askID
+   && this.entry.surface === surface;
+ }
+
+ runProgrammaticFocus(fn: () => void) {
+  this.restoring = true;
+  try { fn(); } finally { this.restoring = false; }
+ }
+
+ private attach() {
+  if (this.listening || typeof document === "undefined") return;
+  this.listening = true;
+  document.addEventListener("pointerdown", this.onActivity, { capture: true });
+  document.addEventListener("keydown", this.onActivity, { capture: true });
+  document.addEventListener("focusin", this.onFocusIn, { capture: true });
+ }
+
+ private detach() {
+  if (!this.listening || typeof document === "undefined") return;
+  this.listening = false;
+  document.removeEventListener("pointerdown", this.onActivity, { capture: true });
+  document.removeEventListener("keydown", this.onActivity, { capture: true });
+  document.removeEventListener("focusin", this.onFocusIn, { capture: true });
+ }
 }
 
 /** Captures keyboard focus inside an ask card's container BEFORE DOM replacement detaches it. */
@@ -72,75 +223,69 @@ export function captureAskCardFocus(container: HTMLElement | null): AskCardFocus
   return { kind: "lost" };
  }
  if (container && container.contains(active)) {
-  for (let node: HTMLElement | null = active; node && node !== container; node = node.parentElement) {
-   const key = node.getAttribute("data-ask-focus");
-   if (key) return { kind: "control", key };
-  }
+  const key = askFocusKeyOf(active, container);
+  if (key) return { kind: "control", key };
   return { kind: "other-inside" };
  }
  return { kind: "outside" };
 }
 
-function focusAskControl(container: HTMLElement, key: string): boolean {
- const target = container.querySelector<HTMLElement>(`[data-ask-focus="${key}"]`);
- if (!target || !target.isConnected) return false;
- if ("disabled" in target && (target as HTMLButtonElement).disabled) return false;
- target.focus();
- return true;
-}
-
-/** Restores focus on a freshly mounted ask card container using the pre-redraw focus snapshot.
- *  Returns whether any matching `pending` recovery intent should be cleared (`true`) or kept
- *  armed while a request is still in flight (`false`). */
+/** Restores focus on a freshly mounted ask card container using the pre-redraw focus snapshot and
+ *  fail-safe `AskRecoveryFocus` tracker. Moves focus to Retry / Answer in Terminal / Dismiss ONLY
+ *  when `recovery` is still strictly armed (zero intervening user pointer/key/focus activity). */
 export function restoreAskCardFocus(
  container: HTMLElement,
  captured: AskCardFocus,
  options: {
   askID: string;
-  surface: "chat" | "sheet";
+  surface: AskSurface;
   sending: boolean;
   hasProblem: boolean;
-  pending: AskPendingFocus | null;
+  recovery: AskRecoveryFocus;
   skipControlRestore?: boolean;
  },
-): boolean {
- const matchesPending = options.pending !== null
-  && options.pending.askID === options.askID
-  && options.pending.surface === options.surface;
+): void {
+ const { askID, surface, sending, hasProblem, recovery, skipControlRestore } = options;
+ const armed = recovery.isArmedFor(askID, surface);
+ const entry = armed ? recovery.current! : null;
 
- if (captured.kind === "outside") return matchesPending;
+ if (captured.kind === "outside" || captured.kind === "other-inside") {
+  if (armed) recovery.clear();
+  return;
+ }
 
  if (captured.kind === "control") {
-  const isPendingTrigger = matchesPending && captured.key === options.pending!.trigger;
-  if (!isPendingTrigger) {
-   if (!options.skipControlRestore) focusAskControl(container, captured.key);
-   return matchesPending;
-  }
-  if (options.sending) return false;
-  if (options.hasProblem) {
-   if (options.pending!.kind === "submit") {
-    focusAskControl(container, "submit") || focusAskControl(container, "retry") || focusAskControl(container, "terminal");
-   } else {
-    focusAskControl(container, "dismiss");
+  const isArmedTrigger = entry !== null && captured.key === entry.trigger;
+  if (!isArmedTrigger) {
+   if (armed) recovery.clear();
+   if (!skipControlRestore) {
+    const target = findFocusableAskControl(container, captured.key);
+    if (target && document.activeElement !== target) {
+     recovery.runProgrammaticFocus(() => target.focus());
+    }
    }
-   return true;
+   return;
   }
-  if (!options.skipControlRestore) focusAskControl(container, captured.key);
-  return true;
+  if (sending) return;
+  const kind = entry.kind;
+  recovery.clear();
+  if (hasProblem) {
+   resolveRefusalFocusTarget(container, kind)?.focus();
+  } else if (!skipControlRestore) {
+   const target = findFocusableAskControl(container, captured.key);
+   if (target && document.activeElement !== target) target.focus();
+  }
+  return;
  }
 
- if (captured.kind === "other-inside") return matchesPending;
-
- if (!matchesPending) return false;
- if (options.sending) return false;
- if (options.hasProblem) {
-  if (options.pending!.kind === "submit") {
-   focusAskControl(container, "submit") || focusAskControl(container, "retry") || focusAskControl(container, "terminal");
-  } else {
-   focusAskControl(container, "dismiss");
-  }
+ // captured.kind === "lost" (activeElement is null, BODY, DIALOG, or detached).
+ // Fail safe: if disarmed (e.g., user clicked title/empty space or pressed a key), leave focus alone.
+ if (!entry || sending) return;
+ const kind = entry.kind;
+ recovery.clear();
+ if (hasProblem) {
+  resolveRefusalFocusTarget(container, kind)?.focus();
  }
- return true;
 }
 
 /** Animates an AskForm card after a step transition: height smoothly adjusts via `animateHeight`,
@@ -199,7 +344,7 @@ function dismissLink(input: AskFormCardInput): HTMLButtonElement[] {
  if (!input.dismiss) return [];
  const link = button("ask-form-link ask-form-dismiss button-plain", input.dismiss, "Dismiss");
  link.disabled = input.sending;
- link.setAttribute("data-ask-focus", "dismiss");
+ link.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.dismiss);
  return [link];
 }
 
@@ -250,7 +395,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   form.fields.forEach((field, index) => {
    const draft = draftOf(field);
    const row = button("ask-form-review-row", () => go(index, true));
-   row.setAttribute("data-ask-focus", `review:${index}`);
+   row.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.review(index));
    const text = el("span", "ask-form-review-text");
    const answer = fieldAnswer(field, draft);
    text.append(el("span", "ask-form-review-question", fieldQuestion(field)), el("span", answer ? "ask-form-review-answer" : "ask-form-review-answer none", answer || "No answer"));
@@ -267,7 +412,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   const offerTerminal = !!input.problem?.offersTerminal;
   if (terminalOnly) {
    const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
-   terminal.setAttribute("data-ask-focus", "terminal");
+   terminal.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.terminal);
    nodes.push(terminal);
   } else {
    const label = input.sending ? "Sending…" : input.problem?.retryable ? "Retry" : "Submit";
@@ -276,7 +421,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
     if (bad >= 0) { go(bad, true); state.shownProblem = form.fields[bad]!.name; input.changed(); return; }
     input.submit(formValues(form, state.draft));
    }, label);
-   submit.setAttribute("data-ask-focus", "submit");
+   submit.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.submit);
    submit.disabled = input.sending;
    if (input.sending) {
     submit.setAttribute("aria-busy", "true");
@@ -285,7 +430,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    if (offerTerminal) {
     const actions = el("div", "chat-question-actions");
     const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
-    terminal.setAttribute("data-ask-focus", "terminal");
+    terminal.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.terminal);
     actions.append(submit, terminal);
     nodes.push(actions);
    } else {
@@ -294,7 +439,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   }
   const foot = el("div", "ask-form-foot");
   const back = button("ask-form-link button-plain", () => go(count - 1, false));
-  back.setAttribute("data-ask-focus", "back");
+  back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
   back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
   back.disabled = input.sending;
   foot.append(back, ...dismissLink(input), el("span", "ask-form-hint", "Click an answer to change it"));
@@ -371,7 +516,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
     const row = el("div", "ask-form-option readonly"); row.append(text); options.append(row); return;
    }
    const row = button("ask-form-option", () => {});
-   row.setAttribute("data-ask-focus", `form-option:${optionIndex}`);
+   row.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOption(optionIndex));
    row.disabled = option.disabled === true || input.sending;
    row.append(text);
    item(row, option.value, chosen, () => pickOption(option.value));
@@ -381,7 +526,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    if (readOnly) options.append(el("div", "ask-form-option readonly ghost", "Other…"));
    else if (draft.other === null) {
     const row = button("ask-form-option ghost", () => {});
-    row.setAttribute("data-ask-focus", "form-other-toggle");
+    row.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOtherToggle);
     row.disabled = input.sending;
     row.append(el("span", "ask-form-option-text", "Other…"));
     item(row, "", false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); });
@@ -389,10 +534,10 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    } else {
     const other = el("label", "ask-form-other");
     const caption = field.multi ? button("ask-form-other-caption", () => { set(chooseOther(field, draftOf(field))); state.version++; input.changed(); }, "Other") : el("span", "ask-form-other-caption", "Other");
-    if (field.multi) { caption.setAttribute("aria-label", "Remove Other"); caption.setAttribute("data-ask-focus", "form-other-remove"); }
+    if (field.multi) { caption.setAttribute("aria-label", "Remove Other"); caption.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOtherRemove); }
     // One line: herdr types it into omp's Other field, which takes no new lines.
     const box = el("input", "ask-form-input text-input");
-    box.setAttribute("data-ask-focus", "form-input");
+    box.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formInput);
     box.type = "text"; box.value = draft.other; box.placeholder = "Type your answer";
     box.disabled = input.sending;
     box.oninput = () => set({ ...draftOf(field), other: box.value });
@@ -417,7 +562,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  } else {
   const multiline = field.input_type === "textarea";
   const box = multiline ? el("textarea", "ask-form-input text-input") : el("input", "ask-form-input text-input");
-  box.setAttribute("data-ask-focus", "form-input");
+  box.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formInput);
   if (box instanceof HTMLInputElement) {
    // A range is a number box: omp reads it as a number with only the bounds it declares, and a
    // native slider would add the browser's 0–100 and clamp the recommendation (issue #182).
@@ -438,11 +583,11 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   if (count > 1) {
    const foot = el("div", "ask-form-foot");
    const back = button("ask-form-link button-plain", () => go(step - 1, false));
-   back.setAttribute("data-ask-focus", "back");
+   back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
    back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
    back.disabled = step === 0;
    const forward = button("ask-form-link button-plain", () => go(step + 1, false));
-   forward.setAttribute("data-ask-focus", "next");
+   forward.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.next);
    forward.append(el("span", "", "Next"), symbolNow("chevron.right", 10, "bold"));
    forward.disabled = step === count - 1;
    foot.append(back, ...dismissLink(input), forward);
@@ -461,13 +606,13 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  if (input.problem) nodes.push(problemNode(input.problem.message));
  const foot = el("div", "ask-form-foot");
  const back = button("ask-form-link", () => go(step - 1, false));
- back.setAttribute("data-ask-focus", "back");
+ back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
  back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
  back.disabled = step === 0 || input.sending;
  // Nothing moves on when picked: every field confirms with Next (Review on the last, Done back
  // to the review).
  const forward = button("ask-form-next", next, state.fromReview ? "Done" : step === count - 1 ? "Review" : "Next");
- forward.setAttribute("data-ask-focus", "next");
+ forward.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.next);
  forward.disabled = input.sending;
  foot.append(back, ...dismissLink(input), forward);
  nodes.push(foot);
@@ -537,7 +682,7 @@ function readOnlyFooter(input: AskFormCardInput): HTMLElement[] {
  const problem = input.problem ? [problemNode(input.problem.message)] : [];
  if (input.waiting === null) {
   const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
-  terminal.setAttribute("data-ask-focus", "terminal");
+  terminal.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.terminal);
   return [...problem, terminal];
  }
  const line = el("p", "chat-question-waiting");

@@ -26,7 +26,7 @@ import { canAnswer, chooser, guestQuestion, opensCiChecks, opensReviews, promptB
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
-import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState, type AskPendingFocus } from "./askFormCard";
+import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
@@ -633,8 +633,8 @@ class Detail {
  outgoingCount = 0;
  answering = false;
  answerProblem: AnswerProblem | null = null;
- /** Pending focus recovery for an ask submit/dismiss while its triggering control is disabled. */
- askPendingFocus: AskPendingFocus | null = null;
+ /** Fail-safe focus recovery for an ask submit/dismiss while its triggering control is disabled. */
+ askRecovery = new AskRecoveryFocus();
  /** Legacy single-select ask currently resending via Retry, so Retry stays visible in busy state. */
  legacyRetrying: { askID: string; option: string; offersTerminal: boolean } | null = null;
  localAnswers = new Map<string, string[]>();
@@ -2089,6 +2089,7 @@ class Detail {
   closeWriter(); this.generation++; this.promptSeek.cancel();
   clearInterval(this.statusTimer);
   this.dismissChatSheets();
+  this.askRecovery.clear();
   this.editor?.dispose(); this.editor = null;
   this.stopFileDrop?.(); this.stopFileDrop = null;
   this.stopClipboardPaste?.(); this.stopClipboardPaste = null;
@@ -2807,7 +2808,7 @@ async switchMode(choice: PageChoice) {
   this.chatPlace = null;
   this.chatLandedPoll = 0;
   this.chatResetLanded = null;
-  this.answerProblem = null; this.askPendingFocus = null; this.legacyRetrying = null; this.localAnswers.clear(); this.localDismissed.clear();
+  this.answerProblem = null; this.askRecovery.clear(); this.legacyRetrying = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
   const actions = el("div", "composer-actions");
@@ -3053,7 +3054,7 @@ async switchMode(choice: PageChoice) {
     const pending = this.chat?.pending_ask?.id;
     const kept = pending !== undefined && this.chat?.session_id === page.session_id && page.pending_ask?.id === pending ? pending : null;
     if (this.answerProblem?.askID !== kept) this.answerProblem = null;
-    if (this.askPendingFocus?.askID !== kept) this.askPendingFocus = null;
+    this.askRecovery.retainAsk(kept);
     if (this.legacyRetrying?.askID !== kept) this.legacyRetrying = null;
     for (const drafts of [this.localAnswers, this.formStates, this.localFormAnswers, this.localDismissed]) for (const id of drafts.keys()) if (id !== kept) drafts.delete(id);
     this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear();
@@ -3504,16 +3505,14 @@ async switchMode(choice: PageChoice) {
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
   for (const restore of askRestores) {
-   if (restoreAskCardFocus(restore.node, restore.captured, {
+   restoreAskCardFocus(restore.node, restore.captured, {
     askID: restore.askID,
     surface: "chat",
     sending: this.answering,
     hasProblem: this.answerProblem?.askID === restore.askID,
-    pending: this.askPendingFocus,
+    recovery: this.askRecovery,
     skipControlRestore: restore.skipControlRestore,
-   })) {
-    this.askPendingFocus = null;
-   }
+   });
   }
   if (fromSkeleton && motionMode() !== "still") {
    this.transcript.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
@@ -4356,7 +4355,7 @@ async switchMode(choice: PageChoice) {
   if (showLink) {
    const open = button("Open question", () => this.openQuestion(entry.id));
    open.className = "chat-question-open button-plain button-compact";
-   open.setAttribute("data-ask-focus", "open");
+   open.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.open);
    row.append(open);
   }
   // A guest answers as the owner does unless the host keeps answers for the owner (ChatAskCard,
@@ -4387,9 +4386,10 @@ async switchMode(choice: PageChoice) {
   question?.options.forEach((option, index) => {
    let choice: HTMLElement;
    if (canSelect) {
-    const b = button("", () => { void this.answer(active.id, option, surface, `legacy-option:${index}`); });
+    const focusKey = ASK_FOCUS.legacyOption(index);
+    const b = button("", () => { void this.answer(active.id, option, surface, focusKey); });
     b.disabled = this.answering;
-    b.setAttribute("data-ask-focus", `legacy-option:${index}`);
+    b.setAttribute(ASK_FOCUS_ATTR, focusKey);
     choice = b;
    } else {
     choice = el("div");
@@ -4416,9 +4416,9 @@ async switchMode(choice: PageChoice) {
    }
    const offerTerminal = retrying ? retrying.offersTerminal : problem ? problem.offersTerminal : !answerable;
    const makeRetry = (option: string) => {
-    const retry = button(this.answering ? "Sending…" : "Retry", () => { void this.answer(active.id, option, surface, "retry", { offersTerminal: offerTerminal }); });
+    const retry = button(this.answering ? "Sending…" : "Retry", () => { void this.answer(active.id, option, surface, ASK_FOCUS.retry, { offersTerminal: offerTerminal }); });
     retry.className = "chat-question-retry";
-    retry.setAttribute("data-ask-focus", "retry");
+    retry.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.retry);
     retry.disabled = this.answering;
     if (this.answering) { retry.setAttribute("aria-busy", "true"); retry.prepend(spinner()); }
     return retry;
@@ -4426,7 +4426,7 @@ async switchMode(choice: PageChoice) {
    const makeTerminal = () => {
     const terminal = button("Answer in Terminal", () => { void this.chooseMode("terminal"); });
     terminal.className = "chat-question-terminal";
-    terminal.setAttribute("data-ask-focus", "terminal");
+    terminal.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.terminal);
     return terminal;
    };
    if (retryOption !== null && offerTerminal) {
@@ -4444,7 +4444,7 @@ async switchMode(choice: PageChoice) {
   if (active.dismissable === true) {
    const dismiss = button("Dismiss", () => { void this.dismissAsk(active.id, surface); });
    dismiss.className = "chat-question-dismiss button-plain";
-   dismiss.setAttribute("data-ask-focus", "dismiss");
+   dismiss.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.dismiss);
    dismiss.disabled = this.answering;
    card.append(dismiss);
   }
@@ -4482,7 +4482,7 @@ async switchMode(choice: PageChoice) {
    sending: this.answering,
    problem,
    surface,
-   changed: () => { if (this.askPendingFocus?.askID === entry.id) this.askPendingFocus = null; this.drawChat(false); },
+   changed: () => { this.askRecovery.clearAsk(entry.id); this.drawChat(false); },
    submit: values => { void this.answerForm(entry.id, values, () => draftAnswers(form, state.draft), surface); },
    terminal: () => { void this.chooseMode("terminal"); },
    // AskFormStepper.dismissLink (herdrup #781): herdr's dismissable, where this viewer answers.
@@ -4498,6 +4498,9 @@ async switchMode(choice: PageChoice) {
   this.questionSheet = dialog;
   const session = this.chat?.session_id;
   let signature = "";
+  let questionNode: HTMLElement | null = null;
+  let contextNode: HTMLDetailsElement | null = null;
+  let contextText: string | null = null;
   const refresh = () => {
    const pending = this.chat?.pending_ask;
    const index = this.entries.findIndex(entry => entry.kind === "ask" && entry.id === id);
@@ -4509,45 +4512,68 @@ async switchMode(choice: PageChoice) {
    }
    const next = JSON.stringify([entry, prompt, ...this.questionKey(id)]);
    if (next === signature) return; signature = next;
-   const expanded = content.querySelector("details")?.open ?? false;
    const state = this.formStates.get(id);
-   const prevCard = content.querySelector<HTMLElement>(".ask-form");
+   const prevCard = questionNode?.querySelector<HTMLElement>(".ask-form") ?? null;
    const prevHeight = state?.stepDir && prevCard ? prevCard.getBoundingClientRect().height : null;
    const capturedFocus = content.childElementCount > 0 ? captureAskCardFocus(content) : null;
    const explicitFormFocus = state?.focusOther === "sheet" || state?.focusOption?.surface === "sheet";
-   content.replaceChildren();
-   if (!entry || session !== this.chat?.session_id) { content.append(el("p", "", "This question is no longer available.")); return; }
+   if (!entry || session !== this.chat?.session_id) {
+    this.askRecovery.clearSurface("sheet");
+    content.replaceChildren(el("p", "", "This question is no longer available."));
+    questionNode = null;
+    contextNode = null;
+    contextText = null;
+    return;
+   }
    const rendered = this.renderQuestion(entry, pending, false);
-   content.append(rendered);
+   if (questionNode && questionNode.parentNode === content) {
+    questionNode.replaceWith(rendered);
+   } else if (contextNode && contextNode.parentNode === content) {
+    content.insertBefore(rendered, contextNode);
+   } else {
+    content.replaceChildren(rendered);
+   }
+   questionNode = rendered;
    if (state?.stepDir) {
     const dir = state.stepDir;
     state.stepDir = 0;
     const newCard = rendered.querySelector<HTMLElement>(".ask-form");
     if (newCard) animateAskFormStep(newCard, prevHeight, dir);
    }
-   if (prompt?.text) {
-    const context = el("details", "chat-question-context"); context.open = expanded;
-    const summary = el("summary", "", "Show context");
-    summary.setAttribute("data-ask-focus", "context-summary");
-    context.append(summary, markdown(prompt.text)); content.append(context);
+   const nextContextText = prompt?.text ? prompt.text : null;
+   if (nextContextText) {
+    if (!contextNode || contextNode.parentNode !== content || contextText !== nextContextText) {
+     const expanded = contextNode?.open ?? false;
+     const nextContext = el("details", "chat-question-context");
+     nextContext.open = expanded;
+     const summary = el("summary", "", "Show context");
+     summary.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.contextSummary);
+     nextContext.append(summary, markdown(nextContextText));
+     if (contextNode && contextNode.parentNode === content) contextNode.replaceWith(nextContext);
+     else content.append(nextContext);
+     contextNode = nextContext;
+     contextText = nextContextText;
+    }
+   } else if (contextNode) {
+    contextNode.remove();
+    contextNode = null;
+    contextText = null;
    }
    if (capturedFocus) {
-    if (restoreAskCardFocus(content, capturedFocus, {
+    restoreAskCardFocus(content, capturedFocus, {
      askID: id,
      surface: "sheet",
      sending: this.answering,
      hasProblem: this.answerProblem?.askID === id,
-     pending: this.askPendingFocus,
+     recovery: this.askRecovery,
      skipControlRestore: explicitFormFocus,
-    })) {
-     this.askPendingFocus = null;
-    }
+    });
    }
   };
   this.refreshQuestion = refresh;
   dialog.addEventListener("close", () => {
    dialog.remove();
-   if (this.askPendingFocus?.surface === "sheet") this.askPendingFocus = null;
+   this.askRecovery.clearSurface("sheet");
    if (this.questionSheet === dialog) { this.questionSheet = null; this.refreshQuestion = null; }
   }, { once:true });
   refresh(); dialog.showModal();
@@ -4916,7 +4942,13 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askPendingFocus = { askID, surface, kind: "submit", trigger };
+  this.askRecovery.arm({
+   askID,
+   surface,
+   kind: "submit",
+   trigger,
+   container: surface === "sheet" ? this.questionSheet : this.transcript,
+  });
   this.legacyRetrying = retrying ? { askID, option, offersTerminal: retrying.offersTerminal } : null;
   this.drawChat(false);
   try {
@@ -4951,7 +4983,7 @@ async switchMode(choice: PageChoice) {
    this.answering = false;
    this.legacyRetrying = null;
    if (current()) this.drawChat(false);
-   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
+   this.askRecovery.clearAsk(askID);
    // The answer shows in the transcript now, not at the next poll (ChatModel.answer, ChatView.swift:174).
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
@@ -4964,7 +4996,13 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askPendingFocus = { askID, surface, kind: "submit", trigger: "submit" };
+  this.askRecovery.arm({
+   askID,
+   surface,
+   kind: "submit",
+   trigger: ASK_FOCUS.submit,
+   container: surface === "sheet" ? this.questionSheet : this.transcript,
+  });
   this.drawChat(false);
   try {
    const result = await Desk.chatAnswerForm(this.token, askID, values);
@@ -5005,7 +5043,7 @@ async switchMode(choice: PageChoice) {
   } finally {
    this.answering = false;
    if (current()) this.drawChat(false);
-   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
+   this.askRecovery.clearAsk(askID);
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
  }
@@ -5017,7 +5055,13 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askPendingFocus = { askID, surface, kind: "dismiss", trigger: "dismiss" };
+  this.askRecovery.arm({
+   askID,
+   surface,
+   kind: "dismiss",
+   trigger: ASK_FOCUS.dismiss,
+   container: surface === "sheet" ? this.questionSheet : this.transcript,
+  });
   this.drawChat(false);
   try {
    const result = await Desk.chatDismissAsk(this.token, askID);
@@ -5037,7 +5081,7 @@ async switchMode(choice: PageChoice) {
   } finally {
    this.answering = false;
    if (current()) this.drawChat(false);
-   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
+   this.askRecovery.clearAsk(askID);
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
  }
