@@ -592,6 +592,19 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	}
 }
 
+// fencePaneInput flushes any active pipelined pane.input.stream writes before
+// an out-of-stream RPC (agent.prompt or streamless pane.send_text) mutates
+// the same pane.
+func (v *interaction) fencePaneInput(ctx context.Context) error {
+	v.mu.Lock()
+	input := v.input
+	v.mu.Unlock()
+	if input == nil {
+		return nil
+	}
+	return input.Flush(ctx)
+}
+
 func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) error {
 	v, err := d.agentView(token)
 	if err != nil {
@@ -610,13 +623,8 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 		defer cancel()
 		ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 		defer timeout()
-		v.mu.Lock()
-		input := v.input
-		v.mu.Unlock()
-		if input != nil {
-			if err := input.Flush(ctx); err != nil {
-				return err
-			}
+		if err := v.fencePaneInput(ctx); err != nil {
+			return err
 		}
 		return v.client.PaneSendText(ctx, v.PaneID, text)
 	}

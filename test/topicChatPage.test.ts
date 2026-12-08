@@ -3271,15 +3271,27 @@ test("P1 #2: Press Enter serializes on the pane write queue with ChatPrompt, nev
   expect(pressBtn()).toBeDefined();
   expect(status().text()).toContain("Waiting for Enter in terminal");
 
-  // Case B: Superseded queued Enter does NOT write CR when a newer send supersedes it before its queue turn runs.
-  const beforeCalls = calls.filter(c => c.method === "Desk.TerminalInput").length;
-  answers["Desk.TerminalInput"] = () => undefined;
+  // Case B: Already-queued Enter #2 runs strictly BEFORE a later Send #3 (never dropped),
+  // while a stale click after Send #3 has already superseded it writes no CR.
+  const order: string[] = [];
+  const origPrompt = answers["Desk.ChatPrompt"]!;
+  answers["Desk.ChatPrompt"] = (...args: unknown[]) => { order.push(`prompt:${String(args[1])}`); return origPrompt(...args); };
+  answers["Desk.TerminalInput"] = (...args: unknown[]) => { order.push(`input:${String(args[2])}`); return undefined; };
   const enter2Btn = pressBtn()!;
-  // Queue Enter #2 and immediately supersede with Send #3 before Enter #2's queue microtask executes.
+  // Queue Enter #2 and immediately enqueue Send #3 behind it: Enter #2 must run first!
   enter2Btn.click();
   send("third prompt");
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(beforeCalls);
+  expect(order).toEqual(["input:\r", "prompt:third prompt"]);
+  expect(pressBtn()).toBeDefined();
+
+  // A stale click on Enter #3's button AFTER Send #4 already superseded it must bail without writing CR.
+  const staleEnter3Btn = pressBtn()!;
+  order.length = 0;
+  send("fourth prompt");
+  staleEnter3Btn.click();
+  await settle();
+  expect(order).toEqual(["prompt:fourth prompt"]);
  });
 });
 

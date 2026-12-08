@@ -1564,3 +1564,95 @@ test("P1: canceling or failing queued pane mutations never stalls subsequent inp
  await settle();
  expect(order).toEqual(["input:pre", "prompt:after-pre", "prompt:survives-fail"]);
 });
+
+// Post-merge #1001 P1 #1: a later queued prompt must NOT silently drop an earlier already-accepted
+// Press Enter waiting behind an in-flight terminal write, while an actual transcript match before
+// Enter's turn must STILL cancel the queued Enter cleanly.
+test("review1001 P1: queued Press Enter survives a later queued prompt in strict FIFO order and still cancels on transcript match", async () => {
+ stored.set("chat.ompOpensIn", "chat");
+ let entries: Record<string, unknown>[] = [];
+ const order: string[] = [];
+ let holdNextTerminalInput = false;
+ let releaseTerminalInput!: () => void;
+ answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.ChatTranscript": () => JSON.stringify({ after: `a${entries.length + 1}`, session_id: "s-1001-p1", entries }),
+  "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => {
+   const s = String(text);
+   order.push(`input:${s}`);
+   if (holdNextTerminalInput) {
+    holdNextTerminalInput = false;
+    return new Promise<void>(r => { releaseTerminalInput = r; });
+   }
+   return undefined;
+  },
+  "Desk.ChatPrompt": (_tok: unknown, text: unknown) => {
+   const s = String(text);
+   order.push(`prompt:${s}`);
+   if (s === "unsubmitted prompt" || s === "matched before enter") {
+    return JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+   }
+   return JSON.stringify({ delivery: "submitted" });
+  },
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ // Open Terminal so xterm stream is ready, then switch back to Chat.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+ await settle();
+ const term = mountedTerms[0]!;
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+ await settle();
+
+ const sendPrompt = (text: string) => {
+  const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+  composer.value = text;
+  composer.dispatchEvent(new Event("input"));
+  composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ };
+ const pressEnterBtn = () => doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+
+ // Case A: terminal write in flight -> click Press Enter on unsubmitted prompt -> submit later prompt -> release terminal write.
+ sendPrompt("unsubmitted prompt");
+ await settle();
+ const enterBtn1 = pressEnterBtn()!;
+ expect(enterBtn1).toBeDefined();
+
+ order.length = 0;
+ holdNextTerminalInput = true;
+ sendKeys(term, "in-flight");
+ await settle();
+ expect(order).toEqual(["input:in-flight"]);
+
+ enterBtn1.click();
+ sendPrompt("later prompt");
+ await settle();
+ expect(order).toEqual(["input:in-flight"]);
+
+ releaseTerminalInput();
+ await settle();
+ expect(order).toEqual(["input:in-flight", "input:\r", "prompt:later prompt"]);
+
+ // Case B: actual transcript match before queued Enter's turn STILL cancels the queued Enter cleanly.
+ sendPrompt("matched before enter");
+ await settle();
+ const enterBtn2 = pressEnterBtn()!;
+ expect(enterBtn2).toBeDefined();
+
+ order.length = 0;
+ holdNextTerminalInput = true;
+ sendKeys(term, "hold-for-match");
+ await settle();
+ expect(order).toEqual(["input:hold-for-match"]);
+
+ enterBtn2.click();
+ // Transcript poll lands matching "matched before enter" before the terminal write settles.
+ entries = [{ kind: "user", id: "u-matched-1", ts_ms: Date.now(), text: "matched before enter", author: "owner" }];
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+
+ releaseTerminalInput();
+ await settle();
+ expect(order).toEqual(["input:hold-for-match"]);
+});
