@@ -732,3 +732,142 @@ func TestPaneInputCloseUnconfirmedCapturesRunningFallback(t *testing.T) {
 		t.Fatal("Flush returned nil after CloseUnconfirmed captured an in-flight fallback write")
 	}
 }
+
+type writeCancelDetachDuplex struct {
+	writes          atomic.Int32
+	reads           atomic.Int32
+	chunk1Sent      chan uint64
+	chunk1Acked     chan struct{}
+	chunk2Entered   chan struct{}
+	releaseChunk2   chan struct{}
+	closed          chan struct{}
+	eofReturned     chan struct{}
+	once            sync.Once
+	eofOnce         sync.Once
+}
+
+func (d *writeCancelDetachDuplex) WriteLine(line []byte) error {
+	switch d.writes.Add(1) {
+	case 1:
+		// Initial pane.input.stream open handshake.
+		return nil
+	case 2:
+		// Chunk 1 (8 KiB): pass seq to Next() and wait for ACK to be emitted so
+		// lastAcked == 1 before chunk 2 enters WriteLine.
+		var frame struct {
+			Seq uint64 `json:"seq"`
+		}
+		_ = json.Unmarshal(line, &frame)
+		d.chunk1Sent <- frame.Seq
+		<-d.chunk1Acked
+		return nil
+	default:
+		// Chunk 2 (4 KiB): block inside WriteLine until the test releases it,
+		// so the write-cancel callback closes the session and readAcks detaches
+		// it BEFORE WriteLine unwinds.
+		close(d.chunk2Entered)
+		<-d.releaseChunk2
+		return errors.New("write aborted")
+	}
+}
+func (d *writeCancelDetachDuplex) CloseWrite() error { return nil }
+func (d *writeCancelDetachDuplex) Next() ([]byte, error) {
+	switch d.reads.Add(1) {
+	case 1:
+		return []byte(`{"id":"desktop:input","result":{"type":"ok"}}`), nil
+	case 2:
+		seq := <-d.chunk1Sent
+		ack, _ := json.Marshal(map[string]any{"seq": seq, "ok": true})
+		close(d.chunk1Acked)
+		return ack, nil
+	default:
+		<-d.closed
+		d.eofOnce.Do(func() { close(d.eofReturned) })
+		return nil, io.EOF
+	}
+}
+func (d *writeCancelDetachDuplex) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	return nil
+}
+
+// Post-merge #1007 P1 #2 (review local-review-review-router-18ef2f2dfe025976-1):
+// When caller cancellation fires the write-cancel callback while chunk 2 of a
+// paste is blocked inside WriteLine, s.close() must latch its unconfirmed-delivery
+// error on the session before readAcks wakes on EOF and detaches s — so
+// CloseUnconfirmed() (called by Desk.StopTerminal BEFORE WriteLine returns)
+// never returns nil and Flush() remains fenced.
+func TestPaneInputWriteCancelCallbackDetachRetainsUnconfirmedError(t *testing.T) {
+	stream := &writeCancelDetachDuplex{
+		chunk1Sent:    make(chan uint64, 1),
+		chunk1Acked:   make(chan struct{}),
+		chunk2Entered: make(chan struct{}),
+		releaseChunk2: make(chan struct{}),
+		closed:        make(chan struct{}),
+		eofReturned:   make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseChunk2 := func() { releaseOnce.Do(func() { close(stream.releaseChunk2) }) }
+	defer releaseChunk2()
+
+	input := New(&cancelTestTransport{duplex: stream}).OpenPaneInput(context.Background(), "w1:p1", nil)
+
+	sendCtx, sendCancel := context.WithCancel(context.Background())
+	defer sendCancel()
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- input.Send(sendCtx, string(make([]byte, 12*1024)))
+	}()
+
+	// Wait until chunk 1 (8 KiB) has been ACKed and chunk 2 (4 KiB) is blocked in WriteLine.
+	select {
+	case <-stream.chunk2Entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("chunk 2 did not enter WriteLine")
+	}
+
+	// Cancel the caller request context -> triggers context.AfterFunc -> s.close(),
+	// waking readAcks with io.EOF while WriteLine is STILL blocked!
+	sendCancel()
+	select {
+	case <-stream.eofReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("write-cancel callback did not wake readAcks with EOF")
+	}
+
+	// Wait deterministically for readAcks -> onSessionBroken to detach p.session
+	// while WriteLine is STILL blocked.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		input.stateMu.Lock()
+		detached := input.session == nil
+		input.stateMu.Unlock()
+		if detached {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("readAcks did not detach closed session before WriteLine returned")
+		}
+		runtime.Gosched()
+	}
+
+	// Desk.StopTerminal calls CloseUnconfirmed() BEFORE WriteLine unwinds -> MUST NOT return nil!
+	closeErr := input.CloseUnconfirmed()
+	if closeErr == nil {
+		t.Fatal("CloseUnconfirmed returned nil after write-cancel callback closed session and readAcks detached it before WriteLine returned")
+	}
+
+	// Now let WriteLine unwind and verify Send and Flush both report errors.
+	releaseChunk2()
+	select {
+	case err := <-sendDone:
+		if err == nil {
+			t.Fatal("canceled Send returned nil")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send did not unwind after releasing WriteLine")
+	}
+	if flushErr := input.Flush(context.Background()); flushErr == nil {
+		t.Fatal("Flush returned nil after unconfirmed write-cancel teardown")
+	}
+}

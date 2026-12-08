@@ -3097,6 +3097,15 @@ export const Desk = {
   terminalInput(token: string, streamID: string, text: string): Promise<void> {
     return call("Desk.TerminalInput", token, streamID, text);
   },
+  /**
+   * TerminalPressEnter sends an explicit fenced CR (\r) for ChatView's inline
+   * Press Enter action. When streamID is non-empty, it binds cancellation to that
+   * terminal stream (so StopTerminal/Refresh cancels it promptly) while still
+   * fencing on acknowledged pipelined paste delivery via withFencedPaneWrite.
+   */
+  terminalPressEnter(token: string, streamID: string): Promise<void> {
+    return call("Desk.TerminalPressEnter", token, streamID);
+  },
   terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {
     return call("Desk.TerminalSize", token, streamID, cols, rows);
   },

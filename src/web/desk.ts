@@ -1565,10 +1565,24 @@ export function createGuestDesk(env: DeskEnv) {
       }
      } finally {
       terminal.draining = false;
+      if (terminal.life.signal.aborted && terminal.pendingBatches.length > 0) {
+       const aborted = new Error("input delivery uncertain; not resent: terminal input is not connected");
+       const remaining = terminal.pendingBatches;
+       terminal.pendingBatches = [];
+       for (const pending of remaining) {
+        for (const w of pending.waiters) w.reject(aborted);
+       }
+      }
      }
     })();
    }
    return promise;
+  },
+
+  /** Explicit fenced Press Enter for ChatView: delegates to terminalInput so ready-stream calls
+   *  serialize behind terminal.pendingBatches and cancel immediately on StopTerminal/Refresh. */
+  async terminalPressEnter(token: string, streamID: string): Promise<void> {
+   return desk.terminalInput(token, streamID, "\r");
   },
 
   async terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {

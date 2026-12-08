@@ -50,6 +50,7 @@ function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer>
   "Desk.StopTerminal": () => undefined,
   "Desk.TerminalSize": () => undefined,
   "Desk.TerminalInput": () => undefined,
+  "Desk.TerminalPressEnter": () => undefined,
   ...extra,
  };
 }
@@ -142,9 +143,8 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight, bypas
    ? new Promise<string>(r => { transcriptResolvers.push(r); })
    : JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
   "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
-  "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => text === "\r"
-   ? new Promise<void>(r => { resolveEnter = r; })
-   : undefined,
+  "Desk.TerminalInput": () => undefined,
+  "Desk.TerminalPressEnter": () => new Promise<void>(r => { resolveEnter = r; }),
  });
  await page.selectInteraction(target);
  await settle();
@@ -180,11 +180,12 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight, bypas
  await settle();
  sendKeys(chatTerm, "m");
  await settle();
- expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k", "\r"]);
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k"]);
+ expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
 
  resolveEnter();
  await settle();
- expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k", "\r", "m"]);
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k", "m"]);
  while (transcriptResolvers.length) transcriptResolvers.shift()!(JSON.stringify({ after: "a1", session_id: "s1", entries: [] }));
  await settle();
 });
@@ -1454,6 +1455,10 @@ test("review1001 P1: queued Press Enter survives a later queued prompt in strict
    }
    return undefined;
   },
+  "Desk.TerminalPressEnter": () => {
+   order.push("input:\r");
+   return undefined;
+  },
   "Desk.ChatPrompt": (_tok: unknown, text: unknown) => {
    const s = String(text);
    order.push(`prompt:${s}`);
@@ -1689,6 +1694,10 @@ test("P1: stream replacement during partial paste aborts queued Press Enter and 
    }
    return undefined;
   },
+  "Desk.TerminalPressEnter": (_tok: unknown, sid: unknown) => {
+   sent.push({ streamID: String(sid), text: "\r" });
+   return undefined;
+  },
   "Desk.ChatPrompt": () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }),
  });
 
@@ -1735,12 +1744,12 @@ test("P1: stream replacement during partial paste aborts queued Press Enter and 
  expect(retryBtn.disabled).toBe(false);
  expect(doc.body.all().find(n => n.className === "interaction-status")!.text()).toContain("did not finish cleanly");
 
- // Explicit retry after checking Terminal sends \r via the fenced streamless path!
+ // Explicit retry after checking Terminal sends \r via the fenced stream-bound path on stream2!
  retryBtn.click();
  await settle();
  expect(sent).toEqual([
   { streamID: stream1, text: "partial-12k" },
-  { streamID: "", text: "\r" },
+  { streamID: stream2, text: "\r" },
  ]);
 });
 
@@ -1871,15 +1880,14 @@ test("P1 #1006: late rejection on old stream preserves post-Refresh typing for r
  ]);
 });
 
-// Post-merge #1006 P1 #3 (review 18ef2b8608987186-1):
-// Inline Press Enter from ChatView while a terminal stream is ready MUST use the fenced streamless
-// path (streamID === "") so desktop Go checks acknowledged delivery via withFencedPaneWrite instead
-// of routing through the ordinary typing fallback when a prior pipelined paste broke before the
-// async InputError reached the UI.
-test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced streamless write and fails safe after broken paste", async () => {
+// Post-merge #1006 P1 #3 + #1007 P1 #1:
+// Inline Press Enter from ChatView while a terminal stream is ready MUST use Desk.TerminalPressEnter
+// with the active streamID so desktop Go checks acknowledged delivery via withFencedPaneWrite AND
+// web binds cancellation to the active terminal stream.
+test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced stream-bound write and fails safe after broken paste", async () => {
  stored.set("chat.ompOpensIn", "chat");
  const startedStreams: string[] = [];
- const inputRPCs: { streamID: string; text: string }[] = [];
+ const inputRPCs: { method: string; streamID: string; text: string }[] = [];
  const hostDelivered: string[] = [];
  let brokenPasteFence = false;
  fx.answers = baseAnswers({
@@ -1888,15 +1896,7 @@ test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced stream
   "Desk.TerminalInput": (_tok: unknown, sid: unknown, rawText: unknown) => {
    const streamID = String(sid);
    const text = String(rawText);
-   inputRPCs.push({ streamID, text });
-   if (streamID === "") {
-    // Mirrors Go Desk.TerminalInput(streamID == "") -> withFencedPaneWrite -> Flush().
-    if (brokenPasteFence) {
-     return Promise.reject(new Error("input delivery unconfirmed: EOF"));
-    }
-    hostDelivered.push(text);
-    return undefined;
-   }
+   inputRPCs.push({ method: "Desk.TerminalInput", streamID, text });
    // Mirrors Go Desk.TerminalInput(streamID != "") -> PaneInput.Send (pipelined + ordinary typing fallback).
    if (text === "partial-12k") {
     brokenPasteFence = true;
@@ -1904,6 +1904,16 @@ test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced stream
     return undefined;
    }
    hostDelivered.push(text);
+   return undefined;
+  },
+  "Desk.TerminalPressEnter": (_tok: unknown, sid: unknown) => {
+   const streamID = String(sid);
+   inputRPCs.push({ method: "Desk.TerminalPressEnter", streamID, text: "\r" });
+   // Mirrors Go Desk.TerminalPressEnter(streamID) -> withFencedPaneWrite -> Flush().
+   if (brokenPasteFence) {
+    return Promise.reject(new Error("input delivery unconfirmed: EOF"));
+   }
+   hostDelivered.push("\r");
    return undefined;
   },
   "Desk.ChatPrompt": () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }),
@@ -1933,17 +1943,157 @@ test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced stream
  // Pipeline a 12 KiB paste on stream1 whose chunk 2 drops (latching brokenPasteFence before UI InputError arrives).
  sendKeys(term, "partial-12k");
  await settle();
- expect(inputRPCs).toEqual([{ streamID: stream1, text: "partial-12k" }]);
+ expect(inputRPCs).toEqual([{ method: "Desk.TerminalInput", streamID: stream1, text: "partial-12k" }]);
 
- // Click Press Enter BEFORE any async InputError arrives -> MUST hit the fenced streamID="" path and fail safe!
+ // Click Press Enter BEFORE any async InputError arrives -> MUST hit fenced Desk.TerminalPressEnter(stream1) and fail safe!
  pressBtn()!.click();
  await settle();
 
  expect(inputRPCs).toEqual([
-  { streamID: stream1, text: "partial-12k" },
-  { streamID: "", text: "\r" },
+  { method: "Desk.TerminalInput", streamID: stream1, text: "partial-12k" },
+  { method: "Desk.TerminalPressEnter", streamID: stream1, text: "\r" },
  ]);
  expect(hostDelivered).toEqual(["partial-8k"]);
  expect(pressBtn()).toBeUndefined();
  expect(statusText()).toContain("input delivery unconfirmed: EOF");
+});
+
+// Post-merge #1007 P1 #1 (review local-review-review-router-18ef2f2dfe025976-1):
+// On web owner links, a pending inline Press Enter MUST bind cancellation to the active terminal
+// stream so Refresh / StopTerminal immediately aborts a held Enter ACK and lets post-Refresh typing
+// reach the replacement stream immediately (never blocking for 30s until the held Enter ACK settles).
+test("P1 #1007: pending Press Enter cancels on web-owner Refresh so replacement typing delivers before held Enter ACK", async () => {
+ stored.set("chat.ompOpensIn", "chat");
+ const received: string[] = [];
+ const enterArrived = Promise.withResolvers<void>();
+ const holdEnterAck = Promise.withResolvers<void>();
+ const secondStreamStarted = Promise.withResolvers<void>();
+ const replacementKeyArrived = Promise.withResolvers<void>();
+ let streamCount = 0;
+ let enterAckReleased = false;
+ const agents = [{ pane_id: "p1", terminal_id: "t1", name: "herdr-app", agent: "omp" }];
+ type Req = { id: string; method: string; params?: Record<string, unknown> };
+ const reply = (session: HostSession, req: Req, body: object) => session.write(JSON.stringify({ id: req.id, ...body }) + "\n");
+
+ const relay = startRelay({
+  async serve(_conn, handshake) {
+   const h = await handshake();
+   const session = h.reply({
+    ok: true, mode: "owner", grant_id: "g1", scope: "terminal",
+    expires_unix: 1_800_000_000, account: { deadline_unix: Math.floor(Date.now() / 1000) + 660 },
+    features: { owner: 2, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Req;
+    void (async () => {
+     if (req.method === "agent.list") {
+      reply(session, req, { result: { type: "agent_list", agents } });
+     } else if (req.method === "pane.stream") {
+      streamCount++;
+      reply(session, req, { result: { type: "stream_started" } });
+      if (streamCount === 2) secondStreamStarted.resolve();
+     } else if (req.method === "ping") {
+      reply(session, req, { result: { type: "pong", version: "0.9.5", protocol_version: 1, capabilities: { agent_transcript: true } } });
+     } else if (req.method === "pane.set_pty_size") {
+      reply(session, req, { result: { type: "ok" } });
+     } else if (req.method === "agent.transcript") {
+      reply(session, req, { result: { type: "agent_transcript", after: "a1", session_id: "s1", entries: [] } });
+     } else if (req.method === "agent.prompt") {
+      reply(session, req, { error: { code: "agent_prompt_unsubmitted", message: "prompt written to input buffer; press Enter" } });
+     } else if (req.method === "pane.send_text") {
+      const text = String(req.params?.text ?? "");
+      received.push(text);
+      if (text === "\r") {
+       enterArrived.resolve();
+       await holdEnterAck.promise;
+       reply(session, req, { result: { type: "ok" } });
+       return;
+      }
+      reply(session, req, { result: { type: "ok" } });
+      if (text === "fresh-key") replacementKeyArrived.resolve();
+     } else {
+      reply(session, req, { error: { code: "unknown_method", message: req.method } });
+     }
+    })();
+   }
+  },
+ });
+
+ const identities = new MemoryIdentityStore();
+ await identities.add(await generateIdentity());
+ const desk = createGuestDesk({ identities, grants: new MemoryGrantStore(), owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const statements: StatementSource = { get: async () => ({ jws: "jws", expMs: Date.now() + 600_000 }), drop() {} };
+ const machine: EnvelopeMachine = {
+  hostItemID: "H1", label: "dev", relay: relay.url, hostID: relay.hostID,
+  nodePub: toB64url(relay.hostPublic), grantID: "g1", scope: "terminal", expiresUnix: 1_800_000_000,
+ };
+ const listed = Promise.withResolvers<BoardUpdate>();
+ const offBoard = webEvents.boardChanged.on(b => { if (b?.machineID === `owner:${relay.hostID}`) { offBoard(); listed.resolve(b); } });
+ const session = new AbortController();
+ try {
+  await desk.connectOwner(machine, statements, "dev", session.signal);
+  await listed.promise;
+
+  fx.answers = baseAnswers({
+   "Desk.State": () => desk.state(),
+   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+   "Desk.OpenAgentView": (t: unknown, tok: unknown) => desk.openAgentView(t as AgentTarget, String(tok)),
+   "Desk.CloseAgentView": (tok: unknown) => desk.closeAgentView(String(tok)),
+   "Desk.StartTerminal": (tok: unknown, sid: unknown) => desk.startTerminal(String(tok), String(sid)),
+   "Desk.StopTerminal": (tok: unknown, sid: unknown) => desk.stopTerminal(String(tok), String(sid)),
+   "Desk.TerminalSize": (tok: unknown, sid: unknown, c: unknown, r: unknown) => desk.terminalSize(String(tok), String(sid), Number(c), Number(r)),
+   "Desk.TerminalInput": (tok: unknown, sid: unknown, text: unknown) => desk.terminalInput(String(tok), String(sid), String(text)),
+   "Desk.TerminalPressEnter": (tok: unknown, sid: unknown) => (desk as { terminalPressEnter?: (t: string, s: string) => Promise<void> }).terminalPressEnter?.(String(tok), String(sid)),
+   "Desk.ChatPrompt": (tok: unknown, text: unknown) => desk.chatPrompt(String(tok), String(text)),
+   "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
+  });
+
+  const ownerTarget = { machineID: `owner:${relay.hostID}`, session: "", paneID: "p1" } as unknown as AgentTarget;
+  await page.selectInteraction(ownerTarget);
+  await settle();
+
+  // 1) Mount Terminal (stream 1), then switch to Chat.
+  doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+  await settle();
+  expect(mountedTerms).toHaveLength(1);
+  const term = mountedTerms[0]!;
+  doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+  await settle();
+
+  // 2) Send prompt returning needsEnter, then click Press Enter (host holds the Enter ACK).
+  const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+  composer.value = "run task";
+  composer.dispatchEvent(new Event("input"));
+  composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+  const pressBtn = doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action")!;
+  expect(pressBtn).toBeDefined();
+  pressBtn.click();
+  await enterArrived.promise;
+  expect(received).toEqual(["\r"]);
+
+  // 3) Switch to Terminal, click Refresh (StopTerminal cancels stream 1), and wait for stream 2.
+  doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+  await settle();
+  expect(page.refreshInteraction()).toBe(true);
+  await secondStreamStarted.promise;
+  await settle();
+
+  // 4) Type on stream 2 while the old Enter ACK is STILL HELD — MUST reach host before ACK releases!
+  sendKeys(term, "fresh-key");
+  const arrivedBeforeAck = await Promise.race([
+   replacementKeyArrived.promise.then(() => !enterAckReleased),
+   new Promise<boolean>(resolve => setTimeout(() => resolve(false), 400)),
+  ]);
+  expect(arrivedBeforeAck).toBe(true);
+  expect(received).toEqual(["\r", "fresh-key"]);
+ } finally {
+  enterAckReleased = true;
+  holdEnterAck.resolve();
+  page.closeInteraction();
+  session.abort();
+  relay.stop();
+ }
 });

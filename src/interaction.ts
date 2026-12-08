@@ -372,6 +372,10 @@ type PaneMutationEntry =
     resolve: (outcome: PaneMutationOutcome<unknown>) => void;
     reject: (error: unknown) => void;
    };
+type PaneQueuePrune =
+ | { mode: "teardown" }
+ | { mode: "retireEpoch"; maxStreamEpoch: number; reason: string }
+ | { mode: "dropBuffered"; reason: string };
 type TerminalStatusKind = "" | "reconnect" | "warning" | "pasteRefused" | "asyncInputError";
 const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
@@ -953,12 +957,13 @@ class Detail {
  }
  /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
   *  unsubmitted in the PTY input buffer, serialized on the unified per-pane mutation queue with
-  *  ChatPrompt and terminal writes so they never overlap at the same input line. Always uses the
-  *  fenced streamless path (`streamID === ""`) so desktop Go flushes/checks acknowledged paste
-  *  delivery instead of falling back via ordinary typing. Strictly one-shot once dispatched; if
-  *  canceled or aborted before dispatch, re-enables the button cleanly (#880). The queue owns
-  *  advancement immediately once Desk.terminalInput settles; receipt/chat refresh work runs
-  *  strictly outside the queued write callback. */
+  *  ChatPrompt and terminal writes so they never overlap at the same input line. Uses the
+  *  explicit Desk.terminalPressEnter RPC with the ready stream ID (or "" when no stream is ready)
+  *  so web cancels a held Enter immediately on StopTerminal/Refresh while desktop Go still fences
+  *  on acknowledged pipelined paste delivery. Strictly one-shot once dispatched; if canceled or
+  *  aborted before dispatch, re-enables the button cleanly (#880). The queue owns advancement
+  *  immediately once Desk.terminalPressEnter settles; receipt/chat refresh work runs strictly
+  *  outside the queued write callback. */
  private async pressTerminalEnter(send: PaneSendRecord, trigger?: HTMLButtonElement) {
   if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(send)) return;
   if (trigger) trigger.disabled = true;
@@ -966,20 +971,22 @@ class Detail {
   const generation = this.generation;
   let dispatched = false;
   try {
-   const outcome = await this.enqueuePaneWrite(generation, async () => {
+   const outcome = await this.enqueuePaneWrite(async () => {
     if (!this.canPressEnter() || !this.canDispatchQueuedEnter(send)) return { sent: false as const };
     dispatched = true;
     send.enterState = "sending";
     if (this.statusSend === send) this.renderStatus();
     const streamEpoch = this.terminalStreamEpoch;
+    const streamID = this.isTerminalReady() ? this.terminalID : "";
     try {
-     await Desk.terminalInput(this.token, "", "\r");
+     await Desk.terminalPressEnter(this.token, streamID);
      return { sent: true as const };
     } catch (e) {
      this.handleTerminalInputFailure(generation, streamEpoch, e, send);
      this.prunePaneMutationQueue({
-      reason: this.inputFailed ? INPUT_FAILED_RECONNECT_NOTE : TERMINAL_WRITE_FAILED_NOTE,
+      mode: "retireEpoch",
       maxStreamEpoch: streamEpoch,
+      reason: this.inputFailed ? INPUT_FAILED_RECONNECT_NOTE : TERMINAL_WRITE_FAILED_NOTE,
      });
      return { sent: false as const };
     }
@@ -1110,14 +1117,13 @@ class Detail {
   this.terminalState = next;
  }
  private enqueuePaneWrite<T>(
-  generation: number,
   write: () => Promise<T>,
   cancelSignal?: Promise<unknown>,
  ): Promise<PaneMutationOutcome<T>> {
   const { promise, resolve, reject } = Promise.withResolvers<PaneMutationOutcome<T>>();
   const entry: Extract<PaneMutationEntry, { kind: "write" }> = {
    kind: "write",
-   generation,
+   generation: this.generation,
    streamEpoch: this.terminalStreamEpoch,
    write: write as () => Promise<unknown>,
    resolve: resolve as (outcome: PaneMutationOutcome<unknown>) => void,
@@ -1151,31 +1157,39 @@ class Detail {
    void this.drainPaneMutations();
   });
  }
- /** Single pruning pass over the pane mutation queue with explicit cutoffs and shared settlement,
-  *  prediction ack-failure, and byte accounting:
-  *  - Default (`onlyBehindDroppedTerminal = false`, `maxStreamEpoch = undefined`): drops all entries.
-  *  - `maxStreamEpoch` set: drops entries at or before `maxStreamEpoch` plus anything queued behind
-  *    a discarded queued terminal write, preserving fresh input queued for a replacement stream.
-  *  - `onlyBehindDroppedTerminal = true`: drops all queued terminal input and any write queued behind
-  *    a dropped terminal write, keeping writes with no terminal input ahead of them intact. */
- private prunePaneMutationQueue(opts: {
-  reason: string | null;
-  maxStreamEpoch?: number;
-  onlyBehindDroppedTerminal?: boolean;
- }) {
-  const { reason, maxStreamEpoch, onlyBehindDroppedTerminal = false } = opts;
+ /** Single pruning pass over the pane mutation queue with explicit modes for policy,
+  *  prediction ack-failure settlement, and byte accounting:
+  *  - `"teardown"`: drops all entries silently (`reason: null`) without settling predictions
+  *    (caller is disposing the surface/predictor).
+  *  - `"retireEpoch"`: drops entries at or before `maxStreamEpoch` plus anything queued behind
+  *    a discarded queued terminal write, settling predictions and preserving fresh input queued
+  *    for a replacement stream.
+  *  - `"dropBuffered"`: drops all queued terminal input and any write queued behind a dropped
+  *    terminal write, settling predictions while leaving independent earlier writes intact. */
+ private prunePaneMutationQueue(prune: PaneQueuePrune) {
   const pending = this.paneMutationQueue;
   const kept: PaneMutationEntry[] = [];
   let droppedTerminal = false;
   let keptTerminalBytes = 0;
+  const settlePredictions = prune.mode !== "teardown";
+  const reason = prune.mode === "teardown" ? null : prune.reason;
   for (const entry of pending) {
-   const drop = onlyBehindDroppedTerminal
-    ? entry.kind === "terminal" || droppedTerminal
-    : maxStreamEpoch === undefined || entry.streamEpoch <= maxStreamEpoch || droppedTerminal;
+   let drop: boolean;
+   switch (prune.mode) {
+    case "teardown":
+     drop = true;
+     break;
+    case "retireEpoch":
+     drop = entry.streamEpoch <= prune.maxStreamEpoch || droppedTerminal;
+     break;
+    case "dropBuffered":
+     drop = entry.kind === "terminal" || droppedTerminal;
+     break;
+   }
    if (drop) {
     if (entry.kind === "terminal") {
      droppedTerminal = true;
-     if (reason !== null && this.prediction) {
+     if (settlePredictions && this.prediction) {
       for (const batch of entry.batches) this.prediction.acked(batch, true);
      }
     } else {
@@ -1193,7 +1207,7 @@ class Detail {
  /** Drops queued/buffered terminal input and aborts any write queued behind a dropped terminal
   *  write, while leaving writes with no dropped terminal write ahead of them untouched. */
  private clearPendingTerminalInput() {
-  this.prunePaneMutationQueue({ reason: TERMINAL_WRITE_DROPPED_NOTE, onlyBehindDroppedTerminal: true });
+  this.prunePaneMutationQueue({ mode: "dropBuffered", reason: TERMINAL_WRITE_DROPPED_NOTE });
  }
  private enqueuePendingTerminalInput(text: string, textBytes: number, hasPaste: boolean, batch?: number) {
   const last = this.paneMutationQueue.at(-1);
@@ -1276,8 +1290,9 @@ class Detail {
       // stream epoch (and anything queued behind a discarded queued terminal write), while
       // preserving fresh typing accepted for a replacement stream opened after Refresh.
       this.prunePaneMutationQueue({
-       reason: replaced ? TERMINAL_WRITE_DROPPED_NOTE : TERMINAL_WRITE_FAILED_NOTE,
+       mode: "retireEpoch",
        maxStreamEpoch: streamEpoch,
+       reason: replaced ? TERMINAL_WRITE_DROPPED_NOTE : TERMINAL_WRITE_FAILED_NOTE,
       });
       if (this.disposed || generation !== this.generation) return;
       if (replaced) {
@@ -2078,7 +2093,7 @@ class Detail {
   this.resize?.disconnect(); this.resize = null;
   this.fitTerminal = null;
   this.lastSentTerminalSize = null;
-  this.prunePaneMutationQueue({ reason: null });
+  this.prunePaneMutationQueue({ mode: "teardown" });
   this.terminalPasteActive = false;
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
@@ -2599,8 +2614,9 @@ async switchMode(choice: PageChoice) {
   if (!isCurrent && retiringEpoch === undefined) return;
   if (event.inputError) {
    this.prunePaneMutationQueue({
+    mode: "retireEpoch",
+    maxStreamEpoch: isCurrent ? this.terminalStreamEpoch : retiringEpoch!,
     reason: TERMINAL_WRITE_FAILED_NOTE,
-    maxStreamEpoch: isCurrent ? undefined : retiringEpoch,
    });
    if (isCurrent) this.prediction?.reset();
    this.setTerminalStatus("Terminal input failed: " + event.inputError, "asyncInputError", TERMINAL_INPUT_WARNING_MS);
@@ -4429,7 +4445,7 @@ async switchMode(choice: PageChoice) {
     // Non-topic sends serialize in strict user-action order on the unified per-pane mutation queue
     // with terminal writes and Chat-mode Press Enter. The queue owns advancement and cancellation;
     // receipt rendering, draft cleanup, and transcript refresh run strictly outside the callback.
-    const queued = await this.enqueuePaneWrite(this.generation, async () => {
+    const queued = await this.enqueuePaneWrite(async () => {
      if (this.inputFailed) {
       send?.cancel();
       throw new Error(INPUT_FAILED_RECONNECT_NOTE);

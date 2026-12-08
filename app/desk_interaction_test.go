@@ -1184,3 +1184,181 @@ func TestStopTerminalCancelEOFBeforeCloseRetainsPasteFence(t *testing.T) {
 		t.Fatalf("host received pane.send_text despite unconfirmed chunk 2: %v", gotRPCs)
 	}
 }
+
+// Post-merge #1007 P1 #1 (review local-review-review-router-18ef2f2dfe025976-1):
+// Desk.TerminalPressEnter with a ready streamID MUST:
+// 1. Fence on acknowledged pipelined paste delivery (refusing and sending 0 CRs after a broken paste),
+// 2. Reject stale streamIDs,
+// 3. Bind cancellation to v.terminalCtx so StopTerminal/Refresh immediately unblocks a held Enter,
+// 4. Succeed cleanly once a healthy replacement stream is active.
+func TestTerminalPressEnterReadyStreamFencesBrokenPasteAndCancelsOnStop(t *testing.T) {
+	var mu sync.Mutex
+	var hostRPCs []string
+	var duplexConns int
+	holdSendText := false
+	sendTextEntered := make(chan struct{})
+	releaseSendText := make(chan struct{})
+	chunk2Rejected := make(chan struct{})
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			mu.Lock()
+			duplexConns++
+			conn := duplexConns
+			mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			for i := 0; ; i++ {
+				line, err := read()
+				if err != nil {
+					return
+				}
+				var f struct {
+					Seq uint64 `json:"seq"`
+				}
+				if json.Unmarshal(line, &f) != nil {
+					return
+				}
+				if conn == 1 && i == 1 {
+					rej, _ := json.Marshal(map[string]any{
+						"seq":   f.Seq,
+						"ok":    false,
+						"error": map[string]string{"code": "pane_not_found", "message": "pane gone"},
+					})
+					_ = emit(rej)
+					close(chunk2Rejected)
+					return
+				}
+				ack, _ := json.Marshal(map[string]any{"seq": f.Seq, "ok": true})
+				if emit(ack) != nil {
+					return
+				}
+			}
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "pane.send_text" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hold := holdSendText
+				if !hold {
+					hostRPCs = append(hostRPCs, "pane.send_text:"+p.Text)
+				}
+				mu.Unlock()
+				if hold {
+					close(sendTextEntered)
+					<-releaseSendText
+				}
+				return map[string]any{"type": "ok"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+	defer close(releaseSendText)
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTerminal("view", "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	input1 := v.input
+	v.mu.Unlock()
+	select {
+	case <-input1.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial pane.input.stream did not become ready")
+	}
+
+	// 1. Pipeline 12 KiB paste on s1: chunk 1 ACKs, chunk 2 gets negative ACK (pane_not_found).
+	if err := d.TerminalInput(context.Background(), "view", "s1", strings.Repeat("A", 12*1024)); err != nil {
+		t.Fatalf("pipelined TerminalInput failed: %v", err)
+	}
+	select {
+	case <-chunk2Rejected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not reject chunk 2")
+	}
+
+	// Ready-stream TerminalPressEnter(s1) MUST refuse with pane_not_found and send 0 CRs!
+	if err := d.TerminalPressEnter(context.Background(), "view", "s1"); err == nil || !strings.Contains(err.Error(), "pane_not_found") {
+		t.Fatalf("TerminalPressEnter on s1 after broken paste = %v, want pane_not_found", err)
+	}
+	// Stale streamID MUST fail without sending.
+	if err := d.TerminalPressEnter(context.Background(), "view", "stale"); err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("TerminalPressEnter with stale streamID = %v, want not connected", err)
+	}
+	mu.Lock()
+	afterFailRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(afterFailRPCs) != 0 {
+		t.Fatalf("host received CR despite broken paste / stale stream: %v", afterFailRPCs)
+	}
+
+	// 2. Replace s1 -> s2; hold pane.send_text("\r") and prove StopTerminal cancels TerminalPressEnter immediately!
+	d.StopTerminal("view", "s1")
+	if err := d.StartTerminal("view", "s2"); err != nil {
+		t.Fatalf("StartTerminal s2 failed: %v", err)
+	}
+	mu.Lock()
+	holdSendText = true
+	mu.Unlock()
+
+	enterErrCh := make(chan error, 1)
+	go func() {
+		enterErrCh <- d.TerminalPressEnter(context.Background(), "view", "s2")
+	}()
+	select {
+	case <-sendTextEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TerminalPressEnter did not reach host pane.send_text")
+	}
+
+	d.StopTerminal("view", "s2")
+	select {
+	case err := <-enterErrCh:
+		if err == nil {
+			t.Fatal("TerminalPressEnter returned nil after StopTerminal canceled stream s2")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopTerminal did not cancel in-flight stream-bound TerminalPressEnter")
+	}
+
+	// 3. Recovery on healthy s3: TerminalPressEnter succeeds and delivers "\r".
+	mu.Lock()
+	holdSendText = false
+	mu.Unlock()
+	if err := d.StartTerminal("view", "s3"); err != nil {
+		t.Fatalf("StartTerminal s3 failed: %v", err)
+	}
+	defer d.StopTerminal("view", "s3")
+	if err := d.TerminalPressEnter(context.Background(), "view", "s3"); err != nil {
+		t.Fatalf("TerminalPressEnter on healthy s3 failed: %v", err)
+	}
+	mu.Lock()
+	finalRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(finalRPCs) != 1 || finalRPCs[0] != "pane.send_text:\r" {
+		t.Fatalf("recovered host RPCs = %v, want [pane.send_text:\\r]", finalRPCs)
+	}
+}

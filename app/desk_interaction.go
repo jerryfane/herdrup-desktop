@@ -609,8 +609,8 @@ func (d *Desk) StopTerminal(token, streamID string) {
 // withFencedPaneWrite flushes any active pipelined pane.input.stream writes
 // (and respects any unconfirmed write error latched when the previous stream
 // closed before a healthy replacement stream started) before invoking an
-// out-of-stream pane write (agent.prompt or streamless pane.send_text). If the
-// flush fails, write is not called and the flush error is returned directly.
+// out-of-stream pane write (agent.prompt or fenced pane.send_text). If the
+// flush fails or ctx is canceled, write is not called and the error is returned.
 func (v *interaction) withFencedPaneWrite(ctx context.Context, write func() error) error {
 	v.mu.Lock()
 	input := v.input
@@ -623,7 +623,48 @@ func (v *interaction) withFencedPaneWrite(ctx context.Context, write func() erro
 	} else if unconfirmed != nil {
 		return unconfirmed
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return write()
+}
+
+func (d *Desk) fencedTerminalText(ctx context.Context, token, streamID, text string) error {
+	v, err := d.agentView(token)
+	if err != nil {
+		return err
+	}
+	if v.Guest {
+		return errors.New("terminal input is not available")
+	}
+	parentCtx := v.ctx
+	if streamID != "" {
+		v.mu.Lock()
+		terminalCtx := v.terminalCtx
+		if streamID != v.terminalID {
+			terminalCtx = nil
+		}
+		v.mu.Unlock()
+		if terminalCtx == nil {
+			return errors.New("terminal input is not connected")
+		}
+		parentCtx = terminalCtx
+	}
+	ctx, cancel := viewRequest(ctx, parentCtx)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+	return v.withFencedPaneWrite(ctx, func() error {
+		return v.client.PaneSendText(ctx, v.PaneID, text)
+	})
+}
+
+// TerminalPressEnter sends an explicit fenced CR (\r) for ChatView's inline
+// Press Enter action. When streamID is non-empty, it binds cancellation to that
+// terminal stream (so StopTerminal/Refresh cancels it promptly) while still
+// fencing on acknowledged pipelined paste delivery via withFencedPaneWrite.
+func (d *Desk) TerminalPressEnter(ctx context.Context, token, streamID string) error {
+	return d.fencedTerminalText(ctx, token, streamID, "\r")
 }
 
 func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) error {
@@ -634,21 +675,8 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 	if len(text) > 256*1024 {
 		return errors.New("paste exceeds 256 KiB; paste smaller sections")
 	}
-	// streamID == "" lets ChatView send an explicit fenced key (e.g. Press Enter for an
-	// unsubmitted prompt) directly to the pane via withFencedPaneWrite so it waits for
-	// acknowledged pipelined delivery and never bypasses a latched paste failure via the
-	// ordinary typing fallback.
 	if streamID == "" {
-		if v.Guest {
-			return errors.New("terminal input is not available")
-		}
-		ctx, cancel := viewRequest(ctx, v.ctx)
-		defer cancel()
-		ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
-		defer timeout()
-		return v.withFencedPaneWrite(ctx, func() error {
-			return v.client.PaneSendText(ctx, v.PaneID, text)
-		})
+		return d.fencedTerminalText(ctx, token, "", text)
 	}
 	v.mu.Lock()
 	input := v.input
