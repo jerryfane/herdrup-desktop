@@ -546,3 +546,43 @@ func TestPaneInputFlushRecoversAfterTransientReopenFailure(t *testing.T) {
 		})
 	})
 }
+
+func TestPaneInputCloseUnconfirmedReportsOutstandingAndBlocksFlush(t *testing.T) {
+	t.Run("unacked_pipelined_frames_report_unconfirmed_and_latch_for_flush", func(t *testing.T) {
+		stream := &stallEOFDuplex{
+			closed:       make(chan struct{}),
+			eofSent:      make(chan struct{}),
+			releaseClose: make(chan struct{}),
+		}
+		close(stream.releaseClose)
+		input := New(&cancelTestTransport{duplex: stream}).OpenPaneInput(context.Background(), "w1:p1", nil)
+
+		if err := input.Send(context.Background(), "partial-paste"); err != nil {
+			t.Fatalf("pipelined Send failed: %v", err)
+		}
+		err := input.CloseUnconfirmed()
+		if !errors.Is(err, errInputStreamClosed) {
+			t.Fatalf("CloseUnconfirmed() = %v, want %v", err, errInputStreamClosed)
+		}
+		if flushErr := input.Flush(context.Background()); !errors.Is(flushErr, errInputStreamClosed) {
+			t.Fatalf("Flush() after CloseUnconfirmed() = %v, want %v", flushErr, errInputStreamClosed)
+		}
+	})
+
+	t.Run("clean_close_with_all_frames_acked_returns_nil", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tr := &reopenRecoveryTransport{}
+			input := New(tr).OpenPaneInput(context.Background(), "w1:p1", nil)
+			if err := input.Send(context.Background(), "ok"); err != nil {
+				t.Fatalf("Send failed: %v", err)
+			}
+			if err := input.Flush(context.Background()); err != nil {
+				t.Fatalf("Flush failed: %v", err)
+			}
+			if err := input.CloseUnconfirmed(); err != nil {
+				t.Fatalf("CloseUnconfirmed() after all ACKs = %v, want nil", err)
+			}
+			synctest.Wait()
+		})
+	})
+}

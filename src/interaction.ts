@@ -343,12 +343,35 @@ const STREAM_RECONNECT_MAX_ATTEMPTS = STREAM_RECONNECT_DELAYS_MS.length;
 const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 /** How long a transient non-sticky terminal input warning stays visible before auto-clearing. */
 const TERMINAL_INPUT_WARNING_MS = 6_000;
+const INPUT_FAILED_RECONNECT_NOTE = "An earlier key send failed. Reconnect before sending again.";
+const TERMINAL_WRITE_FAILED_NOTE = "An earlier key send failed. Check terminal before sending again.";
+const TERMINAL_WRITE_DROPPED_NOTE = "An earlier terminal write did not finish cleanly — check Terminal before sending again.";
 type TerminalStreamState =
  | { kind: "closed" }
- | { kind: "opening"; streamID: string; promise: Promise<void>; reconnecting: boolean; retiringStreamID?: string }
+ | { kind: "opening"; streamID: string; promise: Promise<void>; reconnecting: boolean; retiringStreamID?: string; retiringStreamEpoch?: number }
  | { kind: "ready"; streamID: string }
  | { kind: "reconnectScheduled"; timer: ReturnType<typeof setTimeout> }
  | { kind: "disconnected" };
+type PaneMutationOutcome<T> =
+ | { status: "completed"; value: T }
+ | { status: "aborted"; reason: string | null };
+type PaneMutationEntry =
+ | {
+    kind: "terminal";
+    text: string;
+    bytes: number;
+    batches: number[];
+    hasPaste: boolean;
+    streamEpoch: number;
+   }
+ | {
+    kind: "prompt" | "enter";
+    generation: number;
+    streamEpoch: number;
+    write: () => Promise<unknown>;
+    resolve: (outcome: PaneMutationOutcome<unknown>) => void;
+    reject: (error: unknown) => void;
+   };
 type TerminalStatusKind = "" | "reconnect" | "warning" | "pasteRefused" | "asyncInputError";
 const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
@@ -549,23 +572,11 @@ class Detail {
  fitTerminal: (() => void) | null = null;
  lastSentTerminalSize: { streamID: string; scopeGeneration: number; cols: number; rows: number } | null = null;
  refreshTimer: number | undefined;
- // Unified per-pane mutation queue: serializes terminal writes (coalesced up to 256 KiB UTF-8 per
- // entry, with bounded pre-ready/reconnect buffering), non-topic ChatPrompt, and Chat-mode inline
- // Press Enter in strict user-action order.
- private paneMutationQueue: ({
-  kind: "terminal";
-  text: string;
-  bytes: number;
-  batches: number[];
-  hasPaste: boolean;
- } | {
-  kind: "prompt" | "enter";
-  generation: number;
-  grant: () => void;
-  abort: (reason: string | null) => void;
-  done: Promise<void>;
-  release: () => void;
- })[] = [];
+ // Unified per-pane mutation queue: owns serialization, advancement, cancellation, and fail-safe
+ // abort of terminal writes (coalesced up to 256 KiB UTF-8 per entry, with bounded pre-ready /
+ // reconnect buffering), non-topic ChatPrompt, and Chat-mode inline Press Enter in strict user order.
+ private paneMutationQueue: PaneMutationEntry[] = [];
+ private terminalStreamEpoch = 0;
  private pendingTerminalBytes = 0;
  private paneMutationInFlight = false;
  private paneDrainScheduled = false;
@@ -943,38 +954,45 @@ class Detail {
  /** Sends Enter (\r) directly to the pane's terminal from ChatView when a prompt is waiting
   *  unsubmitted in the PTY input buffer, serialized on the unified per-pane mutation queue with
   *  ChatPrompt and terminal writes so they never overlap at the same input line. Strictly one-shot
-  *  once dispatched; if canceled before dispatch, re-enables the button cleanly (#880). Releases the
-  *  ordering slot immediately once Desk.terminalInput settles (before status/chat refresh work). */
+  *  once dispatched; if canceled or aborted before dispatch, re-enables the button cleanly (#880).
+  *  The queue owns advancement immediately once Desk.terminalInput settles; receipt/chat refresh
+  *  work runs strictly outside the queued write callback. */
  private async pressTerminalEnter(send: PaneSendRecord, trigger?: HTMLButtonElement) {
   if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(send)) return;
   if (trigger) trigger.disabled = true;
   send.enterState = "queued";
   const generation = this.generation;
   let dispatched = false;
-  const barrier = this.enqueuePaneBarrier("enter", generation);
   try {
-   const turn = await barrier.ready;
-   if (!turn.ok || this.disposed || generation !== this.generation || !this.canPressEnter()) return;
-   if (!this.canDispatchQueuedEnter(send)) return;
-   dispatched = true;
-   send.enterState = "sending";
-   if (this.statusSend === send) this.renderStatus();
-   const useStream = this.isTerminalReady();
-   const streamID = useStream ? this.terminalID : "";
-   const prediction = useStream ? this.prediction : null;
-   const batch = prediction?.userBytes("\r");
-   if (batch !== undefined) prediction?.sent(batch);
-   try {
-    await Desk.terminalInput(this.token, streamID, "\r");
-    if (batch !== undefined) prediction?.acked(batch);
-   } catch (e) {
-    if (batch !== undefined) prediction?.acked(batch, true);
-    this.handleTerminalInputFailure(generation, streamID, e, send);
+   const outcome = await this.enqueuePaneWrite("enter", generation, async () => {
+    if (this.disposed || generation !== this.generation || !this.canPressEnter()) return { sent: false as const };
+    if (!this.canDispatchQueuedEnter(send)) return { sent: false as const };
+    dispatched = true;
+    send.enterState = "sending";
+    if (this.statusSend === send) this.renderStatus();
+    const useStream = this.isTerminalReady();
+    const streamID = useStream ? this.terminalID : "";
+    const prediction = useStream ? this.prediction : null;
+    const batch = prediction?.userBytes("\r");
+    if (batch !== undefined) prediction?.sent(batch);
+    try {
+     await Desk.terminalInput(this.token, streamID, "\r");
+     if (batch !== undefined) prediction?.acked(batch);
+     return { sent: true as const };
+    } catch (e) {
+     if (batch !== undefined) prediction?.acked(batch, true);
+     this.handleTerminalInputFailure(generation, streamID, e, send);
+     this.abortDependentQueuedMutations(this.inputFailed ? INPUT_FAILED_RECONNECT_NOTE : TERMINAL_WRITE_FAILED_NOTE);
+     return { sent: false as const };
+    }
+   });
+   if (outcome.status === "aborted") {
+    if (outcome.reason !== null && !this.disposed && generation === this.generation && this.statusSend === send) {
+     send.note = outcome.reason;
+    }
     return;
-   } finally {
-    barrier.release();
    }
-   if (this.disposed || generation !== this.generation) return;
+   if (!outcome.value.sent || this.disposed || generation !== this.generation) return;
    send.enterState = "sent";
    this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
    if (this.statusSend === send) {
@@ -983,7 +1001,6 @@ class Detail {
    }
    if (this.mode === "chat") void this.refreshChat(generation);
   } finally {
-   barrier.release();
    if (!dispatched && send.enterState === "queued") {
     send.enterState = "none";
     if (!this.disposed && this.statusSend === send) {
@@ -1094,38 +1111,33 @@ class Detail {
   }
   this.terminalState = next;
  }
- private enqueuePaneBarrier(kind: "prompt" | "enter", generation: number): {
-  ready: Promise<{ ok: true } | { ok: false; reason: string | null }>;
-  release: () => void;
-  cancel: () => void;
- } {
-  const turn = Promise.withResolvers<{ ok: true } | { ok: false; reason: string | null }>();
-  const done = Promise.withResolvers<void>();
-  let released = false;
-  const release = () => {
-   if (released) return;
-   released = true;
-   done.resolve();
-  };
-  const item = {
+ private enqueuePaneWrite<T>(
+  kind: "prompt" | "enter",
+  generation: number,
+  write: () => Promise<T>,
+  cancelSignal?: Promise<unknown>,
+ ): Promise<PaneMutationOutcome<T>> {
+  const { promise, resolve, reject } = Promise.withResolvers<PaneMutationOutcome<T>>();
+  const entry: Extract<PaneMutationEntry, { kind: "prompt" | "enter" }> = {
    kind,
    generation,
-   grant: () => turn.resolve({ ok: true }),
-   abort: (reason: string | null) => turn.resolve({ ok: false, reason }),
-   done: done.promise,
-   release,
+   streamEpoch: this.terminalStreamEpoch,
+   write: write as () => Promise<unknown>,
+   resolve: resolve as (outcome: PaneMutationOutcome<unknown>) => void,
+   reject,
   };
-  const cancel = () => {
-   const idx = this.paneMutationQueue.indexOf(item);
-   if (idx === -1) return;
-   this.paneMutationQueue.splice(idx, 1);
-   item.abort(null);
-   release();
-   if (!this.disposed) this.schedulePaneDrain();
-  };
-  this.paneMutationQueue.push(item);
+  this.paneMutationQueue.push(entry);
+  if (cancelSignal) {
+   void cancelSignal.then(() => {
+    const idx = this.paneMutationQueue.indexOf(entry);
+    if (idx === -1) return;
+    this.paneMutationQueue.splice(idx, 1);
+    entry.resolve({ status: "aborted", reason: null });
+    if (!this.disposed) this.schedulePaneDrain();
+   });
+  }
   this.schedulePaneDrain();
-  return { ready: turn.promise, release, cancel };
+  return promise;
  }
  private canDrainPaneHead(): boolean {
   const head = this.paneMutationQueue[0];
@@ -1148,14 +1160,19 @@ class Detail {
   this.pendingTerminalBytes = 0;
   for (const entry of pending) {
    if (entry.kind !== "terminal") {
-    entry.abort(null);
-    entry.release();
+    entry.resolve({ status: "aborted", reason: null });
    }
   }
  }
- private clearPendingTerminalInput(failed = false) {
-  if (failed) {
-   const pending = this.paneMutationQueue;
+ /** Whole-class fail-safe barrier: when an in-flight or active-stream terminal write fails or
+  *  becomes uncertain (including on Refresh / Reconnect / stream replacement), aborts every
+  *  dependent queued mutation behind it so prompts/Enters never run onto a partial PTY write.
+  *  When `maxStreamEpoch` is provided (for an async failure on a retiring stream), entries queued
+  *  at or before that stream epoch — and anything queued behind a dropped terminal write — abort,
+  *  while fresh input typed after Refresh for the replacement stream stays intact. */
+ private abortDependentQueuedMutations(reason: string, maxStreamEpoch?: number) {
+  const pending = this.paneMutationQueue;
+  if (maxStreamEpoch === undefined) {
    this.paneMutationQueue = [];
    this.pendingTerminalBytes = 0;
    for (const entry of pending) {
@@ -1164,15 +1181,53 @@ class Detail {
       for (const batch of entry.batches) this.prediction.acked(batch, true);
      }
     } else {
-     entry.abort("An earlier key send failed. Check terminal before sending again.");
-     entry.release();
+     entry.resolve({ status: "aborted", reason });
     }
    }
    return;
   }
-  const kept: typeof this.paneMutationQueue = [];
-  for (const entry of this.paneMutationQueue) {
-   if (entry.kind !== "terminal") kept.push(entry);
+  const kept: PaneMutationEntry[] = [];
+  let droppedTerminal = false;
+  let keptTerminalBytes = 0;
+  for (const entry of pending) {
+   if (entry.streamEpoch <= maxStreamEpoch || droppedTerminal) {
+    if (entry.kind === "terminal") {
+     droppedTerminal = true;
+     if (this.prediction) {
+      for (const batch of entry.batches) this.prediction.acked(batch, true);
+     }
+    } else {
+     entry.resolve({ status: "aborted", reason });
+    }
+    continue;
+   }
+   if (entry.kind === "terminal") keptTerminalBytes += entry.bytes;
+   kept.push(entry);
+  }
+  this.paneMutationQueue = kept;
+  this.pendingTerminalBytes = keptTerminalBytes;
+  if (kept.length > 0 && !this.disposed) this.schedulePaneDrain();
+ }
+ /** Drops queued/buffered terminal input and aborts any prompt/Enter queued behind a dropped
+  *  terminal write, while leaving prompts/Enters with no dropped terminal write ahead of them
+  *  untouched so Chat-mode sends still run normally. */
+ private clearPendingTerminalInput(reason = TERMINAL_WRITE_DROPPED_NOTE) {
+  const pending = this.paneMutationQueue;
+  const kept: PaneMutationEntry[] = [];
+  let droppedTerminal = false;
+  for (const entry of pending) {
+   if (entry.kind === "terminal") {
+    droppedTerminal = true;
+    if (this.prediction) {
+     for (const batch of entry.batches) this.prediction.acked(batch, true);
+    }
+    continue;
+   }
+   if (droppedTerminal) {
+    entry.resolve({ status: "aborted", reason });
+    continue;
+   }
+   kept.push(entry);
   }
   this.paneMutationQueue = kept;
   this.pendingTerminalBytes = 0;
@@ -1180,13 +1235,20 @@ class Detail {
  }
  private enqueuePendingTerminalInput(text: string, textBytes: number, hasPaste: boolean, batch?: number) {
   const last = this.paneMutationQueue.at(-1);
-  if (last && last.kind === "terminal" && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
+  if (last && last.kind === "terminal" && last.streamEpoch === this.terminalStreamEpoch && last.bytes + textBytes <= MAX_TERMINAL_INPUT_BYTES) {
    last.text += text;
    last.bytes += textBytes;
    last.hasPaste ||= hasPaste;
    if (batch !== undefined) last.batches.push(batch);
   } else {
-   this.paneMutationQueue.push({ kind: "terminal", text, bytes: textBytes, batches: batch !== undefined ? [batch] : [], hasPaste });
+   this.paneMutationQueue.push({
+    kind: "terminal",
+    text,
+    bytes: textBytes,
+    batches: batch !== undefined ? [batch] : [],
+    hasPaste,
+    streamEpoch: this.terminalStreamEpoch,
+   });
   }
   this.pendingTerminalBytes += textBytes;
  }
@@ -1246,10 +1308,17 @@ class Detail {
       }
      } catch (e) {
       for (const batch of batches) prediction?.acked(batch, true);
+      const replaced = streamID !== this.terminalID;
+      // Whole-class fail-safe: ANY uncertain/failed/aborted terminal write — including Refresh /
+      // Reconnect / stopTerminal replacing this.terminalID — aborts ALL dependent queued mutations
+      // waiting behind it and preserves every aborted prompt's draft for explicit resend.
+      this.abortDependentQueuedMutations(replaced ? TERMINAL_WRITE_DROPPED_NOTE : TERMINAL_WRITE_FAILED_NOTE);
       if (this.disposed || generation !== this.generation) return;
-      if (streamID !== this.terminalID) continue;
-      this.clearPendingTerminalInput(true);
       this.prediction?.reset();
+      if (replaced) {
+       this.setTerminalStatus(TERMINAL_WRITE_DROPPED_NOTE, "warning", TERMINAL_INPUT_WARNING_MS);
+       return;
+      }
       const msg = errorText(e);
       this.setTerminalStatus("Input failed — check terminal before retyping: " + msg, "warning", TERMINAL_INPUT_WARNING_MS);
       if (/not connected|surface changed/i.test(msg) && this.terminalState.kind === "ready" && this.terminalState.streamID === streamID) {
@@ -1263,12 +1332,15 @@ class Detail {
     }
     this.paneMutationQueue.shift();
     if (head.generation !== this.generation) {
-     head.abort(null);
-     head.release();
+     head.resolve({ status: "aborted", reason: null });
      continue;
     }
-    head.grant();
-    await head.done;
+    try {
+     const value = await head.write();
+     head.resolve({ status: "completed", value });
+    } catch (e) {
+     head.reject(e);
+    }
    }
   } finally {
    this.paneMutationInFlight = false;
@@ -2307,7 +2379,9 @@ async switchMode(choice: PageChoice) {
   opts: { streamID?: string; stopPrevious: boolean; focusOnReady: boolean; reconnecting: boolean },
  ): Promise<void> {
   const oldStreamID = opts.stopPrevious ? this.terminalID : "";
+  const oldStreamEpoch = this.terminalStreamEpoch;
   const streamID = opts.streamID ?? crypto.randomUUID();
+  this.terminalStreamEpoch++;
   this.terminalID = streamID;
   this.inputFailed = false;
   this.lastSentTerminalSize = null;
@@ -2330,7 +2404,7 @@ async switchMode(choice: PageChoice) {
    streamID,
    promise,
    reconnecting: opts.reconnecting,
-   ...(oldStreamID ? { retiringStreamID: oldStreamID } : {}),
+   ...(oldStreamID ? { retiringStreamID: oldStreamID, retiringStreamEpoch: oldStreamEpoch } : {}),
   };
   this.setTerminalState(openingState);
   void (async () => {
@@ -2339,6 +2413,7 @@ async switchMode(choice: PageChoice) {
      await Desk.stopTerminal(this.token, oldStreamID).catch(() => undefined);
      if (this.terminalState === openingState) {
       delete openingState.retiringStreamID;
+      delete openingState.retiringStreamEpoch;
      }
      if (
       this.disposed ||
@@ -2552,12 +2627,16 @@ async switchMode(choice: PageChoice) {
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
   if (!this.terminal) return;
   const isCurrent = event.streamID === this.terminalID;
-  const isRetiring = !isCurrent && this.terminalState.kind === "opening" && this.terminalState.retiringStreamID === event.streamID;
-  if (!isCurrent && !isRetiring) return;
+  const retiringEpoch = !isCurrent && this.terminalState.kind === "opening" && this.terminalState.retiringStreamID === event.streamID
+   ? this.terminalState.retiringStreamEpoch
+   : undefined;
+  if (!isCurrent && retiringEpoch === undefined) return;
   if (event.inputError) {
    if (isCurrent) {
-    this.clearPendingTerminalInput(true);
+    this.abortDependentQueuedMutations(TERMINAL_WRITE_FAILED_NOTE);
     this.prediction?.reset();
+   } else if (retiringEpoch !== undefined) {
+    this.abortDependentQueuedMutations(TERMINAL_WRITE_FAILED_NOTE, retiringEpoch);
    }
    this.setTerminalStatus("Terminal input failed: " + event.inputError, "asyncInputError", TERMINAL_INPUT_WARNING_MS);
    return;
@@ -4284,7 +4363,7 @@ async switchMode(choice: PageChoice) {
   if (this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
-  if (!topic && this.inputFailed) { this.composerNote("An earlier key send failed. Reconnect before sending again."); return; }
+  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE); return; }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
@@ -4364,49 +4443,48 @@ async switchMode(choice: PageChoice) {
    else { this.chatFollowing = true; this.followChat(); }
   }
   this.sending = true; this.dictation.button.disabled = true; this.send.disabled = true; this.attach.disabled = true; this.prompts.button.disabled = true; this.renderAttachments();
-  let releaseQueue = () => {};
   try {
-   // The send's turn, serialized in strict user-action order on the unified per-pane mutation
-   // queue with terminal writes and Chat-mode Press Enter (a topic's send skips it: it writes
-   // no terminal). Releases the ordering slot immediately once Desk.chatPrompt settles, before
-   // post-response UI/draft/refresh work.
-   if (!topic) {
+   // Each Desk's reply as one typed receipt, at its own binding: only the Inbox's is JSON.
+   const call = topic
+    ? (prompt: string) => this.topicCall(topic, prompt)
+    : (prompt: string) => Desk.chatPrompt(this.token, prompt).then(chatReceipt);
+   const dispatchPrompt = async () => {
+    // The dispatch (rule 3): from here closing the composer doesn't cancel the send.
+    this.queuedSend = null;
+    // The poll goes fast until the prompt shows up (ChatModel.followSend, ChatView.swift:111-114).
+    if (!topic) this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
+    // Rule 3: the send's dispatch puts the text back only when the Desk call rejects (it throws then).
+    return send ? await send.dispatch(call) : { sent: true as const, value: await call(text) };
+   };
+   let outcome: Awaited<ReturnType<typeof dispatchPrompt>>;
+   if (topic) {
+    // A topic's send writes no terminal and bypasses the per-pane mutation queue completely.
+    outcome = await dispatchPrompt();
+   } else {
+    // Non-topic sends serialize in strict user-action order on the unified per-pane mutation queue
+    // with terminal writes and Chat-mode Press Enter. The queue owns advancement and cancellation;
+    // receipt rendering, draft cleanup, and transcript refresh run strictly outside the callback.
     const generation = this.generation;
-    const barrier = this.enqueuePaneBarrier("prompt", generation);
-    releaseQueue = barrier.release;
-    void send?.gaveUp.then(() => { barrier.cancel(); });
-    const turn = await barrier.ready;
-    if (!turn.ok) {
-     if (turn.reason !== null) {
+    const queued = await this.enqueuePaneWrite("prompt", generation, async () => {
+     // Closed or reset while queued: dispose released the reservation.
+     if (this.disposed || generation !== this.generation) return null;
+     if (this.inputFailed) {
       send?.cancel();
-      throw new Error(turn.reason);
+      throw new Error(INPUT_FAILED_RECONNECT_NOTE);
+     }
+     return await dispatchPrompt();
+    }, send?.gaveUp);
+    if (queued.status === "aborted") {
+     if (queued.reason !== null) {
+      send?.cancel();
+      throw new Error(queued.reason);
      }
      if (!this.disposed) setOutgoing(null);
      return;
     }
-    // Closed or reset while queued: dispose released the reservation.
-    if (this.disposed || generation !== this.generation) return;
-    if (this.inputFailed) {
-     send?.cancel();
-     throw new Error("An earlier key send failed. Reconnect before sending again.");
-    }
+    if (queued.value === null) return;
+    outcome = queued.value;
    }
-   // The dispatch (rule 3): from here closing the composer doesn't cancel the send.
-   this.queuedSend = null;
-   // The poll goes fast until the prompt shows up (ChatModel.followSend, ChatView.swift:111-114).
-   if (!topic) this.sendFollow = { until: Date.now() + CHAT_SEND_FOLLOW_MS };
-   // Each Desk's reply as one typed receipt, at its own binding: only the Inbox's is JSON.
-   const call = topic
-    ? (prompt: string) => this.topicCall(topic, prompt)
-    : async (prompt: string) => {
-       try {
-        return chatReceipt(await Desk.chatPrompt(this.token, prompt));
-       } finally {
-        releaseQueue();
-       }
-      };
-   // Rule 3: the send's dispatch puts the text back only when the Desk call rejects (it throws then).
-   const outcome = send ? await send.dispatch(call) : { sent: true as const, value: await call(text) };
    if (!outcome.sent) {
     this.sendFollow = null;
     setOutgoing(null);
@@ -4465,7 +4543,6 @@ async switchMode(choice: PageChoice) {
    }
   }
   finally {
-   releaseQueue();
    send?.cancel();
    if (this.queuedSend === send) this.queuedSend = null;
    const paused = !!this.guestPaused;

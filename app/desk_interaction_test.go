@@ -898,3 +898,174 @@ func TestDetachedRejectedPasteChunkBlocksChatPromptAndStreamlessTerminalInput(t 
 		t.Fatalf("recovered host RPCs = %v, want [agent.prompt:after recovery pane.send_text:\\r]", recoveredRPCs)
 	}
 }
+
+// Whole-class fail-safe (Go desktop): stopping/replacing a terminal stream while
+// pipelined paste chunks are still un-ACKed must emit InputError, latch the
+// unconfirmed write error across the gap while v.input == nil so ChatPrompt and
+// streamless TerminalInput cannot race onto the partial paste, and clear the
+// fence once a fresh replacement StartTerminal succeeds.
+func TestStopTerminalWithUnackedPasteBlocksPromptUntilRecovery(t *testing.T) {
+	var mu sync.Mutex
+	var hostRPCs []string
+	var duplexConns int
+	twoChunksReceived := make(chan struct{})
+	inputErrCh := make(chan TerminalEvent, 4)
+
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		if ev.InputError != "" {
+			select {
+			case inputErrCh <- ev:
+			default:
+			}
+		}
+		origEmit(ev)
+	}
+	defer func() { emitTerminalEvent = origEmit }()
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(dctx context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			mu.Lock()
+			duplexConns++
+			conn := duplexConns
+			mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			if conn == 1 {
+				for range 2 {
+					if _, err := read(); err != nil {
+						return
+					}
+				}
+				close(twoChunksReceived)
+				<-dctx.Done()
+				return
+			}
+			for {
+				line, err := read()
+				if err != nil {
+					return
+				}
+				var f struct {
+					Seq uint64 `json:"seq"`
+				}
+				if json.Unmarshal(line, &f) != nil {
+					return
+				}
+				ack, _ := json.Marshal(map[string]any{"seq": f.Seq, "ok": true})
+				if emit(ack) != nil {
+					return
+				}
+			}
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "agent.prompt" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hostRPCs = append(hostRPCs, "agent.prompt:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "agent_prompted", "delivery": "submitted"}, nil
+			}
+			if method == "pane.send_text" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hostRPCs = append(hostRPCs, "pane.send_text:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "ok"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTerminal("view", "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	input1 := v.input
+	v.mu.Unlock()
+	select {
+	case <-input1.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial pane.input.stream did not become ready")
+	}
+
+	// Pipeline 12 KiB paste while server holds ACKs.
+	if err := d.TerminalInput(context.Background(), "view", "s1", strings.Repeat("A", 12*1024)); err != nil {
+		t.Fatalf("pipelined TerminalInput failed: %v", err)
+	}
+	select {
+	case <-twoChunksReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive both pipelined paste chunks")
+	}
+
+	// StopTerminal (as on Refresh) closes s1 with un-ACKed frames -> must emit InputError and latch fence!
+	d.StopTerminal("view", "s1")
+	select {
+	case ev := <-inputErrCh:
+		if ev.StreamID != "s1" || !strings.Contains(ev.InputError, "unconfirmed") {
+			t.Fatalf("StopTerminal InputError event = %+v, want streamID=s1 unconfirmed error", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("StopTerminal did not emit InputError for un-ACKed pipelined paste")
+	}
+
+	// In the gap while v.input == nil (before replacement StartTerminal succeeds), ChatPrompt and
+	// streamless TerminalInput MUST both fail safe instead of running onto the partial paste!
+	if _, err := d.ChatPrompt(context.Background(), "view", "must not run in gap"); err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("ChatPrompt in gap after StopTerminal = %v, want unconfirmed error", err)
+	}
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("streamless TerminalInput in gap after StopTerminal = %v, want unconfirmed error", err)
+	}
+	mu.Lock()
+	gapRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(gapRPCs) != 0 {
+		t.Fatalf("host received writes in gap after un-ACKed StopTerminal: %v", gapRPCs)
+	}
+
+	// Explicit recovery onto healthy replacement stream s2 clears the fence so fresh sends succeed.
+	if err := d.StartTerminal("view", "s2"); err != nil {
+		t.Fatalf("recovery StartTerminal failed: %v", err)
+	}
+	defer d.StopTerminal("view", "s2")
+	if _, err := d.ChatPrompt(context.Background(), "view", "after recovery"); err != nil {
+		t.Fatalf("ChatPrompt after recovery failed: %v", err)
+	}
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err != nil {
+		t.Fatalf("streamless TerminalInput after recovery failed: %v", err)
+	}
+	mu.Lock()
+	finalRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(finalRPCs) != 2 || finalRPCs[0] != "agent.prompt:after recovery" || finalRPCs[1] != "pane.send_text:\r" {
+		t.Fatalf("recovered host RPCs = %v, want [agent.prompt:after recovery pane.send_text:\\r]", finalRPCs)
+	}
+}
