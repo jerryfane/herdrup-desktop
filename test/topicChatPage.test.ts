@@ -5131,9 +5131,10 @@ test("legacy ask refusal does not steal focus to Retry after clicking non-focusa
    root = sheet;
   }
 
-  const basePointer = doc.count("pointerdown");
-  const baseKey = doc.count("keydown");
-  const baseFocusIn = doc.count("focusin");
+  const win = doc.defaultView;
+  const basePointer = win.count("pointerdown");
+  const baseKey = win.count("keydown");
+  const baseFocusIn = win.count("focusin");
 
   // Submit legacy option while focused, then move focus to Open question / Done and click the
   // non-focusable question title while the RPC is in flight (browser sets activeElement to BODY/DIALOG).
@@ -5154,8 +5155,8 @@ test("legacy ask refusal does not steal focus to Retry after clicking non-focusa
   const expectedBlurTarget = surface === "sheet" ? sheet! : doc.body;
   doc.activeElement = expectedBlurTarget;
 
-  // Disarming must detach all document recovery listeners immediately.
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  // Disarming must detach all window capture recovery listeners immediately.
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
 
   // Late ask_ui_not_found refusal settles: focus must stay on BODY/DIALOG, NOT jump to Retry.
   gate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
@@ -5192,9 +5193,10 @@ test("HTML form refusal does not steal focus to Retry after clicking non-focusab
    root = sheet;
   }
 
-  const basePointer = doc.count("pointerdown");
-  const baseKey = doc.count("keydown");
-  const baseFocusIn = doc.count("focusin");
+  const win = doc.defaultView;
+  const basePointer = win.count("pointerdown");
+  const baseKey = win.count("keydown");
+  const baseFocusIn = win.count("focusin");
   const expectedBlurTarget = surface === "sheet" ? sheet! : doc.body;
 
   // 1) Title pointerdown while RPC is pending -> activeElement becomes BODY/DIALOG -> must NOT steal focus to Retry.
@@ -5207,7 +5209,7 @@ test("HTML form refusal does not steal focus to Retry after clicking non-focusab
   const title = withClass(root, "ask-form-title")[0]!;
   title.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   doc.activeElement = expectedBlurTarget;
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
 
   gate1.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
   await settle();
@@ -5228,7 +5230,7 @@ test("HTML form refusal does not steal focus to Retry after clicking non-focusab
   retry1.click();
   doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Tab" }));
   doc.activeElement = expectedBlurTarget;
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
   gate2.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
   await settle();
   const retry2 = withClass(root, "ask-form-submit")[0]!;
@@ -5243,7 +5245,7 @@ test("HTML form refusal does not steal focus to Retry after clicking non-focusab
   const backBtn = withClass(root, "ask-form-link")[0]!;
   backBtn.dispatchEvent(new Event("focusin", { bubbles: true }));
   doc.activeElement = expectedBlurTarget;
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
   gate3.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
   await settle();
   const retry3 = withClass(root, "ask-form-submit")[0]!;
@@ -5255,7 +5257,7 @@ test("HTML form refusal does not steal focus to Retry after clicking non-focusab
   answers["Desk.ChatAnswerForm"] = () => gate4.promise;
   doc.activeElement = expectedBlurTarget;
   retry3.click();
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
   gate4.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
   await settle();
   expect(doc.activeElement).toBe(expectedBlurTarget);
@@ -5282,9 +5284,10 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
    sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
    root = sheet;
   }
-  const basePointer = doc.count("pointerdown");
-  const baseKey = doc.count("keydown");
-  const baseFocusIn = doc.count("focusin");
+  const win = doc.defaultView;
+  const basePointer = win.count("pointerdown");
+  const baseKey = win.count("keydown");
+  const baseFocusIn = win.count("focusin");
 
   const gate1 = Promise.withResolvers<unknown>();
   answers["Desk.ChatAnswer"] = () => gate1.promise;
@@ -5295,7 +5298,7 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
   await settle();
   const retry = withClass(root, "chat-question-retry")[0]!;
   expect(doc.activeElement).toBe(retry);
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
 
   const gate2 = Promise.withResolvers<unknown>();
   answers["Desk.ChatAnswer"] = () => gate2.promise;
@@ -5305,7 +5308,7 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
   await settle();
   const terminal = withClass(root, "chat-question-terminal")[0]!;
   expect(doc.activeElement).toBe(terminal);
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
   sheet?.close();
 
   // HTML form: armed submit -> ask_ui_not_found -> Retry; armed Retry -> ask_unsupported -> Answer in Terminal;
@@ -5332,7 +5335,7 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
   const formRetry = withClass(root, "ask-form-submit")[0]!;
   expect(formRetry.text()).toBe("Retry");
   expect(doc.activeElement).toBe(formRetry);
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
 
   const formGate2 = Promise.withResolvers<unknown>();
   answers["Desk.ChatAnswerForm"] = () => formGate2.promise;
@@ -5342,7 +5345,7 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
   await settle();
   const formTerminal = withClass(root, "chat-question-terminal")[0]!;
   expect(doc.activeElement).toBe(formTerminal);
-  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
   sheet?.close();
  }
 
@@ -5351,14 +5354,89 @@ test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero
  calls = [];
  await openPage("chat", topicPage(), askPage({ session_id: "s-armed-destroy" }), { askForm: true });
  answerAsk("Ledger");
- const destroyBase = [doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")];
+ const win = doc.defaultView;
+ const destroyBase = [win.count("pointerdown"), win.count("keydown"), win.count("focusin")];
  answers["Desk.ChatAnswerForm"] = () => new Promise(() => {});
  const destroySubmit = withClass(inboxTranscript(), "ask-form-submit")[0]!;
  destroySubmit.focus();
  destroySubmit.click();
- expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual(destroyBase.map(n => n + 1));
+ expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual(destroyBase.map(n => n + 1));
  page.closeInteraction();
- expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual(destroyBase);
+ expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual(destroyBase);
+});
+
+test("Escape closing Find while ask submit is in flight disarms recovery so late ask_ui_not_found does not focus Retry", async () => {
+ const win = doc.defaultView;
+ // 1) HTML form ask
+ page.closeInteraction();
+ calls = [];
+ await openPage("chat", topicPage(), askPage({ session_id: "s-find-esc-form" }), { askForm: true });
+ answerAsk("Ledger");
+ const findBar1 = doc.body.all().find(n => n.classList.contains("pane-find"))!;
+ expect(page.openInteractionFind()).toBe(true);
+ expect(findBar1.hidden).toBe(false);
+
+ const base1 = [win.count("pointerdown"), win.count("keydown"), win.count("focusin")];
+ const formGate = Promise.withResolvers<unknown>();
+ answers["Desk.ChatAnswerForm"] = () => formGate.promise;
+ const submit = withClass(inboxTranscript(), "ask-form-submit")[0]!;
+ submit.focus();
+ submit.click();
+
+ // Pressing Escape closes Find via interaction.ts's window capture listener (which calls stopPropagation()).
+ doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+ expect(findBar1.hidden).toBe(true);
+ doc.activeElement = doc.body;
+
+ formGate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+ await settle();
+
+ const formRetry = withClass(inboxTranscript(), "ask-form-submit")[0]!;
+ expect(formRetry.text()).toBe("Retry");
+ expect(doc.activeElement).toBe(doc.body);
+ expect(doc.activeElement).not.toBe(formRetry);
+ doc.activeElement!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+ if (doc.activeElement === formRetry) formRetry.click();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.ChatAnswerForm")).toHaveLength(1);
+ expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual(base1);
+
+ // 2) Legacy ask
+ const legacyAsk = {
+  id: "q-find-esc-legacy",
+  answerable: true,
+  questions: [{ question: "Which verification should run?", multi: false, options: ["Run tests", "Inspect the diff"], recommended: 0 }],
+ };
+ page.closeInteraction();
+ calls = [];
+ await openPage("chat", topicPage(), topicPage({ session_id: "s-find-esc-legacy", after: "a2", pending_ask: legacyAsk }));
+ const findBar2 = doc.body.all().find(n => n.classList.contains("pane-find"))!;
+ expect(page.openInteractionFind()).toBe(true);
+ expect(findBar2.hidden).toBe(false);
+
+ const base2 = [win.count("pointerdown"), win.count("keydown"), win.count("focusin")];
+ const legacyGate = Promise.withResolvers<unknown>();
+ answers["Desk.ChatAnswer"] = () => legacyGate.promise;
+ const opt0 = withClass(inboxTranscript(), "chat-question-option")[0]!;
+ opt0.focus();
+ opt0.click();
+
+ doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+ expect(findBar2.hidden).toBe(true);
+ doc.activeElement = doc.body;
+
+ legacyGate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+ await settle();
+
+ const legacyRetry = withClass(inboxTranscript(), "chat-question-retry")[0]!;
+ expect(legacyRetry.text()).toBe("Retry");
+ expect(doc.activeElement).toBe(doc.body);
+ expect(doc.activeElement).not.toBe(legacyRetry);
+ doc.activeElement!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+ if (doc.activeElement === legacyRetry) legacyRetry.click();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.ChatAnswer")).toHaveLength(1);
+ expect([win.count("pointerdown"), win.count("keydown"), win.count("focusin")]).toEqual(base2);
 });
 
 test("Question sheet keeps unchanged Show context subtree and focused Markdown link mounted across refusal redraw", async () => {

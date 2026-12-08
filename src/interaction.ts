@@ -4526,38 +4526,26 @@ async switchMode(choice: PageChoice) {
     return;
    }
    const rendered = this.renderQuestion(entry, pending, false);
-   if (questionNode && questionNode.parentNode === content) {
-    questionNode.replaceWith(rendered);
-   } else if (contextNode && contextNode.parentNode === content) {
-    content.insertBefore(rendered, contextNode);
-   } else {
-    content.replaceChildren(rendered);
+   const nextContextText = prompt?.text ? prompt.text : null;
+   if (!nextContextText) {
+    contextNode = null;
+    contextText = null;
+   } else if (!contextNode || contextText !== nextContextText) {
+    const nextContext = el("details", "chat-question-context");
+    nextContext.open = contextNode?.open ?? false;
+    const summary = el("summary", "", "Show context");
+    summary.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.contextSummary);
+    nextContext.append(summary, markdown(nextContextText));
+    contextNode = nextContext;
+    contextText = nextContextText;
    }
+   placeRows(content, contextNode ? [rendered, contextNode] : [rendered], contextNode);
    questionNode = rendered;
    if (state?.stepDir) {
     const dir = state.stepDir;
     state.stepDir = 0;
     const newCard = rendered.querySelector<HTMLElement>(".ask-form");
     if (newCard) animateAskFormStep(newCard, prevHeight, dir);
-   }
-   const nextContextText = prompt?.text ? prompt.text : null;
-   if (nextContextText) {
-    if (!contextNode || contextNode.parentNode !== content || contextText !== nextContextText) {
-     const expanded = contextNode?.open ?? false;
-     const nextContext = el("details", "chat-question-context");
-     nextContext.open = expanded;
-     const summary = el("summary", "", "Show context");
-     summary.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.contextSummary);
-     nextContext.append(summary, markdown(nextContextText));
-     if (contextNode && contextNode.parentNode === content) contextNode.replaceWith(nextContext);
-     else content.append(nextContext);
-     contextNode = nextContext;
-     contextText = nextContextText;
-    }
-   } else if (contextNode) {
-    contextNode.remove();
-    contextNode = null;
-    contextText = null;
    }
    if (capturedFocus) {
     restoreAskCardFocus(content, capturedFocus, {
@@ -4942,50 +4930,55 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askRecovery.arm({
+  this.legacyRetrying = retrying ? { askID, option, offersTerminal: retrying.offersTerminal } : null;
+  const recoveryToken = this.askRecovery.arm({
    askID,
    surface,
    kind: "submit",
    trigger,
    container: surface === "sheet" ? this.questionSheet : this.transcript,
   });
-  this.legacyRetrying = retrying ? { askID, option, offersTerminal: retrying.offersTerminal } : null;
-  this.drawChat(false);
   try {
-   const result = await Desk.chatAnswer(this.token, askID, option);
-   if (!current()) return;
-   if (result.code === "ask_not_pending") {
-    if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
-   } else if (result.ownerAnswers) {
-    // An older host that keeps answers for the owner: wait for them, as before (ChatView.swift:153-155).
-    this.refuseAnswers();
-   } else if (result.code) {
-    const unsupported = result.code === "ask_unsupported";
-    const transientTerminal = result.code === "ask_ui_not_found" || result.code === "selection_mismatch";
-    this.answerProblem = {
-     askID,
-     message: result.code === "selection_mismatch" ? "omp's options changed. Retry or check the question in the Terminal."
-      : result.code === "ask_ui_not_found" ? "The question isn't visible in the Terminal right now. Retry or answer in the Terminal."
-      : unsupported ? "This question can't be answered from the chat."
-      : `Couldn't answer: ${result.message}`,
-     offersTerminal: unsupported || transientTerminal,
-     retryable: !unsupported,
-     ...(unsupported ? {} : { retryOption: option }),
-    };
-   } else if (result.status === "answered" || result.status === "sent_unconfirmed") {
-    this.localAnswers.set(askID, [option]);
-   } else {
-    this.answerProblem = { askID, message: "Answer sent, not confirmed. Check the terminal before retrying.", offersTerminal: true, retryable: true, retryOption: option };
+   this.drawChat(false);
+   try {
+    const result = await Desk.chatAnswer(this.token, askID, option);
+    if (!current()) return;
+    if (result.code === "ask_not_pending") {
+     if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
+    } else if (result.ownerAnswers) {
+     // An older host that keeps answers for the owner: wait for them, as before (ChatView.swift:153-155).
+     this.refuseAnswers();
+    } else if (result.code) {
+     const unsupported = result.code === "ask_unsupported";
+     const transientTerminal = result.code === "ask_ui_not_found" || result.code === "selection_mismatch";
+     this.answerProblem = {
+      askID,
+      message: result.code === "selection_mismatch" ? "omp's options changed. Retry or check the question in the Terminal."
+       : result.code === "ask_ui_not_found" ? "The question isn't visible in the Terminal right now. Retry or answer in the Terminal."
+       : unsupported ? "This question can't be answered from the chat."
+       : `Couldn't answer: ${result.message}`,
+      offersTerminal: unsupported || transientTerminal,
+      retryable: !unsupported,
+      ...(unsupported ? {} : { retryOption: option }),
+     };
+    } else if (result.status === "answered" || result.status === "sent_unconfirmed") {
+     this.localAnswers.set(askID, [option]);
+    } else {
+     this.answerProblem = { askID, message: "Answer sent, not confirmed. Check the terminal before retrying.", offersTerminal: true, retryable: true, retryOption: option };
+    }
+   } catch {
+    if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true, retryOption: option };
    }
-  } catch {
-   if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true, retryOption: option };
   } finally {
    this.answering = false;
    this.legacyRetrying = null;
-   if (current()) this.drawChat(false);
-   this.askRecovery.clearAsk(askID);
-   // The answer shows in the transcript now, not at the next poll (ChatModel.answer, ChatView.swift:174).
-   if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   try {
+    if (current()) this.drawChat(false);
+    // The answer shows in the transcript now, not at the next poll (ChatModel.answer, ChatView.swift:174).
+    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   } finally {
+    this.askRecovery.clear(recoveryToken);
+   }
   }
  }
  /** Submit an HTML-form ask's answers (agent.answer_form; `values` lists only the fields that
@@ -4996,55 +4989,60 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askRecovery.arm({
+  const recoveryToken = this.askRecovery.arm({
    askID,
    surface,
    kind: "submit",
    trigger: ASK_FOCUS.submit,
    container: surface === "sheet" ? this.questionSheet : this.transcript,
   });
-  this.drawChat(false);
   try {
-   const result = await Desk.chatAnswerForm(this.token, askID, values);
-   if (!current()) return;
-   if (result.code === "ask_not_pending") {
-    if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
-   } else if (result.ownerAnswers) {
-    this.refuseAnswers();
-   } else if (result.code) {
-    // ask_form_moved: someone is answering in the Terminal; ask_unsupported: controls herdr
-    // can't drive. Both hand the form to the Terminal (contract: agent.answer_form errors), as
-    // does any answer herdr refuses with "answer in the terminal", plain or in parentheses: a
-    // textarea too long, an answer like the placeholder, combined characters (herdr #394
-    // form.rs). Transient screen-state problems (ask_ui_not_found, selection_mismatch) keep Retry
-    // alongside Answer in Terminal so a temporary overlay or unsettled terminal doesn't trap the
-    // user. Other invalid answers stay editable here.
-    const handOff = /\(?answer in the terminal\)?\.?$/i.test(result.message ?? "");
-    const transientTerminal = result.code === "ask_ui_not_found" || result.code === "selection_mismatch";
-    const terminalOnly = result.code === "ask_form_moved" || result.code === "ask_unsupported" || result.code === "ask_form_invalid" && handOff;
-    this.answerProblem = {
-     askID,
-     message: result.code === "ask_form_moved" && !handOff ? "The form changed in the Terminal. Finish it there."
-      : result.code === "ask_unsupported" ? "This form can't be answered from the chat."
-      : result.code === "ask_ui_not_found" ? "The question isn't visible in the Terminal right now. Retry or answer in the Terminal."
-      : result.code === "selection_mismatch" ? "omp's options changed. Retry or check the question in the Terminal."
-      : handOff ? `herdr can't answer this from the chat: ${result.message}`
-      : `Couldn't send: ${result.message}`,
-     offersTerminal: transientTerminal || terminalOnly,
-     retryable: !terminalOnly,
-    };
-   } else if (result.status === "sent_unconfirmed") {
-    this.localFormAnswers.set(askID, { answers: sentAnswers(), sent: true });
-   } else {
-    this.localFormAnswers.set(askID, { answers: result.answers ?? [], sent: false });
+   this.drawChat(false);
+   try {
+    const result = await Desk.chatAnswerForm(this.token, askID, values);
+    if (!current()) return;
+    if (result.code === "ask_not_pending") {
+     if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
+    } else if (result.ownerAnswers) {
+     this.refuseAnswers();
+    } else if (result.code) {
+     // ask_form_moved: someone is answering in the Terminal; ask_unsupported: controls herdr
+     // can't drive. Both hand the form to the Terminal (contract: agent.answer_form errors), as
+     // does any answer herdr refuses with "answer in the terminal", plain or in parentheses: a
+     // textarea too long, an answer like the placeholder, combined characters (herdr #394
+     // form.rs). Transient screen-state problems (ask_ui_not_found, selection_mismatch) keep Retry
+     // alongside Answer in Terminal so a temporary overlay or unsettled terminal doesn't trap the
+     // user. Other invalid answers stay editable here.
+     const handOff = /\(?answer in the terminal\)?\.?$/i.test(result.message ?? "");
+     const transientTerminal = result.code === "ask_ui_not_found" || result.code === "selection_mismatch";
+     const terminalOnly = result.code === "ask_form_moved" || result.code === "ask_unsupported" || result.code === "ask_form_invalid" && handOff;
+     this.answerProblem = {
+      askID,
+      message: result.code === "ask_form_moved" && !handOff ? "The form changed in the Terminal. Finish it there."
+       : result.code === "ask_unsupported" ? "This form can't be answered from the chat."
+       : result.code === "ask_ui_not_found" ? "The question isn't visible in the Terminal right now. Retry or answer in the Terminal."
+       : result.code === "selection_mismatch" ? "omp's options changed. Retry or check the question in the Terminal."
+       : handOff ? `herdr can't answer this from the chat: ${result.message}`
+       : `Couldn't send: ${result.message}`,
+      offersTerminal: transientTerminal || terminalOnly,
+      retryable: !terminalOnly,
+     };
+    } else if (result.status === "sent_unconfirmed") {
+     this.localFormAnswers.set(askID, { answers: sentAnswers(), sent: true });
+    } else {
+     this.localFormAnswers.set(askID, { answers: result.answers ?? [], sent: false });
+    }
+   } catch {
+    if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true };
    }
-  } catch {
-   if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true };
   } finally {
    this.answering = false;
-   if (current()) this.drawChat(false);
-   this.askRecovery.clearAsk(askID);
-   if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   try {
+    if (current()) this.drawChat(false);
+    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   } finally {
+    this.askRecovery.clear(recoveryToken);
+   }
   }
  }
  /** Dismiss: close the pending ask as cancelled (agent.dismiss_ask, Esc in omp's dialog;
@@ -5055,34 +5053,39 @@ async switchMode(choice: PageChoice) {
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
-  this.askRecovery.arm({
+  const recoveryToken = this.askRecovery.arm({
    askID,
    surface,
    kind: "dismiss",
    trigger: ASK_FOCUS.dismiss,
    container: surface === "sheet" ? this.questionSheet : this.transcript,
   });
-  this.drawChat(false);
   try {
-   const result = await Desk.chatDismissAsk(this.token, askID);
-   if (!current()) return;
-   if (result.code === "ask_not_pending" || result.code === "ask_mismatch") {
-    if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
-   } else if (result.code) {
-    this.answerProblem = { askID, message: `Couldn't dismiss: ${result.message || result.code}`, offersTerminal: false, retryable: false };
-   } else if (result.dismissed) {
-    this.localDismissed.add(askID); this.formStates.delete(askID);
-   } else {
-    // herdr answered without saying the ask closed: the card stays as it is.
-    this.answerProblem = { askID, message: "Couldn't dismiss: herdr did not confirm it", offersTerminal: false, retryable: false };
+   this.drawChat(false);
+   try {
+    const result = await Desk.chatDismissAsk(this.token, askID);
+    if (!current()) return;
+    if (result.code === "ask_not_pending" || result.code === "ask_mismatch") {
+     if (this.chat?.pending_ask?.id === askID) this.chat.pending_ask = undefined;
+    } else if (result.code) {
+     this.answerProblem = { askID, message: `Couldn't dismiss: ${result.message || result.code}`, offersTerminal: false, retryable: false };
+    } else if (result.dismissed) {
+     this.localDismissed.add(askID); this.formStates.delete(askID);
+    } else {
+     // herdr answered without saying the ask closed: the card stays as it is.
+     this.answerProblem = { askID, message: "Couldn't dismiss: herdr did not confirm it", offersTerminal: false, retryable: false };
+    }
+   } catch {
+    if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: false };
    }
-  } catch {
-   if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: false };
   } finally {
    this.answering = false;
-   if (current()) this.drawChat(false);
-   this.askRecovery.clearAsk(askID);
-   if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   try {
+    if (current()) this.drawChat(false);
+    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
+   } finally {
+    this.askRecovery.clear(recoveryToken);
+   }
   }
  }
 }
