@@ -83,7 +83,6 @@ export interface AskRecoveryEntry {
  readonly surface: AskSurface;
  readonly kind: AskRecoveryKind;
  readonly trigger: string;
- armed: boolean;
 }
 
 function askFocusKeyOf(node: HTMLElement | null, stopAt: HTMLElement | null = document.body): string | null {
@@ -103,7 +102,7 @@ function findFocusableAskControl(container: HTMLElement, key: string): HTMLEleme
 
 /** Resolves the single refusal focus target for an ask card container (`submit`/`retry` when
  *  retryable, else `terminal` on terminal-only refusals; `dismiss` for dismiss refusals). */
-export function resolveRefusalFocusTarget(container: HTMLElement, kind: AskRecoveryKind = "submit"): HTMLElement | null {
+function resolveRefusalFocusTarget(container: HTMLElement, kind: AskRecoveryKind): HTMLElement | null {
  const keys = kind === "dismiss"
   ? [ASK_FOCUS.dismiss]
   : [ASK_FOCUS.submit, ASK_FOCUS.retry, ASK_FOCUS.terminal];
@@ -116,60 +115,62 @@ export function resolveRefusalFocusTarget(container: HTMLElement, kind: AskRecov
 
 /** Fail-safe focus recovery tracker for in-flight ask submit/dismiss actions across both Chat and
  *  the Question sheet. Arms ONLY when `document.activeElement` is the triggering control at submit
- *  start, and immediately disarms and detaches its capture listeners on ANY subsequent pointerdown,
- *  keydown, or non-programmatic focusin while the request is in flight. */
+ *  start, and immediately clears itself and detaches its window capture listeners on ANY subsequent
+ *  pointerdown, keydown, or non-programmatic focusin while the request is in flight. */
 export class AskRecoveryFocus {
  private entry: AskRecoveryEntry | null = null;
+ private entryToken: number | null = null;
+ private nextToken = 1;
  private triggerEl: HTMLElement | null = null;
- private listening = false;
+ private attachedTarget: EventTarget | null = null;
  private restoring = false;
 
- private readonly onActivity = () => { this.disarm(); };
+ private readonly onActivity = () => { this.clear(); };
  private readonly onFocusIn = (event: Event) => {
   if (this.restoring) return;
   if (event.target === this.triggerEl) return;
-  this.disarm();
+  this.clear();
  };
 
  get current(): Readonly<AskRecoveryEntry> | null { return this.entry; }
 
- /** Arms recovery ONLY if `document.activeElement` is the triggering control on `surface`. */
+ /** Arms recovery ONLY if `document.activeElement` is the triggering control on `surface`.
+  *  Returns a token that `clear(token)` can use to tear down only this armed entry. */
  arm(options: {
   askID: string;
   surface: AskSurface;
   kind: AskRecoveryKind;
   trigger: string;
   container?: HTMLElement | null;
- }): boolean {
+ }): number | null {
   this.clear();
   const active = document.activeElement as HTMLElement | null;
-  if (!active || !active.isConnected) return false;
-  if (options.container && !options.container.contains(active)) return false;
+  if (!active || !active.isConnected) return null;
+  if (options.container && !options.container.contains(active)) return null;
   const inDialog = !!active.closest?.("dialog");
-  if ((options.surface === "sheet") !== inDialog) return false;
-  if (askFocusKeyOf(active, options.container ?? document.body) !== options.trigger) return false;
+  if ((options.surface === "sheet") !== inDialog) return null;
+  if (askFocusKeyOf(active, options.container ?? document.body) !== options.trigger) return null;
+  const token = this.nextToken++;
   this.entry = {
    askID: options.askID,
    surface: options.surface,
    kind: options.kind,
    trigger: options.trigger,
-   armed: true,
   };
+  this.entryToken = token;
   this.triggerEl = active;
-  this.attach();
-  return true;
+  const ownerDoc = options.container?.ownerDocument ?? active.ownerDocument ?? document;
+  const target: EventTarget = ownerDoc.defaultView ?? (typeof window !== "undefined" ? window : ownerDoc);
+  this.attach(target);
+  return token;
  }
 
- /** Disarms recovery and detaches all document listeners immediately. */
- disarm() {
-  if (this.entry) this.entry.armed = false;
-  this.triggerEl = null;
-  this.detach();
- }
-
- /** Clears recovery state and detaches all document listeners. */
- clear() {
+ /** Clears recovery state and detaches all capture listeners. When `token` is provided, clears
+  *  only if that token still matches the live entry. */
+ clear(token?: number | null) {
+  if (token !== undefined && (token === null || this.entryToken !== token)) return;
   this.entry = null;
+  this.entryToken = null;
   this.triggerEl = null;
   this.detach();
  }
@@ -186,11 +187,10 @@ export class AskRecoveryFocus {
   if (this.entry?.surface === surface) this.clear();
  }
 
- isArmedFor(askID: string, surface: AskSurface): boolean {
-  return this.entry !== null
-   && this.entry.armed
-   && this.entry.askID === askID
-   && this.entry.surface === surface;
+ activeFor(askID: string, surface: AskSurface): Readonly<AskRecoveryEntry> | null {
+  return this.entry !== null && this.entry.askID === askID && this.entry.surface === surface
+   ? this.entry
+   : null;
  }
 
  runProgrammaticFocus(fn: () => void) {
@@ -198,20 +198,21 @@ export class AskRecoveryFocus {
   try { fn(); } finally { this.restoring = false; }
  }
 
- private attach() {
-  if (this.listening || typeof document === "undefined") return;
-  this.listening = true;
-  document.addEventListener("pointerdown", this.onActivity, { capture: true });
-  document.addEventListener("keydown", this.onActivity, { capture: true });
-  document.addEventListener("focusin", this.onFocusIn, { capture: true });
+ private attach(target: EventTarget | null) {
+  if (this.attachedTarget || !target) return;
+  this.attachedTarget = target;
+  target.addEventListener("pointerdown", this.onActivity, { capture: true });
+  target.addEventListener("keydown", this.onActivity, { capture: true });
+  target.addEventListener("focusin", this.onFocusIn, { capture: true });
  }
 
  private detach() {
-  if (!this.listening || typeof document === "undefined") return;
-  this.listening = false;
-  document.removeEventListener("pointerdown", this.onActivity, { capture: true });
-  document.removeEventListener("keydown", this.onActivity, { capture: true });
-  document.removeEventListener("focusin", this.onFocusIn, { capture: true });
+  const target = this.attachedTarget;
+  if (!target) return;
+  this.attachedTarget = null;
+  target.removeEventListener("pointerdown", this.onActivity, { capture: true });
+  target.removeEventListener("keydown", this.onActivity, { capture: true });
+  target.removeEventListener("focusin", this.onFocusIn, { capture: true });
  }
 }
 
@@ -246,18 +247,17 @@ export function restoreAskCardFocus(
  },
 ): void {
  const { askID, surface, sending, hasProblem, recovery, skipControlRestore } = options;
- const armed = recovery.isArmedFor(askID, surface);
- const entry = armed ? recovery.current! : null;
+ const entry = recovery.activeFor(askID, surface);
 
  if (captured.kind === "outside" || captured.kind === "other-inside") {
-  if (armed) recovery.clear();
+  if (entry) recovery.clear();
   return;
  }
 
  if (captured.kind === "control") {
   const isArmedTrigger = entry !== null && captured.key === entry.trigger;
   if (!isArmedTrigger) {
-   if (armed) recovery.clear();
+   if (entry) recovery.clear();
    if (!skipControlRestore) {
     const target = findFocusableAskControl(container, captured.key);
     if (target && document.activeElement !== target) {
@@ -279,7 +279,7 @@ export function restoreAskCardFocus(
  }
 
  // captured.kind === "lost" (activeElement is null, BODY, DIALOG, or detached).
- // Fail safe: if disarmed (e.g., user clicked title/empty space or pressed a key), leave focus alone.
+ // Fail safe: if cleared (e.g., user clicked title/empty space or pressed a key), leave focus alone.
  if (!entry || sending) return;
  const kind = entry.kind;
  recovery.clear();
