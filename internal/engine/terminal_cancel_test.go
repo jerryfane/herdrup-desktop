@@ -586,3 +586,149 @@ func TestPaneInputCloseUnconfirmedReportsOutstandingAndBlocksFlush(t *testing.T)
 		})
 	})
 }
+
+type ctxCancelEOFDuplex struct {
+	ctx        context.Context
+	reads      atomic.Int32
+	frames     chan uint64
+	closed     chan struct{}
+	once       sync.Once
+}
+
+func (d *ctxCancelEOFDuplex) WriteLine(line []byte) error {
+	var frame struct {
+		Seq uint64 `json:"seq"`
+	}
+	if json.Unmarshal(line, &frame) == nil && frame.Seq > 0 {
+		d.frames <- frame.Seq
+	}
+	return nil
+}
+func (d *ctxCancelEOFDuplex) CloseWrite() error { return nil }
+func (d *ctxCancelEOFDuplex) Next() ([]byte, error) {
+	if d.reads.Add(1) == 1 {
+		return []byte(`{"id":"desktop:input","result":{"type":"ok"}}`), nil
+	}
+	select {
+	case seq := <-d.frames:
+		if seq == 1 {
+			return json.Marshal(map[string]any{"seq": seq, "ok": true})
+		}
+		// Hold ACK for seq 2 until parent context cancels or duplex closes.
+		select {
+		case <-d.ctx.Done():
+			return nil, io.EOF
+		case <-d.closed:
+			return nil, io.EOF
+		}
+	case <-d.ctx.Done():
+		return nil, io.EOF
+	case <-d.closed:
+		return nil, io.EOF
+	}
+}
+func (d *ctxCancelEOFDuplex) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	return nil
+}
+
+// Post-merge #1006 P1 #2 (review 18ef2b8608987186-1):
+// When cancellation wakes the ACK reader with EOF before CloseUnconfirmed is called,
+// onSessionBroken must still latch brokenErr under the same lock as detachment (while
+// suppressing reopen and async error notification) so Flush and CloseUnconfirmed never
+// return nil with unacknowledged frames.
+func TestPaneInputCancelledDuplexRetainsUnacknowledgedDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		stream := &ctxCancelEOFDuplex{
+			ctx:    ctx,
+			frames: make(chan uint64, 4),
+			closed: make(chan struct{}),
+		}
+		var notified atomic.Int32
+		input := New(&cancelTestTransport{duplex: stream}).OpenPaneInput(ctx, "w1:p1", func(error) {
+			notified.Add(1)
+		})
+
+		// 12 KiB paste: chunk 1 (8 KiB) ACKs, chunk 2 (4 KiB) remains unacknowledged.
+		if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
+			t.Fatalf("pipelined Send failed: %v", err)
+		}
+		synctest.Wait()
+
+		// Cancel parent context BEFORE calling CloseUnconfirmed so readAcks sees EOF first.
+		cancel()
+		synctest.Wait()
+
+		if got := notified.Load(); got != 0 {
+			t.Fatalf("onInputError called %d times on canceled context, want 0", got)
+		}
+		if err := input.Flush(context.Background()); err == nil {
+			t.Fatal("Flush returned nil after canceled duplex EOF with unacknowledged frame")
+		}
+		if err := input.CloseUnconfirmed(); err == nil {
+			t.Fatal("CloseUnconfirmed returned nil after canceled duplex EOF with unacknowledged frame")
+		}
+		synctest.Wait()
+	})
+}
+
+type blockingFallbackTransport struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (t *blockingFallbackTransport) Call(_ context.Context, method string, _, result any) error {
+	if method == "ping" {
+		return json.Unmarshal([]byte(`{"type":"pong","version":"0.9.5","protocol_version":1,"capabilities":{"pane_input_stream":false}}`), result)
+	}
+	if method == "pane.send_text" {
+		close(t.entered)
+		<-t.release
+		return context.Canceled
+	}
+	return errors.New("unexpected call: " + method)
+}
+func (t *blockingFallbackTransport) OpenStream(context.Context, string, any) (Stream, error) {
+	return nil, errors.New("unused")
+}
+func (t *blockingFallbackTransport) Done() <-chan struct{} { return nil }
+
+// Post-merge #1006 P1 #2 (review 18ef2b8608987186-1):
+// Calling CloseUnconfirmed while a fallback pane.send_text RPC is actively in flight must
+// immediately report and latch an unconfirmed-delivery error rather than returning nil before
+// the canceled fallback RPC unwinds.
+func TestPaneInputCloseUnconfirmedCapturesRunningFallback(t *testing.T) {
+	tr := &blockingFallbackTransport{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	input := New(tr).OpenPaneInput(context.Background(), "w1:p1", nil)
+
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- input.Send(context.Background(), "in-flight fallback write")
+	}()
+
+	select {
+	case <-tr.entered:
+	case <-time.After(time.Second):
+		t.Fatal("fallback pane.send_text did not start")
+	}
+
+	closeErr := input.CloseUnconfirmed()
+	if closeErr == nil {
+		close(tr.release)
+		<-sendDone
+		t.Fatal("CloseUnconfirmed returned nil while fallback pane.send_text was actively in flight")
+	}
+	close(tr.release)
+	select {
+	case <-sendDone:
+	case <-time.After(time.Second):
+		t.Fatal("fallback Send did not unwind")
+	}
+	if flushErr := input.Flush(context.Background()); flushErr == nil {
+		t.Fatal("Flush returned nil after CloseUnconfirmed captured an in-flight fallback write")
+	}
+}

@@ -1069,3 +1069,118 @@ func TestStopTerminalWithUnackedPasteBlocksPromptUntilRecovery(t *testing.T) {
 		t.Fatalf("recovered host RPCs = %v, want [agent.prompt:after recovery pane.send_text:\\r]", finalRPCs)
 	}
 }
+
+// Post-merge #1006 P1 #2 (review 18ef2b8608987186-1):
+// Even when cancellation wakes the ACK reader with EOF before StopTerminal runs
+// CloseUnconfirmed, the unconfirmed-write fence must remain latched across the
+// stop gap so streamless Press Enter never reaches pane.send_text.
+func TestStopTerminalCancelEOFBeforeCloseRetainsPasteFence(t *testing.T) {
+	var mu sync.Mutex
+	var hostRPCs []string
+	chunk2Received := make(chan struct{})
+	duplexExited := make(chan struct{})
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(dctx context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			defer close(duplexExited)
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			// Chunk 1 (8 KiB): ACK cleanly.
+			line1, err := read()
+			if err != nil {
+				return
+			}
+			var f1 struct {
+				Seq uint64 `json:"seq"`
+			}
+			_ = json.Unmarshal(line1, &f1)
+			ack1, _ := json.Marshal(map[string]any{"seq": f1.Seq, "ok": true})
+			_ = emit(ack1)
+			// Chunk 2 (4 KiB): receive, hold ACK until cancellation, then close duplex (EOF).
+			if _, err := read(); err != nil {
+				return
+			}
+			close(chunk2Received)
+			<-dctx.Done()
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "pane.send_text" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hostRPCs = append(hostRPCs, "pane.send_text:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "ok"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTerminal("view", "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	input1 := v.input
+	termCancel := v.terminalCancel
+	v.mu.Unlock()
+	select {
+	case <-input1.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial pane.input.stream did not become ready")
+	}
+
+	// Pipeline 12 KiB paste: first 8 KiB ACKed, final 4 KiB unconfirmed.
+	if err := d.TerminalInput(context.Background(), "view", "s1", strings.Repeat("A", 12*1024)); err != nil {
+		t.Fatalf("pipelined TerminalInput failed: %v", err)
+	}
+	select {
+	case <-chunk2Received:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive chunk 2")
+	}
+
+	// Cancel the stream context FIRST and let the ACK reader observe EOF and detach the
+	// session before StopTerminal calls CloseUnconfirmed.
+	termCancel()
+	select {
+	case <-duplexExited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server duplex did not exit on cancellation")
+	}
+	// Flush unblocks immediately once readAcks handles EOF and detaches the session (returning nil on the buggy code, error on the fix).
+	_ = input1.Flush(context.Background())
+
+	d.StopTerminal("view", "s1")
+
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("streamless Enter after StopTerminal cancel-EOF race = %v, want unconfirmed error", err)
+	}
+	mu.Lock()
+	gotRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(gotRPCs) != 0 {
+		t.Fatalf("host received pane.send_text despite unconfirmed chunk 2: %v", gotRPCs)
+	}
+}
