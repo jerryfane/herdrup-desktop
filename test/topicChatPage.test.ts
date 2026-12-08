@@ -4750,3 +4750,28 @@ test("an owner's review row in a topic opens the review within that topic", asyn
  expect(sheet.text()).toContain("Approved at the head.");
  sheet.close();
 });
+
+test("an owner's CI check row in a topic renders and opens the CI detail sheet", async () => {
+ const check = {
+  id: "pr:jerryfane/herdr#748", kind: "pull_request", repo: "jerryfane/herdr", pull_request: 748,
+  status: "running", passed: 5, failed: 0, running: 2, skipped: 0, total: 7,
+  updated_ms: Date.now() - 30_000, url: "https://github.com/jerryfane/herdr/pull/748",
+  jobs: [
+   { name: "check (macos-latest)", status: "running", started_ms: Date.now() - 30_000, url: "https://github.com/jerryfane/herdr/actions/runs/1/job/1" },
+  ],
+ };
+ const { chat } = await openTopic(topicPage({ ci_checks: [check] }));
+ const card = withClass(chat, "chat-ci")[0]!;
+ expect(card).toBeDefined();
+ expect(card.text()).toContain("CI CHECKS · 1 RUNNING");
+ const row = card.all().find(n => n.tagName === "button" && n.className === "chat-ci-row");
+ expect(row).toBeDefined();
+ expect(row!.text()).toContain("PR #748 · herdr");
+ row!.click();
+ await settle();
+ const sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("ci-sheet"))!;
+ expect(sheet).toBeDefined();
+ expect(sheet.text()).toContain("CI checks · PR #748");
+ expect(sheet.text()).toContain("check (macos-latest)");
+ sheet.close();
+});

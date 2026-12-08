@@ -88,6 +88,12 @@ export function opensReviews(guest: boolean, ownerScope: string | undefined): bo
  return !guest || ownerScope !== undefined;
 }
 
+/** Whether CI check rows open the detail sheet and GitHub links: owner on the desktop or a web
+ *  owner link under either scope. herdr omits `ci_checks` for guests; a share's rows stay read-only. */
+export function opensCiChecks(guest: boolean, ownerScope: string | undefined): boolean {
+ return opensReviews(guest, ownerScope);
+}
+
 /** A refused terminal size the page answers by keeping the host's grid (GuestPaneView
  *  onResizeRefused): a guest's (guest_forbidden), or a web owner's scope's (owner_forbidden). */
 export function refusesResize(message: string): boolean {

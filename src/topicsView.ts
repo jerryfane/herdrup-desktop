@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
-import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -78,6 +78,7 @@ export interface TopicsHost {
  renderPlan(items: PlanItem[], container: HTMLElement, session: string | undefined): HTMLElement;
  renderSubagents(agents: TranscriptSubagent[], container: HTMLElement): HTMLElement;
  renderReviews?(reviews: TranscriptReview[], container: HTMLElement, topic: string): HTMLElement;
+ renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string): HTMLElement | null;
  /** The chat's bubble for a send from its composer (its files folded under it), until the
   *  transcript shows it. */
  renderOutgoing(message: Outgoing): HTMLElement;
@@ -1388,6 +1389,9 @@ class TopicChat {
   if (agents.length) nodes.push(this.host.renderSubagents(agents, this.messages));
   const reviews = page?.reviews ?? [];
   if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages, this.topic.topic_id));
+  const ciChecks = page?.ci_checks ?? [];
+  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id) ?? null;
+  if (ciCard) nodes.push(ciCard);
   const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.
