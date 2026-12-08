@@ -74,7 +74,7 @@ type PaneInput struct {
 	stateMu           sync.Mutex
 	session           *paneInputSession
 	brokenErr         error
-	fallbackInFlight  int
+	fallbackInFlight  bool
 	closed            bool
 	reopening         bool
 	streamUnsupported bool
@@ -345,13 +345,17 @@ func (p *PaneInput) installStream(d Duplex) bool {
 }
 
 func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
+	latchErr := err
+	if latchErr == nil {
+		latchErr = s.unconfirmedError()
+	}
 	p.stateMu.Lock()
 	closed := p.closed
 	canceled := p.lifeCtx.Err() != nil
 	if p.session == s {
 		p.session = nil
-		if err != nil && p.brokenErr == nil {
-			p.brokenErr = err
+		if latchErr != nil && p.brokenErr == nil {
+			p.brokenErr = latchErr
 		}
 		if !closed && !canceled {
 			p.bumpReopenBackoffLocked()
@@ -529,13 +533,24 @@ func (s *paneInputSession) readAcks() {
 	}
 }
 
+func (s *paneInputSession) unconfirmedError() error {
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	return err
+}
+
 func (s *paneInputSession) failLocked(err error) (onBroken func(*paneInputSession, error), needClose bool) {
 	if s.failed {
 		return nil, false
 	}
 	s.failed = true
-	if err != nil {
-		s.failErr = err
+	if s.failErr == nil {
+		if err != nil {
+			s.failErr = err
+		} else if s.lastAcked < s.lastSent {
+			s.failErr = errInputStreamClosed
+		}
 	}
 	needClose = !s.closed
 	s.closed = true
@@ -562,12 +577,10 @@ func (s *paneInputSession) fail(err error) {
 
 func (s *paneInputSession) close() error {
 	s.mu.Lock()
-	var unconfirmed error
-	if s.failErr != nil {
-		unconfirmed = s.failErr
-	} else if s.lastAcked < s.lastSent {
-		unconfirmed = errInputStreamClosed
+	if s.failErr == nil && s.lastAcked < s.lastSent {
+		s.failErr = errInputStreamClosed
 	}
+	unconfirmed := s.failErr
 	if s.closed {
 		s.mu.Unlock()
 		return unconfirmed
@@ -647,7 +660,7 @@ func (p *PaneInput) CloseUnconfirmed() error {
 	p.closed = true
 	p.stopReopenTimerLocked()
 	s := p.session
-	fallbackActive := p.fallbackInFlight > 0
+	fallbackActive := p.fallbackInFlight
 	p.stateMu.Unlock()
 	if p.lifeCancel != nil {
 		p.lifeCancel()
@@ -660,7 +673,7 @@ func (p *PaneInput) CloseUnconfirmed() error {
 	if p.brokenErr == nil {
 		if sessErr != nil {
 			p.brokenErr = sessErr
-		} else if fallbackActive || p.fallbackInFlight > 0 {
+		} else if fallbackActive {
 			p.brokenErr = errInputStreamClosed
 		}
 	}
@@ -786,11 +799,11 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 			p.stateMu.Unlock()
 			return callCtx.Err()
 		}
-		p.fallbackInFlight++
+		p.fallbackInFlight = true
 		p.stateMu.Unlock()
 		err := p.c.PaneSendText(callCtx, p.pane, part)
 		p.stateMu.Lock()
-		p.fallbackInFlight--
+		p.fallbackInFlight = false
 		if err != nil && p.brokenErr == nil && (p.closed || p.lifeCtx.Err() != nil) {
 			p.brokenErr = fmt.Errorf("input delivery unconfirmed: %w", err)
 		}

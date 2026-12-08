@@ -5,21 +5,26 @@
 //   - terminalWrite (ok | reject | hold/abortByRefresh)
 //   - post-Refresh fresh typing while old stream RPC is still pending
 //   - prompt (send | gaveUp)
-//   - pressEnter (ok | reject | transcriptMatch)
+//   - pressEnter (ok | reject | hold/abortByRefresh | transcriptMatch)
 //   - refresh (StartTerminal ok | reject)
 //   - reconnect (stream_stalled reconnect: true)
 //   - topicSend (while a terminal write is held in flight)
 //   - dispose (closeInteraction mid-flight)
 //
-// Core invariants verified OUTSIDE production error handlers on EVERY seed:
-//   1. Fail-safe abort & draft preservation: EVERY transport invocation is recorded before any
-//      assertion (never throwing inside caught RPC handlers). NO prompt or Press Enter queued
-//      behind a failed, Refresh-aborted, or dropped terminal write ever reaches the host, and
-//      every aborted dependent prompt preserves its draft in the composer.
-//   2. Epoch-scoped late rejection: fresh typing accepted after Refresh for the replacement stream
-//      survives a late rejection of the old stream's RPC (when no older queued terminal write was
-//      discarded ahead of it).
-//   3. Fenced inline Press Enter: every inline Press Enter dispatches on streamID === "".
+// Independent action-dependency oracle (never copies production's prune predicate) verified
+// OUTSIDE production error handlers on EVERY seed:
+//   1. Causal fail-safe abort & draft preservation: EVERY transport invocation is recorded before
+//      any assertion (never throwing inside caught RPC handlers). Every action records its causal
+//      dependencies (`precedingTerminalSeqs`, `boundToStreamGen`) at user-action time. NO prompt
+//      or Press Enter causally dependent on a failed, Refresh-aborted, or dropped terminal write
+//      ever reaches the host, and every aborted dependent prompt preserves its draft.
+//   2. Replacement-stream isolation: fresh typing accepted after Refresh for the replacement stream
+//      with no older pending terminal writes ahead of it survives a late rejection of the old
+//      stream's RPC.
+//   3. Strict CR attribution & stream-bound fenced Press Enter: EVERY logged Desk.TerminalPressEnter
+//      RPC MUST consume exactly one pending expected Enter (zero unattributed/duplicate/late CRs),
+//      must bind to the ready streamID (or "" when not ready), and Desk.TerminalInput must never
+//      carry an inline Press Enter CR.
 //   4. Strict FIFO order: all pane writes that reach the host execute in strictly increasing
 //      user-action order.
 //   5. Topic isolation: Desk.TopicsSend never blocks behind an in-flight terminal write.
@@ -60,9 +65,9 @@ beforeEach(() => {
 });
 
 interface PendingInputRPC {
+ kind: "terminal" | "enter";
  streamID: string;
- streamEpoch: number;
- text: string;
+ streamGen: number;
  seqs: number[];
  resolve: () => void;
  reject: (err: Error) => void;
@@ -76,13 +81,25 @@ interface PendingStartRPC {
  settled: boolean;
 }
 
+type ActionState = "pending" | "inFlight" | "delivered" | "aborted" | "failed" | "canceled";
+
+interface CausalAction {
+ seq: number;
+ kind: "terminal" | "prompt" | "enter";
+ tag?: string;
+ boundToStreamGen: number;
+ /** Earlier unfinished terminal writes that MUST land before this action may safely run. */
+ precedingTerminalSeqs: number[];
+ state: ActionState;
+}
+
 function parseTerminalSeqs(text: string): number[] {
  const out: number[] = [];
  for (const m of text.matchAll(/<T:(\d+)>/g)) out.push(Number(m[1]));
  return out;
 }
 
-test("seeded property test (250 interleavings): pane mutation queue enforces fail-safe abort, draft preservation, epoch-scoped late rejection, fenced Enter, FIFO ordering, topic isolation, and liveness", async () => {
+test("seeded property test (250 interleavings): pane mutation queue enforces fail-safe abort, draft preservation, epoch-scoped late rejection, strict CR attribution, FIFO ordering, topic isolation, and liveness", async () => {
  const SEEDS = 250;
  const topic = { topicID: "t-prop", title: "PropTopic", createdMs: Date.now() - 60_000 };
  let totalTopicSendsDuringHeldTerm = 0;
@@ -90,6 +107,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
  let observedPreservedDraftPrompts = 0;
  let observedAbortedDependentEnters = 0;
  let observedPostRefreshFreshKeys = 0;
+ let observedStreamBoundEnters = 0;
 
  for (let seed = 1; seed <= SEEDS; seed++) {
   const rng = mulberry32(seed * 2654435761);
@@ -99,7 +117,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
 
   const seedTarget = { machineID: "m-prop", session: "", paneID: `p-prop-${seed}` } as unknown as AgentTarget;
   let actionSeq = 0;
-  let streamEpoch = 0;
+  let streamGen = 0;
   let token = "";
   let currentMode: "chat" | "terminal" = "chat";
   let topicSelected = false;
@@ -108,22 +126,18 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
   let activeStreamID = "";
   let entries: Record<string, unknown>[] = [];
   let nextPromptNeedsEnter = false;
-  let nextEnterMode: "ok" | "reject" = "ok";
+  let nextEnterMode: "ok" | "reject" | "hold" = "ok";
   let nextTermMode: "ok" | "reject" | "hold" = "ok";
   let nextStartFails = false;
   let holdStart = false;
 
   const pendingStarts: PendingStartRPC[] = [];
-  const pendingInputs: PendingInputRPC[] = [];
+  const pendingRPCs: PendingInputRPC[] = [];
   let pendingTopicSends = 0;
 
-  // Model of the queue for oracle checking (all assertions happen outside transport handlers).
-  type QueuedModelEntry =
-   | { kind: "terminal"; seq: number; streamEpoch: number; postRefreshFresh: boolean }
-   | { kind: "prompt"; tag: string; seq: number; streamEpoch: number; dependentOnTerm: boolean }
-   | { kind: "enter"; seq: number; streamEpoch: number; dependentOnTerm: boolean };
-  const queuedModel: QueuedModelEntry[] = [];
-  let inFlightTermSeqs: number[] = [];
+  // Independent causal action log (captures action dependencies at user-action time).
+  const actions: CausalAction[] = [];
+  const actionBySeq = new Map<number, CausalAction>();
 
   // Expected-forbidden sets and observed transport records (checked outside production catch blocks).
   const forbiddenPrompts = new Set<string>();
@@ -138,41 +152,81 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
   const observedEnters = new Set<number>();
   const observedTermSeqs = new Set<number>();
   const forbiddenDispatches: string[] = [];
+  let totalLoggedPressEnters = 0;
 
   let promptBusy = false;
-  let enterPendingSeq: number | null = null;
   let inputFailed = false;
 
   const findBtn = (label: string) => doc.body.all().find(n => n.tagName === "button" && n.textContent === label);
   const findPressEnter = () => doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
   const findComposer = () => doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
 
-  const pruneModel = (opts: { maxStreamEpoch?: number; onlyBehindDroppedTerminal?: boolean }) => {
-   const { maxStreamEpoch, onlyBehindDroppedTerminal = false } = opts;
-   let droppedTerminal = false;
-   const kept: QueuedModelEntry[] = [];
-   for (const entry of queuedModel) {
-    const drop = onlyBehindDroppedTerminal
-     ? entry.kind === "terminal" || droppedTerminal
-     : maxStreamEpoch === undefined || entry.streamEpoch <= maxStreamEpoch || droppedTerminal;
-    if (drop) {
-     if (entry.kind === "terminal") {
-      droppedTerminal = true;
-      expectedPostRefreshFreshSeqs.delete(entry.seq);
-     } else if (entry.kind === "prompt") {
-      forbiddenPrompts.add(entry.tag);
-      forbiddenDependentPrompts.add(entry.tag);
-      pendingDraftCheckPrompts.add(entry.tag);
-     } else {
-      forbiddenEnters.add(entry.seq);
-      forbiddenDependentEnters.add(entry.seq);
-     }
-     continue;
-    }
-    kept.push(entry);
+  const recordUserAction = (kind: CausalAction["kind"], tag?: string): CausalAction => {
+   const seq = ++actionSeq;
+   const precedingTerminalSeqs = actions
+    .filter(a => a.kind === "terminal" && (a.state === "pending" || (a.state === "inFlight" && a.boundToStreamGen === streamGen)))
+    .map(a => a.seq);
+   const action: CausalAction = {
+    seq,
+    kind,
+    ...(tag !== undefined ? { tag } : {}),
+    boundToStreamGen: streamGen,
+    precedingTerminalSeqs,
+    state: "pending",
+   };
+   actions.push(action);
+   actionBySeq.set(seq, action);
+   return action;
+  };
+
+  const hasPendingEnter = () => actions.some(a => a.kind === "enter" && (a.state === "pending" || a.state === "inFlight"));
+  const hasPendingOrInFlightTerm = () => actions.some(a => a.kind === "terminal" && (a.state === "pending" || a.state === "inFlight"));
+
+  const markAborted = (a: CausalAction) => {
+   if (a.state !== "pending") return;
+   a.state = "aborted";
+   if (a.kind === "terminal") {
+    expectedPostRefreshFreshSeqs.delete(a.seq);
+   } else if (a.kind === "prompt" && a.tag !== undefined) {
+    forbiddenPrompts.add(a.tag);
+    forbiddenDependentPrompts.add(a.tag);
+    pendingDraftCheckPrompts.add(a.tag);
+   } else if (a.kind === "enter") {
+    forbiddenEnters.add(a.seq);
+    forbiddenDependentEnters.add(a.seq);
    }
-   queuedModel.length = 0;
-   queuedModel.push(...kept);
+  };
+
+  // Independent causal invalidation: derived strictly from action dependencies and stream generation,
+  // never from copying production's prunePaneMutationQueue predicate.
+  const invalidateAfterFailure = (failedSeqs: number[], failedStreamGen: number) => {
+   const invalidated = new Set<number>(failedSeqs);
+   for (const seq of failedSeqs) {
+    const a = actionBySeq.get(seq);
+    if (a && a.state === "inFlight") a.state = "failed";
+   }
+   for (const a of actions) {
+    if (a.state !== "pending") continue;
+    const dependsOnInvalidated = a.precedingTerminalSeqs.some(id => invalidated.has(id));
+    const onFailedStream = a.boundToStreamGen <= failedStreamGen;
+    if (dependsOnInvalidated || onFailedStream) {
+     markAborted(a);
+     invalidated.add(a.seq);
+    }
+   }
+  };
+
+  const invalidateAfterBufferedDrop = () => {
+   const droppedTerms = new Set<number>();
+   for (const a of actions) {
+    if (a.state !== "pending") continue;
+    if (a.kind === "terminal") {
+     markAborted(a);
+     droppedTerms.add(a.seq);
+    } else if (a.precedingTerminalSeqs.some(id => droppedTerms.has(id))) {
+     markAborted(a);
+    }
+   }
   };
 
   // Verify every newly aborted dependent prompt actually preserved its draft in ComposerDrafts
@@ -196,9 +250,6 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
    pendingDraftCheckPrompts.clear();
   };
 
-  const hasQueuedOrInFlightTerm = () =>
-   inFlightTermSeqs.length > 0 || queuedModel.some(e => e.kind === "terminal");
-
   fx.answers = {
    "Desk.OpenAgentView": (_target: unknown, tok: unknown) => {
     token = String(tok);
@@ -210,7 +261,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
    "Desk.TopicTranscript": () => JSON.stringify({ after: "ta1", session_id: "ts1", entries: [] }),
    "Desk.TopicsSend": () => {
     pendingTopicSends++;
-    if (pendingInputs.some(p => !p.settled && p.text !== "\r")) {
+    if (pendingRPCs.some(p => !p.settled && p.kind === "terminal")) {
      totalTopicSendsDuringHeldTerm++;
     }
     return { mode: "", delivery: "sent" };
@@ -248,7 +299,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
        rec.settled = true;
        if (activeStreamID === streamID) {
         streamState = "disconnected";
-        pruneModel({ onlyBehindDroppedTerminal: true });
+        invalidateAfterBufferedDrop();
        }
        reject(err);
       },
@@ -261,94 +312,146 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
    },
    "Desk.StopTerminal": (_tok: unknown, sid: unknown) => {
     const stopped = String(sid);
-    // Abort any in-flight terminal writes on the stopped stream (mirrors web desk.ts / Go StopTerminal).
-    for (const p of pendingInputs) {
+    // Abort any in-flight stream-bound terminal writes AND stream-bound Press Enters on the stopped stream
+    // (mirrors both web desk.ts terminal.life.abort() and Go Desk.StopTerminal -> v.terminalCancel()).
+    for (const p of pendingRPCs) {
      if (!p.settled && p.streamID === stopped) {
       p.reject(new Error(`input delivery uncertain; not resent: stream ${stopped} closed`));
      }
     }
     return undefined;
    },
+   "Desk.TerminalPressEnter": (_tok: unknown, sid: unknown) => {
+    const streamID = String(sid);
+    totalLoggedPressEnters++;
+    const enterGen = streamGen;
+    const expectedStream = streamState === "ready" ? activeStreamID : "";
+    if (streamID !== expectedStream) {
+     forbiddenDispatches.push(`seed ${seed}: Desk.TerminalPressEnter used streamID="${streamID}", expected "${expectedStream}" (state=${streamState})`);
+    }
+    if (streamID !== "") observedStreamBoundEnters++;
+
+    // Strict CR attribution: EVERY logged Desk.TerminalPressEnter MUST consume exactly one pending Enter!
+    const enterAction = actions.find(a => a.kind === "enter" && a.state === "pending");
+    if (!enterAction) {
+     forbiddenDispatches.push(`seed ${seed}: unattributed/duplicate/late Desk.TerminalPressEnter(streamID="${streamID}") reached host with no expected pending Enter`);
+     return undefined;
+    }
+    observedEnters.add(enterAction.seq);
+    hostOrder.push({ kind: "enter", seq: enterAction.seq, label: `E${enterAction.seq}` });
+    if (forbiddenEnters.has(enterAction.seq)) {
+     forbiddenDispatches.push(`seed ${seed}: forbidden Press Enter seq=${enterAction.seq} reached host`);
+    }
+
+    const mode = nextEnterMode;
+    nextEnterMode = "ok";
+    if (mode === "ok") {
+     enterAction.state = "delivered";
+     return undefined;
+    }
+    enterAction.state = "inFlight";
+    if (mode === "reject") {
+     return new Promise<void>((resolve, reject) => {
+      const rec: PendingInputRPC = {
+       kind: "enter", streamID, streamGen: enterGen, seqs: [enterAction.seq], settled: false,
+       resolve: () => { if (!rec.settled) { rec.settled = true; enterAction.state = "delivered"; resolve(); } },
+       reject: (err: Error) => {
+        if (rec.settled) return;
+        rec.settled = true;
+        if (enterGen === streamGen) inputFailed = true;
+        invalidateAfterFailure([enterAction.seq], enterGen);
+        reject(err);
+       },
+      };
+      pendingRPCs.push(rec);
+      queueMicrotask(() => rec.reject(new Error(`seed ${seed}: enter failed`)));
+     });
+    }
+    // mode === "hold": held until released or canceled by StopTerminal/Refresh (when streamID != "").
+    return new Promise<void>((resolve, reject) => {
+     const rec: PendingInputRPC = {
+      kind: "enter", streamID, streamGen: enterGen, seqs: [enterAction.seq], settled: false,
+      resolve: () => { if (!rec.settled) { rec.settled = true; enterAction.state = "delivered"; resolve(); } },
+      reject: (err: Error) => {
+       if (rec.settled) return;
+       rec.settled = true;
+       if (enterGen === streamGen) inputFailed = true;
+       invalidateAfterFailure([enterAction.seq], enterGen);
+       reject(err);
+      },
+     };
+     pendingRPCs.push(rec);
+    });
+   },
    "Desk.TerminalInput": (_tok: unknown, sid: unknown, rawText: unknown) => {
     const streamID = String(sid);
     const text = String(rawText);
-    if (text === "\r") {
-     const enterSeq = enterPendingSeq;
-     const enterEpoch = streamEpoch;
-     enterPendingSeq = null;
-     const qIdx = queuedModel.findIndex(e => e.kind === "enter" && e.seq === enterSeq);
-     if (qIdx !== -1) queuedModel.splice(qIdx, 1);
-     // Record EVERY Press Enter invocation BEFORE any checks (never throw invariant violations here!).
-     if (streamID !== "") {
-      forbiddenDispatches.push(`seed ${seed}: Press Enter used non-empty streamID=${streamID} instead of fenced ""`);
-     }
-     if (enterSeq !== null) {
-      observedEnters.add(enterSeq);
-      hostOrder.push({ kind: "enter", seq: enterSeq, label: `E${enterSeq}` });
-      if (forbiddenEnters.has(enterSeq)) {
-       forbiddenDispatches.push(`seed ${seed}: forbidden Press Enter seq=${enterSeq} reached host`);
-      }
-     }
-     const mode = nextEnterMode;
-     nextEnterMode = "ok";
-     if (mode === "reject") {
-      if (enterEpoch === streamEpoch) inputFailed = true;
-      pruneModel({ maxStreamEpoch: enterEpoch });
-      return Promise.reject(new Error(`seed ${seed}: enter failed`));
-     }
-     return undefined;
+    if (text.includes("\r")) {
+     forbiddenDispatches.push(`seed ${seed}: unexpected CR dispatched via Desk.TerminalInput(streamID="${streamID}")`);
     }
 
-    const writeEpoch = streamEpoch;
+    const writeGen = streamGen;
     const seqs = parseTerminalSeqs(text);
     for (const s of seqs) {
      observedTermSeqs.add(s);
      hostOrder.push({ kind: "terminal", seq: s, label: `T${s}` });
-     const bIdx = queuedModel.findIndex(e => e.kind === "terminal" && e.seq === s);
-     if (bIdx !== -1) queuedModel.splice(bIdx, 1);
+     const a = actionBySeq.get(s);
+     if (a) a.state = "inFlight";
     }
     const mode = nextTermMode;
     nextTermMode = "ok";
-    if (mode === "ok") return undefined;
+    if (mode === "ok") {
+     for (const s of seqs) {
+      const a = actionBySeq.get(s);
+      if (a) a.state = "delivered";
+     }
+     return undefined;
+    }
     if (mode === "reject") {
-     inFlightTermSeqs = seqs;
      return new Promise<void>((resolve, reject) => {
       const rec: PendingInputRPC = {
-       streamID, streamEpoch: writeEpoch, text, seqs, settled: false,
-       resolve: () => { if (!rec.settled) { rec.settled = true; inFlightTermSeqs = []; resolve(); } },
+       kind: "terminal", streamID, streamGen: writeGen, seqs, settled: false,
+       resolve: () => {
+        if (rec.settled) return;
+        rec.settled = true;
+        for (const s of seqs) { const a = actionBySeq.get(s); if (a) a.state = "delivered"; }
+        resolve();
+       },
        reject: (err: Error) => {
         if (rec.settled) return;
         rec.settled = true;
-        pruneModel({ maxStreamEpoch: rec.streamEpoch });
-        inFlightTermSeqs = [];
+        invalidateAfterFailure(seqs, rec.streamGen);
         reject(err);
        },
       };
-      pendingInputs.push(rec);
+      pendingRPCs.push(rec);
       queueMicrotask(() => rec.reject(new Error(`seed ${seed}: transient write failure`)));
      });
     }
     // mode === "hold": held until released or aborted by Refresh/Reconnect.
-    inFlightTermSeqs = seqs;
     return new Promise<void>((resolve, reject) => {
      const rec: PendingInputRPC = {
-      streamID, streamEpoch: writeEpoch, text, seqs, settled: false,
-      resolve: () => { if (!rec.settled) { rec.settled = true; inFlightTermSeqs = []; resolve(); } },
+      kind: "terminal", streamID, streamGen: writeGen, seqs, settled: false,
+      resolve: () => {
+       if (rec.settled) return;
+       rec.settled = true;
+       for (const s of seqs) { const a = actionBySeq.get(s); if (a) a.state = "delivered"; }
+       resolve();
+      },
       reject: (err: Error) => {
        if (rec.settled) return;
        rec.settled = true;
-       pruneModel({ maxStreamEpoch: rec.streamEpoch });
-       inFlightTermSeqs = [];
+       invalidateAfterFailure(seqs, rec.streamGen);
        reject(err);
       },
      };
-     pendingInputs.push(rec);
+     pendingRPCs.push(rec);
     });
    },
    "Desk.ChatPrompt": (_tok: unknown, rawText: unknown) => {
     const text = String(rawText);
-    const qIdx = queuedModel.findIndex(e => e.kind === "prompt" && e.tag === text);
-    const matched = qIdx !== -1 ? queuedModel.splice(qIdx, 1)[0]! : null;
+    const matched = actions.find(a => a.kind === "prompt" && a.tag === text && a.state === "pending") ?? null;
+    if (matched) matched.state = "delivered";
     // Record EVERY ChatPrompt invocation BEFORE any checks (never throw invariant violations here!).
     observedPrompts.add(text);
     const m = /^P(\d+)$/.exec(text);
@@ -371,7 +474,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
 
   // Open Terminal once so xterm is mounted and stream is ready; start even seeds back in Chat
   // mode so Press Enter + terminal write + reconnect/reject interleavings are thoroughly exercised.
-  streamEpoch++;
+  streamGen++;
   findBtn("Terminal")!.click();
   currentMode = "terminal";
   await flush();
@@ -391,13 +494,15 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
    if (roll < 0.24) {
     // terminalWrite: ok | reject | hold (abortByRefresh)
     if (streamState === "ready" || streamState === "opening") {
-     const seq = ++actionSeq;
      const r2 = rng();
      nextTermMode = r2 < 0.34 ? "ok" : r2 < 0.67 ? "reject" : "hold";
-     const postRefreshFresh = streamState === "opening" && pendingInputs.some(p => !p.settled && p.streamEpoch < streamEpoch) && !queuedModel.some(e => e.kind === "terminal" && e.streamEpoch < streamEpoch);
-     if (postRefreshFresh) expectedPostRefreshFreshSeqs.add(seq);
-     queuedModel.push({ kind: "terminal", seq, streamEpoch, postRefreshFresh });
-     sendKeys(term, `<T:${seq}>`);
+     const act = recordUserAction("terminal");
+     const postRefreshFresh =
+      streamState === "opening" &&
+      pendingRPCs.some(p => !p.settled && p.streamGen < streamGen) &&
+      act.precedingTerminalSeqs.length === 0;
+     if (postRefreshFresh) expectedPostRefreshFreshSeqs.add(act.seq);
+     sendKeys(term, `<T:${act.seq}>`);
      await flush();
      verifyPreservedDrafts();
     }
@@ -405,65 +510,60 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
     // prompt: send | gaveUp (only when Inbox composer is active and not busy)
     if (onInboxComposer() && !inputFailed && !promptBusy) {
      verifyPreservedDrafts();
-     const seq = ++actionSeq;
-     const tag = `P${seq}`;
+     const tag = `P${actionSeq + 1}`;
      nextPromptNeedsEnter = currentMode === "chat" && rng() < 0.7;
      const composer = findComposer();
      composer.value = tag;
      composer.dispatchEvent(new Event("input"));
-     const dependentOnTerm = hasQueuedOrInFlightTerm();
-     queuedModel.push({ kind: "prompt", tag, seq, streamEpoch, dependentOnTerm });
+     const act = recordUserAction("prompt", tag);
+     const dependentOnTerm = act.precedingTerminalSeqs.length > 0;
      composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
      // If composer didn't clear, sendPrompt ignored it (e.g. busy).
      if (composer.value === tag) {
-      queuedModel.pop();
+      actions.pop();
+      actionBySeq.delete(act.seq);
+      actionSeq--;
      } else {
       promptBusy = true;
       if (rng() < 0.25 && dependentOnTerm) {
        // Exercise DraftSend.gaveUp cancellation while queued.
        composerDrafts.pageHidden();
        composerDrafts.pageRestored();
-       const idx = queuedModel.findIndex(e => e.kind === "prompt" && e.tag === tag);
-       if (idx !== -1) queuedModel.splice(idx, 1);
+       act.state = "canceled";
        forbiddenPrompts.add(tag);
       }
       await flush();
       verifyPreservedDrafts();
-      if (!queuedModel.some(e => e.kind === "prompt" && e.tag === tag)) promptBusy = false;
+      if (act.state !== "pending") promptBusy = false;
      }
     }
    } else if (roll < 0.64) {
-    // pressEnter: ok | reject | transcriptMatch (often queued behind a held terminal write!)
+    // pressEnter: ok | reject | hold | transcriptMatch (often queued behind a held terminal write!)
     const btn = findPressEnter();
-    if (btn && !btn.disabled && currentMode === "chat" && !topicSelected && enterPendingSeq === null) {
-     if (inFlightTermSeqs.length === 0 && streamState === "ready" && rng() < 0.5) {
-      const tSeq = ++actionSeq;
+    if (btn && !btn.disabled && currentMode === "chat" && !topicSelected && !hasPendingEnter()) {
+     if (!pendingRPCs.some(p => !p.settled) && streamState === "ready" && rng() < 0.5) {
       nextTermMode = "hold";
-      queuedModel.push({ kind: "terminal", seq: tSeq, streamEpoch, postRefreshFresh: false });
-      sendKeys(term, `<T:${tSeq}>`);
+      const tAct = recordUserAction("terminal");
+      sendKeys(term, `<T:${tAct.seq}>`);
       await flush();
      }
-     const seq = ++actionSeq;
      const r2 = rng();
-     const dependentOnTerm = hasQueuedOrInFlightTerm();
-     enterPendingSeq = seq;
-     queuedModel.push({ kind: "enter", seq, streamEpoch, dependentOnTerm });
-     if (r2 < 0.35 && dependentOnTerm) {
+     const eAct = recordUserAction("enter");
+     const dependentOnTerm = hasPendingOrInFlightTerm();
+     if (r2 < 0.3 && dependentOnTerm) {
       // Transcript matches while queued -> Enter must cancel cleanly and never write \r.
       nextEnterMode = "ok";
       btn.click();
-      entries = [...entries, { kind: "user", id: `u-${seed}-${seq}`, ts_ms: Date.now(), text: hostOrder.findLast(x => x.kind === "prompt")?.label ?? "", author: "owner" }];
+      entries = [...entries, { kind: "user", id: `u-${seed}-${eAct.seq}`, ts_ms: Date.now(), text: hostOrder.findLast(x => x.kind === "prompt")?.label ?? "", author: "owner" }];
       page.refreshInteraction();
-      forbiddenEnters.add(seq);
-      const qIdx = queuedModel.findIndex(e => e.kind === "enter" && e.seq === seq);
-      if (qIdx !== -1) queuedModel.splice(qIdx, 1);
+      eAct.state = "canceled";
+      forbiddenEnters.add(eAct.seq);
      } else {
-      nextEnterMode = r2 < 0.7 ? "ok" : "reject";
+      nextEnterMode = r2 < 0.6 ? "ok" : r2 < 0.85 ? "reject" : "hold";
       btn.click();
      }
      await flush();
      verifyPreservedDrafts();
-     if (!queuedModel.some(e => e.kind === "enter" && e.seq === seq)) enterPendingSeq = null;
     } else if (currentMode === "terminal") {
      findBtn("Chat")?.click();
      currentMode = "chat";
@@ -479,16 +579,16 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
     const alreadyReconnecting = streamState === "opening";
     holdStart = rng() < 0.45;
     nextStartFails = !holdStart && rng() < 0.25;
-    if (!alreadyReconnecting) streamEpoch++;
+    if (!alreadyReconnecting) streamGen++;
     page.refreshInteraction();
-    // If a Refresh just started opening while an old write is pending (or just rejected),
+    // If a Refresh just started opening while an old write or Enter is pending (or just rejected),
     // sometimes immediately type fresh input for the replacement stream!
     if (!alreadyReconnecting && holdStart && rng() < 0.6) {
-     const freshSeq = ++actionSeq;
-     const canPreserve = !queuedModel.some(e => e.kind === "terminal" && e.streamEpoch < streamEpoch);
-     if (canPreserve) expectedPostRefreshFreshSeqs.add(freshSeq);
-     queuedModel.push({ kind: "terminal", seq: freshSeq, streamEpoch, postRefreshFresh: canPreserve });
-     sendKeys(term, `<T:${freshSeq}>`);
+     const freshAct = recordUserAction("terminal");
+     if (freshAct.precedingTerminalSeqs.length === 0) {
+      expectedPostRefreshFreshSeqs.add(freshAct.seq);
+     }
+     sendKeys(term, `<T:${freshAct.seq}>`);
     }
     await flush();
     verifyPreservedDrafts();
@@ -500,7 +600,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
      nextStartFails = false;
      activeStreamID = "";
      streamState = "opening";
-     streamEpoch++;
+     streamGen++;
      emit("terminal:changed", { token, streamID: stalledStream, error: "herdr: stream_stalled: slow", reconnect: true });
      await flush();
      verifyPreservedDrafts();
@@ -521,7 +621,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
       await flush();
       const composer = findComposer();
       const beforeTopicCount = pendingTopicSends;
-      const hadHeldTerm = pendingInputs.some(p => !p.settled && p.text !== "\r");
+      const hadHeldTerm = pendingRPCs.some(p => !p.settled && p.kind === "terminal");
       composer.value = `topic-msg-${seed}-${step}`;
       composer.dispatchEvent(new Event("input"));
       composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
@@ -544,20 +644,19 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
     await flush();
     break;
    } else {
-    // Release one pending start or held input RPC.
+    // Release one pending start or held RPC.
     if (pendingStarts.some(s => !s.settled)) {
      pendingStarts.find(s => !s.settled)!.resolve();
      await flush();
-    } else if (pendingInputs.some(p => !p.settled)) {
-     pendingInputs.find(p => !p.settled)!.resolve();
+    } else if (pendingRPCs.some(p => !p.settled)) {
+     pendingRPCs.find(p => !p.settled)!.resolve();
      await flush();
     }
     verifyPreservedDrafts();
    }
 
-   // Sync busy flags once queued mutations settle.
-   if (!queuedModel.some(e => e.kind === "prompt")) promptBusy = false;
-   if (!queuedModel.some(e => e.kind === "enter")) enterPendingSeq = null;
+   // Sync busy flag once queued prompts settle.
+   if (!actions.some(a => a.kind === "prompt" && a.state === "pending")) promptBusy = false;
   }
 
   // Release any remaining held RPCs so nothing leaks across seeds.
@@ -568,15 +667,19 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
   for (let pass = 0; pass < 8; pass++) {
    let any = false;
    for (const s of pendingStarts) if (!s.settled) { s.resolve(); any = true; }
-   for (const p of pendingInputs) if (!p.settled) { p.resolve(); any = true; }
+   for (const p of pendingRPCs) if (!p.settled) { p.resolve(); any = true; }
    await flush();
    if (!any) break;
   }
   if (!disposedEarly) verifyPreservedDrafts();
 
-  // Invariant 1 & 3 (outside production catch blocks): ZERO forbidden dispatches or non-fenced Enters!
+  // Invariant 1 & 3 (outside production catch blocks): ZERO forbidden dispatches or unattributed CRs!
   if (forbiddenDispatches.length > 0) {
    throw new Error(`seed ${seed}: INVARIANT VIOLATION(S): ${forbiddenDispatches.join("; ")}`);
+  }
+  const fixturePressEnterCalls = fx.calls.filter(c => c.method === "Desk.TerminalPressEnter").length;
+  if (totalLoggedPressEnters !== observedEnters.size || fixturePressEnterCalls !== observedEnters.size) {
+   throw new Error(`seed ${seed}: CR attribution mismatch — logged=${totalLoggedPressEnters}, fixtureCalls=${fixturePressEnterCalls}, attributed=${observedEnters.size}`);
   }
   for (const tag of forbiddenPrompts) {
    if (observedPrompts.has(tag)) {
@@ -585,7 +688,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
   }
   for (const seq of forbiddenEnters) {
    if (observedEnters.has(seq)) {
-    throw new Error(`seed ${seed}: forbidden Press Enter seq=${seq} was observed at Desk.TerminalInput`);
+    throw new Error(`seed ${seed}: forbidden Press Enter seq=${seq} was observed at Desk.TerminalPressEnter`);
    }
   }
   for (const tag of forbiddenDependentPrompts) {
@@ -625,7 +728,7 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
    if (streamState !== "ready" || inputFailed) {
     holdStart = false;
     nextStartFails = false;
-    streamEpoch++;
+    streamGen++;
     page.refreshInteraction();
     await flush();
     for (const s of pendingStarts) if (!s.settled) s.resolve();
@@ -645,10 +748,11 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
  }
 
  // Prove the 250-seed campaign genuinely observed dependent aborts, preserved drafts,
- // post-Refresh fresh key delivery, and non-blocking topic sends.
+ // post-Refresh fresh key delivery, stream-bound Enters, and non-blocking topic sends.
  expect(observedAbortedDependentPrompts).toBeGreaterThan(0);
  expect(observedPreservedDraftPrompts).toBeGreaterThan(0);
  expect(observedAbortedDependentEnters).toBeGreaterThan(0);
  expect(observedPostRefreshFreshKeys).toBeGreaterThan(0);
+ expect(observedStreamBoundEnters).toBeGreaterThan(0);
  expect(totalTopicSendsDuringHeldTerm).toBeGreaterThan(0);
 });

@@ -3119,7 +3119,7 @@ test("agent_prompt_unsubmitted shows Waiting for Enter in terminal with an inlin
  await withHeldPoll(async () => {
   await openChatMode(topicPage());
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   const input = doc.body.all().find(n => n.tagName === "textarea")!;
   input.value = "ship it";
@@ -3136,9 +3136,9 @@ test("agent_prompt_unsubmitted shows Waiting for Enter in terminal with an inlin
   pressEnter.click();
   await settle();
 
-  const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+  const inputCalls = calls.filter(c => c.method === "Desk.TerminalPressEnter");
   expect(inputCalls).toHaveLength(1);
-  expect(inputCalls[0]!.args.slice(1)).toEqual(["", "\r"]);
+  expect(inputCalls[0]!.args.slice(1)).toEqual([""]);
   // Stays in ChatView and clears the send notice.
   expect(doc.body.all().find(n => n.className === "interaction-body")!.dataset.mode).toBe("chat");
   expect(status.text()).toBe("");
@@ -3247,17 +3247,17 @@ test("P1 #2: Press Enter serializes on the pane write queue with ChatPrompt, nev
   // Case A: Held Press Enter RPC serializes a subsequent ChatPrompt on inputQueue and never erases Send #2's Press Enter.
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
   let resolveEnter1!: () => void;
-  answers["Desk.TerminalInput"] = () => new Promise<void>(r => { resolveEnter1 = r; });
+  answers["Desk.TerminalPressEnter"] = () => new Promise<void>(r => { resolveEnter1 = r; });
 
   send("first prompt");
   await settle();
   const enter1Btn = pressBtn()!;
   expect(enter1Btn).toBeDefined();
 
-  // Click Press Enter #1 -> Desk.TerminalInput is now in flight and holds the pane write queue.
+  // Click Press Enter #1 -> Desk.TerminalPressEnter is now in flight and holds the pane write queue.
   enter1Btn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
 
   // Submit Send #2 while Enter #1 is still in flight -> ChatPrompt #2 MUST wait for Enter #1!
   send("second prompt");
@@ -3276,7 +3276,7 @@ test("P1 #2: Press Enter serializes on the pane write queue with ChatPrompt, nev
   const order: string[] = [];
   const origPrompt = answers["Desk.ChatPrompt"]!;
   answers["Desk.ChatPrompt"] = (...args: unknown[]) => { order.push(`prompt:${String(args[1])}`); return origPrompt(...args); };
-  answers["Desk.TerminalInput"] = (...args: unknown[]) => { order.push(`input:${String(args[2])}`); return undefined; };
+  answers["Desk.TerminalPressEnter"] = () => { order.push("input:\r"); return undefined; };
   const enter2Btn = pressBtn()!;
   // Queue Enter #2 and immediately enqueue Send #3 behind it: Enter #2 must run first!
   enter2Btn.click();
@@ -3308,7 +3308,7 @@ test("P1 #1 cold Chat view never offers Press Enter when prompt is sent before f
    "Desk.ChatTranscript": () => new Promise<string>(r => { resolveFirstTranscript = r; }),
    "Desk.SavedPrompts": () => [{ id: "p1", nickname: "Standup", text: "Post the daily standup" }],
    "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
-   "Desk.TerminalInput": () => undefined,
+   "Desk.TerminalPressEnter": () => undefined,
   };
   const coldTarget = { machineID: "m1", session: "", paneID: "p-cold-842" } as unknown as AgentTarget;
   await page.selectInteraction(coldTarget);
@@ -3331,7 +3331,7 @@ test("P1 #1 cold Chat view never offers Press Enter when prompt is sent before f
   const status = doc.body.all().find(n => n.className === "interaction-status")!;
   expect(status.text()).toBe("Waiting for Enter in terminal — check Terminal");
   expect(status.all().some(n => n.className === "interaction-status-action")).toBe(false);
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
  });
 });
 
@@ -3389,7 +3389,7 @@ test("P2 #845 streamless Enter failure blocks queued subsequent ChatPrompt and s
   // Case A: Held streamless Enter rejects while Send #2 is queued behind it on inputQueue.
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
   let rejectEnter!: (err: Error) => void;
-  answers["Desk.TerminalInput"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
+  answers["Desk.TerminalPressEnter"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
 
   send("first prompt");
   await settle();
@@ -3398,7 +3398,7 @@ test("P2 #845 streamless Enter failure blocks queued subsequent ChatPrompt and s
 
   enterBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
 
   // Start Send #2 while streamless Enter #1 is still in flight (clears Send #1's status and waits on inputQueue).
   send("queued after failed enter");
@@ -3417,7 +3417,7 @@ test("P2 #845 streamless Enter failure blocks queued subsequent ChatPrompt and s
   calls = [];
   await openChatMode(topicPage());
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => Promise.reject(new Error("relay down"));
+  answers["Desk.TerminalPressEnter"] = () => Promise.reject(new Error("relay down"));
 
   send("solo prompt");
   await settle();
@@ -3470,19 +3470,19 @@ test("P1 #1 streamed Press Enter failing after terminal stream reconnect withdra
 
    answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
    let rejectEnter!: (err: Error) => void;
-   answers["Desk.TerminalInput"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
+   answers["Desk.TerminalPressEnter"] = () => new Promise<void>((_res, rej) => { rejectEnter = rej; });
 
    send("prompt needing enter");
    await settle();
    const enterBtn = pressBtn()!;
    expect(enterBtn).toBeDefined();
 
-   // Click Press Enter -> dispatches fenced streamless Desk.TerminalInput ("") while stream1 is open.
+   // Click Press Enter -> dispatches stream-bound fenced Desk.TerminalPressEnter(stream1) while stream1 is open.
    enterBtn.click();
    await settle();
-   const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
+   const inputCalls = calls.filter(c => c.method === "Desk.TerminalPressEnter");
    expect(inputCalls).toHaveLength(1);
-   expect(inputCalls[0]!.args.slice(1)).toEqual(["", "\r"]);
+   expect(inputCalls[0]!.args.slice(1)).toEqual([stream1]);
 
    // Terminal stream reconnects to a replacement stream (stream2) while stream1's Enter write is still in flight.
    emit("terminal:changed", { token, streamID: stream1, error: "slow reader", reconnect: true });
@@ -3532,7 +3532,7 @@ test("P1 #2 needsEnter before session rollover downgrades Press Enter to Termina
   await poll();
   expect(pressBtn()).toBeUndefined();
   expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
  });
 });
 
@@ -3627,13 +3627,13 @@ test("P1 #2 rollover while Enter is in flight shows Sending Enter and ack shows 
 
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
   let resolveEnter!: () => void;
-  answers["Desk.TerminalInput"] = () => new Promise<void>(r => { resolveEnter = r; });
+  answers["Desk.TerminalPressEnter"] = () => new Promise<void>(r => { resolveEnter = r; });
 
   send("prompt needing enter");
   await settle();
   pressBtn()!.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
 
   // Session rolls over while the dispatched CR is still awaiting its ack: must say Sending Enter, never Waiting for Enter.
   sessionID = "s2";
@@ -3663,7 +3663,7 @@ test("P2 #880 queued Enter canceled before dispatch re-enables Press Enter when 
    "Desk.State": () => ({ phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } }),
    "Desk.SavedPrompts": () => [],
    "Desk.ChatPrompt": () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }),
-   "Desk.TerminalInput": () => undefined,
+   "Desk.TerminalPressEnter": () => undefined,
   };
   await page.selectInteraction(ownerTarget);
   await settle();
@@ -3684,7 +3684,7 @@ test("P2 #880 queued Enter canceled before dispatch re-enables Press Enter when 
   enterBtn.click();
   emit("state:changed", { phase: "connected", guest: { access, features: { gram: false }, ownerScope: "chat" } });
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // Typing permission returns: Press Enter is restored and enabled, and clicking it dispatches CR.
   emit("state:changed", { phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } });
@@ -3694,8 +3694,8 @@ test("P2 #880 queued Enter canceled before dispatch re-enables Press Enter when 
   expect(restored.disabled).toBe(false);
   restored.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")[0]!.args.slice(1)).toEqual(["", "\r"]);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")[0]!.args.slice(1)).toEqual([""]);
  });
 });
 
@@ -3703,7 +3703,7 @@ test("P1 #1 same-session poll keeps Press Enter button mounted and focused witho
  await withHeldPoll(async poll => {
   await openChatMode(topicPage());
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   const input = doc.body.all().find(n => n.tagName === "textarea")!;
   input.value = "keep button stable";
@@ -3729,8 +3729,8 @@ test("P1 #1 same-session poll keeps Press Enter button mounted and focused witho
   // Clicking the retained button dispatches CR once.
   btnBefore.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")[0]!.args.slice(1)).toEqual(["", "\r"]);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")[0]!.args.slice(1)).toEqual([""]);
  });
 });
 
@@ -3752,7 +3752,7 @@ test("P1 #2 relay reconnect backoff and recovery never erases Press Enter or rol
    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
    "Desk.State": () => ({ phase: "connected", guest: { access, features: { gram: false }, ownerScope: "terminal" } }),
    "Desk.SavedPrompts": () => [],
-   "Desk.TerminalInput": () => undefined,
+   "Desk.TerminalPressEnter": () => undefined,
   };
   await page.selectInteraction(ownerTarget);
   await settle();
@@ -3784,7 +3784,7 @@ test("P1 #2 relay reconnect backoff and recovery never erases Press Enter or rol
   expect(restoredBtn.disabled).toBe(false);
   restoredBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(1);
 
   // Case B (with rollover): submitted bubble -> relay backoff -> recovery poll in new session shows Accepted by agent.
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
@@ -3829,7 +3829,7 @@ test("P1 #1 1049: cursor_expired disarms Press Enter synchronously before newest
   const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
 
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   // Send #1 arms Press Enter in session A.
   send("prompt before expiry");
@@ -3847,7 +3847,7 @@ test("P1 #1 1049: cursor_expired disarms Press Enter synchronously before newest
   expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
   armedBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // A new send staged while the replacement newest-page read is still in flight stays disarmed too.
   send("late prompt while reload pending");
@@ -3878,7 +3878,7 @@ test("P1 #1 1049: cursor_expired disarms Press Enter synchronously before newest
   const freshBtn = pressBtn()!;
   expect(freshBtn).toBeDefined();
   expect(status().text()).toContain("Waiting for Enter in terminal");
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
  });
 });
 
@@ -3898,7 +3898,7 @@ test("P1 #2 1049: identical-text unresolved sends never arm Press Enter before o
 
   // Send #1 stays unconfirmed in outgoing.
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
   send("run tests");
   await settle();
 
@@ -3915,7 +3915,7 @@ test("P1 #2 1049: identical-text unresolved sends never arm Press Enter before o
   await poll();
   expect(pressBtn()).toBeUndefined();
   expect(status().text()).toBe("Waiting for Enter in terminal — check Terminal");
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // Once the second echo lands too, Send #2 clears, and a later unambiguous send can arm Press Enter.
   entries = [...entries, { kind: "user", id: "u-dup-2", ts_ms: Date.now() + 1, text: "run tests", author: "owner" }];
@@ -3973,7 +3973,7 @@ test("P1 917: superseded cursor_expired after owner-web delta read disarms Press
   const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
 
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   // Fire the scheduled delta poll and hold it in flight.
   holdScheduledOnce = true;
@@ -3999,7 +3999,7 @@ test("P1 917: superseded cursor_expired after owner-web delta read disarms Press
   expect(newestReadCount).toBe(newestBefore + 1);
   armedBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // Once the replacement newest-page read lands in session B, a fresh send can arm Press Enter.
   currentSession = "s-917-b";
@@ -4011,7 +4011,7 @@ test("P1 917: superseded cursor_expired after owner-web delta read disarms Press
   send("fresh prompt in session B");
   await settle();
   expect(pressBtn()).toBeDefined();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
  });
 });
 
@@ -4058,7 +4058,7 @@ test("P1 919: same-session Refresh landing the same cursor does not mask superse
   const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
 
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   // Hold a scheduled delta read of cursor a1 in session A.
   holdScheduledOnce = true;
@@ -4087,7 +4087,7 @@ test("P1 919: same-session Refresh landing the same cursor does not mask superse
   expect(newestReadCount).toBe(newestBefore + 1);
   armedBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // Once the replacement newest-page reload lands in session B, old send stays disarmed and a
   // fresh send in session B can arm Press Enter.
@@ -4100,7 +4100,7 @@ test("P1 919: same-session Refresh landing the same cursor does not mask superse
   send("fresh prompt in session B");
   await settle();
   expect(pressBtn()).toBeDefined();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
  });
 });
 
@@ -4147,7 +4147,7 @@ test("P1 919: same-session Refresh with newer cursor still disarms armed Press E
   const pressBtn = () => status().all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
 
   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
-  answers["Desk.TerminalInput"] = () => undefined;
+  answers["Desk.TerminalPressEnter"] = () => undefined;
 
   // 1) Hold scheduled read of a1; same-session Refresh moves cursor to a2; send arms Press Enter.
   holdScheduledOnce = true;
@@ -4175,7 +4175,7 @@ test("P1 919: same-session Refresh with newer cursor still disarms armed Press E
   expect(newestReadCount).toBe(newestBefore + 1);
   armedBtn.click();
   await settle();
-  expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+  expect(calls.filter(c => c.method === "Desk.TerminalPressEnter")).toHaveLength(0);
 
   // Land reload in session C (same session) then hold a scheduled read in C before rolling to D via Refresh.
   newestReload.resolve(topicPage({ session_id: currentSession, after: "a3" }));
