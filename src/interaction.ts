@@ -22,7 +22,7 @@ import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, cur
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensReviews, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
@@ -1932,7 +1932,7 @@ class Detail {
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
-   renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, !this.view?.guest, topic),
+   renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, opensReviews(!!this.view?.guest, this.ownerScope), topic),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
@@ -3553,10 +3553,10 @@ async switchMode(choice: PageChoice) {
  }
  /** ChatView.reviewsCard: gitmoot reviews the agent requested (`gitmoot review request`), like
   *  the Subagents card: each pending one with where it runs and how long it has been pending, the
-  *  finished ones folded into one line. An owner's row with a transcript opens that review's
-  *  conversation read-only, in the Inbox or in the topic (`topic`) it was requested from; a
-  *  guest's rows do not open. */
- renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = !this.view?.guest, topic = ""): HTMLElement {
+  *  finished ones folded into one line. A row with a transcript opens that review's conversation
+  *  read-only, in the Inbox or in the topic (`topic`) it was requested from, for the owner (on
+  *  the desktop or an owner link, opensReviews); a share's rows do not open. */
+ renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = opensReviews(!!this.view?.guest, this.ownerScope), topic = ""): HTMLElement {
   if (reviews.some(review => !reviewIsFinished(review))) this.reviewTick ??= window.setInterval(() => this.tickReviews(), 1000);
   const signature = JSON.stringify([reviews, opens, topic]);
   const previous = container.querySelector<HTMLElement>(".chat-reviews");
