@@ -237,3 +237,120 @@ test("askFormCard review step renders full questions and answers without clippin
  expectUnclampedWrapping(".ask-form-review-question");
  expectUnclampedWrapping(".ask-form-review-answer");
 });
+
+test("askFormCard retryable terminal problem keeps Retry alongside Answer in Terminal and preserves draft", () => {
+ const form: AskForm = {
+  intro: null,
+  fields: [{
+   name: "target",
+   kind: "choice",
+   title: "Where should we deploy?",
+   options: [
+    { value: "staging", label: "Staging", checked: true },
+    { value: "prod", label: "Production" },
+   ],
+  }],
+ };
+ const state = askFormState(form);
+ state.draft = { target: { options: ["prod"], other: null, text: "" } };
+ state.step = form.fields.length;
+ const submitted: unknown[] = [];
+ let terminalClicks = 0;
+ const problem = { message: "The question isn't visible in the Terminal right now. Retry or answer in the Terminal.", offersTerminal: true, retryable: true };
+
+ const render = (sending: boolean) => {
+  const host = document.createElement("section") as unknown as FakeElement;
+  host.className = "chat-question ask-form";
+  host.append(...(askFormCard({
+   form,
+   state,
+   answerable: true,
+   waiting: null,
+   sending,
+   problem,
+   surface: "chat",
+   changed() {},
+   submit(values) { submitted.push(values); },
+   terminal() { terminalClicks++; },
+   dismiss: null,
+  }) as unknown as FakeElement[]));
+  return host;
+ };
+
+ const card = render(false);
+ const note = byClass(card, "chat-question-problem")[0];
+ expect(note?.text()).toBe(problem.message);
+ expect(note?.getAttribute("role")).toBe("status");
+ const actions = byClass(card, "chat-question-actions")[0];
+ expect(actions).toBeDefined();
+ const retry = byClass(actions!, "ask-form-submit")[0]!;
+ const terminal = byClass(actions!, "chat-question-terminal")[0]!;
+ expect(retry.text()).toBe("Retry");
+ expect(retry.disabled).toBe(false);
+ expect(terminal.text()).toBe("Answer in Terminal");
+
+ retry.click();
+ expect(submitted).toEqual([{ target: { options: ["prod"] } }]);
+ terminal.click();
+ expect(terminalClicks).toBe(1);
+
+ const sendingCard = render(true);
+ const busy = byClass(sendingCard, "ask-form-submit")[0]!;
+ expect(busy.disabled).toBe(true);
+ expect(busy.getAttribute("aria-busy")).toBe("true");
+ expect(busy.querySelector(".spinner")).not.toBeNull();
+ expect(busy.text()).toContain("Sending…");
+ expect(byClass(sendingCard, "chat-question-terminal")).toHaveLength(1);
+
+ const actionDecls = declsFor(".chat-question-actions");
+ expect(actionDecls.get("display")).toBe("flex");
+ expect(actionDecls.get("flex-wrap")).toBe("wrap");
+});
+
+test("askFormCard distinguishes retryable submit errors from non-retryable terminal-only errors", () => {
+ const form: AskForm = {
+  intro: null,
+  fields: [{ name: "name", kind: "text", title: "Project name", value: "Default" }],
+ };
+ const state = askFormState(form);
+ state.step = form.fields.length;
+
+ const renderWith = (answerable: boolean, problem: { message: string; offersTerminal: boolean; retryable?: boolean } | null) => {
+  const host = document.createElement("section") as unknown as FakeElement;
+  host.append(...(askFormCard({
+   form,
+   state,
+   answerable,
+   waiting: null,
+   sending: false,
+   problem,
+   surface: "sheet",
+   changed() {},
+   submit() {},
+   terminal() {},
+   dismiss: null,
+  }) as unknown as FakeElement[]));
+  return host;
+ };
+
+ // Non-retryable terminal-only problem (e.g., ask_unsupported): no Retry button.
+ const unsupported = renderWith(true, { message: "This form can't be answered from the chat.", offersTerminal: true, retryable: false });
+ expect(byClass(unsupported, "chat-question-problem")[0]?.getAttribute("role")).toBe("status");
+ expect(byClass(unsupported, "ask-form-submit")).toHaveLength(0);
+ expect(byClass(unsupported, "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Read-only form (e.g., unsupported controls or browse mode): no Retry button.
+ const readOnly = renderWith(false, { message: "This form can't be answered from the chat.", offersTerminal: true, retryable: false });
+ expect(byClass(readOnly, "ask-form-submit")).toHaveLength(0);
+ expect(byClass(readOnly, "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Retryable chat-only problem (e.g., network error): Retry button without Answer in Terminal.
+ const network = renderWith(true, { message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true });
+ expect(byClass(network, "ask-form-submit").map(n => n.text())).toEqual(["Retry"]);
+ expect(byClass(network, "chat-question-terminal")).toHaveLength(0);
+
+ // Dismiss refusal: keeps Submit label (submit has not failed).
+ const dismissRefused = renderWith(true, { message: "Couldn't dismiss: busy", offersTerminal: false, retryable: false });
+ expect(byClass(dismissRefused, "ask-form-submit").map(n => n.text())).toEqual(["Submit"]);
+ expect(byClass(dismissRefused, "chat-question-terminal")).toHaveLength(0);
+});

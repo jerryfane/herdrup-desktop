@@ -507,6 +507,13 @@
 .chat-question-waiting { display:flex; align-items:center; gap:8px; margin:10px 0 0; font:600 calc(10.5px * var(--chat-text-scale, 1)) var(--font-machine); letter-spacing:1.2px; color:var(--status-waiting); }
 .chat-question-waiting-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); flex:none; }
 .agent-detail .chat-question-terminal, .chat-question-sheet .chat-question-terminal { margin-top:10px; border:0; padding:8px 14px; font:600 14px var(--font-app); color:var(--color-text); background:var(--color-surface-raised); }
+.chat-question-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-stack-medium); margin-top:10px; }
+.chat-question-actions > .ask-form-submit, .chat-question-actions > .chat-question-retry { width:auto; flex:1 1 auto; }
+.agent-detail .chat-question-actions > .chat-question-terminal, .chat-question-sheet .chat-question-actions > .chat-question-terminal { margin-top:0; min-height:40px; padding:0 16px; }
+.chat-question .chat-question-retry { height:40px; padding:0 20px; border:0; background:var(--color-text); color:var(--color-ground); font:600 14px var(--font-app); cursor:pointer; }
+.chat-question .chat-question-retry .spinner { width:14px; height:14px; }
+.chat-question .chat-question-retry:disabled { opacity:.6; cursor:default; }
+.chat-question-problem + .ask-form-submit, .chat-question-problem + .chat-question-retry { margin-top:10px; }
 /* ChatAskCard.dismissButton (herdrup #781): the plain capsule on its own line, 8 under the
    card's last control; never a destructive colour; half opacity while a send is out. */
 .chat-question .chat-question-dismiss { display:block; margin-top:8px; }

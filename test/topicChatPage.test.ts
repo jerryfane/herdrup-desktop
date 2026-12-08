@@ -53,7 +53,7 @@ function topicPage(over: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
  const globals: Record<string, unknown> = {
-  document: doc, HTMLElement: FakeElement, HTMLDetailsElement: class {}, HTMLInputElement: class {}, Node: FakeElement,
+  document: doc, HTMLElement: FakeElement, HTMLButtonElement: class {}, HTMLDetailsElement: class {}, HTMLInputElement: class {}, Node: FakeElement,
   window: Object.assign(doc.defaultView, { setTimeout, clearTimeout, setInterval, clearInterval, devicePixelRatio: 1 }),
   // The ask form's chevrons (symbol.ts symbolNow) read the page's pixel ratio.
   devicePixelRatio: 1,
@@ -4774,4 +4774,143 @@ test("an owner's CI check row in a topic renders and opens the CI detail sheet",
  expect(sheet.text()).toContain("CI checks · PR #748");
  expect(sheet.text()).toContain("check (macos-latest)");
  sheet.close();
+});
+
+test("ask_ui_not_found on an HTML form keeps Retry alongside Answer in Terminal in Chat and Question sheet", async () => {
+ await openPage("chat", topicPage(), askPage({ session_id: "s-ask-ui-retry" }), { askForm: true });
+ const retryGate = Promise.withResolvers<unknown>();
+ let attempt = 0;
+ answers["Desk.ChatAnswerForm"] = () => {
+  attempt++;
+  if (attempt === 1) return { code: "ask_ui_not_found", message: "No matching terminal question UI" };
+  return retryGate.promise;
+ };
+ answerAsk("Ledger");
+ withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ await settle();
+
+ // Chat card stays on Review with unchanged draft, error message, Retry, and Answer in Terminal.
+ expect(reviewed()).toBe("Ledger");
+ const chatProblem = withClass(inboxTranscript(), "chat-question-problem")[0];
+ expect(chatProblem?.text()).toContain("isn't visible in the Terminal");
+ expect(chatProblem?.getAttribute("role")).toBe("status");
+ const chatActions = withClass(inboxTranscript(), "chat-question-actions")[0];
+ expect(chatActions).toBeDefined();
+ const chatRetry = withClass(chatActions!, "ask-form-submit")[0]!;
+ expect(chatRetry.text()).toBe("Retry");
+ expect(doc.activeElement).toBe(chatRetry);
+ expect(withClass(chatActions!, "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Question modal/sheet mirrors the same state and lets the user Retry with the same draft.
+ withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+ const sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+ expect(sheet).toBeDefined();
+ expect(withClass(sheet, "ask-form-review-answer")[0]?.text()).toBe("Ledger");
+ expect(withClass(sheet, "chat-question-problem")[0]?.text()).toContain("isn't visible in the Terminal");
+ const sheetRetry = withClass(sheet, "ask-form-submit")[0]!;
+ expect(sheetRetry.text()).toBe("Retry");
+ expect(withClass(sheet, "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Clicking Retry clears the stale error while sending and shows a disabled spinner button.
+ sheetRetry.click();
+ expect(withClass(sheet, "chat-question-problem")).toHaveLength(0);
+ const busy = withClass(sheet, "ask-form-submit")[0]!;
+ expect(busy.disabled).toBe(true);
+ expect(busy.getAttribute("aria-busy")).toBe("true");
+ expect(busy.querySelector(".spinner")).not.toBeNull();
+ expect(busy.text()).toContain("Sending…");
+
+ // On success, the exact draft answers were re-sent and both surfaces settle to answered.
+ retryGate.resolve({ status: "answered", answers: [{ name: "name", question: "What should it be called?", answer: "Ledger" }] });
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.ChatAnswerForm").map(c => c.args[2])).toEqual([
+  { name: { text: "Ledger" } },
+  { name: { text: "Ledger" } },
+ ]);
+ expect(withClass(inboxTranscript(), "chat-question-problem")).toHaveLength(0);
+ expect(withClass(inboxTranscript(), "ask-form-submit")).toHaveLength(0);
+ expect(withClass(inboxTranscript(), "chat-question-terminal")).toHaveLength(0);
+ expect(withClass(inboxTranscript(), "ask-form-answered-text").map(n => n.text())).toEqual(["Ledger"]);
+ expect(withClass(sheet, "ask-form-answered-text").map(n => n.text())).toEqual(["Ledger"]);
+ sheet.close();
+});
+
+test("ask_unsupported on an HTML form offers only Answer in Terminal while selection_mismatch keeps Retry", async () => {
+ await openPage("chat", topicPage(), askPage({ session_id: "s-ask-unsupported" }), { askForm: true });
+ answers["Desk.ChatAnswerForm"] = () => ({ code: "selection_mismatch", message: "The displayed options changed" });
+ answerAsk("Ledger");
+ withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ await settle();
+ expect(reviewed()).toBe("Ledger");
+ expect(withClass(inboxTranscript(), "ask-form-submit").map(n => n.text())).toEqual(["Retry"]);
+ expect(withClass(inboxTranscript(), "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Now herdr reports the form cannot be driven from chat at all (ask_unsupported): no Retry button.
+ answers["Desk.ChatAnswerForm"] = () => ({ code: "ask_unsupported", message: "The form has controls herdr can't drive" });
+ withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ await settle();
+ expect(withClass(inboxTranscript(), "chat-question-problem")[0]?.text()).toBe("This form can't be answered from the chat.");
+ expect(withClass(inboxTranscript(), "ask-form-submit")).toHaveLength(0);
+ const terminalBtn = withClass(inboxTranscript(), "chat-question-terminal")[0]!;
+ expect(terminalBtn.text()).toBe("Answer in Terminal");
+ expect(doc.activeElement).toBe(terminalBtn);
+});
+
+test("legacy single-select ask keeps Retry alongside Answer in Terminal on transient errors and omits Retry on ask_unsupported", async () => {
+ const legacyAsk = {
+  id: "q-legacy",
+  answerable: true,
+  questions: [{ question: "Which verification should run?", multi: false, options: ["Run tests", "Inspect the diff"], recommended: 0 }],
+ };
+ const legacyPage = (session: string) => topicPage({ session_id: session, after: "a2", pending_ask: legacyAsk });
+
+ // 1) ask_ui_not_found: options stay clickable, and Retry + Answer in Terminal both appear.
+ await openPage("chat", topicPage(), legacyPage("s-legacy-ui"));
+ let callsToAnswer = 0;
+ answers["Desk.ChatAnswer"] = () => {
+  callsToAnswer++;
+  return callsToAnswer === 1 ? { code: "ask_ui_not_found", message: "No matching terminal question UI" } : { status: "answered" };
+ };
+ withClass(inboxTranscript(), "chat-question-option")[0]!.click();
+ await settle();
+
+ expect(withClass(inboxTranscript(), "chat-question-problem")[0]?.text()).toContain("isn't visible in the Terminal");
+ expect(withClass(inboxTranscript(), "chat-question-option").every(n => n.tagName === "button" && !n.classList.contains("readonly"))).toBe(true);
+ const actions = withClass(inboxTranscript(), "chat-question-actions")[0];
+ expect(actions).toBeDefined();
+ const retry = withClass(actions!, "chat-question-retry")[0]!;
+ expect(retry.text()).toBe("Retry");
+ expect(withClass(actions!, "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+
+ // Clicking Retry resends the failed option ("Run tests") and settles to answered.
+ retry.click();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.ChatAnswer").map(c => [c.args[1], c.args[2]])).toEqual([
+  ["q-legacy", "Run tests"],
+  ["q-legacy", "Run tests"],
+ ]);
+ expect(withClass(inboxTranscript(), "chat-question-answer")[0]?.text()).toContain("Run tests");
+ expect(withClass(inboxTranscript(), "chat-question-retry")).toHaveLength(0);
+ expect(withClass(inboxTranscript(), "chat-question-terminal")).toHaveLength(0);
+
+ // 2) selection_mismatch: Retry + Answer in Terminal both appear and options stay clickable.
+ page.closeInteraction();
+ await openPage("chat", topicPage(), legacyPage("s-legacy-mismatch"));
+ answers["Desk.ChatAnswer"] = () => ({ code: "selection_mismatch", message: "The displayed options changed" });
+ withClass(inboxTranscript(), "chat-question-option")[1]!.click();
+ await settle();
+ expect(withClass(inboxTranscript(), "chat-question-retry").map(n => n.text())).toEqual(["Retry"]);
+ expect(withClass(inboxTranscript(), "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
+ expect(withClass(inboxTranscript(), "chat-question-option").every(n => n.tagName === "button")).toBe(true);
+
+ // 3) ask_unsupported: options become read-only and only Answer in Terminal is shown (no Retry).
+ page.closeInteraction();
+ await openPage("chat", topicPage(), legacyPage("s-legacy-unsupported"));
+ answers["Desk.ChatAnswer"] = () => ({ code: "ask_unsupported", message: "unsupported" });
+ withClass(inboxTranscript(), "chat-question-option")[0]!.click();
+ await settle();
+ expect(withClass(inboxTranscript(), "chat-question-problem")[0]?.text()).toBe("This question can't be answered from the chat.");
+ expect(withClass(inboxTranscript(), "chat-question-option").every(n => n.tagName === "div" && n.classList.contains("readonly"))).toBe(true);
+ expect(withClass(inboxTranscript(), "chat-question-retry")).toHaveLength(0);
+ expect(withClass(inboxTranscript(), "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
 });

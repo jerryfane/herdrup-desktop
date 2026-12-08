@@ -42,10 +42,13 @@ export interface AskFormState {
  stepDir?: 1 | -1 | 0;
  /** Option whose check/radio mark was just toggled on this card, for a subtle pop. */
  pickedMark?: { surface: "chat" | "sheet"; value: string } | null;
+ /** Submit was just clicked on this card: restore focus to Retry or Answer in Terminal once the
+  *  in-flight request settles with a problem. */
+ focusSubmit?: "chat" | "sheet" | null;
 }
 
 export function askFormState(form: AskForm): AskFormState {
- return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null, stepDir: 0, pickedMark: null };
+ return { step: 0, draft: formDraft(form), fromReview: false, shownProblem: null, version: 0, focusOther: null, focusOption: null, stepDir: 0, pickedMark: null, focusSubmit: null };
 }
 
 /** Animates an AskForm card after a step transition: height smoothly adjusts via `animateHeight`,
@@ -69,6 +72,15 @@ export function animateAskFormStep(card: HTMLElement, prevHeight: number | null,
  }
 }
 
+export interface AskFormProblem {
+ message: string;
+ offersTerminal: boolean;
+ /** When true, submitting can be retried directly from chat (alongside Answer in Terminal when
+  *  `offersTerminal` is also true). When false with `offersTerminal`, only Answer in Terminal is
+  *  offered (e.g., ask_unsupported, ask_form_moved, terminal hand-off). */
+ retryable?: boolean;
+}
+
 export interface AskFormCardInput {
  form: AskForm;
  state: AskFormState;
@@ -77,7 +89,7 @@ export interface AskFormCardInput {
  /** A guest's host keeps answers for this owner. */
  waiting: string | null;
  sending: boolean;
- problem: { message: string; offersTerminal: boolean } | null;
+ problem: AskFormProblem | null;
  /** Which card this is: the transcript's or the question sheet's. Both draw the same state, so
   *  a focus request belongs to the one whose Other was clicked. */
  surface: "chat" | "sheet";
@@ -96,6 +108,24 @@ function dismissLink(input: AskFormCardInput): HTMLButtonElement[] {
  const link = button("ask-form-link ask-form-dismiss button-plain", input.dismiss, "Dismiss");
  link.disabled = input.sending;
  return [link];
+}
+
+function problemNode(message: string): HTMLElement {
+ const node = el("p", "chat-question-problem", message);
+ node.setAttribute("role", "status");
+ return node;
+}
+
+function scheduleSubmitFocus(target: HTMLButtonElement) {
+ if (typeof requestAnimationFrame !== "function") return;
+ requestAnimationFrame(() => {
+  if (!target.isConnected || target.disabled) return;
+  const active = document.activeElement;
+  let card: HTMLElement | null = target.parentElement;
+  while (card && !card.classList.contains("chat-question")) card = card.parentElement;
+  const sheet = target.closest?.("dialog") ?? null;
+  if (!active || active === document.body || !active.isConnected || active === sheet || card?.contains(active)) target.focus();
+ });
 }
 
 function header(label: string, count: number, current: number): HTMLElement {
@@ -150,21 +180,40 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    list.append(row);
   });
   nodes.push(list);
-  if (input.problem) nodes.push(el("p", "chat-question-problem", input.problem.message));
-  if (input.problem?.offersTerminal) {
-   nodes.push(button("chat-question-terminal", input.terminal, "Answer in Terminal"));
+  if (input.problem) nodes.push(problemNode(input.problem.message));
+  const terminalOnly = !!input.problem?.offersTerminal && !input.problem.retryable;
+  const offerTerminal = !!input.problem?.offersTerminal;
+  if (terminalOnly) {
+   const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
+   nodes.push(terminal);
+   if (!input.sending && state.focusSubmit === input.surface) {
+    state.focusSubmit = null;
+    scheduleSubmitFocus(terminal);
+   }
   } else {
+   const label = input.sending ? "Sending…" : input.problem?.retryable ? "Retry" : "Submit";
    const submit = button("ask-form-submit", () => {
     const bad = firstProblem(form, state.draft);
     if (bad >= 0) { go(bad, true); state.shownProblem = form.fields[bad]!.name; input.changed(); return; }
+    state.focusSubmit = input.surface;
     input.submit(formValues(form, state.draft));
-   }, input.sending ? "Sending…" : "Submit");
+   }, label);
    submit.disabled = input.sending;
    if (input.sending) {
     submit.setAttribute("aria-busy", "true");
     submit.prepend(spinner());
+   } else if (state.focusSubmit === input.surface) {
+    state.focusSubmit = null;
+    scheduleSubmitFocus(submit);
    }
-   nodes.push(submit);
+   if (offerTerminal) {
+    const actions = el("div", "chat-question-actions");
+    const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
+    actions.append(submit, terminal);
+    nodes.push(actions);
+   } else {
+    nodes.push(submit);
+   }
   }
   const foot = el("div", "ask-form-foot");
   const back = button("ask-form-link button-plain", () => go(count - 1, false));
@@ -325,7 +374,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   if (problem) nodes.push(el("p", "ask-form-problem", problem));
  }
  // A refused Dismiss (or a send's refusal, seen again on a step) shows where the card is now.
- if (input.problem) nodes.push(el("p", "chat-question-problem", input.problem.message));
+ if (input.problem) nodes.push(problemNode(input.problem.message));
  const foot = el("div", "ask-form-foot");
  const back = button("ask-form-link", () => go(step - 1, false));
  back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
@@ -399,8 +448,15 @@ export function askFormAnswered(form: AskForm | null, answers: AskFormAnswer[], 
  *  in the Terminal; and a refused Dismiss or send either way, since Dismiss still shows while
  *  waiting (herdrup#782, #787). */
 function readOnlyFooter(input: AskFormCardInput): HTMLElement[] {
- const problem = input.problem ? [el("p", "chat-question-problem", input.problem.message)] : [];
- if (input.waiting === null) return [...problem, button("chat-question-terminal", input.terminal, "Answer in Terminal")];
+ const problem = input.problem ? [problemNode(input.problem.message)] : [];
+ if (input.waiting === null) {
+  const terminal = button("chat-question-terminal", input.terminal, "Answer in Terminal");
+  if (!input.sending && input.state.focusSubmit === input.surface) {
+   input.state.focusSubmit = null;
+   scheduleSubmitFocus(terminal);
+  }
+  return [...problem, terminal];
+ }
  const line = el("p", "chat-question-waiting");
  line.append(el("span", "chat-question-waiting-dot"), el("span", "", `WAITING FOR ${input.waiting.toUpperCase()} TO ANSWER`));
  return [line, ...problem];
