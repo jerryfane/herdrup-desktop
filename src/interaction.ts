@@ -18,17 +18,17 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, safeGitHubUrl, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, opensReviews, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensCiChecks, opensReviews, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
-import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
+import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
@@ -39,7 +39,7 @@ import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from ".
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { chatAvailableFor, chatHarness, choiceOf, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
-import { sheetShell } from "./overlay";
+import { openModal, sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
 import envelopeIcon from "../third_party/phosphor/web/envelope.svg?url";
@@ -667,6 +667,11 @@ class Detail {
  reviewsFinishedShown = false;
  // Ticks pending reviews' elapsed time each second (ChatReviewRow's TimelineView).
  reviewTick: number | undefined;
+ // The CI checks card's disclosures and active detail sheet.
+ ciChecksClosed = false;
+ ciChecksFinishedShown = false;
+ ciCheckTick: number | undefined;
+ ciSheet: { dialog: HTMLDialogElement; checkId: string; topic: string; update: (checks: readonly TranscriptCiCheck[]) => void } | null = null;
  questionSheet: HTMLDialogElement | null = null;
  noteSheet: HTMLDialogElement | null = null;
  selectionSheet: HTMLDialogElement | null = null;
@@ -2062,7 +2067,7 @@ class Detail {
   this.updateTerminalJump();
  }
  dismissChatSheets() {
-  this.subagentSheet?.close(); this.questionSheet?.close(); this.noteSheet?.close(); this.selectionSheet?.close();
+  this.subagentSheet?.close(); this.ciSheet?.dialog.close(); this.questionSheet?.close(); this.noteSheet?.close(); this.selectionSheet?.close();
   this.guestShareSheet?.close(); this.guestShareSheet = null;
   this.messageMenu = null;
  }
@@ -2082,6 +2087,7 @@ class Detail {
   clearTimeout(this.refreshTimer);
   clearInterval(this.subagentTick); this.subagentTick = undefined;
   clearInterval(this.reviewTick); this.reviewTick = undefined;
+  clearInterval(this.ciCheckTick); this.ciCheckTick = undefined;
   clearTimeout(this.resizeTimer);
   clearTimeout(this.historyTimer); this.historyRequest++;
   this.terminalReplaceSeq++;
@@ -2116,6 +2122,7 @@ class Detail {
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
    renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, opensReviews(!!this.view?.guest, this.ownerScope), topic),
+   renderCiChecks: (checks, container, topic) => this.renderCiChecks(checks, container, opensCiChecks(!!this.view?.guest, this.ownerScope), topic),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
@@ -3448,6 +3455,9 @@ async switchMode(choice: PageChoice) {
   if (agents.length) nodes.push(this.renderSubagents(agents));
   const reviews = this.chat?.reviews ?? [];
   if (reviews.length) nodes.push(this.renderReviews(reviews));
+  const ciChecks = this.chat?.ci_checks ?? [];
+  const ciCard = this.renderCiChecks(ciChecks);
+  if (ciCard) nodes.push(ciCard);
   const working = this.renderWorking();
   if (working) nodes.push(working);
   const recap = this.renderRecap();
@@ -3819,12 +3829,259 @@ async switchMode(choice: PageChoice) {
    outcome.classList.toggle("chat-review-elapsed", words.hasElapsed);
   }
  }
+ /** Updates an open CI detail sheet from the latest transcript poll for its topic ("" for Inbox). */
+ private syncCiSheet(topic: string, checks: readonly TranscriptCiCheck[]) {
+  if (this.ciSheet && this.ciSheet.topic === topic) this.ciSheet.update(checks);
+ }
+ /** ChatView.ciChecksCard: GitHub PR checks and workflow runs referenced by the agent's tool calls
+  *  (herdr #748). Neutral card matching .chat-reviews: active runs on top, completed runs folded
+  *  into a disclosure row below; clicking an owner row opens the CI checks detail sheet. */
+ renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = opensCiChecks(!!this.view?.guest, this.ownerScope), topic = ""): HTMLElement | null {
+  this.syncCiSheet(topic, checks);
+  if (!checks.length) return null;
+  if (checks.some(check => !ciCheckIsFinished(check))) this.ciCheckTick ??= window.setInterval(() => this.tickCiChecks(), 1000);
+  const signature = JSON.stringify([checks, opens, topic]);
+  const previous = container.querySelector<HTMLElement>(".chat-ci");
+  if (previous?.dataset.signature === signature) return previous;
+  const card = el("section", "chat-ci chat-message");
+  card.dataset.signature = signature;
+  const active = checks.filter(check => !ciCheckIsFinished(check));
+  const finished = checks.filter(ciCheckIsFinished);
+  const summary = ciChecksSummary(checks);
+  const heading = (text: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
+   const control = button("", () => {
+    const from = card.getBoundingClientRect().height, focused = document.activeElement === control;
+    toggle(); draw(); animateHeight(card, from, "quick");
+    if (focused) card.querySelector<HTMLElement>(`[data-disclosure="${className}"]`)?.focus({ preventScroll: true });
+   });
+   control.className = className; control.dataset.disclosure = className;
+   control.setAttribute("aria-expanded", String(open)); control.setAttribute("aria-label", label); control.title = hint;
+   const chevron = el("span", "chat-plan-chevron"); chevron.setAttribute("aria-hidden", "true");
+   void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
+   control.append(chevron, el("span", "", text));
+   return control;
+  };
+  const row = (check: TranscriptCiCheck) => {
+   const words = ciCheckRow(check, Date.now());
+   const item = opens ? button("", () => this.openCiCheck(check, topic, item)) : el("div");
+   item.className = "chat-ci-row"; item.dataset.dot = words.dot; item.dataset.status = words.status;
+   item.dataset.checkId = check.id;
+   item.setAttribute("aria-label", words.spoken);
+   if (opens) item.title = "Shows individual checks"; else item.setAttribute("role", "group");
+   const dot = el("span", "chat-ci-dot"); dot.dataset.dot = words.dot; dot.setAttribute("aria-hidden", "true");
+   const title = el("span", "chat-ci-title", words.title);
+   const sub = el("span", "chat-ci-summary", words.subtitle);
+   const lines = el("span", "chat-ci-lines"); lines.append(title, sub);
+   const outcome = el("span", "chat-ci-outcome", words.outcome);
+   if (words.hasElapsed) outcome.classList.add("chat-ci-elapsed");
+   if (words.status === "running" || words.status === "queued") {
+    outcome.dataset.started = String(words.startedMs);
+    outcome.dataset.status = words.status;
+   }
+   const end = el("span", "chat-ci-end"); end.append(outcome);
+   item.append(dot, lines, end);
+   if (opens) {
+    const chevron = el("span", "chat-subagent-chevron"); chevron.setAttribute("aria-hidden", "true");
+    void symbol("chevron.right", 10, "bold").then(icon => chevron.append(icon));
+    end.append(chevron);
+   }
+   return item;
+  };
+  const draw = () => {
+   const open = !this.ciChecksClosed, showsFinished = this.ciChecksFinishedShown;
+   card.replaceChildren(heading(`CI CHECKS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `CI checks, ${summary}`,
+    open ? "Hides the CI checks" : "Shows the CI checks", () => { this.ciChecksClosed = !this.ciChecksClosed; }));
+   if (!open) return;
+   card.append(...active.map(row));
+   if (!finished.length) return;
+   card.append(heading(`${finished.length} completed`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} completed`,
+    showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks", () => { this.ciChecksFinishedShown = !this.ciChecksFinishedShown; }));
+   if (showsFinished) card.append(...finished.map(row));
+  };
+  draw(); return card;
+ }
+ /** Active CI checks' elapsed times, in the chat, open topics, and any open CI detail sheet. */
+ private tickCiChecks() {
+  const now = Date.now();
+  for (const outcome of this.body.querySelectorAll<HTMLElement>(".chat-ci-outcome[data-started]")) {
+   const started = Number(outcome.dataset.started);
+   const words = ciCheckRow({ id: "", repo: "", status: outcome.dataset.status, updated_ms: started }, now);
+   outcome.textContent = words.outcome;
+   outcome.classList.toggle("chat-ci-elapsed", words.hasElapsed);
+  }
+  if (this.ciSheet) {
+   for (const dur of this.ciSheet.dialog.querySelectorAll<HTMLElement>(".ci-job-duration[data-started]")) {
+    const started = Number(dur.dataset.started);
+    if (started > 0 && now > started) dur.textContent = chatDuration(now - started);
+   }
+  }
+ }
+ /** Opens a read-only detail sheet for one CI check summary, listing every individual job with
+  *  safe https://github.com/... links. Live transcript polls update the sheet in place without
+  *  stealing scroll position or keyboard focus. Owner only (opensCiChecks). */
+ openCiCheck(initial: TranscriptCiCheck, topic = "", trigger?: HTMLElement | null) {
+  if (!opensCiChecks(!!this.view?.guest, this.ownerScope)) return;
+  this.subagentSheet?.close();
+  this.ciSheet?.dialog.close();
+  const dialog = el("dialog", "subagent-sheet ci-sheet");
+  const header = el("header");
+  const headerTitle = el("strong", "", ciCheckSheetTitle(initial));
+  const doneBtn = button("Done", () => dialog.close());
+  header.append(headerTitle, doneBtn);
+  const body = el("div", "ci-sheet-body");
+  const meta = el("div", "ci-sheet-meta");
+  const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
+  const jobsList = el("div", "ci-sheet-jobs");
+  body.append(meta, notice, jobsList);
+  dialog.append(header, body);
+  let lastSig = "";
+  let lastMetaSig = "";
+  const makeLink = (cls: string, url: string) => {
+   const link = el("a", cls) as HTMLAnchorElement;
+   link.href = url;
+   link.setAttribute("href", url);
+   link.target = "_blank";
+   link.rel = "noopener noreferrer";
+   link.onclick = (event) => {
+    event.preventDefault();
+    void Desk.openExternalURL(url).catch(() => {});
+   };
+   return link;
+  };
+  const renderSnapshot = (check: TranscriptCiCheck) => {
+   const sig = JSON.stringify(check);
+   if (sig === lastSig) return;
+   lastSig = sig;
+   const savedScroll = body.scrollTop;
+   const now = Date.now();
+   const words = ciCheckRow(check, now);
+   headerTitle.textContent = ciCheckSheetTitle(check);
+   const safeCheckUrl = safeGitHubUrl(check.url);
+   const metaSig = JSON.stringify([words.dot, words.title, words.subtitle, words.outcome, check.title ?? null, check.branch ?? null, check.head_sha ?? null, check.pr_state ?? null, safeCheckUrl]);
+   if (metaSig !== lastMetaSig) {
+    lastMetaSig = metaSig;
+    const summaryLine = el("div", "ci-sheet-summary");
+    const dot = el("span", "chat-ci-dot"); dot.dataset.dot = words.dot; dot.setAttribute("aria-hidden", "true");
+    summaryLine.append(dot, el("span", "ci-sheet-summary-text", words.subtitle));
+    const parts: HTMLElement[] = [summaryLine];
+    const details = [
+     check.title?.trim() || null,
+     check.branch?.trim() || null,
+     check.head_sha ? check.head_sha.slice(0, 7) : null,
+     check.pr_state?.trim() || null,
+    ].filter((part): part is string => !!part);
+    if (details.length) parts.push(el("p", "ci-sheet-context", details.join(" · ")));
+    if (safeCheckUrl) {
+     const link = makeLink("ci-sheet-link", safeCheckUrl);
+     link.textContent = "Open on GitHub ↗";
+     parts.push(link);
+    }
+    meta.replaceChildren(...parts);
+   }
+   if (check.rate_limited) {
+    notice.textContent = "GitHub rate limit reached; updates are paused.";
+    notice.hidden = false;
+   } else {
+    notice.textContent = "";
+    notice.hidden = true;
+   }
+   const kept = new Map<string, HTMLElement>();
+   for (const node of jobsList.children) if (node instanceof HTMLElement && node.dataset.jobKey) kept.set(node.dataset.jobKey, node);
+   const jobs = check.jobs ?? [];
+   const seen = new Map<string, number>();
+   const jobNodes: HTMLElement[] = [];
+   let hasLiveJob = false;
+   for (const job of jobs) {
+    const base = job.name || "Check";
+    const occ = seen.get(base) ?? 0;
+    seen.set(base, occ + 1);
+    const key = `${base}\0${occ}`;
+    const jobSig = JSON.stringify(job);
+    const prev = kept.get(key);
+    const info = ciJobRow(job, now);
+    if (info.live) hasLiveJob = true;
+    if (prev?.dataset.jobSig === jobSig) {
+     jobNodes.push(prev);
+     continue;
+    }
+    const rowEl = info.url ? makeLink("ci-job-row ci-job-link", info.url) : el("div", "ci-job-row");
+    rowEl.dataset.jobKey = key;
+    rowEl.dataset.jobSig = jobSig;
+    rowEl.dataset.dot = info.dot;
+    rowEl.dataset.status = info.status;
+    rowEl.setAttribute("aria-label", info.spoken);
+    if (info.url) rowEl.title = "Opens check on GitHub";
+    else rowEl.setAttribute("role", "group");
+    const dot = el("span", "chat-ci-dot"); dot.dataset.dot = info.dot; dot.setAttribute("aria-hidden", "true");
+    const lines = el("span", "ci-job-lines");
+    lines.append(el("span", "ci-job-name", info.name));
+    if (info.detail) lines.append(el("span", "ci-job-detail", info.detail));
+    const end = el("span", "ci-job-end");
+    end.append(el("span", "ci-job-status", info.statusText));
+    if (info.duration) {
+     const dur = el("span", "ci-job-duration", info.duration);
+     if (info.live) dur.dataset.started = String(info.startedMs);
+     end.append(dur);
+    } else if (info.live) {
+     const dur = el("span", "ci-job-duration");
+     dur.dataset.started = String(info.startedMs);
+     end.append(dur);
+    }
+    if (info.url) {
+     const ext = el("span", "ci-job-ext", "↗"); ext.setAttribute("aria-hidden", "true");
+     end.append(ext);
+    }
+    rowEl.append(dot, lines, end);
+    jobNodes.push(rowEl);
+   }
+   if (!jobNodes.length) {
+    const emptyText = words.pending ? "Waiting for GitHub check runs…" : "No individual checks reported.";
+    const prevEmpty = jobsList.firstElementChild instanceof HTMLElement && jobsList.firstElementChild.classList.contains("ci-sheet-empty") ? jobsList.firstElementChild : null;
+    if (prevEmpty && prevEmpty.textContent === emptyText) jobNodes.push(prevEmpty);
+    else jobNodes.push(el("p", "ci-sheet-empty", emptyText));
+   }
+   placeRows(jobsList, jobNodes);
+   body.scrollTop = savedScroll;
+   if (hasLiveJob) this.ciCheckTick ??= window.setInterval(() => this.tickCiChecks(), 1000);
+  };
+  const sheet = {
+   dialog,
+   checkId: initial.id,
+   topic,
+   update: (checks: readonly TranscriptCiCheck[]) => {
+    const found = checks.find(c => c.id === initial.id);
+    if (!found) {
+     notice.textContent = "This check is no longer in recent checks.";
+     notice.hidden = false;
+     return;
+    }
+    renderSnapshot(found);
+   },
+  };
+  this.ciSheet = sheet;
+  renderSnapshot(initial);
+  dialog.addEventListener("close", () => {
+   dialog.remove();
+   if (this.ciSheet === sheet) this.ciSheet = null;
+  }, { once: true });
+  openModal(dialog, {
+   kind: "sheet",
+   title: headerTitle,
+   trigger: trigger ?? undefined,
+   fallback: () => {
+    const row = this.body.querySelector<HTMLElement>(`.chat-ci-row[data-check-id="${CSS.escape(initial.id)}"]`);
+    if (row?.tagName.toLowerCase() === "button") return row;
+    return this.input.isConnected && !this.input.disabled ? this.input : this.topicsButton;
+   },
+  });
+ }
  /** The review's conversation in a sheet. It reads again while open, finished or not: herdr can
   *  serve a finished run's last cached export while it refreshes the final one, so a read that
   *  stops at the first page could leave the verdict unread. A pending review reads every 1.5 s, a
   *  finished one every 5 s; a read with nothing new leaves the sheet as it is. */
  openReview(review: TranscriptReview, topic = "") {
   this.subagentSheet?.close();
+  this.ciSheet?.dialog.close();
   const dialog = el("dialog", "subagent-sheet review-sheet");
   this.subagentSheet = dialog;
   const header = el("header"); header.append(el("strong", "", reviewSheetTitle(review)), button("Done", () => dialog.close()));
@@ -3916,6 +4173,7 @@ async switchMode(choice: PageChoice) {
  }
  openSubagent(id: string) {
   this.subagentSheet?.close();
+  this.ciSheet?.dialog.close();
   const dialog = el("dialog", "subagent-sheet");
   this.subagentSheet = dialog;
   const header = el("header"); header.append(el("strong", "", id), button("Done", () => dialog.close()));

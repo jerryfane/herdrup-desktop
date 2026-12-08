@@ -34,6 +34,7 @@ export interface TranscriptPage {
  working?: TranscriptWorking | null;
  subagents?: TranscriptSubagent[];
  reviews?: TranscriptReview[];
+ ci_checks?: TranscriptCiCheck[];
  /** The model omp runs and its effort (herdr TranscriptModel); the newest page's. */
  model?: TranscriptModel | null;
  /** omp's recap of its last finished turn (herdr TranscriptRecap); the newest page's. */
@@ -258,6 +259,261 @@ export function reviewsSummary(reviews: TranscriptReview[]): string {
  const counts: string[] = [];
  if (running > 0) counts.push(`${running} running`);
  if (queued > 0) counts.push(`${queued} queued`);
+ return counts.join(" · ");
+}
+export type TranscriptCiCheckKind = "pull_request" | "workflow_run";
+export type TranscriptCiCheckStatus = "queued" | "running" | "passed" | "failed" | "cancelled" | "unknown";
+export type CiDot = "idle" | "working" | "done" | "died" | "muted";
+/** One individual check-run or workflow job inside a CI check summary (herdr TranscriptCiJob). */
+export interface TranscriptCiJob {
+ name: string;
+ status?: string;
+ conclusion?: string | null;
+ detail?: string | null;
+ started_ms?: number | null;
+ completed_ms?: number | null;
+ url?: string | null;
+}
+/** CI / check summary for a PR or GitHub Actions workflow run referenced in the agent's tool calls
+ *  (owner only; herdr TranscriptCiCheck). */
+export interface TranscriptCiCheck {
+ id: string;
+ kind?: string;
+ repo: string;
+ pull_request?: number | null;
+ run_id?: number | null;
+ title?: string | null;
+ branch?: string | null;
+ head_sha?: string | null;
+ pr_state?: string | null;
+ status?: string;
+ passed?: number;
+ failed?: number;
+ running?: number;
+ skipped?: number;
+ total?: number;
+ rate_limited?: boolean;
+ updated_ms?: number;
+ fetched_ms?: number | null;
+ url?: string | null;
+ jobs?: TranscriptCiJob[];
+}
+const CI_STATUSES = new Set<TranscriptCiCheckStatus>([
+ "queued", "running", "passed", "failed", "cancelled", "unknown",
+]);
+const CI_STATUS_WORD: Record<TranscriptCiCheckStatus, string> = {
+ queued: "queued",
+ running: "running",
+ passed: "passed",
+ failed: "failed",
+ cancelled: "cancelled",
+ unknown: "checking",
+};
+const CI_STATUS_DOT: Record<TranscriptCiCheckStatus, CiDot> = {
+ queued: "idle",
+ running: "working",
+ passed: "done",
+ failed: "died",
+ cancelled: "muted",
+ unknown: "idle",
+};
+/** Known CI check status, or "unknown" for an unrecognised/missing value. */
+export function ciCheckStatus(raw?: string | null): TranscriptCiCheckStatus {
+ return raw && CI_STATUSES.has(raw as TranscriptCiCheckStatus) ? raw as TranscriptCiCheckStatus : "unknown";
+}
+/** Completed CI runs (passed, failed, cancelled) fold below active/pending ones. */
+export function ciCheckIsFinished(check: TranscriptCiCheck): boolean {
+ const status = ciCheckStatus(check.status);
+ return status === "passed" || status === "failed" || status === "cancelled";
+}
+const GITHUB_ORIGIN = "https://github.com";
+/** Validates an external GitHub check/PR URL: strictly `https://github.com/<path>` with no
+ *  credentials, non-default port, control characters, or backslashes. Rejects javascript:, data:,
+ *  http:, and non-github.com hosts. */
+export function safeGitHubUrl(raw?: string | null): string | null {
+ if (typeof raw !== "string") return null;
+ if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+ const trimmed = raw.trim();
+ if (!trimmed || trimmed.includes("\\") || !/^https:\/\//i.test(trimmed)) return null;
+ try {
+  const parsed = new URL(trimmed);
+  if (parsed.origin !== GITHUB_ORIGIN) return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (!parsed.pathname.startsWith("/") || parsed.pathname.length <= 1) return null;
+  return parsed.href;
+ } catch {
+  return null;
+ }
+}
+function nonNegInt(n?: number | null): number {
+ return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+function positiveMs(n?: number | null): number {
+ return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** `PR #748 · herdr` or `Run #12345 · herdr` matching `reviewTitle`. */
+export function ciCheckTitle(check: TranscriptCiCheck): string {
+ const repoName = check.repo ? check.repo.split("/").filter(Boolean).pop() ?? null : null;
+ if (check.pull_request != null && Number.isFinite(check.pull_request)) {
+  return [`PR #${Math.floor(check.pull_request)}`, repoName].filter(Boolean).join(" · ");
+ }
+ if (check.run_id != null && Number.isFinite(check.run_id)) {
+  return [`Run #${Math.floor(check.run_id)}`, repoName].filter(Boolean).join(" · ");
+ }
+ return repoName ?? check.id;
+}
+/** Detail sheet header title matching `reviewSheetTitle`. */
+export function ciCheckSheetTitle(check: TranscriptCiCheck): string {
+ if (check.pull_request != null && Number.isFinite(check.pull_request)) return `CI checks · PR #${Math.floor(check.pull_request)}`;
+ if (check.run_id != null && Number.isFinite(check.run_id)) return `CI checks · Run #${Math.floor(check.run_id)}`;
+ return "CI checks";
+}
+/** Best available start timestamp (epoch ms) for ticking elapsed time on an active CI check. */
+export function ciCheckStartedMs(check: TranscriptCiCheck): number {
+ let earliest = 0;
+ for (const job of check.jobs ?? []) {
+  const s = positiveMs(job.started_ms);
+  if (s > 0 && (earliest === 0 || s < earliest)) earliest = s;
+ }
+ if (earliest > 0) return earliest;
+ return positiveMs(check.updated_ms);
+}
+/** Total completed duration across jobs when timestamps are present, else null. */
+export function ciCheckDurationMs(check: TranscriptCiCheck): number | null {
+ let earliest = 0, latest = 0;
+ for (const job of check.jobs ?? []) {
+  const s = positiveMs(job.started_ms), c = positiveMs(job.completed_ms);
+  if (s > 0 && (earliest === 0 || s < earliest)) earliest = s;
+  if (c > latest) latest = c;
+ }
+ return earliest > 0 && latest > earliest ? latest - earliest : null;
+}
+/** One job row inside the CI Checks detail sheet. */
+export function ciJobRow(job: TranscriptCiJob, nowMs: number): {
+ dot: CiDot;
+ status: TranscriptCiCheckStatus;
+ name: string;
+ statusText: string;
+ detail: string | null;
+ duration: string | null;
+ live: boolean;
+ startedMs: number;
+ url: string | null;
+ spoken: string;
+} {
+ const status = ciCheckStatus(job.status);
+ const conclusion = job.conclusion?.trim() || null;
+ const skipped = conclusion === "skipped" || conclusion === "neutral";
+ const dot: CiDot = skipped ? "muted" : CI_STATUS_DOT[status];
+ const statusText = skipped
+  ? conclusion!
+  : status === "failed" && conclusion && conclusion !== "failure" && conclusion !== "failed"
+   ? conclusion.replace(/_/g, " ")
+   : CI_STATUS_WORD[status];
+ const startedMs = positiveMs(job.started_ms);
+ const completedMs = positiveMs(job.completed_ms);
+ const live = (status === "running" || status === "queued") && startedMs > 0 && completedMs === 0;
+ let duration: string | null = null;
+ if (completedMs > startedMs && startedMs > 0) duration = chatDuration(completedMs - startedMs);
+ else if (live && nowMs > startedMs) duration = chatDuration(nowMs - startedMs);
+ const detail = job.detail?.trim() || null;
+ const url = safeGitHubUrl(job.url);
+ const name = job.name || "Check";
+ const spoken = [name, statusText, detail, duration].filter(Boolean).join(", ");
+ return { dot, status, name, statusText, detail, duration, live, startedMs, url, spoken };
+}
+/** One row of the chat's CI Checks card. */
+export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
+ dot: CiDot;
+ status: TranscriptCiCheckStatus;
+ pending: boolean;
+ title: string;
+ subtitle: string;
+ outcome: string;
+ hasElapsed: boolean;
+ startedMs: number;
+ url: string | null;
+ spoken: string;
+} {
+ const status = ciCheckStatus(check.status);
+ const pending = !ciCheckIsFinished(check);
+ const title = ciCheckTitle(check);
+ const passed = nonNegInt(check.passed);
+ const failed = nonNegInt(check.failed);
+ const running = nonNegInt(check.running);
+ const skipped = nonNegInt(check.skipped);
+ const total = nonNegInt(check.total);
+ const queued = Math.max(0, total - passed - failed - running - skipped);
+ const jobs = check.jobs ?? [];
+ const failedJobs = jobs.filter(job => ciCheckStatus(job.status) === "failed" && (job.name ?? "").trim());
+ const parts: string[] = [];
+ if (status === "failed" || failed > 0) {
+  if (failedJobs.length === 1) parts.push(`${failedJobs[0]!.name.trim()} failed`);
+  else if (failedJobs.length > 1) parts.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
+  else parts.push(total > 0 ? `${failed}/${total} failed` : `${failed || 1} failed`);
+  if (running > 0) parts.push(`${running} running`);
+ } else if (total > 0) {
+  if (passed > 0 || status === "passed") parts.push(`${passed}/${total} passed`);
+  if (running > 0) parts.push(`${running} running`);
+  if (queued > 0 && status !== "cancelled") parts.push(`${queued} queued`);
+  if (!parts.length && skipped > 0) parts.push(`${skipped} skipped`);
+  if (!parts.length) parts.push(CI_STATUS_WORD[status]);
+ } else if (check.rate_limited) {
+  parts.push("rate limited");
+ } else if (status === "unknown") {
+  parts.push("waiting for GitHub");
+ } else {
+  parts.push(CI_STATUS_WORD[status]);
+ }
+ if (check.rate_limited && !parts.includes("rate limited")) parts.push("rate limited");
+ const subtitle = parts.join(" · ");
+ const startedMs = ciCheckStartedMs(check);
+ const active = status === "running" || status === "queued";
+ const hasElapsed = active && startedMs > 0 && nowMs > startedMs;
+ const doneDuration = !pending ? ciCheckDurationMs(check) : null;
+ let outcome: string;
+ if (active) {
+  outcome = hasElapsed ? chatDuration(nowMs - startedMs) : CI_STATUS_WORD[status];
+ } else if (status === "unknown") {
+  outcome = check.rate_limited ? "paused" : "checking";
+ } else {
+  outcome = doneDuration ? `${CI_STATUS_WORD[status]} · ${chatDuration(doneDuration)}` : CI_STATUS_WORD[status];
+ }
+ const url = safeGitHubUrl(check.url);
+ const spoken = [title, subtitle.replace(/ · /g, ", "), active ? CI_STATUS_WORD[status] : outcome.replace(/ · /g, ", ")].filter(Boolean).join(", ");
+ return {
+  dot: CI_STATUS_DOT[status],
+  status,
+  pending,
+  title,
+  subtitle,
+  outcome,
+  hasElapsed,
+  startedMs,
+  url,
+  spoken,
+ };
+}
+/** The CI Checks card's heading count: e.g. `1 running · 2 passed`, `1 failed · 1 passed`. */
+export function ciChecksSummary(checks: readonly TranscriptCiCheck[]): string {
+ let running = 0, queued = 0, failed = 0, passed = 0, cancelled = 0, unknown = 0;
+ for (const check of checks) {
+  switch (ciCheckStatus(check.status)) {
+   case "running": running++; break;
+   case "queued": queued++; break;
+   case "failed": failed++; break;
+   case "passed": passed++; break;
+   case "cancelled": cancelled++; break;
+   default: unknown++; break;
+  }
+ }
+ const counts: string[] = [];
+ if (running > 0) counts.push(`${running} running`);
+ if (queued > 0) counts.push(`${queued} queued`);
+ if (failed > 0) counts.push(`${failed} failed`);
+ if (passed > 0) counts.push(`${passed} passed`);
+ if (cancelled > 0) counts.push(`${cancelled} cancelled`);
+ if (unknown > 0) counts.push(`${unknown} pending`);
  return counts.join(" · ");
 }
 /** The chat's model line, as AgentTranscript.swift TranscriptModel words it:
