@@ -70,14 +70,16 @@ type PaneInput struct {
 
 	sendMu sync.Mutex
 
-	stateMu       sync.Mutex
-	session       *paneInputSession
-	brokenErr     error
-	closed        bool
-	reopening     bool
-	reopenBackoff time.Duration
-	nextReopenAt  time.Time
-	reopenTimer   *time.Timer
+	stateMu           sync.Mutex
+	session           *paneInputSession
+	brokenErr         error
+	closed            bool
+	reopening         bool
+	streamUnsupported bool
+	reopenBackoff     time.Duration
+	nextReopenAt      time.Time
+	reopenTimer       *time.Timer
+	reopenTimerGen    uint64
 }
 
 func newPaneInput(ctx context.Context, c *Client, pane string, onError func(error)) *PaneInput {
@@ -104,7 +106,11 @@ func (p *PaneInput) StreamReady() <-chan struct{} {
 
 func (c *Client) OpenPaneInput(ctx context.Context, pane string, onError func(error)) *PaneInput {
 	p := newPaneInput(ctx, c, pane, onError)
-	p.tryOpenStream(p.lifeCtx)
+	if p.tryOpenStream(p.lifeCtx) == streamOpenUnsupported {
+		p.stateMu.Lock()
+		p.streamUnsupported = true
+		p.stateMu.Unlock()
+	}
 	return p
 }
 
@@ -135,7 +141,18 @@ func (p *PaneInput) bumpReopenBackoffLocked() {
 	p.nextReopenAt = time.Now().Add(p.reopenBackoff)
 }
 
+type streamOpenResult int
+
+const (
+	streamOpenInstalled streamOpenResult = iota
+	streamOpenSkipped
+	streamOpenTransient
+	streamOpenUnsupported
+	streamOpenCanceled
+)
+
 func (p *PaneInput) stopReopenTimerLocked() {
+	p.reopenTimerGen++
 	if p.reopenTimer != nil {
 		p.reopenTimer.Stop()
 		p.reopenTimer = nil
@@ -143,7 +160,7 @@ func (p *PaneInput) stopReopenTimerLocked() {
 }
 
 func (p *PaneInput) scheduleReopenLocked() {
-	if !p.canOpenStream() || p.closed || p.session != nil || p.reopening {
+	if !p.canOpenStream() || p.closed || p.session != nil || p.reopening || p.streamUnsupported || p.lifeCtx.Err() != nil {
 		return
 	}
 	delay := time.Until(p.nextReopenAt)
@@ -151,43 +168,96 @@ func (p *PaneInput) scheduleReopenLocked() {
 		delay = 0
 	}
 	p.stopReopenTimerLocked()
+	gen := p.reopenTimerGen
 	p.reopenTimer = time.AfterFunc(delay, func() {
-		p.openAsync()
+		p.onReopenTimer(gen)
 	})
+}
+
+func (p *PaneInput) onReopenTimer(gen uint64) {
+	p.stateMu.Lock()
+	if p.closed || p.session != nil || p.reopening || p.streamUnsupported || p.reopenTimerGen != gen || p.lifeCtx.Err() != nil {
+		p.stateMu.Unlock()
+		return
+	}
+	p.reopenTimer = nil
+	if time.Now().Before(p.nextReopenAt) {
+		p.scheduleReopenLocked()
+		p.stateMu.Unlock()
+		return
+	}
+	p.startOpenLocked()
+	p.stateMu.Unlock()
+}
+
+func (p *PaneInput) startOpenLocked() {
+	p.reopening = true
+	p.stopReopenTimerLocked()
+	go func() {
+		res := p.tryOpenStream(p.lifeCtx)
+		p.stateMu.Lock()
+		p.reopening = false
+		switch res {
+		case streamOpenUnsupported:
+			p.streamUnsupported = true
+		case streamOpenTransient:
+			if !p.closed && p.session == nil && p.lifeCtx.Err() == nil {
+				p.bumpReopenBackoffLocked()
+				if p.brokenErr != nil {
+					p.scheduleReopenLocked()
+				}
+			}
+		}
+		p.stateMu.Unlock()
+	}()
+}
+
+func (p *PaneInput) latchBrokenErrLocked(err error) {
+	if err == nil || p.closed || p.session != nil {
+		return
+	}
+	if p.brokenErr == nil {
+		p.brokenErr = err
+	}
+	if p.reopenTimer == nil && !p.reopening {
+		p.scheduleReopenLocked()
+	}
 }
 
 func (p *PaneInput) openAsync() {
 	if !p.canOpenStream() {
 		return
 	}
-	now := time.Now()
 	p.stateMu.Lock()
-	if p.closed || p.session != nil || p.reopening || now.Before(p.nextReopenAt) {
+	if p.closed || p.session != nil || p.reopening || p.streamUnsupported || p.lifeCtx.Err() != nil || time.Now().Before(p.nextReopenAt) {
 		p.stateMu.Unlock()
 		return
 	}
-	p.reopening = true
-	p.stopReopenTimerLocked()
+	p.startOpenLocked()
 	p.stateMu.Unlock()
-	go func() {
-		opened := p.tryOpenStream(p.lifeCtx)
-		p.stateMu.Lock()
-		p.reopening = false
-		if !opened && !p.closed && p.session == nil {
-			p.bumpReopenBackoffLocked()
-		}
-		p.stateMu.Unlock()
-	}()
 }
 
-func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
-	if !p.canOpenStream() || ctx.Err() != nil {
-		return false
+func (p *PaneInput) tryOpenStream(ctx context.Context) streamOpenResult {
+	if !p.canOpenStream() {
+		return streamOpenUnsupported
+	}
+	if ctx.Err() != nil {
+		return streamOpenCanceled
 	}
 	dx := p.c.t.(Duplexer)
 	pong, err := p.c.probe(ctx)
-	if err != nil || pong.Capabilities == nil || !pong.Capabilities.PaneInputStream {
-		return false
+	if err != nil {
+		if ctx.Err() != nil {
+			return streamOpenCanceled
+		}
+		var unsupported *ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return streamOpenUnsupported
+		}
+		return streamOpenTransient
+	}
+	if pong.Capabilities == nil || !pong.Capabilities.PaneInputStream {
+		return streamOpenUnsupported
 	}
 	opening, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(10*time.Second, cancel)
@@ -195,7 +265,14 @@ func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
 	if err != nil {
 		timer.Stop()
 		cancel()
-		return false
+		if ctx.Err() != nil {
+			return streamOpenCanceled
+		}
+		var unsupported *ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return streamOpenUnsupported
+		}
+		return streamOpenTransient
 	}
 	// herdr's schema does not list pane.input.stream's open params (herdr
 	// src/api/schema/panes.rs PaneInputStreamParams at bbfb1b3); the stream's
@@ -205,6 +282,7 @@ func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
 		InputSource *herdrapi.InputSource `json:"input_source,omitempty"`
 	}{p.pane, p.c.inputSource()}
 	line, _ := json.Marshal(map[string]any{"id": "desktop:input", "method": "pane.input.stream", "params": params})
+	var unsupported bool
 	err = d.WriteLine(line)
 	if err == nil {
 		var ack []byte
@@ -214,8 +292,14 @@ func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
 				Result struct {
 					Type string `json:"type"`
 				} `json:"result"`
+				Error *bridge.APIError `json:"error"`
 			}
-			if json.Unmarshal(ack, &r) != nil || r.Result.Type != "ok" {
+			if json.Unmarshal(ack, &r) != nil {
+				err = errors.New("input stream refused")
+			} else if r.Error != nil {
+				unsupported = isUnknownMethod(r.Error, "pane.input.stream")
+				err = r.Error
+			} else if r.Result.Type != "ok" {
 				err = errors.New("input stream refused")
 			}
 		}
@@ -223,9 +307,18 @@ func (p *PaneInput) tryOpenStream(ctx context.Context) bool {
 	if !timer.Stop() || err != nil {
 		cancel()
 		_ = d.Close()
-		return false
+		if unsupported {
+			return streamOpenUnsupported
+		}
+		if ctx.Err() != nil {
+			return streamOpenCanceled
+		}
+		return streamOpenTransient
 	}
-	return p.installStream(&inputDuplex{Duplex: d, cancel: cancel})
+	if p.installStream(&inputDuplex{Duplex: d, cancel: cancel}) {
+		return streamOpenInstalled
+	}
+	return streamOpenSkipped
 }
 
 func (p *PaneInput) installStream(d Duplex) bool {
@@ -254,7 +347,7 @@ func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
 	closed := p.closed
 	if p.session == s {
 		p.session = nil
-		if !closed {
+		if !closed && p.lifeCtx.Err() == nil {
 			if err != nil {
 				p.brokenErr = err
 			}
@@ -612,9 +705,7 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 			s.fail(nil)
 			if deliveryErr != nil {
 				p.stateMu.Lock()
-				if !p.closed && p.session == nil && p.brokenErr == nil {
-					p.brokenErr = deliveryErr
-				}
+				p.latchBrokenErrLocked(deliveryErr)
 				p.stateMu.Unlock()
 				return deliveryErr
 			}
@@ -626,9 +717,7 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 		} else if usedStream {
 			deliveryErr := errors.New("input delivery uncertain; not resent: input stream closed")
 			p.stateMu.Lock()
-			if !p.closed && p.session == nil && p.brokenErr == nil {
-				p.brokenErr = deliveryErr
-			}
+			p.latchBrokenErrLocked(deliveryErr)
 			p.stateMu.Unlock()
 			return deliveryErr
 		}

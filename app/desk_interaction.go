@@ -592,17 +592,20 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	}
 }
 
-// fencePaneInput flushes any active pipelined pane.input.stream writes before
-// an out-of-stream RPC (agent.prompt or streamless pane.send_text) mutates
-// the same pane.
-func (v *interaction) fencePaneInput(ctx context.Context) error {
+// withFencedPaneWrite flushes any active pipelined pane.input.stream writes
+// before invoking an out-of-stream pane write (agent.prompt or streamless
+// pane.send_text). If the flush fails, write is not called and the flush error
+// is returned directly.
+func (v *interaction) withFencedPaneWrite(ctx context.Context, write func() error) error {
 	v.mu.Lock()
 	input := v.input
 	v.mu.Unlock()
-	if input == nil {
-		return nil
+	if input != nil {
+		if err := input.Flush(ctx); err != nil {
+			return err
+		}
 	}
-	return input.Flush(ctx)
+	return write()
 }
 
 func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) error {
@@ -623,10 +626,9 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 		defer cancel()
 		ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 		defer timeout()
-		if err := v.fencePaneInput(ctx); err != nil {
-			return err
-		}
-		return v.client.PaneSendText(ctx, v.PaneID, text)
+		return v.withFencedPaneWrite(ctx, func() error {
+			return v.client.PaneSendText(ctx, v.PaneID, text)
+		})
 	}
 	v.mu.Lock()
 	input := v.input

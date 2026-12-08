@@ -268,38 +268,37 @@ func writeKept(err error) error {
 // Delivery uncertainty consumes the draft, just as native PromptRejection does:
 // resending a timeout or a lost response can duplicate a PTY write.
 func submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
-	if err := v.fencePaneInput(ctx); err != nil {
-		return "", err
-	}
 	delivery, note := "submitted", ""
 	needsEnter := false
-	var err error
-	if v.PlainTerminal {
-		err = writeToTerminal(ctx, v, text)
-		delivery, note = "written", "Written to terminal; press Enter to run it."
-		if kept := writeKept(err); kept != nil {
-			return "", kept
+	var writeErr error
+	if err := v.withFencedPaneWrite(ctx, func() error {
+		if v.PlainTerminal {
+			writeErr = writeToTerminal(ctx, v, text)
+			delivery, note = "written", "Written to terminal; press Enter to run it."
+			return writeKept(writeErr)
 		}
-	} else {
-		result, promptErr := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: v.PaneID, Text: text, Wait: &promptWait})
-		err = promptErr
+		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: v.PaneID, Text: text, Wait: &promptWait})
+		writeErr = err
 		if result.Delivery != nil {
 			delivery = string(*result.Delivery)
 		}
 		if delivery == string(herdrapi.AgentPromptDeliveryWrittenToPTY) {
 			note = "Sent to terminal; agent submission not verified" // HerdrApp.swift submitPrompt
 		}
+		return nil
+	}); err != nil {
+		return "", err
 	}
-	if err != nil {
+	if writeErr != nil {
 		var api *bridge.APIError
-		if errors.As(err, &api) {
+		if errors.As(writeErr, &api) {
 			switch api.Code {
 			case "agent_prompt_unsubmitted":
 				delivery, note, needsEnter = "unconfirmed", "Waiting for Enter in terminal", true
 			case "timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit":
 				delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."
 			default:
-				return "", err
+				return "", writeErr
 			}
 		} else {
 			delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."

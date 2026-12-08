@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -207,13 +208,15 @@ func TestTerminalInputStallIsNotSwallowedByCloseEOF(t *testing.T) {
 }
 
 type reopenRecoveryDuplex struct {
-	mu       sync.Mutex
-	conn     int
-	rejectAt int
-	reads    int
-	frames   chan uint64
-	closed   chan struct{}
-	once     sync.Once
+	mu                sync.Mutex
+	conn              int
+	rejectAt          int
+	eofAt             int
+	unsupportedOpen   bool
+	reads             int
+	frames            chan uint64
+	closed            chan struct{}
+	once              sync.Once
 }
 
 func (d *reopenRecoveryDuplex) WriteLine(line []byte) error {
@@ -232,10 +235,16 @@ func (d *reopenRecoveryDuplex) Next() ([]byte, error) {
 	r := d.reads
 	d.mu.Unlock()
 	if r == 1 {
+		if d.unsupportedOpen {
+			return []byte(`{"id":"desktop:input","error":{"code":"unknown_method","message":"unknown method pane.input.stream"}}`), nil
+		}
 		return []byte(`{"id":"desktop:input","result":{"type":"ok"}}`), nil
 	}
 	select {
 	case seq := <-d.frames:
+		if d.eofAt > 0 && int(seq) == d.eofAt {
+			return nil, io.EOF
+		}
 		if d.rejectAt > 0 && int(seq) == d.rejectAt {
 			return json.Marshal(map[string]any{
 				"seq":   seq,
@@ -254,10 +263,24 @@ func (d *reopenRecoveryDuplex) Close() error {
 }
 
 type reopenRecoveryTransport struct {
-	mu          sync.Mutex
-	conns       int
-	allowReopen chan struct{}
-	reopened    chan struct{}
+	mu                sync.Mutex
+	conns             int
+	eofAt1            bool
+	failOpen          bool
+	unsupportedReopen bool
+	allowReopen       chan struct{}
+}
+
+func (t *reopenRecoveryTransport) openAttempts() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.conns
+}
+
+func (t *reopenRecoveryTransport) setFailOpen(v bool) {
+	t.mu.Lock()
+	t.failOpen = v
+	t.mu.Unlock()
 }
 
 func (t *reopenRecoveryTransport) Call(_ context.Context, method string, _, result any) error {
@@ -274,27 +297,39 @@ func (t *reopenRecoveryTransport) OpenDuplex(ctx context.Context) (Duplex, error
 	t.mu.Lock()
 	t.conns++
 	conn := t.conns
+	failOpen := t.failOpen
+	unsupportedReopen := t.unsupportedReopen
+	eofAt1 := t.eofAt1
+	allowReopen := t.allowReopen
 	t.mu.Unlock()
 	if conn > 1 {
-		select {
-		case <-t.allowReopen:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if allowReopen != nil {
+			select {
+			case <-allowReopen:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
-		select {
-		case t.reopened <- struct{}{}:
-		default:
+		if failOpen {
+			return nil, errors.New("host temporarily rejecting duplex channels")
 		}
 	}
 	rejectAt := 0
+	eofAt := 0
 	if conn == 1 {
-		rejectAt = 2
+		if eofAt1 {
+			eofAt = 2
+		} else {
+			rejectAt = 2
+		}
 	}
 	return &reopenRecoveryDuplex{
-		conn:     conn,
-		rejectAt: rejectAt,
-		frames:   make(chan uint64, 8),
-		closed:   make(chan struct{}),
+		conn:            conn,
+		rejectAt:        rejectAt,
+		eofAt:           eofAt,
+		unsupportedOpen: conn > 1 && unsupportedReopen,
+		frames:          make(chan uint64, 8),
+		closed:          make(chan struct{}),
 	}, nil
 }
 
@@ -302,59 +337,212 @@ func (t *reopenRecoveryTransport) OpenDuplex(ctx context.Context) (Duplex, error
 // session teardown so repeated Flush calls fail until a fresh healthy duplex
 // session installs and clears the latched failure.
 func TestPaneInputFlushLatchesBrokenErrorAcrossDetachUntilNewSession(t *testing.T) {
-	prevDelay := paneInputReopenDelay
-	paneInputReopenDelay = 15 * time.Millisecond
-	defer func() { paneInputReopenDelay = prevDelay }()
+	synctest.Test(t, func(t *testing.T) {
+		tr := &reopenRecoveryTransport{
+			allowReopen: make(chan struct{}),
+		}
+		gotErr := make(chan error, 1)
+		input := New(tr).OpenPaneInput(context.Background(), "w1:p1", func(err error) {
+			select {
+			case gotErr <- err:
+			default:
+			}
+		})
+		defer func() {
+			input.Close()
+			synctest.Wait()
+		}()
 
-	tr := &reopenRecoveryTransport{
-		allowReopen: make(chan struct{}),
-		reopened:    make(chan struct{}, 1),
-	}
-	gotErr := make(chan error, 1)
-	input := New(tr).OpenPaneInput(context.Background(), "w1:p1", func(err error) {
+		// 12 KiB paste -> chunk 1 ACKs, chunk 2 is rejected -> onSessionBroken clears p.session.
+		if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
+			t.Fatalf("pipelined Send failed: %v", err)
+		}
+		synctest.Wait()
+
 		select {
-		case gotErr <- err:
+		case err := <-gotErr:
+			if err == nil {
+				t.Fatal("expected non-nil rejection error")
+			}
 		default:
+			t.Fatal("chunk 2 rejection error was not delivered")
+		}
+
+		// Both consecutive Flush calls must fail with the latched error while detached.
+		for i := 1; i <= 2; i++ {
+			if err := input.Flush(context.Background()); err == nil {
+				t.Fatalf("Flush #%d returned nil after detached chunk rejection", i)
+			}
+		}
+
+		// Advance past the initial reopen delay; reopen starts and blocks on allowReopen.
+		time.Sleep(defaultPaneInputReopenDelay)
+		synctest.Wait()
+		if got := tr.openAttempts(); got != 2 {
+			t.Fatalf("open attempts = %d, want 2", got)
+		}
+		if err := input.Flush(context.Background()); err == nil {
+			t.Fatal("Flush returned nil before replacement session finished installing")
+		}
+
+		// Allow background reopen to complete handshake and install a fresh healthy session.
+		// synctest.Wait guarantees installation settled, so Flush succeeds on the first call.
+		close(tr.allowReopen)
+		synctest.Wait()
+		if err := input.Flush(context.Background()); err != nil {
+			t.Fatalf("Flush failed after healthy replacement session installed: %v", err)
 		}
 	})
-	defer input.Close()
+}
 
-	// 12 KiB paste -> chunk 1 ACKs, chunk 2 is rejected -> onSessionBroken clears p.session.
-	if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
-		t.Fatalf("pipelined Send failed: %v", err)
-	}
-	select {
-	case err := <-gotErr:
-		if err == nil {
-			t.Fatal("expected non-nil rejection error")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for chunk 2 rejection")
-	}
+// Post-merge #1002 P1: after an unacknowledged paste chunk breaks the duplex
+// stream, a transient reopen failure must rearm the reopen timer with bounded
+// backoff so recovery clears brokenErr and unblocks Flush without requiring a
+// terminal keystroke.
+func TestPaneInputFlushRecoversAfterTransientReopenFailure(t *testing.T) {
+	t.Run("rearms_after_transient_failure_and_recovers_without_keystroke", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tr := &reopenRecoveryTransport{
+				eofAt1:   true,
+				failOpen: true,
+			}
+			gotErr := make(chan error, 1)
+			input := New(tr).OpenPaneInput(context.Background(), "w1:p1", func(err error) {
+				select {
+				case gotErr <- err:
+				default:
+				}
+			})
+			defer func() {
+				input.Close()
+				synctest.Wait()
+			}()
 
-	// Both consecutive Flush calls must fail with the latched error while detached.
-	for i := 1; i <= 2; i++ {
-		err := input.Flush(context.Background())
-		if err == nil {
-			t.Fatalf("Flush #%d returned nil after detached chunk rejection", i)
-		}
-	}
+			// 1. Pipelined 12 KiB Send: chunk 1 ACKs, chunk 2 hits EOF -> onSessionBroken latches brokenErr.
+			if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
+				t.Fatalf("pipelined Send failed: %v", err)
+			}
+			synctest.Wait()
 
-	// Allow background reopen to install a fresh healthy session; Flush clears and succeeds.
-	close(tr.allowReopen)
-	select {
-	case <-tr.reopened:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for healthy replacement session")
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := input.Flush(context.Background()); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Flush stayed broken after healthy replacement session installed: %v", input.Flush(context.Background()))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+			select {
+			case err := <-gotErr:
+				if err == nil {
+					t.Fatal("expected non-nil EOF delivery error")
+				}
+			default:
+				t.Fatal("chunk 2 EOF error was not delivered")
+			}
+			if err := input.Flush(context.Background()); err == nil {
+				t.Fatal("Flush returned nil while brokenErr should block ChatPrompt/streamless Enter")
+			}
+
+			// 2. First scheduled reopen (after 2s) fails transiently while host is still down.
+			time.Sleep(defaultPaneInputReopenDelay)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("open attempts after first reopen delay = %d, want 2", got)
+			}
+
+			// 3. Fence stays latched while host is down (no healthy session installed).
+			if err := input.Flush(context.Background()); err == nil {
+				t.Fatal("Flush dropped error fence after failed reopen")
+			}
+
+			// 4. Host comes back up; backoff is now 4s (2 * defaultPaneInputReopenDelay).
+			// Halfway through backoff (2s), fence still holds until the rearmed timer installs a session.
+			tr.setFailOpen(false)
+			time.Sleep(defaultPaneInputReopenDelay)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("open attempts before doubled backoff elapsed = %d, want 2", got)
+			}
+			if err := input.Flush(context.Background()); err == nil {
+				t.Fatal("Flush dropped error fence before rearmed reopen installed a session")
+			}
+
+			// Advance past the remaining 2s of the 4s backoff: rearmed reopen runs automatically,
+			// installs a healthy replacement session, and clears brokenErr WITHOUT any keystroke.
+			time.Sleep(defaultPaneInputReopenDelay)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 3 {
+				t.Fatalf("open attempts after rearmed backoff = %d, want 3", got)
+			}
+
+			// 5. Next Flush succeeds on the very first call (unblocking ChatPrompt/streamless Enter).
+			if err := input.Flush(context.Background()); err != nil {
+				t.Fatalf("Flush still failed after rearmed reopen installed healthy session: %v", err)
+			}
+
+			// Verify the recovered duplex session delivers and flushes fresh input cleanly.
+			if err := input.Send(context.Background(), "fresh"); err != nil {
+				t.Fatalf("Send on recovered session failed: %v", err)
+			}
+			if err := input.Flush(context.Background()); err != nil {
+				t.Fatalf("Flush on recovered session failed: %v", err)
+			}
+		})
+	})
+
+	t.Run("close_cancels_armed_reopen_timer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tr := &reopenRecoveryTransport{
+				eofAt1:   true,
+				failOpen: true,
+			}
+			input := New(tr).OpenPaneInput(context.Background(), "w1:p1", nil)
+
+			if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
+				t.Fatalf("pipelined Send failed: %v", err)
+			}
+			synctest.Wait()
+
+			// Let the first reopen fail so a rearmed 4s timer is actively pending.
+			time.Sleep(defaultPaneInputReopenDelay)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("open attempts = %d, want 2", got)
+			}
+
+			// Close cancels the rearmed reopen timer cleanly (synctest verifies no goroutine/timer leaks).
+			input.Close()
+			time.Sleep(2 * defaultPaneInputReopenMax)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("reopen ran after Close(): attempts = %d, want 2", got)
+			}
+		})
+	})
+
+	t.Run("permanent_unsupported_does_not_loop_timers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tr := &reopenRecoveryTransport{
+				eofAt1:            true,
+				unsupportedReopen: true,
+			}
+			input := New(tr).OpenPaneInput(context.Background(), "w1:p1", nil)
+			defer func() {
+				input.Close()
+				synctest.Wait()
+			}()
+
+			if err := input.Send(context.Background(), string(make([]byte, 12*1024))); err != nil {
+				t.Fatalf("pipelined Send failed: %v", err)
+			}
+			synctest.Wait()
+
+			// First scheduled reopen gets unknown_method (permanent unsupported).
+			time.Sleep(defaultPaneInputReopenDelay)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("open attempts = %d, want 2", got)
+			}
+
+			// Advancing well past max backoff must not loop additional reopen timers.
+			time.Sleep(3 * defaultPaneInputReopenMax)
+			synctest.Wait()
+			if got := tr.openAttempts(); got != 2 {
+				t.Fatalf("unsupported reopen looped timers: attempts = %d, want 2", got)
+			}
+		})
+	})
 }
