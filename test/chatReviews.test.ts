@@ -522,3 +522,45 @@ test("a background read keeps Earlier attached, enabled and focused, and an Earl
   pageMod.closeInteraction();
  }
 });
+
+test("an Earlier press queued behind a read that is refused for good never reads (herdrup-desktop #984)", async () => {
+ const running: TranscriptReview = {
+  run_id: "run-6", repo: "jerryfane/herdr", pull_request: 6, status: "running", location: "remote",
+  requested_ms: Date.now() - 10_000, has_transcript: true,
+ };
+ const reads: unknown[][] = [];
+ let release: () => void = () => {};
+ const { root } = await mountChatWithReviews([running], async (...args: unknown[]) => {
+  reads.push(args);
+  if (reads.length === 1) return JSON.stringify({ after: "c1", before: "b0", session_id: "run-6", entries: [{ kind: "reply", id: "r1", ts_ms: 2000, text: "Reading the diff.", final: true }] });
+  if (reads.length === 2) {
+   await new Promise<void>(resolve => { release = resolve; });
+   throw new Error("This review's conversation can't be found.");
+  }
+  return JSON.stringify({ after: "c2", before: null, session_id: "run-6", entries: [{ kind: "user", id: "r0", ts_ms: 1000, text: "Review pull request #6.", final: true }] });
+ });
+ const timers = holdTimers();
+ try {
+  timers.held.length = 0;
+  root.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  const earlier = reviewSheet()!.all().find(n => n.classList.contains("chat-earlier"))!;
+  const next = timers.held.filter(t => t.ms === 1500); timers.held.length = 0;
+  expect(next).toHaveLength(1);
+  next[0]!.run();
+  await settle();
+  expect(reads).toHaveLength(2);
+  earlier.click();
+  release();
+  await settle();
+  expect(reads).toHaveLength(2);
+  expect(reviewSheet()!.all().find(n => n.classList.contains("interaction-status"))?.text()).toContain("This review's conversation can't be found.");
+  earlier.click();
+  await settle();
+  expect(reads).toHaveLength(2);
+  reviewSheet()!.close();
+ } finally {
+  timers.restore();
+  pageMod.closeInteraction();
+ }
+});

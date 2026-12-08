@@ -94,6 +94,8 @@ export class FakeElement extends Listened {
  inserted = 0;
  /** Set by the page where it gives an element a tab stop (none by default). */
  tabIndex?: number;
+ /** In an inert subtree when it or what holds it is (as HTMLElement.inert reflects the attribute). */
+ inert = false;
  onclick: ((e: Event) => void) | null = null; onchange: ((e: Event) => void) | null = null; oninput: ((e: Event) => void) | null = null;
  onsubmit: ((e: Event) => void) | null = null;
  parent: FakeElement | null = null;
