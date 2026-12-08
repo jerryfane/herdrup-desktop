@@ -12,10 +12,22 @@ import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
 import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
 
-// DOMPurify needs a real DOM, which Bun lacks: a message's markdown is its text here.
+// DOMPurify needs a real DOM, which Bun lacks: a message's markdown is its text here, with
+// Markdown links materialized as `<a>` children so focus-retention tests can target real links.
 mock.module("../src/chatMarkdown", () => ({
  ...chatMarkdown,
- markdown: (text: string) => { const body = document.createElement("div"); body.className = "chat-markdown"; body.textContent = text; return body; },
+ markdown: (text: string) => {
+  const body = document.createElement("div");
+  body.className = "chat-markdown";
+  body.textContent = text;
+  for (const match of text.matchAll(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g)) {
+   const link = document.createElement("a");
+   link.href = match[2]!;
+   link.textContent = match[1]!;
+   body.append(link);
+  }
+  return body;
+ },
 }));
 
 type Answer = (...args: unknown[]) => unknown;
@@ -4786,7 +4798,9 @@ test("ask_ui_not_found on an HTML form keeps Retry alongside Answer in Terminal 
   return retryGate.promise;
  };
  answerAsk("Ledger");
- withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ const initialSubmit = withClass(inboxTranscript(), "ask-form-submit")[0]!;
+ initialSubmit.focus();
+ initialSubmit.click();
  await settle();
 
  // Chat card stays on Review with unchanged draft, error message, Retry, and Answer in Terminal.
@@ -4847,7 +4861,9 @@ test("ask_unsupported on an HTML form offers only Answer in Terminal while selec
 
  // Now herdr reports the form cannot be driven from chat at all (ask_unsupported): no Retry button.
  answers["Desk.ChatAnswerForm"] = () => ({ code: "ask_unsupported", message: "The form has controls herdr can't drive" });
- withClass(inboxTranscript(), "ask-form-submit")[0]!.click();
+ const retryBeforeUnsupported = withClass(inboxTranscript(), "ask-form-submit")[0]!;
+ retryBeforeUnsupported.focus();
+ retryBeforeUnsupported.click();
  await settle();
  expect(withClass(inboxTranscript(), "chat-question-problem")[0]?.text()).toBe("This form can't be answered from the chat.");
  expect(withClass(inboxTranscript(), "ask-form-submit")).toHaveLength(0);
@@ -5093,4 +5109,307 @@ test("legacy single-select ask refusal moves focus to Retry or Answer in Termina
 
   sheet?.close();
  }
+});
+
+test("legacy ask refusal does not steal focus to Retry after clicking non-focusable title in Chat and Question sheet", async () => {
+ const legacyAsk = {
+  id: "q-legacy-title-click",
+  answerable: true,
+  questions: [{ question: "Which verification should run?", multi: false, options: ["Run tests", "Inspect the diff"], recommended: 0 }],
+ };
+ for (const surface of ["chat", "sheet"] as const) {
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), topicPage({ session_id: `s-legacy-title-${surface}`, after: "a2", pending_ask: legacyAsk }));
+
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   expect(sheet).toBeDefined();
+   root = sheet;
+  }
+
+  const basePointer = doc.count("pointerdown");
+  const baseKey = doc.count("keydown");
+  const baseFocusIn = doc.count("focusin");
+
+  // Submit legacy option while focused, then move focus to Open question / Done and click the
+  // non-focusable question title while the RPC is in flight (browser sets activeElement to BODY/DIALOG).
+  const gate = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => gate.promise;
+  const opt0 = withClass(root, "chat-question-option")[0]!;
+  opt0.focus();
+  opt0.click();
+
+  const away = surface === "sheet"
+   ? sheet!.querySelector("header")!.querySelector("button")!
+   : withClass(root, "chat-question-open")[0]!;
+  away.focus();
+  expect(doc.activeElement).toBe(away);
+
+  const title = withClass(root, "chat-question-title")[0]!;
+  title.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  const expectedBlurTarget = surface === "sheet" ? sheet! : doc.body;
+  doc.activeElement = expectedBlurTarget;
+
+  // Disarming must detach all document recovery listeners immediately.
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+
+  // Late ask_ui_not_found refusal settles: focus must stay on BODY/DIALOG, NOT jump to Retry.
+  gate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+
+  const retry = withClass(root, "chat-question-retry")[0]!;
+  expect(retry.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(expectedBlurTarget);
+  expect(doc.activeElement).not.toBe(retry);
+
+  // Pressing Enter on the current activeElement must NOT resubmit the old option.
+  doc.activeElement!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+  if (doc.activeElement === retry) retry.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatAnswer")).toHaveLength(1);
+
+  sheet?.close();
+ }
+});
+
+test("HTML form refusal does not steal focus to Retry after clicking non-focusable title or intervening activity in Chat and Question sheet", async () => {
+ for (const surface of ["chat", "sheet"] as const) {
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), askPage({ session_id: `s-form-title-${surface}` }), { askForm: true });
+  answerAsk("Ledger");
+
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   expect(sheet).toBeDefined();
+   root = sheet;
+  }
+
+  const basePointer = doc.count("pointerdown");
+  const baseKey = doc.count("keydown");
+  const baseFocusIn = doc.count("focusin");
+  const expectedBlurTarget = surface === "sheet" ? sheet! : doc.body;
+
+  // 1) Title pointerdown while RPC is pending -> activeElement becomes BODY/DIALOG -> must NOT steal focus to Retry.
+  const gate1 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => gate1.promise;
+  const submit = withClass(root, "ask-form-submit")[0]!;
+  submit.focus();
+  submit.click();
+
+  const title = withClass(root, "ask-form-title")[0]!;
+  title.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  doc.activeElement = expectedBlurTarget;
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+
+  gate1.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+
+  const retry1 = withClass(root, "ask-form-submit")[0]!;
+  expect(retry1.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(expectedBlurTarget);
+  expect(doc.activeElement).not.toBe(retry1);
+  doc.activeElement!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+  if (doc.activeElement === retry1) retry1.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ChatAnswerForm")).toHaveLength(1);
+
+  // 2) Keydown while RPC is pending disarms even if activeElement ends up on BODY/DIALOG.
+  const gate2 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => gate2.promise;
+  retry1.focus();
+  retry1.click();
+  doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Tab" }));
+  doc.activeElement = expectedBlurTarget;
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  gate2.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
+  await settle();
+  const retry2 = withClass(root, "ask-form-submit")[0]!;
+  expect(doc.activeElement).toBe(expectedBlurTarget);
+  expect(doc.activeElement).not.toBe(retry2);
+
+  // 3) Non-programmatic focusin onto another element disarms even if focus later falls back to BODY/DIALOG.
+  const gate3 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => gate3.promise;
+  retry2.focus();
+  retry2.click();
+  const backBtn = withClass(root, "ask-form-link")[0]!;
+  backBtn.dispatchEvent(new Event("focusin", { bubbles: true }));
+  doc.activeElement = expectedBlurTarget;
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  gate3.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
+  await settle();
+  const retry3 = withClass(root, "ask-form-submit")[0]!;
+  expect(doc.activeElement).toBe(expectedBlurTarget);
+  expect(doc.activeElement).not.toBe(retry3);
+
+  // 4) Clicking Submit/Retry when activeElement is NOT the trigger never arms recovery.
+  const gate4 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => gate4.promise;
+  doc.activeElement = expectedBlurTarget;
+  retry3.click();
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  gate4.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
+  await settle();
+  expect(doc.activeElement).toBe(expectedBlurTarget);
+
+  sheet?.close();
+ }
+});
+
+test("armed ask refusal recovers focus to Retry and Answer in Terminal with zero intervening activity in Chat and Question sheet", async () => {
+ const legacyAsk = {
+  id: "q-armed-legacy",
+  answerable: true,
+  questions: [{ question: "Which verification should run?", multi: false, options: ["Run tests", "Inspect the diff"], recommended: 0 }],
+ };
+ for (const surface of ["chat", "sheet"] as const) {
+  // Legacy ask: armed submit -> ask_ui_not_found -> Retry; armed Retry -> ask_unsupported -> Answer in Terminal.
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), topicPage({ session_id: `s-armed-legacy-${surface}`, after: "a2", pending_ask: legacyAsk }));
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   root = sheet;
+  }
+  const basePointer = doc.count("pointerdown");
+  const baseKey = doc.count("keydown");
+  const baseFocusIn = doc.count("focusin");
+
+  const gate1 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => gate1.promise;
+  const opt0 = withClass(root, "chat-question-option")[0]!;
+  opt0.focus();
+  opt0.click();
+  gate1.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+  const retry = withClass(root, "chat-question-retry")[0]!;
+  expect(doc.activeElement).toBe(retry);
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+
+  const gate2 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => gate2.promise;
+  retry.focus();
+  retry.click();
+  gate2.resolve({ code: "ask_unsupported", message: "unsupported" });
+  await settle();
+  const terminal = withClass(root, "chat-question-terminal")[0]!;
+  expect(doc.activeElement).toBe(terminal);
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  sheet?.close();
+
+  // HTML form: armed submit -> ask_ui_not_found -> Retry; armed Retry -> ask_unsupported -> Answer in Terminal;
+  // also verify listener cleanup on closeInteraction while armed.
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), askPage({ session_id: `s-armed-form-${surface}` }), { askForm: true });
+  answerAsk("Ledger");
+  root = inboxTranscript();
+  sheet = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   root = sheet;
+  }
+
+  const formGate1 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => formGate1.promise;
+  const submit = withClass(root, "ask-form-submit")[0]!;
+  submit.focus();
+  submit.click();
+  formGate1.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+  const formRetry = withClass(root, "ask-form-submit")[0]!;
+  expect(formRetry.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(formRetry);
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+
+  const formGate2 = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => formGate2.promise;
+  formRetry.focus();
+  formRetry.click();
+  formGate2.resolve({ code: "ask_unsupported", message: "unsupported" });
+  await settle();
+  const formTerminal = withClass(root, "chat-question-terminal")[0]!;
+  expect(doc.activeElement).toBe(formTerminal);
+  expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual([basePointer, baseKey, baseFocusIn]);
+  sheet?.close();
+ }
+
+ // Destroying/switching away while armed detaches all recovery listeners cleanly.
+ page.closeInteraction();
+ calls = [];
+ await openPage("chat", topicPage(), askPage({ session_id: "s-armed-destroy" }), { askForm: true });
+ answerAsk("Ledger");
+ const destroyBase = [doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")];
+ answers["Desk.ChatAnswerForm"] = () => new Promise(() => {});
+ const destroySubmit = withClass(inboxTranscript(), "ask-form-submit")[0]!;
+ destroySubmit.focus();
+ destroySubmit.click();
+ expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual(destroyBase.map(n => n + 1));
+ page.closeInteraction();
+ expect([doc.count("pointerdown"), doc.count("keydown"), doc.count("focusin")]).toEqual(destroyBase);
+});
+
+test("Question sheet keeps unchanged Show context subtree and focused Markdown link mounted across refusal redraw", async () => {
+ page.closeInteraction();
+ calls = [];
+ await openPage("chat", topicPage(), askPage({
+  session_id: "s-p2-context-link",
+  entries: [
+   { kind: "user", id: "u-ctx", ts_ms: 1, text: "Review [the spec](https://example.com/spec) before answering." },
+  ],
+ }), { askForm: true });
+ answerAsk("Ledger");
+
+ withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+ const sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+ expect(sheet).toBeDefined();
+
+ const detailsBefore = sheet.querySelector("details")!;
+ expect(detailsBefore).not.toBeNull();
+ detailsBefore.open = true;
+ const linkBefore = detailsBefore.querySelector("a")!;
+ expect(linkBefore).not.toBeNull();
+ expect(linkBefore.text()).toBe("the spec");
+ expect(detailsBefore.inserted).toBe(1);
+
+ const gate = Promise.withResolvers<unknown>();
+ answers["Desk.ChatAnswerForm"] = () => gate.promise;
+ const submit = withClass(sheet, "ask-form-submit")[0]!;
+ submit.focus();
+ submit.click();
+
+ // Context subtree stays mounted while sending; user focuses the Markdown link inside Show context.
+ expect(sheet.querySelector("details")).toBe(detailsBefore);
+ expect(detailsBefore.open).toBe(true);
+ expect(linkBefore.isConnected).toBe(true);
+ linkBefore.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+ linkBefore.focus();
+ expect(doc.activeElement).toBe(linkBefore);
+
+ // Late ask_ui_not_found refusal redraws the sheet's question card.
+ gate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+ await settle();
+
+ const retry = withClass(sheet, "ask-form-submit")[0]!;
+ expect(retry.text()).toBe("Retry");
+ expect(sheet.querySelector("details")).toBe(detailsBefore);
+ expect(detailsBefore.open).toBe(true);
+ expect(detailsBefore.inserted).toBe(1);
+ expect(linkBefore.isConnected).toBe(true);
+ expect(sheet.querySelector("a")).toBe(linkBefore);
+ expect(doc.activeElement).toBe(linkBefore);
+
+ sheet.close();
 });
