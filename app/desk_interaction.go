@@ -579,6 +579,13 @@ func (d *Desk) StopTerminal(token, streamID string) {
 		v.mu.Unlock()
 		return
 	}
+	if v.input != nil {
+		unconfirmed = v.input.CloseUnconfirmed()
+		if unconfirmed != nil && v.unconfirmedInputErr == nil {
+			v.unconfirmedInputErr = unconfirmed
+		}
+		v.input = nil
+	}
 	if v.terminalCancel != nil {
 		v.terminalCancel()
 		v.terminalCancel = nil
@@ -589,13 +596,6 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	}
 	v.stream = nil
 	v.terminalID, v.terminalCtx = "", nil
-	if v.input != nil {
-		unconfirmed = v.input.CloseUnconfirmed()
-		if unconfirmed != nil && v.unconfirmedInputErr == nil {
-			v.unconfirmedInputErr = unconfirmed
-		}
-		v.input = nil
-	}
 	v.mu.Unlock()
 	if unconfirmed != nil {
 		emitTerminalEvent(TerminalEvent{
@@ -634,8 +634,10 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 	if len(text) > 256*1024 {
 		return errors.New("paste exceeds 256 KiB; paste smaller sections")
 	}
-	// streamID == "" lets ChatView send a single key (e.g. Press Enter for an unsubmitted prompt)
-	// directly to the pane without opening a terminal stream or resizing the PTY.
+	// streamID == "" lets ChatView send an explicit fenced key (e.g. Press Enter for an
+	// unsubmitted prompt) directly to the pane via withFencedPaneWrite so it waits for
+	// acknowledged pipelined delivery and never bypasses a latched paste failure via the
+	// ordinary typing fallback.
 	if streamID == "" {
 		if v.Guest {
 			return errors.New("terminal input is not available")

@@ -3477,12 +3477,12 @@ test("P1 #1 streamed Press Enter failing after terminal stream reconnect withdra
    const enterBtn = pressBtn()!;
    expect(enterBtn).toBeDefined();
 
-   // Click Press Enter -> dispatches streamed Desk.TerminalInput on stream1.
+   // Click Press Enter -> dispatches fenced streamless Desk.TerminalInput ("") while stream1 is open.
    enterBtn.click();
    await settle();
    const inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
    expect(inputCalls).toHaveLength(1);
-   expect(inputCalls[0]!.args.slice(1)).toEqual([stream1, "\r"]);
+   expect(inputCalls[0]!.args.slice(1)).toEqual(["", "\r"]);
 
    // Terminal stream reconnects to a replacement stream (stream2) while stream1's Enter write is still in flight.
    emit("terminal:changed", { token, streamID: stream1, error: "slow reader", reconnect: true });

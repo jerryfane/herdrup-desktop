@@ -4,15 +4,10 @@
 // - Non-destructive stream_stalled reconnect preserving the xterm instance and focus + >1 auto-reconnect
 // - Never permanently bricking terminal typing on transient write errors
 // - Deduplicating unchanged ResizeObserver Desk.TerminalSize calls and avoiding idle getClientRects reflows
-import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(15_000);
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { FakeDocument, FakeElement } from "./fakeDom";
-import { importPage } from "./importPage";
 import type { AgentTarget, BoardUpdate } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
-import * as chatMarkdown from "../src/chatMarkdown";
 import { bytes } from "../src/interactionModel";
 import { composerDrafts } from "../src/composerDraft";
 import { createGuestDesk } from "../src/web/desk";
@@ -23,158 +18,25 @@ import { toB64url } from "../src/webguest/b64url";
 import type { EnvelopeMachine } from "../src/webguest/approve";
 import type { StatementSource } from "../src/webguest/accountStatement";
 import { startRelay, type HostSession } from "./webguestResponder";
+import { createTerminalPageFixture, type Answer } from "./terminalPageFixture";
 
-mock.module("../src/chatMarkdown", () => ({
- ...chatMarkdown,
- markdown: (text: string) => { const body = document.createElement("div"); body.className = "chat-markdown"; body.textContent = text; return body; },
-}));
-
-type Answer = (...args: unknown[]) => unknown;
-
-const doc = new FakeDocument();
-const G = globalThis as Record<string, unknown>;
-const saved: Record<string, unknown> = {};
-const stored = new Map<string, string>();
-const listeners = new Map<string, Set<(payload: unknown) => void>>();
-let calls: { method: string; args: unknown[] }[] = [];
-let answers: Record<string, Answer> = {};
-const observers: { run: () => void; watched: Set<unknown> }[] = [];
+const fx = createTerminalPageFixture();
+const { doc, stored, calls, observers, mountedTerms, emit, settle, sendKeys } = fx;
 let page: typeof Interaction;
-
-function emit(name: string, payload: unknown) { for (const l of listeners.get(name) ?? []) l(payload); }
-async function settle() { for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve)); }
 
 const target = { machineID: "m-term-ux", session: "", paneID: "p-term-ux" } as unknown as AgentTarget;
 
-interface MountedTerm {
- instance: Terminal;
- onData: ((data: string) => void)[];
- onRender: (() => void)[];
- screen: FakeElement;
- textarea: FakeElement;
- disposed: boolean;
-}
-
-let mountedTerms: MountedTerm[] = [];
-let screenRectCalls = 0;
-let realOpen: typeof Terminal.prototype.open;
-let realDispose: typeof Terminal.prototype.dispose;
-let realFocus: typeof Terminal.prototype.focus;
-let realFit: typeof FitAddon.prototype.fit;
-
 beforeAll(async () => {
- const globals: Record<string, unknown> = {
-  document: doc, HTMLElement: FakeElement, HTMLDetailsElement: class {}, HTMLInputElement: class {}, Node: FakeElement,
-  window: Object.assign(doc.defaultView, { setTimeout, clearTimeout, setInterval, clearInterval, devicePixelRatio: 1 }),
-  devicePixelRatio: 1,
-  localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, String(v)); }, removeItem: (k: string) => { stored.delete(k); } },
-  getComputedStyle: () => ({ getPropertyValue: () => "" }),
-  CSS: { escape: (text: string) => text },
-  matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
-  requestAnimationFrame: (run: () => void) => setImmediate(run),
-  cancelAnimationFrame: clearImmediate,
-  innerWidth: 1000, innerHeight: 800,
-  ResizeObserver: class {
-   readonly watched = new Set<unknown>();
-   constructor(run: () => void) { observers.push({ run, watched: this.watched }); }
-   observe(node: unknown) { this.watched.add(node); }
-   unobserve(node: unknown) { this.watched.delete(node); }
-   disconnect() { this.watched.clear(); }
-  },
-  mygo: {
-   on: (name: string, l: (payload: unknown) => void) => {
-    if (!listeners.has(name)) listeners.set(name, new Set());
-    listeners.get(name)!.add(l);
-    return () => listeners.get(name)!.delete(l);
-   },
-   once: () => () => {},
-   call: (method: string, ...args: unknown[]) => {
-    calls.push({ method, args });
-    const answer = answers[method];
-    return answer ? Promise.resolve().then(() => answer(...args)) : new Promise(() => {});
-   },
-  },
- };
- for (const [k, v] of Object.entries(globals)) { saved[k] = G[k]; G[k] = v; }
-
- realOpen = Terminal.prototype.open;
- realDispose = Terminal.prototype.dispose;
- realFocus = Terminal.prototype.focus;
- realFit = FitAddon.prototype.fit;
-
- const termMap = new WeakMap<Terminal, MountedTerm>();
- Terminal.prototype.open = function (parent: HTMLElement) {
-  const screen = doc.createElement("div");
-  screen.className = "xterm-screen";
-  const origRects = screen.getClientRects.bind(screen);
-  screen.getClientRects = () => { screenRectCalls++; return origRects(); };
-  const textarea = doc.createElement("textarea");
-  textarea.className = "xterm-helper-textarea";
-  (parent as unknown as FakeElement).clientWidth = 800;
-  (parent as unknown as FakeElement).clientHeight = 400;
-  (parent as unknown as FakeElement).append(screen, textarea);
-  Object.defineProperty(this, "element", { value: parent, configurable: true });
-  Object.defineProperty(this, "textarea", { value: textarea, configurable: true });
-  const rec: MountedTerm = { instance: this, onData: [], onRender: [], screen, textarea, disposed: false };
-  termMap.set(this, rec);
-  mountedTerms.push(rec);
-  // Mirror xterm 6.0.0 Clipboard.ts pasteHandler: stopPropagation + synchronous onData emit.
-  textarea.addEventListener("paste", event => {
-   event.stopPropagation();
-   const clip = (event as Event & { clipboardData?: { getData(type: string): string } }).clipboardData;
-   const text = clip?.getData("text/plain") ?? "";
-   if (text) for (const cb of rec.onData) cb(text);
-  });
-  Object.defineProperty(this, "paste", {
-   configurable: true,
-   writable: true,
-   value: (data: string) => { if (data) for (const cb of rec.onData) cb(data); },
-  });
-  Object.defineProperty(this, "onData", {
-   configurable: true,
-   value: (cb: (data: string) => void) => { rec.onData.push(cb); return { dispose() {} }; },
-  });
-  Object.defineProperty(this, "onRender", {
-   configurable: true,
-   value: (cb: (ev: { start: number; end: number }) => void) => { rec.onRender.push(() => cb({ start: 0, end: 0 })); return { dispose() {} }; },
-  });
- };
- Terminal.prototype.focus = function () {
-  const rec = termMap.get(this);
-  if (rec) doc.activeElement = rec.textarea;
- };
- Terminal.prototype.dispose = function () {
-  const rec = termMap.get(this);
-  if (rec) {
-   rec.disposed = true;
-   if (doc.activeElement === rec.textarea) doc.activeElement = null;
-  }
-  realDispose.call(this);
- };
- FitAddon.prototype.fit = function () { /* no-op in fake DOM */ };
-
- page = await importPage(() => import("../src/interaction"));
- const detail = doc.createElement("div"); doc.body.append(detail);
- page.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
+ await fx.setup();
+ page = fx.page;
 });
 
 afterAll(() => {
- page?.closeInteraction();
- Terminal.prototype.open = realOpen;
- Terminal.prototype.dispose = realDispose;
- Terminal.prototype.focus = realFocus;
- FitAddon.prototype.fit = realFit;
- for (const [k, v] of Object.entries(saved)) G[k] = v;
+ fx.teardown();
 });
 
 beforeEach(() => {
- page.closeInteraction();
- calls = [];
- stored.clear();
- mountedTerms = [];
- screenRectCalls = 0;
- observers.length = 0;
- doc.activeElement = null;
+ fx.reset();
 });
 
 function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer> {
@@ -192,14 +54,10 @@ function baseAnswers(extra: Record<string, Answer> = {}): Record<string, Answer>
  };
 }
 
-function sendKeys(term: MountedTerm, text: string) {
- for (const cb of term.onData) cb(text);
-}
-
 test("terminal input coalesces buffered keystrokes while IPC is in flight, bypasses topic sends, and resumes immediately when ChatPrompt/Press Enter settles", async () => {
  stored.set("chat.defaultMode", "terminal");
  const inputResolvers: (() => void)[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
  });
  await page.selectInteraction(target);
@@ -230,13 +88,13 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight, bypas
 
  // 2) Topic sends write no terminal and must NEVER block terminal typing while Desk.TopicsSend is in flight.
  page.closeInteraction();
- calls = [];
- mountedTerms = [];
+ calls.length = 0;
+ mountedTerms.length = 0;
  stored.clear();
  stored.set("chat.ompOpensIn", "topics");
  let resolveTopicSend!: (v: unknown) => void;
  const topic = { topicID: "t1", title: "Release", createdMs: Date.now() - 60_000 };
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [topic] }),
   "Desk.TopicsAvailable": () => true,
   "Desk.TopicTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
@@ -268,15 +126,15 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight, bypas
 
  // 3) Post-response work after ChatPrompt / Press Enter settles must NEVER hold the ordering slot.
  page.closeInteraction();
- calls = [];
- mountedTerms = [];
+ calls.length = 0;
+ mountedTerms.length = 0;
  stored.clear();
  stored.set("chat.ompOpensIn", "chat");
  let resolvePrompt!: (v: string) => void;
  let resolveEnter!: () => void;
  let holdTranscript = false;
  const transcriptResolvers: ((v: string) => void)[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: true, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.State": () => ({ phase: "connected", guest: { access: { endpoint: { hostID: "h1" }, guestID: "" }, features: { gram: false }, ownerScope: "terminal" } }),
   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
@@ -336,7 +194,7 @@ test("terminal buffers pre-ready and reconnect keys, preserves xterm focus on st
  const startResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
  let failNextInput = false;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -411,7 +269,7 @@ test("terminal buffers pre-ready and reconnect keys, preserves xterm focus on st
 
 test("ResizeObserver deduplicates unchanged terminalSize calls and TerminalPrediction skips getClientRects when idle", async () => {
  stored.set("chat.defaultMode", "terminal");
- answers = baseAnswers();
+ fx.answers = baseAnswers();
  await page.selectInteraction(target);
  await settle();
  expect(mountedTerms).toHaveLength(1);
@@ -427,9 +285,9 @@ test("ResizeObserver deduplicates unchanged terminalSize calls and TerminalPredi
  expect(calls.filter(c => c.method === "Desk.TerminalSize")).toHaveLength(1);
 
  // Firing term.onRender with no active prediction overlay must NOT call getClientRects()!
- screenRectCalls = 0;
+ fx.screenRectCalls = 0;
  for (const cb of term.onRender) cb();
- expect(screenRectCalls).toBe(0);
+ expect(fx.screenRectCalls).toBe(0);
 
  // Sanity check fast base64 bytes() decoding preserves binary payloads.
  expect(Array.from(bytes("aGVsbG8="))).toEqual([104, 101, 108, 108, 111]);
@@ -444,7 +302,7 @@ function statusText(): string {
 test("F2: negative ACK inputError event surfaces in terminalStatus without replaying input", async () => {
  stored.set("chat.defaultMode", "terminal");
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return undefined;
@@ -471,7 +329,7 @@ test("F3: coalesced desktop terminal writes respect the 256 KiB UTF-8 byte bound
  stored.set("chat.defaultMode", "terminal");
  stored.set("predictiveEcho", "off");
  const inputResolvers: (() => void)[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
    const s = String(text);
    if (new TextEncoder().encode(s).length > 256 * 1024) {
@@ -514,7 +372,7 @@ test("F3: coalesced desktop terminal writes respect the 256 KiB UTF-8 byte bound
 test("F4: oversized bracketed paste while reconnecting is rejected whole with a notice instead of truncated", async () => {
  stored.set("chat.defaultMode", "terminal");
  let resolveStart!: () => void;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": () => new Promise<void>(r => { resolveStart = r; }),
  });
  const opened = page.selectInteraction(target);
@@ -538,7 +396,7 @@ test("F5: queued Enter behind a failed write is cleared and never delivered with
  stored.set("chat.defaultMode", "terminal");
  let rejectFirst!: (err: Error) => void;
  let firstCall = true;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.TerminalInput": () => {
    if (firstCall) {
     firstCall = false;
@@ -572,7 +430,7 @@ test("F5: queued Enter behind a failed write is cleared and never delivered with
 test("F6: keys typed after final disconnect are not buffered and never execute on manual Refresh", async () => {
  stored.set("chat.defaultMode", "terminal");
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return undefined;
@@ -604,7 +462,7 @@ test("F7: late StartTerminal resolution after early stream_stalled never drains 
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -645,7 +503,7 @@ test("review982 F1: second manual Refresh while replacement stream is opening jo
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -687,7 +545,7 @@ test("review982 F2: final EOF while replacement StartTerminal is pending stops b
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -733,7 +591,7 @@ test("review982 F4: async inputError survives a pending Desk.TerminalInput IPC r
  stored.set("chat.defaultMode", "terminal");
  const startedStreams: string[] = [];
  let resolveInput!: () => void;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return undefined;
@@ -772,7 +630,7 @@ test("review985 F1: Refresh before initial StartTerminal ACK still focuses xterm
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -819,7 +677,7 @@ test("review985 F2: retiring stream inputError while StopTerminal is pending sur
  const startResolvers: (() => void)[] = [];
  const stopResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -875,7 +733,7 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
  const startResolvers: (() => void)[] = [];
  const inputResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -923,7 +781,7 @@ test("review985 F3: older in-flight Desk.TerminalInput resolving after reconnect
 // Refresh never steals focus back into xterm (e.g. from Find).
 test("review986 F1: returning from Chat consumes initial focus so later Refresh does not steal focus", async () => {
  const startResolvers: (() => void)[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
  });
@@ -973,7 +831,7 @@ test("review986 F2: draining buffered keystroke after reconnect does not clear p
  const startResolvers: (() => void)[] = [];
  const inputResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -1016,7 +874,7 @@ test("review986 F2: draining buffered keystroke after reconnect does not clear p
 test("review988 F1: closing Find consumes initial focus and Refresh never steals composer focus", async () => {
  stored.set("chat.defaultMode", "terminal");
  const startResolvers: (() => void)[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": () => new Promise<void>(r => { startResolvers.push(r); }),
  });
 
@@ -1059,7 +917,7 @@ test("review988 F2: deliberate paste retry after reconnect clears paste-refused 
  const startResolvers: (() => void)[] = [];
  const inputResolvers: (() => void)[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -1116,7 +974,7 @@ test("review993 F1+F2: IME commit preserves warning; unbracketed 1-char clipboar
  const inputResolvers: (() => void)[] = [];
  const sentPayloads: string[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -1198,7 +1056,7 @@ test("review995 F4: ESC-prefixed unbracketed clipboard paste clears paste-refuse
  const inputResolvers: (() => void)[] = [];
  const sentPayloads: string[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -1243,7 +1101,7 @@ test("review995 F2: pre-ready buffered paste cannot clear a later paste-refused 
  const inputResolvers: (() => void)[] = [];
  const sentPayloads: string[] = [];
  const startedStreams: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": (_token: unknown, streamID: unknown) => {
    startedStreams.push(String(streamID));
    return new Promise<void>(r => { startResolvers.push(r); });
@@ -1287,7 +1145,7 @@ test("review993 F3: typing and paste coalesce into one ready IPC batch while pre
  stored.set("chat.defaultMode", "terminal");
  const inputResolvers: (() => void)[] = [];
  const sentPayloads: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": () => Promise.resolve(),
   "Desk.TerminalInput": (_token: unknown, _streamID: unknown, text: unknown) => {
    sentPayloads.push(String(text));
@@ -1390,7 +1248,7 @@ test("P1: 12 KiB terminal paste completes all chunks before composer prompt and 
   await desk.connectOwner(machine, statements, "dev", session.signal);
   await listed.promise;
 
-  answers = baseAnswers({
+  fx.answers = baseAnswers({
    "Desk.State": () => desk.state(),
    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
    "Desk.OpenAgentView": (t: unknown, tok: unknown) => desk.openAgentView(t as AgentTarget, String(tok)),
@@ -1446,7 +1304,7 @@ test("P1: canceling or failing queued pane mutations never stalls subsequent inp
  const inputRejectors: ((err: Error) => void)[] = [];
  const sentInputs: string[] = [];
  const sentPrompts: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => {
    sentInputs.push(String(text));
    return new Promise<void>((res, rej) => { inputResolvers.push(res); inputRejectors.push(rej); });
@@ -1521,13 +1379,13 @@ test("P1: canceling or failing queued pane mutations never stalls subsequent inp
  // Case C: Pre-ready buffered input ahead of a queued ChatPrompt drains first on ready,
  // and if reconnect StartTerminal fails, clearing the buffer unblocks the queued ChatPrompt cleanly.
  page.closeInteraction();
- calls = [];
- mountedTerms = [];
+ calls.length = 0;
+ mountedTerms.length = 0;
  stored.clear();
  stored.set("chat.defaultMode", "terminal");
  const startActions: { resolve: () => void; reject: (e: Error) => void }[] = [];
  const order: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.StartTerminal": () => new Promise<void>((resolve, reject) => { startActions.push({ resolve, reject }); }),
   "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => { order.push(`input:${String(text)}`); return undefined; },
   "Desk.ChatPrompt": (_tok: unknown, text: unknown) => { order.push(`prompt:${String(text)}`); return JSON.stringify({ delivery: "submitted" }); },
@@ -1584,7 +1442,7 @@ test("review1001 P1: queued Press Enter survives a later queued prompt in strict
  const order: string[] = [];
  let holdNextTerminalInput = false;
  let releaseTerminalInput!: () => void;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.ChatTranscript": () => JSON.stringify({ after: `a${entries.length + 1}`, session_id: "s-1001-p1", entries }),
   "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => {
@@ -1747,7 +1605,7 @@ test("P1: Refresh during partial 12 KiB paste aborts queued prompt and preserves
   await desk.connectOwner(machine, statements, "dev", session.signal);
   await listed.promise;
 
-  answers = baseAnswers({
+  fx.answers = baseAnswers({
    "Desk.State": () => desk.state(),
    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
    "Desk.OpenAgentView": (t: unknown, tok: unknown) => desk.openAgentView(t as AgentTarget, String(tok)),
@@ -1819,7 +1677,7 @@ test("P1: stream replacement during partial paste aborts queued Press Enter and 
  const startedStreams: string[] = [];
  let rejectPaste!: (err: Error) => void;
  let holdPaste = false;
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.StartTerminal": (_tok: unknown, sid: unknown) => { startedStreams.push(String(sid)); return undefined; },
   "Desk.StopTerminal": () => { rejectPaste?.(new Error("input delivery uncertain; not resent: stream closed")); return undefined; },
@@ -1877,12 +1735,12 @@ test("P1: stream replacement during partial paste aborts queued Press Enter and 
  expect(retryBtn.disabled).toBe(false);
  expect(doc.body.all().find(n => n.className === "interaction-status")!.text()).toContain("did not finish cleanly");
 
- // Explicit retry after checking Terminal sends \r on healthy stream2!
+ // Explicit retry after checking Terminal sends \r via the fenced streamless path!
  retryBtn.click();
  await settle();
  expect(sent).toEqual([
   { streamID: stream1, text: "partial-12k" },
-  { streamID: stream2, text: "\r" },
+  { streamID: "", text: "\r" },
  ]);
 });
 
@@ -1893,7 +1751,7 @@ test("P1: dropping pre-ready buffered terminal input on scope narrowing aborts d
  stored.set("chat.defaultMode", "terminal");
  let resolveStart!: () => void;
  const sentPrompts: string[] = [];
- answers = baseAnswers({
+ fx.answers = baseAnswers({
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "claude", heading: "worker", group: "idle", status: "idle", guest: true, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
   "Desk.State": () => ({ phase: "connected", guest: { access: { endpoint: { hostID: "m-term-ux" }, guestID: "" }, features: { gram: false }, ownerScope: "terminal" } }),
   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
@@ -1930,4 +1788,162 @@ test("P1: dropping pre-ready buffered terminal input on scope narrowing aborts d
  expect(sentPrompts).toEqual(["dependent prompt"]);
  resolveStart();
  await opened;
+});
+
+// Post-merge #1006 P1 #1 (review 18ef2b8608987186-1):
+// With an old paste RPC still pending on stream 1, clicking Refresh opens stream 2 and accepts
+// replacement typing while stream 2 opens. A late rejection on stream 1 MUST abort only entries
+// at or before stream 1's epoch (e.g. a pre-Refresh queued prompt) and MUST preserve fresh typing
+// accepted after Refresh so it delivers to stream 2.
+test("P1 #1006: late rejection on old stream preserves post-Refresh typing for replacement stream while aborting pre-Refresh queued prompt", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startedStreams: string[] = [];
+ const sentInputs: { streamID: string; text: string }[] = [];
+ const sentPrompts: string[] = [];
+ let holdPaste = false;
+ let rejectOldPaste!: (err: Error) => void;
+ let resolveStream2!: () => void;
+ fx.answers = baseAnswers({
+  "Desk.StartTerminal": (_tok: unknown, sid: unknown) => {
+   const id = String(sid);
+   startedStreams.push(id);
+   if (startedStreams.length === 2) {
+    return new Promise<void>(r => { resolveStream2 = r; });
+   }
+   return undefined;
+  },
+  "Desk.StopTerminal": () => undefined,
+  "Desk.TerminalInput": (_tok: unknown, sid: unknown, text: unknown) => {
+   const rec = { streamID: String(sid), text: String(text) };
+   sentInputs.push(rec);
+   if (holdPaste) {
+    holdPaste = false;
+    return new Promise<void>((_res, rej) => { rejectOldPaste = rej; });
+   }
+   return undefined;
+  },
+  "Desk.ChatPrompt": (_tok: unknown, text: unknown) => {
+   sentPrompts.push(String(text));
+   return JSON.stringify({ delivery: "submitted" });
+  },
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ expect(startedStreams).toHaveLength(1);
+ const stream1 = startedStreams[0]!;
+ const term = mountedTerms[0]!;
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+
+ // 1) Start a pending paste on stream 1 and queue a pre-Refresh prompt behind it.
+ holdPaste = true;
+ sendKeys(term, "old-paste-12k");
+ await settle();
+ expect(sentInputs).toEqual([{ streamID: stream1, text: "old-paste-12k" }]);
+
+ composer.value = "pre-refresh prompt";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(sentPrompts).toEqual([]);
+
+ // 2) Click Refresh -> stream 2 starts opening; type fresh keys while stream 2 is opening.
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ const stream2 = startedStreams[1]!;
+
+ sendKeys(term, "fresh-after-refresh");
+ await settle();
+
+ // 3) Old stream 1's paste RPC rejects late, then stream 2 finishes opening.
+ rejectOldPaste(new Error("input delivery uncertain; not resent: stream closed"));
+ await settle();
+ resolveStream2();
+ await settle();
+
+ // Pre-Refresh prompt aborted with its draft preserved; fresh post-Refresh keys delivered to stream 2!
+ expect(sentPrompts).toEqual([]);
+ expect(composer.value).toBe("pre-refresh prompt");
+ expect(sentInputs).toEqual([
+  { streamID: stream1, text: "old-paste-12k" },
+  { streamID: stream2, text: "fresh-after-refresh" },
+ ]);
+});
+
+// Post-merge #1006 P1 #3 (review 18ef2b8608987186-1):
+// Inline Press Enter from ChatView while a terminal stream is ready MUST use the fenced streamless
+// path (streamID === "") so desktop Go checks acknowledged delivery via withFencedPaneWrite instead
+// of routing through the ordinary typing fallback when a prior pipelined paste broke before the
+// async InputError reached the UI.
+test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced streamless write and fails safe after broken paste", async () => {
+ stored.set("chat.ompOpensIn", "chat");
+ const startedStreams: string[] = [];
+ const inputRPCs: { streamID: string; text: string }[] = [];
+ const hostDelivered: string[] = [];
+ let brokenPasteFence = false;
+ fx.answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.StartTerminal": (_tok: unknown, sid: unknown) => { startedStreams.push(String(sid)); return undefined; },
+  "Desk.TerminalInput": (_tok: unknown, sid: unknown, rawText: unknown) => {
+   const streamID = String(sid);
+   const text = String(rawText);
+   inputRPCs.push({ streamID, text });
+   if (streamID === "") {
+    // Mirrors Go Desk.TerminalInput(streamID == "") -> withFencedPaneWrite -> Flush().
+    if (brokenPasteFence) {
+     return Promise.reject(new Error("input delivery unconfirmed: EOF"));
+    }
+    hostDelivered.push(text);
+    return undefined;
+   }
+   // Mirrors Go Desk.TerminalInput(streamID != "") -> PaneInput.Send (pipelined + ordinary typing fallback).
+   if (text === "partial-12k") {
+    brokenPasteFence = true;
+    hostDelivered.push("partial-8k");
+    return undefined;
+   }
+   hostDelivered.push(text);
+   return undefined;
+  },
+  "Desk.ChatPrompt": () => JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }),
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ // Open Terminal once so stream1 is mounted and ready, then switch back to Chat.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+ await settle();
+ expect(startedStreams).toHaveLength(1);
+ const stream1 = startedStreams[0]!;
+ const term = mountedTerms[0]!;
+
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+ await settle();
+
+ // Send prompt returning needsEnter so Press Enter is mounted.
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ composer.value = "run deploy";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ const pressBtn = () => doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+ expect(pressBtn()).toBeDefined();
+
+ // Pipeline a 12 KiB paste on stream1 whose chunk 2 drops (latching brokenPasteFence before UI InputError arrives).
+ sendKeys(term, "partial-12k");
+ await settle();
+ expect(inputRPCs).toEqual([{ streamID: stream1, text: "partial-12k" }]);
+
+ // Click Press Enter BEFORE any async InputError arrives -> MUST hit the fenced streamID="" path and fail safe!
+ pressBtn()!.click();
+ await settle();
+
+ expect(inputRPCs).toEqual([
+  { streamID: stream1, text: "partial-12k" },
+  { streamID: "", text: "\r" },
+ ]);
+ expect(hostDelivered).toEqual(["partial-8k"]);
+ expect(pressBtn()).toBeUndefined();
+ expect(statusText()).toContain("input delivery unconfirmed: EOF");
 });
