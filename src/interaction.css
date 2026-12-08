@@ -508,7 +508,6 @@
 .chat-question-waiting-dot { width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--status-waiting); flex:none; }
 .agent-detail .chat-question-terminal, .chat-question-sheet .chat-question-terminal { margin-top:10px; border:0; padding:8px 14px; font:600 14px var(--font-app); color:var(--color-text); background:var(--color-surface-raised); }
 .chat-question-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-stack-medium); margin-top:10px; }
-.chat-question-actions > .ask-form-submit, .chat-question-actions > .chat-question-retry { width:auto; flex:1 1 auto; }
 .agent-detail .chat-question-actions > .chat-question-terminal, .chat-question-sheet .chat-question-actions > .chat-question-terminal { margin-top:0; min-height:40px; padding:0 16px; }
 .chat-question .chat-question-retry { height:40px; padding:0 20px; border:0; background:var(--color-text); color:var(--color-ground); font:600 14px var(--font-app); cursor:pointer; }
 .chat-question .chat-question-retry .spinner { width:14px; height:14px; }
@@ -576,6 +575,7 @@ button.ask-form-other-caption { cursor:pointer; }
 .ask-form-hint { color:var(--color-text-faint); font:400 13px var(--font-app); }
 .chat-question .ask-form-next, .chat-question .ask-form-submit { height:34px; padding:0 20px; border:0; background:var(--color-text); color:var(--color-ground); font:600 14px var(--font-app); cursor:pointer; }
 .chat-question .ask-form-submit { width:100%; height:40px; font-size:15px; }
+.chat-question .chat-question-actions > .ask-form-submit, .chat-question .chat-question-actions > .chat-question-retry { width:auto; flex:1 1 auto; }
 .chat-question .ask-form-submit .spinner { width:14px; height:14px; }
 .chat-question .ask-form-next:disabled, .chat-question .ask-form-submit:disabled { opacity:.6; cursor:default; }
 .ask-form-review { display:flex; flex-direction:column; margin:8px 0 12px; }
