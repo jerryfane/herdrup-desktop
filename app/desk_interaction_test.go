@@ -705,3 +705,196 @@ func TestChatPromptFlushesPipelinedPaneInput(t *testing.T) {
 		t.Fatalf("final events = %v, want [paste:8192 paste:4096 prompt:next prompt]", final)
 	}
 }
+
+// Post-merge #1001 P1 #2: when chunk 2 of a pipelined 12 KiB paste is rejected
+// and onSessionBroken clears p.session BEFORE Flush is called, BOTH ChatPrompt
+// and streamless TerminalInput must fail with the latched delivery error and
+// never send agent.prompt or pane.send_text until a healthy replacement session
+// is established.
+func TestDetachedRejectedPasteChunkBlocksChatPromptAndStreamlessTerminalInput(t *testing.T) {
+	var mu sync.Mutex
+	var hostRPCs []string
+	var duplexConns int
+	inputErrCh := make(chan string, 4)
+
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		if ev.InputError != "" {
+			select {
+			case inputErrCh <- ev.InputError:
+			default:
+			}
+		}
+		origEmit(ev)
+	}
+	defer func() { emitTerminalEvent = origEmit }()
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			mu.Lock()
+			duplexConns++
+			conn := duplexConns
+			mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			if conn == 1 {
+				// Chunk 1 (8 KiB): ACK.
+				line1, err := read()
+				if err != nil {
+					return
+				}
+				var f1 struct {
+					Seq uint64 `json:"seq"`
+				}
+				_ = json.Unmarshal(line1, &f1)
+				ack1, _ := json.Marshal(map[string]any{"seq": f1.Seq, "ok": true})
+				_ = emit(ack1)
+
+				// Chunk 2 (4 KiB): reject so background ACK reader tears down and detaches p.session.
+				line2, err := read()
+				if err != nil {
+					return
+				}
+				var f2 struct {
+					Seq uint64 `json:"seq"`
+				}
+				_ = json.Unmarshal(line2, &f2)
+				rej2, _ := json.Marshal(map[string]any{
+					"seq":   f2.Seq,
+					"ok":    false,
+					"error": map[string]string{"code": "pane_not_found", "message": "pane gone"},
+				})
+				_ = emit(rej2)
+				return
+			}
+			for {
+				line, err := read()
+				if err != nil {
+					return
+				}
+				var f struct {
+					Seq uint64 `json:"seq"`
+				}
+				if json.Unmarshal(line, &f) != nil {
+					return
+				}
+				ack, _ := json.Marshal(map[string]any{"seq": f.Seq, "ok": true})
+				if emit(ack) != nil {
+					return
+				}
+			}
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "agent.prompt" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hostRPCs = append(hostRPCs, "agent.prompt:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "agent_prompted", "delivery": "submitted"}, nil
+			}
+			if method == "pane.send_text" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				hostRPCs = append(hostRPCs, "pane.send_text:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "ok"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTerminal("view", "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	input1 := v.input
+	v.mu.Unlock()
+	select {
+	case <-input1.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial pane.input.stream did not become ready")
+	}
+
+	// 12 KiB paste splits into 8 KiB (ACKed) + 4 KiB (rejected); pipelined Send returns nil.
+	if err := d.TerminalInput(context.Background(), "view", "s1", strings.Repeat("A", 12*1024)); err != nil {
+		t.Fatalf("pipelined TerminalInput failed: %v", err)
+	}
+
+	// Wait until onSessionBroken has detached p.session and emitted the async InputError.
+	select {
+	case msg := <-inputErrCh:
+		if !strings.Contains(msg, "pane_not_found") {
+			t.Fatalf("async InputError = %q, want pane_not_found", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chunk 2 rejection to detach session")
+	}
+
+	// Both ChatPrompt AND streamless TerminalInput must fail with the latched error and send nothing to the host.
+	if _, err := d.ChatPrompt(context.Background(), "view", "must not run"); err == nil || !strings.Contains(err.Error(), "pane_not_found") {
+		t.Fatalf("ChatPrompt after detached rejected chunk = %v, want pane_not_found", err)
+	}
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err == nil || !strings.Contains(err.Error(), "pane_not_found") {
+		t.Fatalf("streamless TerminalInput after detached rejected chunk = %v, want pane_not_found", err)
+	}
+	mu.Lock()
+	blockedRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(blockedRPCs) != 0 {
+		t.Fatalf("host received out-of-stream writes despite rejected paste chunk: %v", blockedRPCs)
+	}
+
+	// Recover on a fresh healthy terminal session: both ChatPrompt and streamless TerminalInput work again.
+	d.StopTerminal("view", "s1")
+	if err := d.StartTerminal("view", "s2"); err != nil {
+		t.Fatalf("recovery StartTerminal failed: %v", err)
+	}
+	defer d.StopTerminal("view", "s2")
+	v.mu.Lock()
+	input2 := v.input
+	v.mu.Unlock()
+	select {
+	case <-input2.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovery pane.input.stream did not become ready")
+	}
+
+	if _, err := d.ChatPrompt(context.Background(), "view", "after recovery"); err != nil {
+		t.Fatalf("ChatPrompt after recovery failed: %v", err)
+	}
+	if err := d.TerminalInput(context.Background(), "view", "", "\r"); err != nil {
+		t.Fatalf("streamless TerminalInput after recovery failed: %v", err)
+	}
+	mu.Lock()
+	recoveredRPCs := append([]string(nil), hostRPCs...)
+	mu.Unlock()
+	if len(recoveredRPCs) != 2 || recoveredRPCs[0] != "agent.prompt:after recovery" || recoveredRPCs[1] != "pane.send_text:\r" {
+		t.Fatalf("recovered host RPCs = %v, want [agent.prompt:after recovery pane.send_text:\\r]", recoveredRPCs)
+	}
+}

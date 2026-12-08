@@ -376,7 +376,7 @@ interface PaneSendRecord {
  id: string;
  tracking: "outbox" | "matched" | "detached";
  receipt: "pending" | "needsEnter" | "unconfirmed" | "submitted";
- enterState: "none" | "sending" | "sent";
+ enterState: "none" | "queued" | "sending" | "sent";
  recoveryInvalidated: boolean;
  note: string;
 }
@@ -806,6 +806,14 @@ class Detail {
   if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
   return this.outgoing.some(o => o.id === send.id);
  }
+ /** Whether an already-accepted/queued Press Enter is still valid to dispatch when its FIFO turn
+  *  arrives. Unlike `isActiveEnterTarget`, a later prompt replacing `latestPaneSend` or clearing
+  *  `statusSend` preserves the earlier queued Enter in strict FIFO order; only actual transcript
+  *  invalidation (match, rollover/detach, or recovery baseline expiry) cancels it. */
+ private canDispatchQueuedEnter(send: PaneSendRecord): boolean {
+  if (send.tracking !== "outbox" || send.enterState !== "queued" || send.recoveryInvalidated) return false;
+  return this.outgoing.some(o => o.id === send.id);
+ }
  /** Writes an explicit non-send footer status caption (Notice=N3), clearing any active send
   *  receipt without disturbing transient `connectionStatus` or `chatError`. */
  setStatus(text: string) {
@@ -865,7 +873,7 @@ class Detail {
    const send = this.statusSend;
    if (send.receipt === "needsEnter") {
     if (send.tracking === "outbox") {
-     if (send.enterState === "sending") {
+     if (send.enterState === "sending" || (send.enterState === "queued" && this.canPressEnter())) {
       text = "Sending Enter…";
      } else if (send.enterState === "sent") {
       text = "";
@@ -938,13 +946,14 @@ class Detail {
  private async pressTerminalEnter(send: PaneSendRecord, trigger?: HTMLButtonElement) {
   if (this.disposed || !this.canPressEnter() || !this.isActiveEnterTarget(send)) return;
   if (trigger) trigger.disabled = true;
+  send.enterState = "queued";
   const generation = this.generation;
   let dispatched = false;
   const barrier = this.enqueuePaneBarrier("enter", generation);
   try {
-   const turn = await barrier.turn;
+   const turn = await barrier.ready;
    if (!turn.ok || this.disposed || generation !== this.generation || !this.canPressEnter()) return;
-   if (!this.isActiveEnterTarget(send)) return;
+   if (!this.canDispatchQueuedEnter(send)) return;
    dispatched = true;
    send.enterState = "sending";
    if (this.statusSend === send) this.renderStatus();
@@ -961,7 +970,7 @@ class Detail {
     this.handleTerminalInputFailure(generation, streamID, e, send);
     return;
    } finally {
-    barrier.releaseQueue();
+    barrier.release();
    }
    if (this.disposed || generation !== this.generation) return;
    send.enterState = "sent";
@@ -972,9 +981,15 @@ class Detail {
    }
    if (this.mode === "chat") void this.refreshChat(generation);
   } finally {
-   barrier.releaseQueue();
-   if (!dispatched && trigger && !this.disposed && this.statusSend === send && this.isActiveEnterTarget(send)) {
-    trigger.disabled = false;
+   barrier.release();
+   if (!dispatched && send.enterState === "queued") {
+    send.enterState = "none";
+    if (!this.disposed && this.statusSend === send) {
+     if (trigger && this.statusEnterMount?.button === trigger && this.isActiveEnterTarget(send)) {
+      trigger.disabled = false;
+     }
+     this.renderStatus();
+    }
    }
   }
  }
@@ -1077,11 +1092,16 @@ class Detail {
   }
   this.terminalState = next;
  }
- private enqueuePaneBarrier(kind: "prompt" | "enter", generation: number) {
+ private enqueuePaneBarrier(kind: "prompt" | "enter", generation: number): {
+  ready: Promise<{ ok: true } | { ok: false; reason: string | null }>;
+  release: () => void;
+  cancel: () => void;
+ } {
   const turn = Promise.withResolvers<{ ok: true } | { ok: false; reason: string | null }>();
   const done = Promise.withResolvers<void>();
   let released = false;
-  const releaseQueue = () => {
+  let granted = false;
+  const release = () => {
    if (released) return;
    released = true;
    done.resolve();
@@ -1090,14 +1110,26 @@ class Detail {
    kind,
    generation,
    cancelled: false,
-   grant: () => turn.resolve({ ok: true }),
+   grant: () => {
+    granted = true;
+    turn.resolve({ ok: true });
+   },
    abort: (reason: string | null) => turn.resolve({ ok: false, reason }),
    done: done.promise,
-   release: releaseQueue,
+   release,
+  };
+  const cancel = () => {
+   if (item.cancelled || granted) return;
+   item.cancelled = true;
+   const idx = this.paneMutationQueue.indexOf(item);
+   if (idx !== -1) this.paneMutationQueue.splice(idx, 1);
+   item.abort(null);
+   release();
+   if (!this.disposed) this.schedulePaneDrain();
   };
   this.paneMutationQueue.push(item);
   this.schedulePaneDrain();
-  return { item, turn: turn.promise, releaseQueue };
+  return { ready: turn.promise, release, cancel };
  }
  private canDrainPaneHead(): boolean {
   const head = this.paneMutationQueue[0];
@@ -4301,7 +4333,7 @@ async switchMode(choice: PageChoice) {
     if (!outgoingTextMatches(existing, outgoing)) continue;
     sameTextConflict = true;
     const existingRecord = this.paneSends.get(existing.id);
-    if (existingRecord) existingRecord.recoveryInvalidated = true;
+    if (existingRecord && existingRecord.enterState === "none") existingRecord.recoveryInvalidated = true;
    }
   }
   const record: PaneSendRecord = {
@@ -4345,15 +4377,9 @@ async switchMode(choice: PageChoice) {
    if (!topic) {
     const generation = this.generation;
     const barrier = this.enqueuePaneBarrier("prompt", generation);
-    releaseQueue = barrier.releaseQueue;
-    const onGaveUp = send?.gaveUp.then(() => {
-     barrier.item.cancelled = true;
-     const idx = this.paneMutationQueue.indexOf(barrier.item);
-     if (idx !== -1) this.paneMutationQueue.splice(idx, 1);
-     releaseQueue();
-     return { ok: false as const, reason: null };
-    });
-    const turn = await (onGaveUp ? Promise.race([barrier.turn, onGaveUp]) : barrier.turn);
+    releaseQueue = barrier.release;
+    void send?.gaveUp.then(() => { barrier.cancel(); });
+    const turn = await barrier.ready;
     if (!turn.ok) {
      if (turn.reason !== null) {
       send?.cancel();

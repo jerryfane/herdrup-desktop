@@ -268,13 +268,8 @@ func writeKept(err error) error {
 // Delivery uncertainty consumes the draft, just as native PromptRejection does:
 // resending a timeout or a lost response can duplicate a PTY write.
 func submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
-	v.mu.Lock()
-	input := v.input
-	v.mu.Unlock()
-	if input != nil {
-		if err := input.Flush(ctx); err != nil {
-			return "", err
-		}
+	if err := v.fencePaneInput(ctx); err != nil {
+		return "", err
 	}
 	delivery, note := "submitted", ""
 	needsEnter := false
