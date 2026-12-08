@@ -506,10 +506,11 @@ describe("the modal focus trap", () => {
     const was = G.document;
     let focused: unknown = null;
     const keydown: ((event: unknown) => void)[] = [];
-    /** A drawn control the FOCUSABLE query returns; `inert`: inside an inert subtree. */
+    /** A drawn control the FOCUSABLE query returns; `inert`: inside an inert subtree (a parent
+     *  with `inert` set, as HTMLElement.inert reflects the attribute). */
     const control = (o: { inert?: boolean; disabled?: boolean } = {}) => ({
-      getClientRects: () => [{}], closest: (s: string) => (s === "[inert]" && o.inert ? {} : null),
-      matches: (s: string) => s === ":disabled" && !!o.disabled, focus() { focused = this; },
+      isConnected: true, inert: false, parentElement: o.inert ? { inert: true, parentElement: null } : null,
+      getClientRects: () => [{}], matches: (s: string) => s === ":disabled" && !!o.disabled, focus() { focused = this; },
     });
     const close = control(), nickname = control({ inert: true }), radio = control({ disabled: true }), cancel = control(), save = control({ inert: true });
     const dialog = {
