@@ -4914,3 +4914,183 @@ test("legacy single-select ask keeps Retry alongside Answer in Terminal on trans
  expect(withClass(inboxTranscript(), "chat-question-retry")).toHaveLength(0);
  expect(withClass(inboxTranscript(), "chat-question-terminal").map(n => n.text())).toEqual(["Answer in Terminal"]);
 });
+
+test("late ask_ui_not_found refusal preserves focus on review answer row instead of redirecting to Retry in Chat and Question sheet", async () => {
+ for (const surface of ["chat", "sheet"] as const) {
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), askPage({ session_id: `s-p1-focus-${surface}` }), { askForm: true });
+  const gate = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswerForm"] = () => gate.promise;
+  answerAsk("Ledger");
+
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   expect(sheet).toBeDefined();
+   root = sheet;
+  }
+
+  // User submits via keyboard (focus starts on Submit), then Tabs to review row 0 while RPC is pending.
+  const submit = withClass(root, "ask-form-submit")[0]!;
+  submit.focus();
+  submit.click();
+  expect(withClass(root, "ask-form-submit")[0]!.disabled).toBe(true);
+
+  const reviewRowBefore = withClass(root, "ask-form-review-row")[0]!;
+  reviewRowBefore.focus();
+  expect(doc.activeElement).toBe(reviewRowBefore);
+
+  // Late refusal arrives and redraws the card.
+  gate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+
+  const reviewRowAfter = withClass(root, "ask-form-review-row")[0]!;
+  const retry = withClass(root, "ask-form-submit")[0]!;
+  expect(retry.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(reviewRowAfter);
+  expect(doc.activeElement).not.toBe(retry);
+
+  // Activating the focused element (as pressing Enter does) opens field 0 to edit — never resends the old draft.
+  (doc.activeElement as FakeElement).click();
+  await settle();
+  expect(withClass(root, "ask-form-input")).toHaveLength(1);
+  expect(calls.filter(c => c.method === "Desk.ChatAnswerForm")).toHaveLength(1);
+
+  sheet?.close();
+ }
+});
+
+test("HTML form refusal moves focus from Submit to Retry on ask_ui_not_found and to Answer in Terminal on ask_unsupported in Chat and Question sheet", async () => {
+ for (const surface of ["chat", "sheet"] as const) {
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), askPage({ session_id: `s-pos-focus-${surface}` }), { askForm: true });
+  let attempt = 0;
+  answers["Desk.ChatAnswerForm"] = () => {
+   attempt++;
+   return attempt === 1
+    ? { code: "ask_ui_not_found", message: "No matching terminal question UI" }
+    : { code: "ask_unsupported", message: "The form has controls herdr can't drive" };
+  };
+  answerAsk("Ledger");
+
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   root = sheet;
+  }
+
+  // Focus stays on Submit -> ask_ui_not_found moves focus to Retry.
+  const submit = withClass(root, "ask-form-submit")[0]!;
+  submit.focus();
+  submit.click();
+  await settle();
+  const retry = withClass(root, "ask-form-submit")[0]!;
+  expect(retry.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(retry);
+
+  // Focus stays on Retry -> ask_unsupported moves focus to Answer in Terminal.
+  retry.focus();
+  retry.click();
+  await settle();
+  const terminalBtn = withClass(root, "chat-question-terminal")[0]!;
+  expect(terminalBtn.text()).toBe("Answer in Terminal");
+  expect(doc.activeElement).toBe(terminalBtn);
+
+  sheet?.close();
+ }
+});
+
+test("legacy single-select ask refusal moves focus to Retry or Answer in Terminal, preserves deliberate focus away, and keeps Retry busy and uniquely primary", async () => {
+ const legacyAsk = {
+  id: "q-legacy-focus",
+  answerable: true,
+  questions: [{ question: "Which verification should run?", multi: false, options: ["Run tests", "Inspect the diff"], recommended: 0 }],
+ };
+ for (const surface of ["chat", "sheet"] as const) {
+  page.closeInteraction();
+  calls = [];
+  await openPage("chat", topicPage(), topicPage({ session_id: `s-legacy-focus-${surface}`, after: "a2", pending_ask: legacyAsk }));
+
+  let root: FakeElement = inboxTranscript();
+  let sheet: FakeElement | null = null;
+  if (surface === "sheet") {
+   withClass(inboxTranscript(), "chat-question-open")[0]!.click();
+   sheet = doc.body.all().find(n => n.tagName === "dialog" && n.className.includes("chat-question-sheet"))!;
+   root = sheet;
+  }
+
+  // 1) Initial submit on option 0 -> ask_ui_not_found moves focus to Retry (never body) and makes Retry the single primary.
+  const firstGate = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => firstGate.promise;
+  const opt0 = withClass(root, "chat-question-option")[0]!;
+  expect(opt0.classList.contains("primary")).toBe(true);
+  opt0.focus();
+  opt0.click();
+  firstGate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
+  await settle();
+
+  const retry1 = withClass(root, "chat-question-retry")[0]!;
+  expect(retry1.text()).toBe("Retry");
+  expect(doc.activeElement).toBe(retry1);
+  expect(withClass(root, "chat-question-option").some(n => n.classList.contains("primary"))).toBe(false);
+
+  // 2) Clicking Retry shows busy spinner button while resending; deliberate Tab away preserves focus on refusal.
+  const retryGate = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => retryGate.promise;
+  retry1.focus();
+  retry1.click();
+  expect(withClass(root, "chat-question-problem")).toHaveLength(0);
+  const busyRetry = withClass(root, "chat-question-retry")[0]!;
+  expect(busyRetry.disabled).toBe(true);
+  expect(busyRetry.getAttribute("aria-busy")).toBe("true");
+  expect(busyRetry.querySelector(".spinner")).not.toBeNull();
+  expect(busyRetry.text()).toContain("Sending…");
+
+  // User Tabs to Answer in Terminal while Retry is in flight -> refusal preserves focus on Answer in Terminal!
+  const terminalDuringSend = withClass(root, "chat-question-terminal")[0]!;
+  terminalDuringSend.focus();
+  expect(doc.activeElement).toBe(terminalDuringSend);
+  retryGate.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
+  await settle();
+
+  const terminalAfter = withClass(root, "chat-question-terminal")[0]!;
+  const retry2 = withClass(root, "chat-question-retry")[0]!;
+  expect(doc.activeElement).toBe(terminalAfter);
+  expect(doc.activeElement).not.toBe(retry2);
+
+  // 3) User Tabs outside the card while Retry is in flight (Open question in Chat / Done in sheet) -> preserved on refusal.
+  const outsideGate = Promise.withResolvers<unknown>();
+  answers["Desk.ChatAnswer"] = () => outsideGate.promise;
+  retry2.focus();
+  retry2.click();
+  const outsideControl = surface === "sheet"
+   ? sheet!.querySelector("header")!.querySelector("button")!
+   : withClass(root, "chat-question-open")[0]!;
+  outsideControl.focus();
+  expect(doc.activeElement).toBe(outsideControl);
+  outsideGate.resolve({ code: "ask_ui_not_found", message: "Still hidden" });
+  await settle();
+  const expectedOutside = surface === "sheet"
+   ? outsideControl
+   : withClass(root, "chat-question-open")[0]!;
+  expect(doc.activeElement).toBe(expectedOutside);
+
+  // 4) Submitting Retry without moving focus -> ask_unsupported moves focus to Answer in Terminal.
+  answers["Desk.ChatAnswer"] = () => ({ code: "ask_unsupported", message: "unsupported" });
+  const retry3 = withClass(root, "chat-question-retry")[0]!;
+  retry3.focus();
+  retry3.click();
+  await settle();
+  expect(withClass(root, "chat-question-retry")).toHaveLength(0);
+  const terminalOnly = withClass(root, "chat-question-terminal")[0]!;
+  expect(doc.activeElement).toBe(terminalOnly);
+
+  sheet?.close();
+ }
+});

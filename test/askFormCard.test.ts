@@ -354,3 +354,68 @@ test("askFormCard distinguishes retryable submit errors from non-retryable termi
  expect(byClass(dismissRefused, "ask-form-submit").map(n => n.text())).toEqual(["Submit"]);
  expect(byClass(dismissRefused, "chat-question-terminal")).toHaveLength(0);
 });
+
+test("paired ask-form-submit inside chat-question-actions resolves to width: auto over standalone width: 100%", () => {
+ type Spec = [number, number, number];
+ const specificity = (selector: string): Spec => {
+  const ids = (selector.match(/#[\w-]+/g) ?? []).length;
+  const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:(?!not\(|is\(|where\()[\w-]+/g) ?? []).length;
+  const cleaned = selector.replace(/#[\w-]+|\.[-\w]+|\[[^\]]+\]|:[-\w]+(?:\([^)]*\))?/g, " ");
+  const tags = (cleaned.match(/\b[a-z][a-z0-9-]*\b/gi) ?? []).length;
+  return [ids, classes, tags];
+ };
+ const compareSpec = (a: Spec, b: Spec) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+
+ // Matches simple ancestor/child class-chain selectors against a concrete element chain.
+ const matchesChain = (selector: string, chain: string[][]): boolean => {
+  const tokens = selector.trim().replace(/\s*>\s*/g, " > ").split(/\s+/);
+  const parts: { cls: string[]; direct: boolean }[] = [];
+  let direct = false;
+  for (const token of tokens) {
+   if (token === ">") { direct = true; continue; }
+   if (!/^(?:\.[\w-]+)+$/.test(token)) return false;
+   parts.push({ cls: token.slice(1).split("."), direct });
+   direct = false;
+  }
+  if (!parts.length) return false;
+  const hasAll = (have: string[], want: string[]) => want.every(c => have.includes(c));
+  const matchAt = (pIdx: number, cIdx: number): boolean => {
+   const part = parts[pIdx]!;
+   if (!hasAll(chain[cIdx]!, part.cls)) return false;
+   if (pIdx === 0) return true;
+   if (part.direct) return cIdx > 0 && matchAt(pIdx - 1, cIdx - 1);
+   for (let next = cIdx - 1; next >= 0; next--) if (matchAt(pIdx - 1, next)) return true;
+   return false;
+  };
+  return matchAt(parts.length - 1, chain.length - 1);
+ };
+
+ const resolvedProp = (chain: string[][], prop: string): string | undefined => {
+  let best: { spec: Spec; order: number; value: string } | null = null;
+  let order = 0;
+  interactionCSS.walkRules(rule => {
+   const selectors = rule.selector.split(",").map(normalizeSelector);
+   const matched = selectors.filter(s => matchesChain(s, chain));
+   if (!matched.length) return;
+   const topSpec = matched.map(specificity).reduce((a, b) => compareSpec(a, b) >= 0 ? a : b);
+   rule.walkDecls(decl => {
+    if (decl.prop.toLowerCase() !== prop) return;
+    order++;
+    if (!best || compareSpec(topSpec, best.spec) >= 0) {
+     best = { spec: topSpec, order, value: decl.value.trim() };
+    }
+   });
+  });
+  return (best as { value: string } | null)?.value;
+ };
+
+ const standaloneSubmit = [["agent-detail"], ["chat-question", "ask-form"], ["ask-form-submit"]];
+ const pairedSubmit = [["agent-detail"], ["chat-question", "ask-form"], ["chat-question-actions"], ["ask-form-submit"]];
+ const pairedLegacyRetry = [["agent-detail"], ["chat-question"], ["chat-question-actions"], ["chat-question-retry"]];
+
+ expect(resolvedProp(standaloneSubmit, "width")).toBe("100%");
+ expect(resolvedProp(pairedSubmit, "width")).toBe("auto");
+ expect(resolvedProp(pairedSubmit, "flex")).toBe("1 1 auto");
+ expect(resolvedProp(pairedLegacyRetry, "width")).toBe("auto");
+ expect(resolvedProp(pairedLegacyRetry, "flex")).toBe("1 1 auto");
+});

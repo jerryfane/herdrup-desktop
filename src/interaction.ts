@@ -26,7 +26,7 @@ import { canAnswer, chooser, guestQuestion, opensCiChecks, opensReviews, promptB
 import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
-import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, draftAnswers, type AnswerCredit, type AskFormState } from "./askFormCard";
+import { animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState, type AskPendingFocus } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { forgetChats, recallChat, rememberChat } from "./chatMemory";
@@ -633,6 +633,10 @@ class Detail {
  outgoingCount = 0;
  answering = false;
  answerProblem: AnswerProblem | null = null;
+ /** Pending focus recovery for an ask submit/dismiss while its triggering control is disabled. */
+ askPendingFocus: AskPendingFocus | null = null;
+ /** Legacy single-select ask currently resending via Retry, so Retry stays visible in busy state. */
+ legacyRetrying: { askID: string; option: string; offersTerminal: boolean } | null = null;
  localAnswers = new Map<string, string[]>();
  /** omp's HTML-form asks: where the owner is in each, and the answers agent.answer_form
   *  reported before the transcript shows them. */
@@ -2803,7 +2807,7 @@ async switchMode(choice: PageChoice) {
   this.chatPlace = null;
   this.chatLandedPoll = 0;
   this.chatResetLanded = null;
-  this.answerProblem = null; this.localAnswers.clear(); this.localDismissed.clear();
+  this.answerProblem = null; this.askPendingFocus = null; this.legacyRetrying = null; this.localAnswers.clear(); this.localDismissed.clear();
   this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
   const composer = this.composerCard = el("div", "chat-composer");
   const actions = el("div", "composer-actions");
@@ -3049,6 +3053,8 @@ async switchMode(choice: PageChoice) {
     const pending = this.chat?.pending_ask?.id;
     const kept = pending !== undefined && this.chat?.session_id === page.session_id && page.pending_ask?.id === pending ? pending : null;
     if (this.answerProblem?.askID !== kept) this.answerProblem = null;
+    if (this.askPendingFocus?.askID !== kept) this.askPendingFocus = null;
+    if (this.legacyRetrying?.askID !== kept) this.legacyRetrying = null;
     for (const drafts of [this.localAnswers, this.formStates, this.localFormAnswers, this.localDismissed]) for (const id of drafts.keys()) if (id !== kept) drafts.delete(id);
     this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear();
     // The page restores paging, and a failed older page's Retry with it: a reader still in the
@@ -3412,6 +3418,10 @@ async switchMode(choice: PageChoice) {
   const now = new Date();
   const live = this.chatLive();
   const askSteps: { card: HTMLElement; prevHeight: number | null; state: AskFormState }[] = [];
+  const askRestores: { askID: string; node: HTMLElement; captured: AskCardFocus; skipControlRestore: boolean }[] = [];
+  const oldAskRow = (id: string, exact: HTMLElement | null) =>
+   exact ?? this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+    ?? this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(`pending-ask:${id}`)}"]`);
   const captureAsk = (id: string, oldRow: HTMLElement | null, newRow: HTMLElement) => {
    const state = this.formStates.get(id);
    if (!state?.stepDir) return;
@@ -3427,9 +3437,20 @@ async switchMode(choice: PageChoice) {
     : row.kind === "work" ? [rowShown(row, now), rowLive]
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
+   let capturedFocus: AskCardFocus | null = null;
+   let skipControlRestore = false;
+   if (row.kind === "entry" && row.entry.kind === "ask") {
+    const prev = oldAskRow(row.entry.id, old);
+    if (prev) capturedFocus = captureAskCardFocus(prev);
+    const state = this.formStates.get(row.entry.id);
+    skipControlRestore = state?.focusOther === "chat" || state?.focusOption?.surface === "chat";
+   }
    const node = row.kind === "suggestion" || row.kind === "mark" ? this.renderSuggestionRow(row, true)
     : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live);
-   if (row.kind === "entry" && row.entry.kind === "ask") captureAsk(row.entry.id, old, node);
+   if (row.kind === "entry" && row.entry.kind === "ask") {
+    captureAsk(row.entry.id, old, node);
+    if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
+   }
    node.dataset.id = row.id; node.dataset.signature = signature;
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key
    // (#835 review): a message, a suggestion, its mark keep their key whatever loads above them; a
@@ -3450,8 +3471,13 @@ async switchMode(choice: PageChoice) {
    const old = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
    if (old?.dataset.signature === signature) nodes.push(old);
    else {
+    const prev = oldAskRow(pending.id, old);
+    const capturedFocus = prev ? captureAskCardFocus(prev) : null;
+    const state = this.formStates.get(pending.id);
+    const skipControlRestore = state?.focusOther === "chat" || state?.focusOption?.surface === "chat";
     const node = this.renderQuestion({ kind:"ask", id:pending.id, ts_ms:0, questions:pending.questions, form:pending.form }, pending);
     captureAsk(pending.id, old, node);
+    if (capturedFocus) askRestores.push({ askID: pending.id, node, captured: capturedFocus, skipControlRestore });
     node.dataset.id = id; node.dataset.signature = signature; node.dataset.anchor = "stable";
     nodes.push(node);
    }
@@ -3477,6 +3503,18 @@ async switchMode(choice: PageChoice) {
   const fromSkeleton = [...this.transcript.children].some(n => n.classList.contains("sk-region"));
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
+  for (const restore of askRestores) {
+   if (restoreAskCardFocus(restore.node, restore.captured, {
+    askID: restore.askID,
+    surface: "chat",
+    sending: this.answering,
+    hasProblem: this.answerProblem?.askID === restore.askID,
+    pending: this.askPendingFocus,
+    skipControlRestore: restore.skipControlRestore,
+   })) {
+    this.askPendingFocus = null;
+   }
+  }
   if (fromSkeleton && motionMode() !== "still") {
    this.transcript.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
   }
@@ -3504,7 +3542,7 @@ async switchMode(choice: PageChoice) {
   // unchanged poll would redraw the card and take the focus from a field being typed in. The
   // session keys the card with the question (#572): a new session's same question and payload
   // gets a card of its own, never the old one's field and handlers on state the reset dropped.
-  return [this.chat?.session_id, id, this.chat?.pending_ask, this.answering, this.answerProblem, this.localAnswers.get(id), this.answersRefused, this.formStates.get(id)?.version ?? 0, this.localFormAnswers.get(id), this.localDismissed.has(id), this.view?.askForm];
+  return [this.chat?.session_id, id, this.chat?.pending_ask, this.answering, this.answerProblem, this.legacyRetrying?.askID === id ? this.legacyRetrying : null, this.localAnswers.get(id), this.answersRefused, this.formStates.get(id)?.version ?? 0, this.localFormAnswers.get(id), this.localDismissed.has(id), this.view?.askForm];
  }
  /** Whether the chat represents a live session (not paused, failed, or definitively stopped). */
  private chatLive(): boolean {
@@ -4314,16 +4352,19 @@ async switchMode(choice: PageChoice) {
   card.dataset.state = answer ? "answered" : active ? "open" : "unanswered";
   const row = el("div", showLink ? "chat-message chat-question-row" : "chat-question-row");
   row.append(card);
+  const surface: "chat" | "sheet" = showLink ? "chat" : "sheet";
   if (showLink) {
    const open = button("Open question", () => this.openQuestion(entry.id));
-   open.className = "chat-question-open button-plain button-compact"; row.append(open);
+   open.className = "chat-question-open button-plain button-compact";
+   open.setAttribute("data-ask-focus", "open");
+   row.append(open);
   }
   // A guest answers as the owner does unless the host keeps answers for the owner (ChatAskCard,
   // ChatView.swift:1738-1870).
   const viewer = this.viewer();
   const waiting = waitingForOwner(viewer, this.answersRefused);
   const form = entry.form ?? (pending?.id === entry.id ? pending.form : null) ?? null;
-  if (form || entry.form_answer) { this.renderFormQuestion(card, entry, form, status ? undefined : pending, viewer, waiting, showLink ? "chat" : "sheet", status); return row; }
+  if (form || entry.form_answer) { this.renderFormQuestion(card, entry, form, status ? undefined : pending, viewer, waiting, surface, status); return row; }
   card.append(el("p", "chat-question-title", questions.map(question => question.question).join("\n")));
   if (answer) {
    const chosen = el("p", "chat-question-answer", "✓ " + chooser(viewer, waiting));
@@ -4337,17 +4378,25 @@ async switchMode(choice: PageChoice) {
   const terminalOnly = !!problem && problem.offersTerminal && !problem.retryable;
   const answerable = canAnswer(active, waiting);
   const canSelect = answerable && !terminalOnly;
+  const retrying = this.answering && this.legacyRetrying?.askID === entry.id ? this.legacyRetrying : null;
+  const retryOption = waiting === null && canSelect
+   ? (retrying && question?.options.includes(retrying.option) ? retrying.option
+    : problem?.retryable && problem.retryOption !== undefined && question?.options.includes(problem.retryOption) ? problem.retryOption
+    : null)
+   : null;
   question?.options.forEach((option, index) => {
    let choice: HTMLElement;
    if (canSelect) {
-    const b = button("", () => { void this.answer(active.id, option); });
+    const b = button("", () => { void this.answer(active.id, option, surface, `legacy-option:${index}`); });
     b.disabled = this.answering;
+    b.setAttribute("data-ask-focus", `legacy-option:${index}`);
     choice = b;
    } else {
     choice = el("div");
    }
    choice.append(el("span", "", option));
-   choice.className = `chat-question-option${canSelect ? index === (question.recommended ?? 0) ? " primary" : "" : " readonly"}`;
+   const primary = canSelect && retryOption === null && index === (question.recommended ?? 0);
+   choice.className = `chat-question-option${canSelect ? primary ? " primary" : "" : " readonly"}`;
    options.append(choice);
   });
   card.append(options);
@@ -4365,11 +4414,11 @@ async switchMode(choice: PageChoice) {
     const note = el("p", "chat-question-problem", problem.message); note.setAttribute("role", "status");
     card.append(note);
    }
-   const retryOption = canSelect && problem?.retryable && problem.retryOption !== undefined && question?.options.includes(problem.retryOption) ? problem.retryOption : null;
-   const offerTerminal = problem ? problem.offersTerminal : !answerable;
+   const offerTerminal = retrying ? retrying.offersTerminal : problem ? problem.offersTerminal : !answerable;
    const makeRetry = (option: string) => {
-    const retry = button(this.answering ? "Sending…" : "Retry", () => { void this.answer(active.id, option); });
+    const retry = button(this.answering ? "Sending…" : "Retry", () => { void this.answer(active.id, option, surface, "retry", { offersTerminal: offerTerminal }); });
     retry.className = "chat-question-retry";
+    retry.setAttribute("data-ask-focus", "retry");
     retry.disabled = this.answering;
     if (this.answering) { retry.setAttribute("aria-busy", "true"); retry.prepend(spinner()); }
     return retry;
@@ -4377,6 +4426,7 @@ async switchMode(choice: PageChoice) {
    const makeTerminal = () => {
     const terminal = button("Answer in Terminal", () => { void this.chooseMode("terminal"); });
     terminal.className = "chat-question-terminal";
+    terminal.setAttribute("data-ask-focus", "terminal");
     return terminal;
    };
    if (retryOption !== null && offerTerminal) {
@@ -4392,8 +4442,11 @@ async switchMode(choice: PageChoice) {
   // ChatAskCard.dismissButton (herdrup #781): its own line under the options, 8 above; herdr's
   // dismissable alone decides, a guest waiting for the owner included (herdrup #787).
   if (active.dismissable === true) {
-   const dismiss = button("Dismiss", () => { void this.dismissAsk(active.id); });
-   dismiss.className = "chat-question-dismiss button-plain"; dismiss.disabled = this.answering; card.append(dismiss);
+   const dismiss = button("Dismiss", () => { void this.dismissAsk(active.id, surface); });
+   dismiss.className = "chat-question-dismiss button-plain";
+   dismiss.setAttribute("data-ask-focus", "dismiss");
+   dismiss.disabled = this.answering;
+   card.append(dismiss);
   }
   return row;
  }
@@ -4429,11 +4482,11 @@ async switchMode(choice: PageChoice) {
    sending: this.answering,
    problem,
    surface,
-   changed: () => this.drawChat(false),
-   submit: values => { void this.answerForm(entry.id, values, () => draftAnswers(form, state.draft)); },
+   changed: () => { if (this.askPendingFocus?.askID === entry.id) this.askPendingFocus = null; this.drawChat(false); },
+   submit: values => { void this.answerForm(entry.id, values, () => draftAnswers(form, state.draft), surface); },
    terminal: () => { void this.chooseMode("terminal"); },
    // AskFormStepper.dismissLink (herdrup #781): herdr's dismissable, where this viewer answers.
-   dismiss: active.dismissable === true ? () => { void this.dismissAsk(entry.id); } : null,
+   dismiss: active.dismissable === true ? () => { void this.dismissAsk(entry.id, surface); } : null,
   }));
  }
  openQuestion(id: string) {
@@ -4460,6 +4513,8 @@ async switchMode(choice: PageChoice) {
    const state = this.formStates.get(id);
    const prevCard = content.querySelector<HTMLElement>(".ask-form");
    const prevHeight = state?.stepDir && prevCard ? prevCard.getBoundingClientRect().height : null;
+   const capturedFocus = content.childElementCount > 0 ? captureAskCardFocus(content) : null;
+   const explicitFormFocus = state?.focusOther === "sheet" || state?.focusOption?.surface === "sheet";
    content.replaceChildren();
    if (!entry || session !== this.chat?.session_id) { content.append(el("p", "", "This question is no longer available.")); return; }
    const rendered = this.renderQuestion(entry, pending, false);
@@ -4472,12 +4527,27 @@ async switchMode(choice: PageChoice) {
    }
    if (prompt?.text) {
     const context = el("details", "chat-question-context"); context.open = expanded;
-    context.append(el("summary", "", "Show context"), markdown(prompt.text)); content.append(context);
+    const summary = el("summary", "", "Show context");
+    summary.setAttribute("data-ask-focus", "context-summary");
+    context.append(summary, markdown(prompt.text)); content.append(context);
+   }
+   if (capturedFocus) {
+    if (restoreAskCardFocus(content, capturedFocus, {
+     askID: id,
+     surface: "sheet",
+     sending: this.answering,
+     hasProblem: this.answerProblem?.askID === id,
+     pending: this.askPendingFocus,
+     skipControlRestore: explicitFormFocus,
+    })) {
+     this.askPendingFocus = null;
+    }
    }
   };
   this.refreshQuestion = refresh;
   dialog.addEventListener("close", () => {
    dialog.remove();
+   if (this.askPendingFocus?.surface === "sheet") this.askPendingFocus = null;
    if (this.questionSheet === dialog) { this.questionSheet = null; this.refreshQuestion = null; }
   }, { once:true });
   refresh(); dialog.showModal();
@@ -4841,11 +4911,13 @@ async switchMode(choice: PageChoice) {
   return reply.delivery === "sent" ? { delivery: "submitted", note: sendNote(reply.mode) ?? "" }
    : { delivery: "unconfirmed", note: reply.problem || "Couldn't confirm delivery. Check the topic before sending again." };
  }
- async answer(askID: string, option: string) {
+ async answer(askID: string, option: string, surface: "chat" | "sheet", trigger: string, retrying?: { offersTerminal: boolean }) {
   if (this.answering || this.localAnswers.has(askID)) return;
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
+  this.askPendingFocus = { askID, surface, kind: "submit", trigger };
+  this.legacyRetrying = retrying ? { askID, option, offersTerminal: retrying.offersTerminal } : null;
   this.drawChat(false);
   try {
    const result = await Desk.chatAnswer(this.token, askID, option);
@@ -4877,7 +4949,9 @@ async switchMode(choice: PageChoice) {
    if (current()) this.answerProblem = { askID, message: "Couldn't reach the agent. Try again.", offersTerminal: false, retryable: true, retryOption: option };
   } finally {
    this.answering = false;
+   this.legacyRetrying = null;
    if (current()) this.drawChat(false);
+   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
    // The answer shows in the transcript now, not at the next poll (ChatModel.answer, ChatView.swift:174).
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
@@ -4885,11 +4959,12 @@ async switchMode(choice: PageChoice) {
  /** Submit an HTML-form ask's answers (agent.answer_form; `values` lists only the fields that
   *  differ from the agent's recommendation). `sentAnswers` words the draft, shown while herdr
   *  sent the answers but hasn't confirmed them (sent_unconfirmed). */
- async answerForm(askID: string, values: Record<string, FieldValue>, sentAnswers: () => AskFormAnswer[]) {
+ async answerForm(askID: string, values: Record<string, FieldValue>, sentAnswers: () => AskFormAnswer[], surface: "chat" | "sheet") {
   if (this.answering || this.localFormAnswers.has(askID)) return;
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
+  this.askPendingFocus = { askID, surface, kind: "submit", trigger: "submit" };
   this.drawChat(false);
   try {
    const result = await Desk.chatAnswerForm(this.token, askID, values);
@@ -4930,17 +5005,19 @@ async switchMode(choice: PageChoice) {
   } finally {
    this.answering = false;
    if (current()) this.drawChat(false);
+   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
  }
  /** Dismiss: close the pending ask as cancelled (agent.dismiss_ask, Esc in omp's dialog;
   *  ChatModel.dismissAsk, herdrup #781). An ask already gone (answered elsewhere, or replaced)
   *  refreshes quietly; any other refusal shows on the card like an answer's. */
- async dismissAsk(askID: string) {
+ async dismissAsk(askID: string, surface: "chat" | "sheet") {
   if (this.answering || this.localDismissed.has(askID)) return;
   const epoch = this.chatEpoch, session = this.chat?.session_id;
   const current = () => !this.disposed && epoch === this.chatEpoch && session === this.chat?.session_id;
   this.answering = true; this.answerProblem = null;
+  this.askPendingFocus = { askID, surface, kind: "dismiss", trigger: "dismiss" };
   this.drawChat(false);
   try {
    const result = await Desk.chatDismissAsk(this.token, askID);
@@ -4960,6 +5037,7 @@ async switchMode(choice: PageChoice) {
   } finally {
    this.answering = false;
    if (current()) this.drawChat(false);
+   if (this.askPendingFocus?.askID === askID) this.askPendingFocus = null;
    if (current() && this.mode === "chat") void this.refreshChat(this.generation);
   }
  }
