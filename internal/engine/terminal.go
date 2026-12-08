@@ -25,6 +25,7 @@ var (
 	paneInputReopenDelay = defaultPaneInputReopenDelay
 	paneInputReopenMax   = defaultPaneInputReopenMax
 	errInputAckTimeout   = errors.New("input delivery unconfirmed: timed out waiting for acknowledgement")
+	errInputStreamClosed = errors.New("input delivery unconfirmed: input stream closed")
 )
 
 func (c *Client) PaneSendText(ctx context.Context, pane, text string) error {
@@ -457,7 +458,7 @@ func (s *paneInputSession) write(ctx context.Context, part string) (attempted bo
 		Text string `json:"text"`
 		Ack  bool   `json:"ack"`
 	}{seq, part, true})
-	stop := context.AfterFunc(ctx, func() { s.close() })
+	stop := context.AfterFunc(ctx, func() { _ = s.close() })
 	err = s.stream.WriteLine(frame)
 	stop()
 	return true, err
@@ -557,11 +558,17 @@ func (s *paneInputSession) fail(err error) {
 	}
 }
 
-func (s *paneInputSession) close() {
+func (s *paneInputSession) close() error {
 	s.mu.Lock()
+	var unconfirmed error
+	if s.failErr != nil {
+		unconfirmed = s.failErr
+	} else if s.lastAcked < s.lastSent {
+		unconfirmed = errInputStreamClosed
+	}
 	if s.closed {
 		s.mu.Unlock()
-		return
+		return unconfirmed
 	}
 	s.closed = true
 	if s.timer != nil {
@@ -572,6 +579,7 @@ func (s *paneInputSession) close() {
 	s.wakeFlusherLocked()
 	s.mu.Unlock()
 	_ = s.stream.Close()
+	return unconfirmed
 }
 
 func (s *paneInputSession) flush(ctx context.Context) error {
@@ -588,7 +596,7 @@ func (s *paneInputSession) flush(ctx context.Context) error {
 		}
 		if s.closed {
 			s.mu.Unlock()
-			return errors.New("input delivery unconfirmed: input stream closed")
+			return errInputStreamClosed
 		}
 		ch := s.flushWaiter
 		if ch == nil {
@@ -627,19 +635,37 @@ func (p *PaneInput) Flush(ctx context.Context) error {
 	return s.flush(ctx)
 }
 
-func (p *PaneInput) Close() {
+// CloseUnconfirmed permanently ends the PaneInput and returns any latched or
+// in-flight unacknowledged write error (including un-ACKed pipelined frames
+// still outstanding at close time). Keeps s attached across s.close() so a
+// concurrent Flush never observes session == nil && brokenErr == nil.
+func (p *PaneInput) CloseUnconfirmed() error {
 	p.stateMu.Lock()
 	p.closed = true
 	p.stopReopenTimerLocked()
 	s := p.session
-	p.session = nil
 	p.stateMu.Unlock()
 	if p.lifeCancel != nil {
 		p.lifeCancel()
 	}
+	var sessErr error
 	if s != nil {
-		s.close()
+		sessErr = s.close()
 	}
+	p.stateMu.Lock()
+	if p.brokenErr == nil && sessErr != nil {
+		p.brokenErr = sessErr
+	}
+	if p.session == s {
+		p.session = nil
+	}
+	err := p.brokenErr
+	p.stateMu.Unlock()
+	return err
+}
+
+func (p *PaneInput) Close() {
+	_ = p.CloseUnconfirmed()
 }
 
 func (p *PaneInput) Send(ctx context.Context, text string) error {
@@ -727,6 +753,11 @@ func (p *PaneInput) Send(ctx context.Context, text string) error {
 			return errors.New("terminal input stream unavailable")
 		}
 		if err := p.c.PaneSendText(callCtx, p.pane, part); err != nil {
+			p.stateMu.Lock()
+			if p.closed && p.brokenErr == nil {
+				p.brokenErr = err
+			}
+			p.stateMu.Unlock()
 			return err
 		}
 	}

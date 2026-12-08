@@ -106,10 +106,11 @@ type interaction struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	client         *engine.Client
-	mu             sync.Mutex
-	stream         *engine.PaneStream
-	input          *engine.PaneInput
-	terminalOpen   *terminalOpening
+	mu                  sync.Mutex
+	stream              *engine.PaneStream
+	input               *engine.PaneInput
+	unconfirmedInputErr error
+	terminalOpen        *terminalOpening
 	terminalCancel context.CancelFunc
 	terminalID     string
 	terminalCtx    context.Context
@@ -549,6 +550,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	v.terminalOpen = nil
 	v.stream = stream
 	v.terminalCtx = ctx
+	v.unconfirmedInputErr = nil
 	// Start draining pane.stream immediately before opening pane.input.stream,
 	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
 	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
@@ -571,9 +573,10 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	if err != nil {
 		return
 	}
+	var unconfirmed error
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	if v.terminalID != streamID {
+		v.mu.Unlock()
 		return
 	}
 	if v.terminalCancel != nil {
@@ -587,23 +590,38 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	v.stream = nil
 	v.terminalID, v.terminalCtx = "", nil
 	if v.input != nil {
-		v.input.Close()
+		unconfirmed = v.input.CloseUnconfirmed()
+		if unconfirmed != nil && v.unconfirmedInputErr == nil {
+			v.unconfirmedInputErr = unconfirmed
+		}
 		v.input = nil
+	}
+	v.mu.Unlock()
+	if unconfirmed != nil {
+		emitTerminalEvent(TerminalEvent{
+			Token:      token,
+			StreamID:   streamID,
+			InputError: unconfirmed.Error(),
+		})
 	}
 }
 
 // withFencedPaneWrite flushes any active pipelined pane.input.stream writes
-// before invoking an out-of-stream pane write (agent.prompt or streamless
-// pane.send_text). If the flush fails, write is not called and the flush error
-// is returned directly.
+// (and respects any unconfirmed write error latched when the previous stream
+// closed before a healthy replacement stream started) before invoking an
+// out-of-stream pane write (agent.prompt or streamless pane.send_text). If the
+// flush fails, write is not called and the flush error is returned directly.
 func (v *interaction) withFencedPaneWrite(ctx context.Context, write func() error) error {
 	v.mu.Lock()
 	input := v.input
+	unconfirmed := v.unconfirmedInputErr
 	v.mu.Unlock()
 	if input != nil {
 		if err := input.Flush(ctx); err != nil {
 			return err
 		}
+	} else if unconfirmed != nil {
+		return unconfirmed
 	}
 	return write()
 }
