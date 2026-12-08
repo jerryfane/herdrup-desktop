@@ -216,7 +216,7 @@ beforeEach(() => {
  answers = {};
 });
 
-async function mountChatWithReviews(reviews: TranscriptReview[], reviewTranscriptHandler: (...args: unknown[]) => unknown, guest = false) {
+async function mountChatWithReviews(reviews: TranscriptReview[], reviewTranscriptHandler: (...args: unknown[]) => unknown, guest = false, ownerScope?: string) {
  answers = {
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({
    token, paneID: "p1", name: "herdr-app", harness: "omp",
@@ -233,6 +233,8 @@ async function mountChatWithReviews(reviews: TranscriptReview[], reviewTranscrip
   "Desk.SavedPrompts": () => [],
   "Desk.ComposerAttachments": () => ({ chips: [] }),
   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: false }),
+  // A web owner's link carries its grant scope; a share's connection has none (mygo.ts ownerScope).
+  "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ...(ownerScope === undefined ? {} : { ownerScope }) } }),
  };
  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget);
  await settle();
@@ -306,6 +308,47 @@ test("Gitmoot review card renders pending rows, folds finished rows, and opens r
   expect(sheet!.all().find(n => n.tagName === "header")?.text()).toContain("Gitmoot review · PR #698");
   expect(sheet!.text()).toContain("Looks solid.");
   sheet!.close();
+ } finally {
+  pageMod.closeInteraction();
+ }
+});
+
+// herdrup #1154 review P1: the browser Desk marks an owner link's view as a guest's. An owner link
+// under either scope opens a review's conversation; a share's rows stay read-only.
+test("an owner link's review rows open the review; a share's do not", async () => {
+ const reviews: TranscriptReview[] = [{
+  run_id: "local-review-herdr-723-1", repo: "jerryfane/herdr", pull_request: 723,
+  reviewer: "herdr-astra-review", status: "running", location: "remote",
+  requested_ms: Date.now() - 65_000, has_transcript: true,
+ }];
+ const read = (_token: unknown, runID: unknown) => JSON.stringify({
+  after: "r1", session_id: runID, entries: [{ kind: "reply", id: "r1", ts_ms: 2000, text: "Reading the diff.", final: true }],
+ });
+ const rowOf = (root: FakeElement) => root.all().find(n => n.classList.contains("chat-review-row"));
+ for (const scope of ["chat", "terminal"]) {
+  const { root } = await mountChatWithReviews(reviews, read, true, scope);
+  try {
+   const row = rowOf(root);
+   expect(row?.tagName).toBe("button");
+   row!.click();
+   await settle();
+   expect(calls.filter(c => c.method === "Desk.ReviewTranscript").map(c => c.args[1])).toEqual(["local-review-herdr-723-1"]);
+   const sheet = doc.body.all().find(n => n.tagName === "dialog" && n.classList.contains("review-sheet"));
+   expect(sheet?.text()).toContain("Reading the diff.");
+   sheet!.close();
+  } finally {
+   pageMod.closeInteraction();
+   calls = [];
+  }
+ }
+ const { root } = await mountChatWithReviews(reviews, read, true);
+ try {
+  const row = rowOf(root);
+  expect(row).not.toBeUndefined();
+  expect(row!.tagName).not.toBe("button");
+  row!.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.ReviewTranscript")).toHaveLength(0);
  } finally {
   pageMod.closeInteraction();
  }
