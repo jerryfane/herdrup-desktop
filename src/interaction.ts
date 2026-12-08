@@ -561,7 +561,6 @@ class Detail {
  } | {
   kind: "prompt" | "enter";
   generation: number;
-  cancelled: boolean;
   grant: () => void;
   abort: (reason: string | null) => void;
   done: Promise<void>;
@@ -799,20 +798,23 @@ class Detail {
   if (reset.after === held.after || this.chat?.after === held.after) return false;
   return !this.hasPendingRecovery();
  }
+ /** Shared transcript-validity check for a pane send whose Press Enter action has not been
+  *  invalidated by matching, rollover/detach, recovery baseline expiry, or outbox eviction. */
+ private isEnterRecordStillPending(send: PaneSendRecord): boolean {
+  return send.tracking === "outbox" && !send.recoveryInvalidated && this.outgoing.some(o => o.id === send.id);
+ }
  /** Whether `send` is still the active, outbox-tracked, unmatched pane send that owns Press Enter. */
  private isActiveEnterTarget(send: PaneSendRecord): boolean {
-  if (send.tracking !== "outbox" || send.enterState !== "none" || send.recoveryInvalidated) return false;
+  if (!this.isEnterRecordStillPending(send) || send.enterState !== "none") return false;
   if (this.statusSend !== send) return false;
-  if (this.latestPaneSend !== null && this.latestPaneSend !== send) return false;
-  return this.outgoing.some(o => o.id === send.id);
+  return this.latestPaneSend === null || this.latestPaneSend === send;
  }
  /** Whether an already-accepted/queued Press Enter is still valid to dispatch when its FIFO turn
   *  arrives. Unlike `isActiveEnterTarget`, a later prompt replacing `latestPaneSend` or clearing
   *  `statusSend` preserves the earlier queued Enter in strict FIFO order; only actual transcript
   *  invalidation (match, rollover/detach, or recovery baseline expiry) cancels it. */
  private canDispatchQueuedEnter(send: PaneSendRecord): boolean {
-  if (send.tracking !== "outbox" || send.enterState !== "queued" || send.recoveryInvalidated) return false;
-  return this.outgoing.some(o => o.id === send.id);
+  return this.isEnterRecordStillPending(send) && send.enterState === "queued";
  }
  /** Writes an explicit non-send footer status caption (Notice=N3), clearing any active send
   *  receipt without disturbing transient `connectionStatus` or `chatError`. */
@@ -1100,7 +1102,6 @@ class Detail {
   const turn = Promise.withResolvers<{ ok: true } | { ok: false; reason: string | null }>();
   const done = Promise.withResolvers<void>();
   let released = false;
-  let granted = false;
   const release = () => {
    if (released) return;
    released = true;
@@ -1109,20 +1110,15 @@ class Detail {
   const item = {
    kind,
    generation,
-   cancelled: false,
-   grant: () => {
-    granted = true;
-    turn.resolve({ ok: true });
-   },
+   grant: () => turn.resolve({ ok: true }),
    abort: (reason: string | null) => turn.resolve({ ok: false, reason }),
    done: done.promise,
    release,
   };
   const cancel = () => {
-   if (item.cancelled || granted) return;
-   item.cancelled = true;
    const idx = this.paneMutationQueue.indexOf(item);
-   if (idx !== -1) this.paneMutationQueue.splice(idx, 1);
+   if (idx === -1) return;
+   this.paneMutationQueue.splice(idx, 1);
    item.abort(null);
    release();
    if (!this.disposed) this.schedulePaneDrain();
@@ -1266,7 +1262,7 @@ class Detail {
      continue;
     }
     this.paneMutationQueue.shift();
-    if (head.cancelled || head.generation !== this.generation) {
+    if (head.generation !== this.generation) {
      head.abort(null);
      head.release();
      continue;
