@@ -10,10 +10,19 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
-import type { AgentTarget } from "../src/mygo";
+import type { AgentTarget, BoardUpdate } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
 import { bytes } from "../src/interactionModel";
+import { composerDrafts } from "../src/composerDraft";
+import { createGuestDesk } from "../src/web/desk";
+import { events as webEvents } from "../src/web/events";
+import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
+import { generateIdentity, MemoryIdentityStore } from "../src/webguest/identity";
+import { toB64url } from "../src/webguest/b64url";
+import type { EnvelopeMachine } from "../src/webguest/approve";
+import type { StatementSource } from "../src/webguest/accountStatement";
+import { startRelay, type HostSession } from "./webguestResponder";
 
 mock.module("../src/chatMarkdown", () => ({
  ...chatMarkdown,
@@ -187,12 +196,10 @@ function sendKeys(term: MountedTerm, text: string) {
  for (const cb of term.onData) cb(text);
 }
 
-test("terminal input coalesces buffered keystrokes while IPC is in flight and is never blocked by slow ChatPrompt", async () => {
+test("terminal input coalesces buffered keystrokes while IPC is in flight, bypasses topic sends, and resumes immediately when ChatPrompt/Press Enter settles", async () => {
  stored.set("chat.defaultMode", "terminal");
- let resolvePrompt!: (v: string) => void;
  const inputResolvers: (() => void)[] = [];
  answers = baseAnswers({
-  "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
   "Desk.TerminalInput": () => new Promise<void>(r => { inputResolvers.push(r); }),
  });
  await page.selectInteraction(target);
@@ -200,22 +207,13 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight and is
  expect(mountedTerms).toHaveLength(1);
  const term = mountedTerms[0]!;
 
- // Start a slow ChatPrompt (simulating the 6s server wait) from the composer.
- const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
- composer.value = "slow prompt";
- composer.dispatchEvent(new Event("input"));
- composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
- await settle();
- expect(calls.filter(c => c.method === "Desk.ChatPrompt")).toHaveLength(1);
-
- // While ChatPrompt is still pending, typing "a" must dispatch immediately (0ms wait on ChatPrompt).
+ // 1) While "a" is in flight, type "b", "c", "d" — they must coalesce into ONE single Desk.TerminalInput("bcd").
  sendKeys(term, "a");
  await settle();
  let inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
  expect(inputCalls).toHaveLength(1);
  expect(inputCalls[0]!.args[2]).toBe("a");
 
- // While "a" is in flight, type "b", "c", "d" — they must coalesce into ONE single Desk.TerminalInput("bcd").
  sendKeys(term, "b");
  sendKeys(term, "c");
  sendKeys(term, "d");
@@ -227,9 +225,109 @@ test("terminal input coalesces buffered keystrokes while IPC is in flight and is
  inputCalls = calls.filter(c => c.method === "Desk.TerminalInput");
  expect(inputCalls).toHaveLength(2);
  expect(inputCalls[1]!.args[2]).toBe("bcd");
-
  inputResolvers.shift()!();
- resolvePrompt(JSON.stringify({ delivery: "submitted" }));
+ await settle();
+
+ // 2) Topic sends write no terminal and must NEVER block terminal typing while Desk.TopicsSend is in flight.
+ page.closeInteraction();
+ calls = [];
+ mountedTerms = [];
+ stored.clear();
+ stored.set("chat.ompOpensIn", "topics");
+ let resolveTopicSend!: (v: unknown) => void;
+ const topic = { topicID: "t1", title: "Release", createdMs: Date.now() - 60_000 };
+ answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [topic] }),
+  "Desk.TopicsAvailable": () => true,
+  "Desk.TopicTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
+  "Desk.TopicsSend": () => new Promise(r => { resolveTopicSend = r; }),
+ });
+ await page.selectInteraction(target);
+ await settle();
+ // Open Terminal once so the terminal stream is ready, then open the topic and start a slow topic send.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+ await settle();
+ expect(mountedTerms).toHaveLength(1);
+ const topicTerm = mountedTerms[0]!;
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+ await settle();
+ doc.body.all().find(n => n.tagName === "button" && n.text().includes("Release"))!.click();
+ await settle();
+ const topicComposer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ topicComposer.value = "slow topic message";
+ topicComposer.dispatchEvent(new Event("input"));
+ topicComposer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TopicsSend")).toHaveLength(1);
+
+ sendKeys(topicTerm, "z");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["z"]);
+ resolveTopicSend({ mode: "", delivery: "sent" });
+ await settle();
+
+ // 3) Post-response work after ChatPrompt / Press Enter settles must NEVER hold the ordering slot.
+ page.closeInteraction();
+ calls = [];
+ mountedTerms = [];
+ stored.clear();
+ stored.set("chat.ompOpensIn", "chat");
+ let resolvePrompt!: (v: string) => void;
+ let resolveEnter!: () => void;
+ let holdTranscript = false;
+ const transcriptResolvers: ((v: string) => void)[] = [];
+ answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: true, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.State": () => ({ phase: "connected", guest: { access: { endpoint: { hostID: "h1" }, guestID: "" }, features: { gram: false }, ownerScope: "terminal" } }),
+  "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+  "Desk.ChatTranscript": () => holdTranscript
+   ? new Promise<string>(r => { transcriptResolvers.push(r); })
+   : JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
+  "Desk.ChatPrompt": () => new Promise<string>(r => { resolvePrompt = r; }),
+  "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => text === "\r"
+   ? new Promise<void>(r => { resolveEnter = r; })
+   : undefined,
+ });
+ await page.selectInteraction(target);
+ await settle();
+ // Open Terminal so xterm stream is ready, then switch back to Chat.
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+ await settle();
+ const chatTerm = mountedTerms[0]!;
+ doc.body.all().find(n => n.tagName === "button" && n.textContent === "Chat")!.click();
+ await settle();
+
+ holdTranscript = true;
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+ composer.value = "needs enter";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ // Queue terminal typing behind the in-flight ChatPrompt.
+ sendKeys(chatTerm, "k");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput")).toHaveLength(0);
+
+ // Resolving ChatPrompt triggers post-response refreshChat (which is held on Desk.ChatTranscript),
+ // yet queued terminal key "k" MUST dispatch immediately without waiting on refreshChat!
+ resolvePrompt(JSON.stringify({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true }));
+ await settle();
+ expect(transcriptResolvers.length).toBeGreaterThanOrEqual(1);
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k"]);
+
+ // Now click Press Enter, queue terminal key "m" behind it, and release Enter while refreshChat stays held:
+ const pressBtn = doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action")!;
+ expect(pressBtn).toBeDefined();
+ pressBtn.click();
+ await settle();
+ sendKeys(chatTerm, "m");
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k", "\r"]);
+
+ resolveEnter();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["k", "\r", "m"]);
+ while (transcriptResolvers.length) transcriptResolvers.shift()!(JSON.stringify({ after: "a1", session_id: "s1", entries: [] }));
  await settle();
 });
 
@@ -1216,4 +1314,253 @@ test("review993 F3: typing and paste coalesce into one ready IPC batch while pre
  expect(inputResolvers).toHaveLength(1);
  inputResolvers.shift()!();
  await settle();
+});
+
+// P1 regression (herdr-app msg 634089 / herdrup#1154 review 18ef1dcb2db2de16-1):
+// A composer prompt submitted while a multi-chunk 12 KiB terminal paste is in flight must wait
+// until ALL paste chunks settle before writing to the same pane, and any follow-up keystroke
+// typed after submitting the prompt must stay strictly behind that prompt.
+test("P1: 12 KiB terminal paste completes all chunks before composer prompt and follow-up typing on loopback owner host", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const received: string[] = [];
+ const firstChunkArrived = Promise.withResolvers<void>();
+ const holdFirstChunk = Promise.withResolvers<void>();
+ const allDone = Promise.withResolvers<void>();
+ const agents = [{ pane_id: "p1", terminal_id: "t1", name: "herdr-app", agent: "claude" }];
+ type Req = { id: string; method: string; params?: Record<string, unknown> };
+ const reply = (session: HostSession, req: Req, body: object) => session.write(JSON.stringify({ id: req.id, ...body }) + "\n");
+
+ const relay = startRelay({
+  async serve(_conn, handshake) {
+   const h = await handshake();
+   const session = h.reply({
+    ok: true, mode: "owner", grant_id: "g1", scope: "terminal",
+    expires_unix: 1_800_000_000, account: { deadline_unix: Math.floor(Date.now() / 1000) + 660 },
+    features: { owner: 2, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Req;
+    void (async () => {
+     if (req.method === "ping") {
+      reply(session, req, { result: { type: "pong", capabilities: {} } });
+     } else if (req.method === "pane.stream") {
+      reply(session, req, { result: { type: "stream_started" } });
+     } else if (req.method === "agent.list") {
+      reply(session, req, { result: { type: "agent_list", agents } });
+     } else if (req.method === "pane.set_pty_size") {
+      reply(session, req, { result: { type: "ok" } });
+     } else if (req.method === "agent.transcript") {
+      reply(session, req, { result: { type: "agent_transcript", after: "a1", session_id: "s1", entries: [] } });
+     } else if (req.method === "pane.send_text") {
+      const text = String(req.params?.text ?? "");
+      const label = /^A+$/.test(text) ? `paste:${text.length}` : `input:${text}`;
+      received.push(label);
+      if (label === "paste:8192") {
+       firstChunkArrived.resolve();
+       await holdFirstChunk.promise;
+      }
+      reply(session, req, { result: { type: "ok" } });
+      if (received.length >= 4) allDone.resolve();
+     } else if (req.method === "agent.prompt") {
+      received.push(`prompt:${String(req.params?.text ?? "")}`);
+      reply(session, req, { result: { type: "agent_prompted", delivery: "submitted" } });
+      if (received.length >= 4) allDone.resolve();
+     } else {
+      reply(session, req, { error: { code: "unknown_method", message: req.method } });
+     }
+    })();
+   }
+  },
+ });
+
+ const identities = new MemoryIdentityStore();
+ await identities.add(await generateIdentity());
+ const desk = createGuestDesk({ identities, grants: new MemoryGrantStore(), owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const statements: StatementSource = { get: async () => ({ jws: "jws", expMs: Date.now() + 600_000 }), drop() {} };
+ const machine: EnvelopeMachine = {
+  hostItemID: "H1", label: "dev", relay: relay.url, hostID: relay.hostID,
+  nodePub: toB64url(relay.hostPublic), grantID: "g1", scope: "terminal", expiresUnix: 1_800_000_000,
+ };
+ const listed = Promise.withResolvers<BoardUpdate>();
+ const offBoard = webEvents.boardChanged.on(b => { if (b?.machineID === `owner:${relay.hostID}`) { offBoard(); listed.resolve(b); } });
+ const session = new AbortController();
+ try {
+  await desk.connectOwner(machine, statements, "dev", session.signal);
+  await listed.promise;
+
+  answers = baseAnswers({
+   "Desk.State": () => desk.state(),
+   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
+   "Desk.OpenAgentView": (t: unknown, tok: unknown) => desk.openAgentView(t as AgentTarget, String(tok)),
+   "Desk.CloseAgentView": (tok: unknown) => desk.closeAgentView(String(tok)),
+   "Desk.StartTerminal": (tok: unknown, sid: unknown) => desk.startTerminal(String(tok), String(sid)),
+   "Desk.StopTerminal": (tok: unknown, sid: unknown) => desk.stopTerminal(String(tok), String(sid)),
+   "Desk.TerminalSize": (tok: unknown, sid: unknown, c: unknown, r: unknown) => desk.terminalSize(String(tok), String(sid), Number(c), Number(r)),
+   "Desk.TerminalInput": (tok: unknown, sid: unknown, text: unknown) => desk.terminalInput(String(tok), String(sid), String(text)),
+   "Desk.ChatPrompt": (tok: unknown, text: unknown) => desk.chatPrompt(String(tok), String(text)),
+   "Desk.ChatTranscript": () => JSON.stringify({ after: "a1", session_id: "s1", entries: [] }),
+  });
+
+  const ownerTarget = { machineID: `owner:${relay.hostID}`, session: "", paneID: "p1" } as unknown as AgentTarget;
+  await page.selectInteraction(ownerTarget);
+  await settle();
+  expect(mountedTerms).toHaveLength(1);
+  const term = mountedTerms[0]!;
+
+  // 1) Paste 12 KiB into the terminal -> chunk 1 (8192) arrives at owner host and its ACK is held.
+  term.textarea.dispatchEvent(pasteEvent("A".repeat(12 * 1024)));
+  await firstChunkArrived.promise;
+  expect(received).toEqual(["paste:8192"]);
+
+  // 2) While chunk 1's ACK is held, submit a composer prompt and then type follow-up key "x".
+  const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+  composer.value = "next prompt";
+  composer.dispatchEvent(new Event("input"));
+  composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+  sendKeys(term, "x");
+  await settle();
+
+  // Neither the prompt nor the follow-up key may jump ahead of chunk 2!
+  expect(received).toEqual(["paste:8192"]);
+
+  // 3) Release chunk 1 ACK -> owner host must observe exact strict user-action order.
+  holdFirstChunk.resolve();
+  await allDone.promise;
+  await settle();
+  expect(received).toEqual(["paste:8192", "paste:4096", "prompt:next prompt", "input:x"]);
+ } finally {
+  holdFirstChunk.resolve();
+  page.closeInteraction();
+  session.abort();
+  relay.stop();
+ }
+});
+
+test("P1: canceling or failing queued pane mutations never stalls subsequent input, and pre-ready reconnect buffers preserve order without deadlocking", async () => {
+ // Case A: DraftSend.gaveUp cancels a queued ChatPrompt behind an in-flight paste without blocking trailing typing.
+ stored.set("chat.defaultMode", "terminal");
+ const inputResolvers: (() => void)[] = [];
+ const inputRejectors: ((err: Error) => void)[] = [];
+ const sentInputs: string[] = [];
+ const sentPrompts: string[] = [];
+ answers = baseAnswers({
+  "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => {
+   sentInputs.push(String(text));
+   return new Promise<void>((res, rej) => { inputResolvers.push(res); inputRejectors.push(rej); });
+  },
+  "Desk.ChatPrompt": (_tok: unknown, text: unknown) => {
+   sentPrompts.push(String(text));
+   return JSON.stringify({ delivery: "submitted" });
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const term = mountedTerms[0]!;
+ const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+
+ sendKeys(term, "paste-1");
+ await settle();
+ expect(sentInputs).toEqual(["paste-1"]);
+
+ composer.value = "canceled prompt";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ sendKeys(term, "after-cancel");
+ await settle();
+
+ // Page hides & restores from bfcache while prompt is still queued -> DraftSend.gaveUp cancels it and restores draft.
+ composerDrafts.pageHidden();
+ composerDrafts.pageRestored();
+ await settle();
+ expect(composer.value).toBe("canceled prompt");
+
+ // Release paste-1 -> canceled prompt must NOT run, and trailing "after-cancel" drains immediately!
+ inputResolvers.shift()!();
+ inputRejectors.shift();
+ await settle();
+ expect(sentPrompts).toEqual([]);
+ expect(sentInputs).toEqual(["paste-1", "after-cancel"]);
+ inputResolvers.shift()!();
+ inputRejectors.shift();
+ await settle();
+
+ // Case B: A failed terminal paste aborts an already-queued ChatPrompt (restoring its draft),
+ // without permanently bricking subsequent typing or a fresh prompt.
+ sendKeys(term, "partial-paste");
+ await settle();
+ composer.value = "must not run on half paste";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(sentPrompts).toEqual([]);
+
+ inputResolvers.shift();
+ inputRejectors.shift()!(new Error("input delivery uncertain; not resent: broken pipe"));
+ await settle();
+ expect(sentPrompts).toEqual([]);
+ expect(composer.value).toBe("must not run on half paste");
+ expect(statusText()).toContain("An earlier key send failed");
+
+ // Subsequent typing and a fresh prompt after checking the terminal both still work!
+ sendKeys(term, "ok");
+ await settle();
+ expect(sentInputs).toEqual(["paste-1", "after-cancel", "partial-paste", "ok"]);
+ inputResolvers.shift()!();
+ inputRejectors.shift();
+ await settle();
+ composer.value = "fresh prompt";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(sentPrompts).toEqual(["fresh prompt"]);
+
+ // Case C: Pre-ready buffered input ahead of a queued ChatPrompt drains first on ready,
+ // and if reconnect StartTerminal fails, clearing the buffer unblocks the queued ChatPrompt cleanly.
+ page.closeInteraction();
+ calls = [];
+ mountedTerms = [];
+ stored.clear();
+ stored.set("chat.defaultMode", "terminal");
+ const startActions: { resolve: () => void; reject: (e: Error) => void }[] = [];
+ const order: string[] = [];
+ answers = baseAnswers({
+  "Desk.StartTerminal": () => new Promise<void>((resolve, reject) => { startActions.push({ resolve, reject }); }),
+  "Desk.TerminalInput": (_tok: unknown, _sid: unknown, text: unknown) => { order.push(`input:${String(text)}`); return undefined; },
+  "Desk.ChatPrompt": (_tok: unknown, text: unknown) => { order.push(`prompt:${String(text)}`); return JSON.stringify({ delivery: "submitted" }); },
+ });
+ const opened = page.selectInteraction(target);
+ await settle();
+ const term2 = mountedTerms[0]!;
+ const composer2 = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+
+ // Buffer "pre" while initial StartTerminal is opening, then submit "after-pre".
+ sendKeys(term2, "pre");
+ composer2.value = "after-pre";
+ composer2.dispatchEvent(new Event("input"));
+ composer2.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(order).toEqual([]);
+
+ startActions.shift()!.resolve();
+ await opened;
+ await settle();
+ expect(order).toEqual(["input:pre", "prompt:after-pre"]);
+
+ // Now trigger Refresh (reconnect opening), buffer "dropped", submit "survives-fail", and fail StartTerminal:
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ sendKeys(term2, "dropped");
+ composer2.value = "survives-fail";
+ composer2.dispatchEvent(new Event("input"));
+ composer2.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ expect(order).toEqual(["input:pre", "prompt:after-pre"]);
+
+ startActions.shift()!.reject(new Error("reconnect refused"));
+ await settle();
+ expect(order).toEqual(["input:pre", "prompt:after-pre", "prompt:survives-fail"]);
 });

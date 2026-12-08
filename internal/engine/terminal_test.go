@@ -430,3 +430,119 @@ func TestTerminalInputSurfacesNegativeAckWithoutReplay(t *testing.T) {
 		t.Fatalf("rejected input was replayed via pane.send_text: %v", fallbackTexts)
 	}
 }
+
+func TestPaneInputFlushWaitsForPipelinedAcksAndSurfacesRejection(t *testing.T) {
+	t.Run("waits_for_all_chunks", func(t *testing.T) {
+		releaseAck := make(chan struct{})
+		twoFramesReceived := make(chan struct{})
+		_, client := start(t, map[string]bool{"pane_input_stream": true}, nil, func(s *fakeherdr.Server) {
+			s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+				b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+				_ = emit(b)
+				var seqs []uint64
+				for i := 0; i < 2; i++ {
+					line, err := read()
+					if err != nil {
+						return
+					}
+					var frame struct {
+						Seq uint64 `json:"seq"`
+					}
+					_ = json.Unmarshal(line, &frame)
+					seqs = append(seqs, frame.Seq)
+				}
+				close(twoFramesReceived)
+				<-releaseAck
+				for _, seq := range seqs {
+					ack, _ := json.Marshal(map[string]any{"seq": seq, "ok": true})
+					_ = emit(ack)
+				}
+			}
+		})
+
+		input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
+		defer input.Close()
+
+		// 12 KiB splits into two 8 KiB + 4 KiB pipelined frames on pane.input.stream.
+		if err := input.Send(context.Background(), strings.Repeat("A", 12*1024)); err != nil {
+			t.Fatalf("Send failed: %v", err)
+		}
+		select {
+		case <-twoFramesReceived:
+		case <-time.After(2 * time.Second):
+			t.Fatal("server did not receive both pipelined paste chunks")
+		}
+
+		flushed := make(chan error, 1)
+		go func() { flushed <- input.Flush(context.Background()) }()
+
+		select {
+		case err := <-flushed:
+			t.Fatalf("Flush returned before pipelined paste chunks were ACKed (err=%v)", err)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		close(releaseAck)
+		select {
+		case err := <-flushed:
+			if err != nil {
+				t.Fatalf("Flush failed after ACKs arrived: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Flush did not return after ACKs arrived")
+		}
+	})
+
+	t.Run("surfaces_negative_ack", func(t *testing.T) {
+		releaseRej := make(chan struct{})
+		frameReceived := make(chan struct{})
+		_, client := start(t, map[string]bool{"pane_input_stream": true}, nil, func(s *fakeherdr.Server) {
+			s.Duplex = func(_ context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+				b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+				_ = emit(b)
+				line, err := read()
+				if err != nil {
+					return
+				}
+				var frame struct {
+					Seq uint64 `json:"seq"`
+				}
+				_ = json.Unmarshal(line, &frame)
+				close(frameReceived)
+				<-releaseRej
+				rej, _ := json.Marshal(map[string]any{
+					"seq":   frame.Seq,
+					"ok":    false,
+					"error": map[string]string{"code": "pane_not_found", "message": "pane gone"},
+				})
+				_ = emit(rej)
+			}
+		})
+
+		input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
+		defer input.Close()
+
+		if err := input.Send(context.Background(), "partial"); err != nil {
+			t.Fatalf("Send failed: %v", err)
+		}
+		<-frameReceived
+
+		flushed := make(chan error, 1)
+		go func() { flushed <- input.Flush(context.Background()) }()
+		select {
+		case err := <-flushed:
+			t.Fatalf("Flush returned before negative ACK arrived (err=%v)", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		close(releaseRej)
+
+		select {
+		case err := <-flushed:
+			if err == nil || !strings.Contains(err.Error(), "pane_not_found") {
+				t.Fatalf("Flush error = %v, want pane_not_found", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Flush did not return after negative ACK")
+		}
+	})
+}

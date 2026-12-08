@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -570,5 +571,137 @@ func TestStartTerminalDoesNotBlockOnOpenPaneInput(t *testing.T) {
 	mu.Unlock()
 	if got != "hi" {
 		t.Fatalf("fallback pane.send_text got %q, want %q", got, "hi")
+	}
+}
+
+func TestChatPromptFlushesPipelinedPaneInput(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	twoChunksReceived := make(chan struct{})
+	releaseAcks := make(chan struct{})
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		x := fakeherdr.NewInteraction()
+		original := s.Handle
+		s.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": x.Stream}
+		s.Duplex = func(dctx context.Context, id, _ string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
+			_ = emit(b)
+			var seqs []uint64
+			for i := 0; i < 2; i++ {
+				line, err := read()
+				if err != nil {
+					return
+				}
+				var frame struct {
+					Seq  uint64 `json:"seq"`
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(line, &frame)
+				mu.Lock()
+				events = append(events, fmt.Sprintf("paste:%d", len(frame.Text)))
+				mu.Unlock()
+				seqs = append(seqs, frame.Seq)
+			}
+			close(twoChunksReceived)
+			select {
+			case <-releaseAcks:
+			case <-dctx.Done():
+				return
+			}
+			for _, seq := range seqs {
+				ack, _ := json.Marshal(map[string]any{"seq": seq, "ok": true})
+				_ = emit(ack)
+			}
+		}
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				pong := fakeherdr.Pong(true)
+				pong["capabilities"].(map[string]bool)["pane_input_stream"] = true
+				return pong, nil
+			}
+			if method == "agent.prompt" {
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				events = append(events, "prompt:"+p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "agent_prompted", "delivery": "submitted"}, nil
+			}
+			if value, err, ok := x.Handle(method, params); ok {
+				return value, err
+			}
+			return original(method, params)
+		}
+	})
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTerminal("view", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	defer d.StopTerminal("view", "s1")
+
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	input := v.input
+	v.mu.Unlock()
+	select {
+	case <-input.StreamReady():
+	case <-time.After(2 * time.Second):
+		t.Fatal("pane.input.stream did not become ready on client")
+	}
+
+	// Send 12 KiB paste (pipelined as 8192 + 4096 frames on pane.input.stream; ACKs held).
+	if err := d.TerminalInput(context.Background(), "view", "s1", strings.Repeat("A", 12*1024)); err != nil {
+		t.Fatalf("TerminalInput failed: %v", err)
+	}
+	select {
+	case <-twoChunksReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive both paste chunks")
+	}
+
+	promptDone := make(chan error, 1)
+	go func() {
+		_, err := d.ChatPrompt(context.Background(), "view", "next prompt")
+		promptDone <- err
+	}()
+
+	// While paste ACKs are held, ChatPrompt must wait and NOT dispatch agent.prompt yet.
+	select {
+	case err := <-promptDone:
+		t.Fatalf("ChatPrompt returned before pipelined paste ACKs arrived (err=%v)", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	mu.Lock()
+	mid := append([]string(nil), events...)
+	mu.Unlock()
+	if len(mid) != 2 || mid[0] != "paste:8192" || mid[1] != "paste:4096" {
+		t.Fatalf("events while ACKs held = %v, want [paste:8192 paste:4096]", mid)
+	}
+
+	// Release paste ACKs -> ChatPrompt now dispatches agent.prompt strictly after both paste chunks.
+	close(releaseAcks)
+	select {
+	case err := <-promptDone:
+		if err != nil {
+			t.Fatalf("ChatPrompt failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ChatPrompt did not finish after paste ACKs arrived")
+	}
+
+	mu.Lock()
+	final := append([]string(nil), events...)
+	mu.Unlock()
+	if len(final) != 3 || final[0] != "paste:8192" || final[1] != "paste:4096" || final[2] != "prompt:next prompt" {
+		t.Fatalf("final events = %v, want [paste:8192 paste:4096 prompt:next prompt]", final)
 	}
 }
