@@ -289,10 +289,12 @@ type paneInputSession struct {
 	seq       uint64
 	lastSent  uint64
 	lastAcked uint64
+	ackCh     chan struct{}
 	timer     *time.Timer
 	timerGen  uint64
 	closed    bool
 	failed    bool
+	failErr   error
 }
 
 func newPaneInputSession(stream Duplex, ackTimeout time.Duration, onBroken func(*paneInputSession, error), onAck func(*paneInputSession)) *paneInputSession {
@@ -301,7 +303,15 @@ func newPaneInputSession(stream Duplex, ackTimeout time.Duration, onBroken func(
 		ackTimeout: ackTimeout,
 		onBroken:   onBroken,
 		onAck:      onAck,
+		ackCh:      make(chan struct{}),
 	}
+}
+
+func (s *paneInputSession) notifyLocked() {
+	if s.ackCh != nil {
+		close(s.ackCh)
+	}
+	s.ackCh = make(chan struct{})
 }
 
 func (s *paneInputSession) armTimerLocked() {
@@ -319,7 +329,7 @@ func (s *paneInputSession) onStall(gen uint64) {
 		s.mu.Unlock()
 		return
 	}
-	onBroken, needClose := s.failLocked()
+	onBroken, needClose := s.failLocked(errInputAckTimeout)
 	s.mu.Unlock()
 	if onBroken != nil {
 		onBroken(s, errInputAckTimeout)
@@ -365,7 +375,7 @@ func (s *paneInputSession) readAcks() {
 			if !s.closed && s.lastAcked < s.lastSent {
 				failErr = fmt.Errorf("input delivery unconfirmed: %w", err)
 			}
-			onBroken, needClose := s.failLocked()
+			onBroken, needClose := s.failLocked(failErr)
 			s.mu.Unlock()
 			if onBroken != nil {
 				onBroken(s, failErr)
@@ -401,6 +411,7 @@ func (s *paneInputSession) readAcks() {
 		}
 		if ack.Seq > s.lastAcked {
 			s.lastAcked = ack.Seq
+			s.notifyLocked()
 		}
 		if s.lastAcked >= s.lastSent {
 			if s.timer != nil {
@@ -418,11 +429,14 @@ func (s *paneInputSession) readAcks() {
 	}
 }
 
-func (s *paneInputSession) failLocked() (onBroken func(*paneInputSession, error), needClose bool) {
+func (s *paneInputSession) failLocked(err error) (onBroken func(*paneInputSession, error), needClose bool) {
 	if s.failed {
 		return nil, false
 	}
 	s.failed = true
+	if err != nil {
+		s.failErr = err
+	}
 	needClose = !s.closed
 	s.closed = true
 	if s.timer != nil {
@@ -430,12 +444,13 @@ func (s *paneInputSession) failLocked() (onBroken func(*paneInputSession, error)
 		s.timer = nil
 		s.timerGen++
 	}
+	s.notifyLocked()
 	return s.onBroken, needClose
 }
 
 func (s *paneInputSession) fail(err error) {
 	s.mu.Lock()
-	onBroken, needClose := s.failLocked()
+	onBroken, needClose := s.failLocked(err)
 	s.mu.Unlock()
 	if onBroken != nil {
 		onBroken(s, err)
@@ -457,8 +472,50 @@ func (s *paneInputSession) close() {
 		s.timer = nil
 		s.timerGen++
 	}
+	s.notifyLocked()
 	s.mu.Unlock()
 	_ = s.stream.Close()
+}
+
+func (s *paneInputSession) flush(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		if s.lastAcked >= s.lastSent {
+			s.mu.Unlock()
+			return nil
+		}
+		if s.closed {
+			err := s.failErr
+			s.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			return errors.New("input delivery unconfirmed: input stream closed")
+		}
+		ch := s.ackCh
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Flush waits for every in-flight pipelined pane.input.stream frame to be
+// acknowledged before another pane write path (such as agent.prompt or
+// streamless pane.send_text) mutates the same pane. Returns immediately when no
+// frames are awaiting acknowledgement or no duplex stream is open.
+func (p *PaneInput) Flush(ctx context.Context) error {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	p.stateMu.Lock()
+	s := p.session
+	p.stateMu.Unlock()
+	if s == nil {
+		return nil
+	}
+	return s.flush(ctx)
 }
 
 func (p *PaneInput) Close() {

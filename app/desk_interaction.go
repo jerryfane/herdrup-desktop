@@ -610,6 +610,14 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 		defer cancel()
 		ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 		defer timeout()
+		v.mu.Lock()
+		input := v.input
+		v.mu.Unlock()
+		if input != nil {
+			if err := input.Flush(ctx); err != nil {
+				return err
+			}
+		}
 		return v.client.PaneSendText(ctx, v.PaneID, text)
 	}
 	v.mu.Lock()
