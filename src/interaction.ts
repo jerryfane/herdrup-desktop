@@ -693,7 +693,7 @@ class Detail {
  prompts = new SavedPromptsMenu(text => {
   if (this.disposed || this.sending || this.dictation.busy) return;
   this.input.value = text; this.input.dispatchEvent(new Event("input")); void this.sendPrompt();
- }, error => { this.composerNote(errorText(error)); });
+ }, error => { this.composerNote(errorText(error)); }, () => this.topicsButton);
  sending = false;
  attachments: GramAttachment[] = [];
  private attachmentsByDraft = new Map<string, GramAttachment[]>();
@@ -3837,7 +3837,9 @@ async switchMode(choice: PageChoice) {
   let open = true, busy = false, olderQueued = false, stopPolling = false, page: TranscriptPage | null = null, entries: Entry[] = [], before: string | undefined, timer: number | undefined;
   const shown = (from: TranscriptPage | null) => JSON.stringify([from?.working ?? null, currentPlan(from, entries)]);
   const load = async (older: boolean) => {
-   if (!open || this.disposed || (older && !before)) return;
+   // A refusal for good (stopPolling) ends every read: a poll's, an Earlier press queued behind
+   // the read that was refused, and any later press.
+   if (!open || this.disposed || stopPolling || (older && !before)) return;
    // Earlier pressed during a background read runs right after it. The button is never
    // disabled for a read: disabling it would take its keyboard focus.
    if (busy) { olderQueued ||= older; return; }

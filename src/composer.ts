@@ -221,7 +221,10 @@ export class SavedPromptsMenu {
     this.prompts = list;
     this.menu?.update(this.entries());
   });
-  constructor(private readonly onSelect: (text: string) => void, private readonly onError: (error: unknown) => void) {
+  /** `fallbackFocus`: where the focus goes when a closed sheet's trigger can no longer take it
+   *  (the phone topics list makes the composer inert): the owner's visible Topics toggle. */
+  constructor(private readonly onSelect: (text: string) => void, private readonly onError: (error: unknown) => void,
+              private readonly fallbackFocus: () => HTMLElement | null = () => null) {
     this.button.type = "button"; this.button.setAttribute("aria-label", "Saved prompts");
     this.button.setAttribute("aria-haspopup", "menu"); this.button.setAttribute("aria-expanded", "false");
     this.button.className = "composer-action";
@@ -284,7 +287,7 @@ export class SavedPromptsMenu {
         reason => { save.disabled = false; error.textContent = String(reason); error.hidden = false; });
     };
     sheet.addEventListener("close", () => { sheet.remove(); this.sheet = null; }, { once: true });
-    shell.show({ initial: nickname, trigger: this.button });
+    shell.show({ initial: nickname, trigger: this.button, fallback: this.fallbackFocus });
   }
   /** Something now covers the composer: the open menu, which could send from under it, closes and
    *  a pending read opens none. A Save prompt form stays: it sends nothing to the conversation. */

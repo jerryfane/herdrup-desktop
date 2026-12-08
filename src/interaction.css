@@ -410,8 +410,13 @@
 .subagent-sheet[open] { display: flex; flex-direction: column; animation: subagent-sheet-in var(--motion-quick-duration) var(--motion-quick-ease) both; }
 .subagent-sheet[open]::backdrop { animation: motion-fade var(--motion-quick-duration) var(--motion-quick-ease) both; }
 @keyframes subagent-sheet-in { from { opacity: 0; transform: scale(0.96) translateY(8px); } }
-.subagent-sheet > header { position: relative; display: flex; align-items: center; justify-content: center; flex: none; height: 64px; padding: 10px; font: 600 16px var(--font-app); }
-.subagent-sheet > header button { position: absolute; right: 10px; }
+/* The title and Done get columns of their own: a long title (a review's "Gitmoot review · PR #…")
+   wraps to a second line before Done on a phone instead of running under it, so its PR number
+   stays readable (#1000); the equal side columns keep it centred. The prompt log lays out its own
+   header (promptLog.css). */
+.subagent-sheet:where(:not(.prompt-log)) > header { display: grid; grid-template-columns: 1fr minmax(0, max-content) 1fr; align-items: center; gap: 8px; flex: none; height: 64px; padding: 10px; font: 600 16px var(--font-app); }
+.subagent-sheet:where(:not(.prompt-log)) > header > strong { grid-column: 2; min-width: 0; text-align: center; line-height: 1.2; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.subagent-sheet:where(:not(.prompt-log)) > header button { grid-column: 3; justify-self: end; }
 .subagent-sheet::backdrop { background: color-mix(in srgb, var(--color-ground-machine) 75%, transparent); }
 .composer-actions { display: flex; gap: 4px; flex: none; align-self: flex-end; }
 .agent-detail .composer-actions > button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--color-text-dim); text-decoration: none; }

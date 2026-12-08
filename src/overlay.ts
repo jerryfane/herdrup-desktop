@@ -17,6 +17,9 @@ export interface ModalOptions {
   initial?: HTMLElement | null;
   /** Gets the focus back once closed; by default whatever held it when the modal opened. */
   trigger?: HTMLElement | null;
+  /** Gets the focus back when the trigger no longer can (gone, hidden, or inert under another
+   *  layer, as the phone topics list makes the composer): what its owner shows in its place. */
+  fallback?: () => HTMLElement | null;
   /** Whether a click on the scrim closes it now; by default always (never for an alert dialog). */
   dismissible?: () => boolean;
 }
@@ -30,10 +33,17 @@ function named(node: HTMLElement): string {
   return node.id;
 }
 
-/** The controls Tab moves between: enabled (a disabled one with a tabindex too), drawn, and not
- *  in an inert subtree (a browser skips it while it is still drawn). */
+/** Whether a control can take the focus now: drawn, enabled, and not in an inert subtree (a
+ *  browser skips it while it is still drawn, and focus() on it leaves the focus on the body). */
+function takesFocus(node: HTMLElement | null | undefined): node is HTMLElement {
+  if (!node?.isConnected || node.getClientRects().length === 0 || node.matches(":disabled")) return false;
+  for (let n: HTMLElement | null = node; n; n = n.parentElement) if (n.inert) return false;
+  return true;
+}
+
+/** The controls Tab moves between: the ones that can take the focus. */
 function focusables(dialog: HTMLElement): HTMLElement[] {
-  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(n => n.getClientRects().length > 0 && !n.closest("[inert]") && !n.matches(":disabled"));
+  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(takesFocus);
 }
 
 /** Shows dialog modally with the behaviour above, in the page if it isn't yet. */
@@ -65,7 +75,10 @@ export function openModal(dialog: HTMLDialogElement, o: ModalOptions): void {
     dialog.addEventListener("pointerdown", event => { pressed = outside(event); });
     dialog.addEventListener("click", event => { if (pressed && outside(event) && (o.dismissible?.() ?? true)) dialog.close(); pressed = false; });
   }
-  dialog.addEventListener("close", () => { if (back?.isConnected) back.focus(); }, { once: true });
+  dialog.addEventListener("close", () => {
+    const to = takesFocus(back) ? back : o.fallback?.();
+    if (takesFocus(to)) to.focus();
+  }, { once: true });
 
   if (!dialog.isConnected) document.body.append(dialog);
   dialog.showModal();
