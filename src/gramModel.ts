@@ -199,15 +199,6 @@ export class GramMarkReadScheduler {
 const FEED_SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const SPACE_CONSUMED_TAGS = new Set(["BUTTON", "SUMMARY", "INPUT", "TEXTAREA", "SELECT"]);
 const NAV_CONSUMED_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
-const SPACE_CONSUMED_ROLES = new Set([
-  "button", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
-  "tab", "option", "textbox", "combobox", "listbox", "slider", "spinbutton", "menu", "menubar",
-  "radiogroup", "tablist", "tree", "grid",
-]);
-const NAV_CONSUMED_ROLES = new Set([
-  "textbox", "combobox", "listbox", "slider", "spinbutton", "menu", "menubar",
-  "radiogroup", "tablist", "tree", "grid",
-]);
 
 type KeyTargetNode = {
   tagName?: string;
@@ -217,7 +208,8 @@ type KeyTargetNode = {
 };
 
 /** Whether a keydown inside the Gram scroller is deliberate feed-scroll input rather than a key
- *  activating or navigating a descendant interactive control (e.g. Space on Copy code). */
+ *  activating or editing a native descendant control (e.g. Space on Copy code). Custom controls
+ *  should call preventDefault() for keys they handle. */
 export function isFeedScrollKey(
   e: { key: string; defaultPrevented?: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; target: unknown },
   scroller: unknown,
@@ -236,10 +228,9 @@ export function isFeedScrollKey(
       return false;
     }
     const tag = node.tagName ? node.tagName.toUpperCase() : "";
-    const role = node.getAttribute?.("role")?.toLowerCase() ?? "";
     if (e.key === " ") {
-      if (SPACE_CONSUMED_TAGS.has(tag) || SPACE_CONSUMED_ROLES.has(role)) return false;
-    } else if (NAV_CONSUMED_TAGS.has(tag) || NAV_CONSUMED_ROLES.has(role)) {
+      if (SPACE_CONSUMED_TAGS.has(tag)) return false;
+    } else if (NAV_CONSUMED_TAGS.has(tag)) {
       return false;
     }
     node = node.parentElement ?? null;
@@ -248,11 +239,13 @@ export function isFeedScrollKey(
 }
 
 /** One in-scope Gram lane tracked during inbox opening (the owner's single inbox, or each
- *  in-scope shared grant in guest Gram). */
+ *  in-scope shared grant in guest Gram). `unreadIDs` comes from the unmerged lane so rows hidden
+ *  behind a multi-grant paging floor are still captured as opening unread through settlement. */
 export type OpeningLane = {
   id: string;
   phase: string;
   headSeq: number;
+  unreadIDs: readonly string[];
 };
 
 export type OpeningMessage = Pick<FeedMessage, "id" | "createdUnixMs" | "source"> & { unread: boolean };
@@ -263,20 +256,21 @@ export type OpeningDecision = {
   unreadRule: UnreadRule | null | undefined;
   /** True when this evaluation finished waiting on all in-scope opening lanes. */
   settled: boolean;
-  /** True when this evaluation saw unread rows from a lane that had already settled earlier. */
-  hasSettledLiveUnread: boolean;
+  /** In-scope unread message IDs present in `visible` from lanes that already settled earlier. */
+  settledLiveIDs: ReadonlySet<string>;
 };
+
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
 /** Fail-safe opening state machine for landing on the oldest unread message across delayed head
  *  loads, late background badges, and staggered multi-grant guest feeds. Stays active until every
  *  in-scope lane's opening head attempt has completed or the user explicitly cancels (scroll, hide,
- *  Saved, search). Each lane's opening unread contribution is captured once before it settles;
- *  subsequent unread arrivals on an already-settled lane are reported as live arrivals instead of
- *  inflating the opening divider. */
+ *  Saved, search). Each lane's opening unread contribution is captured from the unmerged lane
+ *  through settlement; subsequent unread arrivals on an already-settled lane are reported in
+ *  `settledLiveIDs` instead of inflating the opening divider. */
 export class GramOpeningTracker {
   private active = false;
-  private expectFreshHead = false;
-  private baseline = new Map<string, number>();
+  private baseline: ReadonlyMap<string, number> | null = null;
   private settledLanes = new Set<string>();
   private openingUnreadIDs = new Set<string>();
   private landedTargetID: string | null = null;
@@ -286,15 +280,13 @@ export class GramOpeningTracker {
     return this.active;
   }
 
-  arm(lanes: readonly OpeningLane[], expectFreshHead: boolean): void {
+  /** Arms opening with the visit's headSeq baseline map (`null` for passive mode where already
+   *  loaded lanes settle immediately; a Map waits for `lane.headSeq > base`, or `> 0` if absent). */
+  arm(baseline: ReadonlyMap<string, number> | null): void {
     this.active = true;
-    this.expectFreshHead = expectFreshHead;
-    this.baseline.clear();
+    this.baseline = baseline ? new Map(baseline) : null;
     this.settledLanes.clear();
     this.openingUnreadIDs.clear();
-    for (const lane of lanes) {
-      this.baseline.set(lane.id, lane.headSeq);
-    }
     this.landedTargetID = null;
     this.landedTargetCreatedUnixMs = null;
   }
@@ -306,7 +298,7 @@ export class GramOpeningTracker {
   lanePending(lane: OpeningLane): boolean {
     if (lane.phase === "unavailable") return false;
     if (lane.phase === "loading" || lane.phase === "idle") return true;
-    if (!this.expectFreshHead) return false;
+    if (this.baseline === null) return false;
     const base = this.baseline.get(lane.id);
     if (base !== undefined) return lane.headSeq <= base;
     return lane.headSeq === 0;
@@ -317,14 +309,19 @@ export class GramOpeningTracker {
     visible: readonly OpeningMessage[],
   ): OpeningDecision {
     if (!this.active) {
-      return { landTargetID: null, unreadRule: undefined, settled: false, hasSettledLiveUnread: false };
+      return { landTargetID: null, unreadRule: undefined, settled: false, settledLiveIDs: EMPTY_ID_SET };
     }
-    let hasSettledLiveUnread = false;
+    // Capture opening unread IDs from each unsettled lane's unmerged snapshot (survives paging floors).
+    for (const lane of lanes) {
+      if (!this.settledLanes.has(lane.id)) {
+        for (const id of lane.unreadIDs) this.openingUnreadIDs.add(id);
+      }
+    }
+    let settledLiveIDs: Set<string> | null = null;
     const selected = selectOldestMatching(visible, (m) => {
-      if (m.unread) {
-        const laneID = m.source ?? "";
-        if (this.settledLanes.has(laneID)) {
-          if (!this.openingUnreadIDs.has(m.id)) hasSettledLiveUnread = true;
+      if (m.unread && !this.openingUnreadIDs.has(m.id)) {
+        if (this.settledLanes.has(m.source ?? "")) {
+          (settledLiveIDs ??= new Set()).add(m.id);
         } else {
           this.openingUnreadIDs.add(m.id);
         }
@@ -368,7 +365,7 @@ export class GramOpeningTracker {
       landTargetID: shouldLand ? oldestTargetID : null,
       unreadRule: combinedRule,
       settled: !anyPending,
-      hasSettledLiveUnread,
+      settledLiveIDs: settledLiveIDs ?? EMPTY_ID_SET,
     };
   }
 }

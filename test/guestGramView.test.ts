@@ -121,14 +121,14 @@ test("openingLanes carries real per-grant headSeq from scope while merged snapsh
  const allView = guestGramView(multi, null);
  expect(allView.snapshot.headSeq).toBe(0);
  expect(allView.openingLanes).toEqual([
-  { id: "market", phase: "loaded", headSeq: 7 },
-  { id: "ledger", phase: "loaded", headSeq: 3 },
-  { id: "pending", phase: "loading", headSeq: 0 },
+  { id: "market", phase: "loaded", headSeq: 7, unreadIDs: [`market${GRANT_SEP}m2`] },
+  { id: "ledger", phase: "loaded", headSeq: 3, unreadIDs: [`ledger${GRANT_SEP}l1`] },
+  { id: "pending", phase: "loading", headSeq: 0, unreadIDs: [] },
  ]);
 
  const singleView = guestGramView(multi, "ledger");
  expect(singleView.snapshot.headSeq).toBe(0);
  expect(singleView.openingLanes).toEqual([
-  { id: "ledger", phase: "loaded", headSeq: 3 },
+  { id: "ledger", phase: "loaded", headSeq: 3, unreadIDs: [`ledger${GRANT_SEP}l1`] },
  ]);
 });
