@@ -1950,3 +1950,111 @@ test("pending undiscovered guest grant does not erase visit baseline for cached 
   expect(markReadCalls()).toContain(`${grantA}\u001fa21`);
   expect(markReadCalls()).not.toContain(`${grantA}\u001fa45`);
 });
+
+test("older-page broadcast with unread history does not raise New messages pill, while overlapping live head arrival does", async () => {
+  // Initial 20 read messages (m20..m1); user scrolls up to top (scrollTop = 0) and requests an older page.
+  const head: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) head.push(msg(`m${i}`, T0 + 100_000 + i * 1_000, false));
+  emit("gram:changed", snap(head, { unreadCount: 40, headSeq: 1, hasMore: true }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Settle opening head with 20 read rows and whole-store unread badge 40 (older unread history).
+  emit("gram:changed", snap(head, { unreadCount: 40, headSeq: 2, hasMore: true }));
+  flushRAF();
+  await flushMicrotasks();
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  // User scrolls up to top so feed is not at bottom.
+  sc.scrollTop = 0;
+  sc.dispatchEvent(new Event("scroll"));
+
+  // Backend broadcasts a 40-row older unread history page BEFORE loadOlder() RPC returns.
+  const olderHistory: GramMessage[] = [];
+  for (let i = 40; i >= 1; i--) olderHistory.push(msg(`old${i}`, T0 + i * 1_000, true));
+  emit("gram:changed", snap([...head, ...olderHistory], { unreadCount: 40, headSeq: 2, hasMore: false }));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Older history appended at the tail must NOT raise New messages!
+  expect(newPill.hidden).toBe(true);
+
+  // Now a genuine live head arrival overlaps at the top of the list -> MUST raise New messages!
+  const liveHead = msg("m21", T0 + 200_000, true);
+  emit("gram:changed", snap([liveHead, ...head, ...olderHistory], { unreadCount: 41, headSeq: 3, hasMore: false }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+});
+
+test("automatic fallback from an unshared selected grant to All agents does not mark remaining grant's existing unread history as New messages", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+
+  const aRead: GramMessage[] = [];
+  for (let i = 15; i >= 1; i--) aRead.push(amsg(i, T0 + 200_000 + i * 1_000, false));
+  const bUnread: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) bUnread.push(bmsg(i, T0 + 50_000 + i * 1_000, true));
+
+  const bothGrants: GuestGramSnapshot = {
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(aRead, { unreadCount: 0, headSeq: 2 }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(bUnread, { unreadCount: 25, headSeq: 2 }),
+      },
+    ],
+  };
+
+  answers["Desk.GuestGramState"] = () => bothGrants;
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.selectGuestGram(grantA);
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Settle opening for selected Grant A (all read).
+  emit("guest-gram:changed", {
+    ...bothGrants,
+    grants: bothGrants.grants.map((g) => ({ ...g, gram: { ...g.gram, headSeq: 3 } })),
+  });
+  flushRAF();
+  await flushMicrotasks();
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  // Scroll up in Grant A so feed is not at bottom.
+  sc.scrollTop = 0;
+  sc.dispatchEvent(new Event("scroll"));
+
+  // Sync removes selected Grant A while Grant B remains with its pre-existing 25 unread rows ->
+  // automatic fallback to All agents must NOT show New messages for Grant B's existing history!
+  const onlyB: GuestGramSnapshot = {
+    active: true,
+    recipient: grantB,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(bUnread, { unreadCount: 25, headSeq: 3 }),
+      },
+    ],
+  };
+  emit("guest-gram:changed", onlyB);
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+});

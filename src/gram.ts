@@ -79,7 +79,7 @@ export function setGuestGram(on: boolean) {
   landed = false;
   resetNewMessagesCue();
   knownMessageIDs.clear();
-  arrivedUnreadIDs = [];
+  knownLanes.clear();
   visitBaseline = shown ? new Map() : null;
   armOpening();
   ruleCaptured = false;
@@ -98,21 +98,25 @@ export function setGuestGram(on: boolean) {
   void Desk.guestGramState().then(onGuestSnapshot);
 }
 
-/** Shows one shared agent's messages (its grant id), or All agents (null). */
-export function selectGuestGram(grant: string | null) {
-  guestSelected = grant;
-  if (!guest) return;
+function resetGuestScope() {
   clearScrollSweep();
   cancelLanding();
   markReadScheduler.clearBackoff();
   landed = false;
   resetNewMessagesCue();
   knownMessageIDs.clear();
-  arrivedUnreadIDs = [];
+  knownLanes.clear();
   armOpening();
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
+}
+
+/** Shows one shared agent's messages (its grant id), or All agents (null). */
+export function selectGuestGram(grant: string | null) {
+  guestSelected = grant;
+  if (!guest) return;
+  resetGuestScope();
   onGuestSnapshot(guest.raw);
 }
 
@@ -124,7 +128,10 @@ export function guestGramOffer(): { offered: boolean; badge: number } {
 let autoPaging = false;
 function onGuestSnapshot(s: GuestGramSnapshot) {
   if (!guest) return;
-  if (guestSelected !== null && !s.grants.some(g => g.grant.id === guestSelected && g.grant.gram)) guestSelected = null;
+  if (guestSelected !== null && !s.grants.some(g => g.grant.id === guestSelected && g.grant.gram)) {
+    guestSelected = null;
+    resetGuestScope();
+  }
   guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked) };
   applySnapshot(guest.view.snapshot);
   deps.guestGramChanged();
@@ -593,8 +600,7 @@ function setSaved(saved: boolean) {
   savedToggled = true;
   landed = false;
   resetNewMessagesCue();
-  knownMessageIDs = new Set(!saved ? (snap?.messages ?? []).map((m) => m.id) : []);
-  arrivedUnreadIDs = [];
+  seedKnownHistory(!saved);
   if (saved) openingTracker.cancel();
   else armOpening();
   ruleCaptured = false;
@@ -691,13 +697,13 @@ function renderBanner() {
 
 // ---- Content ----
 
-function renderAll() {
+function renderAll(arrivedUnread: readonly string[] = []) {
   if (!snap) return;
   renderSidebar();
   updateBar();
   renderHeader();
   renderBanner();
-  renderContent();
+  renderContent(arrivedUnread);
   renderComposer();
 }
 
@@ -731,7 +737,7 @@ function capsuleButton(text: string, action: () => void, disabled = false, busy 
   return b;
 }
 
-function renderContent() {
+function renderContent(arrivedUnread: readonly string[] = []) {
   if (!snap) return;
   if (showingSaved) {
     renderSaved();
@@ -792,7 +798,7 @@ function renderContent() {
       return;
     }
     case "feed":
-      renderFeed(visible, setup);
+      renderFeed(visible, setup, arrivedUnread);
   }
 }
 
@@ -844,24 +850,44 @@ let visitBaseline: Map<string, number> | null = null;
 /** Post-settlement live unread IDs currently backing the New messages cue; cleared once read or
  *  scrolled to bottom so a read acknowledgment does not leave a stale pill visible. */
 let liveCueIDs: Set<string> | null = null;
-/** Message IDs already seen in the current inbox scope; used to detect newly arrived unread rows
- *  independently of merged timestamps without treating opening backlogs or older pages as live. */
+/** Message IDs already seen in the current inbox scope; used to detect newly arrived head unread
+ *  rows independently of merged timestamps without treating opening backlogs or older pages as live. */
 let knownMessageIDs = new Set<string>();
-/** Unread IDs newly seen in the latest non-paging snapshot, consumed by renderFeed. */
-let arrivedUnreadIDs: string[] = [];
+/** Lanes already seeded in the current inbox scope so newly added lanes' history is not treated as live. */
+let knownLanes = new Set<string>();
 
-function installSnapshot(s: GramSnapshot, isOlderPage = false) {
+function seedKnownHistory(fromCurrent: boolean) {
+  knownMessageIDs.clear();
+  knownLanes.clear();
+  if (!fromCurrent || !snap) return;
+  for (const l of openingLanes()) knownLanes.add(l.id);
+  for (const m of snap.messages) {
+    knownMessageIDs.add(m.id);
+    knownLanes.add((m as model.FeedMessage).source ?? "");
+  }
+}
+
+function installSnapshot(s: GramSnapshot, isOlderPage = false): string[] {
   snap = s;
   const unreadIDs = new Set<string>();
   const arrived: string[] = [];
+  const laneHitKnown = new Set<string>();
   for (const m of s.messages) {
+    const lane = (m as model.FeedMessage).source ?? "";
+    const wasKnown = knownMessageIDs.has(m.id);
     if (m.unread) {
       unreadIDs.add(m.id);
-      if (!isOlderPage && !knownMessageIDs.has(m.id)) arrived.push(m.id);
+      // Only unread rows arriving at a known lane's head (before its first already-known message)
+      // qualify as steady-state live arrivals; tail additions from older pages never qualify.
+      if (!isOlderPage && !wasKnown && knownLanes.has(lane) && !laneHitKnown.has(lane)) {
+        arrived.push(m.id);
+      }
     }
-    knownMessageIDs.add(m.id);
+    if (wasKnown) laneHitKnown.add(lane);
+    else knownMessageIDs.add(m.id);
   }
-  arrivedUnreadIDs = arrived;
+  for (const l of openingLanes()) knownLanes.add(l.id);
+  for (const m of s.messages) knownLanes.add((m as model.FeedMessage).source ?? "");
   markReadScheduler.prune(unreadIDs);
   if (liveCueIDs !== null) {
     for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);
@@ -870,6 +896,7 @@ function installSnapshot(s: GramSnapshot, isOlderPage = false) {
       showingNew = false;
     }
   }
+  return arrived;
 }
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
@@ -1187,7 +1214,7 @@ function restoreAnchor(a: { id: string; offset: number } | null) {
 /** The previously-top row after older rows land, kept where it was. */
 let pageAnchor: { id: string; offset: number } | null = null;
 
-function renderFeed(visible: GramMessage[], setup: boolean) {
+function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: readonly string[] = []) {
   if (!snap) return;
   const fresh = !scroller || scroller.dataset.kind !== "inbox";
   ensureScroller("inbox");
@@ -1310,8 +1337,6 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   measureFolds(feedList);
   void deps.placeInitials(feedList);
 
-  const newlyArrivedUnread = arrivedUnreadIDs;
-  arrivedUnreadIDs = [];
   const openingActive = openingDecision.unreadRule !== undefined;
   if (openingActive) {
     liveCueIDs = openingDecision.settledLiveIDs.size > 0 ? new Set(openingDecision.settledLiveIDs) : null;
@@ -1338,8 +1363,8 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
       restoreAnchor(keep);
       sweepVisibleUnread();
     }
-    if (!openingActive && !atBottom() && !tipIsMine && newlyArrivedUnread.length > 0) {
-      for (const id of newlyArrivedUnread) (liveCueIDs ??= new Set()).add(id);
+    if (!openingActive && !atBottom() && !tipIsMine && arrivedUnread.length > 0) {
+      for (const id of arrivedUnread) (liveCueIDs ??= new Set()).add(id);
     }
     reconcileNewMessagesCue(sc, openingActive);
   }
@@ -2452,7 +2477,7 @@ function onSnapshot(s: GramSnapshot) {
 
 function applySnapshot(s: GramSnapshot) {
   const prevUnread = snap?.unreadCount ?? 0;
-  installSnapshot(s, false);
+  const arrivedUnread = installSnapshot(s, false);
   let posted = false, reset = false;
   const counters: [string, number][] = guest ? guest.raw.grants.map(g => [g.grant.id, g.gram.draftPosted]) : [["", s.draftPosted]];
   for (const [composer, n] of counters) {
@@ -2485,7 +2510,7 @@ function applySnapshot(s: GramSnapshot) {
     landed = false;
     resetNewMessagesCue();
     knownMessageIDs.clear();
-    arrivedUnreadIDs = [];
+    knownLanes.clear();
     // Only reset visitBaseline on a real owner connection reset, not a temporary guest merge.pending.
     if (!guest) visitBaseline = shown ? new Map() : null;
     armOpening();
@@ -2500,7 +2525,7 @@ function applySnapshot(s: GramSnapshot) {
     updateBar();
     return;
   }
-  renderAll();
+  renderAll(arrivedUnread);
 }
 
 let visibilityBound = false;
@@ -2561,8 +2586,7 @@ export function showGram(on: boolean) {
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;
-    knownMessageIDs = new Set((snap?.messages ?? []).map((m) => m.id));
-    arrivedUnreadIDs = [];
+    seedKnownHistory(true);
     visitBaseline = captureVisitBaseline();
     armOpening();
     pageArmed = search === "";
@@ -2577,7 +2601,7 @@ export function showGram(on: boolean) {
     ruleCaptured = false;
     unreadRule = null;
     knownMessageIDs.clear();
-    arrivedUnreadIDs = [];
+    knownLanes.clear();
     resetNewMessagesCue();
   }
 }
