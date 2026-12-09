@@ -167,18 +167,30 @@ export class FakeElement extends Listened {
  querySelector(selector: string): FakeElement | null {
   return this.all().find(n => n !== this && n.matches(selector)) ?? null;
  }
- /** Whether it fits a selector querySelector reads; false for any other. */
+ /** Whether it fits a selector querySelector / querySelectorAll reads; false for any other.
+  *  Supports tag, classes, and one optional attribute (`[attr]` presence or `[attr="value"]`,
+  *  reading `dataset` for `data-*` attributes and `tabIndex` for `tabindex`). */
  matches(selector: string): boolean {
-  const m = /^([a-z0-9]*)((?:\.[\w-]+)*)(?:\[([\w-]+)="(.*)"\])?$/i.exec(selector);
+  if (!selector) return false;
+  const m = /^([a-z0-9]*)((?:\.[\w-]+)*)(?:\[([\w-]+)(?:="(.*)")?\])?$/i.exec(selector);
   if (!m) return false;
   const [, tag, classes, attr, value] = m;
   if (tag && this.tagName !== tag) return false;
   if (!classes!.split(".").filter(Boolean).every(c => this.className.split(" ").includes(c))) return false;
   if (attr === undefined) return true;
-  const held = attr === "data-id" ? this.dataset.id : attr === "tabindex" ? this.tabIndex?.toString() : this.getAttribute(attr) ?? undefined;
-  return held === value;
+  const dataKey = attr.startsWith("data-") ? attr.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) : null;
+  const held = dataKey && dataKey in this.dataset
+   ? this.dataset[dataKey]
+   : attr === "tabindex"
+    ? this.tabIndex?.toString()
+    : this.getAttribute(attr) ?? undefined;
+  return value === undefined ? held !== undefined : held === value;
  }
- querySelectorAll(tag: string) { return this.all().filter(n => n !== this && n.tagName === tag); }
+ /** Matches tag names ("button", "details") and attribute-qualified selectors
+  *  (".chat-ci-outcome[data-started]", "[data-started]") via matches(). */
+ querySelectorAll(selector: string) {
+  return this.all().filter(n => n !== this && (n.tagName === selector || (selector.includes("[") && n.matches(selector))));
+ }
  /** The nearest of it and what holds it with a tag, open when the selector asks ("form",
   *  "dialog[open]"); null for any other selector. */
  closest(selector: string): FakeElement | null {
