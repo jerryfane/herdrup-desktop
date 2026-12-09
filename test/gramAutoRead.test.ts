@@ -1089,3 +1089,265 @@ test("zero-area IntersectionObserver edge contact does not mark unread message r
   await flushMicrotasks();
   expect(markReadCalls()).toEqual(["m9"]);
 });
+
+test("layout clamp at bottom does not cancel opening, while explicit wheel at bottom does cancel opening", async () => {
+  // 1. Open owner Gram with 20 cached read rows (m1..m20) and pending unread badge 25.
+  const cached: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) cached.push(msg(`m${i}`, T0 + i * 1_000, false));
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 5 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  const bottomBeforeClamp = sc.scrollHeight - sc.clientHeight;
+  expect(sc.scrollTop).toBe(bottomBeforeClamp);
+
+  // Simulate Chromium layout clamp shrinking scrollTop downward by 96px while staying at bottom.
+  sc.clientHeight = VIEWPORT_H + 96;
+  const bottomAfterClamp = sc.scrollHeight - sc.clientHeight;
+  expect(bottomBeforeClamp - bottomAfterClamp).toBe(96);
+  sc.scrollTop = bottomAfterClamp;
+  sc.dispatchEvent(new Event("scroll"));
+
+  // Opening head arrives with 25 unread rows (m21..m45) -> MUST still land on oldest unread (m21).
+  const fresh: GramMessage[] = [];
+  for (let i = 45; i >= 21; i--) fresh.push(msg(`m${i}`, T0 + i * 1_000, true));
+  fresh.push(...cached);
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 6 }));
+  flushRAF();
+  await flushMicrotasks();
+
+  const maxScrollTop = sc.scrollHeight - sc.clientHeight;
+  // m21 is at oldest-first idx 20 -> contentTop = 80 + 16 + 2000 = 2096; desired scrollTop = 2096 - 92 = 2004.
+  expect(sc.scrollTop).toBeLessThan(maxScrollTop);
+  expect(sc.scrollTop).toBeCloseTo(2004, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(markReadCalls()).toContain("m21");
+  expect(markReadCalls()).not.toContain("m45");
+
+  // 2. A real user wheel event while at bottom DOES cancel opening.
+  gram.showGram(false);
+  calls = [];
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 10 }));
+  gram.showGram(true);
+  const sc2 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc2.scrollTop).toBe(sc2.scrollHeight - sc2.clientHeight);
+
+  sc2.dispatchEvent(new Event("wheel"));
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 11 }));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Opening was cancelled by wheel, so atBottom follows the newest bottom rows instead of jumping to m21.
+  expect(sc2.scrollTop).toBe(sc2.scrollHeight - sc2.clientHeight);
+  expect(markReadCalls()).toContain("m45");
+  expect(markReadCalls()).not.toContain("m21");
+
+  // 3. Pointer scrollbar drag (pointerdown + scroll at bottom) and ArrowUp keydown also cancel opening.
+  gram.showGram(false);
+  calls = [];
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 20 }));
+  gram.showGram(true);
+  const sc3 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  sc3.dispatchEvent(new Event("pointerdown"));
+  sc3.dispatchEvent(new Event("scroll"));
+  doc.defaultView.dispatchEvent(new Event("pointerup"));
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 21 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc3.scrollTop).toBe(sc3.scrollHeight - sc3.clientHeight);
+
+  gram.showGram(false);
+  calls = [];
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 30 }));
+  gram.showGram(true);
+  const sc4 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  sc4.dispatchEvent(Object.assign(new Event("keydown"), { key: "ArrowUp" }));
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 31 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc4.scrollTop).toBe(sc4.scrollHeight - sc4.clientHeight);
+});
+
+test("failed cached grant opening refresh settles opening in All agents so later new messages follow bottom", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number; status?: string },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number; status?: string },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq, ...(a.status ? { status: a.status } : {}) }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq, ...(b.status ? { status: b.status } : {}) }),
+      },
+    ],
+  });
+
+  const aBase: GramMessage[] = [];
+  for (let i = 5; i >= 1; i--) aBase.push(amsg(i, T0 + i * 1_000, false));
+  const bBase: GramMessage[] = [];
+  for (let i = 5; i >= 1; i--) bBase.push(bmsg(i, T0 + 10_000 + i * 1_000, false));
+
+  // Both grants are cached (phase: "loaded"), Grant B has a stale unread badge of 4.
+  const cached = mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2 },
+    { messages: bBase, unreadCount: 4, headSeq: 3 },
+  );
+  answers["Desk.GuestGramState"] = () => cached;
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // Grant A succeeds with 0 unread (headSeq 2 -> 3); Grant B fails its opening refresh (headSeq 3 -> 4, stays phase: "loaded").
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 3 },
+    { messages: bBase, unreadCount: 4, headSeq: 4, status: "Refresh failed. Showing the last loaded messages." },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // Later, Grant A receives 10 new unread messages -> opening already settled, so feed follows bottom instead of jumping to a6!
+  const aNew: GramMessage[] = [];
+  for (let i = 15; i >= 6; i--) aNew.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...aNew, ...aBase], unreadCount: 10, headSeq: 4 },
+    { messages: bBase, unreadCount: 4, headSeq: 4, status: "Refresh failed. Showing the last loaded messages." },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+});
+
+test("staggered All agents combined divider updates for newer-second grant and preserves auto-read rows for older-second grant", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq }),
+      },
+    ],
+  });
+
+  const aBase = [amsg(0, T0 + 1_000, false)];
+  const bBase = [bmsg(0, T0 + 2_000, false)];
+
+  // 1. Newer-second: Grant A arrives with 25 unread, then Grant B arrives with 28 NEWER unread -> divider updates to 53 without moving scroll off a1.
+  const a25Older: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) a25Older.push(amsg(i, T0 + 50_000 + i * 1_000, true));
+  const b28Newer: GramMessage[] = [];
+  for (let i = 28; i >= 1; i--) b28Newer.push(bmsg(i, T0 + 100_000 + i * 1_000, true));
+
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25Older, ...aBase], unreadCount: 25, headSeq: 3 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  const scrollAfterA = sc.scrollTop;
+  expect(scrollAfterA).toBeCloseTo(204, 0);
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25Older, ...aBase], unreadCount: 25, headSeq: 3 },
+    { messages: [...b28Newer, ...bBase], unreadCount: 28, headSeq: 4 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("53 unread");
+  expect(sc.scrollTop).toBeCloseTo(scrollAfterA, 0);
+
+  // 2. Older-second-after-auto-read: Grant A arrives with 25 unread, 12 get auto-read, then Grant B arrives with 28 OLDER unread -> divider shows 53 (not 41) and lands on b1.
+  gram.showGram(false);
+  calls = [];
+  const a25Newer: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) a25Newer.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  const b28Older: GramMessage[] = [];
+  for (let i = 28; i >= 1; i--) b28Older.push(bmsg(i, T0 + 50_000 + i * 1_000, true));
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 10 },
+    { messages: bBase, unreadCount: 0, headSeq: 20 },
+  ));
+  gram.showGram(true);
+  const sc2 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A arrives with 25 unread.
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25Newer, ...aBase], unreadCount: 25, headSeq: 11 },
+    { messages: bBase, unreadCount: 0, headSeq: 20 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+
+  // 12 of Grant A's rows (a1..a12) are auto-read before Grant B finishes.
+  const aAfterAutoRead = a25Newer.map((m, idx) => (idx >= 13 ? { ...m, unread: false } : m));
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...aAfterAutoRead, ...aBase], unreadCount: 13, headSeq: 11 },
+    { messages: bBase, unreadCount: 0, headSeq: 20 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant B finishes with 28 older unread rows -> divider must be 53 unread (not 41) and scroll lands on b1.
+  calls = [];
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...aAfterAutoRead, ...aBase], unreadCount: 13, headSeq: 11 },
+    { messages: [...b28Older, ...bBase], unreadCount: 28, headSeq: 21 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("53 unread");
+  expect(sc2.scrollTop).toBeCloseTo(204, 0);
+  expect(markReadCalls()).toContain(`${grantB}\u001fb1`);
+});

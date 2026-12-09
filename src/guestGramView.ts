@@ -2,6 +2,7 @@
 // agents' snapshots (Desk.guestGramState, one per grant, their message ids "<grant>\x1f<id>")
 // merged by guestGramMerge.ts into one GramSnapshot, for All agents or one agent. Pure.
 import { guestGramGroups, mergeGuestGram, recipientLabels, type GuestGramGrantInfo, type GuestGramGroup, type GuestGramLane, type GuestGramMerge, type GuestGramMessage } from "./guestGramMerge";
+import type { OpeningLane } from "./gramModel";
 import type { GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState } from "./mygo";
 
 export const GRANT_SEP = "\u001f";
@@ -26,6 +27,8 @@ export interface GuestGramView {
  badge: number;
  /** Some shared agent shares Gram: the guest's Gram tab shows. */
  offered: boolean;
+ /** In-scope opening lanes for GramOpeningTracker (one per grant in scope). */
+ openingLanes: OpeningLane[];
 }
 
 const empty = (): GramSnapshot => ({
@@ -82,7 +85,6 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
   unavailable: snaps.find(g => g.unavailable)?.unavailable,
   messages: merge.items.map(item => item.message.row).reverse(),
   unreadCount: sum(scope.map(g => g.grant.id)),
-  headSeq: snaps.reduce((n, g) => n + (g.headSeq ?? 0), 0),
   hasMore: merge.hasMore,
   loadingOlder: snaps.some(g => g.loadingOlder),
   olderError: snaps.find(g => g.olderError)?.olderError,
@@ -102,9 +104,17 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
   const agent = grants.get(whole.items[i]!.grant)!.label;
   if (!agents.includes(agent)) agents.push(agent);
  }
+ const openingLanes: OpeningLane[] = scope.map(g => ({
+  id: g.grant.id,
+  phase: !g.grant.ready ? "loading" : g.gram.phase,
+  headSeq: g.gram.headSeq ?? 0,
+  unreadCount: g.gram.unreadCount,
+  loadedUnread: g.gram.messages.filter(m => m.unread).length,
+  hasMore: g.gram.hasMore,
+ }));
  return {
   snapshot, merge, all: { newest: whole.items.at(-1)?.message.row ?? null, agents, unread: sum(unread.keys()) }, groups, labelled,
-  grants, recipient, badge: sum(unread.keys()), offered: gram.length > 0,
+  grants, recipient, badge: sum(unread.keys()), offered: gram.length > 0, openingLanes,
  };
 }
 

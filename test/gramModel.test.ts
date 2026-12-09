@@ -322,18 +322,20 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
   });
 
   test("isRectVisible checks intersection below header and rejects hidden/empty boxes", () => {
-    const vp = { top: 0, bottom: 400 };
-    expect(m.isRectVisible({ top: 90, bottom: 190 }, vp, 80)).toBe(true);
-    expect(m.isRectVisible({ top: 50, bottom: 81 }, vp, 80)).toBe(true);
-    expect(m.isRectVisible({ top: 0, bottom: 80 }, vp, 80)).toBe(false); // completely behind header
-    expect(m.isRectVisible({ top: 400, bottom: 500 }, vp, 80)).toBe(false); // below viewport
-    expect(m.isRectVisible({ top: 399, bottom: 450 }, vp, 80)).toBe(true);
-    expect(m.isRectVisible({ top: 0, bottom: 0 }, { top: 0, bottom: 0 }, 0)).toBe(false); // hidden 0x0
-    expect(m.isRectVisible({ top: 100, bottom: 100 }, vp, 80)).toBe(false); // zero-height row
-    expect(m.isRectVisible({ top: 100, bottom: 200 }, { top: 0, bottom: 80 }, 80)).toBe(false); // zero visible band
-    expect(m.isRectVisible({ top: 100, bottom: 200, left: 0, right: 0 }, { top: 0, bottom: 400, left: 0, right: 600 }, 80)).toBe(false); // zero-width row
-    expect(m.isRectVisible({ top: 100, bottom: 200, left: 600, right: 800 }, { top: 0, bottom: 400, left: 0, right: 600 }, 80)).toBe(false); // zero-width edge contact
-    expect(m.isRectVisible({ top: 100, bottom: 200, left: 10, right: 500 }, { top: 0, bottom: 400, left: 0, right: 600 }, 80)).toBe(true);
+    const vp: m.Rect = { top: 0, bottom: 400, left: 0, right: 600 };
+    const box = (top: number, bottom: number, left = 10, right = 500): m.Rect => ({ top, bottom, left, right });
+    expect(m.isRectVisible(box(90, 190), vp, 80)).toBe(true);
+    expect(m.isRectVisible(box(50, 81), vp, 80)).toBe(true);
+    expect(m.isRectVisible(box(0, 80), vp, 80)).toBe(false); // completely behind header
+    expect(m.isRectVisible(box(400, 500), vp, 80)).toBe(false); // below viewport
+    expect(m.isRectVisible(box(399, 450), vp, 80)).toBe(true);
+    expect(m.isRectVisible({ top: 0, bottom: 0, left: 0, right: 0 }, { top: 0, bottom: 0, left: 0, right: 0 }, 0)).toBe(false); // hidden 0x0
+    expect(m.isRectVisible(box(100, 100), vp, 80)).toBe(false); // zero-height row
+    expect(m.isRectVisible(box(100, 200), { top: 0, bottom: 80, left: 0, right: 600 }, 80)).toBe(false); // zero visible band
+    expect(m.isRectVisible(box(100, 200), { top: 0, bottom: 400, left: 0, right: 0 }, 80)).toBe(false); // zero-width viewport
+    expect(m.isRectVisible(box(100, 200, 0, 0), vp, 80)).toBe(false); // zero-width row
+    expect(m.isRectVisible(box(100, 200, 600, 800), vp, 80)).toBe(false); // zero-width edge contact
+    expect(m.isRectVisible(box(100, 200, 10, 500), vp, 80)).toBe(true);
   });
 
   test("openScrollTarget, renderLimitForTarget, and openScrollTop", () => {
@@ -362,22 +364,35 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 150, topMargin: 12 })).toBe(0);
   });
 
-  test("GramOpeningTracker waits for fresh headSeq per lane, re-lands on older multi-grant unread, and ignores forward mark-read shifts", () => {
+  test("GramOpeningTracker waits for fresh headSeq per lane, accumulates combined divider, settles on failed refresh, and ignores forward mark-read shifts", () => {
     const t = new m.GramOpeningTracker();
     // 1. Cached zero open -> late badge -> fresh head.
     t.arm([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 0, loadedUnread: 0 }], true);
-    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 0, loadedUnread: 0 }], null)).toEqual({ action: "none" });
+    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 0, loadedUnread: 0 }], [])).toEqual({
+      landTargetID: null,
+      unreadRule: null,
+      settled: false,
+    });
     expect(t.isActive()).toBe(true);
-    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 10, loadedUnread: 0 }], null)).toEqual({ action: "none" });
+    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 10, loadedUnread: 0 }], [])).toEqual({
+      landTargetID: null,
+      unreadRule: null,
+      settled: false,
+    });
     expect(t.isActive()).toBe(true);
-    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 6, unreadCount: 10, loadedUnread: 10 }], "m1")).toEqual({
-      action: "land",
-      targetID: "m1",
-      remeasureUnreadRule: true,
+    expect(
+      t.evaluate(
+        [{ id: "", phase: "loaded", headSeq: 6, unreadCount: 1, loadedUnread: 1 }],
+        [{ id: "m1", createdUnixMs: 100, unread: true }],
+      ),
+    ).toEqual({
+      landTargetID: "m1",
+      unreadRule: { messageID: "m1", count: 1 },
+      settled: true,
     });
     expect(t.isActive()).toBe(false);
 
-    // 2. Staggered two-grant open: Grant A finishes first, auto-read marks a1 read (forward shift ignored), Grant B arrives with older b1 (re-lands and settles).
+    // 2. Staggered two-grant open: Grant A finishes first, auto-read marks a1 read (forward shift ignored AND a1 kept in accumulated divider), Grant B arrives with older b1 (re-lands and keeps combined count 3).
     t.arm(
       [
         { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 0, loadedUnread: 0 },
@@ -386,8 +401,8 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
       true,
     );
     const aOnly = [
-      { id: "a2", createdUnixMs: 202 },
-      { id: "a1", createdUnixMs: 201 },
+      { id: "a2", createdUnixMs: 202, unread: true },
+      { id: "a1", createdUnixMs: 201, unread: true },
     ];
     expect(
       t.evaluate(
@@ -395,30 +410,32 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 2, loadedUnread: 2 },
           { id: "g2", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
         ],
-        "a1",
         aOnly,
       ),
-    ).toEqual({ action: "land", targetID: "a1", remeasureUnreadRule: true });
+    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 2 }, settled: false });
     expect(t.isActive()).toBe(true);
 
-    // Marking a1 read shifts currentTargetID forward to a2 (newer than a1) -> must NOT re-land.
+    // Marking a1 read shifts currently-unread oldest forward to a2 -> must NOT re-land, and divider preserves a1 (count 2).
+    const aAfterRead = [
+      { id: "a2", createdUnixMs: 202, unread: true },
+      { id: "a1", createdUnixMs: 201, unread: false },
+    ];
     expect(
       t.evaluate(
         [
           { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1 },
           { id: "g2", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
         ],
-        "a2",
-        aOnly,
+        aAfterRead,
       ),
-    ).toEqual({ action: "none" });
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 2 }, settled: false });
     expect(t.isActive()).toBe(true);
 
-    // Grant B finishes with older b1 -> re-lands on b1 and settles.
+    // Grant B finishes with older b1 -> re-lands on b1 with combined count 3 (preserving already-read a1) and settles.
     const both = [
-      { id: "a2", createdUnixMs: 202 },
-      { id: "a1", createdUnixMs: 201 },
-      { id: "b1", createdUnixMs: 101 },
+      { id: "a2", createdUnixMs: 202, unread: true },
+      { id: "a1", createdUnixMs: 201, unread: false },
+      { id: "b1", createdUnixMs: 101, unread: true },
     ];
     expect(
       t.evaluate(
@@ -426,19 +443,78 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1 },
           { id: "g2", phase: "loaded", headSeq: 4, unreadCount: 1, loadedUnread: 1 },
         ],
-        "b1",
         both,
       ),
-    ).toEqual({ action: "land", targetID: "b1", remeasureUnreadRule: true });
+    ).toEqual({ landTargetID: "b1", unreadRule: { messageID: "b1", count: 3 }, settled: true });
     expect(t.isActive()).toBe(false);
 
-    // 3. Unavailable lane does not block settling; expectFreshHead=false settles immediately when already loaded.
-    t.arm([{ id: "g1", phase: "loaded", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], false);
-    expect(t.evaluate([{ id: "g1", phase: "unavailable", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], null)).toEqual({ action: "none" });
+    // 3. Staggered newer-second grant updates combined divider count without re-landing.
+    t.arm(
+      [
+        { id: "g1", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
+        { id: "g2", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
+      ],
+      true,
+    );
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 1, loadedUnread: 1 },
+          { id: "g2", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
+        ],
+        [{ id: "a1", createdUnixMs: 100, unread: true }],
+      ),
+    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 1 }, settled: false });
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 1, loadedUnread: 1 },
+          { id: "g2", phase: "loaded", headSeq: 2, unreadCount: 2, loadedUnread: 2 },
+        ],
+        [
+          { id: "b2", createdUnixMs: 202, unread: true },
+          { id: "b1", createdUnixMs: 201, unread: true },
+          { id: "a1", createdUnixMs: 100, unread: true },
+        ],
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 3 }, settled: true });
     expect(t.isActive()).toBe(false);
+
+    // 4. Failed cached opening refresh advances headSeq while keeping stale unreadCount > loadedUnread -> still settles!
+    t.arm(
+      [
+        { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 0, loadedUnread: 0 },
+        { id: "g2", phase: "loaded", headSeq: 5, unreadCount: 4, loadedUnread: 0 },
+      ],
+      true,
+    );
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
+          { id: "g2", phase: "loaded", headSeq: 6, unreadCount: 4, loadedUnread: 0 },
+        ],
+        [],
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: null, settled: true });
+    expect(t.isActive()).toBe(false);
+
+    // 5. Unavailable lane does not block settling; inactive evaluate returns unreadRule: undefined.
+    t.arm([{ id: "g1", phase: "loaded", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], false);
+    expect(t.evaluate([{ id: "g1", phase: "unavailable", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], [])).toEqual({
+      landTargetID: null,
+      unreadRule: null,
+      settled: true,
+    });
+    expect(t.isActive()).toBe(false);
+    expect(t.evaluate([{ id: "g1", phase: "loaded", headSeq: 5, unreadCount: 1, loadedUnread: 1 }], [{ id: "x", createdUnixMs: 1, unread: true }])).toEqual({
+      landTargetID: null,
+      unreadRule: undefined,
+      settled: false,
+    });
   });
 
-  test("property/fuzz: 300 seeded GramOpeningTracker schedules preserve cancel, monotonic target, and fresh-head settle invariants", () => {
+  test("property/fuzz: 300 seeded GramOpeningTracker schedules preserve cancel, monotonic target, accumulated divider, and fresh-head settle invariants", () => {
     let seed = 0x51a7_2026;
     const nextInt = (max: number) => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -463,12 +539,13 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
       const phases = initialLanes.map((l) => l.phase);
       const unreads = Array.from({ length: laneCount }, () => 0);
       const loaded = Array.from({ length: laneCount }, () => 0);
-      let visible: { id: string; createdUnixMs: number; unread: boolean }[] = [];
+      const visible: { id: string; createdUnixMs: number; unread: boolean }[] = [];
+      const seenOpeningUnread = new Set<string>();
       let landedTimestamp: number | null = null;
       let cancelled = false;
 
       for (let step = 0; step < 12; step++) {
-        const action = nextInt(6);
+        const action = nextInt(7);
         const idx = nextInt(laneCount);
         if (action === 0 && !cancelled && step > 2) {
           t.cancel();
@@ -500,6 +577,10 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           }
         } else if (action === 4) {
           phases[idx] = "unavailable";
+        } else if (action === 5) {
+          // Failed cached opening refresh: headSeq advances while phase remains loaded and stale unreadCount stays > loadedUnread.
+          curSeqs[idx] = curSeqs[idx]! + 1;
+          phases[idx] = "loaded";
         }
 
         const lanes: m.OpeningLane[] = curSeqs.map((seq, i) => ({
@@ -509,17 +590,24 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           unreadCount: unreads[i]!,
           loadedUnread: loaded[i]!,
         }));
-        const oldestUnread = [...visible].reverse().find((x) => x.unread);
-        const currentTargetID = oldestUnread?.id ?? null;
-        const decision = t.evaluate(lanes, currentTargetID, visible);
+        const wasActive = t.isActive();
+        const decision = t.evaluate(lanes, visible);
 
-        if (cancelled) {
-          expect(decision).toEqual({ action: "none" });
+        if (cancelled || !wasActive) {
+          expect(decision).toEqual({ landTargetID: null, unreadRule: undefined, settled: false });
           expect(t.isActive()).toBe(false);
           continue;
         }
-        if (decision.action === "land") {
-          const msg = visible.find((x) => x.id === decision.targetID);
+        for (const row of visible) if (row.unread) seenOpeningUnread.add(row.id);
+        const expectedOpening = visible.filter((row) => seenOpeningUnread.has(row.id));
+        const expectedRule =
+          expectedOpening.length > 0
+            ? { messageID: expectedOpening[expectedOpening.length - 1]!.id, count: expectedOpening.length }
+            : null;
+        expect(decision.unreadRule).toEqual(expectedRule);
+
+        if (decision.landTargetID !== null) {
+          const msg = visible.find((x) => x.id === decision.landTargetID);
           expect(msg).toBeDefined();
           if (landedTimestamp !== null) {
             // Re-landing must only move to an older (or equal-timestamp earlier-order) message, never forward.
@@ -530,9 +618,10 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
         const anyStillPending = lanes.some((l, i) => {
           if (l.phase === "unavailable") return false;
           if (l.phase === "loading" || l.phase === "idle") return true;
-          if (expectFreshHead && l.headSeq <= baseSeqs[i]!) return true;
-          return l.unreadCount > l.loadedUnread;
+          if (expectFreshHead) return l.headSeq <= baseSeqs[i]!;
+          return l.unreadCount > l.loadedUnread && (l.loadedUnread === 0 || !l.hasMore);
         });
+        expect(decision.settled).toBe(!anyStillPending);
         if (!anyStillPending) {
           expect(t.isActive()).toBe(false);
         }

@@ -827,7 +827,7 @@ func TestGramHeadSeqIncrementsOnHeadLoadsOnly(t *testing.T) {
 		t.Fatalf("after unchanged head load: headSeq=%d, want %d", afterUnchanged, afterChanged+1)
 	}
 
-	// Failed head load does not increment HeadSeq.
+	// Failed head load also increments HeadSeq so opening settles on failed cached refreshes.
 	g.Fail = func(method string, _ json.RawMessage) *fakeherdr.APIError {
 		if method == "gram.list" {
 			return &fakeherdr.APIError{Code: "internal", Message: "boom"}
@@ -837,7 +837,7 @@ func TestGramHeadSeqIncrementsOnHeadLoadsOnly(t *testing.T) {
 	if err := d.GramRefresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := d.GramState(); s.HeadSeq != afterUnchanged {
-		t.Fatalf("after failed head load: headSeq=%d, want %d", s.HeadSeq, afterUnchanged)
+	if s := d.GramState(); s.HeadSeq != afterUnchanged+1 {
+		t.Fatalf("after failed head load: headSeq=%d, want %d", s.HeadSeq, afterUnchanged+1)
 	}
 }

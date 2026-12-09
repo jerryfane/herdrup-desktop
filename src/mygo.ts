@@ -723,8 +723,9 @@ export interface GramSnapshot {
   messages: GramMessage[];
   unreadCount: number;
   /**
-   * HeadSeq increments on every completed head load (changed or unchanged),
-   * never on badge-only polls, so the page knows when an opening head load landed.
+   * HeadSeq increments on every completed head-load attempt (changed, unchanged,
+   * or failed), never on badge-only polls, so the page knows when an opening
+   * head attempt settled.
    */
   headSeq: number;
   /** HasMore reports older messages beyond those held. */

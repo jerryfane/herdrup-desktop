@@ -1575,11 +1575,13 @@ test("a failed delete says herdr's message, else asks to try again", () => {
   .toEqual(["Couldn't delete: no such message", "Couldn't delete: " + OWNER_REFUSED, "Couldn't delete. Try again."]);
 });
 
-test("owner web Gram increments headSeq on changed and unchanged head loads, never on badge-only polls", async () => {
+test("owner web Gram increments headSeq on changed, unchanged, and failed head loads, never on badge-only polls", async () => {
  let unread = 2;
+ let failHead = false;
  ownerLink((method, params) => {
   if (method !== "gram.list") throw new Error("unexpected " + method);
   if (params.unread_only) return list([row("m2"), row("m1")], { unread_count: unread, digest: "d1", store_id: "s1" });
+  if (failHead) throw new HerdrAPIError("internal", "boom", null);
   if (params.if_unchanged_digest === "d1") return { type: "gram_list_unchanged", digest: "d1", store_id: "s1" };
   return list([row("m2"), row("m1")], { unread_count: unread, digest: "d1", store_id: "s1" });
  });
@@ -1598,4 +1600,11 @@ test("owner web Gram increments headSeq on changed and unchanged head loads, nev
  await gramDesk.gramRefresh!();
  const afterUnchangedHead = await gramDesk.gramState!();
  expect(afterUnchangedHead.headSeq).toBe(2);
+
+ // Failed head load also increments headSeq to 3 so opening settles on failed cached refreshes.
+ failHead = true;
+ await gramDesk.gramRefresh!();
+ const afterFailedHead = await gramDesk.gramState!();
+ expect(afterFailedHead.headSeq).toBe(3);
+ expect(afterFailedHead.phase).toBe("loaded");
 });
