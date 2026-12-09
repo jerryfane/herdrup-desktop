@@ -6,6 +6,8 @@ import { RELAY_RECONNECTING } from "./chatPoll";
 import { ACCOUNT_TITLE } from "./herdrupAccount";
 import { guestRowLine, rowStatus } from "./rowStatus";
 import { grantKey } from "./grantKey";
+import { removeChatMachine } from "./chatMemory";
+import { webGuest } from "./platform";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
@@ -84,7 +86,7 @@ export interface GuestHomeDeps {
  * list under the bar, and Settings (App/GuestSettingsView.swift) in the detail column. */
 export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: GuestHomeDeps, callbacks: {
  hosts(): void; open(target: AgentTarget): void; switchShare?: (open: ShareOpen) => Promise<void>;
-}, options: { settings: boolean; account?: () => HTMLElement | null; shared?: () => HTMLElement | null } = { settings: true }) {
+}, options: { settings: boolean; account?: () => HTMLElement | null; shared?: () => HTMLElement | null; invalidateChat?: boolean } = { settings: true }) {
  const navigation = node("section", "guest-navigation"); navigation.hidden = true;
  const settings = node("section", "guest-settings settings-detail"); settings.hidden = true;
  // Where the owner's roster sits: between the top bar and the sidebar's foot (the tab bar).
@@ -119,7 +121,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const error = node("p", "guest-error"); error.setAttribute("role", "alert"); error.hidden = true;
   const confirm = footerButton(label, "primary", () => {
    confirm.disabled = true;
-   void Desk.forgetGuestConnection(id).then(() => { dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
+   void Desk.forgetGuestConnection(id).then(() => { if (options.invalidateChat ?? !webGuest) removeChatMachine("guest", `guest:${id}`); dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
   });
   const cancel = footerButton("Cancel", "secondary", () => dialog.close());
   shell.footer.append(cancel, confirm);

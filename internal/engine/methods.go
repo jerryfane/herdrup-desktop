@@ -90,34 +90,31 @@ func (c *Client) AgentRead(ctx context.Context, p herdrapi.AgentReadParams) (her
 	return call[herdrapi.ResponseResultPaneRead](ctx, c, "agent.read", p)
 }
 
-// AgentTranscript is agent.transcript (capability agent_transcript).
-func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscriptParams) (herdrapi.ResponseResultAgentTranscript, error) {
-	return call[herdrapi.ResponseResultAgentTranscript](ctx, c, "agent.transcript", p)
+// TranscriptPage is a validated agent.transcript payload kept as raw JSON so
+// callers forward protocol JSON directly without decoding every entry.
+type TranscriptPage struct {
+	Raw       json.RawMessage
+	SessionID string
 }
 
-// AgentTranscriptRaw is agent.transcript returning the validated raw JSON result
-// directly along with its session_id, avoiding full entry struct unmarshaling and
-// re-marshaling when forwarding protocol JSON to the frontend.
-func (c *Client) AgentTranscriptRaw(ctx context.Context, p herdrapi.AgentTranscriptParams) (json.RawMessage, string, error) {
-	m := method("agent.transcript")
-	if err := c.gate(ctx, m); err != nil {
-		return nil, "", err
-	}
-	var raw json.RawMessage
-	if err := c.t.Call(ctx, m.Name, p, &raw); err != nil {
-		return nil, "", c.mapError(m.Name, err)
+// AgentTranscript is agent.transcript (capability agent_transcript), returning
+// the validated raw JSON payload and its session_id without decoding entries.
+func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscriptParams) (TranscriptPage, error) {
+	m, raw, err := c.callTransport(ctx, "agent.transcript", p)
+	if err != nil {
+		return TranscriptPage{}, err
 	}
 	var head struct {
 		Type      string `json:"type"`
 		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
-		return nil, "", &DecodeError{Method: m.Name, Err: err}
+		return TranscriptPage{}, &DecodeError{Method: m.Name, Err: err}
 	}
-	if head.Type != "agent_transcript" {
-		return nil, "", &ResultTagError{Method: m.Name, Got: head.Type, Want: []string{"agent_transcript"}}
+	if err := checkTagValue(m, head.Type); err != nil {
+		return TranscriptPage{}, err
 	}
-	return raw, head.SessionID, nil
+	return TranscriptPage{Raw: raw, SessionID: head.SessionID}, nil
 }
 
 // AgentPrompt is agent.prompt, carrying this client's input_source.

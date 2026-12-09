@@ -33,6 +33,7 @@ import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
 import { grantKey } from "../grantKey";
+import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
@@ -490,9 +491,10 @@ export function createGuestDesk(env: DeskEnv) {
  // removal or if storage refuses writes.
  const shares = env.shares;
  shares?.onMasked((acct, ids) => {
+  for (const id of ids) removeChatMachine("guest", "guest:" + id);
   if (active?.id.startsWith("guest:") && active.access.accountBound === true && active.access.account === acct && ids.includes(active.id.slice("guest:".length))) {
    disconnect();
-   publishIdle();
+   withoutIdleChatClear(() => publishIdle());
   }
  });
  shares?.onChange(change => reconcile(shares, change).catch(error => console.error(error)));
@@ -505,9 +507,10 @@ export function createGuestDesk(env: DeskEnv) {
      await shares.dropLocked(acct, id, async () => {
       const latest = await env.grants.get(id);
       if (latest?.accountBound === true && latest.account === acct) {
-       if (active?.id === "guest:" + id) { disconnect(); publishIdle(); }
+       if (active?.id === "guest:" + id) { disconnect(); withoutIdleChatClear(() => publishIdle()); }
        grantCoords.delete(id);
        await env.grants.remove(id);
+       removeChatMachine("guest", "guest:" + id);
       }
      });
     } catch (error) { failed ??= { error }; }
@@ -650,10 +653,12 @@ export function createGuestDesk(env: DeskEnv) {
   t.next = setTimeout(() => { t.next = null; if (!v.life.signal.aborted) readTopics(v); }, wait);
  }
 
- /** desk_topics.go topicsRead: one list read at a time, one more after it when asked meanwhile. */
- function readTopics(v: MountedView) {
+ /** desk_topics.go topicsRead: one list read at a time; when queueIfBusy is true (explicit
+  *  refresh, mutation, timer), asks for one more pass after an in-flight read; when false
+  *  (follow paths), joins the in-flight read without queueing a duplicate RPC. */
+ function readTopics(v: MountedView, queueIfBusy = true) {
   const t = v.topics;
-  if (t.reading) { t.again = true; return; }
+  if (t.reading) { if (queueIfBusy) t.again = true; return; }
   t.reading = (async () => {
    do {
     t.again = false;
@@ -931,7 +936,7 @@ export function createGuestDesk(env: DeskEnv) {
    await env.grants.put(access);
    const afterSave = await checkState();
    if (afterSave !== "listed") {
-    if (afterSave === "absent") await env.grants.remove(id);
+    if (afterSave === "absent") { await env.grants.remove(id); removeChatMachine("guest", "guest:" + id); }
     throw new Error(afterSave === "unverified" ? "Your account shares are refreshing. Try again." : "This share was removed.");
    }
    env.owner.set(access.ownerName);
@@ -996,21 +1001,41 @@ export function createGuestDesk(env: DeskEnv) {
    *  is done by the reconcile that follows, or a later one). A plain one is this browser's alone. */
   async forgetGuestConnection(id: string): Promise<void> {
    const grant = await env.grants.get(id);
-   const forget = async () => {
-    if (active?.id === "guest:" + id) {
-     disconnect();
-     publishIdle();
-    }
-    if (grant === undefined) return;
-    env.owner.set(grant.ownerName);
-    grantCoords.delete(id);
-    await env.grants.remove(id);
-    notifyGrantsChanged();
-   };
    const leaveAcct = grant?.accountBound && grant.account !== undefined
     ? grant.account
     : env.shares?.pendingLeaveAccount(id);
-   if (env.shares && leaveAcct !== undefined) await env.shares.leave(id, leaveAcct, forget);
+   const isBound = Boolean(env.shares && leaveAcct !== undefined);
+   const forget = async () => {
+    if (isBound) {
+     // Bound share is already masked in r.drop by shares.leave before forget runs:
+     // detach an open link and invalidate cached chats immediately even if IDB remove fails.
+     if (active?.id === "guest:" + id) {
+      disconnect();
+      withoutIdleChatClear(() => publishIdle());
+     }
+     removeChatMachine("guest", "guest:" + id);
+     if (grant === undefined) return;
+     env.owner.set(grant.ownerName);
+     grantCoords.delete(id);
+     await env.grants.remove(id);
+     notifyGrantsChanged();
+     return;
+    }
+    // Plain grant: remove from storage first so a storage failure that leaves the grant held
+    // does not disconnect or wipe its cached chats prematurely.
+    if (grant !== undefined) {
+     await env.grants.remove(id);
+     env.owner.set(grant.ownerName);
+     grantCoords.delete(id);
+     notifyGrantsChanged();
+    }
+    if (active?.id === "guest:" + id) {
+     disconnect();
+     withoutIdleChatClear(() => publishIdle());
+    }
+    removeChatMachine("guest", "guest:" + id);
+   };
+   if (isBound) await env.shares!.leave(id, leaveAcct!, forget);
    else await forget();
   },
 
@@ -1168,14 +1193,14 @@ export function createGuestDesk(env: DeskEnv) {
   async topicsFollow(token: string, shown: boolean): Promise<void> {
    const v = viewOf(token);
    v.topics.shown = shown;
-   if (shown) readTopics(v);
+   if (shown) readTopics(v, false);
    watchTopics(v);
   },
 
   async topicsFollowInbox(token: string, open: boolean): Promise<void> {
    const v = viewOf(token);
    v.topics.inbox = open;
-   if (open && !v.topics.settled && !v.topics.reading) readTopics(v);
+   if (open && !v.topics.settled) readTopics(v, false);
    watchTopics(v);
   },
 

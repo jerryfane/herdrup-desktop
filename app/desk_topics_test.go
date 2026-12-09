@@ -797,3 +797,73 @@ func TestTopicsStartFailedSeedTooLargeAndDisabledNonRetry(t *testing.T) {
 		t.Fatalf("topics_disabled must settle without retry timer: settled=%v next=%v", settled, next)
 	}
 }
+
+// Cold topic discovery triggers a single agent.topics.list RPC regardless of
+// whether TopicsFollow or TopicsFollowInbox arrives first while the initial
+// read is in flight.
+func TestColdTopicsFollowOrderIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first func(d *Desk) error
+		next  func(d *Desk) error
+	}{
+		{
+			name:  "TopicsFollowInbox_then_TopicsFollow",
+			first: func(d *Desk) error { return d.TopicsFollowInbox("view", true) },
+			next:  func(d *Desk) error { return d.TopicsFollow("view", true) },
+		},
+		{
+			name:  "TopicsFollow_then_TopicsFollowInbox",
+			first: func(d *Desk) error { return d.TopicsFollow("view", true) },
+			next:  func(d *Desk) error { return d.TopicsFollowInbox("view", true) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var listCalls atomic.Int32
+			started := make(chan struct{}, 4)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			fixture := fakeherdr.NewTopics()
+			fixture.ListFail = func() string {
+				listCalls.Add(1)
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+				return ""
+			}
+			d, updates, _, _ := topicsDeskWith(t, true, fixture)
+			if err := tc.first(d); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("initial topics list never started")
+			}
+			// Second follow call arrives while the first read is still in flight.
+			if err := tc.next(d); err != nil {
+				t.Fatal(err)
+			}
+			unblock()
+			v, err := d.agentView("view")
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "topics update", func() bool {
+				return len(updates()) >= 1
+			})
+			waitFor(t, "topics read idle", func() bool {
+				v.topics.mu.Lock()
+				defer v.topics.mu.Unlock()
+				return !v.topics.reading
+			})
+			if got := listCalls.Load(); got != 1 {
+				t.Fatalf("cold follow order %s issued %d agent.topics.list calls, want 1", tc.name, got)
+			}
+		})
+	}
+}

@@ -187,6 +187,8 @@ func (d *Desk) TopicsRefresh(ctx context.Context, token string) error {
 // stops when shown goes false (unless the Inbox still follows) or the view
 // closes.
 func (d *Desk) TopicsFollow(token string, shown bool) error {
+	// Joining an in-flight read avoids duplicate cold-open list RPCs
+	// regardless of whether TopicsFollow or TopicsFollowInbox arrives first.
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
@@ -194,9 +196,10 @@ func (d *Desk) TopicsFollow(token string, shown bool) error {
 	t := &v.topics
 	t.mu.Lock()
 	t.shown = shown
+	start := shown && d.startTopicsReadLocked(v, false)
 	t.mu.Unlock()
-	if shown {
-		d.topicsRead(v)
+	if start {
+		d.launchTopicsRead(v)
 	}
 	d.topicsWatch(v)
 	return nil
@@ -214,11 +217,11 @@ func (d *Desk) TopicsFollowInbox(token string, open bool) error {
 	t := &v.topics
 	t.mu.Lock()
 	t.inbox = open
-	needRead := open && !t.settled && !t.reading
+	start := open && !t.settled && d.startTopicsReadLocked(v, false)
 	t.mu.Unlock()
-	if needRead {
+	if start {
 		// Whether suggestions are served is the list's word.
-		d.topicsRead(v)
+		d.launchTopicsRead(v)
 	}
 	d.topicsWatch(v)
 	return nil
@@ -387,25 +390,27 @@ func (d *Desk) topicsStartFailed(v *interaction, failed TopicsStartFailed) {
 	d.emitTopics(u)
 }
 
-// topicsRead reads the list once (or once more after the read in flight)
-// and publishes it. A closed view admits no new read goroutine (#510).
-func (d *Desk) topicsRead(v *interaction) {
+// startTopicsReadLocked claims the list read under t.mu. When a read is
+// already in flight, queueIfBusy schedules one follow-up pass (for explicit
+// refreshes, mutations, timers, and server events); otherwise (cold follow
+// paths) the caller joins the in-flight read without queueing a duplicate RPC.
+func (d *Desk) startTopicsReadLocked(v *interaction, queueIfBusy bool) bool {
 	if v.ctx.Err() != nil {
-		return
+		return false
 	}
 	t := &v.topics
-	t.mu.Lock()
-	if v.ctx.Err() != nil {
-		t.mu.Unlock()
-		return
-	}
 	if t.reading {
-		t.again = true
-		t.mu.Unlock()
-		return
+		if queueIfBusy {
+			t.again = true
+		}
+		return false
 	}
 	t.reading = true
-	t.mu.Unlock()
+	return true
+}
+
+func (d *Desk) launchTopicsRead(v *interaction) {
+	t := &v.topics
 	go func() {
 		for {
 			d.topicsReadOnce(v)
@@ -419,6 +424,21 @@ func (d *Desk) topicsRead(v *interaction) {
 			t.mu.Unlock()
 		}
 	}()
+}
+
+// topicsRead reads the list once (or once more after the read in flight)
+// and publishes it. A closed view admits no new read goroutine (#510).
+func (d *Desk) topicsRead(v *interaction) {
+	if v.ctx.Err() != nil {
+		return
+	}
+	t := &v.topics
+	t.mu.Lock()
+	start := d.startTopicsReadLocked(v, true)
+	t.mu.Unlock()
+	if start {
+		d.launchTopicsRead(v)
+	}
 }
 
 func (d *Desk) topicsReadOnce(v *interaction) {

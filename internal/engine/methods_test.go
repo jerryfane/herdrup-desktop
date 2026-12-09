@@ -82,7 +82,7 @@ func TestEveryCalledMethodIsInTheTable(t *testing.T) {
 						arg = 0
 					}
 				case *ast.SelectorExpr:
-					if f.Sel.Name == "do" || f.Sel.Name == "doRaw" {
+					if f.Sel.Name == "do" || f.Sel.Name == "doRaw" || f.Sel.Name == "callTransport" {
 						arg = 1
 					}
 				case *ast.IndexExpr:

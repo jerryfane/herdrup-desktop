@@ -3,7 +3,11 @@
 // submitPanePrompt publish, and pane.stream frames as TerminalChanged carries them.
 import { expect, test } from "bun:test";
 import { GuestError, HerdrAPIError, hostOffline, rateLimited, relayRefused, revoked } from "../src/webguest/errors";
-import { fingerprint, goTime, guestAvailability, guestList, paneStreamFrame, pageAccess, promptReceipt, PROMPT_WAIT, rateLimitedMessage, sharedListing } from "../src/web/desk";
+import { createGuestDesk, fingerprint, goTime, guestAvailability, guestList, paneStreamFrame, pageAccess, promptReceipt, PROMPT_WAIT, rateLimitedMessage, sharedListing } from "../src/web/desk";
+import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
+import { MemoryIdentityStore } from "../src/webguest/identity";
+import { beginChatWrite, commitChatWrite, forgetChats, forgetChatsOnIdle, recallChat } from "../src/chatMemory";
+import { events as webEvents } from "../src/web/events";
 import { inviteText, start, takeFragment, welcome } from "../src/web/start";
 import type { Access } from "../src/mygo";
 
@@ -125,4 +129,107 @@ test("the grant reads as Go's JSON Access; the device key's fingerprint is ident
  expect(goTime(new Date(Date.UTC(2026, 0, 1)))).toBe("2026-01-01T00:00:00Z");
  // sha256 of 32 zero bytes is 66687aadf862bd77…
  expect(fingerprint(new Uint8Array(32))).toBe("SHA256:6668·7aad·f862·bd77");
+});
+
+test("P1 #3b: forgetting an inactive guest share purges its cached transcript and sweeps legacy sessionStorage", async () => {
+ const sessionData = new Map<string, string>();
+ const savedSession = Reflect.get(globalThis, "sessionStorage");
+ Reflect.set(globalThis, "sessionStorage", {
+  get length() { return sessionData.size; },
+  key: (i: number) => [...sessionData.keys()][i] ?? null,
+  getItem: (k: string) => sessionData.get(k) ?? null,
+  setItem: (k: string, v: string) => { sessionData.set(k, String(v)); },
+  removeItem: (k: string) => { sessionData.delete(k); },
+ });
+ try {
+  forgetChats();
+  const grants = new MemoryGrantStore();
+  const grantA = { guestID: "G1", guestName: "ada", machineLabel: "m1", ownerName: "o", agentName: "a1", agentTarget: "p1", endpoint: { relay: "https://r", hostID: "H1", hostPublicKey: new Uint8Array(32) }, acceptedAt: new Date(0) };
+  const grantB = { guestID: "G2", guestName: "ada", machineLabel: "m2", ownerName: "o", agentName: "a2", agentTarget: "p2", endpoint: { relay: "https://r", hostID: "H2", hostPublicKey: new Uint8Array(32) }, acceptedAt: new Date(0) };
+  await grants.put(grantA);
+  await grants.put(grantB);
+  const desk = createGuestDesk({ identities: new MemoryIdentityStore(), grants, owner: new MemoryOwnerHint() });
+
+  const targetA = { machineID: "guest:H1/G1", session: "", paneID: "p1" };
+  const targetB = { machineID: "guest:H2/G2", session: "", paneID: "p2" };
+  sessionData.set("herdrup.chatCache.v1:guest:item:legacy", JSON.stringify({ entries: [{ text: "LEGACY_GUEST_SECRET" }] }));
+  commitChatWrite(beginChatWrite("guest", targetA), { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "KEEP_SHARE_A" }], oldestCursor: undefined });
+  commitChatWrite(beginChatWrite("guest", targetB), { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "PURGE_SHARE_B" }], oldestCursor: undefined });
+
+  // Forget inactive share H2/G2 (active is null, so publishIdle does NOT run).
+  await desk.forgetGuestConnection("H2/G2");
+
+  expect(recallChat("guest", targetB)).toBeUndefined();
+  expect([...sessionData.values()].some(v => v.includes("PURGE_SHARE_B") || v.includes("LEGACY_GUEST_SECRET"))).toBe(false);
+  expect(recallChat("guest", targetA)?.entries[0]?.text).toBe("KEEP_SHARE_A");
+ } finally {
+  forgetChats();
+  Reflect.set(globalThis, "sessionStorage", savedSession);
+ }
+});
+
+test("R2 P3 #5: plain Web Leave keeps grant and cache on storage failure and invalidates exactly once on success", async () => {
+ let sweeps = 0;
+ const sessionData = new Map<string, string>();
+ const savedSession = Reflect.get(globalThis, "sessionStorage");
+ const savedLocal = Reflect.get(globalThis, "localStorage");
+ Reflect.set(globalThis, "localStorage", undefined);
+ Reflect.set(globalThis, "sessionStorage", {
+  get length() { sweeps++; return sessionData.size; },
+  key: (i: number) => [...sessionData.keys()][i] ?? null,
+  getItem: (k: string) => sessionData.get(k) ?? null,
+  setItem: (k: string, v: string) => { sessionData.set(k, String(v)); },
+  removeItem: (k: string) => { sessionData.delete(k); },
+ });
+ const offIdle = webEvents.stateChanged.on(s => { if (s.phase === "idle") forgetChatsOnIdle(); });
+ try {
+  forgetChats();
+  class FailingRemoveGrantStore extends MemoryGrantStore {
+   failRemove = false;
+   override async remove(id: string): Promise<void> {
+    if (this.failRemove) throw new Error("IDB quota/storage failure");
+    await super.remove(id);
+   }
+  }
+  const grants = new FailingRemoveGrantStore();
+  const grant = {
+   guestID: "G1",
+   guestName: "ada",
+   machineLabel: "m1",
+   ownerName: "o",
+   agentName: "a1",
+   agentTarget: "p1",
+   endpoint: { relay: "https://r", hostID: "H1", hostPublicKey: new Uint8Array(32) },
+   acceptedAt: new Date(0),
+  };
+  await grants.put(grant);
+  const desk = createGuestDesk({ identities: new MemoryIdentityStore(), grants, owner: new MemoryOwnerHint() });
+  const target = { machineID: "guest:H1/G1", session: "", paneID: "p1" };
+  commitChatWrite(beginChatWrite("guest", target), {
+   page: { after: "a1", session_id: "s1", entries: [] },
+   entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "PLAIN_SHARE_CACHED" }],
+   oldestCursor: undefined,
+  });
+
+  // 1. Storage failure on plain Web Leave: grant remains held, cached page remains present, 0 sweeps!
+  sweeps = 0;
+  grants.failRemove = true;
+  await expect(desk.forgetGuestConnection("H1/G1")).rejects.toThrow("IDB quota/storage failure");
+  const held = (await grants.get("H1/G1")) !== undefined;
+  expect(held).toBe(true);
+  expect(recallChat("guest", target)?.entries[0]?.text).toBe("PLAIN_SHARE_CACHED");
+  expect(sweeps).toBe(0);
+
+  // 2. Successful plain Web Leave: grant deleted, cached page invalidated, exactly 1 sweep!
+  grants.failRemove = false;
+  await desk.forgetGuestConnection("H1/G1");
+  expect(await grants.get("H1/G1")).toBeUndefined();
+  expect(recallChat("guest", target)).toBeUndefined();
+  expect(sweeps).toBe(1);
+ } finally {
+  offIdle();
+  forgetChats();
+  Reflect.set(globalThis, "sessionStorage", savedSession);
+  Reflect.set(globalThis, "localStorage", savedLocal);
+ }
 });
