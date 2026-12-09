@@ -17,7 +17,7 @@ export const CHAT_PERSIST_MAX_AGENT_BYTES = 64 * 1024;
 /** Maximum total serialized UTF-8 bytes persisted across all agents in one scope. */
 export const CHAT_PERSIST_MAX_TOTAL_BYTES = 1_024 * 1024;
 
-export type ChatMemoryScope = "owner" | "web-owner" | "guest" | (string & {});
+export type ChatMemoryScope = "owner" | "web-owner" | "guest";
 
 export interface RememberedChat {
  page: TranscriptPage;
@@ -28,7 +28,16 @@ export interface RememberedChat {
  trimmed?: boolean;
 }
 
+export interface ChatCacheEpoch {
+ readonly scope: number;
+ readonly connection: number;
+}
+
+export type ChatCacheEpochSnapshot = Record<ChatMemoryScope, ChatCacheEpoch>;
+
 export interface ChatStorage {
+ readonly length?: number;
+ key?(index: number): string | null;
  getItem(key: string): string | null;
  setItem(key: string, value: string): void;
  removeItem(key: string): void;
@@ -57,6 +66,18 @@ const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : nul
 
 function utf8Bytes(text: string): number {
  return utf8Encoder ? utf8Encoder.encode(text).byteLength : text.length * 2;
+}
+
+function machineIDOfChatKey(key: string): string | null {
+ try {
+  const parsed = JSON.parse(key);
+  if (parsed && typeof parsed === "object" && typeof (parsed as { machineID?: unknown }).machineID === "string") {
+   return (parsed as { machineID: string }).machineID;
+  }
+ } catch {
+  /* non-JSON custom key */
+ }
+ return null;
 }
 
 function safeStorage(kind: "localStorage" | "sessionStorage"): ChatStorage | null {
@@ -98,6 +119,8 @@ export class ChatMemory {
  private readonly prefix: string;
  private readonly scopes = new Map<ChatMemoryScope, Map<string, RememberedChat>>();
  private readonly lastPersisted = new Map<ChatMemoryScope, Map<string, string>>();
+ private readonly scopeEpochs = new Map<ChatMemoryScope, number>();
+ private readonly connectionEpochs = new Map<string, number>();
  private idSeq = 0;
 
  constructor(options: ChatMemoryOptions = {}) {
@@ -111,9 +134,39 @@ export class ChatMemory {
   this.prefix = options.prefix ?? DEFAULT_PREFIX;
  }
 
- private scopesKey(): string { return `${this.prefix}:scopes`; }
+ private scopePrefix(scope: ChatMemoryScope): string { return `${this.prefix}:${scope}:`; }
  private indexKey(scope: ChatMemoryScope): string { return `${this.prefix}:${scope}:index`; }
  private itemKey(scope: ChatMemoryScope, id: string): string { return `${this.prefix}:${scope}:item:${id}`; }
+
+ private scopeEpoch(scope: ChatMemoryScope): number { return this.scopeEpochs.get(scope) ?? 0; }
+ private bumpScopeEpoch(scope: ChatMemoryScope) { this.scopeEpochs.set(scope, this.scopeEpoch(scope) + 1); }
+
+ private connectionEpochKey(scope: ChatMemoryScope, machineID: string): string { return `${scope}\0${machineID}`; }
+ private connectionEpoch(scope: ChatMemoryScope, machineID: string): number {
+  return this.connectionEpochs.get(this.connectionEpochKey(scope, machineID)) ?? 0;
+ }
+ private bumpConnectionEpoch(scope: ChatMemoryScope, machineID: string) {
+  const k = this.connectionEpochKey(scope, machineID);
+  this.connectionEpochs.set(k, (this.connectionEpochs.get(k) ?? 0) + 1);
+ }
+
+ /** Monotonic epoch pair for `(scope, machineID)`: any `forget()` or targeted connection purge
+  *  bumps the relevant counter so in-flight or retained pre-sign-out polls cannot write back. */
+ epoch(scope: ChatMemoryScope, machineID = ""): ChatCacheEpoch {
+  return {
+   scope: this.scopeEpoch(scope),
+   connection: machineID ? this.connectionEpoch(scope, machineID) : 0,
+  };
+ }
+
+ /** Captures the current epoch for every scope (and `machineID` if provided) when a view opens. */
+ snapshotEpochs(machineID = ""): ChatCacheEpochSnapshot {
+  return {
+   owner: this.epoch("owner", machineID),
+   "web-owner": this.epoch("web-owner", machineID),
+   guest: this.epoch("guest", machineID),
+  };
+ }
 
  private ramMap(scope: ChatMemoryScope): Map<string, RememberedChat> {
   let map = this.scopes.get(scope);
@@ -153,22 +206,23 @@ export class ChatMemory {
     return true;
    }
    storage.setItem(this.indexKey(scope), JSON.stringify(index));
-   this.registerScope(storage, scope);
    return true;
   } catch {
    return false;
   }
  }
 
- private registerScope(storage: ChatStorage, scope: ChatMemoryScope) {
+ private sweepPrefix(storage: ChatStorage, prefix: string) {
+  if (typeof storage.length !== "number" || typeof storage.key !== "function") return;
   try {
-   const raw = storage.getItem(this.scopesKey());
-   const list: string[] = raw ? JSON.parse(raw) : [];
-   if (!Array.isArray(list) || list.includes(scope)) return;
-   list.push(scope);
-   storage.setItem(this.scopesKey(), JSON.stringify(list));
+   for (let i = storage.length - 1; i >= 0; i--) {
+    const k = storage.key(i);
+    if (k !== null && k.startsWith(prefix)) {
+     try { storage.removeItem(k); } catch { /* ignore */ }
+    }
+   }
   } catch {
-   /* best-effort scope registry */
+   /* ignore */
   }
  }
 
@@ -280,13 +334,15 @@ export class ChatMemory {
    try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
   }
 
-  // Write payload; on QuotaExceededError, evict oldest entries and retry gracefully.
+  // Write payload; on QuotaExceededError, evict oldest entries and retry. If even a single entry
+  // cannot be written, explicitly remove `id` so Web Storage never keeps a replaced value unindexed.
   for (;;) {
    try {
     storage.setItem(this.itemKey(scope, id), serialized.raw);
     break;
    } catch {
     if (index.length <= 1) {
+     try { storage.removeItem(this.itemKey(scope, id)); } catch { /* ignore */ }
      index.pop();
      persisted.delete(key);
      this.writeIndex(storage, scope, index);
@@ -297,8 +353,25 @@ export class ChatMemory {
     try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
    }
   }
-  persisted.set(key, serialized.raw);
-  this.writeIndex(storage, scope, index);
+
+  // Commit index; if QuotaExceededError hits on the index write, evict oldest entries and retry,
+  // rolling back the payload key if even a 1-entry index cannot be persisted.
+  for (;;) {
+   if (this.writeIndex(storage, scope, index)) {
+    persisted.set(key, serialized.raw);
+    return;
+   }
+   if (index.length <= 1) {
+    try { storage.removeItem(this.itemKey(scope, id)); } catch { /* ignore */ }
+    index.pop();
+    persisted.delete(key);
+    this.writeIndex(storage, scope, index);
+    return;
+   }
+   const evicted = index.shift()!;
+   persisted.delete(evicted.key);
+   try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
+  }
  }
 
  /** The chat last read for `key` in `scope`, now the most recently used; undefined when none. */
@@ -358,8 +431,18 @@ export class ChatMemory {
   return parsed;
  }
 
- /** Keeps `chat` for `key` in `scope` (dropping it when it has too many entries) and enforces LRU budgets. */
- remember(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner") {
+ /** Keeps `chat` for `key` in `scope` (dropping it when it has too many entries) and enforces LRU
+  *  budgets. When `expectedEpoch` is provided and no longer matches the current scope/connection
+  *  epoch (because `forget()` or a targeted connection purge happened since the view opened), the
+  *  write is dropped for both RAM and storage. */
+ remember(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner", expectedEpoch?: ChatCacheEpoch) {
+  if (expectedEpoch !== undefined) {
+   const machineID = machineIDOfChatKey(key) ?? "";
+   const current = this.epoch(scope, machineID);
+   if (expectedEpoch.scope !== current.scope || (machineID !== "" && expectedEpoch.connection !== current.connection)) {
+    return;
+   }
+  }
   const map = this.ramMap(scope);
   map.delete(key);
   if (chat.entries.length > this.maxEntries) {
@@ -377,33 +460,85 @@ export class ChatMemory {
   this.removePersistedKey(scope, key);
  }
 
- /** Forgets every chat in `scope`, or across every scope when omitted (disconnect, removed machine,
-  *  left share, or sign-out). */
+ /** Forgets every cached chat in `scope` whose key satisfies `predicate`, in memory and storage. */
+ forgetMatching(scope: ChatMemoryScope, predicate: (key: string) => boolean) {
+  const bumped = new Set<string>();
+  const bumpKey = (key: string) => {
+   const id = machineIDOfChatKey(key);
+   if (id !== null && !bumped.has(id)) {
+    bumped.add(id);
+    this.bumpConnectionEpoch(scope, id);
+   }
+  };
+  const map = this.scopes.get(scope);
+  if (map) {
+   for (const key of [...map.keys()]) {
+    if (predicate(key)) {
+     map.delete(key);
+     bumpKey(key);
+    }
+   }
+  }
+  const persisted = this.lastPersisted.get(scope);
+  if (persisted) {
+   for (const key of [...persisted.keys()]) {
+    if (predicate(key)) {
+     persisted.delete(key);
+     bumpKey(key);
+    }
+   }
+  }
+  const storage = this.storageFor(scope);
+  if (!storage) return;
+  const index = this.readIndex(storage, scope);
+  const kept: IndexEntry[] = [];
+  let changed = false;
+  for (const entry of index) {
+   if (predicate(entry.key)) {
+    changed = true;
+    bumpKey(entry.key);
+    try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
+   } else {
+    kept.push(entry);
+   }
+  }
+  if (changed) this.writeIndex(storage, scope, kept);
+ }
+
+ /** Forgets every cached chat belonging to `machineID` in `scope` (whether active or inactive). */
+ forgetConnection(machineID: string, scope: ChatMemoryScope) {
+  if (!machineID) return;
+  this.bumpConnectionEpoch(scope, machineID);
+  this.forgetMatching(scope, key => machineIDOfChatKey(key) === machineID);
+ }
+
+ /** Prunes any cached chat in `scope` whose `machineID` is no longer in `allowedMachineIDs`. */
+ pruneConnections(allowedMachineIDs: ReadonlySet<string>, scope: ChatMemoryScope) {
+  this.forgetMatching(scope, key => {
+   const id = machineIDOfChatKey(key);
+   return id !== null && !allowedMachineIDs.has(id);
+  });
+ }
+
+ /** Forgets every chat in `scope`, or across all 3 known scopes when omitted (disconnect, removed
+  *  machine, left share, or sign-out). Increments the monotonic epoch so in-flight or retained
+  *  pre-sign-out polls cannot write back cleared history, and sweeps every storage key under our
+  *  prefix so orphaned items are guaranteed deleted. */
  forget(scope?: ChatMemoryScope) {
   if (scope !== undefined) {
+   this.bumpScopeEpoch(scope);
    this.clearScope(scope);
    return;
   }
-  const allScopes = new Set<ChatMemoryScope>([...KNOWN_SCOPES, ...this.scopes.keys(), ...this.lastPersisted.keys()]);
-  // Also discover any custom scopes persisted in storage.
   const storages = new Set<ChatStorage>();
-  for (const s of allScopes) {
+  for (const s of KNOWN_SCOPES) {
+   this.bumpScopeEpoch(s);
+   this.clearScope(s);
    const st = this.storageFor(s);
    if (st) storages.add(st);
   }
-  for (const st of storages) {
-   try {
-    const raw = st.getItem(this.scopesKey());
-    if (raw) {
-     const parsed = JSON.parse(raw);
-     if (Array.isArray(parsed)) for (const s of parsed) if (typeof s === "string") allScopes.add(s);
-    }
-   } catch { /* ignore */ }
-  }
-  for (const s of allScopes) this.clearScope(s);
-  for (const st of storages) {
-   try { st.removeItem(this.scopesKey()); } catch { /* ignore */ }
-  }
+  const rootPrefix = `${this.prefix}:`;
+  for (const st of storages) this.sweepPrefix(st, rootPrefix);
  }
 
  private clearScope(scope: ChatMemoryScope) {
@@ -416,10 +551,21 @@ export class ChatMemory {
    try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
   }
   try { storage.removeItem(this.indexKey(scope)); } catch { /* ignore */ }
+  this.sweepPrefix(storage, this.scopePrefix(scope));
  }
 }
 
 const defaultMemory = new ChatMemory();
+
+/** Current monotonic cache epoch for `(scope, machineID)`. */
+export function chatCacheEpoch(scope: ChatMemoryScope, machineID = ""): ChatCacheEpoch {
+ return defaultMemory.epoch(scope, machineID);
+}
+
+/** Captures the current cache epochs across all scopes for `machineID` when a view opens. */
+export function snapshotChatCacheEpochs(machineID = ""): ChatCacheEpochSnapshot {
+ return defaultMemory.snapshotEpochs(machineID);
+}
 
 /** The chat last read for `key`, now the most recently used; undefined when none. */
 export function recallChat(key: string, scope: ChatMemoryScope = "owner"): RememberedChat | undefined {
@@ -427,8 +573,18 @@ export function recallChat(key: string, scope: ChatMemoryScope = "owner"): Remem
 }
 
 /** Keeps `chat` for `key` (dropping it when it has too many entries) and the newest agents only. */
-export function rememberChat(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner") {
- defaultMemory.remember(key, chat, scope);
+export function rememberChat(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner", expectedEpoch?: ChatCacheEpoch) {
+ defaultMemory.remember(key, chat, scope, expectedEpoch);
+}
+
+/** Forgets every chat belonging to `machineID` in `scope` (active or inactive). */
+export function forgetChatConnection(machineID: string, scope: ChatMemoryScope) {
+ defaultMemory.forgetConnection(machineID, scope);
+}
+
+/** Prunes cached chats in `scope` whose `machineID` is no longer in `allowedMachineIDs`. */
+export function pruneChatConnections(allowedMachineIDs: ReadonlySet<string>, scope: ChatMemoryScope) {
+ defaultMemory.pruneConnections(allowedMachineIDs, scope);
 }
 
 /** Forgets every chat: the connection ended (disconnect, a removed machine, a left share, sign-out). */

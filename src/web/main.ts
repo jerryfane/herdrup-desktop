@@ -18,6 +18,8 @@ import { ACCOUNT_TITLE, AccountWelcome, HerdrUpAccountPanel } from "../herdrupAc
 import { ownerAccess, pageExit, signInEnded, signInReturned } from "./mygo";
 import { ACCOUNT_LOOKUP_MS, boot, bootMarks, signInFirst } from "./bootChoice";
 import { sharedMachines, sharedSection, syncedSharesNow } from "../sharedWithYou";
+import { grantKey } from "../grantKey";
+import { pruneChatConnections } from "../chatMemory";
 import { firstRender } from "../shellRendered";
 import { startUsagePing } from "./usagePing";
 
@@ -114,9 +116,13 @@ let sharedCount = 0;
 async function refreshShared() {
  if (launched) return;
  const at = ++sharedVersion, signedIn = account.signedIn;
- const [grants, synced] = await Promise.all([Desk.sharedConnections().catch(() => []), syncedSharesNow(signedIn)]);
+ const [grantsResult, synced] = await Promise.all([
+  Desk.sharedConnections().then(list => ({ ok: true as const, list }), () => ({ ok: false as const, list: [] as Awaited<ReturnType<typeof Desk.sharedConnections>> })),
+  syncedSharesNow(signedIn),
+ ]);
  if (launched || at !== sharedVersion) return;
- const machines = sharedMachines(grants, synced);
+ if (grantsResult.ok) pruneChatConnections(new Set(grantsResult.list.map(g => `guest:${grantKey(g)}`)), "guest");
+ const machines = sharedMachines(grantsResult.list, synced);
  sharedCount = machines.length;
  sharedProblem.hidden = true;
  await sharedList.draw(machines);

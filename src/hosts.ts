@@ -7,6 +7,8 @@ import { showGuestAccept, showGuestScan } from "./guestAccept";
 import { spinner } from "./spinner";
 import desktopIcon from "../third_party/phosphor/web/desktop.svg?url";
 import { sharedMachines, sharedSection, syncedSharesNow } from "./sharedWithYou";
+import { grantKey } from "./grantKey";
+import { pruneChatConnections } from "./chatMemory";
 import networkIcon from "../third_party/phosphor/web/network.svg?url";
 import lockOpenIcon from "../third_party/phosphor/web/lock-open.svg?url";
 import { dialogShell, footerButton } from "./overlay";
@@ -265,7 +267,11 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   syncedShareList = await syncedSharesNow(accountHint !== null);
   if (at === accountVersion) void refresh();
  };
- events.syncedMachinesChanged.on(list => { syncedMachines = list; drawSynced(); });
+ events.syncedMachinesChanged.on(list => {
+  syncedMachines = list;
+  drawSynced();
+  void Desk.machines().then(ms => pruneChatConnections(new Set(ms.map(m => m.id)), "owner"), () => undefined);
+ });
  events.syncedSharesChanged.on(list => { syncedShareList = accountHint === null ? [] : list; void refresh(); });
  events.accountChanged.on(() => { void refreshAccount(); });
  void refreshAccount();
@@ -530,6 +536,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   void refreshPaste();
   try {
    const [machines, shares] = await Promise.all([Desk.machines(), Desk.sharedConnections()]); if (generation !== version) return;
+   pruneChatConnections(new Set(machines.map(m => m.id)), "owner");
+   pruneChatConnections(new Set(shares.map(g => `guest:${grantKey(g)}`)), "guest");
    savedList = machines; drawPair();
    if (accountHint !== null) void Desk.syncedMachines().then(list => { syncedMachines = list; drawSynced(); }, () => undefined);
    const welcomed = await welcome.decide(machines.length === 0 && shares.length === 0);

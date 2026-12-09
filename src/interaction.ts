@@ -29,7 +29,7 @@ import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
-import { forgetChats, recallChat, rememberChat, type ChatMemoryScope } from "./chatMemory";
+import { chatCacheEpoch, forgetChats, recallChat, rememberChat, snapshotChatCacheEpochs, type ChatCacheEpochSnapshot, type ChatMemoryScope } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
@@ -189,8 +189,14 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
  // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
  events.refreshChosen.on(() => { refreshInteraction(); });
-events.stateChanged.on(state => {
- // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
+ let accountSignedIn: boolean | null = null;
+ events.accountChanged.on(s => {
+  if (accountSignedIn === true && !s.signedIn) forgetChats();
+  accountSignedIn = s.signedIn;
+ });
+ events.accountDeleted.on(r => { if (r.deleted) forgetChats(); });
+ events.stateChanged.on(state => {
+  // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
  if (state.phase === "idle") { forgetChats(); forgetScreens(); }
  const view = current?.view, access = state.guest?.access;
@@ -545,6 +551,10 @@ class Detail {
  boardActivityText = "";
  /** Set when a wakeup event arrives while a transcript read is already in flight. */
  private chatWakePending = false;
+ /** Set when a wakeup arrives while a topic covers the Inbox, so returning to Inbox refreshes at once. */
+ private inboxWakeDirty = false;
+ /** Cache epochs captured when this view opened; a sign-out or connection purge invalidates writes. */
+ private readonly chatCacheEpochs: ChatCacheEpochSnapshot;
  /** Last scheduled poll timer delay (ms), so visibility/focus wakeups know if we're backed off. */
  private refreshTimerDelay = 0;
  /** Timestamp (ms) when the last live transcript read landed. */
@@ -787,6 +797,7 @@ class Detail {
  olderCopy = el("button", "composer-line-action", "Copy");
  olderDismiss = el("button", "composer-line-action", "Dismiss");
  constructor(readonly target: AgentTarget, initialDraft?: string, readonly plainTerminal = false) {
+  this.chatCacheEpochs = snapshotChatCacheEpochs(target.machineID);
   this.status.setAttribute("role", "status");
   this.draftKey = JSON.stringify(target);
   this.draft = composerDrafts.pane(this.draftKey);
@@ -2249,6 +2260,7 @@ private topicCovers(covering: boolean) {
  this.syncInboxFollow();
  // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
  this.shownChanged();
+ if (!covering && this.inboxWakeDirty && this.mode === "chat") this.wakeChatPoll();
 }
 /** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
 private syncInboxFollow() {
@@ -2972,7 +2984,12 @@ async switchMode(choice: PageChoice) {
   // In the body, or under the open topic when the page opens on Topics.
   this.placeComposer();
   // The chat as last read draws at once; the first read asks only for what came after it.
-  const remembered = recallChat(JSON.stringify(this.target), this.chatMemoryScope());
+  const scope = this.chatMemoryScope();
+  const openedEpoch = this.chatCacheEpochs[scope];
+  const currentEpoch = chatCacheEpoch(scope, this.target.machineID);
+  const remembered = openedEpoch.scope === currentEpoch.scope && openedEpoch.connection === currentEpoch.connection
+   ? recallChat(JSON.stringify(this.target), scope)
+   : undefined;
   if (remembered) {
    this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, !!remembered.trimmed);
    if (this.mode === "chat") this.drawChat();
@@ -3050,6 +3067,7 @@ async switchMode(choice: PageChoice) {
   this.refreshTimer = undefined;
   this.refreshTimerDelay = 0;
   this.chatWakePending = false;
+  this.inboxWakeDirty = false;
   try {
    // held_from: the oldest page held, "" once nothing is older (herdr #430). A server without
    // `resent` may re-send a prompt the chat has not loaded: readLive reads the newest page then.
@@ -3148,7 +3166,8 @@ async switchMode(choice: PageChoice) {
    this.drawChat(true, false);
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
-   rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor }, this.chatMemoryScope());
+   const scope = this.chatMemoryScope();
+   rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor }, scope, this.chatCacheEpochs[scope]);
    this.chatLanded = true;
    this.lastChatLandedAt = Date.now();
    this.shownChanged();
@@ -3213,16 +3232,18 @@ async switchMode(choice: PageChoice) {
   });
  }
  /** Immediately wakes a sleeping Chat poll (on board status/activity change, visibility return,
-  *  or window focus) so idle backoff never delays seeing a new turn. */
- wakeChatPoll(force = false) {
+  *  window focus, or returning to an Inbox that missed a wakeup while covered by a topic) by
+  *  queueing behind an in-flight read or replacing the scheduled timer. */
+ wakeChatPoll() {
   if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat") return;
   if (isDocumentHidden()) return;
-  if (this.topicOpen) { this.topics?.wake(); return; }
+  if (this.topicOpen) { this.inboxWakeDirty = true; this.topics?.wake(); return; }
+  this.inboxWakeDirty = false;
   if (this.chatReading !== null) {
    this.chatWakePending = true;
    return;
   }
-  if (!force && this.refreshTimer === undefined) return;
+  if (this.refreshTimer === undefined) return;
   clearTimeout(this.refreshTimer);
   this.refreshTimer = undefined;
   this.refreshTimerDelay = 0;
@@ -3246,7 +3267,7 @@ async switchMode(choice: PageChoice) {
  /** Wakes an idle/backed-off poll immediately when the window regains focus. */
  onWindowFocus() {
   if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat" || isDocumentHidden()) return;
-  if (this.topicOpen) { this.topics?.wake(); return; }
+  if (this.topicOpen) { this.inboxWakeDirty = true; this.topics?.wake(); return; }
   if (this.refreshTimer !== undefined && (this.refreshTimerDelay > CHAT_POLL_OWNER_MS || Date.now() - this.lastChatLandedAt >= CHAT_POLL_OWNER_MS)) {
    this.wakeChatPoll();
   }
@@ -3329,7 +3350,8 @@ async switchMode(choice: PageChoice) {
    const drawn = before.slice(drawnStart(before, this.drawFrom));
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
-   rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor }, this.chatMemoryScope());
+   const scope = this.chatMemoryScope();
+   rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor }, scope, this.chatCacheEpochs[scope]);
    this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
    this.drawChat(false);
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).

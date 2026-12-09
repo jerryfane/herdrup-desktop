@@ -94,6 +94,7 @@ export class HerdrUpAccountPanel {
    this.waiting = false; this.applyState(s, this.refreshing === 0); this.draw(); this.changed();
   });
   events.accountDeleted.on(r => {
+   if (r.deleted) forgetChats();
    this.deleting = false;
    this.deleteNote = r.deleted
     ? r.manualRevoke
@@ -167,6 +168,7 @@ export class HerdrUpAccountPanel {
   if (s.signedIn) this.returnProblem = "";
   if (!s.signedIn) {
    if (was !== false) this.session++;
+   if (was === true) forgetChats();
    this.devices = null; this.sync = null; this.deleteInfo = null; this.deleting = false; this.deviceNote = "";
   } else if (!was && load) void this.loadDetails();
  }
@@ -354,7 +356,10 @@ export class HerdrUpAccountPanel {
   const ok = await confirmAlert(`Remove ${device.name}?`,
    device.current ? `This signs this computer out of the account. ${KEPT.replace("Your machines", "Its machines")}`
     : `${device.name} is signed out of the account and can no longer open shares bound to it.`, "Remove device");
-  if (ok) await this.deviceAction(this.bridge.desk.accountRemoveDevice(device.id), `Couldn't remove ${device.name}`);
+  if (ok) {
+   if (device.current) forgetChats();
+   await this.deviceAction(this.bridge.desk.accountRemoveDevice(device.id), `Couldn't remove ${device.name}`);
+  }
  }
 
  private async deviceAction(work: Promise<void>, failure: string) {
@@ -411,6 +416,7 @@ export class HerdrUpAccountPanel {
   forgetChats();
   let next: AccountState;
   try { next = await this.bridge.desk.accountSignOut(); } catch (error) { next = { signedIn: false, persistent: true, problem: errorText(error) }; }
+  if (!next.signedIn) forgetChats();
   this.busy = ""; this.applyState(next);
   this.draw(); this.changed();
  }

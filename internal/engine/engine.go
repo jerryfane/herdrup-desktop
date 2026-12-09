@@ -267,9 +267,8 @@ func (c *Client) gate(ctx context.Context, m herdrapi.Method) error {
 	return nil
 }
 
-// checkTag fails unless r's type is one m lists.
-func checkTag(m herdrapi.Method, r herdrapi.ResponseResult) error {
-	got := r.Tag()
+// checkTagValue fails unless got is one of m's listed result tags.
+func checkTagValue(m herdrapi.Method, got string) error {
 	want := make([]string, len(m.Results))
 	for i, res := range m.Results {
 		want[i] = res.Tag
@@ -278,6 +277,25 @@ func checkTag(m herdrapi.Method, r herdrapi.ResponseResult) error {
 		return &ResultTagError{Method: m.Name, Got: got, Want: want}
 	}
 	return nil
+}
+
+// checkTag fails unless r's type is one m lists.
+func checkTag(m herdrapi.Method, r herdrapi.ResponseResult) error {
+	return checkTagValue(m, r.Tag())
+}
+
+// callTransport looks up name in herdrapi.Methods, gates on its capability,
+// sends the RPC, and maps transport/API errors.
+func (c *Client) callTransport(ctx context.Context, name string, params any) (herdrapi.Method, json.RawMessage, error) {
+	m := method(name)
+	if err := c.gate(ctx, m); err != nil {
+		return m, nil, err
+	}
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, m.Name, params, &raw); err != nil {
+		return m, nil, c.mapError(m.Name, err)
+	}
+	return m, raw, nil
 }
 
 // do sends one request and returns its checked result.
@@ -289,13 +307,9 @@ func (c *Client) do(ctx context.Context, name string, params any) (herdrapi.Resp
 // doRaw is do that also returns the result as herdr sent it, for fields
 // the schema leaves out.
 func (c *Client) doRaw(ctx context.Context, name string, params any) (herdrapi.ResponseResultVariant, json.RawMessage, error) {
-	m := method(name)
-	if err := c.gate(ctx, m); err != nil {
+	m, raw, err := c.callTransport(ctx, name, params)
+	if err != nil {
 		return nil, nil, err
-	}
-	var raw json.RawMessage
-	if err := c.t.Call(ctx, name, params, &raw); err != nil {
-		return nil, nil, c.mapError(name, err)
 	}
 	var r herdrapi.ResponseResult
 	if err := json.Unmarshal(raw, &r); err != nil {

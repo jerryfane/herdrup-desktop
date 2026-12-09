@@ -3,7 +3,10 @@
 // submitPanePrompt publish, and pane.stream frames as TerminalChanged carries them.
 import { expect, test } from "bun:test";
 import { GuestError, HerdrAPIError, hostOffline, rateLimited, relayRefused, revoked } from "../src/webguest/errors";
-import { fingerprint, goTime, guestAvailability, guestList, paneStreamFrame, pageAccess, promptReceipt, PROMPT_WAIT, rateLimitedMessage, sharedListing } from "../src/web/desk";
+import { createGuestDesk, fingerprint, goTime, guestAvailability, guestList, paneStreamFrame, pageAccess, promptReceipt, PROMPT_WAIT, rateLimitedMessage, sharedListing } from "../src/web/desk";
+import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
+import { MemoryIdentityStore } from "../src/webguest/identity";
+import { forgetChats, recallChat, rememberChat } from "../src/chatMemory";
 import { inviteText, start, takeFragment, welcome } from "../src/web/start";
 import type { Access } from "../src/mygo";
 
@@ -125,4 +128,40 @@ test("the grant reads as Go's JSON Access; the device key's fingerprint is ident
  expect(goTime(new Date(Date.UTC(2026, 0, 1)))).toBe("2026-01-01T00:00:00Z");
  // sha256 of 32 zero bytes is 66687aadf862bd77…
  expect(fingerprint(new Uint8Array(32))).toBe("SHA256:6668·7aad·f862·bd77");
+});
+
+test("P1 #3b: forgetting an inactive guest share purges its cached transcript from sessionStorage", async () => {
+ const sessionData = new Map<string, string>();
+ const savedSession = Reflect.get(globalThis, "sessionStorage");
+ Reflect.set(globalThis, "sessionStorage", {
+  get length() { return sessionData.size; },
+  key: (i: number) => [...sessionData.keys()][i] ?? null,
+  getItem: (k: string) => sessionData.get(k) ?? null,
+  setItem: (k: string, v: string) => { sessionData.set(k, String(v)); },
+  removeItem: (k: string) => { sessionData.delete(k); },
+ });
+ try {
+  forgetChats();
+  const grants = new MemoryGrantStore();
+  const grantA = { guestID: "G1", guestName: "ada", machineLabel: "m1", ownerName: "o", agentName: "a1", agentTarget: "p1", endpoint: { relay: "https://r", hostID: "H1", hostPublicKey: new Uint8Array(32) }, acceptedAt: new Date(0) };
+  const grantB = { guestID: "G2", guestName: "ada", machineLabel: "m2", ownerName: "o", agentName: "a2", agentTarget: "p2", endpoint: { relay: "https://r", hostID: "H2", hostPublicKey: new Uint8Array(32) }, acceptedAt: new Date(0) };
+  await grants.put(grantA);
+  await grants.put(grantB);
+  const desk = createGuestDesk({ identities: new MemoryIdentityStore(), grants, owner: new MemoryOwnerHint() });
+
+  const targetA = JSON.stringify({ machineID: "guest:H1/G1", session: "", paneID: "p1" });
+  const targetB = JSON.stringify({ machineID: "guest:H2/G2", session: "", paneID: "p2" });
+  rememberChat(targetA, { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "KEEP_SHARE_A" }], oldestCursor: undefined }, "guest");
+  rememberChat(targetB, { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "PURGE_SHARE_B" }], oldestCursor: undefined }, "guest");
+
+  // Forget inactive share H2/G2 (active is null, so publishIdle does NOT run).
+  await desk.forgetGuestConnection("H2/G2");
+
+  expect(recallChat(targetB, "guest")).toBeUndefined();
+  expect([...sessionData.values()].some(v => v.includes("PURGE_SHARE_B"))).toBe(false);
+  expect(recallChat(targetA, "guest")?.entries[0]?.text).toBe("KEEP_SHARE_A");
+ } finally {
+  forgetChats();
+  Reflect.set(globalThis, "sessionStorage", savedSession);
+ }
 });

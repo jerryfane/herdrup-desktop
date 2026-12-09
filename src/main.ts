@@ -38,6 +38,7 @@ import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLo
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
+import { pruneChatConnections } from "./chatMemory";
 import { initPromptLog, promptLogButton, promptLogChatChanged, updatePromptLog } from "./promptLog";
 import type { OpenedPrompt } from "./chatJumpMine";
 import { focusedKey, rovingList } from "./listNav";
@@ -158,11 +159,13 @@ let autoOpenShareID: string | null = null;
 let sharedVersion = 0;
 async function refreshShared() {
   const at = ++sharedVersion;
-  const [grants, synced] = await Promise.all([
-    Desk.sharedConnections().catch(() => []),
+  const [grantsResult, synced] = await Promise.all([
+    Desk.sharedConnections().then(list => ({ ok: true as const, list }), () => ({ ok: false as const, list: [] as Awaited<ReturnType<typeof Desk.sharedConnections>> })),
     syncedSharesNow(accountSignedIn),
   ]);
-  if (at === sharedVersion) guestHome?.setShares(sharedMachines(grants, synced));
+  if (at !== sharedVersion) return;
+  if (grantsResult.ok) pruneChatConnections(new Set(grantsResult.list.map(g => `guest:${grantKey(g)}`)), "guest");
+  guestHome?.setShares(sharedMachines(grantsResult.list, synced));
 }
 function setAccountSignedIn(next: boolean) {
   const changed = next !== accountSignedIn;

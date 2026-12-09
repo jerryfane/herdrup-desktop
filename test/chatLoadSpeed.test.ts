@@ -7,6 +7,7 @@ import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, chatPollDelay } from "../src/chatPoll";
 import { CHAT_MEMORY_AGENTS, forgetChats, recallChat, rememberChat } from "../src/chatMemory";
+import { machineWrites } from "../src/pairing";
 import type { TranscriptPage } from "../src/interactionModel";
 
 mock.module("../src/chatMarkdown", () => ({
@@ -100,6 +101,8 @@ beforeAll(async () => {
   }),
   devicePixelRatio: 1,
   localStorage: {
+   get length() { return stored.size; },
+   key: (index: number) => [...stored.keys()][index] ?? null,
    getItem: (k: string) => stored.get(k) ?? null,
    setItem: (k: string, v: string) => { stored.set(k, String(v)); },
    removeItem: (k: string) => { stored.delete(k); },
@@ -438,4 +441,122 @@ test("opening a cached agent paints immediately without waiting for Desk.ChatTra
  releaseNetwork(makePage({ after: "fresh-after", session_id: "s-cached", entries: [{ kind: "reply", id: "r-new", ts_ms: 200, text: "Fresh follow-up" }] }));
  await settle();
  expect(doc.body.text()).toContain("Fresh follow-up");
+});
+
+test("P1 #2: sign-out / forgetChats while Detail stays alive behind Settings prevents in-flight and subsequent polls from restoring history to localStorage", async () => {
+ let pollCount = 0;
+ let releaseSecond!: (v: string) => void;
+ setupOwnerAnswers(() => {
+  pollCount++;
+  if (pollCount === 1) {
+   return makePage({ after: "a1", entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "PRIVATE_BEFORE_SIGNOUT" }] });
+  }
+  if (pollCount === 2) {
+   return new Promise<string>(r => { releaseSecond = r; });
+  }
+  return makePage({ after: `a${pollCount}`, entries: [{ kind: "reply", id: `r${pollCount}`, ts_ms: pollCount, text: "SUBSEQUENT_POLL_TEXT" }] });
+ });
+
+ await page.selectInteraction(target);
+ await settle();
+ expect(pollCount).toBe(1);
+ expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT"))).toBe(true);
+
+ // Start poll #2 (in-flight) while Detail is hidden behind Settings.
+ const pollTimer = scheduledTimers.at(-1)!;
+ scheduledTimers = [];
+ pollTimer.run();
+ await settle();
+ expect(pollCount).toBe(2);
+
+ page.showInteraction(false);
+ // Sign-out clears chats (as herdrupAccount.ts does) while Detail remains mounted behind Settings.
+ forgetChats();
+ expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT"))).toBe(false);
+
+ // The in-flight poll lands AFTER sign-out: it must NOT write private transcript back to localStorage or cache.
+ releaseSecond(makePage({ after: "a2", entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "IN_FLIGHT_AFTER_SIGNOUT" }] }));
+ await settle();
+ expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT") || v.includes("IN_FLIGHT_AFTER_SIGNOUT"))).toBe(false);
+ expect(recallChat(JSON.stringify(target), "owner")).toBeUndefined();
+
+ // Even a subsequent poll on that retained pre-sign-out view must NOT restore private history.
+ page.showInteraction(true);
+ await settle();
+ expect(pollCount).toBe(3);
+ expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT") || v.includes("SUBSEQUENT_POLL_TEXT"))).toBe(false);
+ expect(recallChat(JSON.stringify(target), "owner")).toBeUndefined();
+
+ // Opening a fresh Detail view after sign-out captures the new epoch and caches normally again.
+ page.closeInteraction();
+ await page.selectInteraction(target);
+ await settle();
+ expect(recallChat(JSON.stringify(target), "owner")?.entries[0]?.text).toBe("SUBSEQUENT_POLL_TEXT");
+});
+
+test("P1 #3a: removing an inactive saved machine purges its cached transcript without disconnecting the active machine", async () => {
+ const activeTarget = { machineID: "user@active:22", session: "", paneID: "p1" };
+ const inactiveTarget = { machineID: "user@inactive:22", session: "", paneID: "p2" };
+ rememberChat(JSON.stringify(activeTarget), { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "ACTIVE_SECRET" }], oldestCursor: undefined }, "owner");
+ rememberChat(JSON.stringify(inactiveTarget), { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "INACTIVE_SECRET" }], oldestCursor: undefined }, "owner");
+
+ const writes = machineWrites(() => {}, {
+  editMachine: async () => {},
+  editPairedMachine: async () => true,
+  removeMachine: async () => {}, // inactive machine removal does NOT publish idle
+  removePairedMachine: async () => true,
+ });
+ await writes.remove("user@inactive:22");
+
+ expect(recallChat(JSON.stringify(inactiveTarget), "owner")).toBeUndefined();
+ expect([...stored.values()].some(v => v.includes("INACTIVE_SECRET"))).toBe(false);
+ expect(recallChat(JSON.stringify(activeTarget), "owner")?.entries[0]?.text).toBe("ACTIVE_SECRET");
+});
+
+test("P1 #4: board wakeup while a topic covers the Inbox refreshes the Inbox immediately upon returning to Inbox", async () => {
+ let inboxReads = 0;
+ let topicReads = 0;
+ const topicInfo = { topic_id: "t1", title: "Topic 1", state: "idle", created_unix_ms: 1, last_activity_unix_ms: 2, turns: 1, queued: 0 };
+ setupOwnerAnswers(
+  () => {
+   inboxReads++;
+   return makePage({ after: `inbox-${inboxReads}`, entries: [{ kind: "reply", id: `ir${inboxReads}`, ts_ms: inboxReads, text: `Inbox ${inboxReads}` }] });
+  },
+  { topicSessions: [{ topicID: "t1", title: "Topic 1", createdMs: 1 }] },
+ );
+ stored.set("chat.ompOpensIn", "topics");
+ answers["Desk.TopicTranscript"] = () => {
+  topicReads++;
+  return makePage({ after: `topic-${topicReads}` });
+ };
+
+ await page.selectInteraction(target);
+ await settle();
+ expect(inboxReads).toBe(1);
+
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ for (const l of listeners.get("topics:changed") ?? []) {
+  l({ token, loaded: true, offered: true, topics: [topicInfo], suggestions: [], suggestionsServed: false });
+ }
+ await settle();
+
+ // Open topic t1 so it covers the Inbox.
+ const topicRow = doc.body.all().find(n => n.tagName === "button" && n.text().includes("Topic 1"));
+ expect(topicRow).toBeDefined();
+ topicRow!.click();
+ await settle();
+ const topicReadsBeforeWake = topicReads;
+
+ // Board reports a new agent turn while the topic covers the Inbox.
+ page.interactionBoard(boardFor("working", "working", { since: Date.now(), activity: "New inbox turn" }));
+ await settle();
+ expect(topicReads).toBeGreaterThan(topicReadsBeforeWake);
+ expect(inboxReads).toBe(1); // Inbox stayed covered and did not poll while covered
+
+ // Return to Inbox: must refresh immediately instead of waiting for the 30s idle timer!
+ const inboxBtn = doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-inbox"));
+ expect(inboxBtn).toBeDefined();
+ inboxBtn!.click();
+ await settle();
+ expect(inboxReads).toBe(2);
 });
