@@ -24,6 +24,7 @@ export const PEER_NOT_SHARED = "This agent runs on another machine: share it fro
 
 let view: GuestView | null = null;
 let agents: readonly ListedAgent[] = [];
+let agentsRev = 0;
 const viewWatchers = new Set<(view: GuestView | null) => void>();
 
 export function currentView(): GuestView | null { return view; }
@@ -36,6 +37,9 @@ export function agentView(token: string): GuestView {
 
 /** The shared agent as listed last (none, or just the shared one: desk_guest.go runGuest). */
 export function sharedAgents(): readonly ListedAgent[] { return agents; }
+
+/** The grant agent revision the last sharedAgents() listing came from (0 when untagged/cleared). */
+export function sharedAgentsRev(): number { return agentsRev; }
 
 export function onViewChanged(f: (view: GuestView | null) => void): () => void {
  viewWatchers.add(f);
@@ -50,4 +54,4 @@ export function setView(next: GuestView | null): void {
 }
 
 /** For desk.ts only. */
-export function setSharedAgents(next: readonly ListedAgent[]): void { agents = next; }
+export function setSharedAgents(next: readonly ListedAgent[], rev = 0): void { agents = next; agentsRev = rev; }

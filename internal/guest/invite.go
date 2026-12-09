@@ -132,15 +132,9 @@ func validLabel(value string) bool {
 	return strings.TrimSpace(value) != "" && uniseg.GraphemeClusterCount(value) <= 128 && !strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.Is(unicode.Cf, c) })
 }
 
-// ValidLabel reports whether value is a valid display label for a guest share.
-func ValidLabel(value string) bool { return validLabel(value) }
-
 func validTarget(value string) bool {
 	return value != "" && strings.TrimSpace(value) == value && uniseg.GraphemeClusterCount(value) <= 256 && !strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.Is(unicode.Cf, c) })
 }
-
-// ValidTarget reports whether value is a valid agent target (terminal or pane id).
-func ValidTarget(value string) bool { return validTarget(value) }
 
 func validRelay(u *url.URL) bool {
 	if u.Hostname() == "" {

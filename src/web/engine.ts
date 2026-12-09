@@ -97,11 +97,11 @@ export class GuestClient {
   *  and sendSignal), made before the gate, is the gate's and goes to the link as the call's
   *  sendSignal: the gate and the hand-off read the same first reason, and the link detaches it at
   *  the hand-off, so sendSignal never ends the call past it. */
- async call<T>(method: string, params: unknown, tag: string, capability = "", signal?: AbortSignal, sendSignal?: AbortSignal): Promise<T> {
+ async call<T>(method: string, params: unknown, tag: string, capability = "", signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void): Promise<T> {
   const unsent = sendSignal === undefined ? undefined : signal === undefined ? sendSignal : AbortSignal.any([signal, sendSignal]);
   await this.gate(method, capability, unsent ?? signal);
   let result: unknown;
-  try { result = await this.link.call(method, params, signal, unsent); } catch (error) { throw this.mapError(method, error); }
+  try { result = await this.link.call(method, params, signal, unsent, onAgentRev); } catch (error) { throw this.mapError(method, error); }
   checkTag(method, result, tag);
   return result as T;
  }

@@ -355,6 +355,8 @@ function refusal(code: string): GuestError {
 class Session {
  /** When the handshake that read reply's features finished (ms since the epoch), set by #connect. */
  handshook = 0;
+ /** The grant's agent revision when this session's hello was accepted; 0 when admitted from a stale hello. */
+ agentRev = 0;
  constructor(private readonly socket: RelaySocket, private readonly noise: NoiseSession, readonly reply: HelloReply) {}
 
  close() { this.socket.close(); }
@@ -656,6 +658,47 @@ export function decodeReply(line: string): unknown {
  return "result" in reply ? reply.result ?? null : null;
 }
 
+/** Orders returning hello observations across one or more transports sharing a guest grant so a
+ *  delayed older hello never overwrites a newer rebind in live state or storage, and tracks the
+ *  grant's agent revision so in-flight agent.list calls and cached names detect rebinds. */
+export class HelloOrder {
+ #nextSeq = 0;
+ #appliedSeq = 0;
+ #agentRev = 1;
+ #agentTarget: string;
+ #agentName: string;
+ #features: Features | null = null;
+
+ constructor(agentTarget = "", agentName = "") {
+  this.#agentTarget = agentTarget;
+  this.#agentName = agentName;
+ }
+
+ next(): number { return ++this.#nextSeq; }
+
+ accept(seq: number, features: Features): { fresh: boolean; features: Features } {
+  if (seq < this.#appliedSeq) return { fresh: false, features: this.#features ?? features };
+  this.#appliedSeq = seq;
+  this.#features = features;
+  return { fresh: true, features };
+ }
+
+ get agentRev(): number { return this.#agentRev; }
+
+ /** Records a validated agent observation from an accepted hello. Bumps agentRev when target or
+  *  effective name changes. */
+ observeAgent(target: string, name: string): boolean {
+  const nextName = name || this.#agentName;
+  const changed = target !== this.#agentTarget || nextName !== this.#agentName;
+  if (changed) {
+   this.#agentTarget = target;
+   this.#agentName = nextName;
+   this.#agentRev++;
+  }
+  return changed;
+ }
+}
+
 /** What a transport connects to and how it is admitted: the hello each connect sends, and the
  *  check of the host's reply (a guest grant's id; an owner's mode). An account-bound link also
  *  gives the in-band refresh its statements, and may drop a statement the host refused. */
@@ -667,8 +710,10 @@ export interface TransportLink {
   *  statement first. live, when given, is checked just before dialing and before sending: a hello
   *  whose session ended (sign-out) is never sent; stale is then the error (default: closed). */
  hello(signal: AbortSignal, earlier?: () => boolean): Promise<LinkHello>;
- /** Throws to refuse a session the host admitted. */
+ /** Throws to refuse a session the host admitted. Pure validation (no side effects). */
  admit(reply: HelloReply): void;
+ /** Applies side effects (relabel, rebind) for an admitted hello accepted in causal order. */
+ observe?(reply: HelloReply, order: HelloOrder): void;
  statement?(signal: AbortSignal): Promise<AccountStatement>;
  /** The link's own reading of a hello's refusal code (an owner's), or null for the guest one. */
  refusal?(code: string): GuestError | null;
@@ -690,9 +735,13 @@ export function guestLink(access: Access, statements?: StatementSource, labeled?
  const hostID = access.endpoint.hostID;
  const admit = (reply: HelloReply) => {
   if (reply.guestID !== access.guestID) throw revoked();
+ };
+ const observe = (reply: HelloReply, order: HelloOrder) => {
   if (reply.machineLabel !== "" && validLabel(reply.machineLabel)) labeled?.(reply.machineLabel);
   if (reply.agent !== null && validTarget(reply.agent.target)) {
-   rebound?.(reply.agent.target, validLabel(reply.agent.name) ? reply.agent.name : "");
+   const name = validLabel(reply.agent.name) ? reply.agent.name : "";
+   order.observeAgent(reply.agent.target, name);
+   rebound?.(reply.agent.target, name);
   }
  };
  if (!access.accountBound) {
@@ -701,6 +750,7 @@ export function guestLink(access: Access, statements?: StatementSource, labeled?
    endpoint: access.endpoint,
    hello: async () => ({ payload }),
    admit,
+   observe,
   };
  }
  const source = () => {
@@ -720,6 +770,7 @@ export function guestLink(access: Access, statements?: StatementSource, labeled?
    };
   },
   admit,
+  observe,
   statement: signal => source().get(hostID, REFRESH_MIN_LEFT_MS, signal),
  };
 }
@@ -743,6 +794,8 @@ export interface TransportOptions {
  webSocket?: WebSocketFactory;
  /** A call's round-trip limit; ROUND_TRIP_LIMIT_MS outside tests. */
  callLimitMs?: number;
+ /** Shared hello/rebind order coordinator for transports sharing one grant; defaults to private. */
+ helloOrder?: HelloOrder;
 }
 
 /** A stream's options: signal ends it at any point. It has no sendSignal (never: a unary call's
@@ -752,8 +805,8 @@ export interface StreamOptions { signal?: AbortSignal; sendSignal?: never }
 /** A unary request's options: signal ends it at any point. sendSignal ends it only while it is
  *  unsent (waiting for a connection, the relay's admission and the handshake included): once its
  *  frame is handed to the socket herdr may act on it, so its reply is still awaited (within signal)
- *  whatever sendSignal does. */
-export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal }
+ *  whatever sendSignal does. onAgentRev hears the agent revision of the session that answered. */
+export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal; onAgentRev?: (rev: number) => void }
 
 // tsc's check of the above (test/ isn't type-checked): a RequestOptions isn't a StreamOptions.
 type Holds<T extends true> = T;
@@ -798,6 +851,7 @@ export class GuestTransport {
  #now: () => number;
  #factory: WebSocketFactory;
  #callLimitMs: number;
+ #order: HelloOrder;
  #life = new AbortController();
  #seq = 0;
  #features: Features = { gram: false, push: false, multiRequest: false };
@@ -819,9 +873,12 @@ export class GuestTransport {
   this.#now = options.now ?? Date.now;
   this.#factory = options.webSocket ?? browserWebSocket;
   this.#callLimitMs = options.callLimitMs ?? ROUND_TRIP_LIMIT_MS;
+  this.#order = options.helloOrder ?? new HelloOrder();
  }
 
  get features(): Features { return { ...this.#features }; }
+ /** The grant's current agent revision (bumps on rebind). */
+ get agentRev(): number { return this.#order.agentRev; }
  /** The grant scope the newest admitted session came with (an owner link's; herdr reads the
   *  grant again per request, so a renewal's new scope shows on the next connect). "" before any. */
  get scope(): string { return this.#scope; }
@@ -852,9 +909,10 @@ export class GuestTransport {
  }
 
  /** transport.go:112-124: a connect the relay let through, begun after `refusals` refusals, ends the
-  *  backoff only when none came while it was in flight (post-merge review of #103, F1). */
- #admitted(refusals: number, features: Features) {
-  this.#features = features;
+  *  backoff only when none came while it was in flight (post-merge review of #103, F1). Only a
+  *  fresh hello updates features so a delayed older hello never rolls them back. */
+ #admitted(refusals: number, features: Features | null) {
+  if (features !== null) this.#features = features;
   if (this.#refusals === refusals) { this.#backoffMs = 0; this.#retryAt = 0; }
  }
 
@@ -880,7 +938,10 @@ export class GuestTransport {
    const reused = typing ? (this.#takeSlot("typing") ?? this.#takeSlot("default")) : this.#takeSlot("default");
    if (reused !== null) {
     const outcome = await roundTrip(reused, request, ends);
-    if ("line" in outcome) return this.#decode(reused, outcome, typing);
+    if ("line" in outcome) {
+     options.onAgentRev?.(reused.agentRev);
+     return this.#decode(reused, outcome, typing);
+    }
     if (outcome.sent || unsent.aborted) throw outcome.error;
    }
    // The connection is made under sendSignal too (the relay's admission and the handshake); the
@@ -888,6 +949,7 @@ export class GuestTransport {
    const session = await beforeSend(() => this.#connect(unsent));
    const outcome = await roundTrip(session, request, ends);
    if (!("line" in outcome)) throw outcome.error;
+   options.onAgentRev?.(session.agentRev);
    return this.#decode(session, outcome, typing);
   } finally {
    disposeUnsent();
@@ -925,10 +987,12 @@ export class GuestTransport {
   // A retry's statement stays in the sign-in of the attempt before it (earlier); the session's
   // refreshes stay in the sign-in of the attempt admitted (admittedLive).
   let earlier: (() => boolean) | undefined, admittedLive: (() => boolean) | undefined;
+  let seq = 0;
   for (let attempt = 0; ; attempt++) {
    let hello: LinkHello | null = null;
    try {
     hello = await this.#link.hello(signal, earlier);
+    seq = this.#order.next();
     session = await openSession(this.#link.endpoint, this.#identity, hello.payload, signal, this.#factory, hello.live, code => this.#link.refusal?.(code) ?? refusal(code), hello.stale);
     admittedLive = hello.live;
     break;
@@ -944,12 +1008,17 @@ export class GuestTransport {
    }
   }
   try { this.#link.admit(session.reply); } catch (error) { session.close(); throw error; }
+  const { fresh, features } = this.#order.accept(seq, session.reply.features);
+  if (fresh) {
+   this.#link.observe?.(session.reply, this.#order);
+   this.#scope = session.reply.scope;
+  }
   if (session.reply.deadlineUnix > 0 && this.#link.statement) {
    const statement = this.#link.statement.bind(this.#link);
    session.keepAccount(session.reply.deadlineUnix * 1000, statement, this.#now, admittedLive ?? (() => true));
   }
-  this.#admitted(refusals, session.reply.features);
-  this.#scope = session.reply.scope;
+  this.#admitted(refusals, features);
+  session.agentRev = fresh ? this.#order.agentRev : 0;
   session.handshook = this.#now();
   return session;
  }
@@ -959,7 +1028,7 @@ export class GuestTransport {
  #decode(session: Session, outcome: { line: string; open: boolean }, typing = false): unknown {
   let result: unknown, failure: unknown = null;
   try { result = decodeReply(outcome.line); } catch (error) { failure = error; }
-  if (outcome.open && session.reply.features.multiRequest && keepsSession(failure)) this.#park(session, typing);
+  if (outcome.open && session.reply.features.multiRequest && keepsSession(failure) && session.agentRev !== 0 && session.agentRev === this.#order.agentRev) this.#park(session, typing);
   else session.close();
   if (failure !== null) throw failure;
   return result;
@@ -974,7 +1043,7 @@ export class GuestTransport {
   clearTimeout(idle.timer);
   idle.unpark();
   const now = this.#now();
-  if (!idle.session.quiet || now - idle.since >= REUSE_IDLE_LIMIT_MS || now - idle.session.handshook >= REUSE_AGE_LIMIT_MS) { idle.session.close(); return null; }
+  if (!idle.session.quiet || idle.session.agentRev !== this.#order.agentRev || now - idle.since >= REUSE_IDLE_LIMIT_MS || now - idle.session.handshook >= REUSE_AGE_LIMIT_MS) { idle.session.close(); return null; }
   return idle.session;
  }
 

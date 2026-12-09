@@ -172,8 +172,9 @@ func (h *guestGramHub) sync() {
 		}
 		access := access
 		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
+		transport.UseHelloOrder(d.guestOrder(id, access.AgentTarget, access.AgentName))
 		ctx, cancel := context.WithCancel(h.ctx)
-		l := &link{id: "guest-gram:" + id, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
+		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
 		h.links[id] = l
 		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget}
@@ -215,7 +216,7 @@ func (h *guestGramHub) run(l *link) {
 	defer l.guest.Close()
 	stop := context.AfterFunc(ctx, func() { _ = l.guest.Close() })
 	defer stop()
-	id := l.access.ID()
+	id := l.grantID
 	for ctx.Err() == nil {
 		if !h.discoverGram(ctx, l, id) {
 			return
@@ -226,7 +227,7 @@ func (h *guestGramHub) run(l *link) {
 		if d.guestGramSettingUp != nil {
 			d.guestGramSettingUp(id)
 		}
-		d.gramReset(l, l.access.MachineLabel)
+		d.gramReset(l, l.shareLabel)
 		h.setGrant(id, func(g *GuestGramGrant) { g.Gram = true })
 		h.mu.Lock()
 		visible := h.visible
@@ -248,7 +249,7 @@ func (h *guestGramHub) run(l *link) {
 // reset (the composer and its uploads go), and it stops being the recipient,
 // so "to" falls back to an agent that shares Gram.
 func (h *guestGramHub) withdrawn(l *link, id string) {
-	h.d.gramReset(l, l.access.MachineLabel)
+	h.d.gramReset(l, l.shareLabel)
 	h.mu.Lock()
 	if h.recipient == id {
 		h.recipient = ""
@@ -453,9 +454,10 @@ func (d *Desk) GuestGramSetRecipient(grant string) error {
 		return errors.New("This shared agent doesn't share Gram")
 	}
 	h.mu.Lock()
-	current := h.links[h.recipient]
+	prev := h.recipient
+	current := h.links[prev]
 	h.mu.Unlock()
-	if current != nil && current.access.ID() != grant {
+	if current != nil && prev != grant {
 		g := current.gram
 		g.mu.Lock()
 		attached := g.composer != nil && len(g.composer.Snapshot().Chips) > 0
@@ -587,7 +589,10 @@ func (d *Desk) attachmentLink() (*link, error) {
 	shared := active != nil && active.guest != nil
 	var shareID string
 	if shared {
-		shareID = active.access.ID()
+		shareID = active.grantID
+		if shareID == "" {
+			shareID = active.access.ID()
+		}
 	}
 	d.mu.Unlock()
 	if shared {

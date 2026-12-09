@@ -151,6 +151,9 @@ type session struct {
 	firstFrameReady func()
 	// handshook is when the handshake that read reply's features finished.
 	handshook time.Time
+	// agentRev is the grant's agent revision when this session's hello was
+	// accepted in causal order; 0 when admitted from a stale hello.
+	agentRev uint64
 	// bound is a bound session's statement (startRefresh); nil for a plain
 	// session. wmu orders a refresh between the request lines' frames, and
 	// stopRefresh ends the refresh.

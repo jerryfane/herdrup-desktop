@@ -14,7 +14,7 @@ import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../w
 import { existingIdentity, IndexedDBIdentityStore, loadIdentity, type IdentityStore } from "../webguest/identity";
 import { resolveInvite, shareLabel, type SealedInviteFetch } from "../webguest/invite";
 import type { StaticKey } from "../webguest/noise";
-import { acceptInvite, type Access, type Features as TransportFeatures, guestLink, GuestTransport, openShare, type WebSocketFactory } from "../webguest/transport";
+import { acceptInvite, type Access, type Features as TransportFeatures, guestLink, GuestTransport, HelloOrder, openShare, type WebSocketFactory } from "../webguest/transport";
 import { fromB64url } from "../webguest/b64url";
 import { ownerLink } from "../webguest/owner";
 import type { StatementSource } from "../webguest/accountStatement";
@@ -22,7 +22,7 @@ import type { EnvelopeMachine } from "../webguest/approve";
 import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, type AgentInfo } from "./board";
 import { checkTag, ErrUnsupported, GuestClient, ResultTagError, untagged } from "./engine";
 import { emit, type PanePlainAction, type PaneSheetAction } from "./events";
-import { closeSettings, openSettings, setLink, transportLink, type WebLink } from "./link";
+import { closeSettings, notifyLinkUpdated, openSettings, setLink, transportLink, type WebLink } from "./link";
 import { showMenu, type MenuEntry } from "../menu";
 import { IndexedDBGrantStore, localOwnerHint, machineLists, type GrantStore, type MachineLists, type OwnerHint } from "./storage";
 import { OwnerGroups } from "./groups";
@@ -104,8 +104,8 @@ export function sharedListing(list: GuestList, target: string): { agents: AgentI
 /** engine.GuestAgentList through the link's client: agent.list's result checked for its
  *  agent_list tag (anything else, e.g. a pong, is a protocol failure, never an empty list). The
  *  Desk's lists and the machine probe (ownerProbe.ts) both read agents this way. */
-export async function listAgents(client: GuestClient, signal?: AbortSignal): Promise<GuestList> {
- return guestList(await client.call("agent.list", {}, "agent_list", "", signal));
+export async function listAgents(client: GuestClient, signal?: AbortSignal, onAgentRev?: (rev: number) => void): Promise<GuestList> {
+ return guestList(await client.call("agent.list", {}, "agent_list", "", signal, undefined, onAgentRev));
 }
 
 /** An owner link's availability for its open agent (herdr owner_gate.rs owner_paused): "paused"
@@ -433,35 +433,40 @@ export function createGuestDesk(env: DeskEnv) {
  }
  const grantWatchers = new Set<() => void>();
  function notifyGrantsChanged() { for (const f of [...grantWatchers]) f(); }
+ interface GrantCoord { order: HelloOrder; persist: Promise<void> }
+ const grantCoords = new Map<string, GrantCoord>();
+ function grantCoord(grant: Access): GrantCoord {
+  const id = grantKey(grant);
+  let coord = grantCoords.get(id);
+  if (!coord) {
+   coord = { order: new HelloOrder(grant.agentTarget, grant.agentName), persist: Promise.resolve() };
+   grantCoords.set(id, coord);
+  }
+  return coord;
+ }
+ function persistGrantOp(coord: GrantCoord, op: () => Promise<void>) {
+  coord.persist = coord.persist.then(op, op).catch(() => undefined);
+ }
  /** Opens a background WebLink for a held guest grant (used by the multi-grant guest Gram hub). */
  async function openGuestGramGrant(grant: Access): Promise<{ link: WebLink; close(): void }> {
   const identity = await requireIdentity();
   let closed = false;
   let current = grant;
-  const grantID = grantKey(grant);
+  const coord = grantCoord(grant);
   const labeled = (machineLabel: string) => {
    if (closed) return;
    if (machineLabel !== current.machineLabel) current = { ...current, machineLabel };
-   void env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel).catch(() => undefined);
+   persistGrantOp(coord, () => env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel));
   };
   const rebound = (agentTarget: string, agentName: string) => {
    if (closed) return;
    const nextName = agentName || current.agentName;
    const changed = agentTarget !== current.agentTarget || nextName !== current.agentName;
    if (changed) current = { ...current, agentTarget, agentName: nextName };
-   void env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName).catch(() => undefined);
-   if (active && !active.owner && active.id === "guest:" + grantID && !active.life.signal.aborted) {
-    const activeName = agentName || active.access.agentName;
-    if (agentTarget !== active.access.agentTarget || activeName !== active.access.agentName) {
-     active.access = { ...active.access, agentTarget, agentName: activeName };
-     if (active.conn.phase === "connected" && active.conn.guest) {
-      setState(active, { ...active.conn, guest: { ...active.conn.guest, access: pageAccess(active.access) } });
-     }
-    }
-   }
+   persistGrantOp(coord, () => env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName));
    if (changed) notifyGrantsChanged();
   };
-  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket });
+  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
   return {
    link: transportLink(() => pageAccess(current), transport),
    close: () => { closed = true; transport.close(); },
@@ -500,6 +505,7 @@ export function createGuestDesk(env: DeskEnv) {
       const latest = await env.grants.get(id);
       if (latest?.accountBound === true && latest.account === acct) {
        if (active?.id === "guest:" + id) { disconnect(); publishIdle(); }
+       grantCoords.delete(id);
        await env.grants.remove(id);
       }
      });
@@ -731,7 +737,7 @@ export function createGuestDesk(env: DeskEnv) {
   }
   active = null;
   board = null;
-  setSharedAgents([]);
+  setSharedAgents([], 0);
   setLink(null);
  }
 
@@ -768,12 +774,14 @@ export function createGuestDesk(env: DeskEnv) {
   setState(l, l.conn);
   let listed = false;
   let kicked = false;
+  let overtakenRetries = 0;
   let wake: (() => void) | null = null;
   l.kick = () => { if (wake) wake(); else kicked = true; };
   while (!signal.aborted) {
    let wait = GUEST_STATUS_POLL_MS;
    let result: GuestList | null = null, failure: unknown = null;
-   try { result = await listAgents(l.client, signal); } catch (error) { failure = error; }
+   let callRev = 0;
+   try { result = await listAgents(l.client, signal, rev => { callRev = rev; }); } catch (error) { failure = error; }
    if (signal.aborted) return;
    if (failure instanceof GuestError && failure.kind === "rate_limited") {
     wait = Math.max(wait, (l.transport.rateLimitedUntil() ?? 0) - now());
@@ -781,7 +789,16 @@ export function createGuestDesk(env: DeskEnv) {
    } else if (failure !== null) {
     publish("error", message(failure), guestAvailability(failure));
     if (failure instanceof GuestError && failure.kind === "revoked") return;
+   } else if (!l.owner && (callRev === 0 || callRev !== l.transport.agentRev)) {
+    // Overtaken by a concurrent rebind (or answered on a stale hello): discard this stale listing
+    // instead of publishing a false paused state or empty board, and immediately poll on the new target.
+    if (overtakenRetries < 3) {
+     overtakenRetries++;
+     continue;
+    }
+    overtakenRetries = 0;
    } else {
+    overtakenRetries = 0;
     listed = true;
     // An owner's machine: every agent, and the open one's availability (owner_paused).
     // A plain terminal's pane isn't an agent: its availability is the link's. A provisional
@@ -795,7 +812,7 @@ export function createGuestDesk(env: DeskEnv) {
     publish("connected", "", availability);
     if (signal.aborted || active !== l) return;
     l.agents = agents;
-    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })));
+    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), l.owner ? 0 : callRev);
     l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
     publishBoard(l);
     // desk_groups.go: a list reads the folder document again, at most once a minute.
@@ -923,10 +940,11 @@ export function createGuestDesk(env: DeskEnv) {
    // still saved, numbered as the latest observation (SHARED WITH YOU; one forgotten or replaced
    // meanwhile, in this tab or another, stays so), and in the access, so the next publication
    // names it (the header). Unsaved, the next connect hears it again.
+   const coord = grantCoord(grant);
    const labeled = (machineLabel: string) => {
     if (l.life.signal.aborted) return;
     if (machineLabel !== l.access.machineLabel) l.access = { ...l.access, machineLabel };
-    void env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel).catch(() => undefined);
+    persistGrantOp(coord, () => env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel));
    };
    const rebound = (agentTarget: string, agentName: string) => {
     if (l.life.signal.aborted) return;
@@ -938,10 +956,13 @@ export function createGuestDesk(env: DeskEnv) {
       setState(l, { ...l.conn, guest: { ...l.conn.guest, access: pageAccess(l.access) } });
      }
     }
-    void env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName).catch(() => undefined);
-    if (changed) notifyGrantsChanged();
+    persistGrantOp(coord, () => env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName));
+    if (changed) {
+     notifyLinkUpdated();
+     notifyGrantsChanged();
+    }
    };
-   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket });
+   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
    let l!: Active;
    const link = transportLink(() => pageAccess(l.access), transport);
    l = { id: "guest:" + id, access: grant, transport, link, client: new GuestClient(link), life: new AbortController(), kick: () => {}, agents: [], conn: connection({ access: grant, transport }, print, "connecting", "", ""), listedAt: "" };
@@ -965,6 +986,7 @@ export function createGuestDesk(env: DeskEnv) {
     }
     if (grant === undefined) return;
     env.owner.set(grant.ownerName);
+    grantCoords.delete(id);
     await env.grants.remove(id);
     notifyGrantsChanged();
    };

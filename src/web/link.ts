@@ -12,12 +12,15 @@ export type { GuestAccess };
 export interface WebLink {
  /** The grant, as src/mygo.ts's ConnState.guest.access shows it. */
  readonly access: GuestAccess;
+ /** Monotonic revision of the grant's agent target/name (bumps on rebind). */
+ readonly agentRev?: number;
  /** The host's features from the last admission (Transport.Features). */
  features(): Features;
  /** One herdr request and its result. Errors are the transport's, worded as Go's guest client words
   *  them (webguest/errors.ts), herdr's API errors as HerdrAPIError ("herdr: code: message").
-  *  sendSignal ends it only while it is unsent (RequestOptions.sendSignal). */
- call<T = unknown>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal): Promise<T>;
+  *  sendSignal ends it only while it is unsent (RequestOptions.sendSignal). onAgentRev hears the
+  *  agent revision of the session that answered. */
+ call<T = unknown>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void): Promise<T>;
  /** A request whose reply lines are read until the host closes (pane.stream): each line as parsed
   *  JSON, the acknowledgement first. Aborting signal closes the connection. */
  stream(method: string, params: unknown, signal: AbortSignal): AsyncIterable<unknown>;
@@ -30,6 +33,7 @@ export interface WebLink {
  *  currentOwnerLink and settingsScope as the owner groups' import surface. */
 let active: { link: WebLink; owner: OwnerLink | null; settings: { token: string; life: AbortController } | null } | null = null;
 const watchers = new Set<(link: WebLink | null, owner: OwnerLink | null) => void>();
+const updateWatchers = new Set<() => void>();
 
 const SETTINGS_CHANGED = "Settings changed: open it again";
 
@@ -73,6 +77,17 @@ export function onLinkChanged(f: (link: WebLink | null, owner: OwnerLink | null)
  return () => { watchers.delete(f); };
 }
 
+/** Calls f when the active link's metadata (e.g. rebound agent target/name) updates in place. */
+export function onLinkUpdated(f: () => void): () => void {
+ updateWatchers.add(f);
+ return () => { updateWatchers.delete(f); };
+}
+
+/** For desk.ts only: notifies subscribers that the active link's access updated in place. */
+export function notifyLinkUpdated(): void {
+ for (const f of [...updateWatchers]) f();
+}
+
 /** For desk.ts only: the link ConnectGuest made (owner null) or connectOwner made (with its owner
  *  context), or null after Forget. */
 export function setLink(link: WebLink | null, owner: OwnerLink | null = null): void {
@@ -87,8 +102,9 @@ export function transportLink(access: GuestAccess | (() => GuestAccess), transpo
  const readAccess = typeof access === "function" ? access : () => access;
  return {
   get access() { return readAccess(); },
+  get agentRev() { return transport.agentRev; },
   features: () => transport.features,
-  call: async <T>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal) => await transport.call(method, params, { signal, sendSignal }) as T,
+  call: async <T>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void) => await transport.call(method, params, { signal, sendSignal, onAgentRev }) as T,
   async *stream(method: string, params: unknown, signal: AbortSignal) {
    const lines = await transport.openStream(method, params, { signal });
    const close = () => lines.close();

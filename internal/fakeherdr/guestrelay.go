@@ -724,10 +724,10 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		}
 		return m
 	}
-	agent, found := r.granted()
 	r.mu.Lock()
 	paused, gram, terminalID, agentName := r.paused, r.Gram, r.TerminalID, r.AgentName
 	r.mu.Unlock()
+	agent, found := r.granted(terminalID)
 	live := found && !paused
 	pane, _ := agent["pane_id"].(string)
 	names := func(target string) bool {
@@ -755,7 +755,7 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		case "gram.mark_read":
 			m = map[string]any{"ids": m["ids"]}
 		case "gram.post":
-			m["to"] = r.AgentName
+			m["to"] = agentName
 		}
 		result, apiErr := forward(m)
 		if apiErr != nil || req.Method != "gram.list" {
@@ -929,9 +929,9 @@ func (r *GuestRelay) record(call GuestCall) {
 	r.mu.Unlock()
 }
 
-// granted finds the shared agent in the owner's agent.list; found is false
-// when it is gone.
-func (r *GuestRelay) granted() (map[string]any, bool) {
+// granted finds the shared agent in the owner's agent.list for terminalID;
+// found is false when it is gone.
+func (r *GuestRelay) granted(terminalID string) (map[string]any, bool) {
 	value, apiErr := r.Handle("agent.list", json.RawMessage("{}"))
 	if apiErr != nil {
 		return nil, false
@@ -941,9 +941,6 @@ func (r *GuestRelay) granted() (map[string]any, bool) {
 		Agents []map[string]any `json:"agents"`
 	}
 	_ = json.Unmarshal(b, &list)
-	r.mu.Lock()
-	terminalID := r.TerminalID
-	r.mu.Unlock()
 	for _, agent := range list.Agents {
 		if agent["terminal_id"] == terminalID {
 			return agent, true

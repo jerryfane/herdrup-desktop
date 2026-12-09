@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1035,5 +1036,68 @@ func TestStoreRebindUpdatesPersistsValidatesAndNeverResurrects(t *testing.T) {
 	list, err = store.List()
 	if err != nil || len(list) != 1 || list[0].ID() != a2.ID() {
 		t.Fatalf("forgotten share resurrected: %+v, %v", list, err)
+	}
+}
+
+func TestStoreLoadAllowsLegacyPaddedTargetWithoutBrickingUnrelatedShares(t *testing.T) {
+	path := t.TempDir() + "/guest-access.json"
+	store := NewStore(path)
+	hostID := base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+	legacy := Access{
+		GuestID: "legacy-1", GuestName: "visitor", MachineLabel: "Studio", OwnerName: "Jerry",
+		AgentName: "docs", AgentTarget: " term_padded ",
+		Endpoint:   Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
+		AcceptedAt: time.Unix(1000, 0).UTC(),
+	}
+	healthy := legacy
+	healthy.GuestID, healthy.AgentName, healthy.AgentTarget = "ok-2", "other", "term_ok"
+
+	// Simulate pre-existing grants file saved before strict target validation.
+	raw, err := json.Marshal([]Access{legacy, healthy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Listing must succeed so unrelated shares remain accessible.
+	list, err := store.List()
+	if err != nil {
+		t.Fatalf("List() failed with legacy padded target on disk: %v", err)
+	}
+	if len(list) != 2 || list[0].ID() != legacy.ID() || list[1].ID() != healthy.ID() {
+		t.Fatalf("List() = %+v, want both legacy and healthy grants", list)
+	}
+
+	// Rebinding an unrelated share must still succeed while legacy row is on disk.
+	if err := store.Rebind(healthy.ID(), "term_ok_2", "other-2"); err != nil {
+		t.Fatalf("Rebind(healthy) failed: %v", err)
+	}
+
+	// Repairing the legacy grant via Rebind must succeed.
+	if err := store.Rebind(legacy.ID(), "term_repaired", "docs-repaired"); err != nil {
+		t.Fatalf("Rebind(legacy) failed: %v", err)
+	}
+	list, err = store.List()
+	if err != nil || len(list) != 2 || list[0].AgentTarget != "term_repaired" || list[1].AgentTarget != "term_ok_2" {
+		t.Fatalf("after repair List() = %+v, %v", list, err)
+	}
+
+	// Re-write a legacy padded row and verify Remove works cleanly.
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Remove(legacy.ID()); err != nil {
+		t.Fatalf("Remove(legacy) failed: %v", err)
+	}
+	list, err = store.List()
+	if err != nil || len(list) != 1 || list[0].ID() != healthy.ID() {
+		t.Fatalf("after Remove(legacy) List() = %+v, %v", list, err)
+	}
+
+	// Strict validation still applies to new writes via Save and Rebind.
+	if err := store.Save(legacy); err == nil {
+		t.Fatalf("Save(legacy padded target) succeeded, want validation error")
 	}
 }

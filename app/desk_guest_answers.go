@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 )
 
@@ -88,17 +89,25 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 	if l.guestKeyTaken.Load() {
 		return GuestMenuKeyReply{}, nil
 	}
-	list, running, err := l.guestClient.GuestAgentList(ctx)
-	if err != nil {
-		return GuestMenuKeyReply{}, nil // the refusal stands; nothing learnt
-	}
-	d.mu.Lock()
-	target := l.access.AgentTarget
-	d.mu.Unlock()
-	for i, agent := range list.Agents {
-		if agent.TerminalID == target || agent.PaneID == target {
-			return GuestMenuKeyReply{OwnerAnswers: herdr.GroupOf(agent, running[i]) == herdr.NeedsYou}, nil
+	for attempt := 0; attempt < 2; attempt++ {
+		var callRev uint64
+		list, running, err := l.guestClient.GuestAgentList(guest.WithCallRev(ctx, &callRev))
+		if err != nil {
+			return GuestMenuKeyReply{}, nil // the refusal stands; nothing learnt
 		}
+		d.mu.Lock()
+		currentRev := guestLink.AgentRev()
+		target := l.access.AgentTarget
+		d.mu.Unlock()
+		if callRev == 0 || callRev != currentRev {
+			continue
+		}
+		for i, agent := range list.Agents {
+			if agent.TerminalID == target || agent.PaneID == target {
+				return GuestMenuKeyReply{OwnerAnswers: herdr.GroupOf(agent, running[i]) == herdr.NeedsYou}, nil
+			}
+		}
+		return GuestMenuKeyReply{}, nil
 	}
 	return GuestMenuKeyReply{}, nil
 }
