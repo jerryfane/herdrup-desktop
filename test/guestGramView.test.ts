@@ -7,7 +7,7 @@ const msg = (grant: string, id: string, ms: number, o: Partial<GramMessage> = {}
  id: grant + GRANT_SEP + id, fromAgent: true, from: "a", name: "a", senderName: "a", machine: "host", text: id, createdUnixMs: ms, unread: false, saved: false, pending: false, ...o,
 });
 const snap = (messages: GramMessage[], o: Partial<GramSnapshot> = {}): GramSnapshot => ({
- phase: "loaded", messages, unreadCount: 0, hasMore: false, loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [],
+ phase: "loaded", messages, unreadCount: 0, headSeq: 0, hasMore: false, loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [],
  localMachine: "", attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: true, ...o,
 });
 const grant = (id: string, owner: string, messages: GramMessage[], o: { gram?: boolean; hasMore?: boolean; status?: string; unread?: number } = {}): GuestGramState => ({

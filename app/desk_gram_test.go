@@ -790,3 +790,54 @@ func TestGramRepublishesWhenOnlyASendersEligibilityChanges(t *testing.T) {
 		t.Fatalf("published agents %+v, want a publish with none", got)
 	}
 }
+
+func TestGramHeadSeqIncrementsOnHeadLoadsOnly(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	g.Add(agentMsg("a1", "first", true), nil)
+	d := gramDeskFor(t, g)
+	ctx := context.Background()
+
+	l, err := d.gramLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := d.GramState().HeadSeq
+
+	// Badge-only poll updates UnreadCount without incrementing HeadSeq.
+	d.gramBadge(ctx, l)
+	if s := d.GramState(); s.UnreadCount != 1 || s.HeadSeq != before {
+		t.Fatalf("after badge poll: unread=%d headSeq=%d, want unread=1 headSeq=%d", s.UnreadCount, s.HeadSeq, before)
+	}
+
+	// Head load (changed) increments HeadSeq.
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterChanged := d.GramState().HeadSeq
+	if afterChanged != before+1 {
+		t.Fatalf("after changed head load: headSeq=%d, want %d", afterChanged, before+1)
+	}
+
+	// Unchanged head load also increments HeadSeq.
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterUnchanged := d.GramState().HeadSeq
+	if afterUnchanged != afterChanged+1 {
+		t.Fatalf("after unchanged head load: headSeq=%d, want %d", afterUnchanged, afterChanged+1)
+	}
+
+	// Failed head load does not increment HeadSeq.
+	g.Fail = func(method string, _ json.RawMessage) *fakeherdr.APIError {
+		if method == "gram.list" {
+			return &fakeherdr.APIError{Code: "internal", Message: "boom"}
+		}
+		return nil
+	}
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.GramState(); s.HeadSeq != afterUnchanged {
+		t.Fatalf("after failed head load: headSeq=%d, want %d", s.HeadSeq, afterUnchanged)
+	}
+}

@@ -1574,3 +1574,28 @@ test("a failed delete says herdr's message, else asks to try again", () => {
  expect([deleteNote(new HerdrAPIError("not_found", "no such message", null)), deleteNote(new OwnerRefusedError("gram.delete")), deleteNote(new Error("down"))])
   .toEqual(["Couldn't delete: no such message", "Couldn't delete: " + OWNER_REFUSED, "Couldn't delete. Try again."]);
 });
+
+test("owner web Gram increments headSeq on changed and unchanged head loads, never on badge-only polls", async () => {
+ let unread = 2;
+ ownerLink((method, params) => {
+  if (method !== "gram.list") throw new Error("unexpected " + method);
+  if (params.unread_only) return list([row("m2"), row("m1")], { unread_count: unread, digest: "d1", store_id: "s1" });
+  if (params.if_unchanged_digest === "d1") return { type: "gram_list_unchanged", digest: "d1", store_id: "s1" };
+  return list([row("m2"), row("m1")], { unread_count: unread, digest: "d1", store_id: "s1" });
+ });
+ // Hidden badge poll delivers unreadCount = 2 without advancing headSeq.
+ await until(s => s.unreadCount === 2);
+ const afterBadge = await gramDesk.gramState!();
+ expect(afterBadge.headSeq).toBe(0);
+
+ // Opening Gram triggers a head load (changed) -> headSeq increments to 1.
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.headSeq >= 1);
+ const afterFirstHead = await gramDesk.gramState!();
+ expect(afterFirstHead.headSeq).toBe(1);
+
+ // Refresh returning gram_list_unchanged still increments headSeq to 2.
+ await gramDesk.gramRefresh!();
+ const afterUnchangedHead = await gramDesk.gramState!();
+ expect(afterUnchangedHead.headSeq).toBe(2);
+});
