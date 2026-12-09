@@ -608,9 +608,8 @@ function buildPage(): HTMLElement {
   content = el("div", "gram-content");
   header = el("header", "gram-header gcol");
   newButton = button("gnew glass glass-control glass-pill", "New messages", () => {
-    showingNew = false;
+    resetNewMessagesCue();
     cancelUserOpening();
-    setPillVisible(newButton, false);
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   });
   newButton.setAttribute("data-glass-lens", "");
@@ -804,6 +803,7 @@ function discardScroller() {
 
 function resetNewMessagesCue() {
   showingNew = false;
+  liveCueIDs = null;
   if (newButton) setPillVisible(newButton, false);
 }
 
@@ -835,6 +835,9 @@ let cleanupScrollerListeners: (() => void) | null = null;
  *  and grant switches until the visit closes, so in-flight opening heads finish cleanly without
  *  relying on stale badges. */
 let visitBaseline: Map<string, number> | null = null;
+/** Post-settlement live unread IDs currently backing the New messages cue; cleared once read or
+ *  scrolled to bottom so a read acknowledgment does not leave a stale pill visible. */
+let liveCueIDs: Set<string> | null = null;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
@@ -863,7 +866,7 @@ function captureVisitBaseline(): Map<string, number> {
 }
 
 function armOpening() {
-  if (shown && !showingSaved && search === "") openingTracker.arm(visitBaseline);
+  if (shown && !showingSaved && search === "") openingTracker.arm(visitBaseline ?? new Map());
   else openingTracker.cancel();
 }
 
@@ -914,11 +917,33 @@ function hasRowBelowViewport(sc: HTMLElement, ids: ReadonlySet<string>): boolean
   return false;
 }
 
-function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, settledLiveIDs: ReadonlySet<string>) {
+function reconcileNewMessagesCue(sc: HTMLElement, openingActive: boolean) {
+  const hadLiveCue = liveCueIDs !== null;
+  if (liveCueIDs !== null && snap) {
+    const unread = new Set<string>();
+    for (const m of snap.messages) if (m.unread) unread.add(m.id);
+    for (const id of liveCueIDs) if (!unread.has(id)) liveCueIDs.delete(id);
+    if (liveCueIDs.size === 0) liveCueIDs = null;
+  }
+  if (atBottom()) {
+    showingNew = false;
+    liveCueIDs = null;
+  } else if (liveCueIDs !== null) {
+    showingNew = hasRowBelowViewport(sc, liveCueIDs);
+  } else if (openingActive || hadLiveCue) {
+    showingNew = false;
+  }
+  setPillVisible(newButton, showingNew);
+}
+
+function applyLandingPosition(sc: HTMLElement, targetID: string | null, openingActive: boolean) {
   scrollToOpenTarget(sc, targetID);
   landingAtBottom = targetID === null || atBottom();
-  if (landingAtBottom) showingNew = false;
-  else if (hasRowBelowViewport(sc, settledLiveIDs)) showingNew = true;
+  reconcileNewMessagesCue(sc, openingActive);
+}
+
+function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, openingActive: boolean) {
+  applyLandingPosition(sc, targetID, openingActive);
   if (landed) {
     feedTip = tip;
     sweepVisibleUnread();
@@ -934,11 +959,7 @@ function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, 
       page.style.setProperty("--gram-header", `${h}px`);
       observeFeed();
     }
-    scrollToOpenTarget(sc, targetID);
-    landingAtBottom = targetID === null || atBottom();
-    if (landingAtBottom) showingNew = false;
-    else if (hasRowBelowViewport(sc, settledLiveIDs)) showingNew = true;
-    setPillVisible(newButton, showingNew);
+    applyLandingPosition(sc, targetID, openingActive);
     landed = true;
     feedTip = tip;
     sweepVisibleUnread();
@@ -996,8 +1017,7 @@ function ensureScroller(kind: "inbox" | "saved") {
       }
     }
     if (atBottom()) {
-      showingNew = false;
-      setPillVisible(newButton, false);
+      resetNewMessagesCue();
       if (kind === "inbox") {
         clearScrollSweep();
         sweepVisibleUnread();
@@ -1264,32 +1284,35 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   measureFolds(feedList);
   void deps.placeInitials(feedList);
 
-  const hasOpeningUnread = openingDecision.unreadRule !== undefined && openingDecision.unreadRule !== null;
-  if (shouldLand) {
-    scheduleLanding(sc, landingTarget, tip, openingDecision.settledLiveIDs);
-  } else if (tip > feedTip) {
-    cancelLanding();
-    // A newer message: followed only at the bottom (once no opening unread anchor holds the feed) or when it is your own post.
-    if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
-    else {
-      restoreAnchor(keep);
-      if (!hasOpeningUnread && !atBottom()) showingNew = true;
-    }
-    feedTip = tip;
-    sweepVisibleUnread();
-  } else if (wasAtBottom && !pageAnchor && !hasOpeningUnread) {
-    cancelLanding();
-    setScrollTop(sc, sc.scrollHeight);
-    sweepVisibleUnread();
-  } else {
-    restoreAnchor(keep);
-    sweepVisibleUnread();
+  const openingActive = openingDecision.unreadRule !== undefined;
+  if (openingActive) {
+    liveCueIDs = openingDecision.settledLiveIDs.size > 0 ? new Set(openingDecision.settledLiveIDs) : null;
   }
-  if (!shouldLand && hasRowBelowViewport(sc, openingDecision.settledLiveIDs)) {
-    showingNew = true;
+  const hasOpeningUnread = openingActive && openingDecision.unreadRule !== null;
+  if (shouldLand) {
+    scheduleLanding(sc, landingTarget, tip, openingActive);
+  } else {
+    if (tip > feedTip) {
+      cancelLanding();
+      // A newer message: followed only at the bottom (once no opening unread anchor holds the feed) or when it is your own post.
+      if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
+      else {
+        restoreAnchor(keep);
+        if (!hasOpeningUnread && !atBottom()) showingNew = true;
+      }
+      feedTip = tip;
+      sweepVisibleUnread();
+    } else if (wasAtBottom && !pageAnchor && !hasOpeningUnread) {
+      cancelLanding();
+      setScrollTop(sc, sc.scrollHeight);
+      sweepVisibleUnread();
+    } else {
+      restoreAnchor(keep);
+      sweepVisibleUnread();
+    }
+    reconcileNewMessagesCue(sc, openingActive);
   }
   pageAnchor = null;
-  setPillVisible(newButton, showingNew);
 }
 
 function isOnScreen(n: HTMLElement): boolean {
@@ -2433,7 +2456,8 @@ function applySnapshot(s: GramSnapshot) {
     markReadScheduler.reset();
     landed = false;
     resetNewMessagesCue();
-    visitBaseline = shown ? new Map() : null;
+    // Only reset visitBaseline on a real owner connection reset, not a temporary guest merge.pending.
+    if (!guest) visitBaseline = shown ? new Map() : null;
     armOpening();
     ruleCaptured = false;
     unreadRule = null;
@@ -2520,7 +2544,7 @@ export function showGram(on: boolean) {
     openingTracker.cancel();
     ruleCaptured = false;
     unreadRule = null;
-    showingNew = false;
+    resetNewMessagesCue();
   }
 }
 

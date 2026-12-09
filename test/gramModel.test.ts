@@ -523,8 +523,8 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     ).toEqual({ landTargetID: null, unreadRule: null, settled: true, settledLiveIDs: new Set() });
     expect(t.isActive()).toBe(false);
 
-    // 5. Passive mode (null baseline) settles loaded lanes immediately while waiting on loading/idle.
-    t.arm(null);
+    // 5. Empty baseline settles loaded lanes with nonzero headSeq immediately while waiting on loading/idle.
+    t.arm(new Map());
     expect(
       t.evaluate(
         [
@@ -562,10 +562,10 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     for (let trial = 0; trial < 300; trial++) {
       const t = new m.GramOpeningTracker();
       const laneCount = 1 + nextInt(4);
-      const useBaseline = nextInt(2) === 1;
+      const useKnownBaseline = nextInt(2) === 1;
       const baseSeqs = Array.from({ length: laneCount }, () => nextInt(5));
       const initialPhases = baseSeqs.map(() => (nextInt(3) === 0 ? "loading" : "loaded"));
-      const baseline = useBaseline ? new Map(baseSeqs.map((seq, idx) => [`g${idx}`, seq])) : null;
+      const baseline = useKnownBaseline ? new Map(baseSeqs.map((seq, idx) => [`g${idx}`, seq])) : new Map<string, number>();
       t.arm(baseline);
 
       const curSeqs = [...baseSeqs];
@@ -627,9 +627,8 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
         }
         const expectedLive = new Set<string>();
         for (const row of visible) {
-          if (row.unread && !seenOpeningUnread.has(row.id)) {
-            if (settledLanes.has(row.source)) expectedLive.add(row.id);
-            else seenOpeningUnread.add(row.id);
+          if (!seenOpeningUnread.has(row.id) && row.unread && settledLanes.has(row.source)) {
+            expectedLive.add(row.id);
           }
         }
         const expectedOpening = visible.filter((row) => seenOpeningUnread.has(row.id));
@@ -651,14 +650,15 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
         let anyStillPending = false;
         for (let i = 0; i < lanes.length; i++) {
           const l = lanes[i]!;
+          const base = baseline.get(l.id);
           const pending =
             l.phase === "unavailable"
               ? false
               : l.phase === "loading" || l.phase === "idle"
                 ? true
-                : baseline !== null
-                  ? l.headSeq <= baseSeqs[i]!
-                  : false;
+                : base !== undefined
+                  ? l.headSeq <= base
+                  : l.headSeq === 0;
           if (pending) anyStillPending = true;
           else settledLanes.add(l.id);
         }
