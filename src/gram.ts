@@ -77,7 +77,9 @@ export function setGuestGram(on: boolean) {
   cancelLanding();
   markReadScheduler.reset();
   landed = false;
-  armOpening(true, []);
+  resetNewMessagesCue();
+  visitBaseline = shown ? new Map() : null;
+  armOpening();
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -102,7 +104,8 @@ export function selectGuestGram(grant: string | null) {
   cancelLanding();
   markReadScheduler.clearBackoff();
   landed = false;
-  armOpening(false);
+  resetNewMessagesCue();
+  armOpening();
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -390,6 +393,7 @@ function setSearch(text: string) {
   pageRequested = false;
   pageArmed = text === "";
   if (text !== "") openingTracker.cancel();
+  resetNewMessagesCue();
   landed = false;
   renderContent();
 }
@@ -584,8 +588,9 @@ function setSaved(saved: boolean) {
   showingSaved = saved;
   savedToggled = true;
   landed = false;
+  resetNewMessagesCue();
   if (saved) openingTracker.cancel();
-  else armOpening(false);
+  else armOpening();
   ruleCaptured = false;
   unreadRule = null;
   if (!saved) markReadScheduler.clearBackoff();
@@ -786,7 +791,7 @@ function renderContent() {
   }
 }
 
-function showState(node: HTMLElement) {
+function discardScroller() {
   clearScrollSweep();
   cancelLanding();
   cleanupScrollerListeners?.();
@@ -795,7 +800,16 @@ function showState(node: HTMLElement) {
   landingAtBottom = false;
   scroller = null;
   feedObserver?.disconnect();
-  setPillVisible(newButton, false);
+}
+
+function resetNewMessagesCue() {
+  showingNew = false;
+  if (newButton) setPillVisible(newButton, false);
+}
+
+function showState(node: HTMLElement) {
+  discardScroller();
+  resetNewMessagesCue();
   content.replaceChildren(node);
 }
 
@@ -817,6 +831,10 @@ let landFrame: number | undefined;
 let programmaticScrollTop: number | null = null;
 let landingAtBottom = false;
 let cleanupScrollerListeners: (() => void) | null = null;
+/** HeadSeq per lane when the current Gram visit called setVisible(true); survives Saved -> Inbox
+ *  and grant switches until the visit closes, so in-flight opening heads finish cleanly without
+ *  relying on stale badges. */
+let visitBaseline: Map<string, number> | null = null;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
@@ -831,12 +849,21 @@ function openingLanes(): model.OpeningLane[] {
       id: "",
       phase: snap.phase,
       headSeq: snap.headSeq ?? 0,
+      unreadIDs: snap.messages.filter((m) => m.unread).map((m) => m.id),
     },
   ];
 }
 
-function armOpening(expectFreshHead: boolean, lanes: readonly model.OpeningLane[] = openingLanes()) {
-  if (shown && !showingSaved && search === "") openingTracker.arm(lanes, expectFreshHead);
+function captureVisitBaseline(): Map<string, number> {
+  if (guest) {
+    return new Map(guest.raw.grants.filter((g) => g.grant.gram).map((g) => [g.grant.id, g.gram.headSeq ?? 0]));
+  }
+  if (!snap) return new Map();
+  return new Map([["", snap.headSeq ?? 0]]);
+}
+
+function armOpening() {
+  if (shown && !showingSaved && search === "") openingTracker.arm(visitBaseline);
   else openingTracker.cancel();
 }
 
@@ -876,10 +903,22 @@ function cancelUserOpening() {
   cancelLanding();
 }
 
-function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, preserveNew = false) {
+function hasRowBelowViewport(sc: HTMLElement, ids: ReadonlySet<string>): boolean {
+  if (ids.size === 0 || atBottom()) return false;
+  const viewBottom = sc.getBoundingClientRect().bottom;
+  for (const id of ids) {
+    const entry = rowNodes.get(id);
+    if (!entry || !entry.row.isConnected) continue;
+    if (entry.row.getBoundingClientRect().top >= viewBottom) return true;
+  }
+  return false;
+}
+
+function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, settledLiveIDs: ReadonlySet<string>) {
   scrollToOpenTarget(sc, targetID);
   landingAtBottom = targetID === null || atBottom();
-  if (!preserveNew || landingAtBottom) showingNew = false;
+  if (landingAtBottom) showingNew = false;
+  else if (hasRowBelowViewport(sc, settledLiveIDs)) showingNew = true;
   if (landed) {
     feedTip = tip;
     sweepVisibleUnread();
@@ -897,10 +936,9 @@ function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, 
     }
     scrollToOpenTarget(sc, targetID);
     landingAtBottom = targetID === null || atBottom();
-    if (!preserveNew || landingAtBottom) {
-      showingNew = false;
-      setPillVisible(newButton, false);
-    }
+    if (landingAtBottom) showingNew = false;
+    else if (hasRowBelowViewport(sc, settledLiveIDs)) showingNew = true;
+    setPillVisible(newButton, showingNew);
     landed = true;
     feedTip = tip;
     sweepVisibleUnread();
@@ -910,12 +948,7 @@ function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, 
 
 function ensureScroller(kind: "inbox" | "saved") {
   if (scroller && scroller.dataset.kind === kind && scroller.parentElement === content) return;
-  clearScrollSweep();
-  cancelLanding();
-  cleanupScrollerListeners?.();
-  cleanupScrollerListeners = null;
-  programmaticScrollTop = null;
-  landingAtBottom = false;
+  discardScroller();
   const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
   const sc = el("div", "gram-scroll");
@@ -1233,14 +1266,14 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
 
   const hasOpeningUnread = openingDecision.unreadRule !== undefined && openingDecision.unreadRule !== null;
   if (shouldLand) {
-    scheduleLanding(sc, landingTarget, tip, showingNew || openingDecision.hasSettledLiveUnread);
+    scheduleLanding(sc, landingTarget, tip, openingDecision.settledLiveIDs);
   } else if (tip > feedTip) {
     cancelLanding();
     // A newer message: followed only at the bottom (once no opening unread anchor holds the feed) or when it is your own post.
     if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
     else {
       restoreAnchor(keep);
-      if ((!hasOpeningUnread || openingDecision.hasSettledLiveUnread) && !atBottom()) showingNew = true;
+      if (!hasOpeningUnread && !atBottom()) showingNew = true;
     }
     feedTip = tip;
     sweepVisibleUnread();
@@ -1251,6 +1284,9 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   } else {
     restoreAnchor(keep);
     sweepVisibleUnread();
+  }
+  if (!shouldLand && hasRowBelowViewport(sc, openingDecision.settledLiveIDs)) {
+    showingNew = true;
   }
   pageAnchor = null;
   setPillVisible(newButton, showingNew);
@@ -2396,7 +2432,9 @@ function applySnapshot(s: GramSnapshot) {
     cancelLanding();
     markReadScheduler.reset();
     landed = false;
-    armOpening(true);
+    resetNewMessagesCue();
+    visitBaseline = shown ? new Map() : null;
+    armOpening();
     ruleCaptured = false;
     unreadRule = null;
     renderLimit = model.RENDER_WINDOW;
@@ -2469,7 +2507,8 @@ export function showGram(on: boolean) {
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;
-    armOpening(true);
+    visitBaseline = captureVisitBaseline();
+    armOpening();
     pageArmed = search === "";
     barKey = "";
     column.update();
@@ -2477,6 +2516,7 @@ export function showGram(on: boolean) {
   } else {
     // The next visit captures its own "N unread" rule.
     cleanupScrollerListeners?.();
+    visitBaseline = null;
     openingTracker.cancel();
     ruleCaptured = false;
     unreadRule = null;

@@ -108,6 +108,7 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
   id: g.grant.id,
   phase: !g.grant.ready ? "loading" : g.gram.phase,
   headSeq: g.gram.headSeq ?? 0,
+  unreadIDs: g.gram.messages.filter(m => m.unread).map(m => m.id),
  }));
  return {
   snapshot, merge, all: { newest: whole.items.at(-1)?.message.row ?? null, agents, unread: sum(unread.keys()) }, groups, labelled,

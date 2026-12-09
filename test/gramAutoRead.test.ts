@@ -1587,3 +1587,207 @@ test("pointerdown tracking removes both window listeners on pointerup, pointerca
   savedToggle.click();
   flushRAF();
 });
+
+test("All agents paging floor release preserves settled grant's opening unread instead of treating them as live", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number; hasMore?: boolean },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number; hasMore?: boolean },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq, hasMore: a.hasMore ?? false }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq, hasMore: b.hasMore ?? false }),
+      },
+    ],
+  });
+
+  // Grant B has newer read rows with hasMore: true (safe floor at T0 + 500_000).
+  const bNewerRead: GramMessage[] = [];
+  for (let i = 10; i >= 1; i--) bNewerRead.push(bmsg(i, T0 + 500_000 + i * 1_000, false));
+  const aBase = [amsg(0, T0 + 1_000, false)];
+
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2, hasMore: false },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 3, hasMore: true },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A settles first with 25 opening unread rows all older than Grant B's safe paging floor (hidden in merge!).
+  const a25: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) a25.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 3, hasMore: false },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 3, hasMore: true },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant B finishes its opening head with older page loaded (hasMore: false), releasing the safe floor!
+  calls = [];
+  const bOlder = [bmsg(0, T0 + 50_000, false)];
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 3, hasMore: false },
+    { messages: [...bNewerRead, ...bOlder], unreadCount: 0, headSeq: 4, hasMore: false },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A's 25 opening unread rows must be recognized as opening unread, land on a1, mark a1 read, and NOT show New messages.
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(sc.scrollTop).toBeLessThan(sc.scrollHeight - sc.clientHeight);
+  expect(markReadCalls()).toContain(`${grantA}\u001fa1`);
+  expect((detail.querySelector(".gnew") as FakeElement).hidden).toBe(true);
+});
+
+test("returning from Saved before the initial opening head completes still lands on first unread", async () => {
+  const cached: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) cached.push(msg(`m${i}`, T0 + i * 1_000, false));
+  const savedItem = [{ id: "m1", fromAgent: true, from: "jarvis", text: "saved", createdUnixMs: T0 + 1_000 }];
+
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 5, saved: savedItem }));
+  gram.showGram(true);
+  layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Open Saved and return to Inbox BEFORE headSeq 5 -> 6 arrives.
+  const savedToggle = detail.querySelector(".gsaved-toggle") as FakeElement;
+  savedToggle.click();
+  flushRAF();
+  savedToggle.click();
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // Now the initial opening head arrives (headSeq 5 -> 6) with 25 unread rows -> must land on m21!
+  const fresh: GramMessage[] = [];
+  for (let i = 45; i >= 21; i--) fresh.push(msg(`m${i}`, T0 + i * 1_000, true));
+  fresh.push(...cached);
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 6, saved: savedItem }));
+  flushRAF();
+  await flushMicrotasks();
+
+  expect(sc.scrollTop).toBeCloseTo(2004, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(markReadCalls()).toContain("m21");
+  expect(markReadCalls()).not.toContain("m45");
+});
+
+test("settled live unread shows New messages pill on simultaneous re-land and when merged tip does not advance, and clears on grant switch", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq }),
+      },
+    ],
+  });
+
+  // 1. SAME_SNAPSHOT_LIVE_AND_RELAND: A settles with 25 unread, then one snapshot delivers A's live row AND B's older 25 unread together.
+  const aBase = [amsg(0, T0 + 1_000, false)];
+  const bBase = [bmsg(0, T0 + 2_000, false)];
+  const a25: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) a25.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  const b25Older: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) b25Older.push(bmsg(i, T0 + 50_000 + i * 1_000, true));
+
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 3 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  const aLive = amsg(26, T0 + 300_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLive, ...a25, ...aBase], unreadCount: 26, headSeq: 4 },
+    { messages: [...b25Older, ...bBase], unreadCount: 25, headSeq: 4 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("50 unread");
+  expect(sc.scrollTop).toBeCloseTo(204, 0);
+  expect(newPill.hidden).toBe(false);
+
+  // 2. PILL_AFTER_SWITCH_TO_OTHER_GRANT: switching from All agents (pill visible) to Grant B clears the pill!
+  gram.selectGuestGram(grantB);
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+
+  // 3. LIVE_WITH_UNCHANGED_MERGED_TIP: Grant B holds a newer read message (T0 + 900_000), so A's live arrival does not advance tip.
+  gram.selectGuestGram(null);
+  gram.showGram(false);
+  const bNewerRead = [bmsg(99, T0 + 900_000, false)];
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 10 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 20 },
+  ));
+  gram.showGram(true);
+  layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 11 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 20 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+
+  // Live arrival from settled Grant A with timestamp T0 + 200_000 (< B's T0 + 900_000) -> pill MUST still show!
+  const aLiveOlderTip = amsg(27, T0 + 200_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLiveOlderTip, ...a25, ...aBase], unreadCount: 26, headSeq: 12 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 20 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(newPill.hidden).toBe(false);
+});
