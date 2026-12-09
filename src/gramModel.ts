@@ -100,8 +100,6 @@ export function captureUnreadRule(messages: readonly (FeedMessage & { unread: bo
 export const MARK_READ_RETRY_BASE_MS = 4_000;
 /** Maximum exponential backoff cooldown for repeated mark-read failures (prevents spin on dead links). */
 export const MARK_READ_RETRY_MAX_MS = 60_000;
-/** Margin below the floating header when opening at the first unread message. */
-export const OPEN_UNREAD_TOP_MARGIN = 12;
 
 export type VerticalRect = { top: number; bottom: number };
 
@@ -196,8 +194,8 @@ export function renderLimitForTarget(
   return index + 1;
 }
 
-/** ScrollTop that places `targetTop` just below the floating header, clamped to `[0, maxScrollTop]`
- *  so a short remaining tail lands cleanly at the bottom. */
+/** ScrollTop that places `targetTop` below the floating header by `topMargin`, clamped to
+ *  `[0, maxScrollTop]` so a short remaining tail lands cleanly at the bottom. */
 export function openScrollTop(o: {
   scrollTop: number;
   scrollHeight: number;
@@ -205,9 +203,10 @@ export function openScrollTop(o: {
   viewportTop: number;
   headerHeight: number;
   targetTop: number;
+  topMargin?: number;
 }): number {
   const maxScrollTop = Math.max(0, o.scrollHeight - o.clientHeight);
-  const visibleTop = o.viewportTop + Math.max(0, o.headerHeight) + OPEN_UNREAD_TOP_MARGIN;
+  const visibleTop = o.viewportTop + Math.max(0, o.headerHeight) + Math.max(0, o.topMargin ?? 0);
   const desired = o.scrollTop + (o.targetTop - visibleTop);
   return Math.max(0, Math.min(maxScrollTop, desired));
 }

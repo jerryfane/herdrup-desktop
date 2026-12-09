@@ -349,11 +349,13 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     expect(m.renderLimitForTarget(many, 90, "n85")).toBe(90);
     expect(m.renderLimitForTarget(many, 80, null)).toBe(80);
 
-    // Overflowing tail lands just below header + margin.
-    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 400 })).toBe(308);
+    // Overflowing tail lands just below header + topMargin.
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 400, topMargin: 12 })).toBe(308);
+    // Default topMargin is 0 when omitted.
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 400 })).toBe(320);
     // Short remaining tail clamps cleanly to maxScrollTop (bottom).
-    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 1050 })).toBe(800);
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 1050, topMargin: 12 })).toBe(800);
     // Short feed fitting inside viewport clamps to 0.
-    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 150 })).toBe(0);
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 150, topMargin: 12 })).toBe(0);
   });
 });
