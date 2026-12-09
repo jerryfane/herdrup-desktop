@@ -856,13 +856,18 @@ let knownMessageIDs = new Set<string>();
 /** Lanes already seeded in the current inbox scope so newly added lanes' history is not treated as live. */
 let knownLanes = new Set<string>();
 
+function scopeLaneIDs(): string[] {
+  if (guest) return guest.view.openingLanes.map((l) => l.id);
+  return snap ? [""] : [];
+}
+
 function seedKnownHistory(fromCurrent: boolean) {
   knownMessageIDs.clear();
   knownLanes.clear();
   if (!fromCurrent || !snap) return;
-  for (const l of openingLanes()) knownLanes.add(l.id);
+  for (const id of scopeLaneIDs()) knownLanes.add(id);
   for (const m of snap.messages) {
-    knownMessageIDs.add(m.id);
+    if (!m.pending) knownMessageIDs.add(m.id);
     knownLanes.add((m as model.FeedMessage).source ?? "");
   }
 }
@@ -872,22 +877,25 @@ function installSnapshot(s: GramSnapshot, isOlderPage = false): string[] {
   const unreadIDs = new Set<string>();
   const arrived: string[] = [];
   const laneHitKnown = new Set<string>();
+  const rowLanes = new Set<string>();
   for (const m of s.messages) {
     const lane = (m as model.FeedMessage).source ?? "";
-    const wasKnown = knownMessageIDs.has(m.id);
+    rowLanes.add(lane);
+    const wasKnown = !m.pending && knownMessageIDs.has(m.id);
     if (m.unread) {
       unreadIDs.add(m.id);
-      // Only unread rows arriving at a known lane's head (before its first already-known message)
-      // qualify as steady-state live arrivals; tail additions from older pages never qualify.
+      // Only unread rows arriving at a known lane's head (before its first already-fetched row)
+      // qualify as steady-state live arrivals; tail additions from older pages never qualify, and
+      // locally displayed pending outgoing posts do not stop the head scan before concurrent replies.
       if (!isOlderPage && !wasKnown && knownLanes.has(lane) && !laneHitKnown.has(lane)) {
         arrived.push(m.id);
       }
     }
     if (wasKnown) laneHitKnown.add(lane);
-    else knownMessageIDs.add(m.id);
+    else if (!m.pending) knownMessageIDs.add(m.id);
   }
-  for (const l of openingLanes()) knownLanes.add(l.id);
-  for (const m of s.messages) knownLanes.add((m as model.FeedMessage).source ?? "");
+  for (const id of scopeLaneIDs()) knownLanes.add(id);
+  for (const lane of rowLanes) knownLanes.add(lane);
   markReadScheduler.prune(unreadIDs);
   if (liveCueIDs !== null) {
     for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);

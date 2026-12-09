@@ -1951,10 +1951,18 @@ test("pending undiscovered guest grant does not erase visit baseline for cached 
   expect(markReadCalls()).not.toContain(`${grantA}\u001fa45`);
 });
 
-test("older-page broadcast with unread history does not raise New messages pill, while overlapping live head arrival does", async () => {
-  // Initial 20 read messages (m20..m1); user scrolls up to top (scrollTop = 0) and requests an older page.
+test("older-page broadcast with unread history does not raise New messages pill, while overlapping live head arrival does across a held GramLoadOlder RPC", async () => {
+  // Initial 20 read messages (m20..m1); user scrolls up to top (scrollTop = 0) and triggers sentinel paging.
   const head: GramMessage[] = [];
   for (let i = 20; i >= 1; i--) head.push(msg(`m${i}`, T0 + 100_000 + i * 1_000, false));
+  const olderHistory: GramMessage[] = [];
+  for (let i = 40; i >= 1; i--) olderHistory.push(msg(`old${i}`, T0 + i * 1_000, true));
+  const liveHead = msg("m21", T0 + 200_000, true);
+  let resolveLoadOlder!: (grew: boolean) => void;
+  let latestState = snap([...head, ...olderHistory], { unreadCount: 40, headSeq: 2, hasMore: false });
+  answers["Desk.GramLoadOlder"] = () => new Promise<boolean>((r) => { resolveLoadOlder = r; });
+  answers["Desk.GramState"] = () => latestState;
+
   emit("gram:changed", snap(head, { unreadCount: 40, headSeq: 1, hasMore: true }));
   gram.showGram(true);
   const sc = layoutScroller();
@@ -1968,25 +1976,71 @@ test("older-page broadcast with unread history does not raise New messages pill,
   const newPill = detail.querySelector(".gnew") as FakeElement;
   expect(newPill.hidden).toBe(true);
 
-  // User scrolls up to top so feed is not at bottom.
+  // User scrolls up to top so the sentinel enters the viewport and starts the held Desk.GramLoadOlder RPC.
   sc.scrollTop = 0;
   sc.dispatchEvent(new Event("scroll"));
+  const sentinel = sc.querySelector(".gsentinel") as FakeElement;
+  expect(sentinel).toBeTruthy();
+  ioInstances.at(-1)!.cb([{ target: sentinel, isIntersecting: true, intersectionRect: { width: 560, height: 100 } }]);
+  await flushMicrotasks();
+  expect(calls.some((c) => c.method === "Desk.GramLoadOlder")).toBe(true);
 
-  // Backend broadcasts a 40-row older unread history page BEFORE loadOlder() RPC returns.
-  const olderHistory: GramMessage[] = [];
-  for (let i = 40; i >= 1; i--) olderHistory.push(msg(`old${i}`, T0 + i * 1_000, true));
+  // Backend broadcasts a 40-row older unread history page BEFORE GramLoadOlder resolves.
   emit("gram:changed", snap([...head, ...olderHistory], { unreadCount: 40, headSeq: 2, hasMore: false }));
   flushRAF();
   await flushMicrotasks();
-
   // Older history appended at the tail must NOT raise New messages!
   expect(newPill.hidden).toBe(true);
 
-  // Now a genuine live head arrival overlaps at the top of the list -> MUST raise New messages!
-  const liveHead = msg("m21", T0 + 200_000, true);
-  emit("gram:changed", snap([liveHead, ...head, ...olderHistory], { unreadCount: 41, headSeq: 3, hasMore: false }));
+  // Now a genuine live head arrival overlaps at the top while GramLoadOlder is still in flight -> MUST raise New messages!
+  latestState = snap([liveHead, ...head, ...olderHistory], { unreadCount: 41, headSeq: 3, hasMore: false });
+  emit("gram:changed", latestState);
   flushRAF();
   await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  // Resolving the held GramLoadOlder RPC preserves the New messages pill for the overlapping live arrival.
+  resolveLoadOlder(true);
+  await flushMicrotasks();
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+});
+
+test("optimistic outgoing post does not hide New messages pill for a concurrent agent reply revealed on next head refresh", async () => {
+  const base: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) base.push(msg(`m${i}`, T0 + i * 1_000, false));
+  emit("gram:changed", snap(base, { unreadCount: 0, headSeq: 1 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Settle opening head.
+  emit("gram:changed", snap(base, { unreadCount: 0, headSeq: 2 }));
+  flushRAF();
+  await flushMicrotasks();
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  // Owner sends a newer message (displayed immediately as pending: true before next head refresh).
+  const optimisticPost: GramMessage = { ...msg("out1", T0 + 50_000, false, false), pending: true };
+  emit("gram:changed", snap([optimisticPost, ...base], { unreadCount: 0, headSeq: 2 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+
+  // Owner scrolls up before the next head refresh.
+  sc.scrollTop = 0;
+  sc.dispatchEvent(new Event("scroll"));
+
+  // Next head refresh confirms out1 (pending: false) AND reveals a concurrent unread agent reply beneath it.
+  const concurrentReply = msg("reply1", T0 + 45_000, true, true);
+  emit("gram:changed", snap([{ ...optimisticPost, pending: false }, concurrentReply, ...base], { unreadCount: 1, headSeq: 3 }));
+  flushRAF();
+  await flushMicrotasks();
+
+  // The concurrent unread reply below the viewport MUST raise New messages!
   expect(newPill.hidden).toBe(false);
 });
 
