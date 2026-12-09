@@ -5,6 +5,7 @@
 // localStorage after a share is left, so the page can say whom to ask for a new invite.
 
 import { grantKey } from "../grantKey";
+import { validLabel, validTarget } from "../webguest/invite";
 import type { Access } from "../webguest/transport";
 import { browserLocks, withStorageLock, type Locks } from "./locks";
 
@@ -28,6 +29,10 @@ export interface GrantStore {
   *  hostID, numbered (labelSeq), and nothing else: a grant forgotten or replaced meanwhile is
   *  left as it is (a late hello never brings one back). */
  relabel(hostID: string, guestID: string, machineLabel: string): Promise<void>;
+ /** Updates the shared agent's target (and name, when non-empty and valid) on the saved grant
+  *  guestID of hostID, and nothing else: a grant forgotten or replaced meanwhile is left as it is
+  *  (a late hello never brings one back), and an invalid target is ignored without clobbering. */
+ rebind(hostID: string, guestID: string, agentTarget: string, agentName?: string): Promise<void>;
 }
 
 /** The grants as stored: active is the share opened last, null when none is (or it was left);
@@ -59,6 +64,15 @@ function activateIn(r: GrantsRecord, id: string): Access | undefined {
  *  as they are. */
 function relabelIn(r: GrantsRecord, hostID: string, guestID: string, machineLabel: string) {
  r.grants = r.grants.map(g => g.endpoint.hostID === hostID && g.guestID === guestID ? { ...g, machineLabel, labelSeq: nextSeq(r) } : g);
+}
+function rebindIn(r: GrantsRecord, hostID: string, guestID: string, agentTarget: string, agentName?: string) {
+ if (!validTarget(agentTarget)) return;
+ const nextName = agentName !== undefined && validLabel(agentName) ? agentName : "";
+ r.grants = r.grants.map(g => {
+  if (g.endpoint.hostID !== hostID || g.guestID !== guestID) return g;
+  const name = nextName || g.agentName;
+  return g.agentTarget === agentTarget && g.agentName === name ? g : { ...g, agentTarget, agentName: name };
+ });
 }
 
 /** Who shared the last grant this browser held: kept when the grant goes. */
@@ -142,6 +156,11 @@ export class IndexedDBGrantStore implements GrantStore {
  activate(id: string): Promise<Access | undefined> { return this.#change(r => activateIn(r, id)); }
  /** One read-write transaction (#change): no other write comes between the read and the write. */
  relabel(hostID: string, guestID: string, machineLabel: string): Promise<void> { return this.#change(r => relabelIn(r, hostID, guestID, machineLabel)); }
+ /** One read-write transaction (#change): updates only a saved matching grant, never resurrecting one. */
+ rebind(hostID: string, guestID: string, agentTarget: string, agentName?: string): Promise<void> {
+  if (!validTarget(agentTarget)) return Promise.resolve();
+  return this.#change(r => rebindIn(r, hostID, guestID, agentTarget, agentName));
+ }
 }
 
 export class MemoryGrantStore implements GrantStore {
@@ -152,6 +171,7 @@ export class MemoryGrantStore implements GrantStore {
  async remove(id: string) { removeFrom(this.record, id); }
  async activate(id: string) { return activateIn(this.record, id); }
  async relabel(hostID: string, guestID: string, machineLabel: string) { relabelIn(this.record, hostID, guestID, machineLabel); }
+ async rebind(hostID: string, guestID: string, agentTarget: string, agentName?: string) { rebindIn(this.record, hostID, guestID, agentTarget, agentName); }
 }
 
 export const localOwnerHint: OwnerHint = {

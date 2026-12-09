@@ -3,6 +3,7 @@ package guest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -256,7 +257,7 @@ func (h *accountHost) accept(t *testing.T, bind StatementSource) Access {
 
 func (h *accountHost) transport(t *testing.T, access Access, statements StatementSource) *Transport {
 	t.Helper()
-	transport := NewTransport(access, h.identity, h.clock, statements, nil)
+	transport := NewTransport(access, h.identity, h.clock, statements, nil, nil)
 	t.Cleanup(func() { _ = transport.Close() })
 	return transport
 }
@@ -770,12 +771,12 @@ func TestTheRelaySelectsTheGrantBeforeTheAccountRefusals(t *testing.T) {
 	// Each device presents its own statement: herdr checks its dev claim
 	// against the session's Noise key.
 	secondDevice := device("second")
-	second := NewTransport(access, secondDevice, h.clock, h.statementsFor("acct", secondDevice, "second"), nil)
+	second := NewTransport(access, secondDevice, h.clock, h.statementsFor("acct", secondDevice, "second"), nil, nil)
 	t.Cleanup(func() { _ = second.Close() })
 	if err := list(second); err != nil || h.relay.Devices() != 2 {
 		t.Fatalf("a new device of the account: %v, devices %d", err, h.relay.Devices())
 	}
-	borrowed := NewTransport(access, device("borrowed"), h.clock, h.statements, nil)
+	borrowed := NewTransport(access, device("borrowed"), h.clock, h.statements, nil, nil)
 	t.Cleanup(func() { _ = borrowed.Close() })
 	if err := list(borrowed); !errors.Is(err, ErrRevoked) || h.relay.Devices() != 2 {
 		t.Fatalf("a new device with another device's statement: %v, devices %d; want an unknown guest", err, h.relay.Devices())
@@ -784,7 +785,7 @@ func TestTheRelaySelectsTheGrantBeforeTheAccountRefusals(t *testing.T) {
 	h.refuseOnce = "statement_invalid"
 	h.mu.Unlock()
 	thirdDevice := device("third")
-	third := NewTransport(access, thirdDevice, h.clock, h.statementsFor("acct", thirdDevice, "third"), nil)
+	third := NewTransport(access, thirdDevice, h.clock, h.statementsFor("acct", thirdDevice, "third"), nil, nil)
 	t.Cleanup(func() { _ = third.Close() })
 	if err := list(third); !errors.Is(err, ErrRevoked) || h.relay.Devices() != 2 {
 		t.Fatalf("a new device with a refused statement: %v, devices %d; want an unknown guest", err, h.relay.Devices())
@@ -901,7 +902,7 @@ func TestEveryHellosMachineNameIsHeard(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		heard = append(heard, label)
-	})
+	}, nil)
 	t.Cleanup(func() { _ = transport.Close() })
 	for _, label := range []string{"Machine", "Machine", "", "Studio"} {
 		h.relay.SetMachineLabel(label)
@@ -913,5 +914,126 @@ func TestEveryHellosMachineNameIsHeard(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"Machine", "Machine", "Studio"}; !slices.Equal(heard, want) {
 		t.Fatalf("heard %q, want %q", heard, want)
+	}
+}
+
+// Every connect's hello reply that names a valid agent target is heard on
+// onAgent, with a valid agent name (or "" when absent/invalid); malformed or
+// empty targets are ignored without calling onAgent.
+func TestEveryHellosAgentTargetIsHeardAndValidated(t *testing.T) {
+	h := newAccountHost(t, false)
+	h.relay.MultiRequest = false // every request connects
+	access := h.accept(t, nil)
+	type heardAgent struct{ target, name string }
+	var mu sync.Mutex
+	var heard []heardAgent
+	transport := NewTransport(access, h.identity, h.clock, nil, nil, func(target, name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, heardAgent{target, name})
+	})
+	t.Cleanup(func() { _ = transport.Close() })
+	cases := []struct{ target, name string }{
+		{"term_a.1", "docs"},
+		{"term_b.2", "docs-v2"},
+		{"term_c.3", ""},
+		{"term_d.4", "bad\x00name"},
+		{"", "ignored"},
+		{"   ", "ignored"},
+		{" term_padded ", "ignored"},
+		{"term\nbad", "ignored"},
+		{"term_e.5", "final"},
+	}
+	for _, tc := range cases {
+		h.relay.SetAgent(tc.target, tc.name)
+		if err := list(transport); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []heardAgent{
+		{"term_a.1", "docs"},
+		{"term_b.2", "docs-v2"},
+		{"term_c.3", ""},
+		{"term_d.4", ""},
+		{"term_e.5", "final"},
+	}
+	if !slices.Equal(heard, want) {
+		t.Fatalf("heard %+v, want %+v", heard, want)
+	}
+}
+
+func TestStoreRebindUpdatesPersistsValidatesAndNeverResurrects(t *testing.T) {
+	store := NewStore(t.TempDir() + "/guest-access.json")
+	hostID := base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+	a1 := Access{
+		GuestID: "g1", GuestName: "visitor", MachineLabel: "Studio", OwnerName: "Jerry",
+		AgentName: "docs", AgentTarget: "term_old",
+		Endpoint:   Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
+		AcceptedAt: time.Unix(1000, 0).UTC(),
+	}
+	a2 := a1
+	a2.GuestID, a2.AgentName, a2.AgentTarget = "g2", "other", "term_other"
+	if err := store.Save(a1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(a2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rebind target + name on g1 only.
+	if err := store.Rebind(a1.ID(), "term_new", "docs-v2"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.List()
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if list[0].AgentTarget != "term_new" || list[0].AgentName != "docs-v2" {
+		t.Fatalf("g1 = %+v", list[0])
+	}
+	if list[1].AgentTarget != "term_other" || list[1].AgentName != "other" {
+		t.Fatalf("sibling g2 mutated: %+v", list[1])
+	}
+
+	// Rebind with empty or invalid name preserves existing valid AgentName.
+	if err := store.Rebind(a1.ID(), "term_third", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rebind(a1.ID(), "term_fourth", "bad\x00name"); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = store.List()
+	if list[0].AgentTarget != "term_fourth" || list[0].AgentName != "docs-v2" {
+		t.Fatalf("g1 after empty/invalid name = %+v", list[0])
+	}
+
+	// Malformed targets are rejected without clobbering saved target.
+	for _, bad := range []string{"", "   ", " term", "term\n1", "term\x001"} {
+		if err := store.Rebind(a1.ID(), bad, "evil"); err == nil {
+			t.Errorf("Rebind(%q) succeeded, want error", bad)
+		}
+		badAccess := a1
+		badAccess.AgentTarget = bad
+		if err := store.Save(badAccess); err == nil {
+			t.Errorf("Save with AgentTarget=%q succeeded, want error", bad)
+		}
+	}
+	list, _ = store.List()
+	if list[0].AgentTarget != "term_fourth" || list[0].AgentName != "docs-v2" {
+		t.Fatalf("g1 clobbered by malformed target: %+v", list[0])
+	}
+
+	// Forgotten share is never resurrected by Rebind.
+	if err := store.Remove(a1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rebind(a1.ID(), "term_zombie", "zombie"); err != nil {
+		t.Fatalf("Rebind on forgotten share returned error: %v", err)
+	}
+	list, err = store.List()
+	if err != nil || len(list) != 1 || list[0].ID() != a2.ID() {
+		t.Fatalf("forgotten share resurrected: %+v, %v", list, err)
 	}
 }

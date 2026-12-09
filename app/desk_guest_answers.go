@@ -92,8 +92,11 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 	if err != nil {
 		return GuestMenuKeyReply{}, nil // the refusal stands; nothing learnt
 	}
+	d.mu.Lock()
+	target := l.access.AgentTarget
+	d.mu.Unlock()
 	for i, agent := range list.Agents {
-		if agent.TerminalID == l.access.AgentTarget || agent.PaneID == l.access.AgentTarget {
+		if agent.TerminalID == target || agent.PaneID == target {
 			return GuestMenuKeyReply{OwnerAnswers: herdr.GroupOf(agent, running[i]) == herdr.NeedsYou}, nil
 		}
 	}

@@ -726,12 +726,12 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 	}
 	agent, found := r.granted()
 	r.mu.Lock()
-	paused, gram := r.paused, r.Gram
+	paused, gram, terminalID, agentName := r.paused, r.Gram, r.TerminalID, r.AgentName
 	r.mu.Unlock()
 	live := found && !paused
 	pane, _ := agent["pane_id"].(string)
 	names := func(target string) bool {
-		return target == r.TerminalID || target == r.AgentName || (live && target == pane)
+		return target == terminalID || target == agentName || (live && target == pane)
 	}
 	switch req.Method {
 	case "gram.list", "gram.mark_read", "gram.post", "gram.upload_chunk", "gram.upload.discard", "gram.get_file_chunk":
@@ -790,7 +790,7 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 			agents = append(agents, r.guestView(agent))
 		} else if found {
 			// paused_view (guest_gate.rs:308-320): the grant alone, not running.
-			agents = append(agents, map[string]any{"terminal_id": r.TerminalID, "pane_id": agent["pane_id"], "name": r.AgentName,
+			agents = append(agents, map[string]any{"terminal_id": terminalID, "pane_id": agent["pane_id"], "name": agentName,
 				"agent": agent["agent"], "display_agent": nil, "agent_status": "unknown", "guest_running": false})
 		}
 		write(map[string]any{"type": "agent_list", "agents": agents}, nil)
@@ -941,8 +941,11 @@ func (r *GuestRelay) granted() (map[string]any, bool) {
 		Agents []map[string]any `json:"agents"`
 	}
 	_ = json.Unmarshal(b, &list)
+	r.mu.Lock()
+	terminalID := r.TerminalID
+	r.mu.Unlock()
 	for _, agent := range list.Agents {
-		if agent["terminal_id"] == r.TerminalID {
+		if agent["terminal_id"] == terminalID {
 			return agent, true
 		}
 	}
@@ -972,6 +975,16 @@ func (r *GuestRelay) SetGram(on bool) {
 func (r *GuestRelay) SetMachineLabel(label string) {
 	r.mu.Lock()
 	r.MachineLabel = label
+	r.mu.Unlock()
+}
+
+// SetAgent rebinds the grant to a new terminal id and agent name as herdr
+// does when the shared agent's pane is recreated: the next admission's hello
+// and the gate's agent matching use them.
+func (r *GuestRelay) SetAgent(target, name string) {
+	r.mu.Lock()
+	r.TerminalID = target
+	r.AgentName = name
 	r.mu.Unlock()
 }
 

@@ -69,3 +69,38 @@ test("a grant is saved beside the others; one of the same share updates it, and 
   expect((await store.list()).map(g => g.endpoint.hostID)).toEqual(["H"]);
  }
 });
+
+test("rebind updates only the matching saved grant, validates target/name, and never resurrects a forgotten grant", async () => {
+ for (const store of [new MemoryGrantStore(), new IndexedDBGrantStore(fakeIndexedDB().factory)]) {
+  await store.put(grant("g1", "H1"));
+  await store.put(grant("g2", "H1"));
+
+  await store.rebind("H1", "g1", "term_new", "docs-v2");
+  expect((await store.get("H1/g1"))?.agentTarget).toBe("term_new");
+  expect((await store.get("H1/g1"))?.agentName).toBe("docs-v2");
+  // Sibling grant stays untouched.
+  expect((await store.get("H1/g2"))?.agentTarget).toBe("%7");
+  expect((await store.get("H1/g2"))?.agentName).toBe("docs");
+
+  // Empty or invalid agentName preserves existing valid agentName.
+  await store.rebind("H1", "g1", "term_next", "");
+  expect((await store.get("H1/g1"))?.agentTarget).toBe("term_next");
+  expect((await store.get("H1/g1"))?.agentName).toBe("docs-v2");
+  await store.rebind("H1", "g1", "term_third", "bad\x00name");
+  expect((await store.get("H1/g1"))?.agentTarget).toBe("term_third");
+  expect((await store.get("H1/g1"))?.agentName).toBe("docs-v2");
+
+  // Malformed targets are ignored without clobbering existing valid target or name.
+  for (const bad of ["", "   ", " term_pad ", "term\nbad", "term\x00bad"]) {
+   await store.rebind("H1", "g1", bad, "evil");
+   expect((await store.get("H1/g1"))?.agentTarget).toBe("term_third");
+   expect((await store.get("H1/g1"))?.agentName).toBe("docs-v2");
+  }
+
+  // Forgotten grant is never resurrected by a late rebind.
+  await store.remove("H1/g1");
+  await store.rebind("H1", "g1", "term_zombie", "zombie");
+  expect(await store.get("H1/g1")).toBeUndefined();
+  expect((await store.list()).map(g => g.guestID)).toEqual(["g2"]);
+ }
+});

@@ -130,6 +130,7 @@ interface HubEntry {
  state: State;
  link: WebLink;
  agentName: string;
+ lastAccessAgentName: string;
  ready: boolean;
  admitted: boolean;
  revoked: boolean;
@@ -234,10 +235,19 @@ async function waitWithWake(ms: number, signal: AbortSignal, setWake: (w: () => 
  clearWake();
 }
 
+function siblingAgentName(entry: HubEntry): string {
+ const fromAccess = entry.link.access.agentName;
+ if (fromAccess !== entry.lastAccessAgentName) {
+  entry.lastAccessAgentName = fromAccess;
+  entry.agentName = "";
+ }
+ return (entry.agentName || fromAccess).trim();
+}
+
 function agentNameFor(state: State, link: WebLink): string {
  if (state === g) return sharedAgentName() || link.access.agentName;
  const entry = hubEntryFor(state);
- return (entry?.agentName || link.access.agentName).trim();
+ return entry ? siblingAgentName(entry) : link.access.agentName.trim();
 }
 
 function closeHubEntry(entry: HubEntry) {
@@ -383,7 +393,7 @@ async function syncGuestHub() {
   state.composer = newComposer(state);
   if (!state.visible) state.composer.pause();
   const entry: HubEntry = {
-   id, state, link: opened.link, agentName: grant.agentName,
+   id, state, link: opened.link, agentName: "", lastAccessAgentName: grant.agentName,
    ready: false, admitted: false, revoked: false, error: "",
    wakeDiscovery: null, probeInFlight: null, close: opened.close,
   };
@@ -606,7 +616,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   seen.add(entry.id);
   const access = entry.link.access;
   const grantMeta = {
-   id: entry.id, agent: entry.agentName || access.agentName, owner: access.ownerName,
+   id: entry.id, agent: siblingAgentName(entry), owner: access.ownerName,
    machine: access.machineLabel, terminal: access.agentTarget, gram: entrySharesGram(entry), ready: entry.ready,
    ...(entry.error ? { error: entry.error } : {}),
   };

@@ -171,7 +171,7 @@ func (h *guestGramHub) sync() {
 			continue
 		}
 		access := access
-		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) })
+		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
 		ctx, cancel := context.WithCancel(h.ctx)
 		l := &link{id: "guest-gram:" + id, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
@@ -326,6 +326,30 @@ func (h *guestGramHub) setGrant(id string, change func(*GuestGramGrant)) {
 	}
 	h.mu.Unlock()
 	if ok {
+		h.publish()
+	}
+}
+
+// rebindGrant updates a saved grant's terminal target (and agent name when
+// non-empty) in the hub's snapshot, publishing only when something changed.
+func (h *guestGramHub) rebindGrant(id, target, name string) {
+	h.mu.Lock()
+	changed := false
+	if grant, ok := h.grants[id]; ok {
+		if grant.Terminal != target {
+			grant.Terminal = target
+			changed = true
+		}
+		if name != "" && grant.Agent != name {
+			grant.Agent = name
+			changed = true
+		}
+		if changed {
+			h.grants[id] = grant
+		}
+	}
+	h.mu.Unlock()
+	if changed {
 		h.publish()
 	}
 }

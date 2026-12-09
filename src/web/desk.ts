@@ -437,13 +437,33 @@ export function createGuestDesk(env: DeskEnv) {
  async function openGuestGramGrant(grant: Access): Promise<{ link: WebLink; close(): void }> {
   const identity = await requireIdentity();
   let closed = false;
+  let current = grant;
+  const grantID = grantKey(grant);
   const labeled = (machineLabel: string) => {
    if (closed) return;
+   if (machineLabel !== current.machineLabel) current = { ...current, machineLabel };
    void env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel).catch(() => undefined);
   };
-  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled), identity, { now, webSocket: env.webSocket });
+  const rebound = (agentTarget: string, agentName: string) => {
+   if (closed) return;
+   const nextName = agentName || current.agentName;
+   const changed = agentTarget !== current.agentTarget || nextName !== current.agentName;
+   if (changed) current = { ...current, agentTarget, agentName: nextName };
+   void env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName).catch(() => undefined);
+   if (active && !active.owner && active.id === "guest:" + grantID && !active.life.signal.aborted) {
+    const activeName = agentName || active.access.agentName;
+    if (agentTarget !== active.access.agentTarget || activeName !== active.access.agentName) {
+     active.access = { ...active.access, agentTarget, agentName: activeName };
+     if (active.conn.phase === "connected" && active.conn.guest) {
+      setState(active, { ...active.conn, guest: { ...active.conn.guest, access: pageAccess(active.access) } });
+     }
+    }
+   }
+   if (changed) notifyGrantsChanged();
+  };
+  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket });
   return {
-   link: transportLink(pageAccess(grant), transport),
+   link: transportLink(() => pageAccess(current), transport),
    close: () => { closed = true; transport.close(); },
   };
  }
@@ -739,6 +759,7 @@ export function createGuestDesk(env: DeskEnv) {
    const now = l.conn, guest = now.guest, features = l.transport.features;
    const same = now.phase === phase && now.message === msg && (guest?.availability ?? "") === availability
     && (guest?.ownerScope ?? "") === (l.owner ? l.transport.scope : "") && guest?.access.agentName === l.access.agentName
+    && guest.access.agentTarget === l.access.agentTarget
     && guest.access.machineLabel === l.access.machineLabel
     && guest.features.gram === features.gram && guest.features.push === features.push && guest.features.multi_request === features.multiRequest;
    if (!same) setState(l, connection(l, print, phase, msg, availability));
@@ -907,9 +928,23 @@ export function createGuestDesk(env: DeskEnv) {
     if (machineLabel !== l.access.machineLabel) l.access = { ...l.access, machineLabel };
     void env.grants.relabel(grant.endpoint.hostID, grant.guestID, machineLabel).catch(() => undefined);
    };
-   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled), identity, { now, webSocket: env.webSocket });
-   const link = transportLink(pageAccess(grant), transport);
-   const l: Active = { id: "guest:" + id, access: grant, transport, link, client: new GuestClient(link), life: new AbortController(), kick: () => {}, agents: [], conn: connection({ access: grant, transport }, print, "connecting", "", ""), listedAt: "" };
+   const rebound = (agentTarget: string, agentName: string) => {
+    if (l.life.signal.aborted) return;
+    const nextName = agentName || l.access.agentName;
+    const changed = agentTarget !== l.access.agentTarget || nextName !== l.access.agentName;
+    if (changed) {
+     l.access = { ...l.access, agentTarget, agentName: nextName };
+     if (l.conn.phase === "connected" && l.conn.guest && active === l) {
+      setState(l, { ...l.conn, guest: { ...l.conn.guest, access: pageAccess(l.access) } });
+     }
+    }
+    void env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName).catch(() => undefined);
+    if (changed) notifyGrantsChanged();
+   };
+   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket });
+   let l!: Active;
+   const link = transportLink(() => pageAccess(l.access), transport);
+   l = { id: "guest:" + id, access: grant, transport, link, client: new GuestClient(link), life: new AbortController(), kick: () => {}, agents: [], conn: connection({ access: grant, transport }, print, "connecting", "", ""), listedAt: "" };
    active = l;
    setLink(link);
    void runGuest(l, print).finally(() => shutdown(l));

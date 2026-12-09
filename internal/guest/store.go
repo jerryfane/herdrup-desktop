@@ -21,7 +21,7 @@ func NewStore(path string) *Store { return &Store{path: path} }
 
 func (a Access) validate() error {
 	host, err := decode64(a.Endpoint.HostID)
-	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || a.AgentTarget == "" || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) || !validLabel(a.AgentName) {
+	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || !validTarget(a.AgentTarget) || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) || !validLabel(a.AgentName) {
 		return errors.New("The saved shared connection is damaged. It was not changed.")
 	}
 	_, err = a.Endpoint.socketURL()
@@ -95,6 +95,43 @@ func (s *Store) Relabel(id, label string, at time.Time) error {
 		return nil
 	}
 	list[index].MachineLabel, list[index].LabeledAt = label, &at
+	return s.save(list)
+}
+
+// Rebind updates the shared agent's target (and name, when non-empty and valid)
+// on the saved share id, as a returning hello's reply named it (herdr rebinds
+// the grant when the owner recreates the agent's pane). Rejects malformed
+// targets without clobbering what is saved, ignores empty or invalid names,
+// does nothing for a share no longer saved (never resurrects a forgotten
+// share), and skips writing when unchanged.
+func (s *Store) Rebind(id, target, name string) error {
+	if !validTarget(target) {
+		return errors.New("not an agent target")
+	}
+	if name != "" && !validLabel(name) {
+		name = ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := s.load()
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(list, func(item Access) bool { return item.ID() == id })
+	if index < 0 {
+		return nil
+	}
+	changed := list[index].AgentTarget != target
+	if changed {
+		list[index].AgentTarget = target
+	}
+	if name != "" && list[index].AgentName != name {
+		list[index].AgentName = name
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
 	return s.save(list)
 }
 

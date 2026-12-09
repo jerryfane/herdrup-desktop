@@ -22,7 +22,7 @@
 // shared machine that is offline, or a dropped network, is retried 15 s later instead of at once.
 
 import { accountRefusal, closed, expired, freshStatementMayAdmit, GuestError, HerdrAPIError, hostOffline, notSent, other, rateLimited, relayRefused, revoked, timedOut } from "./errors";
-import { socketURL, validLabel, type Endpoint, type Invite } from "./invite";
+import { socketURL, validLabel, validTarget, type Endpoint, type Invite } from "./invite";
 import { Initiator, MAX_NOISE_MESSAGE, MAX_NOISE_PLAINTEXT, NoiseSession, type StaticKey } from "./noise";
 import { accountChanged, HELLO_MIN_LEFT_MS, REFRESH_AHEAD_MS, REFRESH_MIN_LEFT_MS, shareSignInChanged, type AccountStatement, type StatementSource } from "./accountStatement";
 
@@ -506,12 +506,12 @@ export async function acceptInvite(invite: Invite, identity: StaticKey, device: 
   }
   connected.close();
   const reply = connected.reply;
-  if (reply.guestID === "" || reply.agent === null || reply.agent.target === "") {
+  if (reply.guestID === "" || reply.agent === null || !validTarget(reply.agent.target)) {
    throw other("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
   }
   return {
    guestID: reply.guestID, guestName: reply.name || invite.guestName, machineLabel: reply.machineLabel || invite.machineLabel,
-   ownerName: reply.ownerName || invite.ownerName, agentName: reply.agent.name || invite.agentName, agentTarget: reply.agent.target,
+   ownerName: reply.ownerName || invite.ownerName, agentName: validLabel(reply.agent.name) ? reply.agent.name : invite.agentName, agentTarget: reply.agent.target,
    endpoint: invite.endpoint, acceptedAt: new Date(now),
    // Bound when herdr says so: an account-bound session has a statement deadline.
    ...(admitted !== undefined && reply.deadlineUnix > 0 ? { accountBound: true, account: admitted.account } : {}),
@@ -554,12 +554,12 @@ export async function openShare(share: Pick<Access, "endpoint" | "guestID" | "ma
   link.admit(reply);
   // herdr bound this browser to the share only with a statement deadline in its reply.
   if (reply.deadlineUnix === 0) throw other("The shared machine didn't take this browser into your account's shared access.");
-  if (reply.agent === null || reply.agent.target === "") {
+  if (reply.agent === null || !validTarget(reply.agent.target)) {
    throw other("The shared machine returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
   }
   return {
    guestID: reply.guestID, guestName: reply.name, machineLabel: reply.machineLabel || share.machineLabel, ownerName: reply.ownerName || share.ownerName,
-   agentName: reply.agent.name || share.agentName, agentTarget: reply.agent.target, endpoint: share.endpoint, acceptedAt: new Date(options.now ?? Date.now()), accountBound: true,
+   agentName: validLabel(reply.agent.name) ? reply.agent.name : share.agentName, agentTarget: reply.agent.target, endpoint: share.endpoint, acceptedAt: new Date(options.now ?? Date.now()), accountBound: true,
    ...(account !== undefined ? { account } : {}),
   };
  } finally {
@@ -684,12 +684,16 @@ export interface LinkHello { payload: Uint8Array; refused?: () => void; live?: (
  *  shareSignInChanged); each new connect takes the current sign-in's statement, and herdr checks
  *  it is the share's account (account_mismatch). labeled hears the machine's name every hello
  *  reply gives (its owner may have renamed it, herdr #519): a valid label, never an absent one
- *  (an older herdr's). */
-export function guestLink(access: Access, statements?: StatementSource, labeled?: (label: string) => void): TransportLink {
+ *  (an older herdr's). rebound hears the shared agent's valid target (and valid name, or "" when
+ *  absent/invalid) every hello reply gives (herdr rebinds the grant when the agent pane moves). */
+export function guestLink(access: Access, statements?: StatementSource, labeled?: (label: string) => void, rebound?: (target: string, name: string) => void): TransportLink {
  const hostID = access.endpoint.hostID;
  const admit = (reply: HelloReply) => {
   if (reply.guestID !== access.guestID) throw revoked();
   if (reply.machineLabel !== "" && validLabel(reply.machineLabel)) labeled?.(reply.machineLabel);
+  if (reply.agent !== null && validTarget(reply.agent.target)) {
+   rebound?.(reply.agent.target, validLabel(reply.agent.name) ? reply.agent.name : "");
+  }
  };
  if (!access.accountBound) {
   const payload = new TextEncoder().encode(JSON.stringify({ v: 1, guest_id: access.guestID }));
