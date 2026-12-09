@@ -95,6 +95,31 @@ func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscript
 	return call[herdrapi.ResponseResultAgentTranscript](ctx, c, "agent.transcript", p)
 }
 
+// AgentTranscriptRaw is agent.transcript returning the validated raw JSON result
+// directly along with its session_id, avoiding full entry struct unmarshaling and
+// re-marshaling when forwarding protocol JSON to the frontend.
+func (c *Client) AgentTranscriptRaw(ctx context.Context, p herdrapi.AgentTranscriptParams) (json.RawMessage, string, error) {
+	m := method("agent.transcript")
+	if err := c.gate(ctx, m); err != nil {
+		return nil, "", err
+	}
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, m.Name, p, &raw); err != nil {
+		return nil, "", c.mapError(m.Name, err)
+	}
+	var head struct {
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return nil, "", &DecodeError{Method: m.Name, Err: err}
+	}
+	if head.Type != "agent_transcript" {
+		return nil, "", &ResultTagError{Method: m.Name, Got: head.Type, Want: []string{"agent_transcript"}}
+	}
+	return raw, head.SessionID, nil
+}
+
 // AgentPrompt is agent.prompt, carrying this client's input_source.
 func (c *Client) AgentPrompt(ctx context.Context, p herdrapi.AgentPromptParams) (herdrapi.ResponseResultAgentPrompted, error) {
 	if p.InputSource == nil {

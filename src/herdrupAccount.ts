@@ -11,6 +11,7 @@ import "./herdrupAccount.css";
 import { Desk, events } from "./mygo";
 import type { AccountDeleteInfo, AccountDevice, AccountDevices, AccountState, AccountSyncStatus } from "./mygo";
 import { errorText } from "./errors";
+import { forgetChats } from "./chatMemory";
 import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
 import { askAlert, confirmAlert, dialogShell, footerButton } from "./overlay";
@@ -407,6 +408,7 @@ export class HerdrUpAccountPanel {
 
  private async signOut() {
   this.busy = "signing-out"; this.draw();
+  forgetChats();
   let next: AccountState;
   try { next = await this.bridge.desk.accountSignOut(); } catch (error) { next = { signedIn: false, persistent: true, problem: errorText(error) }; }
   this.busy = ""; this.applyState(next);

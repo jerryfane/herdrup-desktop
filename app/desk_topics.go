@@ -214,9 +214,9 @@ func (d *Desk) TopicsFollowInbox(token string, open bool) error {
 	t := &v.topics
 	t.mu.Lock()
 	t.inbox = open
-	settled := t.settled
+	needRead := open && !t.settled && !t.reading
 	t.mu.Unlock()
-	if open && !settled {
+	if needRead {
 		// Whether suggestions are served is the list's word.
 		d.topicsRead(v)
 	}

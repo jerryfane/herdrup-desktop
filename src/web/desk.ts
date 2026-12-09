@@ -1175,7 +1175,7 @@ export function createGuestDesk(env: DeskEnv) {
   async topicsFollowInbox(token: string, open: boolean): Promise<void> {
    const v = viewOf(token);
    v.topics.inbox = open;
-   if (open && !v.topics.settled) readTopics(v);
+   if (open && !v.topics.settled && !v.topics.reading) readTopics(v);
    watchTopics(v);
   },
 

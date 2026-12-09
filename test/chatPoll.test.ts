@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited } from "../src/chatPoll";
+import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited } from "../src/chatPoll";
 
 /** Chat reads in a simulated minute after the page's first, each scheduled by chatPollDelay. */
-function readsInAMinute(guest: boolean, working: (now: number) => boolean, followUntil = 0, sentUsers = 0, shownUsers = (_now: number) => 0) {
+function readsInAMinute(guest: boolean, working: (now: number) => boolean, followUntil = 0, sentUsers = 0, shownUsers = (_now: number) => 0, activeWatch = false) {
  let reads = 0;
  for (let now = 0; ;) {
   const pending = followUntil > 0 && shownUsers(now) <= sentUsers;
-  now += chatPollDelay({ guest, working: working(now), sendPending: pending, followUntil, now });
+  now += chatPollDelay({ guest, working: working(now), sendPending: pending, followUntil, now, activeWatch });
   if (now > 60_000) return reads;
   reads++;
  }
@@ -24,6 +24,8 @@ test("a guest's chat polls as herdrup's: 3 s while working or a send is pending,
  // A send unseen past TranscriptOutbox.unseenAfter (60 s) plus one poll no longer keeps it fast.
  expect(CHAT_SEND_FOLLOW_MS).toBe(63_000);
  expect(chatPollDelay({ ...at, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS, now: CHAT_SEND_FOLLOW_MS })).toBe(CHAT_POLL_IDLE_MS);
+ // Hidden tabs also slow to the idle backstop.
+ expect(chatPollDelay({ ...at, working: true, hidden: true })).toBe(CHAT_POLL_IDLE_MS);
 });
 
 // The relay allows a network 30 guest connects a minute, and every read is one; Go's status poll
@@ -39,8 +41,25 @@ test("a guest's send reads fast until the prompt shows, then idles", () => {
  expect(readsInAMinute(true, () => false, CHAT_SEND_FOLLOW_MS, 0, now => now >= 6_000 ? 1 : 0)).toBe(3);
 });
 
-test("the owner keeps its 1.5 s poll over SSH, which has no connect limit", () => {
- expect(chatPollDelay({ guest: false, working: false, sendPending: false, followUntil: 0, now: 0 })).toBe(CHAT_POLL_OWNER_MS);
+test("the owner polls at 1.5 s while working or sending, 7.5 s with active watchers, and 30 s when idle or hidden", () => {
+ const at = { guest: false, working: false, sendPending: false, followUntil: 0, now: 0 };
+ expect(CHAT_POLL_OWNER_MS).toBe(1_500);
+ expect(CHAT_POLL_OWNER_ACTIVE_MS).toBe(7_500);
+ expect(CHAT_POLL_OWNER_IDLE_MS).toBe(30_000);
+ expect(chatPollDelay(at)).toBe(CHAT_POLL_OWNER_IDLE_MS);
+ expect(readsInAMinute(false, () => false)).toBe(2);
+ expect(chatPollDelay({ ...at, working: true })).toBe(CHAT_POLL_OWNER_MS);
+ expect(readsInAMinute(false, () => true)).toBe(40);
+ expect(chatPollDelay({ ...at, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS })).toBe(CHAT_POLL_OWNER_MS);
+ expect(chatPollDelay({ ...at, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS, now: CHAT_SEND_FOLLOW_MS })).toBe(CHAT_POLL_OWNER_IDLE_MS);
+ expect(chatPollDelay({ ...at, activeWatch: true })).toBe(CHAT_POLL_OWNER_ACTIVE_MS);
+ expect(readsInAMinute(false, () => false, 0, 0, () => 0, true)).toBe(8);
+ // Hidden or failed reads back off to the idle backstop.
+ expect(chatPollDelay({ ...at, working: true, hidden: true })).toBe(CHAT_POLL_OWNER_IDLE_MS);
+ expect(chatPollDelay({ ...at, activeWatch: true, hidden: true })).toBe(CHAT_POLL_OWNER_IDLE_MS);
+ expect(chatPollDelay({ ...at, activeWatch: true, failed: true })).toBe(CHAT_POLL_OWNER_IDLE_MS);
+ // A pending send still keeps polling fast even if the previous read failed, until followUntil expires.
+ expect(chatPollDelay({ ...at, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS, failed: true })).toBe(CHAT_POLL_OWNER_MS);
 });
 
 test("the relay's 429 reads as Go words it", () => {

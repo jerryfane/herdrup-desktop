@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"path"
@@ -840,7 +839,7 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, r
 			p.RelayEntries = new(true)
 		}
 	}
-	page, err := v.client.AgentTranscript(ctx, p)
+	raw, sessionID, err := v.client.AgentTranscriptRaw(ctx, p)
 	if apiErr := (*bridge.APIError)(nil); errors.As(err, &apiErr) {
 		switch {
 		case topic != "" && apiErr.Code == "topic_not_found":
@@ -857,14 +856,13 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, r
 	// A review's page carries its run id as session_id. A page with any other
 	// session_id came from a server that ignored `review` (e.g. a downgraded
 	// daemon) and is the agent's own conversation: never return it as the review's.
-	if review != "" && page.SessionID != review {
+	if review != "" && sessionID != review {
 		return "", errors.New(reviewUnsupported)
 	}
 	if _, err = d.agentView(token); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(page)
-	return string(raw), err
+	return string(raw), nil
 }
 
 func (d *Desk) ChatPrompt(ctx context.Context, token, text string) (string, error) {

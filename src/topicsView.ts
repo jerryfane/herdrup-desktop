@@ -8,8 +8,8 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
-import { CHAT_SEND_FOLLOW_MS, chatPollDelay, reconcileOutgoing, type Outgoing } from "./chatPoll";
-import { currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isDocumentHidden, reconcileOutgoing, type Outgoing } from "./chatPoll";
+import { ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -431,6 +431,10 @@ export class TopicsPane {
  refresh() {
   void Desk.topicsRefresh(this.host.token).catch(() => undefined);
   this.chat?.refresh(true);
+ }
+ /** Wakes an open topic's poll immediately (e.g. on visibility return or window focus). */
+ wake() {
+  this.chat?.refresh(false);
  }
 
  /** The Inbox row, and a topic's "Inbox": the agent's own conversation is the one that shows; an
@@ -1352,7 +1356,21 @@ class TopicChat {
    if (!this.disposed && this.active && !this.transcriptUnsupported) {
     if (this.again) { this.again = false; void this.load(false); }
     else {
-     this.timer = window.setTimeout(() => { void this.load(false); }, chatPollDelay({ guest: this.host.guest, working: topicWorking(this.topic, this.page), sendPending: this.outgoing.length > 0, followUntil: this.followUntil, now: Date.now() }));
+     const activeWatch = !this.readFailed && !!this.page && (
+      !!this.page.reviews?.some(r => !reviewIsFinished(r))
+      || !!this.page.ci_checks?.some(c => !ciCheckIsFinished(c))
+      || !!this.page.subagents?.some(a => a.status === "running")
+     );
+     this.timer = window.setTimeout(() => { void this.load(false); }, chatPollDelay({
+      guest: this.host.guest,
+      working: topicWorking(this.topic, this.page),
+      sendPending: this.outgoing.length > 0,
+      followUntil: this.followUntil,
+      now: Date.now(),
+      activeWatch,
+      hidden: isDocumentHidden(),
+      failed: this.readFailed,
+     }));
     }
    }
   }
