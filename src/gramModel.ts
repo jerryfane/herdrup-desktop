@@ -94,6 +94,124 @@ export function captureUnreadRule(messages: readonly (FeedMessage & { unread: bo
   return oldest ? { messageID: oldest.id, count: unread.length } : null;
 }
 
+// MARK: - Auto-read and open scroll target
+
+/** Initial cooldown after a failed mark-read call before the same message is retried. */
+export const MARK_READ_RETRY_BASE_MS = 4_000;
+/** Maximum exponential backoff cooldown for repeated mark-read failures (prevents spin on dead links). */
+export const MARK_READ_RETRY_MAX_MS = 60_000;
+/** Margin below the floating header when opening at the first unread message. */
+export const OPEN_UNREAD_TOP_MARGIN = 12;
+
+export type VerticalRect = { top: number; bottom: number };
+
+/** Whether a row's vertical rect intersects the scroller's visible band below the floating header.
+ *  Requires a non-empty viewport band and a non-empty row box so hidden or unlaid-out 0x0 elements
+ *  never falsely read as visible. */
+export function isRectVisible(row: VerticalRect, viewport: VerticalRect, headerHeight: number): boolean {
+  const visibleTop = viewport.top + Math.max(0, headerHeight);
+  if (viewport.bottom <= visibleTop) return false;
+  if (row.bottom <= row.top) return false;
+  return row.bottom > visibleTop && row.top < viewport.bottom;
+}
+
+/** Per-message in-flight guard and exponential retry-backoff for automatic `gramMarkRead` calls.
+ *  Prevents duplicate concurrent calls and dead-connection spin while ensuring transiently failed
+ *  visible messages are retried on subsequent snapshots, polls, or scrolls once cooldown elapses. */
+export class GramMarkReadScheduler {
+  private epoch = 0;
+  private readonly inFlight = new Set<string>();
+  private readonly backoff = new Map<string, { attempts: number; retryAt: number }>();
+
+  constructor(
+    private readonly baseMs = MARK_READ_RETRY_BASE_MS,
+    private readonly maxMs = MARK_READ_RETRY_MAX_MS,
+  ) {}
+
+  /** Claims `id` for a mark-read call if not already in flight and past any failure cooldown.
+   *  Returns the session epoch token to pass to `finish`, or null when skipped. */
+  begin(id: string, now = Date.now()): number | null {
+    if (this.inFlight.has(id)) return null;
+    const entry = this.backoff.get(id);
+    if (entry && now < entry.retryAt) return null;
+    this.inFlight.add(id);
+    return this.epoch;
+  }
+
+  /** Records the outcome of a claimed mark-read call. Completions from before `reset()` are
+   *  ignored so an old connection's failure cannot poison the new one. */
+  finish(id: string, token: number, ok: boolean, now = Date.now()): void {
+    if (token !== this.epoch) return;
+    this.inFlight.delete(id);
+    if (ok) {
+      this.backoff.delete(id);
+      return;
+    }
+    const attempts = (this.backoff.get(id)?.attempts ?? 0) + 1;
+    const delay = Math.min(this.baseMs * 2 ** (attempts - 1), this.maxMs);
+    this.backoff.set(id, { attempts, retryAt: now + delay });
+  }
+
+  /** Drops backoff state for messages that are no longer unread. */
+  prune(unreadIDs: ReadonlySet<string>): void {
+    for (const id of this.backoff.keys()) {
+      if (!unreadIDs.has(id)) this.backoff.delete(id);
+    }
+  }
+
+  /** Clears failure cooldowns (e.g. tab return, visibility restore, manual refresh) without
+   *  disturbing already in-flight requests. */
+  clearBackoff(): void {
+    this.backoff.clear();
+  }
+
+  /** Full reset on connection or account switch; invalidates stale in-flight completions. */
+  reset(): void {
+    this.epoch++;
+    this.inFlight.clear();
+    this.backoff.clear();
+  }
+}
+
+/** Which row the feed opens at when landing (`!landed`): the oldest currently-unread message in
+ *  `visible` (newest first) when no search is active, else null (land at the bottom). */
+export function openScrollTarget(
+  visible: readonly (FeedMessage & { unread: boolean })[],
+  search: string,
+): string | null {
+  if (search !== "") return null;
+  return captureUnreadRule(visible)?.messageID ?? null;
+}
+
+/** Render limit needed so `targetID` (if present in newest-first `visible`) is inside
+ *  `drawnWindow(visible, limit)`. Never shrinks `currentLimit`. */
+export function renderLimitForTarget(
+  visible: readonly { id: string }[],
+  currentLimit: number,
+  targetID: string | null,
+): number {
+  if (!targetID) return currentLimit;
+  const index = visible.findIndex((m) => m.id === targetID);
+  if (index < 0 || index < currentLimit) return currentLimit;
+  return index + 1;
+}
+
+/** ScrollTop that places `targetTop` just below the floating header, clamped to `[0, maxScrollTop]`
+ *  so a short remaining tail lands cleanly at the bottom. */
+export function openScrollTop(o: {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  viewportTop: number;
+  headerHeight: number;
+  targetTop: number;
+}): number {
+  const maxScrollTop = Math.max(0, o.scrollHeight - o.clientHeight);
+  const visibleTop = o.viewportTop + Math.max(0, o.headerHeight) + OPEN_UNREAD_TOP_MARGIN;
+  const desired = o.scrollTop + (o.targetTop - visibleTop);
+  return Math.max(0, Math.min(maxScrollTop, desired));
+}
+
 /** The newest `limit` of `messages` (newest first), oldest first, as the feed draws them. */
 export function drawnWindow<M>(messages: readonly M[], limit: number): M[] {
   return messages.slice(0, limit).reverse();

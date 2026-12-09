@@ -258,3 +258,102 @@ test("same-named agents of two sources start their own groups", () => {
   expect(entries.map(e => [e.startsGroup, e.endsGroup])).toEqual([[true, true], [true, false], [false, true]]);
   expect(m.sameRun(msg("a", 1), msg("b", 2))).toBe(true);
 });
+
+describe("auto-read scheduler, geometric visibility, and open target", () => {
+  test("GramMarkReadScheduler deduplicates in-flight calls and backs off exponentially up to maxMs", () => {
+    const s = new m.GramMarkReadScheduler(4_000, 60_000);
+    // In-flight deduplication.
+    const t1 = s.begin("m1", 1_000);
+    expect(t1).not.toBeNull();
+    expect(s.begin("m1", 1_000)).toBeNull();
+
+    // First failure -> 4s cooldown (retryAt = 5_000).
+    s.finish("m1", t1!, false, 1_000);
+    expect(s.begin("m1", 4_999)).toBeNull();
+    const t2 = s.begin("m1", 5_000);
+    expect(t2).not.toBeNull();
+
+    // Consecutive failures double: 8s, 16s, 32s, 60s (capped).
+    s.finish("m1", t2!, false, 5_000); // retryAt = 13_000
+    expect(s.begin("m1", 12_999)).toBeNull();
+    const t3 = s.begin("m1", 13_000)!;
+    s.finish("m1", t3, false, 13_000); // retryAt = 29_000
+    expect(s.begin("m1", 28_999)).toBeNull();
+    const t4 = s.begin("m1", 29_000)!;
+    s.finish("m1", t4, false, 29_000); // retryAt = 61_000
+    expect(s.begin("m1", 60_999)).toBeNull();
+    const t5 = s.begin("m1", 61_000)!;
+    s.finish("m1", t5, false, 61_000); // retryAt = 121_000 (capped at 60s)
+    expect(s.begin("m1", 120_999)).toBeNull();
+    const t6 = s.begin("m1", 121_000)!;
+    expect(t6).not.toBeNull();
+
+    // Success clears backoff immediately.
+    s.finish("m1", t6, true, 121_000);
+    const t7 = s.begin("m1", 121_000);
+    expect(t7).not.toBeNull();
+    s.finish("m1", t7!, true, 121_000);
+  });
+
+  test("GramMarkReadScheduler prune, clearBackoff, and reset isolate stale completions", () => {
+    const s = new m.GramMarkReadScheduler(4_000, 60_000);
+    const a = s.begin("a", 0)!;
+    s.finish("a", a, false, 0);
+    const b = s.begin("b", 0)!;
+    // clearBackoff unlocks failed `a` without unlocking in-flight `b`.
+    s.clearBackoff();
+    expect(s.begin("b", 100)).toBeNull();
+    const a2 = s.begin("a", 100)!;
+    expect(a2).not.toBeNull();
+    s.finish("a", a2, false, 100);
+    // prune drops backoff once no longer unread.
+    s.prune(new Set(["other"]));
+    expect(s.begin("a", 200)).not.toBeNull();
+
+    // reset invalidates stale in-flight completion `b`.
+    s.reset();
+    const bNew = s.begin("b", 300)!;
+    expect(bNew).not.toBeNull();
+    // Stale failure from pre-reset `b` must neither clear `bNew` nor add backoff.
+    s.finish("b", b, false, 300);
+    expect(s.begin("b", 300)).toBeNull();
+    s.finish("b", bNew, true, 350);
+    expect(s.begin("b", 350)).not.toBeNull();
+  });
+
+  test("isRectVisible checks intersection below header and rejects hidden/empty boxes", () => {
+    const vp = { top: 0, bottom: 400 };
+    expect(m.isRectVisible({ top: 90, bottom: 190 }, vp, 80)).toBe(true);
+    expect(m.isRectVisible({ top: 50, bottom: 81 }, vp, 80)).toBe(true);
+    expect(m.isRectVisible({ top: 0, bottom: 80 }, vp, 80)).toBe(false); // completely behind header
+    expect(m.isRectVisible({ top: 400, bottom: 500 }, vp, 80)).toBe(false); // below viewport
+    expect(m.isRectVisible({ top: 399, bottom: 450 }, vp, 80)).toBe(true);
+    expect(m.isRectVisible({ top: 0, bottom: 0 }, { top: 0, bottom: 0 }, 0)).toBe(false); // hidden 0x0
+    expect(m.isRectVisible({ top: 100, bottom: 100 }, vp, 80)).toBe(false); // zero-height row
+    expect(m.isRectVisible({ top: 100, bottom: 200 }, { top: 0, bottom: 80 }, 80)).toBe(false); // zero visible band
+  });
+
+  test("openScrollTarget, renderLimitForTarget, and openScrollTop", () => {
+    const msgs = [
+      { ...agent("m3", "v", 3), unread: true },
+      { ...agent("m2", "v", 2), unread: true },
+      { ...agent("m1", "v", 1), unread: false },
+    ];
+    expect(m.openScrollTarget(msgs, "")).toBe("m2");
+    expect(m.openScrollTarget(msgs, "query")).toBeNull();
+    expect(m.openScrollTarget(msgs.map((x) => ({ ...x, unread: false })), "")).toBeNull();
+
+    const many = Array.from({ length: 100 }, (_, i) => ({ id: `n${i}` }));
+    expect(m.renderLimitForTarget(many, 80, "n5")).toBe(80);
+    expect(m.renderLimitForTarget(many, 80, "n85")).toBe(86);
+    expect(m.renderLimitForTarget(many, 90, "n85")).toBe(90);
+    expect(m.renderLimitForTarget(many, 80, null)).toBe(80);
+
+    // Overflowing tail lands just below header + margin.
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 400 })).toBe(308);
+    // Short remaining tail clamps cleanly to maxScrollTop (bottom).
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 1200, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 1050 })).toBe(800);
+    // Short feed fitting inside viewport clamps to 0.
+    expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 150 })).toBe(0);
+  });
+});
