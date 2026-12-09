@@ -101,16 +101,26 @@ export const MARK_READ_RETRY_BASE_MS = 4_000;
 /** Maximum exponential backoff cooldown for repeated mark-read failures (prevents spin on dead links). */
 export const MARK_READ_RETRY_MAX_MS = 60_000;
 
-export type VerticalRect = { top: number; bottom: number };
+export type VerticalRect = { top: number; bottom: number; left?: number; right?: number };
 
-/** Whether a row's vertical rect intersects the scroller's visible band below the floating header.
- *  Requires a non-empty viewport band and a non-empty row box so hidden or unlaid-out 0x0 elements
- *  never falsely read as visible. */
+/** Whether a row's rect intersects the scroller's visible band below the floating header with
+ *  positive area on both axes. Rejects hidden or unlaid-out 0x0 elements and zero-area edge
+ *  contact. */
 export function isRectVisible(row: VerticalRect, viewport: VerticalRect, headerHeight: number): boolean {
   const visibleTop = viewport.top + Math.max(0, headerHeight);
   if (viewport.bottom <= visibleTop) return false;
   if (row.bottom <= row.top) return false;
-  return row.bottom > visibleTop && row.top < viewport.bottom;
+  if (!(row.bottom > visibleTop && row.top < viewport.bottom)) return false;
+  if (
+    row.left !== undefined
+    && row.right !== undefined
+    && viewport.left !== undefined
+    && viewport.right !== undefined
+  ) {
+    if (viewport.right <= viewport.left || row.right <= row.left) return false;
+    if (!(row.right > viewport.left && row.left < viewport.right)) return false;
+  }
+  return true;
 }
 
 /** Per-message in-flight guard and exponential retry-backoff for automatic `gramMarkRead` calls.
@@ -171,6 +181,105 @@ export class GramMarkReadScheduler {
   }
 }
 
+/** One in-scope Gram lane tracked during inbox opening (the owner's single inbox, or each
+ *  in-scope shared grant in guest Gram). */
+export type OpeningLane = {
+  id: string;
+  phase: string;
+  headSeq: number;
+  unreadCount: number;
+  loadedUnread: number;
+  hasMore?: boolean;
+};
+
+export type OpeningDecision =
+  | { action: "none" }
+  | { action: "land"; targetID: string; remeasureUnreadRule: boolean };
+
+/** Fail-safe opening state machine for landing on the oldest unread message across delayed head
+ *  loads, late background badges, and staggered multi-grant guest feeds. Stays active until every
+ *  in-scope lane's opening head load has completed or the user explicitly cancels (scroll, hide,
+ *  Saved, search). */
+export class GramOpeningTracker {
+  private active = false;
+  private expectFreshHead = false;
+  private baseline = new Map<string, number>();
+  private landedTargetID: string | null = null;
+  private landedTargetCreatedUnixMs: number | null = null;
+
+  isActive(): boolean {
+    return this.active;
+  }
+
+  arm(lanes: readonly OpeningLane[], expectFreshHead: boolean): void {
+    this.active = true;
+    this.expectFreshHead = expectFreshHead;
+    this.baseline.clear();
+    if (expectFreshHead) {
+      for (const lane of lanes) {
+        this.baseline.set(lane.id, lane.headSeq);
+      }
+    }
+    this.landedTargetID = null;
+    this.landedTargetCreatedUnixMs = null;
+  }
+
+  cancel(): void {
+    this.active = false;
+  }
+
+  lanePending(lane: OpeningLane): boolean {
+    if (lane.phase === "unavailable") return false;
+    if (lane.phase === "loading" || lane.phase === "idle") return true;
+    if (this.expectFreshHead) {
+      const base = this.baseline.get(lane.id);
+      if (base !== undefined) {
+        if (lane.headSeq <= base) return true;
+        return !lane.hasMore && lane.unreadCount > lane.loadedUnread;
+      }
+      if (lane.headSeq === 0) return true;
+    }
+    return lane.unreadCount > lane.loadedUnread && (lane.loadedUnread === 0 || !lane.hasMore);
+  }
+
+  evaluate(
+    lanes: readonly OpeningLane[],
+    currentTargetID: string | null,
+    visible: readonly { id: string; createdUnixMs: number }[] = [],
+  ): OpeningDecision {
+    if (!this.active) return { action: "none" };
+    const anyPending = lanes.length === 0 || lanes.some((lane) => this.lanePending(lane));
+    let shouldLandTarget = false;
+    if (currentTargetID !== null && currentTargetID !== this.landedTargetID) {
+      if (this.landedTargetID === null || visible.length === 0) {
+        shouldLandTarget = true;
+      } else {
+        const targetIdx = visible.findIndex((m) => m.id === currentTargetID);
+        const landedIdx = visible.findIndex((m) => m.id === this.landedTargetID);
+        if (targetIdx >= 0 && landedIdx >= 0) {
+          // `visible` is newest-first: a higher index is strictly older in the feed.
+          shouldLandTarget = targetIdx > landedIdx;
+        } else if (targetIdx >= 0 && this.landedTargetCreatedUnixMs !== null) {
+          shouldLandTarget = visible[targetIdx]!.createdUnixMs < this.landedTargetCreatedUnixMs;
+        } else {
+          shouldLandTarget = true;
+        }
+      }
+    }
+    if (shouldLandTarget && currentTargetID !== null) {
+      this.landedTargetID = currentTargetID;
+      const targetMsg = visible.find((m) => m.id === currentTargetID);
+      this.landedTargetCreatedUnixMs = targetMsg ? targetMsg.createdUnixMs : null;
+      if (!anyPending) this.active = false;
+      return { action: "land", targetID: currentTargetID, remeasureUnreadRule: true };
+    }
+    if (!anyPending) {
+      this.active = false;
+    }
+    return { action: "none" };
+  }
+}
+
 /** Which row the feed opens at when landing (`!landed`): the oldest currently-unread message in
  *  `visible` (newest first) when no search is active, else null (land at the bottom). */
 export function openScrollTarget(
@@ -203,10 +312,10 @@ export function openScrollTop(o: {
   viewportTop: number;
   headerHeight: number;
   targetTop: number;
-  topMargin?: number;
+  topMargin: number;
 }): number {
   const maxScrollTop = Math.max(0, o.scrollHeight - o.clientHeight);
-  const visibleTop = o.viewportTop + Math.max(0, o.headerHeight) + Math.max(0, o.topMargin ?? 0);
+  const visibleTop = o.viewportTop + Math.max(0, o.headerHeight) + Math.max(0, o.topMargin);
   const desired = o.scrollTop + (o.targetTop - visibleTop);
   return Math.max(0, Math.min(maxScrollTop, desired));
 }

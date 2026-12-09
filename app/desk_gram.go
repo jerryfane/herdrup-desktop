@@ -146,6 +146,9 @@ type GramSnapshot struct {
 	// held list, without deleted ones.
 	Messages    []GramMessage `json:"messages"`
 	UnreadCount int           `json:"unreadCount"`
+	// HeadSeq increments on every completed head load (changed or unchanged),
+	// never on badge-only polls, so the page knows when an opening head load landed.
+	HeadSeq int `json:"headSeq"`
 	// HasMore reports older messages beyond those held.
 	HasMore      bool `json:"hasMore"`
 	LoadingOlder bool `json:"loadingOlder"`
@@ -253,6 +256,7 @@ type gramDesk struct {
 	markingAll                                      bool
 	markingRead                                     map[string]bool
 	badge                                           int
+	headSeq                                         int
 	visible                                         bool
 	wake                                            chan struct{}
 	notificationBaseline                            bool
@@ -559,7 +563,7 @@ func (d *Desk) snapshotLocked(g *gramDesk) GramSnapshot {
 	saved := d.savedGrams()
 	ids := saved.IDs()
 	s := GramSnapshot{
-		Phase: g.phase, Unavailable: g.unavailable, UnreadCount: g.badge, HasMore: g.inbox.HasMore(),
+		Phase: g.phase, Unavailable: g.unavailable, UnreadCount: g.badge, HeadSeq: g.headSeq, HasMore: g.inbox.HasMore(),
 		LoadingOlder: g.loadingOlder, OlderError: g.olderError, Refreshing: g.refreshing,
 		MarkingAllRead: g.markingAll, Saved: saved.List(), LocalMachine: g.machine, Visible: g.visible,
 		Messages: []GramMessage{}, Agents: []GramAgent{}, Attachments: []GramAttachment{},
@@ -847,6 +851,7 @@ func (d *Desk) gramLoadLocked(ctx context.Context, l *link) (outcome gramOutcome
 	}
 	changed := g.inbox.Apply(answer, asked)
 	g.phase, g.unavailable, g.refreshNote, g.failures = "loaded", "", "", 0
+	g.headSeq++
 	if changed {
 		// A head load that replaced the list ends an older page's failure: its
 		// Retry no longer applies (herdrup#702 @bb941f79, one paging error a feed).

@@ -29,7 +29,7 @@ export interface GuestGramView {
 }
 
 const empty = (): GramSnapshot => ({
- phase: "idle", messages: [], unreadCount: 0, hasMore: false, loadingOlder: false, refreshing: false, markingAllRead: false,
+ phase: "idle", messages: [], unreadCount: 0, headSeq: 0, hasMore: false, loadingOlder: false, refreshing: false, markingAllRead: false,
  agents: [], saved: [], localMachine: "", attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: false,
 });
 
@@ -82,6 +82,7 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
   unavailable: snaps.find(g => g.unavailable)?.unavailable,
   messages: merge.items.map(item => item.message.row).reverse(),
   unreadCount: sum(scope.map(g => g.grant.id)),
+  headSeq: snaps.reduce((n, g) => n + (g.headSeq ?? 0), 0),
   hasMore: merge.hasMore,
   loadingOlder: snaps.some(g => g.loadingOlder),
   olderError: snaps.find(g => g.olderError)?.olderError,

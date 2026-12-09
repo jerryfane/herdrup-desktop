@@ -85,6 +85,8 @@ interface State {
   *  one discarded puts them back; the Gram's end (reset) tells whatever is left. */
  headWaiters: (() => void)[];
  badge: number;
+ /** Increments on every completed head load (changed or unchanged), never on badge-only polls. */
+ headSeq: number;
  /** Accepted answers that set the badge from a count of the WHOLE store, so far; an unread-only
   *  walk asked before one of them is older than that count and is dropped. The rule: an answer
   *  counts here iff its count covers the whole store: an owner's head list or page (herdr's own
@@ -108,7 +110,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, counted: 0, visible, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -522,7 +524,7 @@ function snapshot(state: State = g): GramSnapshot {
  const pendingIDs = new Set(state.pending.map(m => m.id));
  const local = state.link?.access.machineLabel ?? "";
  const s: GramSnapshot = {
-  phase: state.phase || "idle", messages: [], unreadCount: state.badge, hasMore: state.inbox.hasMore, loadingOlder: state.loadingOlder,
+  phase: state.phase || "idle", messages: [], unreadCount: state.badge, headSeq: state.headSeq, hasMore: state.inbox.hasMore, loadingOlder: state.loadingOlder,
   refreshing: state.refreshing, markingAllRead: state.markingAll, agents: [], saved: saved.shown, localMachine: local,
   attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: state.visible,
  };
@@ -575,7 +577,7 @@ function prefixGuestSnap(s: GramSnapshot, id: string): GramSnapshot {
 
 function failedLaneSnapshot(state: State, local: string): GramSnapshot {
  return {
-  phase: "unavailable", unavailable: NOT_DEPLOYED_OR_LOST, messages: [], unreadCount: 0, hasMore: false,
+  phase: "unavailable", unavailable: NOT_DEPLOYED_OR_LOST, messages: [], unreadCount: 0, headSeq: state.headSeq, hasMore: false,
   loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [], localMachine: local,
   attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: state.visible,
  };
@@ -798,6 +800,7 @@ async function headAnswer(state: State, link: WebLink, limit: number, sent: Writ
  const entry = hubEntryFor(state);
  if (entry && entry.error) entry.error = "";
  state.phase = "loaded"; state.unavailable = ""; state.refreshNote = ""; state.failures = 0;
+ state.headSeq++;
  // Accepted, it was sent with no write in flight and none started since: after every post's
  // acknowledgement. The posts it lists show as listed; one it doesn't was deleted elsewhere.
  state.pending = [];

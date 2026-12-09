@@ -77,7 +77,7 @@ export function setGuestGram(on: boolean) {
   cancelLanding();
   markReadScheduler.reset();
   landed = false;
-  pendingUnreadOpen = shown && !showingSaved && search === "";
+  armOpening(true, []);
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -102,7 +102,7 @@ export function selectGuestGram(grant: string | null) {
   cancelLanding();
   markReadScheduler.clearBackoff();
   landed = false;
-  pendingUnreadOpen = shown && !showingSaved && search === "";
+  armOpening(false);
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -184,8 +184,8 @@ let unreadRule: model.UnreadRule | null = null;
 let ruleCaptured = false;
 /** The feed has landed on the newest message since it showed. */
 let landed = false;
-/** Waiting for a delayed unread head load after entering Inbox so the first unread isn't skipped. */
-let pendingUnreadOpen = false;
+/** Fail-safe opening tracker waiting on in-scope opening head loads before settling. */
+const openingTracker = new model.GramOpeningTracker();
 /** The sentinel may fetch: once per arrival, re-armed when it leaves. */
 let pageArmed = true;
 let pageRequested = false;
@@ -389,7 +389,7 @@ function setSearch(text: string) {
   searchingOlder = false;
   pageRequested = false;
   pageArmed = text === "";
-  if (text !== "") pendingUnreadOpen = false;
+  if (text !== "") openingTracker.cancel();
   landed = false;
   renderContent();
 }
@@ -584,7 +584,8 @@ function setSaved(saved: boolean) {
   showingSaved = saved;
   savedToggled = true;
   landed = false;
-  pendingUnreadOpen = !saved && shown && search === "";
+  if (saved) openingTracker.cancel();
+  else armOpening(false);
   ruleCaptured = false;
   unreadRule = null;
   if (!saved) markReadScheduler.clearBackoff();
@@ -603,6 +604,9 @@ function buildPage(): HTMLElement {
   header = el("header", "gram-header gcol");
   newButton = button("gnew glass glass-control glass-pill", "New messages", () => {
     showingNew = false;
+    openingTracker.cancel();
+    cancelLanding();
+    programmaticScrollTop = null;
     setPillVisible(newButton, false);
     scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   });
@@ -725,7 +729,6 @@ function renderContent() {
     renderSaved();
     return;
   }
-  if (snap.phase === "loaded" && snap.unreadCount === 0) pendingUnreadOpen = false;
   const messages = snap.messages;
   const visible = visibleMessages();
   const setup = !guest && model.showsSetupCard(localStorage.getItem(SETUP_DISMISSED) === "1", messages);
@@ -754,6 +757,7 @@ function renderContent() {
       showState(loadingState());
       return;
     case "unavailable":
+      openingTracker.evaluate(openingLanes(), null);
       showState(
         stateView({
           icon: "bubble.left.and.exclamationmark.bubble.right",
@@ -765,6 +769,7 @@ function renderContent() {
       );
       return;
     case "empty":
+      openingTracker.evaluate(openingLanes(), null);
       showState(stateView({ icon: "tray", title: "No messages yet", body: "Agents you message, and their replies, appear here." }));
       return;
     case "noMatches": {
@@ -786,6 +791,7 @@ function renderContent() {
 function showState(node: HTMLElement) {
   clearScrollSweep();
   cancelLanding();
+  programmaticScrollTop = null;
   scroller = null;
   feedObserver?.disconnect();
   setPillVisible(newButton, false);
@@ -807,12 +813,46 @@ const markReadScheduler = new model.GramMarkReadScheduler();
 let scrollSweepTimer: number | undefined;
 let landSeq = 0;
 let landFrame: number | undefined;
-let delayedOpenTop: number | null = null;
+let programmaticScrollTop: number | null = null;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
 const rowNodes = new Map<string, { sig: string; node: HTMLElement; row: HTMLElement; hasCode: boolean }>();
 let feedObserver: IntersectionObserver | null = null;
+
+function openingLanes(): model.OpeningLane[] {
+  if (guest) {
+    const shared = guest.raw.grants.filter((g) => g.grant.gram || (!g.grant.ready && !g.grant.error));
+    const scoped =
+      guestSelected !== null && guest.view.grants.has(guestSelected)
+        ? shared.filter((g) => g.grant.id === guestSelected)
+        : shared;
+    return scoped.map((g) => ({
+      id: g.grant.id,
+      phase: !g.grant.ready ? "loading" : g.gram.phase,
+      headSeq: g.gram.headSeq ?? 0,
+      unreadCount: g.gram.unreadCount,
+      loadedUnread: g.gram.messages.filter((m) => m.unread).length,
+      hasMore: g.gram.hasMore,
+    }));
+  }
+  if (!snap) return [];
+  return [
+    {
+      id: "",
+      phase: snap.phase,
+      headSeq: snap.headSeq ?? 0,
+      unreadCount: snap.unreadCount,
+      loadedUnread: snap.messages.filter((m) => m.unread).length,
+      hasMore: snap.hasMore,
+    },
+  ];
+}
+
+function armOpening(expectFreshHead: boolean, lanes: readonly model.OpeningLane[] = openingLanes()) {
+  if (shown && !showingSaved && search === "") openingTracker.arm(lanes, expectFreshHead);
+  else openingTracker.cancel();
+}
 
 function clearScrollSweep() {
   if (scrollSweepTimer !== undefined) {
@@ -829,19 +869,50 @@ function scheduleScrollSweep() {
   }, SCROLL_SWEEP_DELAY_MS);
 }
 
+function setScrollTop(sc: HTMLElement, top: number) {
+  sc.scrollTop = top;
+  programmaticScrollTop = sc.scrollTop;
+}
+
 function cancelLanding() {
   landSeq++;
-  delayedOpenTop = null;
   if (landFrame !== undefined) {
     cancelAnimationFrame(landFrame);
     landFrame = undefined;
   }
 }
 
+function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number) {
+  showingNew = false;
+  scrollToOpenTarget(sc, targetID);
+  if (landed) {
+    feedTip = tip;
+    sweepVisibleUnread();
+  }
+  const seq = ++landSeq;
+  if (landFrame !== undefined) cancelAnimationFrame(landFrame);
+  landFrame = requestAnimationFrame(() => {
+    landFrame = undefined;
+    if (seq !== landSeq || scroller !== sc || !shown || showingSaved) return;
+    const h = header.offsetHeight;
+    if (h > 0 && Math.abs(h - headerHeight) > 0.5) {
+      headerHeight = h;
+      page.style.setProperty("--gram-header", `${h}px`);
+      observeFeed();
+    }
+    scrollToOpenTarget(sc, targetID);
+    landed = true;
+    feedTip = tip;
+    sweepVisibleUnread();
+    if (sentinelEl && isOnScreen(sentinelEl)) onSentinelArrival();
+  });
+}
+
 function ensureScroller(kind: "inbox" | "saved") {
   if (scroller && scroller.dataset.kind === kind && scroller.parentElement === content) return;
   clearScrollSweep();
   cancelLanding();
+  programmaticScrollTop = null;
   const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
   scroller = el("div", "gram-scroll");
@@ -853,8 +924,9 @@ function ensureScroller(kind: "inbox" | "saved") {
   scroller.append(col);
   scroller.addEventListener("scroll", () => {
     if (kind === "inbox" && landed) {
-      if (!atBottom()) pendingUnreadOpen = false;
-      if (delayedOpenTop !== null && scroller && Math.abs(scroller.scrollTop - delayedOpenTop) > 1) {
+      if (programmaticScrollTop === null || (scroller && Math.abs(scroller.scrollTop - programmaticScrollTop) > 1)) {
+        programmaticScrollTop = null;
+        openingTracker.cancel();
         cancelLanding();
       }
     }
@@ -895,7 +967,13 @@ function observeFeed() {
         }
         const id = t.dataset.readId;
         if (!id) continue;
-        if (e.isIntersecting && landed) rowSeen(id);
+        if (
+          e.isIntersecting
+          && e.intersectionRect.height > 0
+          && e.intersectionRect.width > 0
+        ) {
+          if (landed) rowSeen(id);
+        }
       }
     },
     { root: scroller, rootMargin: `-${Math.round(headerHeight)}px 0px 0px 0px` },
@@ -942,9 +1020,8 @@ function sweepVisibleUnread() {
 
 function captureRule() {
   const rule = model.captureUnreadRule(snap?.messages ?? []);
-  // Don't lock in an empty rule while unreadCount > 0 hasn't arrived in snap.messages yet
-  // (e.g. tab return before the visible head load completes).
-  if (rule !== null || (snap?.unreadCount ?? 0) === 0) {
+  // Don't lock in an empty rule while unreadCount > 0 or opening is still waiting on a head load.
+  if (rule !== null || ((snap?.unreadCount ?? 0) === 0 && !openingTracker.isActive())) {
     ruleCaptured = true;
     unreadRule = rule;
   }
@@ -958,19 +1035,22 @@ function scrollToOpenTarget(sc: HTMLElement, targetID: string | null) {
   if (targetID) {
     const node = rowNodes.get(targetID)?.node;
     if (node && node.isConnected) {
-      sc.scrollTop = model.openScrollTop({
-        scrollTop: sc.scrollTop,
-        scrollHeight: sc.scrollHeight,
-        clientHeight: sc.clientHeight,
-        viewportTop: sc.getBoundingClientRect().top,
-        headerHeight,
-        targetTop: node.getBoundingClientRect().top,
-        topMargin: openUnreadTopMargin(),
-      });
+      setScrollTop(
+        sc,
+        model.openScrollTop({
+          scrollTop: sc.scrollTop,
+          scrollHeight: sc.scrollHeight,
+          clientHeight: sc.clientHeight,
+          viewportTop: sc.getBoundingClientRect().top,
+          headerHeight,
+          targetTop: node.getBoundingClientRect().top,
+          topMargin: openUnreadTopMargin(),
+        }),
+      );
       return;
     }
   }
-  sc.scrollTop = sc.scrollHeight;
+  setScrollTop(sc, sc.scrollHeight);
 }
 
 /** The first row on screen and how far below the viewport's top it is, to put back after the
@@ -990,7 +1070,7 @@ function restoreAnchor(a: { id: string; offset: number } | null) {
   const n = rowNodes.get(a.id)?.node;
   if (!n || !n.isConnected) return;
   const top = scroller.getBoundingClientRect().top + headerHeight;
-  scroller.scrollTop += n.getBoundingClientRect().top - top - a.offset;
+  setScrollTop(scroller, scroller.scrollTop + n.getBoundingClientRect().top - top - a.offset);
 }
 
 /** The previously-top row after older rows land, kept where it was. */
@@ -1005,12 +1085,14 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   const keep = fresh ? null : pageAnchor ?? anchorRow();
   const tip = Math.max(0, ...snap.messages.map((m) => m.createdUnixMs));
   const tipIsMine = snap.messages.some((m) => m.createdUnixMs === tip && m.pending);
-  const delayedTarget = landed && pendingUnreadOpen && search === "" ? model.openScrollTarget(visible, search) : null;
-  if (delayedTarget) captureRule();
+  const currentTargetID = model.openScrollTarget(visible, search);
+  const openingDecision = openingTracker.evaluate(openingLanes(), currentTargetID, visible);
+  const shouldLand = !landed || openingDecision.action === "land";
+  const landingTarget = openingDecision.action === "land" ? openingDecision.targetID : !landed ? currentTargetID : null;
+  if (openingDecision.action === "land" && openingDecision.remeasureUnreadRule) captureRule();
   else if (!ruleCaptured && shown) captureRule();
 
-  const openTarget = !landed ? model.openScrollTarget(visible, search) : delayedTarget;
-  if (openTarget) renderLimit = model.renderLimitForTarget(visible, renderLimit, openTarget);
+  if (landingTarget) renderLimit = model.renderLimitForTarget(visible, renderLimit, landingTarget);
 
   const drawn = model.drawnWindow(visible, renderLimit);
   const entries = model.feedEntries(drawn, unreadRule);
@@ -1109,49 +1191,12 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   measureFolds(feedList);
   void deps.placeInitials(feedList);
 
-  if (!landed) {
-    scrollToOpenTarget(sc, openTarget);
-    const seq = ++landSeq;
-    delayedOpenTop = null;
-    if (landFrame !== undefined) cancelAnimationFrame(landFrame);
-    landFrame = requestAnimationFrame(() => {
-      landFrame = undefined;
-      if (seq !== landSeq || scroller !== sc || !shown || showingSaved) return;
-      const h = header.offsetHeight;
-      if (h > 0 && Math.abs(h - headerHeight) > 0.5) {
-        headerHeight = h;
-        page.style.setProperty("--gram-header", `${h}px`);
-        observeFeed();
-      }
-      scrollToOpenTarget(sc, openTarget);
-      landed = true;
-      if (openTarget !== null) pendingUnreadOpen = false;
-      feedTip = tip;
-      sweepVisibleUnread();
-      if (sentinelEl && isOnScreen(sentinelEl)) onSentinelArrival();
-    });
-  } else if (delayedTarget) {
-    pendingUnreadOpen = false;
-    showingNew = false;
-    scrollToOpenTarget(sc, delayedTarget);
-    feedTip = tip;
-    sweepVisibleUnread();
-    const seq = ++landSeq;
-    delayedOpenTop = sc.scrollTop;
-    if (landFrame !== undefined) cancelAnimationFrame(landFrame);
-    landFrame = requestAnimationFrame(() => {
-      landFrame = undefined;
-      const expectedTop = delayedOpenTop;
-      delayedOpenTop = null;
-      if (seq !== landSeq || scroller !== sc || !shown || showingSaved) return;
-      if (expectedTop !== null && Math.abs(sc.scrollTop - expectedTop) > 1) return;
-      scrollToOpenTarget(sc, delayedTarget);
-      sweepVisibleUnread();
-    });
+  if (shouldLand) {
+    scheduleLanding(sc, landingTarget, tip);
   } else if (tip > feedTip) {
-    if (delayedOpenTop !== null) cancelLanding();
+    cancelLanding();
     // A newer message: followed only at the bottom or when it is your own post.
-    if (wasAtBottom || tipIsMine) sc.scrollTop = sc.scrollHeight;
+    if (wasAtBottom || tipIsMine) setScrollTop(sc, sc.scrollHeight);
     else {
       restoreAnchor(keep);
       showingNew = true;
@@ -1159,8 +1204,8 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     feedTip = tip;
     sweepVisibleUnread();
   } else if (wasAtBottom && !pageAnchor) {
-    if (delayedOpenTop !== null) cancelLanding();
-    sc.scrollTop = sc.scrollHeight;
+    cancelLanding();
+    setScrollTop(sc, sc.scrollHeight);
     sweepVisibleUnread();
   } else {
     restoreAnchor(keep);
@@ -1296,13 +1341,11 @@ function renderSaved() {
     slot.dataset.id = s.id;
     const row = savedRow(s, parsed);
     slot.append(row);
-    if (cached) feedObserver?.unobserve(cached.row);
     rowNodes.set(s.id, { sig: sigOf(parsed.hasCode), node: slot, row, hasCode: parsed.hasCode });
     nodes.push(slot);
   }
-  for (const [id, r] of rowNodes) {
+  for (const id of rowNodes.keys()) {
     if (!seen.has(id)) {
-      feedObserver?.unobserve(r.row);
       rowNodes.delete(id);
     }
   }
@@ -2312,7 +2355,7 @@ function applySnapshot(s: GramSnapshot) {
     cancelLanding();
     markReadScheduler.reset();
     landed = false;
-    pendingUnreadOpen = shown && !showingSaved && search === "";
+    armOpening(true);
     ruleCaptured = false;
     unreadRule = null;
     renderLimit = model.RENDER_WINDOW;
@@ -2385,14 +2428,14 @@ export function showGram(on: boolean) {
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;
-    pendingUnreadOpen = !showingSaved && search === "";
+    armOpening(true);
     pageArmed = search === "";
     barKey = "";
     column.update();
     renderAll();
   } else {
     // The next visit captures its own "N unread" rule.
-    pendingUnreadOpen = false;
+    openingTracker.cancel();
     ruleCaptured = false;
     unreadRule = null;
     showingNew = false;
