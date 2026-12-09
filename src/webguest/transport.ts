@@ -28,6 +28,9 @@ import { accountChanged, HELLO_MIN_LEFT_MS, REFRESH_AHEAD_MS, REFRESH_MIN_LEFT_M
 
 /** A call's whole round trip, handshake included (session.go:18). */
 export const ROUND_TRIP_LIMIT_MS = 60_000;
+/** A single returning handshake's dial + Noise admission limit while holding HelloOrder's gate,
+ *  separate from any post-admission stream lifetime (transport.go defaultHelloTimeout). */
+export const HELLO_TIMEOUT_MS = 15_000;
 /** The longest reply line (internal/bridge/client.go:29). */
 export const MAX_REPLY_LINE_BYTES = 64 << 20;
 // transport.go:32-39: after the relay's 429 a transport waits 15 s, doubling to a minute while the
@@ -157,9 +160,11 @@ class RelaySocket {
   this.#signal = signal;
  }
 
- /** Resolves once the upgrade succeeds. A close before then is a refused upgrade (see the top). */
- static async connect(url: string, factory: WebSocketFactory, signal: AbortSignal): Promise<RelaySocket> {
+ /** Resolves once the upgrade succeeds. A close before then is a refused upgrade (see the top).
+  *  signal binds the socket's post-open lifetime; admitSignal, when given, cancels only the dial. */
+ static async connect(url: string, factory: WebSocketFactory, signal: AbortSignal, admitSignal?: AbortSignal): Promise<RelaySocket> {
   if (signal.aborted) throw signal.reason;
+  if (admitSignal?.aborted) throw admitSignal.reason;
   const ws = factory(url);
   ws.binaryType = "arraybuffer";
   const socket = new RelaySocket(ws, signal);
@@ -186,7 +191,9 @@ class RelaySocket {
    opened.reject(relayRefused());
   };
   const abort = () => opened.reject(signal.reason);
+  const admitAbort = () => opened.reject(admitSignal!.reason);
   signal.addEventListener("abort", abort, { once: true });
+  admitSignal?.addEventListener("abort", admitAbort, { once: true });
   try {
    await opened.promise;
   } catch (error) {
@@ -194,9 +201,11 @@ class RelaySocket {
    throw error;
   } finally {
    signal.removeEventListener("abort", abort);
+   admitSignal?.removeEventListener("abort", admitAbort);
   }
   // An abort between open and here found opened already settled.
   if (signal.aborted) { socket.close(); throw signal.reason; }
+  if (admitSignal?.aborted) { socket.close(); throw admitSignal.reason; }
   signal.addEventListener("abort", socket.#onAbort, { once: true });
   return socket;
  }
@@ -422,8 +431,9 @@ class Session {
 const helloStale = () => closed();
 
 /** live, when given, is checked right before dialing and before sending; stale is the error when
- *  it says the hello may no longer go. */
-async function openSession(endpoint: Endpoint, identity: StaticKey, hello: Uint8Array, signal: AbortSignal, factory: WebSocketFactory, live?: () => boolean, refuse: (code: string) => GuestError = refusal, stale: () => GuestError = helloStale): Promise<Session> {
+ *  it says the hello may no longer go. admitSignal, when given, bounds only dial + Noise admission
+ *  and is detached before returning the admitted session so stream lifetime stays on signal. */
+async function openSession(endpoint: Endpoint, identity: StaticKey, hello: Uint8Array, signal: AbortSignal, factory: WebSocketFactory, live?: () => boolean, refuse: (code: string) => GuestError = refusal, stale: () => GuestError = helloStale, admitSignal?: AbortSignal): Promise<Session> {
  const address = socketURL(endpoint);
  if (endpoint.hostPublicKey.length !== 32) throw other("The shared machine's saved identity is damaged.");
  const handshake = new Initiator({ hostID: endpoint.hostID, hostPublicKey: endpoint.hostPublicKey, staticKey: identity });
@@ -434,8 +444,11 @@ async function openSession(endpoint: Endpoint, identity: StaticKey, hello: Uint8
   throw other(`prepare secure guest hello: ${error instanceof Error ? error.message : String(error)}`);
  }
  if (live && !live()) throw stale();
- const socket = await RelaySocket.connect(address, factory, signal);
+ const socket = await RelaySocket.connect(address, factory, signal, admitSignal);
+ const onAdmitAbort = () => socket.abort(admitSignal!.reason);
+ admitSignal?.addEventListener("abort", onAdmitAbort, { once: true });
  try {
+  if (admitSignal?.aborted) throw admitSignal.reason;
   if (live && !live()) throw stale();
   socket.send(message);
   const reply = await socket.read();
@@ -453,6 +466,8 @@ async function openSession(endpoint: Endpoint, identity: StaticKey, hello: Uint8
  } catch (error) {
   socket.close();
   throw error;
+ } finally {
+  admitSignal?.removeEventListener("abort", onAdmitAbort);
  }
 }
 
@@ -829,6 +844,8 @@ export interface TransportOptions {
  webSocket?: WebSocketFactory;
  /** A call's round-trip limit; ROUND_TRIP_LIMIT_MS outside tests. */
  callLimitMs?: number;
+ /** A returning handshake's dial + Noise admission limit; HELLO_TIMEOUT_MS outside tests. */
+ helloTimeoutMs?: number;
  /** Shared hello/rebind order coordinator for transports sharing one grant; defaults to private. */
  helloOrder?: HelloOrder;
 }
@@ -887,6 +904,7 @@ export class GuestTransport {
  #now: () => number;
  #factory: WebSocketFactory;
  #callLimitMs: number;
+ #helloTimeoutMs: number;
  #order: HelloOrder;
  #life = new AbortController();
  #seq = 0;
@@ -909,6 +927,7 @@ export class GuestTransport {
   this.#now = options.now ?? Date.now;
   this.#factory = options.webSocket ?? browserWebSocket;
   this.#callLimitMs = options.callLimitMs ?? ROUND_TRIP_LIMIT_MS;
+  this.#helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   this.#order = options.helloOrder ?? new HelloOrder();
  }
 
@@ -1004,12 +1023,15 @@ export class GuestTransport {
  async openStream(method: string, params?: unknown, options: StreamOptions = {}): Promise<GuestStream> {
   if (this.closed) throw this.#life.signal.reason;
   const { signal, dispose } = linkSignals([this.#life.signal, options.signal]);
+  const { signal: waitSignal, dispose: disposeWait } = linkSignals([signal], Math.max(this.#callLimitMs, this.#helloTimeoutMs));
   let session: Session | null = null;
   try {
-   session = await this.#connect(signal);
+   session = await this.#connect(signal, waitSignal);
+   disposeWait();
    session.sendLine(this.#request(method, params));
    return new GuestStream(session, dispose);
   } catch (error) {
+   disposeWait();
    session?.close();
    dispose();
    throw error;
@@ -1022,7 +1044,7 @@ export class GuestTransport {
  }
 
  /** A session for the access (transport.go connect), unless the relay's backoff holds connects back. */
- async #connect(signal: AbortSignal): Promise<Session> {
+ async #connect(lifeSignal: AbortSignal, waitSignal: AbortSignal = lifeSignal): Promise<Session> {
   if (this.#now() < this.#retryAt) throw rateLimited();
   let session: Session;
   // A retry's statement stays in the sign-in of the attempt before it (earlier); the session's
@@ -1032,15 +1054,18 @@ export class GuestTransport {
    let hello: LinkHello | null = null;
    let release: (() => void) | null = null;
    try {
-    hello = await this.#link.hello(signal, earlier);
-    release = await this.#order.acquire(signal);
+    hello = await this.#link.hello(waitSignal, earlier);
+    release = await this.#order.acquire(waitSignal);
     const refusals = this.#refusals;
     if (this.#now() < this.#retryAt) throw rateLimited();
+    const { signal: admitSignal, dispose: disposeAdmit } = linkSignals([waitSignal], this.#helloTimeoutMs);
     try {
-     session = await openSession(this.#link.endpoint, this.#identity, hello.payload, signal, this.#factory, hello.live, code => this.#link.refusal?.(code) ?? refusal(code), hello.stale);
+     session = await openSession(this.#link.endpoint, this.#identity, hello.payload, lifeSignal, this.#factory, hello.live, code => this.#link.refusal?.(code) ?? refusal(code), hello.stale, admitSignal);
     } catch (error) {
      if (error instanceof GuestError && error.kind === "rate_limited") this.#limited();
      throw error;
+    } finally {
+     disposeAdmit();
     }
     admittedLive = hello.live;
     try { this.#link.admit(session.reply); } catch (error) { session.close(); throw error; }

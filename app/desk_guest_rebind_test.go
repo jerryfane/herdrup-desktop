@@ -1000,25 +1000,115 @@ func TestGuestMenuKeyLiveRebindOnReusedMultiRequestSession(t *testing.T) {
 	}
 }
 
-// Verifies that removing a grant via account reconciliation (dropGoneShares)
-// evicts its HelloOrder coordinator just like ForgetGuestConnection does.
+// Verifies that both real grant removal paths — explicit ForgetGuestConnection
+// on a saved connected grant and account readback deletion (dropGoneShares via
+// SyncMachines) — evict the grant's HelloOrder coordinator.
 func TestRemoveGuestGrantEvictsHelloOrderAcrossAllPaths(t *testing.T) {
-	d := newDesk(t.TempDir())
-	id := "host-1/grant-evict"
-	_ = d.guestOrder(id, "term_1", "alpha")
-	d.guestOrdersMu.Lock()
-	_, presentBefore := d.guestOrders[id]
-	d.guestOrdersMu.Unlock()
-	if !presentBefore {
-		t.Fatal("expected HelloOrder to be present before removal")
+	hasOrder := func(d *Desk, id string) bool {
+		d.guestOrdersMu.Lock()
+		defer d.guestOrdersMu.Unlock()
+		_, ok := d.guestOrders[id]
+		return ok
 	}
-	if err := d.removeGuestGrant(id); err != nil {
-		t.Fatalf("removeGuestGrant: %v", err)
-	}
-	d.guestOrdersMu.Lock()
-	_, presentAfter := d.guestOrders[id]
-	d.guestOrdersMu.Unlock()
-	if presentAfter {
-		t.Fatal("expected removeGuestGrant to evict HelloOrder")
-	}
+
+	t.Run("ForgetGuestConnection", func(t *testing.T) {
+		relay, err := fakeherdr.NewGuestRelay()
+		if err != nil {
+			t.Fatal(err)
+		}
+		relay.TerminalID, relay.AgentName = "term_forget", "alpha"
+		relay.OwnerName, relay.MachineLabel, relay.GuestName = "Jerry", "studio", "visitor"
+		relay.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "agent.list" {
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []any{
+						map[string]any{"terminal_id": "term_forget", "pane_id": "w1:p1", "name": "alpha", "agent": "omp", "agent_status": "idle"},
+					},
+				}, nil
+			}
+			return map[string]any{"type": "ok"}, nil
+		}
+		base, err := relay.Listen("127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = relay.Close() })
+
+		d := newDesk(t.TempDir())
+		d.guestClock = guest.SystemClock
+		t.Cleanup(d.Disconnect)
+
+		access, err := d.AcceptGuestInvitation(context.Background(), relay.InviteLink(base, time.Now().Add(time.Hour)), "device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := access.ID()
+		if err := d.ConnectGuest(id); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "connected grant populates HelloOrder", func() bool {
+			return hasOrder(d, id) && d.State().Phase == "connected"
+		})
+		if err := d.ForgetGuestConnection(id); err != nil {
+			t.Fatalf("ForgetGuestConnection: %v", err)
+		}
+		if grants, err := d.guestStore.List(); err != nil || len(grants) != 0 {
+			t.Fatalf("grants after ForgetGuestConnection = %+v, %v; want empty", grants, err)
+		}
+		if hasOrder(d, id) {
+			t.Fatal("expected ForgetGuestConnection to evict HelloOrder")
+		}
+	})
+
+	t.Run("AccountReadbackDropGoneShares", func(t *testing.T) {
+		w, srv, relay, _, _, access := acceptBound(t)
+		shareID := relay.HostID() + "/" + access.GuestID
+		d2 := shareDevice(t, srv)
+		ctx := context.Background()
+		if err := d2.SyncMachines(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := d2.OpenSyncedShare(ctx, shareID); err != nil {
+			t.Fatal(err)
+		}
+		grantsBefore, err := d2.guestStore.List()
+		if err != nil || len(grantsBefore) != 1 {
+			t.Fatalf("grants after OpenSyncedShare = %+v, %v; want 1", grantsBefore, err)
+		}
+		grantID := grantsBefore[0].ID()
+		waitFor(t, "opened synced share connected and populated HelloOrder", func() bool {
+			d2.mu.Lock()
+			live := d2.link != nil && d2.link.guest != nil
+			d2.mu.Unlock()
+			return live && hasOrder(d2, grantID)
+		})
+
+		// Queue an unrelated local change so SyncMachines pushes and enters the
+		// readback path after the share is tombstoned on the server.
+		if _, err := d2.SavePrompt(SavedPrompt{Nickname: "note", Text: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		w.afterPush = func() {
+			w.afterPush = nil
+			w.tombstone(shareID)
+		}
+		w.mu.Unlock()
+		if err := d2.SyncMachines(ctx); err != nil {
+			t.Fatalf("SyncMachines readback after tombstone: %v", err)
+		}
+		if grants, err := d2.guestStore.List(); err != nil || len(grants) != 0 {
+			t.Fatalf("grants after readback dropGoneShares = %+v, %v; want empty", grants, err)
+		}
+		d2.mu.Lock()
+		stillConnected := d2.link != nil && d2.link.guest != nil
+		d2.mu.Unlock()
+		if stillConnected {
+			t.Fatal("expected readback dropGoneShares to close guest connection")
+		}
+		if hasOrder(d2, grantID) {
+			t.Fatal("expected readback dropGoneShares to evict HelloOrder")
+		}
+	})
 }
