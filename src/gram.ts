@@ -78,6 +78,8 @@ export function setGuestGram(on: boolean) {
   markReadScheduler.reset();
   landed = false;
   resetNewMessagesCue();
+  knownMessageIDs.clear();
+  arrivedUnreadIDs = [];
   visitBaseline = shown ? new Map() : null;
   armOpening();
   ruleCaptured = false;
@@ -105,6 +107,8 @@ export function selectGuestGram(grant: string | null) {
   markReadScheduler.clearBackoff();
   landed = false;
   resetNewMessagesCue();
+  knownMessageIDs.clear();
+  arrivedUnreadIDs = [];
   armOpening();
   ruleCaptured = false;
   unreadRule = null;
@@ -147,14 +151,14 @@ const refresh = () => {
 async function loadOlder(): Promise<boolean> {
   if (!guest) {
     const grew = await Desk.gramLoadOlder().catch(() => false);
-    snap = await Desk.gramState();
+    installSnapshot(await Desk.gramState(), true);
     return grew;
   }
   const grew = await Desk.guestGramLoadOlder(guest.view.merge.grantsToPage).catch(() => false);
   const raw = await Desk.guestGramState();
   if (guest) {
     guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked) };
-    snap = guest.view.snapshot;
+    installSnapshot(guest.view.snapshot, true);
   }
   return grew;
 }
@@ -589,6 +593,8 @@ function setSaved(saved: boolean) {
   savedToggled = true;
   landed = false;
   resetNewMessagesCue();
+  knownMessageIDs = new Set(!saved ? (snap?.messages ?? []).map((m) => m.id) : []);
+  arrivedUnreadIDs = [];
   if (saved) openingTracker.cancel();
   else armOpening();
   ruleCaptured = false;
@@ -838,6 +844,33 @@ let visitBaseline: Map<string, number> | null = null;
 /** Post-settlement live unread IDs currently backing the New messages cue; cleared once read or
  *  scrolled to bottom so a read acknowledgment does not leave a stale pill visible. */
 let liveCueIDs: Set<string> | null = null;
+/** Message IDs already seen in the current inbox scope; used to detect newly arrived unread rows
+ *  independently of merged timestamps without treating opening backlogs or older pages as live. */
+let knownMessageIDs = new Set<string>();
+/** Unread IDs newly seen in the latest non-paging snapshot, consumed by renderFeed. */
+let arrivedUnreadIDs: string[] = [];
+
+function installSnapshot(s: GramSnapshot, isOlderPage = false) {
+  snap = s;
+  const unreadIDs = new Set<string>();
+  const arrived: string[] = [];
+  for (const m of s.messages) {
+    if (m.unread) {
+      unreadIDs.add(m.id);
+      if (!isOlderPage && !knownMessageIDs.has(m.id)) arrived.push(m.id);
+    }
+    knownMessageIDs.add(m.id);
+  }
+  arrivedUnreadIDs = arrived;
+  markReadScheduler.prune(unreadIDs);
+  if (liveCueIDs !== null) {
+    for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);
+    if (liveCueIDs.size === 0) {
+      liveCueIDs = null;
+      showingNew = false;
+    }
+  }
+}
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
@@ -1277,6 +1310,8 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   measureFolds(feedList);
   void deps.placeInitials(feedList);
 
+  const newlyArrivedUnread = arrivedUnreadIDs;
+  arrivedUnreadIDs = [];
   const openingActive = openingDecision.unreadRule !== undefined;
   if (openingActive) {
     liveCueIDs = openingDecision.settledLiveIDs.size > 0 ? new Set(openingDecision.settledLiveIDs) : null;
@@ -1291,12 +1326,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
       if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
       else {
         restoreAnchor(keep);
-        if (!hasOpeningUnread && !atBottom()) {
-          showingNew = true;
-          for (const m of snap.messages) {
-            if (m.createdUnixMs > feedTip && m.unread) (liveCueIDs ??= new Set()).add(m.id);
-          }
-        }
+        if (!hasOpeningUnread && !atBottom()) showingNew = true;
       }
       feedTip = tip;
       sweepVisibleUnread();
@@ -1307,6 +1337,9 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     } else {
       restoreAnchor(keep);
       sweepVisibleUnread();
+    }
+    if (!openingActive && !atBottom() && !tipIsMine && newlyArrivedUnread.length > 0) {
+      for (const id of newlyArrivedUnread) (liveCueIDs ??= new Set()).add(id);
     }
     reconcileNewMessagesCue(sc, openingActive);
   }
@@ -2419,7 +2452,7 @@ function onSnapshot(s: GramSnapshot) {
 
 function applySnapshot(s: GramSnapshot) {
   const prevUnread = snap?.unreadCount ?? 0;
-  snap = s;
+  installSnapshot(s, false);
   let posted = false, reset = false;
   const counters: [string, number][] = guest ? guest.raw.grants.map(g => [g.grant.id, g.gram.draftPosted]) : [["", s.draftPosted]];
   for (const [composer, n] of counters) {
@@ -2444,16 +2477,6 @@ function applySnapshot(s: GramSnapshot) {
   }
   // A new visit's rule: unread went from none to some.
   if (prevUnread === 0 && s.unreadCount > 0 && shown && !openingTracker.isActive()) captureRule();
-  const unreadIDs = new Set<string>();
-  for (const m of s.messages) if (m.unread) unreadIDs.add(m.id);
-  markReadScheduler.prune(unreadIDs);
-  if (liveCueIDs !== null) {
-    for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);
-    if (liveCueIDs.size === 0) {
-      liveCueIDs = null;
-      showingNew = false;
-    }
-  }
   if (s.phase === "loading" && s.messages.length === 0) {
     // A new connection: nothing of the last one's feed applies.
     clearScrollSweep();
@@ -2461,6 +2484,8 @@ function applySnapshot(s: GramSnapshot) {
     markReadScheduler.reset();
     landed = false;
     resetNewMessagesCue();
+    knownMessageIDs.clear();
+    arrivedUnreadIDs = [];
     // Only reset visitBaseline on a real owner connection reset, not a temporary guest merge.pending.
     if (!guest) visitBaseline = shown ? new Map() : null;
     armOpening();
@@ -2536,6 +2561,8 @@ export function showGram(on: boolean) {
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;
+    knownMessageIDs = new Set((snap?.messages ?? []).map((m) => m.id));
+    arrivedUnreadIDs = [];
     visitBaseline = captureVisitBaseline();
     armOpening();
     pageArmed = search === "";
@@ -2549,6 +2576,8 @@ export function showGram(on: boolean) {
     openingTracker.cancel();
     ruleCaptured = false;
     unreadRule = null;
+    knownMessageIDs.clear();
+    arrivedUnreadIDs = [];
     resetNewMessagesCue();
   }
 }
