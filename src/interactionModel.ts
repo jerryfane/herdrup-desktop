@@ -451,36 +451,24 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  const failedJobs = jobs.filter(job => ciCheckStatus(job.status) === "failed" && (job.name ?? "").trim());
  // herdr's `running` counter aggregates both queued and in-progress jobs (ci_checks.rs:805-813).
  const outstandingLabel = status === "queued" ? `${running} queued` : `${running} pending`;
+ const counters: string[] = [];
+ if (status === "failed" || failed > 0) {
+  if (failedJobs.length === 1) counters.push(`${failedJobs[0]!.name.trim()} failed`);
+  else if (failedJobs.length > 1) counters.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
+  else counters.push(total > 0 ? `${failed}/${total} failed` : `${failed || 1} failed`);
+  if (running > 0) counters.push(outstandingLabel);
+ } else if (total > 0 || running > 0 || passed > 0 || skipped > 0) {
+  if (total > 0 && (passed > 0 || status === "passed")) counters.push(`${passed}/${total} passed`);
+  if (running > 0) counters.push(outstandingLabel);
+  if (!counters.length && skipped > 0) counters.push(`${skipped} skipped`);
+ }
  const parts: string[] = [];
- if (status === "unknown") {
-  const cached: string[] = [];
-  if (failed > 0) {
-   if (failedJobs.length === 1) cached.push(`${failedJobs[0]!.name.trim()} failed`);
-   else if (failedJobs.length > 1) cached.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
-   else cached.push(total > 0 ? `${failed}/${total} failed` : `${failed} failed`);
-   if (running > 0) cached.push(`${running} pending`);
-  } else if (total > 0 || running > 0 || passed > 0 || skipped > 0) {
-   if (passed > 0 && total > 0) cached.push(`${passed}/${total} passed`);
-   if (running > 0) cached.push(`${running} pending`);
-   if (!cached.length && skipped > 0) cached.push(`${skipped} skipped`);
-  }
-  if (cached.length) parts.push(`last known: ${cached.join(" · ")}`);
-  else if (check.rate_limited) parts.push("rate limited");
-  else parts.push("waiting for GitHub");
- } else if (status === "failed" || failed > 0) {
-  if (failedJobs.length === 1) parts.push(`${failedJobs[0]!.name.trim()} failed`);
-  else if (failedJobs.length > 1) parts.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
-  else parts.push(total > 0 ? `${failed}/${total} failed` : `${failed || 1} failed`);
-  if (running > 0) parts.push(outstandingLabel);
- } else if (total > 0 || running > 0) {
-  if (total > 0 && (passed > 0 || status === "passed")) parts.push(`${passed}/${total} passed`);
-  if (running > 0) parts.push(outstandingLabel);
-  if (!parts.length && skipped > 0) parts.push(`${skipped} skipped`);
-  if (!parts.length) parts.push(CI_STATUS_WORD[status]);
+ if (counters.length) {
+  parts.push(status === "unknown" ? `last known: ${counters.join(" · ")}` : counters.join(" · "));
  } else if (check.rate_limited) {
   parts.push("rate limited");
  } else {
-  parts.push(CI_STATUS_WORD[status]);
+  parts.push(status === "unknown" ? "waiting for GitHub" : CI_STATUS_WORD[status]);
  }
  if (check.rate_limited && !parts.includes("rate limited")) parts.push("rate limited");
  const subtitle = parts.join(" · ");
