@@ -782,36 +782,31 @@ test("delayed-head unread open clears when fresh loaded snapshot has unreadCount
   await flushMicrotasks();
   expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
 
-  // 2. Switching Saved -> Inbox with stale read-only feed + nonzero badge arms pendingUnreadOpen.
+  // 2. Switching Saved -> Inbox lands on unread rows that arrived while in Saved, and waits if the feed is still loading.
   const savedToggle = detail.querySelector(".gsaved-toggle") as FakeElement;
   savedToggle.click();
   flushRAF();
   const stale: GramMessage[] = [];
   for (let i = 4; i >= 1; i--) stale.push(msg(`s${i}`, T0 + i * 1000, false));
-  emit("gram:changed", snap(stale, { unreadCount: 16 }));
-  savedToggle.click();
-  const scInbox = layoutScroller();
-  flushRAF();
-  await flushMicrotasks();
-  expect(scInbox.scrollTop).toBe(scInbox.scrollHeight - scInbox.clientHeight);
-
   const fresh: GramMessage[] = [];
   for (let i = 20; i >= 5; i--) fresh.push(msg(`s${i}`, T0 + i * 1000, true));
   fresh.push(...stale);
-  emit("gram:changed", snap(fresh, { unreadCount: 16 }));
+  emit("gram:changed", snap(fresh, { unreadCount: 16, headSeq: 3 }));
+  savedToggle.click();
+  const scInbox = layoutScroller();
   flushRAF();
   await flushMicrotasks();
   expect(scInbox.scrollTop).toBeCloseTo(404, 0);
 
   // 3. If the user scrolls between the delayed-open sync scroll and its settle rAF, the rAF does NOT override them.
   gram.showGram(false);
-  emit("gram:changed", snap(stale, { unreadCount: 16 }));
+  emit("gram:changed", snap(stale, { unreadCount: 16, headSeq: 3 }));
   gram.showGram(true);
   const sc3 = layoutScroller();
   flushRAF();
   await flushMicrotasks();
-  emit("gram:changed", snap(fresh, { unreadCount: 16 }));
-  // Sync scroll jumped to m5 (~404), and a settle rAF is queued; user scrolls down to 900 before rAF runs.
+  emit("gram:changed", snap(fresh, { unreadCount: 16, headSeq: 4 }));
+  // Sync scroll jumped to s5 (~404), and a settle rAF is queued; user scrolls down to 900 before rAF runs.
   expect(sc3.scrollTop).toBeCloseTo(404, 0);
   sc3.scrollTop = 900;
   sc3.dispatchEvent(new Event("scroll"));
@@ -1350,4 +1345,245 @@ test("staggered All agents combined divider updates for newer-second grant and p
   expect(detail.querySelector(".gunread")?.text()).toContain("53 unread");
   expect(sc2.scrollTop).toBeCloseTo(204, 0);
   expect(markReadCalls()).toContain(`${grantB}\u001fb1`);
+});
+
+test("Space on Copy code button does not cancel unread landing, while Space on non-interactive row does", async () => {
+  const cached: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) {
+    const m = msg(`m${i}`, T0 + i * 1_000, false);
+    if (i === 20) m.text = "```ts\nconst x = 1;\n```";
+    cached.push(m);
+  }
+  const fresh: GramMessage[] = [];
+  for (let i = 45; i >= 21; i--) fresh.push(msg(`m${i}`, T0 + i * 1_000, true));
+  fresh.push(...cached);
+
+  // 1. Open cached Gram with unread head still pending; press Space on Copy code button.
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 5 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  const copyBtn = sc.querySelector(".gcode button") ?? sc.querySelectorAll("button")[0];
+  expect(copyBtn).toBeTruthy();
+  copyBtn!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: " " }));
+
+  // Delayed opening head arrives -> must still land on oldest unread (m21) and mark it read.
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 6 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBeCloseTo(2004, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(markReadCalls()).toContain("m21");
+  expect(markReadCalls()).not.toContain("m45");
+
+  // 2. Pressing Space directly on a non-interactive row DOES cancel opening.
+  gram.showGram(false);
+  calls = [];
+  emit("gram:changed", snap(cached, { unreadCount: 25, headSeq: 10 }));
+  gram.showGram(true);
+  const sc2 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  const row = sc2.querySelector(".grow");
+  expect(row).toBeTruthy();
+  row!.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: " " }));
+
+  emit("gram:changed", snap(fresh, { unreadCount: 25, headSeq: 11 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc2.scrollTop).toBe(sc2.scrollHeight - sc2.clientHeight);
+  expect(markReadCalls()).toContain("m45");
+});
+
+test("live message from an already-settled grant in All agents preserves opening divider count and shows New messages pill", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq }),
+      },
+    ],
+  });
+
+  const aBase = [amsg(0, T0 + 1_000, false)];
+  const bBase = [bmsg(0, T0 + 2_000, false)];
+  const a25: GramMessage[] = [];
+  for (let i = 25; i >= 1; i--) a25.push(amsg(i, T0 + 50_000 + i * 1_000, true));
+
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A finishes its opening head with 25 unread; Grant B is still pending.
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 3 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  // Settled Grant A receives a live message below the viewport while Grant B is still pending.
+  const aLive = amsg(26, T0 + 200_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLive, ...a25, ...aBase], unreadCount: 26, headSeq: 4 },
+    { messages: bBase, unreadCount: 0, headSeq: 3 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  // Opening divider must remain 25 unread (not inflated to 26), and New messages pill must show.
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(newPill.hidden).toBe(false);
+  expect(sc.scrollTop).toBeCloseTo(204, 0);
+
+  // Grant B finishes with 28 newer opening unread rows -> combined divider is 53 (excludes live a26), pill stays visible.
+  const b28: GramMessage[] = [];
+  for (let i = 28; i >= 1; i--) b28.push(bmsg(i, T0 + 100_000 + i * 1_000, true));
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLive, ...a25, ...aBase], unreadCount: 26, headSeq: 4 },
+    { messages: [...b28, ...bBase], unreadCount: 28, headSeq: 4 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("53 unread");
+  expect(newPill.hidden).toBe(false);
+});
+
+test("returning from Saved settles a failed cached grant so later new messages follow bottom", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number; status?: string },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [{ id: `${grantA}\u001fa1`, fromAgent: true, from: "alpha", text: "saved", createdUnixMs: T0 + 1_000 }],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq, ...(b.status ? { status: b.status } : {}) }),
+      },
+    ],
+  });
+
+  const aBase: GramMessage[] = [];
+  for (let i = 5; i >= 1; i--) aBase.push(amsg(i, T0 + i * 1_000, false));
+  const bBase: GramMessage[] = [];
+  for (let i = 5; i >= 1; i--) bBase.push(bmsg(i, T0 + 10_000 + i * 1_000, false));
+
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 3 },
+    { messages: bBase, unreadCount: 4, headSeq: 4, status: "Refresh failed. Showing the last loaded messages." },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Initial opening settles on headSeq advance.
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 4 },
+    { messages: bBase, unreadCount: 4, headSeq: 5, status: "Refresh failed. Showing the last loaded messages." },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Open Saved, then return to Inbox.
+  const savedToggle = detail.querySelector(".gsaved-toggle") as FakeElement;
+  savedToggle.click();
+  flushRAF();
+  savedToggle.click();
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // Grant B fails another refresh (headSeq 5 -> 6) with stale unreadCount 4.
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 4 },
+    { messages: bBase, unreadCount: 4, headSeq: 6, status: "Refresh failed. Showing the last loaded messages." },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Healthy Grant A receives 25 new messages -> must follow bottom, NOT jump back to oldest unread!
+  const aNew: GramMessage[] = [];
+  for (let i = 30; i >= 6; i--) aNew.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...aNew, ...aBase], unreadCount: 25, headSeq: 5 },
+    { messages: bBase, unreadCount: 4, headSeq: 6, status: "Refresh failed. Showing the last loaded messages." },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+});
+
+test("pointerdown tracking removes both window listeners on pointerup, pointercancel, and scroller replacement", () => {
+  const messages = [msg("m2", T0 + 2_000, false), msg("m1", T0 + 1_000, false)];
+  emit("gram:changed", snap(messages, { headSeq: 2, saved: [{ id: "m1", fromAgent: true, from: "jarvis", text: "saved", createdUnixMs: T0 + 1_000 }] }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+
+  const beforeUp = doc.defaultView.count("pointerup");
+  const beforeCancel = doc.defaultView.count("pointercancel");
+
+  // pointerup cleans up BOTH pointerup and pointercancel.
+  sc.dispatchEvent(new Event("pointerdown"));
+  expect(doc.defaultView.count("pointerup")).toBe(beforeUp + 1);
+  expect(doc.defaultView.count("pointercancel")).toBe(beforeCancel + 1);
+  doc.defaultView.dispatchEvent(new Event("pointerup"));
+  expect(doc.defaultView.count("pointerup")).toBe(beforeUp);
+  expect(doc.defaultView.count("pointercancel")).toBe(beforeCancel);
+
+  // pointercancel cleans up BOTH pointerup and pointercancel.
+  sc.dispatchEvent(new Event("pointerdown"));
+  doc.defaultView.dispatchEvent(new Event("pointercancel"));
+  expect(doc.defaultView.count("pointerup")).toBe(beforeUp);
+  expect(doc.defaultView.count("pointercancel")).toBe(beforeCancel);
+
+  // Discarding the scroller (switching to Saved mid-press) also removes both listeners.
+  sc.dispatchEvent(new Event("pointerdown"));
+  const savedToggle = detail.querySelector(".gsaved-toggle") as FakeElement;
+  savedToggle.click();
+  flushRAF();
+  expect(doc.defaultView.count("pointerup")).toBe(beforeUp);
+  expect(doc.defaultView.count("pointercancel")).toBe(beforeCancel);
+  // Restore inbox view for clean teardown.
+  savedToggle.click();
+  flushRAF();
 });

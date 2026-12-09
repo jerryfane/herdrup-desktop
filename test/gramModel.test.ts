@@ -364,157 +364,221 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     expect(m.openScrollTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 400, viewportTop: 0, headerHeight: 80, targetTop: 150, topMargin: 12 })).toBe(0);
   });
 
-  test("GramOpeningTracker waits for fresh headSeq per lane, accumulates combined divider, settles on failed refresh, and ignores forward mark-read shifts", () => {
+  test("isFeedScrollKey distinguishes feed scroll keys from keys consumed by interactive descendants", () => {
+    const scroller = { tagName: "DIV", parentElement: null };
+    const row = { tagName: "DIV", parentElement: scroller };
+    const button = { tagName: "BUTTON", parentElement: row };
+    const buttonIcon = { tagName: "SPAN", parentElement: button };
+    const input = { tagName: "INPUT", parentElement: row };
+    const editable = { tagName: "DIV", parentElement: row, getAttribute: (a: string) => (a === "contenteditable" ? "true" : null) };
+    const roleButton = { tagName: "DIV", parentElement: row, getAttribute: (a: string) => (a === "role" ? "button" : null) };
+
+    // Space on buttons / nested button spans / ARIA buttons / inputs / contenteditable does NOT scroll the feed.
+    expect(m.isFeedScrollKey({ key: " ", target: button }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: " ", target: buttonIcon }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: " ", target: roleButton }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: " ", target: input }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: " ", target: editable }, scroller)).toBe(false);
+
+    // Arrow/Page keys inside text inputs/contenteditable do NOT scroll the feed.
+    expect(m.isFeedScrollKey({ key: "ArrowDown", target: input }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: "PageUp", target: editable }, scroller)).toBe(false);
+
+    // Space or Arrow/Page keys on the scroller or a plain row DO scroll the feed; Arrow/Page on a button also scrolls.
+    expect(m.isFeedScrollKey({ key: " ", target: scroller }, scroller)).toBe(true);
+    expect(m.isFeedScrollKey({ key: " ", target: row }, scroller)).toBe(true);
+    expect(m.isFeedScrollKey({ key: "ArrowUp", target: row }, scroller)).toBe(true);
+    expect(m.isFeedScrollKey({ key: "PageDown", target: button }, scroller)).toBe(true);
+
+    // Modified, defaultPrevented, or non-scroll keys never cancel opening.
+    expect(m.isFeedScrollKey({ key: " ", target: row, defaultPrevented: true }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: "ArrowUp", target: row, metaKey: true }, scroller)).toBe(false);
+    expect(m.isFeedScrollKey({ key: "Enter", target: row }, scroller)).toBe(false);
+  });
+
+  test("GramOpeningTracker waits for fresh headSeq per lane, isolates settled live arrivals, settles on failed refresh and passive reentry, and ignores forward mark-read shifts", () => {
     const t = new m.GramOpeningTracker();
     // 1. Cached zero open -> late badge -> fresh head.
-    t.arm([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 0, loadedUnread: 0 }], true);
-    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 0, loadedUnread: 0 }], [])).toEqual({
+    t.arm([{ id: "", phase: "loaded", headSeq: 5 }], true);
+    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5 }], [])).toEqual({
       landTargetID: null,
       unreadRule: null,
       settled: false,
-    });
-    expect(t.isActive()).toBe(true);
-    expect(t.evaluate([{ id: "", phase: "loaded", headSeq: 5, unreadCount: 10, loadedUnread: 0 }], [])).toEqual({
-      landTargetID: null,
-      unreadRule: null,
-      settled: false,
+      hasSettledLiveUnread: false,
     });
     expect(t.isActive()).toBe(true);
     expect(
       t.evaluate(
-        [{ id: "", phase: "loaded", headSeq: 6, unreadCount: 1, loadedUnread: 1 }],
+        [{ id: "", phase: "loaded", headSeq: 6 }],
         [{ id: "m1", createdUnixMs: 100, unread: true }],
       ),
     ).toEqual({
       landTargetID: "m1",
       unreadRule: { messageID: "m1", count: 1 },
       settled: true,
+      hasSettledLiveUnread: false,
     });
     expect(t.isActive()).toBe(false);
 
-    // 2. Staggered two-grant open: Grant A finishes first, auto-read marks a1 read (forward shift ignored AND a1 kept in accumulated divider), Grant B arrives with older b1 (re-lands and keeps combined count 3).
+    // 2. Staggered two-grant open: Grant A settles first, auto-read marks a1 read (forward shift ignored AND a1 kept),
+    //    then a live message arrives on already-settled Grant A (reported via hasSettledLiveUnread without inflating divider),
+    //    then Grant B arrives with older b1 (re-lands and keeps combined opening count 3, excluding live a3).
     t.arm(
       [
-        { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 0, loadedUnread: 0 },
-        { id: "g2", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
+        { id: "g1", phase: "loaded", headSeq: 2 },
+        { id: "g2", phase: "loaded", headSeq: 3 },
       ],
       true,
     );
     const aOnly = [
-      { id: "a2", createdUnixMs: 202, unread: true },
-      { id: "a1", createdUnixMs: 201, unread: true },
+      { id: "a2", createdUnixMs: 202, unread: true, source: "g1" },
+      { id: "a1", createdUnixMs: 201, unread: true, source: "g1" },
     ];
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 2, loadedUnread: 2 },
-          { id: "g2", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
+          { id: "g1", phase: "loaded", headSeq: 3 },
+          { id: "g2", phase: "loaded", headSeq: 3 },
         ],
         aOnly,
       ),
-    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 2 }, settled: false });
+    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 2 }, settled: false, hasSettledLiveUnread: false });
     expect(t.isActive()).toBe(true);
 
     // Marking a1 read shifts currently-unread oldest forward to a2 -> must NOT re-land, and divider preserves a1 (count 2).
     const aAfterRead = [
-      { id: "a2", createdUnixMs: 202, unread: true },
-      { id: "a1", createdUnixMs: 201, unread: false },
+      { id: "a2", createdUnixMs: 202, unread: true, source: "g1" },
+      { id: "a1", createdUnixMs: 201, unread: false, source: "g1" },
     ];
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1 },
-          { id: "g2", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
+          { id: "g1", phase: "loaded", headSeq: 3 },
+          { id: "g2", phase: "loaded", headSeq: 3 },
         ],
         aAfterRead,
       ),
-    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 2 }, settled: false });
-    expect(t.isActive()).toBe(true);
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 2 }, settled: false, hasSettledLiveUnread: false });
 
-    // Grant B finishes with older b1 -> re-lands on b1 with combined count 3 (preserving already-read a1) and settles.
-    const both = [
-      { id: "a2", createdUnixMs: 202, unread: true },
-      { id: "a1", createdUnixMs: 201, unread: false },
-      { id: "b1", createdUnixMs: 101, unread: true },
+    // Live message a3 arrives on already-settled g1 while g2 is still pending -> excluded from opening divider, flagged as live!
+    const aWithLive = [
+      { id: "a3", createdUnixMs: 300, unread: true, source: "g1" },
+      ...aAfterRead,
     ];
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1 },
-          { id: "g2", phase: "loaded", headSeq: 4, unreadCount: 1, loadedUnread: 1 },
+          { id: "g1", phase: "loaded", headSeq: 4 },
+          { id: "g2", phase: "loaded", headSeq: 3 },
+        ],
+        aWithLive,
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 2 }, settled: false, hasSettledLiveUnread: true });
+
+    // Grant B finishes with older b1 -> re-lands on b1 with combined count 3 (preserving a1, excluding live a3) and settles.
+    const both = [
+      ...aWithLive,
+      { id: "b1", createdUnixMs: 101, unread: true, source: "g2" },
+    ];
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 4 },
+          { id: "g2", phase: "loaded", headSeq: 4 },
         ],
         both,
       ),
-    ).toEqual({ landTargetID: "b1", unreadRule: { messageID: "b1", count: 3 }, settled: true });
+    ).toEqual({ landTargetID: "b1", unreadRule: { messageID: "b1", count: 3 }, settled: true, hasSettledLiveUnread: true });
     expect(t.isActive()).toBe(false);
 
     // 3. Staggered newer-second grant updates combined divider count without re-landing.
     t.arm(
       [
-        { id: "g1", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
-        { id: "g2", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
+        { id: "g1", phase: "loaded", headSeq: 1 },
+        { id: "g2", phase: "loaded", headSeq: 1 },
       ],
       true,
     );
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 1, loadedUnread: 1 },
-          { id: "g2", phase: "loaded", headSeq: 1, unreadCount: 0, loadedUnread: 0 },
+          { id: "g1", phase: "loaded", headSeq: 2 },
+          { id: "g2", phase: "loaded", headSeq: 1 },
         ],
-        [{ id: "a1", createdUnixMs: 100, unread: true }],
+        [{ id: "a1", createdUnixMs: 100, unread: true, source: "g1" }],
       ),
-    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 1 }, settled: false });
+    ).toEqual({ landTargetID: "a1", unreadRule: { messageID: "a1", count: 1 }, settled: false, hasSettledLiveUnread: false });
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 1, loadedUnread: 1 },
-          { id: "g2", phase: "loaded", headSeq: 2, unreadCount: 2, loadedUnread: 2 },
+          { id: "g1", phase: "loaded", headSeq: 2 },
+          { id: "g2", phase: "loaded", headSeq: 2 },
         ],
         [
-          { id: "b2", createdUnixMs: 202, unread: true },
-          { id: "b1", createdUnixMs: 201, unread: true },
-          { id: "a1", createdUnixMs: 100, unread: true },
+          { id: "b2", createdUnixMs: 202, unread: true, source: "g2" },
+          { id: "b1", createdUnixMs: 201, unread: true, source: "g2" },
+          { id: "a1", createdUnixMs: 100, unread: true, source: "g1" },
         ],
       ),
-    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 3 }, settled: true });
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a1", count: 3 }, settled: true, hasSettledLiveUnread: false });
     expect(t.isActive()).toBe(false);
 
-    // 4. Failed cached opening refresh advances headSeq while keeping stale unreadCount > loadedUnread -> still settles!
+    // 4. Failed cached opening refresh advances headSeq -> settles immediately!
     t.arm(
       [
-        { id: "g1", phase: "loaded", headSeq: 2, unreadCount: 0, loadedUnread: 0 },
-        { id: "g2", phase: "loaded", headSeq: 5, unreadCount: 4, loadedUnread: 0 },
+        { id: "g1", phase: "loaded", headSeq: 2 },
+        { id: "g2", phase: "loaded", headSeq: 5 },
       ],
       true,
     );
     expect(
       t.evaluate(
         [
-          { id: "g1", phase: "loaded", headSeq: 3, unreadCount: 0, loadedUnread: 0 },
-          { id: "g2", phase: "loaded", headSeq: 6, unreadCount: 4, loadedUnread: 0 },
+          { id: "g1", phase: "loaded", headSeq: 3 },
+          { id: "g2", phase: "loaded", headSeq: 6 },
         ],
         [],
       ),
-    ).toEqual({ landTargetID: null, unreadRule: null, settled: true });
+    ).toEqual({ landTargetID: null, unreadRule: null, settled: true, hasSettledLiveUnread: false });
     expect(t.isActive()).toBe(false);
 
-    // 5. Unavailable lane does not block settling; inactive evaluate returns unreadRule: undefined.
-    t.arm([{ id: "g1", phase: "loaded", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], false);
-    expect(t.evaluate([{ id: "g1", phase: "unavailable", headSeq: 4, unreadCount: 0, loadedUnread: 0 }], [])).toEqual({
-      landTargetID: null,
-      unreadRule: null,
-      settled: true,
-    });
+    // 5. Passive reentry (expectFreshHead=false) settles loaded lanes immediately (never waits on stale badges)
+    //    while still waiting on lanes whose phase is loading/idle.
+    t.arm(
+      [
+        { id: "g1", phase: "loaded", headSeq: 4 },
+        { id: "g2", phase: "loading", headSeq: 0 },
+      ],
+      false,
+    );
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 4 },
+          { id: "g2", phase: "loading", headSeq: 0 },
+        ],
+        [],
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: null, settled: false, hasSettledLiveUnread: false });
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 4 },
+          { id: "g2", phase: "unavailable", headSeq: 0 },
+        ],
+        [],
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: null, settled: true, hasSettledLiveUnread: false });
     expect(t.isActive()).toBe(false);
-    expect(t.evaluate([{ id: "g1", phase: "loaded", headSeq: 5, unreadCount: 1, loadedUnread: 1 }], [{ id: "x", createdUnixMs: 1, unread: true }])).toEqual({
+    expect(t.evaluate([{ id: "g1", phase: "loaded", headSeq: 5 }], [{ id: "x", createdUnixMs: 1, unread: true, source: "g1" }])).toEqual({
       landTargetID: null,
       unreadRule: undefined,
       settled: false,
+      hasSettledLiveUnread: false,
     });
   });
 
-  test("property/fuzz: 300 seeded GramOpeningTracker schedules preserve cancel, monotonic target, accumulated divider, and fresh-head settle invariants", () => {
+  test("property/fuzz: 300 seeded GramOpeningTracker schedules preserve cancel, monotonic target, per-lane settled live isolation, and fresh-head settle invariants", () => {
     let seed = 0x51a7_2026;
     const nextInt = (max: number) => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -530,55 +594,41 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
         id: `g${idx}`,
         phase: nextInt(3) === 0 ? "loading" : "loaded",
         headSeq: seq,
-        unreadCount: 0,
-        loadedUnread: 0,
       }));
       t.arm(initialLanes, expectFreshHead);
 
       const curSeqs = [...baseSeqs];
       const phases = initialLanes.map((l) => l.phase);
-      const unreads = Array.from({ length: laneCount }, () => 0);
-      const loaded = Array.from({ length: laneCount }, () => 0);
-      const visible: { id: string; createdUnixMs: number; unread: boolean }[] = [];
+      const visible: { id: string; createdUnixMs: number; unread: boolean; source: string }[] = [];
       const seenOpeningUnread = new Set<string>();
+      const settledLanes = new Set<string>();
       let landedTimestamp: number | null = null;
       let cancelled = false;
 
       for (let step = 0; step < 12; step++) {
-        const action = nextInt(7);
+        const action = nextInt(6);
         const idx = nextInt(laneCount);
         if (action === 0 && !cancelled && step > 2) {
           t.cancel();
           cancelled = true;
         } else if (action === 1) {
-          // Badge-only update (does not advance headSeq).
-          unreads[idx] = unreads[idx]! + nextInt(4);
-        } else if (action === 2) {
-          // Head load succeeds for lane idx.
+          // Head load succeeds for lane idx (either opening head or post-settle live arrival).
           curSeqs[idx] = curSeqs[idx]! + 1;
           phases[idx] = "loaded";
-          const added = nextInt(3);
+          const added = 1 + nextInt(2);
           for (let k = 0; k < added; k++) {
             const ts = 100 + nextInt(500);
-            visible.push({ id: `g${idx}-s${step}-k${k}`, createdUnixMs: ts, unread: true });
+            visible.push({ id: `g${idx}-s${step}-k${k}`, createdUnixMs: ts, unread: true, source: `g${idx}` });
           }
           visible.sort((a, b) => b.createdUnixMs - a.createdUnixMs || a.id.localeCompare(b.id));
-          const laneUnread = visible.filter((x) => x.id.startsWith(`g${idx}-`) && x.unread).length;
-          loaded[idx] = laneUnread;
-          unreads[idx] = laneUnread;
-        } else if (action === 3 && visible.length > 0) {
+        } else if (action === 2 && visible.length > 0) {
           // Mark oldest unread read (simulates auto-read advancing forward).
           const oldest = [...visible].reverse().find((x) => x.unread);
-          if (oldest) {
-            oldest.unread = false;
-            const gIdx = Number(oldest.id.slice(1, oldest.id.indexOf("-")));
-            loaded[gIdx] = Math.max(0, loaded[gIdx]! - 1);
-            unreads[gIdx] = Math.max(0, unreads[gIdx]! - 1);
-          }
-        } else if (action === 4) {
+          if (oldest) oldest.unread = false;
+        } else if (action === 3) {
           phases[idx] = "unavailable";
-        } else if (action === 5) {
-          // Failed cached opening refresh: headSeq advances while phase remains loaded and stale unreadCount stays > loadedUnread.
+        } else if (action === 4) {
+          // Failed cached opening refresh: headSeq advances while phase remains loaded.
           curSeqs[idx] = curSeqs[idx]! + 1;
           phases[idx] = "loaded";
         }
@@ -587,24 +637,32 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           id: `g${i}`,
           phase: phases[i]!,
           headSeq: seq,
-          unreadCount: unreads[i]!,
-          loadedUnread: loaded[i]!,
         }));
         const wasActive = t.isActive();
         const decision = t.evaluate(lanes, visible);
 
         if (cancelled || !wasActive) {
-          expect(decision).toEqual({ landTargetID: null, unreadRule: undefined, settled: false });
+          expect(decision).toEqual({ landTargetID: null, unreadRule: undefined, settled: false, hasSettledLiveUnread: false });
           expect(t.isActive()).toBe(false);
           continue;
         }
-        for (const row of visible) if (row.unread) seenOpeningUnread.add(row.id);
+        let expectedLive = false;
+        for (const row of visible) {
+          if (row.unread) {
+            if (settledLanes.has(row.source)) {
+              if (!seenOpeningUnread.has(row.id)) expectedLive = true;
+            } else {
+              seenOpeningUnread.add(row.id);
+            }
+          }
+        }
         const expectedOpening = visible.filter((row) => seenOpeningUnread.has(row.id));
         const expectedRule =
           expectedOpening.length > 0
             ? { messageID: expectedOpening[expectedOpening.length - 1]!.id, count: expectedOpening.length }
             : null;
         expect(decision.unreadRule).toEqual(expectedRule);
+        expect(decision.hasSettledLiveUnread).toBe(expectedLive);
 
         if (decision.landTargetID !== null) {
           const msg = visible.find((x) => x.id === decision.landTargetID);
@@ -615,12 +673,20 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
           }
           landedTimestamp = msg!.createdUnixMs;
         }
-        const anyStillPending = lanes.some((l, i) => {
-          if (l.phase === "unavailable") return false;
-          if (l.phase === "loading" || l.phase === "idle") return true;
-          if (expectFreshHead) return l.headSeq <= baseSeqs[i]!;
-          return l.unreadCount > l.loadedUnread && (l.loadedUnread === 0 || !l.hasMore);
-        });
+        let anyStillPending = false;
+        for (let i = 0; i < lanes.length; i++) {
+          const l = lanes[i]!;
+          const pending =
+            l.phase === "unavailable"
+              ? false
+              : l.phase === "loading" || l.phase === "idle"
+                ? true
+                : expectFreshHead
+                  ? l.headSeq <= baseSeqs[i]!
+                  : false;
+          if (pending) anyStillPending = true;
+          else settledLanes.add(l.id);
+        }
         expect(decision.settled).toBe(!anyStillPending);
         if (!anyStillPending) {
           expect(t.isActive()).toBe(false);

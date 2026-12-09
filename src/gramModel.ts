@@ -86,12 +86,30 @@ export function rowGaps(index: number, entry: FeedEntry<FeedMessage>): { separat
   };
 }
 
+/** Single-pass newest-first selection: counts matching messages and retains the oldest match
+ *  (last in newest-first order) along with its index. */
+function selectOldestMatching<T extends Pick<FeedMessage, "id">>(
+  messages: readonly T[],
+  predicate: (m: T) => boolean,
+): { rule: UnreadRule; row: T; index: number } | null {
+  let count = 0;
+  let oldest: T | null = null;
+  let oldestIndex = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (predicate(m)) {
+      count++;
+      oldest = m;
+      oldestIndex = i;
+    }
+  }
+  return oldest ? { rule: { messageID: oldest.id, count }, row: oldest, index: oldestIndex } : null;
+}
+
 /** The rule as a visit captures it before anything is marked read: on the oldest unread message,
  * counting the unread ones held. `messages` are newest first. None unread: no rule. */
 export function captureUnreadRule(messages: readonly (FeedMessage & { unread: boolean })[]): UnreadRule | null {
-  const unread = messages.filter((m) => m.unread);
-  const oldest = unread[unread.length - 1];
-  return oldest ? { messageID: oldest.id, count: unread.length } : null;
+  return selectOldestMatching(messages, (m) => m.unread)?.rule ?? null;
 }
 
 // MARK: - Auto-read and open scroll target
@@ -178,16 +196,66 @@ export class GramMarkReadScheduler {
   }
 }
 
+const FEED_SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const SPACE_CONSUMED_TAGS = new Set(["BUTTON", "SUMMARY", "INPUT", "TEXTAREA", "SELECT"]);
+const NAV_CONSUMED_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const SPACE_CONSUMED_ROLES = new Set([
+  "button", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
+  "tab", "option", "textbox", "combobox", "listbox", "slider", "spinbutton", "menu", "menubar",
+  "radiogroup", "tablist", "tree", "grid",
+]);
+const NAV_CONSUMED_ROLES = new Set([
+  "textbox", "combobox", "listbox", "slider", "spinbutton", "menu", "menubar",
+  "radiogroup", "tablist", "tree", "grid",
+]);
+
+type KeyTargetNode = {
+  tagName?: string;
+  parentElement?: KeyTargetNode | null;
+  isContentEditable?: boolean;
+  getAttribute?: (name: string) => string | null;
+};
+
+/** Whether a keydown inside the Gram scroller is deliberate feed-scroll input rather than a key
+ *  activating or navigating a descendant interactive control (e.g. Space on Copy code). */
+export function isFeedScrollKey(
+  e: { key: string; defaultPrevented?: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; target: unknown },
+  scroller: unknown,
+): boolean {
+  if (!FEED_SCROLL_KEYS.has(e.key)) return false;
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return false;
+  let node = (e.target && typeof e.target === "object" ? e.target : null) as KeyTargetNode | null;
+  while (node && node !== scroller) {
+    const editableAttr = node.getAttribute?.("contenteditable");
+    if (
+      node.isContentEditable === true
+      || editableAttr === ""
+      || editableAttr === "true"
+      || editableAttr === "plaintext-only"
+    ) {
+      return false;
+    }
+    const tag = node.tagName ? node.tagName.toUpperCase() : "";
+    const role = node.getAttribute?.("role")?.toLowerCase() ?? "";
+    if (e.key === " ") {
+      if (SPACE_CONSUMED_TAGS.has(tag) || SPACE_CONSUMED_ROLES.has(role)) return false;
+    } else if (NAV_CONSUMED_TAGS.has(tag) || NAV_CONSUMED_ROLES.has(role)) {
+      return false;
+    }
+    node = node.parentElement ?? null;
+  }
+  return true;
+}
+
 /** One in-scope Gram lane tracked during inbox opening (the owner's single inbox, or each
  *  in-scope shared grant in guest Gram). */
 export type OpeningLane = {
   id: string;
   phase: string;
   headSeq: number;
-  unreadCount: number;
-  loadedUnread: number;
-  hasMore?: boolean;
 };
+
+export type OpeningMessage = Pick<FeedMessage, "id" | "createdUnixMs" | "source"> & { unread: boolean };
 
 export type OpeningDecision = {
   landTargetID: string | null;
@@ -195,16 +263,21 @@ export type OpeningDecision = {
   unreadRule: UnreadRule | null | undefined;
   /** True when this evaluation finished waiting on all in-scope opening lanes. */
   settled: boolean;
+  /** True when this evaluation saw unread rows from a lane that had already settled earlier. */
+  hasSettledLiveUnread: boolean;
 };
 
 /** Fail-safe opening state machine for landing on the oldest unread message across delayed head
  *  loads, late background badges, and staggered multi-grant guest feeds. Stays active until every
  *  in-scope lane's opening head attempt has completed or the user explicitly cancels (scroll, hide,
- *  Saved, search). */
+ *  Saved, search). Each lane's opening unread contribution is captured once before it settles;
+ *  subsequent unread arrivals on an already-settled lane are reported as live arrivals instead of
+ *  inflating the opening divider. */
 export class GramOpeningTracker {
   private active = false;
   private expectFreshHead = false;
   private baseline = new Map<string, number>();
+  private settledLanes = new Set<string>();
   private openingUnreadIDs = new Set<string>();
   private landedTargetID: string | null = null;
   private landedTargetCreatedUnixMs: number | null = null;
@@ -217,11 +290,10 @@ export class GramOpeningTracker {
     this.active = true;
     this.expectFreshHead = expectFreshHead;
     this.baseline.clear();
+    this.settledLanes.clear();
     this.openingUnreadIDs.clear();
-    if (expectFreshHead) {
-      for (const lane of lanes) {
-        this.baseline.set(lane.id, lane.headSeq);
-      }
+    for (const lane of lanes) {
+      this.baseline.set(lane.id, lane.headSeq);
     }
     this.landedTargetID = null;
     this.landedTargetCreatedUnixMs = null;
@@ -234,52 +306,60 @@ export class GramOpeningTracker {
   lanePending(lane: OpeningLane): boolean {
     if (lane.phase === "unavailable") return false;
     if (lane.phase === "loading" || lane.phase === "idle") return true;
-    if (this.expectFreshHead) {
-      const base = this.baseline.get(lane.id);
-      if (base !== undefined) {
-        return lane.headSeq <= base;
-      }
-      return lane.headSeq === 0;
-    }
-    return lane.unreadCount > lane.loadedUnread && (lane.loadedUnread === 0 || !lane.hasMore);
+    if (!this.expectFreshHead) return false;
+    const base = this.baseline.get(lane.id);
+    if (base !== undefined) return lane.headSeq <= base;
+    return lane.headSeq === 0;
   }
 
   evaluate(
     lanes: readonly OpeningLane[],
-    visible: readonly (Pick<FeedMessage, "id" | "createdUnixMs"> & { unread: boolean })[],
+    visible: readonly OpeningMessage[],
   ): OpeningDecision {
-    if (!this.active) return { landTargetID: null, unreadRule: undefined, settled: false };
-    for (const m of visible) {
-      if (m.unread) this.openingUnreadIDs.add(m.id);
+    if (!this.active) {
+      return { landTargetID: null, unreadRule: undefined, settled: false, hasSettledLiveUnread: false };
     }
-    const openingRows = visible.filter((m) => this.openingUnreadIDs.has(m.id));
-    const combinedRule: UnreadRule | null =
-      openingRows.length > 0
-        ? { messageID: openingRows[openingRows.length - 1]!.id, count: openingRows.length }
-        : null;
+    let hasSettledLiveUnread = false;
+    const selected = selectOldestMatching(visible, (m) => {
+      if (m.unread) {
+        const laneID = m.source ?? "";
+        if (this.settledLanes.has(laneID)) {
+          if (!this.openingUnreadIDs.has(m.id)) hasSettledLiveUnread = true;
+        } else {
+          this.openingUnreadIDs.add(m.id);
+        }
+      }
+      return this.openingUnreadIDs.has(m.id);
+    });
+    const combinedRule = selected?.rule ?? null;
     const oldestTargetID = combinedRule?.messageID ?? null;
     let shouldLand = false;
-    if (oldestTargetID !== null && oldestTargetID !== this.landedTargetID) {
+    if (selected !== null && oldestTargetID !== null && oldestTargetID !== this.landedTargetID) {
       if (this.landedTargetID === null) {
         shouldLand = true;
       } else {
-        const targetIdx = visible.findIndex((m) => m.id === oldestTargetID);
         const landedIdx = visible.findIndex((m) => m.id === this.landedTargetID);
-        if (targetIdx >= 0 && landedIdx >= 0) {
+        if (landedIdx >= 0) {
           // `visible` is newest-first: a higher index is strictly older in the feed.
-          shouldLand = targetIdx > landedIdx;
-        } else if (targetIdx >= 0 && this.landedTargetCreatedUnixMs !== null) {
-          shouldLand = visible[targetIdx]!.createdUnixMs < this.landedTargetCreatedUnixMs;
+          shouldLand = selected.index > landedIdx;
+        } else if (this.landedTargetCreatedUnixMs !== null) {
+          shouldLand = selected.row.createdUnixMs < this.landedTargetCreatedUnixMs;
         } else {
           shouldLand = true;
         }
       }
     }
-    const anyPending = lanes.length === 0 || lanes.some((lane) => this.lanePending(lane));
-    if (shouldLand && oldestTargetID !== null) {
-      this.landedTargetID = oldestTargetID;
-      const targetMsg = visible.find((m) => m.id === oldestTargetID);
-      this.landedTargetCreatedUnixMs = targetMsg ? targetMsg.createdUnixMs : null;
+    if (shouldLand && selected !== null) {
+      this.landedTargetID = selected.row.id;
+      this.landedTargetCreatedUnixMs = selected.row.createdUnixMs;
+    }
+    let anyPending = lanes.length === 0;
+    for (const lane of lanes) {
+      if (this.lanePending(lane)) {
+        anyPending = true;
+      } else {
+        this.settledLanes.add(lane.id);
+      }
     }
     if (!anyPending) {
       this.active = false;
@@ -288,6 +368,7 @@ export class GramOpeningTracker {
       landTargetID: shouldLand ? oldestTargetID : null,
       unreadRule: combinedRule,
       settled: !anyPending,
+      hasSettledLiveUnread,
     };
   }
 }
