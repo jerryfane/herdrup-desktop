@@ -18,7 +18,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciCheckStartedMs, ciCheckStatus, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, safeGitHubUrl, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciCheckStatus, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, safeGitHubUrl, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -681,9 +681,9 @@ class Detail {
  reviewsFinishedShown = false;
  // Ticks pending reviews' elapsed time each second (ChatReviewRow's TimelineView).
  reviewTick: number | undefined;
- // The CI checks card's disclosures and active detail sheet.
- ciChecksClosed = false;
- ciChecksFinishedShown = false;
+ // The CI checks card's per-surface disclosures ("" for Inbox, topic_id for topics) and active detail sheet.
+ ciChecksClosedTopics = new Set<string>();
+ ciChecksFinishedShownTopics = new Set<string>();
  ciCheckTick: number | undefined;
  ciCheckLiveCards = new Set<string>();
  ciSheet: { dialog: HTMLDialogElement; checkId: string; topic: string; hasLiveJob: boolean; update: (checks: readonly TranscriptCiCheck[]) => void } | null = null;
@@ -3904,11 +3904,17 @@ async switchMode(choice: PageChoice) {
   }
   const active = checks.filter(check => !ciCheckIsFinished(check));
   const finished = checks.filter(ciCheckIsFinished);
-  const syncCardTick = () => {
-   const hasLive = !this.ciChecksClosed && active.some(check => {
-    const s = ciCheckStatus(check.status);
-    return (s === "running" || s === "queued") && ciCheckStartedMs(check) > 0;
-   });
+  const hasLiveOutcome = (node: HTMLElement): boolean => {
+   for (const child of node.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.classList.contains("chat-ci-outcome") && Number(child.dataset.started) > 0) return true;
+    if (hasLiveOutcome(child)) return true;
+   }
+   return false;
+  };
+  const syncCardTick = (targetCard: HTMLElement) => {
+   const isOpen = targetCard.firstElementChild?.getAttribute("aria-expanded") === "true";
+   const hasLive = isOpen && hasLiveOutcome(targetCard);
    if (hasLive) this.ciCheckLiveCards.add(topic);
    else this.ciCheckLiveCards.delete(topic);
    this.syncCiCheckTick();
@@ -3916,7 +3922,7 @@ async switchMode(choice: PageChoice) {
   const signature = JSON.stringify([checks, opens, topic]);
   const previous = container.querySelector<HTMLElement>(".chat-ci");
   if (previous?.dataset.signature === signature) {
-   syncCardTick();
+   syncCardTick(previous);
    return previous;
   }
   const card = el("section", "chat-ci chat-message");
@@ -3962,16 +3968,24 @@ async switchMode(choice: PageChoice) {
    return item;
   };
   const draw = () => {
-   const open = !this.ciChecksClosed, showsFinished = this.ciChecksFinishedShown;
-   syncCardTick();
+   const open = !this.ciChecksClosedTopics.has(topic), showsFinished = this.ciChecksFinishedShownTopics.has(topic);
    card.replaceChildren(heading(`CI CHECKS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `CI checks, ${summary}`,
-    open ? "Hides the CI checks" : "Shows the CI checks", () => { this.ciChecksClosed = !this.ciChecksClosed; }));
-   if (!open) return;
-   card.append(...active.map(row));
-   if (!finished.length) return;
-   card.append(heading(`${finished.length} completed`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} completed`,
-    showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks", () => { this.ciChecksFinishedShown = !this.ciChecksFinishedShown; }));
-   if (showsFinished) card.append(...finished.map(row));
+    open ? "Hides the CI checks" : "Shows the CI checks", () => {
+     if (this.ciChecksClosedTopics.has(topic)) this.ciChecksClosedTopics.delete(topic);
+     else this.ciChecksClosedTopics.add(topic);
+    }));
+   if (open) {
+    card.append(...active.map(row));
+    if (finished.length) {
+     card.append(heading(`${finished.length} completed`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} completed`,
+      showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks", () => {
+       if (this.ciChecksFinishedShownTopics.has(topic)) this.ciChecksFinishedShownTopics.delete(topic);
+       else this.ciChecksFinishedShownTopics.add(topic);
+      }));
+     if (showsFinished) card.append(...finished.map(row));
+    }
+   }
+   syncCardTick(card);
   };
   draw(); return card;
  }
@@ -3987,7 +4001,7 @@ async switchMode(choice: PageChoice) {
    outcome.textContent = hasElapsed ? chatDuration(now - started) : (outcome.dataset.fallback || "");
    outcome.classList.toggle("chat-ci-elapsed", hasElapsed);
   }
-  if (this.ciSheet) {
+  if (this.ciSheet?.hasLiveJob) {
    for (const dur of this.ciSheet.dialog.querySelectorAll<HTMLElement>(".ci-job-duration[data-started]")) {
     const started = Number(dur.dataset.started);
     if (!(started > 0)) continue;
@@ -4019,6 +4033,7 @@ async switchMode(choice: PageChoice) {
   const jobsList = el("div", "ci-sheet-jobs");
   body.append(meta, notice, jobsList);
   dialog.append(header, body);
+  let lastSnapshot: TranscriptCiCheck = initial;
   let lastSig = "";
   let lastMetaSig = "";
   let lastHasLiveJob = false;
@@ -4088,9 +4103,10 @@ async switchMode(choice: PageChoice) {
    }
    rowEl.replaceChildren(dot, lines, end);
   };
-  const renderSnapshot = (check: TranscriptCiCheck) => {
-   syncNotice(check);
-   const sig = JSON.stringify(check);
+  const renderSnapshot = (check: TranscriptCiCheck, omitted = false) => {
+   if (!omitted) lastSnapshot = check;
+   syncNotice(omitted ? null : check);
+   const sig = JSON.stringify([check, omitted]);
    if (sig === lastSig) {
     sheet.hasLiveJob = lastHasLiveJob;
     this.syncCiCheckTick();
@@ -4100,14 +4116,15 @@ async switchMode(choice: PageChoice) {
    const savedScroll = body.scrollTop;
    const now = Date.now();
    const words = ciCheckRow(check, now);
-   const stale = words.status === "unknown";
+   const stale = omitted || words.status === "unknown";
+   const metaDot = omitted ? "muted" : words.dot;
    headerTitle.textContent = ciCheckSheetTitle(check);
    const safeCheckUrl = safeGitHubUrl(check.url);
-   const metaSig = JSON.stringify([words.dot, words.title, words.subtitle, words.outcome, check.title ?? null, check.branch ?? null, check.head_sha ?? null, check.pr_state ?? null, safeCheckUrl]);
+   const metaSig = JSON.stringify([metaDot, words.title, words.subtitle, words.outcome, check.title ?? null, check.branch ?? null, check.head_sha ?? null, check.pr_state ?? null, safeCheckUrl]);
    if (metaSig !== lastMetaSig) {
     lastMetaSig = metaSig;
     const summaryLine = el("div", "ci-sheet-summary");
-    const dot = el("span", "chat-ci-dot"); dot.dataset.dot = words.dot; dot.setAttribute("aria-hidden", "true");
+    const dot = el("span", "chat-ci-dot"); dot.dataset.dot = metaDot; dot.setAttribute("aria-hidden", "true");
     summaryLine.append(dot, el("span", "ci-sheet-summary-text", words.subtitle));
     const parts: HTMLElement[] = [summaryLine];
     const details = [
@@ -4196,16 +4213,14 @@ async switchMode(choice: PageChoice) {
    update: (checks: readonly TranscriptCiCheck[]) => {
     const found = checks.find(c => c.id === initial.id);
     if (!found) {
-     syncNotice(null);
-     sheet.hasLiveJob = false;
-     this.syncCiCheckTick();
+     renderSnapshot(lastSnapshot, true);
      return;
     }
-    renderSnapshot(found);
+    renderSnapshot(found, false);
    },
   };
   this.ciSheet = sheet;
-  renderSnapshot(initial);
+  renderSnapshot(initial, false);
   dialog.addEventListener("close", () => {
    dialog.remove();
    if (this.ciSheet === sheet) {
