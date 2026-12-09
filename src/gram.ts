@@ -918,19 +918,12 @@ function hasRowBelowViewport(sc: HTMLElement, ids: ReadonlySet<string>): boolean
 }
 
 function reconcileNewMessagesCue(sc: HTMLElement, openingActive: boolean) {
-  const hadLiveCue = liveCueIDs !== null;
-  if (liveCueIDs !== null && snap) {
-    const unread = new Set<string>();
-    for (const m of snap.messages) if (m.unread) unread.add(m.id);
-    for (const id of liveCueIDs) if (!unread.has(id)) liveCueIDs.delete(id);
-    if (liveCueIDs.size === 0) liveCueIDs = null;
-  }
   if (atBottom()) {
     showingNew = false;
     liveCueIDs = null;
   } else if (liveCueIDs !== null) {
     showingNew = hasRowBelowViewport(sc, liveCueIDs);
-  } else if (openingActive || hadLiveCue) {
+  } else if (openingActive) {
     showingNew = false;
   }
   setPillVisible(newButton, showingNew);
@@ -1298,7 +1291,12 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
       if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
       else {
         restoreAnchor(keep);
-        if (!hasOpeningUnread && !atBottom()) showingNew = true;
+        if (!hasOpeningUnread && !atBottom()) {
+          showingNew = true;
+          for (const m of snap.messages) {
+            if (m.createdUnixMs > feedTip && m.unread) (liveCueIDs ??= new Set()).add(m.id);
+          }
+        }
       }
       feedTip = tip;
       sweepVisibleUnread();
@@ -2449,6 +2447,13 @@ function applySnapshot(s: GramSnapshot) {
   const unreadIDs = new Set<string>();
   for (const m of s.messages) if (m.unread) unreadIDs.add(m.id);
   markReadScheduler.prune(unreadIDs);
+  if (liveCueIDs !== null) {
+    for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);
+    if (liveCueIDs.size === 0) {
+      liveCueIDs = null;
+      showingNew = false;
+    }
+  }
   if (s.phase === "loading" && s.messages.length === 0) {
     // A new connection: nothing of the last one's feed applies.
     clearScrollSweep();

@@ -1799,6 +1799,35 @@ test("settled live unread shows New messages pill on simultaneous re-land and wh
   flushRAF();
   await flushMicrotasks();
   expect(newPill.hidden).toBe(true);
+
+  // 5. After both grants settle with a live cue active, acknowledging that live row AND delivering a
+  //    newer unread below the viewport in the same snapshot keeps the New messages pill visible,
+  //    and a subsequent read-only ack of the newer row clears it again.
+  const aLive1 = amsg(28, T0 + 950_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLive1, ...a25, ...aBase], unreadCount: 26, headSeq: 13 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  const aLive2 = amsg(29, T0 + 960_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aLive2, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 26, headSeq: 14 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  emit("guest-gram:changed", mkTwo(
+    { messages: [{ ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 14 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
 });
 
 test("pending undiscovered guest grant does not erase visit baseline for cached grants with heads in flight", async () => {
