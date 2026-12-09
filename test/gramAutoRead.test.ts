@@ -1800,30 +1800,90 @@ test("settled live unread shows New messages pill on simultaneous re-land and wh
   await flushMicrotasks();
   expect(newPill.hidden).toBe(true);
 
-  // 5. After both grants settle with a live cue active, acknowledging that live row AND delivering a
-  //    newer unread below the viewport in the same snapshot keeps the New messages pill visible,
-  //    and a subsequent read-only ack of the newer row clears it again.
+  // 5. Pin opening-cue replacement: deliver aLive1 as the last grant settles, then acknowledge aLive1
+  //    AND deliver aLive2 in the same snapshot -> pill stays visible; read-only ack of aLive2 clears it.
+  gram.showGram(false);
+  emit("guest-gram:changed", mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 30 },
+    { messages: bBase, unreadCount: 0, headSeq: 40 },
+  ));
+  gram.showGram(true);
+  layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A settles first with 25 unread.
+  emit("guest-gram:changed", mkTwo(
+    { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 31 },
+    { messages: bBase, unreadCount: 0, headSeq: 40 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+
+  // Deliver aLive1 from settled Grant A on the exact snapshot that settles Grant B.
   const aLive1 = amsg(28, T0 + 950_000, true);
   emit("guest-gram:changed", mkTwo(
-    { messages: [aLive1, ...a25, ...aBase], unreadCount: 26, headSeq: 13 },
-    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+    { messages: [aLive1, ...a25, ...aBase], unreadCount: 26, headSeq: 32 },
+    { messages: bBase, unreadCount: 0, headSeq: 41 },
   ));
   flushRAF();
   await flushMicrotasks();
   expect(newPill.hidden).toBe(false);
 
+  // Acknowledge aLive1 and deliver newer aLive2 in the same snapshot -> pill stays visible.
   const aLive2 = amsg(29, T0 + 960_000, true);
   emit("guest-gram:changed", mkTwo(
-    { messages: [aLive2, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 26, headSeq: 14 },
-    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+    { messages: [aLive2, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 26, headSeq: 33 },
+    { messages: bBase, unreadCount: 0, headSeq: 41 },
   ));
   flushRAF();
   await flushMicrotasks();
   expect(newPill.hidden).toBe(false);
 
+  // Read-only ack of aLive2 clears the pill.
   emit("guest-gram:changed", mkTwo(
-    { messages: [{ ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 14 },
-    { messages: bNewerRead, unreadCount: 0, headSeq: 21 },
+    { messages: [{ ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 33 },
+    { messages: bBase, unreadCount: 0, headSeq: 41 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+
+  // 6. Delayed-peer steady-state cue: after both grants settle, B delivers bLive at T0+980_000 (raises pill),
+  //    then A delivers aDelayed at T0+979_000 (1s older, tip does not move), then bLive is marked read ->
+  //    pill MUST stay visible while aDelayed remains unread below viewport, and clear once aDelayed is read.
+  const bLive = bmsg(30, T0 + 980_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [{ ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 33 },
+    { messages: [bLive, ...bBase], unreadCount: 1, headSeq: 42 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  const aDelayed = amsg(31, T0 + 979_000, true);
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aDelayed, { ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 26, headSeq: 34 },
+    { messages: [bLive, ...bBase], unreadCount: 1, headSeq: 42 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  // Marking bLive read must NOT hide the pill while aDelayed is still unread below the viewport!
+  emit("guest-gram:changed", mkTwo(
+    { messages: [aDelayed, { ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 26, headSeq: 34 },
+    { messages: [{ ...bLive, unread: false }, ...bBase], unreadCount: 0, headSeq: 42 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  // Marking aDelayed read clears the pill.
+  emit("guest-gram:changed", mkTwo(
+    { messages: [{ ...aDelayed, unread: false }, { ...aLive2, unread: false }, { ...aLive1, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 34 },
+    { messages: [{ ...bLive, unread: false }, ...bBase], unreadCount: 0, headSeq: 42 },
   ));
   flushRAF();
   await flushMicrotasks();
