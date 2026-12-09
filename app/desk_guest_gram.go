@@ -119,10 +119,12 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 	}
 	d.mu.Lock()
 	agent := l.access.AgentName
-	for _, listed := range l.agents {
-		if listed.Name != nil {
-			agent = *listed.Name
-			break
+	if l.agentsRev == l.guest.AgentRev() {
+		for _, listed := range l.agents {
+			if listed.Name != nil {
+				agent = *listed.Name
+				break
+			}
 		}
 	}
 	d.mu.Unlock()

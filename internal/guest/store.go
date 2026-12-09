@@ -21,11 +21,21 @@ func NewStore(path string) *Store { return &Store{path: path} }
 
 func (a Access) validate() error {
 	host, err := decode64(a.Endpoint.HostID)
-	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || !validTarget(a.AgentTarget) || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) || !validLabel(a.AgentName) {
+	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || a.AgentTarget == "" || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) || !validLabel(a.AgentName) {
 		return errors.New("The saved shared connection is damaged. It was not changed.")
 	}
 	_, err = a.Endpoint.socketURL()
 	return err
+}
+
+func (a Access) validateWrite() error {
+	if err := a.validate(); err != nil {
+		return err
+	}
+	if !validTarget(a.AgentTarget) {
+		return errors.New("The saved shared connection is damaged. It was not changed.")
+	}
+	return nil
 }
 func (s *Store) load() ([]Access, error) {
 	data, err := os.ReadFile(s.path)
@@ -59,7 +69,7 @@ func (s *Store) Save(access Access) error {
 	// How the share stands in the account is the desk's report, not the
 	// grant's.
 	access.AccountShare, access.AccountShareProblem = "", ""
-	if err := access.validate(); err != nil {
+	if err := access.validateWrite(); err != nil {
 		return err
 	}
 	s.mu.Lock()

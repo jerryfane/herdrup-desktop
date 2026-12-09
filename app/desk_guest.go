@@ -230,6 +230,29 @@ func (d *Desk) AcceptGuestInvitation(ctx context.Context, text, keep string) (gu
 	}
 	return access, nil
 }
+// guestOrder returns the shared HelloOrder for grant id so foreground and
+// GuestGramHub transports serialize and order hello observations for the same
+// grant.
+func (d *Desk) guestOrder(id, target, name string) *guest.HelloOrder {
+	d.guestOrdersMu.Lock()
+	defer d.guestOrdersMu.Unlock()
+	if d.guestOrders == nil {
+		d.guestOrders = map[string]*guest.HelloOrder{}
+	}
+	o := d.guestOrders[id]
+	if o == nil {
+		o = guest.NewHelloOrder(target, name)
+		d.guestOrders[id] = o
+	}
+	return o
+}
+
+func (d *Desk) dropGuestOrder(id string) {
+	d.guestOrdersMu.Lock()
+	delete(d.guestOrders, id)
+	d.guestOrdersMu.Unlock()
+}
+
 func (d *Desk) ConnectGuest(id string) error {
 	list, err := d.guestStore.List()
 	if err != nil {
@@ -266,8 +289,9 @@ func (d *Desk) ConnectGuest(id string) error {
 		return err
 	}
 	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
+	transport.UseHelloOrder(d.guestOrder(id, access.AgentTarget, access.AgentName))
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &link{id: "guest:" + id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
+	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	d.mu.Lock()
 	prev := d.link
 	if d.cancel != nil {
@@ -313,6 +337,7 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 	if err := d.guestStore.Remove(id); err != nil {
 		return err
 	}
+	d.dropGuestOrder(id)
 	d.closeGuest(id)
 	return nil
 }
@@ -330,7 +355,7 @@ func (d *Desk) closeGuest(id string) {
 func (d *Desk) detachGuest(id string) detached {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.link != nil && d.link.guest != nil && d.link.access.ID() == id {
+	if d.link != nil && d.link.guest != nil && d.link.grantID == id {
 		return d.endLocked()
 	}
 	return detached{}
@@ -397,9 +422,11 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	}
 	publishState("connecting", "", "")
 	listed := false
+	overtakenRetries := 0
 	for ctx.Err() == nil {
 		wait := guestStatusPoll
-		result, running, err := client.GuestAgentList(ctx)
+		var callRev uint64
+		result, running, err := client.GuestAgentList(guest.WithCallRev(ctx, &callRev))
 		if ctx.Err() != nil {
 			return
 		}
@@ -418,34 +445,49 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				return
 			}
 		} else {
-			listed = true
-			agents := make([]herdrapi.AgentInfo, 0, 1)
-			// Paused while the shared agent is missing or not running
-			// (App/GuestPaneView.swift:737-753).
-			availability := "paused"
-			d.mu.Lock()
-			target := l.access.AgentTarget
-			d.mu.Unlock()
-			for i, agent := range result.Agents {
-				if agent.TerminalID == target || agent.PaneID == target {
-					agents = append(agents, agent)
-					if running[i] {
-						availability = ""
-					}
-					break
-				}
-			}
-			publishState("connected", "", availability)
+			features := l.guest.Features()
 			d.mu.Lock()
 			if ctx.Err() != nil || d.link != l {
 				d.mu.Unlock()
 				return
 			}
-			l.agents = agents
-			if len(agents) > 0 {
-				l.access.AgentName = herdr.DisplayName(agents[0])
+			if callRev == 0 || callRev != l.guest.AgentRev() {
+				// Overtaken by a concurrent rebind (or answered on a stale hello):
+				// discard this stale list instead of publishing paused / empty board,
+				// and immediately re-poll on the current target.
+				d.mu.Unlock()
+				if overtakenRetries < 3 {
+					overtakenRetries++
+					continue
+				}
+				overtakenRetries = 0
+			} else {
+				overtakenRetries = 0
+				listed = true
+				agents := make([]herdrapi.AgentInfo, 0, 1)
+				// Paused while the shared agent is missing or not running
+				// (App/GuestPaneView.swift:737-753).
+				availability := "paused"
+				target := l.access.AgentTarget
+				for i, agent := range result.Agents {
+					if agent.TerminalID == target || agent.PaneID == target {
+						agents = append(agents, agent)
+						if running[i] {
+							availability = ""
+						}
+						break
+					}
+				}
+				l.agents = agents
+				l.agentsRev = callRev
+				if len(agents) > 0 {
+					l.access.AgentName = herdr.DisplayName(agents[0])
+				}
+				access := *l.access
+				d.state = ConnState{Phase: "connected", Machine: access.MachineLabel, Guest: &GuestConnection{Access: access, Features: features, Fingerprint: fingerprint, Availability: availability}}
+				StateChanged.Broadcast(d.state)
+				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
 			}
-			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
 		}
 		select {
 		case <-ctx.Done():
@@ -469,7 +511,7 @@ func (d *Desk) guestRelabeled(id, label string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.guest == nil || l.access.ID() != id || l.guestCtx.Err() != nil || l.access.MachineLabel == label {
+	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.MachineLabel == label {
 		return
 	}
 	l.access.MachineLabel, l.shareLabel = label, label
@@ -482,18 +524,14 @@ func (d *Desk) guestRelabeled(id, label string) {
 }
 
 // guestRebound keeps the shared agent's current target (and name, when valid)
-// from a returning hello reply (herdr rebinds the grant when the owner
-// recreates the agent's pane): persisted on the saved share if it still exists
-// (never resurrecting a forgotten share), updated on the open link and
+// from a validated returning hello reply (herdr rebinds the grant when the
+// owner recreates the agent's pane): persisted on the saved share if it still
+// exists (never resurrecting a forgotten share), updated on the open link and
 // combined guest Gram hub before agent.list matching runs, and published in
-// ConnState when already connected.
+// ConnState when already connected. Transport hello validation and store write
+// validation enforce target/name invariants; HelloOrder serializes concurrent
+// calls per grant.
 func (d *Desk) guestRebound(id, target, name string) {
-	if !guest.ValidTarget(target) {
-		return
-	}
-	if name != "" && !guest.ValidLabel(name) {
-		name = ""
-	}
 	if err := d.guestStore.Rebind(id, target, name); err != nil {
 		log.Printf("guest rebind: %s: %v", id, err)
 	}
@@ -510,7 +548,7 @@ func (d *Desk) guestRebound(id, target, name string) {
 		}
 	}
 	l := d.link
-	if l != nil && l.guest != nil && l.access.ID() == id && l.guestCtx.Err() == nil {
+	if l != nil && l.guest != nil && l.grantID == id && l.guestCtx.Err() == nil {
 		changed := l.access.AgentTarget != target
 		if changed {
 			l.access.AgentTarget = target

@@ -10,8 +10,8 @@ import type { Desk as GoDesk, GramAgent, GramFile, GramMessage, GramSnapshot, Gu
 import type { Access as TransportAccess } from "../webguest/transport";
 import { emit } from "./events";
 import { fileForPath, forgetFile, pickFiles, registerFiles } from "./files";
-import { currentLink, onLinkChanged, type WebLink } from "./link";
-import { agentView, sharedAgents, type GuestView } from "./view";
+import { currentLink, onLinkChanged, onLinkUpdated, type WebLink } from "./link";
+import { agentView, sharedAgents, sharedAgentsRev, type GuestView } from "./view";
 import {
  type Attachment, apiCode, Composer, displaySize, ERR_SENDING, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
 } from "./gramCompose";
@@ -130,7 +130,7 @@ interface HubEntry {
  state: State;
  link: WebLink;
  agentName: string;
- lastAccessAgentName: string;
+ agentNameRev: number;
  ready: boolean;
  admitted: boolean;
  revoked: boolean;
@@ -236,16 +236,13 @@ async function waitWithWake(ms: number, signal: AbortSignal, setWake: (w: () => 
 }
 
 function siblingAgentName(entry: HubEntry): string {
- const fromAccess = entry.link.access.agentName;
- if (fromAccess !== entry.lastAccessAgentName) {
-  entry.lastAccessAgentName = fromAccess;
-  entry.agentName = "";
- }
- return (entry.agentName || fromAccess).trim();
+ const currentRev = entry.link.agentRev ?? 1;
+ const listed = entry.agentNameRev === currentRev ? entry.agentName : "";
+ return (listed || entry.link.access.agentName).trim();
 }
 
 function agentNameFor(state: State, link: WebLink): string {
- if (state === g) return sharedAgentName() || link.access.agentName;
+ if (state === g) return sharedAgentName(link.agentRev) || link.access.agentName;
  const entry = hubEntryFor(state);
  return entry ? siblingAgentName(entry) : link.access.agentName.trim();
 }
@@ -300,12 +297,19 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
   if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
   recordSingleRequestTurn(entry.state, entry.link);
   try {
-   const result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal);
+   let callRev = entry.link.agentRev ?? 1;
+   const result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; });
    if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-   const target = entry.link.access.agentTarget;
-   const agents = Array.isArray(result?.agents) ? result.agents : [];
-   const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
-   if (matched?.name && matched.name.trim() !== "") entry.agentName = matched.name.trim();
+   const currentRev = entry.link.agentRev ?? 1;
+   if (callRev !== 0 && callRev === currentRev) {
+    const target = entry.link.access.agentTarget;
+    const agents = Array.isArray(result?.agents) ? result.agents : [];
+    const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
+    if (matched?.name && matched.name.trim() !== "") {
+     entry.agentName = matched.name.trim();
+     entry.agentNameRev = callRev;
+    }
+   }
    entry.ready = true;
    entry.error = "";
    if (entry.link.features().gram) {
@@ -393,7 +397,7 @@ async function syncGuestHub() {
   state.composer = newComposer(state);
   if (!state.visible) state.composer.pause();
   const entry: HubEntry = {
-   id, state, link: opened.link, agentName: "", lastAccessAgentName: grant.agentName,
+   id, state, link: opened.link, agentName: "", agentNameRev: 0,
    ready: false, admitted: false, revoked: false, error: "",
    wakeDiscovery: null, probeInFlight: null, close: opened.close,
   };
@@ -606,7 +610,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   const access = link.access;
   const gram = stateSharesGram(g);
   grants.push({
-   grant: { id: activeID, agent: sharedAgentName() || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true },
+   grant: { id: activeID, agent: sharedAgentName(link.agentRev) || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true },
    gram: prefixGuestSnap(activeSnap, activeID),
   });
   savedAll.push(...activeSnap.saved);
@@ -1025,8 +1029,10 @@ async function clipboardFiles(): Promise<File[]> {
 
 // ---- Pane composers (desk_interaction_compose.go) ----
 
-/** The shared agent's listed name, as gramAnswer and GramPost take it from link.agents. */
-function sharedAgentName(): string {
+/** The shared agent's listed name, as gramAnswer and GramPost take it from link.agents, only
+ *  when the listing belongs to the grant's current agent revision. */
+function sharedAgentName(expectedRev?: number): string {
+ if (expectedRev !== undefined && sharedAgentsRev() !== expectedRev) return "";
  return sharedAgents().find(a => a.name && a.name.trim() !== "")?.name ?? "";
 }
 
@@ -1347,6 +1353,7 @@ function reset(link: WebLink | null, owner: OwnerLink | null = null) {
  publish();
 }
 onLinkChanged(reset);
+onLinkUpdated(() => { if (g.link && !g.owner) publish(); });
 // Another document of this browser changed Saved (or cleared storage): this one's copy goes, and
 // the next snapshot reads the stored list again. A document's own writes don't fire the event.
 if (typeof addEventListener === "function") {

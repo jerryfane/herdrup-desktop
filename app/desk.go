@@ -252,6 +252,8 @@ type Desk struct {
 
 	guestAcceptMu sync.Mutex
 	guestStore    *guest.Store
+	guestOrdersMu sync.Mutex
+	guestOrders   map[string]*guest.HelloOrder
 	// inviteTransport fetches short invite links' sealed invites; nil is
 	// http.DefaultTransport. Replaced in tests.
 	inviteTransport http.RoundTripper
@@ -426,6 +428,10 @@ type link struct {
 	guest       *guest.Transport
 	guestClient *engine.Client
 	access      *guest.Access
+	// grantID is the immutable guest grant ID (access.ID()); "" for owner links.
+	grantID string
+	// agentsRev is the guest HelloOrder AgentRev that produced agents.
+	agentsRev uint64
 	// guestPoll wakes a guest's status poll (runGuest) after a send, an
 	// answer or a menu key; nil for the owner.
 	guestPoll chan struct{}
