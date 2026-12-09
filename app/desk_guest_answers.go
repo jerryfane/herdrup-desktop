@@ -89,9 +89,16 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 	if l.guestKeyTaken.Load() {
 		return GuestMenuKeyReply{}, nil
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	confirmedFresh := false
+	forceFresh := false
+	for attempt := 0; attempt < 3; attempt++ {
 		var callRev uint64
-		list, running, err := l.guestClient.GuestAgentList(guest.WithCallRev(ctx, &callRev))
+		callCtx := guest.WithCallRev(ctx, &callRev)
+		if forceFresh {
+			callCtx = guest.WithFreshSession(callCtx)
+			forceFresh = false
+		}
+		list, running, err := l.guestClient.GuestAgentList(callCtx)
 		if err != nil {
 			return GuestMenuKeyReply{}, nil // the refusal stands; nothing learnt
 		}
@@ -106,6 +113,11 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 			if agent.TerminalID == target || agent.PaneID == target {
 				return GuestMenuKeyReply{OwnerAnswers: herdr.GroupOf(agent, running[i]) == herdr.NeedsYou}, nil
 			}
+		}
+		if len(list.Agents) > 0 && !confirmedFresh {
+			confirmedFresh = true
+			forceFresh = true
+			continue
 		}
 		return GuestMenuKeyReply{}, nil
 	}

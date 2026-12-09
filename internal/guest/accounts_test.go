@@ -258,7 +258,7 @@ func (h *accountHost) accept(t *testing.T, bind StatementSource) Access {
 
 func (h *accountHost) transport(t *testing.T, access Access, statements StatementSource) *Transport {
 	t.Helper()
-	transport := NewTransport(access, h.identity, h.clock, statements, nil, nil)
+	transport := NewTransport(access, h.identity, h.clock, statements, nil, nil, nil)
 	t.Cleanup(func() { _ = transport.Close() })
 	return transport
 }
@@ -772,12 +772,12 @@ func TestTheRelaySelectsTheGrantBeforeTheAccountRefusals(t *testing.T) {
 	// Each device presents its own statement: herdr checks its dev claim
 	// against the session's Noise key.
 	secondDevice := device("second")
-	second := NewTransport(access, secondDevice, h.clock, h.statementsFor("acct", secondDevice, "second"), nil, nil)
+	second := NewTransport(access, secondDevice, h.clock, h.statementsFor("acct", secondDevice, "second"), nil, nil, nil)
 	t.Cleanup(func() { _ = second.Close() })
 	if err := list(second); err != nil || h.relay.Devices() != 2 {
 		t.Fatalf("a new device of the account: %v, devices %d", err, h.relay.Devices())
 	}
-	borrowed := NewTransport(access, device("borrowed"), h.clock, h.statements, nil, nil)
+	borrowed := NewTransport(access, device("borrowed"), h.clock, h.statements, nil, nil, nil)
 	t.Cleanup(func() { _ = borrowed.Close() })
 	if err := list(borrowed); !errors.Is(err, ErrRevoked) || h.relay.Devices() != 2 {
 		t.Fatalf("a new device with another device's statement: %v, devices %d; want an unknown guest", err, h.relay.Devices())
@@ -786,7 +786,7 @@ func TestTheRelaySelectsTheGrantBeforeTheAccountRefusals(t *testing.T) {
 	h.refuseOnce = "statement_invalid"
 	h.mu.Unlock()
 	thirdDevice := device("third")
-	third := NewTransport(access, thirdDevice, h.clock, h.statementsFor("acct", thirdDevice, "third"), nil, nil)
+	third := NewTransport(access, thirdDevice, h.clock, h.statementsFor("acct", thirdDevice, "third"), nil, nil, nil)
 	t.Cleanup(func() { _ = third.Close() })
 	if err := list(third); !errors.Is(err, ErrRevoked) || h.relay.Devices() != 2 {
 		t.Fatalf("a new device with a refused statement: %v, devices %d; want an unknown guest", err, h.relay.Devices())
@@ -903,7 +903,7 @@ func TestEveryHellosMachineNameIsHeard(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		heard = append(heard, label)
-	}, nil)
+	}, nil, nil)
 	t.Cleanup(func() { _ = transport.Close() })
 	for _, label := range []string{"Machine", "Machine", "", "Studio"} {
 		h.relay.SetMachineLabel(label)
@@ -932,7 +932,7 @@ func TestEveryHellosAgentTargetIsHeardAndValidated(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		heard = append(heard, heardAgent{target, name})
-	})
+	}, nil)
 	t.Cleanup(func() { _ = transport.Close() })
 	cases := []struct{ target, name string }{
 		{"term_a.1", "docs"},

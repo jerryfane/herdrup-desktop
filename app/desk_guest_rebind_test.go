@@ -10,7 +10,6 @@ import (
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
-	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 )
 
 // When an owner's shared agent pane is recreated in a new terminal (e.g.,
@@ -547,7 +546,6 @@ func TestGuestMenuKeyFallbackOvertakenByConcurrentRebind(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for GuestMenuKey reply")
 	}
-	_ = herdr.NeedsYou
 }
 
 // Finding 2 (P1): A delayed older hello reply (carrying term_old) arriving
@@ -640,26 +638,34 @@ func TestGuestDelayedHelloDoesNotOverwriteNewerRebindInStoreOrLiveState(t *testi
 		t.Fatal("timed out waiting for first hello to be held")
 	}
 
-	// Stop holding subsequent hellos, rebind the host to term_new, and run request 2.
+	// Stop holding subsequent hellos, rebind the host to term_new, and start request 2 concurrently.
+	// Because handshakes are serialized per grant, request 2 queues until request 1's handshake
+	// finishes and applies term_old, then request 2 connects and applies term_new so request 1
+	// can never roll back term_new.
 	relay.HoldReply(nil)
 	mu.Lock()
 	curTerm, curPane, curName = "term_new", "w1:p9", "docs-new"
 	mu.Unlock()
 	relay.SetAgent("term_new", "docs-new")
 
-	if _, err := d.GuestChatAvailable(context.Background(), view.Token); err != nil {
+	newDone := make(chan error, 1)
+	go func() {
+		_, err := d.GuestChatAvailable(context.Background(), view.Token)
+		newDone <- err
+	}()
+
+	// Now release request 1's held hello reply (carrying term_old / docs-old).
+	close(releaseOldHello)
+	if err := <-oldDone; err != nil {
+		t.Fatalf("first GuestChatAvailable: %v", err)
+	}
+	if err := <-newDone; err != nil {
 		t.Fatalf("second GuestChatAvailable: %v", err)
 	}
 	waitFor(t, "live state rebound to term_new", func() bool {
 		s := d.State()
 		return s.Guest != nil && s.Guest.Access.AgentTarget == "term_new" && s.Guest.Access.AgentName == "docs-new"
 	})
-
-	// Now release the delayed older hello reply (carrying term_old / docs-old).
-	close(releaseOldHello)
-	if err := <-oldDone; err != nil {
-		t.Fatalf("first GuestChatAvailable: %v", err)
-	}
 
 	// Neither saved store nor live state nor GuestGramHub may revert to term_old!
 	saved, err := d.SharedConnections()
@@ -771,4 +777,248 @@ func TestGuestGramHubRecipientSwitchAndRebindRaceFree(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// Regression test for P1 (live-rebind-on-reused-session):
+// When a grant rebinds live on the host (term_old -> term_new) while a
+// multi_request session is already open and parked, herdr reloads the grant
+// per request so the reused session's agent.list returns [{terminal_id: term_new}]
+// without a new hello. Desktop must confirm via a fresh admission instead of
+// publishing a false "paused" state and empty board.
+func TestGuestLiveRebindOnReusedMultiRequestSessionDoesNotPublishPaused(t *testing.T) {
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	curTerm, curPane, curName := "term_old", "w1:p1", "docs-old"
+	relay.TerminalID, relay.AgentName = curTerm, curName
+	relay.OwnerName, relay.MachineLabel, relay.GuestName = "Jerry", "studio", "visitor"
+	relay.MultiRequest = true
+	relay.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+		mu.Lock()
+		term, pane, name := curTerm, curPane, curName
+		mu.Unlock()
+		switch method {
+		case "agent.list":
+			return map[string]any{
+				"type": "agent_list",
+				"agents": []any{
+					map[string]any{
+						"terminal_id":  term,
+						"pane_id":      pane,
+						"name":         name,
+						"agent":        "omp",
+						"agent_status": "working",
+					},
+				},
+			}, nil
+		default:
+			return map[string]any{"type": "ok"}, nil
+		}
+	}
+	base, err := relay.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+
+	d := newDesk(t.TempDir())
+	d.guestClock = guest.SystemClock
+	t.Cleanup(d.Disconnect)
+
+	access, err := d.AcceptGuestInvitation(context.Background(), relay.InviteLink(base, time.Now().Add(time.Hour)), "device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := access.ID()
+	if err := d.ConnectGuest(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "initial board ready on term_old", func() bool {
+		b := d.Board()
+		s := d.State()
+		return s.Phase == "connected" && s.Guest != nil && s.Guest.Availability == "" &&
+			b != nil && len(b.Board.Sections) > 0 && len(b.Board.Sections[0].Rows) == 1 && b.Board.Sections[0].Rows[0].ID == "w1:p1"
+	})
+
+	var evMu sync.Mutex
+	var sawPaused bool
+	var sawEmptyBoard bool
+	var boardUpdates atomic.Int32
+	d.mu.Lock()
+	d.onBoard = func(b BoardUpdate) {
+		boardUpdates.Add(1)
+		s := d.State()
+		evMu.Lock()
+		defer evMu.Unlock()
+		rows := 0
+		for _, sec := range b.Board.Sections {
+			rows += len(sec.Rows)
+		}
+		if rows == 0 {
+			sawEmptyBoard = true
+		}
+		if s.Phase == "connected" && s.Guest != nil && s.Guest.Availability == "paused" {
+			sawPaused = true
+		}
+	}
+	activeLink := d.link
+	d.mu.Unlock()
+
+	// Rebind grant live on the host WITHOUT closing the parked multi-request session.
+	mu.Lock()
+	curTerm, curPane, curName = "term_new", "w1:p9", "docs-reborn"
+	mu.Unlock()
+	relay.SetAgent("term_new", "docs-reborn")
+
+	// Trigger an immediate status poll on the parked multi-request session.
+	activeLink.pollGuestStatus()
+
+	waitFor(t, "board updates after poll", func() bool {
+		return boardUpdates.Load() > 0
+	})
+	waitFor(t, "board converges to rebound pane w1:p9 without paused", func() bool {
+		b := d.Board()
+		s := d.State()
+		return s.Phase == "connected" && s.Guest != nil && s.Guest.Access.AgentTarget == "term_new" &&
+			b != nil && len(b.Board.Sections) > 0 && len(b.Board.Sections[0].Rows) == 1 && b.Board.Sections[0].Rows[0].ID == "w1:p9"
+	})
+
+	evMu.Lock()
+	gotPaused, gotEmpty := sawPaused, sawEmptyBoard
+	evMu.Unlock()
+	if gotPaused {
+		t.Fatal("observed false availability=\"paused\" during live rebind on reused multi_request session")
+	}
+	if gotEmpty {
+		t.Fatal("observed false empty board during live rebind on reused multi_request session")
+	}
+	if s := d.State(); s.Guest == nil || s.Guest.Availability != "" || s.Guest.Access.AgentTarget != "term_new" || s.Guest.Access.AgentName != "docs-reborn" {
+		t.Fatalf("final state = %+v, want connected/running on term_new/docs-reborn", s.Guest)
+	}
+	saved, err := d.SharedConnections()
+	if err != nil || len(saved) != 1 || saved[0].AgentTarget != "term_new" || saved[0].AgentName != "docs-reborn" {
+		t.Fatalf("saved connections = %+v, %v; want term_new/docs-reborn", saved, err)
+	}
+
+	// Empty-list check: when the shared agent genuinely disappears (agent.list
+	// returns []), Desk publishes paused immediately without wasting an extra
+	// fresh-admission connect.
+	connectsBefore := len(relay.Connects())
+	mu.Lock()
+	curTerm, curPane, curName = "term_other", "w1:p99", "wrong-pane"
+	mu.Unlock()
+	activeLink.pollGuestStatus()
+	waitFor(t, "genuinely empty agent.list publishes paused immediately", func() bool {
+		s := d.State()
+		return s.Phase == "connected" && s.Guest != nil && s.Guest.Availability == "paused"
+	})
+	if got := len(relay.Connects()) - connectsBefore; got != 0 {
+		t.Fatalf("empty agent.list extra connects = %d, want 0", got)
+	}
+}
+
+// Regression test for P1 (GuestMenuKey on reused multi_request session):
+// When a grant rebinds live on a reused multi_request session before
+// GuestMenuKey's fallback agent.list runs, GuestMenuKey sees a non-empty list
+// missing its cached target, confirms once on a fresh session (updating
+// AgentTarget), and accurately returns OwnerAnswers: true.
+func TestGuestMenuKeyLiveRebindOnReusedMultiRequestSession(t *testing.T) {
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	curTerm, curPane, curName := "term_old", "w1:p1", "docs-old"
+	relay.TerminalID, relay.AgentName = curTerm, curName
+	relay.OwnerName, relay.MachineLabel, relay.GuestName = "Jerry", "studio", "visitor"
+	relay.OwnerOnlyAnswers = true
+	relay.MultiRequest = true
+	relay.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+		mu.Lock()
+		term, pane, name := curTerm, curPane, curName
+		mu.Unlock()
+		switch method {
+		case "agent.list":
+			return map[string]any{
+				"type": "agent_list",
+				"agents": []any{
+					map[string]any{
+						"terminal_id":   term,
+						"pane_id":       pane,
+						"name":          name,
+						"agent":         "omp",
+						"agent_status":  "blocked",
+						"input_pending": true,
+					},
+				},
+			}, nil
+		default:
+			return map[string]any{"type": "ok"}, nil
+		}
+	}
+	base, err := relay.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+
+	d := newDesk(t.TempDir())
+	d.guestClock = guest.SystemClock
+	t.Cleanup(d.Disconnect)
+
+	access, err := d.AcceptGuestInvitation(context.Background(), relay.InviteLink(base, time.Now().Add(time.Hour)), "device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := access.ID()
+	if err := d.ConnectGuest(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "initial board ready", func() bool {
+		b := d.Board()
+		return b != nil && len(b.Board.Sections) > 0 && len(b.Board.Sections[0].Rows) == 1
+	})
+	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + id, PaneID: "w1:p1"}, "tok-menu-reuse")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Live rebind on host WITHOUT closing the parked multi_request session.
+	mu.Lock()
+	curTerm, curPane, curName = "term_new", "w1:p9", "docs-reborn"
+	mu.Unlock()
+	relay.SetAgent("term_new", "docs-reborn")
+
+	rep, err := d.GuestMenuKey(context.Background(), view.Token, "Enter")
+	if err != nil {
+		t.Fatalf("GuestMenuKey: %v", err)
+	}
+	if !rep.OwnerAnswers {
+		t.Fatal("GuestMenuKey OwnerAnswers = false, want true after live rebind on reused session")
+	}
+}
+
+// Verifies that removing a grant via account reconciliation (dropGoneShares)
+// evicts its HelloOrder coordinator just like ForgetGuestConnection does.
+func TestRemoveGuestGrantEvictsHelloOrderAcrossAllPaths(t *testing.T) {
+	d := newDesk(t.TempDir())
+	id := "host-1/grant-evict"
+	_ = d.guestOrder(id, "term_1", "alpha")
+	d.guestOrdersMu.Lock()
+	_, presentBefore := d.guestOrders[id]
+	d.guestOrdersMu.Unlock()
+	if !presentBefore {
+		t.Fatal("expected HelloOrder to be present before removal")
+	}
+	if err := d.removeGuestGrant(id); err != nil {
+		t.Fatalf("removeGuestGrant: %v", err)
+	}
+	d.guestOrdersMu.Lock()
+	_, presentAfter := d.guestOrders[id]
+	d.guestOrdersMu.Unlock()
+	if presentAfter {
+		t.Fatal("expected removeGuestGrant to evict HelloOrder")
+	}
 }

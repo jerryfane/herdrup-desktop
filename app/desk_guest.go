@@ -253,6 +253,17 @@ func (d *Desk) dropGuestOrder(id string) {
 	d.guestOrdersMu.Unlock()
 }
 
+// removeGuestGrant deletes grant id from the guest store and evicts its shared
+// HelloOrder coordinator so all removal paths (explicit forget and account
+// share reconciliation) clean up consistently.
+func (d *Desk) removeGuestGrant(id string) error {
+	if err := d.guestStore.Remove(id); err != nil {
+		return err
+	}
+	d.dropGuestOrder(id)
+	return nil
+}
+
 func (d *Desk) ConnectGuest(id string) error {
 	list, err := d.guestStore.List()
 	if err != nil {
@@ -288,8 +299,7 @@ func (d *Desk) ConnectGuest(id string) error {
 	if err != nil {
 		return err
 	}
-	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
-	transport.UseHelloOrder(d.guestOrder(id, access.AgentTarget, access.AgentName))
+	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) }, d.guestOrder(id, access.AgentTarget, access.AgentName))
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	d.mu.Lock()
@@ -334,10 +344,9 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 		}
 		d.syncMachinesSoon()
 	}
-	if err := d.guestStore.Remove(id); err != nil {
+	if err := d.removeGuestGrant(id); err != nil {
 		return err
 	}
-	d.dropGuestOrder(id)
 	d.closeGuest(id)
 	return nil
 }
@@ -423,14 +432,23 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	publishState("connecting", "", "")
 	listed := false
 	overtakenRetries := 0
+	confirmedFresh := false
+	forceFresh := false
 	for ctx.Err() == nil {
 		wait := guestStatusPoll
 		var callRev uint64
-		result, running, err := client.GuestAgentList(guest.WithCallRev(ctx, &callRev))
+		callCtx := guest.WithCallRev(ctx, &callRev)
+		if forceFresh {
+			callCtx = guest.WithFreshSession(callCtx)
+			forceFresh = false
+		}
+		result, running, err := client.GuestAgentList(callCtx)
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, guest.ErrRateLimited) {
+			overtakenRetries = 0
+			confirmedFresh = false
 			// Not an error: the transport connects again when its backoff
 			// ends, and the agent's page stays open meanwhile.
 			wait = max(wait, l.guest.RateLimitedUntil().Sub(d.guestClock.Now()))
@@ -440,6 +458,8 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			}
 			publishState(phase, fmt.Sprintf("The relay is receiving too many connections from this network. Trying again in %d s.", int((wait+time.Second-1)/time.Second)), guestAvailability(err))
 		} else if err != nil {
+			overtakenRetries = 0
+			confirmedFresh = false
 			publishState("error", err.Error(), guestAvailability(err))
 			if errors.Is(err, guest.ErrRevoked) {
 				return
@@ -452,18 +472,16 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				return
 			}
 			if callRev == 0 || callRev != l.guest.AgentRev() {
-				// Overtaken by a concurrent rebind (or answered on a stale hello):
-				// discard this stale list instead of publishing paused / empty board,
-				// and immediately re-poll on the current target.
+				// Overtaken by a concurrent rebind: discard this stale list instead of
+				// publishing paused / empty board, and immediately re-poll on the new target.
 				d.mu.Unlock()
 				if overtakenRetries < 3 {
 					overtakenRetries++
 					continue
 				}
 				overtakenRetries = 0
+				confirmedFresh = false
 			} else {
-				overtakenRetries = 0
-				listed = true
 				agents := make([]herdrapi.AgentInfo, 0, 1)
 				// Paused while the shared agent is missing or not running
 				// (App/GuestPaneView.swift:737-753).
@@ -478,6 +496,19 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 						break
 					}
 				}
+				// On a reused multi_request session, herdr reloads the grant per request so a
+				// live rebind can return a non-empty list whose agent no longer matches our
+				// cached target without a new hello. Perform one bounded fresh-admission
+				// confirmation before publishing paused/empty board.
+				if len(agents) == 0 && len(result.Agents) > 0 && !confirmedFresh {
+					d.mu.Unlock()
+					confirmedFresh = true
+					forceFresh = true
+					continue
+				}
+				overtakenRetries = 0
+				confirmedFresh = false
+				listed = true
 				l.agents = agents
 				l.agentsRev = callRev
 				if len(agents) > 0 {

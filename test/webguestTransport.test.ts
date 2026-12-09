@@ -630,12 +630,15 @@ test("an admitted handshake begun before a refusal keeps its cooldown", async ()
  const a = transport.call("ping");
  a.catch(() => {}); // awaited below; handled meanwhile (#493)
  await helloA.promise;
- expect(await kindOf(transport.call("ping"))).toBe("rate_limited");
- const cooldown = transport.rateLimitedUntil();
- expect(cooldown).not.toBeNull();
+ // With serialized returning handshakes, B queues behind A until A's handshake completes,
+ // then connects, hits 429, and establishes a cooldown that A cannot clear.
+ const b = kindOf(transport.call("ping"));
+ expect(relay.connects).toBe(1);
  releaseA.resolve();
  expect(await a).toEqual({ type: "pong" });
- expect(transport.rateLimitedUntil()).toBe(cooldown);
+ expect(await b).toBe("rate_limited");
+ const cooldown = transport.rateLimitedUntil();
+ expect(cooldown).not.toBeNull();
  expect(await kindOf(transport.call("ping"))).toBe("rate_limited");
  expect(relay.connects).toBe(2);
 });

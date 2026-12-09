@@ -225,7 +225,7 @@ func TestGuestAcceptanceAndReturningTrafficAuthenticateBothPeers(t *testing.T) {
 	if access.AgentTarget != "%42" || access.GuestID != "grant-1" || access.OwnerName != "Owner" {
 		t.Fatalf("incomplete access: %+v", access)
 	}
-	transport := NewTransport(access, identity, SystemClock, nil, nil, nil)
+	transport := NewTransport(access, identity, SystemClock, nil, nil, nil, nil)
 	defer transport.Close()
 	longText := strings.Repeat("x", maxNoisePlaintext*2)
 	var result struct {
@@ -296,7 +296,7 @@ func TestGuestAcceptanceAndReturningTrafficAuthenticateBothPeers(t *testing.T) {
 	}
 	wrong := access
 	wrong.Endpoint.HostPublicKey = bytes.Repeat([]byte{9}, 32)
-	untrusted := NewTransport(wrong, identity, SystemClock, nil, nil, nil)
+	untrusted := NewTransport(wrong, identity, SystemClock, nil, nil, nil, nil)
 	defer untrusted.Close()
 	if err := untrusted.Call(context.Background(), "ping", nil, &result); err == nil {
 		t.Fatal("wrong host identity accepted")
@@ -415,29 +415,47 @@ func TestAnAdmittedHandshakeBegunBeforeA429KeepsItsCooldown(t *testing.T) {
 	}))
 	defer server.Close()
 	access := Access{GuestID: "grant-1", Endpoint: Endpoint{Relay: server.URL, HostID: hostID, HostPublicKey: host.Public}}
-	transport := NewTransport(access, identity, SystemClock, nil, nil, nil)
+	transport := NewTransport(access, identity, SystemClock, nil, nil, nil, nil)
 	defer transport.Close()
 	ctx := context.Background()
 
-	done := make(chan error, 1)
+	// Defense-in-depth unit check: admitted() with an earlier refusal count
+	// never clears a cooldown started by a later 429.
+	refusalsBefore, _ := transport.attempt()
+	transport.limited()
+	unitCooldown := transport.RateLimitedUntil()
+	if unitCooldown.IsZero() {
+		t.Fatal("limited() started no cooldown")
+	}
+	transport.admitted(refusalsBefore, Features{})
+	if got := transport.RateLimitedUntil(); !got.Equal(unitCooldown) {
+		t.Fatalf("stale admitted() moved cooldown from %v to %v", unitCooldown, got)
+	}
+	// Reset backoff for the live serialized-handshake scenario.
+	transport.admitted(transport.refusals, Features{})
+
+	doneA := make(chan error, 1)
 	go func() {
 		var pong map[string]any
-		done <- transport.Call(ctx, "ping", nil, &pong)
+		doneA <- transport.Call(ctx, "ping", nil, &pong)
 	}()
 	<-helloA
-	if err := transport.Call(ctx, "ping", nil, nil); !errors.Is(err, ErrRateLimited) {
+	// With serialized returning handshakes, B queues behind A until A's
+	// handshake finishes, then hits 429 and starts a cooldown that A cannot clear.
+	doneB := make(chan error, 1)
+	go func() {
+		doneB <- transport.Call(ctx, "ping", nil, nil)
+	}()
+	close(releaseA)
+	if err := <-doneA; err != nil {
+		t.Fatalf("A, admitted before B's 429: %v", err)
+	}
+	if err := <-doneB; !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("B while the relay refuses: %v", err)
 	}
 	cooldown := transport.RateLimitedUntil()
 	if cooldown.IsZero() {
 		t.Fatal("B's 429 started no cooldown")
-	}
-	close(releaseA)
-	if err := <-done; err != nil {
-		t.Fatalf("A, admitted before B's 429: %v", err)
-	}
-	if got := transport.RateLimitedUntil(); !got.Equal(cooldown) {
-		t.Fatalf("A's late success moved the cooldown from %v to %v", cooldown, got)
 	}
 	if err := transport.Call(ctx, "ping", nil, nil); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("C during the cooldown: %v", err)
@@ -475,7 +493,7 @@ func TestRelayRefusalCloseCodes(t *testing.T) {
 	hostID := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 16))
 	access := Access{GuestID: "grant-1", Endpoint: Endpoint{Relay: server.URL, HostID: hostID, HostPublicKey: host.Public}}
 	clock := &fakeClock{now: time.Unix(1_000_000, 0)}
-	transport := NewTransport(access, identity, clock, nil, nil, nil)
+	transport := NewTransport(access, identity, clock, nil, nil, nil, nil)
 	defer transport.Close()
 	ctx := context.Background()
 

@@ -171,8 +171,7 @@ func (h *guestGramHub) sync() {
 			continue
 		}
 		access := access
-		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
-		transport.UseHelloOrder(d.guestOrder(id, access.AgentTarget, access.AgentName))
+		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) }, d.guestOrder(id, access.AgentTarget, access.AgentName))
 		ctx, cancel := context.WithCancel(h.ctx)
 		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
@@ -590,9 +589,6 @@ func (d *Desk) attachmentLink() (*link, error) {
 	var shareID string
 	if shared {
 		shareID = active.grantID
-		if shareID == "" {
-			shareID = active.access.ID()
-		}
 	}
 	d.mu.Unlock()
 	if shared {

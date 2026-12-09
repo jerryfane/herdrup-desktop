@@ -4,7 +4,7 @@
 // resurrect a forgotten share.
 import { afterEach, expect, test } from "bun:test";
 import { generateIdentity, staticKey } from "../src/webguest/identity";
-import { guestLink, GuestTransport, type Access } from "../src/webguest/transport";
+import { guestLink, GuestTransport, HelloOrder, type Access } from "../src/webguest/transport";
 import { createGuestDesk } from "../src/web/desk";
 import { events } from "../src/web/events";
 import { guestGramDesk, setGuestGramSource } from "../src/web/gram";
@@ -31,6 +31,7 @@ test("returning guest hello updates agentTarget + agentName, persists to store, 
  let listedPane = "pane_new";
  let listedTarget = "term_6622473518ae4.b";
  const relay = startRelay({
+  admit: () => undefined,
   async serve(_conn, handshake) {
    const agent = target === undefined ? undefined : { name: name ?? "", target };
    const session = (await handshake()).reply({
@@ -146,6 +147,7 @@ test("guestLink rebound callback hears valid targets and ignores malformed targe
  ];
  let idx = 0;
  const relay = startRelay({
+  admit: () => undefined,
   async serve(_conn, handshake) {
    const agent = cases[idx++];
    const session = (await handshake()).reply({
@@ -293,6 +295,7 @@ test("in-flight agent.list overtaken by concurrent rebind does not publish pause
  const releaseList = Promise.withResolvers<void>();
 
  const relay = startRelay({
+  admit: () => undefined,
   async serve(_conn, handshake) {
    const snap = { target, pane, name, emptyList };
    const session = (await handshake()).reply({
@@ -420,6 +423,7 @@ test("delayed older hello does not overwrite newer rebind in standalone transpor
  const releaseHello = Promise.withResolvers<void>();
 
  const relay = startRelay({
+  admit: () => undefined,
   async serve(_conn, handshake) {
    const h = await handshake();
    const snap = { target, name };
@@ -466,13 +470,12 @@ test("delayed older hello does not overwrite newer rebind in standalone transpor
 
   target = "term_new";
   name = "Worker New";
-  await transport.call("ping");
-  expect(heard).toEqual([["term_new", "Worker New"]]);
+  const newCall = transport.call("ping");
 
   releaseHello.resolve();
-  await oldCall;
-  // The delayed older hello (term_old) must NOT be delivered after term_new.
-  expect(heard).toEqual([["term_new", "Worker New"]]);
+  await Promise.all([oldCall, newCall]);
+  // Handshakes serialize so old hello applies before new hello; final observation is term_new.
+  expect(heard.at(-1)).toEqual(["term_new", "Worker New"]);
  } finally {
   transport.close();
  }
@@ -543,12 +546,10 @@ test("delayed older hello does not overwrite newer rebind in standalone transpor
 
   target = "term_new";
   name = "Worker New";
-  await desk.guestChatAvailable(view.token);
-  expect((await desk.state()).guest?.access.agentTarget).toBe("term_new");
-  expect((await grants.get(id2))?.agentTarget).toBe("term_new");
+  const newPing = desk.guestChatAvailable(view.token);
 
   releaseDeskHello.resolve();
-  await oldPing;
+  await Promise.all([oldPing, newPing]);
 
   expect((await desk.state()).guest?.access.agentTarget).toBe("term_new");
   expect((await desk.state()).guest?.access.agentName).toBe("Worker New");
@@ -567,6 +568,7 @@ test("active Web Gram immediately publishes rebound agentName with new terminal 
  let name = "alpha-old";
 
  const relay = startRelay({
+  admit: () => undefined,
   async serve(_conn, handshake) {
    const snap = { target, name };
    const session = (await handshake()).reply({
@@ -650,5 +652,318 @@ test("active Web Gram immediately publishes rebound agentName with new terminal 
   expect(msg?.to).toBe("alpha-new");
  } finally {
   await desk.forgetGuestConnection(id);
+ }
+}, CONNECTS_LIMIT_MS);
+
+// Regression test for P1 (handshake-arrival-inversion):
+// Connection A starts first and stalls before the host evaluates its hello, while B connects and
+// finishes with term_old. Host then rebinds to term_new before A's hello is evaluated. The
+// transport MUST apply A's newer host observation (term_new), not discard it due to pre-dial seq.
+test("handshake-arrival-inversion: connection started first does not discard newer host observation", async () => {
+ let target = "term_old";
+ let name = "Worker Old";
+ let connCount = 0;
+ const conn1Accepted = Promise.withResolvers<void>();
+ const releaseConn1 = Promise.withResolvers<void>();
+
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(_conn, handshake) {
+   const n = ++connCount;
+   if (n === 1) {
+    conn1Accepted.resolve();
+    await releaseConn1.promise;
+   }
+   const h = await handshake();
+   const snap = { target, name };
+   const session = h.reply({
+    ok: true,
+    guest_id: "grant-inv",
+    machine_label: "Studio",
+    agent: { name: snap.name, target: snap.target },
+    features: { multi_request: false },
+   });
+   const line = await session.readLine();
+   if (line === null) return;
+   answer(session, JSON.parse(line) as Request, { result: { type: "pong" } });
+  },
+ });
+ relays.push(relay);
+
+ const key = staticKey(await generateIdentity());
+ const access: Access = {
+  guestID: "grant-inv", guestName: "visitor", machineLabel: "Studio", ownerName: "Owner",
+  agentName: "Worker Old", agentTarget: "term_old",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000),
+ };
+ let lastTarget = "term_old";
+ let lastName = "Worker Old";
+ const transport = new GuestTransport(guestLink(access, undefined, undefined, (t, n) => {
+  lastTarget = t;
+  if (n) lastName = n;
+ }), key);
+ try {
+  const callA = transport.call("ping");
+  await conn1Accepted.promise;
+
+  const callB = transport.call("ping");
+  await Promise.race([callB.then(() => undefined, () => undefined), new Promise(r => setTimeout(r, 150))]);
+
+  target = "term_new";
+  name = "Worker New";
+  releaseConn1.resolve();
+
+  await Promise.all([callA, callB]);
+  expect(lastTarget).toBe("term_new");
+  expect(lastName).toBe("Worker New");
+ } finally {
+  transport.close();
+ }
+}, CONNECTS_LIMIT_MS);
+
+// Regression test for P1 (live-rebind-on-reused-session):
+// Single multi_request session opens on term_old; host rebinds live to term_new without closing the
+// session; next agent.list on the reused session returns [{terminal_id: term_new}]. Desk must
+// confirm via a fresh admission instead of publishing availability="paused" and an empty board.
+test("live rebind on reused multi_request session confirms with fresh handshake and never publishes paused", async () => {
+ let target = "term_old";
+ let pane = "pane_old";
+ let name = "Worker Old";
+
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(_conn, handshake) {
+   const h = await handshake();
+   const session = h.reply({
+    ok: true,
+    guest_id: "grant-reuse",
+    machine_label: "Studio",
+    agent: { name, target },
+    features: { gram: false, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Request;
+    if (req.method === "agent.list") {
+     // herdr reloads grant per request on a reused multi_request session.
+     answer(session, req, {
+      result: {
+       type: "agent_list",
+       agents: [{ pane_id: pane, terminal_id: target, name, agent: "claude", guest_running: true }],
+      },
+     });
+    } else {
+     answer(session, req, { result: { type: "ok" } });
+    }
+   }
+  },
+ });
+ relays.push(relay);
+
+ const identities = {
+  record: undefined as { privateKey: Uint8Array; publicKey: Uint8Array } | undefined,
+  async get() { return this.record; },
+  async put(v: { privateKey: Uint8Array; publicKey: Uint8Array }) { this.record = v; },
+ };
+ await identities.put(await generateIdentity());
+ const grants = new MemoryGrantStore();
+ await grants.put({
+  guestID: "grant-reuse", guestName: "visitor", machineLabel: "Studio", ownerName: "Owner",
+  agentName: "Worker Old", agentTarget: "term_old",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000),
+ });
+
+ const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const id = `${relay.hostID}/grant-reuse`;
+ const waitBoard = (pred: (b: BoardUpdate) => boolean, timeoutMs = 4000) => {
+  const got = Promise.withResolvers<BoardUpdate>();
+  const timer = setTimeout(() => { off(); got.reject(new Error("timed out waiting for board")); }, timeoutMs);
+  const off = events.boardChanged.on(b => {
+   if (b?.machineID === `guest:${id}` && pred(b)) { clearTimeout(timer); off(); got.resolve(b); }
+  });
+  return got.promise;
+ };
+
+ try {
+  const first = waitBoard(b => b.board.sections.flatMap(s => s.rows).some(r => r.id === "pane_old"));
+  await desk.connectGuest(id);
+  await first;
+  expect(relay.connects).toBe(1);
+
+  const view = await desk.openAgentView({ machineID: `guest:${id}`, paneID: "pane_old", session: "" }, "tok-reuse");
+
+  let sawPaused = false;
+  let sawEmptyBoard = false;
+  const offState = events.stateChanged.on(s => {
+   if (s.phase === "connected" && s.guest?.availability === "paused") sawPaused = true;
+  });
+  const offBoard = events.boardChanged.on(b => {
+   if (b?.machineID === `guest:${id}` && b.board.sections.flatMap(s => s.rows).length === 0) sawEmptyBoard = true;
+  });
+
+  try {
+   // Rebind live on the host WITHOUT closing the parked multi_request session.
+   target = "term_new";
+   pane = "pane_new";
+   name = "Worker New";
+
+   const converged = waitBoard(b => b.board.sections.flatMap(s => s.rows).some(r => r.id === "pane_new"), 2500);
+   await desk.chatAnswer(view.token, "ask-1", "yes");
+   await converged;
+
+   expect(sawPaused).toBe(false);
+   expect(sawEmptyBoard).toBe(false);
+   expect((await desk.state()).guest?.availability).toBeUndefined();
+   expect((await desk.state()).guest?.access.agentTarget).toBe("term_new");
+   expect((await desk.state()).guest?.access.agentName).toBe("Worker New");
+   expect((await grants.get(id))?.agentTarget).toBe("term_new");
+   expect((await grants.get(id))?.agentName).toBe("Worker New");
+  } finally {
+   offState();
+   offBoard();
+  }
+ } finally {
+  await desk.forgetGuestConnection(id);
+ }
+}, CONNECTS_LIMIT_MS);
+
+// Verifies boundedness of fresh-admission confirmation: when a host genuinely returns a non-empty
+// agent.list that still doesn't match the handshake's target after 1 fresh confirmation, Desk
+// publishes paused and stops (no infinite loop).
+test("genuinely mismatched non-empty agent.list publishes paused after 1 bounded fresh confirmation", async () => {
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(_conn, handshake) {
+   const h = await handshake();
+   const session = h.reply({
+    ok: true,
+    guest_id: "grant-mismatch",
+    machine_label: "Studio",
+    agent: { name: "Worker", target: "term_expected" },
+    features: { gram: false, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Request;
+    if (req.method === "agent.list") {
+     answer(session, req, {
+      result: {
+       type: "agent_list",
+       agents: [{ pane_id: "pane_wrong", terminal_id: "term_wrong", name: "Wrong", agent: "claude", guest_running: true }],
+      },
+     });
+    } else {
+     answer(session, req, { result: { type: "ok" } });
+    }
+   }
+  },
+ });
+ relays.push(relay);
+
+ const identities = {
+  record: undefined as { privateKey: Uint8Array; publicKey: Uint8Array } | undefined,
+  async get() { return this.record; },
+  async put(v: { privateKey: Uint8Array; publicKey: Uint8Array }) { this.record = v; },
+ };
+ await identities.put(await generateIdentity());
+ const grants = new MemoryGrantStore();
+ await grants.put({
+  guestID: "grant-mismatch", guestName: "visitor", machineLabel: "Studio", ownerName: "Owner",
+  agentName: "Worker", agentTarget: "term_expected",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000),
+ });
+
+ const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const id = `${relay.hostID}/grant-mismatch`;
+ try {
+  const pausedBoard = Promise.withResolvers<BoardUpdate>();
+  const off = events.boardChanged.on(b => {
+   if (b?.machineID === `guest:${id}`) { off(); pausedBoard.resolve(b); }
+  });
+  await desk.connectGuest(id);
+  const b = await pausedBoard.promise;
+  expect(b.board.sections.flatMap(s => s.rows)).toHaveLength(0);
+  expect((await desk.state()).guest?.availability).toBe("paused");
+  // Initial connect + exactly 1 bounded fresh-admission confirmation = 2 connects.
+  expect(relay.connects).toBe(2);
+ } finally {
+  await desk.forgetGuestConnection(id);
+ }
+}, CONNECTS_LIMIT_MS);
+
+// Verifies that cancelling a waiter queued on HelloOrder's per-grant gate unblocks immediately
+// without dialing, and cancelling the active handshake holder releases the gate cleanly so a
+// subsequent waiter (even on a second GuestTransport sharing the same HelloOrder) succeeds.
+test("cancelling a handshake waiter or holder releases the per-grant gate cleanly without deadlock", async () => {
+ let connCount = 0;
+ const conn1Stalled = Promise.withResolvers<void>();
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(conn, handshake) {
+   const n = ++connCount;
+   const h = await handshake();
+   if (n === 1) {
+    conn1Stalled.resolve();
+    await conn.closed;
+    return;
+   }
+   const session = h.reply({
+    ok: true,
+    guest_id: "grant-cancel",
+    machine_label: "Studio",
+    agent: { name: "Worker OK", target: "term_after_cancel" },
+    features: { multi_request: false },
+   });
+   const line = await session.readLine();
+   if (line === null) return;
+   answer(session, JSON.parse(line) as Request, { result: { type: "pong" } });
+  },
+ });
+ relays.push(relay);
+
+ const key = staticKey(await generateIdentity());
+ const access: Access = {
+  guestID: "grant-cancel", guestName: "visitor", machineLabel: "Studio", ownerName: "Owner",
+  agentName: "Worker Old", agentTarget: "term_old",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000),
+ };
+ const sharedOrder = new HelloOrder("term_old", "Worker Old");
+ let heardTarget = "";
+ const t1 = new GuestTransport(guestLink(access), key, { helloOrder: sharedOrder });
+ const t2 = new GuestTransport(guestLink(access, undefined, undefined, t => { heardTarget = t; }), key, { helloOrder: sharedOrder });
+ try {
+  // 1. Holder A acquires the shared gate and stalls mid-handshake.
+  const abortA = new AbortController();
+  const callA = t1.call("ping", {}, { signal: abortA.signal }).catch(e => e);
+  await conn1Stalled.promise;
+
+  // 2. Waiter B queues on t2 and is aborted while waiting -> fails promptly without dialing.
+  const abortB = new AbortController();
+  const callB = t2.call("ping", {}, { signal: abortB.signal }).catch(e => e);
+  await new Promise(r => setTimeout(r, 20));
+  abortB.abort(new Error("waiter cancelled"));
+  const errB = await callB;
+  expect(errB).toBeInstanceOf(Error);
+  expect(relay.connects).toBe(1);
+
+  // 3. Waiter C queues on t2; aborting holder A releases the gate so C succeeds.
+  const callC = t2.call("ping");
+  await new Promise(r => setTimeout(r, 20));
+  abortA.abort(new Error("holder cancelled"));
+
+  const errA = await callA;
+  expect(errA).toBeInstanceOf(Error);
+  expect(await callC).toEqual({ type: "pong" });
+  expect(heardTarget).toBe("term_after_cancel");
+  expect(relay.connects).toBe(2);
+ } finally {
+  t1.close();
+  t2.close();
  }
 }, CONNECTS_LIMIT_MS);
