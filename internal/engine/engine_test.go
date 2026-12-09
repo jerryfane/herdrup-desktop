@@ -748,13 +748,6 @@ func TestAgentTranscriptPassthroughAndValidation(t *testing.T) {
 		if decoded["future_extra"] != true {
 			t.Fatalf("raw passthrough dropped unknown field: %s", string(page.Raw))
 		}
-		marshaled, err := json.Marshal(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(marshaled) != string(page.Raw) {
-			t.Fatalf("MarshalJSON() = %s, want %s", string(marshaled), string(page.Raw))
-		}
 	})
 
 	t.Run("rejects wrong result tag", func(t *testing.T) {

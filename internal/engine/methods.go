@@ -97,14 +97,6 @@ type TranscriptPage struct {
 	SessionID string
 }
 
-// MarshalJSON writes the validated raw agent.transcript payload unchanged.
-func (p TranscriptPage) MarshalJSON() ([]byte, error) {
-	if len(p.Raw) == 0 {
-		return []byte("null"), nil
-	}
-	return p.Raw, nil
-}
-
 // AgentTranscript is agent.transcript (capability agent_transcript), returning
 // the validated raw JSON payload and its session_id without decoding entries.
 func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscriptParams) (TranscriptPage, error) {

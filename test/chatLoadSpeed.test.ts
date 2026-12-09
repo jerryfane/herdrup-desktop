@@ -6,7 +6,15 @@ import type { AgentTarget, BoardUpdate } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, chatPollDelay } from "../src/chatPoll";
-import { CHAT_MEMORY_AGENTS, forgetChats, recallChat, rememberChat } from "../src/chatMemory";
+import {
+ CHAT_MEMORY_AGENTS,
+ ChatMemory,
+ beginChatWrite,
+ commitChatWrite,
+ forgetChats,
+ recallChat,
+ resetAccountChatTransition,
+} from "../src/chatMemory";
 import { machineWrites } from "../src/pairing";
 import type { TranscriptPage } from "../src/interactionModel";
 
@@ -157,6 +165,7 @@ afterAll(() => {
 beforeEach(() => {
  page.closeInteraction();
  forgetChats();
+ resetAccountChatTransition();
  calls = [];
  stored.clear();
  scheduledTimers = [];
@@ -250,18 +259,20 @@ test("RED/GREEN #3: renderPlan reuses existing DOM node when plan items and sess
  expect(cardAfter.inserted).toBe(insertedBefore);
 });
 
-test("RED/GREEN #4: chat cache remembers 64 agents and persists across restart", async () => {
+test("RED/GREEN #4: chat cache remembers 64 agents in RAM without persisting private transcripts to localStorage", () => {
  expect(CHAT_MEMORY_AGENTS).toBeGreaterThanOrEqual(64);
  const samplePage = (after: string): TranscriptPage => ({ after, session_id: "s", entries: [] });
- for (let i = 0; i < 20; i++) {
-  rememberChat(`agent-${i}`, { page: samplePage(`c${i}`), entries: [{ kind: "user", id: `u${i}`, ts_ms: i, text: "hi" }], oldestCursor: undefined });
+ for (let i = 0; i < CHAT_MEMORY_AGENTS; i++) {
+  const t = { machineID: "m1", session: "", paneID: `agent-${i}` };
+  commitChatWrite(beginChatWrite("owner", t), { page: samplePage(`c${i}`), entries: [{ kind: "user", id: `u${i}`, ts_ms: i, text: "hi" }], oldestCursor: undefined });
  }
- expect(recallChat("agent-0")?.page.after).toBe("c0");
+ expect(recallChat("owner", { machineID: "m1", session: "", paneID: "agent-0" })?.page.after).toBe("c0");
+ expect(recallChat("owner", { machineID: "m1", session: "", paneID: "agent-63" })?.page.after).toBe("c63");
 
- // Simulate cold restart by importing a fresh chatMemory module against the same localStorage.
- const fresh = await import(`../src/chatMemory.ts?fresh=${Date.now()}`) as typeof import("../src/chatMemory");
- expect(fresh.recallChat("agent-0")?.page.after).toBe("c0");
- expect(fresh.recallChat("agent-19")?.page.after).toBe("c19");
+ // Private transcripts are RAM-only: nothing is written to localStorage and a fresh instance starts empty.
+ expect([...stored.keys()].some(k => k.startsWith("herdrup.chatCache.") || k.startsWith("herdrup.chatMemory."))).toBe(false);
+ const fresh = new ChatMemory();
+ expect(fresh.recall("owner", { machineID: "m1", session: "", paneID: "agent-0" })).toBeUndefined();
 });
 
 test("idle owner with active CI check or pending review polls at 7.5s, then drops to 30s when finished", async () => {
@@ -414,14 +425,13 @@ test("renderPlan rebuilds cleanly when plan items change and preserves expanded 
 });
 
 test("opening a cached agent paints immediately without waiting for Desk.ChatTranscript and refreshes incrementally", async () => {
- rememberChat(
-  JSON.stringify(target),
+ commitChatWrite(
+  beginChatWrite("owner", target),
   {
    page: { after: "cached-after", session_id: "s-cached", entries: [] },
    entries: [{ kind: "reply", id: "r-cached", ts_ms: 100, text: "Instant cached reply" }],
    oldestCursor: "b0",
   },
-  "owner",
  );
  let seenAfter: unknown = null;
  let releaseNetwork!: (v: string) => void;
@@ -443,7 +453,7 @@ test("opening a cached agent paints immediately without waiting for Desk.ChatTra
  expect(doc.body.text()).toContain("Fresh follow-up");
 });
 
-test("P1 #2: sign-out / forgetChats while Detail stays alive behind Settings prevents in-flight and subsequent polls from restoring history to localStorage", async () => {
+test("P1 #2: sign-out / forgetChats while Detail stays alive behind Settings prevents in-flight and subsequent polls from restoring cached history", async () => {
  let pollCount = 0;
  let releaseSecond!: (v: string) => void;
  setupOwnerAnswers(() => {
@@ -460,7 +470,8 @@ test("P1 #2: sign-out / forgetChats while Detail stays alive behind Settings pre
  await page.selectInteraction(target);
  await settle();
  expect(pollCount).toBe(1);
- expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT"))).toBe(true);
+ expect(recallChat("owner", target)?.entries[0]?.text).toBe("PRIVATE_BEFORE_SIGNOUT");
+ expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT"))).toBe(false);
 
  // Start poll #2 (in-flight) while Detail is hidden behind Settings.
  const pollTimer = scheduledTimers.at(-1)!;
@@ -470,35 +481,37 @@ test("P1 #2: sign-out / forgetChats while Detail stays alive behind Settings pre
  expect(pollCount).toBe(2);
 
  page.showInteraction(false);
- // Sign-out clears chats (as herdrupAccount.ts does) while Detail remains mounted behind Settings.
+ // Sign-out clears chats while Detail remains mounted behind Settings.
  forgetChats();
- expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT"))).toBe(false);
+ expect(recallChat("owner", target)).toBeUndefined();
 
- // The in-flight poll lands AFTER sign-out: it must NOT write private transcript back to localStorage or cache.
+ // The in-flight poll lands AFTER sign-out: it must NOT write private transcript back to RAM or localStorage.
  releaseSecond(makePage({ after: "a2", entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "IN_FLIGHT_AFTER_SIGNOUT" }] }));
  await settle();
  expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT") || v.includes("IN_FLIGHT_AFTER_SIGNOUT"))).toBe(false);
- expect(recallChat(JSON.stringify(target), "owner")).toBeUndefined();
+ expect(recallChat("owner", target)).toBeUndefined();
 
  // Even a subsequent poll on that retained pre-sign-out view must NOT restore private history.
  page.showInteraction(true);
  await settle();
  expect(pollCount).toBe(3);
  expect([...stored.values()].some(v => v.includes("PRIVATE_BEFORE_SIGNOUT") || v.includes("SUBSEQUENT_POLL_TEXT"))).toBe(false);
- expect(recallChat(JSON.stringify(target), "owner")).toBeUndefined();
+ expect(recallChat("owner", target)).toBeUndefined();
 
- // Opening a fresh Detail view after sign-out captures the new epoch and caches normally again.
+ // Opening a fresh Detail view after sign-out captures a fresh write token and caches in RAM normally again.
  page.closeInteraction();
  await page.selectInteraction(target);
  await settle();
- expect(recallChat(JSON.stringify(target), "owner")?.entries[0]?.text).toBe("SUBSEQUENT_POLL_TEXT");
+ expect(recallChat("owner", target)?.entries[0]?.text).toBe("SUBSEQUENT_POLL_TEXT");
+ expect([...stored.values()].some(v => v.includes("SUBSEQUENT_POLL_TEXT"))).toBe(false);
 });
 
-test("P1 #3a: removing an inactive saved machine purges its cached transcript without disconnecting the active machine", async () => {
+test("P1 #3a: removing an inactive saved machine purges its cached transcript and legacy storage without disconnecting the active machine", async () => {
  const activeTarget = { machineID: "user@active:22", session: "", paneID: "p1" };
  const inactiveTarget = { machineID: "user@inactive:22", session: "", paneID: "p2" };
- rememberChat(JSON.stringify(activeTarget), { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "ACTIVE_SECRET" }], oldestCursor: undefined }, "owner");
- rememberChat(JSON.stringify(inactiveTarget), { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "INACTIVE_SECRET" }], oldestCursor: undefined }, "owner");
+ stored.set("herdrup.chatCache.v1:owner:item:legacy", JSON.stringify({ entries: [{ text: "LEGACY_INACTIVE_DISK" }] }));
+ commitChatWrite(beginChatWrite("owner", activeTarget), { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "ACTIVE_SECRET" }], oldestCursor: undefined });
+ commitChatWrite(beginChatWrite("owner", inactiveTarget), { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "INACTIVE_SECRET" }], oldestCursor: undefined });
 
  const writes = machineWrites(() => {}, {
   editMachine: async () => {},
@@ -508,9 +521,9 @@ test("P1 #3a: removing an inactive saved machine purges its cached transcript wi
  });
  await writes.remove("user@inactive:22");
 
- expect(recallChat(JSON.stringify(inactiveTarget), "owner")).toBeUndefined();
- expect([...stored.values()].some(v => v.includes("INACTIVE_SECRET"))).toBe(false);
- expect(recallChat(JSON.stringify(activeTarget), "owner")?.entries[0]?.text).toBe("ACTIVE_SECRET");
+ expect(recallChat("owner", inactiveTarget)).toBeUndefined();
+ expect([...stored.values()].some(v => v.includes("INACTIVE_SECRET") || v.includes("LEGACY_INACTIVE_DISK"))).toBe(false);
+ expect(recallChat("owner", activeTarget)?.entries[0]?.text).toBe("ACTIVE_SECRET");
 });
 
 test("P1 #4: board wakeup while a topic covers the Inbox refreshes the Inbox immediately upon returning to Inbox", async () => {

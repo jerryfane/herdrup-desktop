@@ -33,7 +33,7 @@ import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
 import { grantKey } from "../grantKey";
-import { forgetChatConnection } from "../chatMemory";
+import { removeChatMachine } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
@@ -491,7 +491,7 @@ export function createGuestDesk(env: DeskEnv) {
  // removal or if storage refuses writes.
  const shares = env.shares;
  shares?.onMasked((acct, ids) => {
-  for (const id of ids) forgetChatConnection("guest:" + id, "guest");
+  for (const id of ids) removeChatMachine("guest", "guest:" + id);
   if (active?.id.startsWith("guest:") && active.access.accountBound === true && active.access.account === acct && ids.includes(active.id.slice("guest:".length))) {
    disconnect();
    publishIdle();
@@ -510,7 +510,7 @@ export function createGuestDesk(env: DeskEnv) {
        if (active?.id === "guest:" + id) { disconnect(); publishIdle(); }
        grantCoords.delete(id);
        await env.grants.remove(id);
-       forgetChatConnection("guest:" + id, "guest");
+       removeChatMachine("guest", "guest:" + id);
       }
      });
     } catch (error) { failed ??= { error }; }
@@ -936,7 +936,7 @@ export function createGuestDesk(env: DeskEnv) {
    await env.grants.put(access);
    const afterSave = await checkState();
    if (afterSave !== "listed") {
-    if (afterSave === "absent") { await env.grants.remove(id); forgetChatConnection("guest:" + id, "guest"); }
+    if (afterSave === "absent") { await env.grants.remove(id); removeChatMachine("guest", "guest:" + id); }
     throw new Error(afterSave === "unverified" ? "Your account shares are refreshing. Try again." : "This share was removed.");
    }
    env.owner.set(access.ownerName);
@@ -1006,7 +1006,7 @@ export function createGuestDesk(env: DeskEnv) {
      disconnect();
      publishIdle();
     }
-    forgetChatConnection("guest:" + id, "guest");
+    removeChatMachine("guest", "guest:" + id);
     if (grant === undefined) return;
     env.owner.set(grant.ownerName);
     grantCoords.delete(id);

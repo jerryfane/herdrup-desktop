@@ -6,7 +6,7 @@ import { GuestError, HerdrAPIError, hostOffline, rateLimited, relayRefused, revo
 import { createGuestDesk, fingerprint, goTime, guestAvailability, guestList, paneStreamFrame, pageAccess, promptReceipt, PROMPT_WAIT, rateLimitedMessage, sharedListing } from "../src/web/desk";
 import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
 import { MemoryIdentityStore } from "../src/webguest/identity";
-import { forgetChats, recallChat, rememberChat } from "../src/chatMemory";
+import { beginChatWrite, commitChatWrite, forgetChats, recallChat } from "../src/chatMemory";
 import { inviteText, start, takeFragment, welcome } from "../src/web/start";
 import type { Access } from "../src/mygo";
 
@@ -130,7 +130,7 @@ test("the grant reads as Go's JSON Access; the device key's fingerprint is ident
  expect(fingerprint(new Uint8Array(32))).toBe("SHA256:6668·7aad·f862·bd77");
 });
 
-test("P1 #3b: forgetting an inactive guest share purges its cached transcript from sessionStorage", async () => {
+test("P1 #3b: forgetting an inactive guest share purges its cached transcript and sweeps legacy sessionStorage", async () => {
  const sessionData = new Map<string, string>();
  const savedSession = Reflect.get(globalThis, "sessionStorage");
  Reflect.set(globalThis, "sessionStorage", {
@@ -149,17 +149,18 @@ test("P1 #3b: forgetting an inactive guest share purges its cached transcript fr
   await grants.put(grantB);
   const desk = createGuestDesk({ identities: new MemoryIdentityStore(), grants, owner: new MemoryOwnerHint() });
 
-  const targetA = JSON.stringify({ machineID: "guest:H1/G1", session: "", paneID: "p1" });
-  const targetB = JSON.stringify({ machineID: "guest:H2/G2", session: "", paneID: "p2" });
-  rememberChat(targetA, { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "KEEP_SHARE_A" }], oldestCursor: undefined }, "guest");
-  rememberChat(targetB, { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "PURGE_SHARE_B" }], oldestCursor: undefined }, "guest");
+  const targetA = { machineID: "guest:H1/G1", session: "", paneID: "p1" };
+  const targetB = { machineID: "guest:H2/G2", session: "", paneID: "p2" };
+  sessionData.set("herdrup.chatCache.v1:guest:item:legacy", JSON.stringify({ entries: [{ text: "LEGACY_GUEST_SECRET" }] }));
+  commitChatWrite(beginChatWrite("guest", targetA), { page: { after: "a1", session_id: "s1", entries: [] }, entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "KEEP_SHARE_A" }], oldestCursor: undefined });
+  commitChatWrite(beginChatWrite("guest", targetB), { page: { after: "a2", session_id: "s2", entries: [] }, entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "PURGE_SHARE_B" }], oldestCursor: undefined });
 
   // Forget inactive share H2/G2 (active is null, so publishIdle does NOT run).
   await desk.forgetGuestConnection("H2/G2");
 
-  expect(recallChat(targetB, "guest")).toBeUndefined();
-  expect([...sessionData.values()].some(v => v.includes("PURGE_SHARE_B"))).toBe(false);
-  expect(recallChat(targetA, "guest")?.entries[0]?.text).toBe("KEEP_SHARE_A");
+  expect(recallChat("guest", targetB)).toBeUndefined();
+  expect([...sessionData.values()].some(v => v.includes("PURGE_SHARE_B") || v.includes("LEGACY_GUEST_SECRET"))).toBe(false);
+  expect(recallChat("guest", targetA)?.entries[0]?.text).toBe("KEEP_SHARE_A");
  } finally {
   forgetChats();
   Reflect.set(globalThis, "sessionStorage", savedSession);

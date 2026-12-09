@@ -6,7 +6,7 @@ import { RELAY_RECONNECTING } from "./chatPoll";
 import { ACCOUNT_TITLE } from "./herdrupAccount";
 import { guestRowLine, rowStatus } from "./rowStatus";
 import { grantKey } from "./grantKey";
-import { forgetChatConnection } from "./chatMemory";
+import { removeChatMachine } from "./chatMemory";
 import { errorText } from "./errors";
 import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
@@ -120,7 +120,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const error = node("p", "guest-error"); error.setAttribute("role", "alert"); error.hidden = true;
   const confirm = footerButton(label, "primary", () => {
    confirm.disabled = true;
-   void Desk.forgetGuestConnection(id).then(() => { forgetChatConnection(`guest:${id}`, "guest"); dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
+   void Desk.forgetGuestConnection(id).then(() => { removeChatMachine("guest", `guest:${id}`); dialog.close(); callbacks.hosts(); }).catch(failure => { error.textContent = String(failure); error.hidden = false; confirm.disabled = false; });
   });
   const cancel = footerButton("Cancel", "secondary", () => dialog.close());
   shell.footer.append(cancel, confirm);

@@ -1,8 +1,8 @@
 import type { Entry, TranscriptPage } from "./interactionModel";
 
-/** Each agent's chat as last read, cached in memory and persisted per scope (owner / web-owner /
- *  guest) under strict byte and entry LRU budgets. Opening an agent again draws it immediately
- *  (0 ms network wait) and then refreshes incrementally in the background. */
+/** Each agent's chat as last read, kept strictly in RAM as a per-scope (owner / web-owner / guest)
+ *  LRU cache. Opening an agent again draws it immediately (0 ms network wait) and then refreshes
+ *  incrementally in the background, without ever persisting private transcripts to Web Storage. */
 
 /** Agents remembered per scope; the least recently opened goes first. */
 export const CHAT_MEMORY_AGENTS = 64;
@@ -10,584 +10,415 @@ export const CHAT_MEMORY_AGENTS = 64;
 export const CHAT_MEMORY_MAX_ENTRIES = 2_000;
 /** Total in-memory entries retained across all remembered agents in one scope. */
 export const CHAT_MEMORY_MAX_TOTAL_ENTRIES = 16_000;
-/** Maximum newest entries persisted per agent to keep localStorage fast and compact. */
-export const CHAT_PERSIST_MAX_ENTRIES = 80;
-/** Maximum serialized UTF-8 bytes persisted for a single agent. */
-export const CHAT_PERSIST_MAX_AGENT_BYTES = 64 * 1024;
-/** Maximum total serialized UTF-8 bytes persisted across all agents in one scope. */
-export const CHAT_PERSIST_MAX_TOTAL_BYTES = 1_024 * 1024;
+/** Distinct roster-prune entries retained per scope before bumping scopeEpoch to fail closed. */
+export const CHAT_MEMORY_MAX_PRUNE_LOG = 64;
+
+/** Legacy Web Storage key prefixes written by older builds (#1050) that must be purged on startup,
+ *  sign-out, and connection removal so no orphaned transcripts remain on disk. */
+export const LEGACY_CHAT_STORAGE_PREFIXES = ["herdrup.chatCache.", "herdrup.chatMemory."] as const;
 
 export type ChatMemoryScope = "owner" | "web-owner" | "guest";
+
+/** Typed cache target matching `AgentTarget` so key serialization stays internal to `ChatMemory`. */
+export interface ChatCacheTarget {
+ readonly machineID: string;
+ readonly session: string;
+ readonly paneID: string;
+}
 
 export interface RememberedChat {
  page: TranscriptPage;
  entries: Entry[];
  oldestCursor: string | undefined;
- /** True when older entries were trimmed to fit persistence budgets; triggers a clean newest-page
-  *  background refresh after painting the cached tail immediately. */
- trimmed?: boolean;
 }
 
-export interface ChatCacheEpoch {
- readonly scope: number;
- readonly connection: number;
+/** Fail-closed write token captured before a transcript read starts; commits only if neither the
+ *  scope, the target's machine, nor any subsequent roster prune invalidated the target. */
+export interface ChatWriteToken {
+ readonly scope: ChatMemoryScope;
+ readonly target: ChatCacheTarget;
+ readonly scopeEpoch: number;
+ readonly machineEpoch: number;
+ readonly pruneSeq: number;
 }
 
-export type ChatCacheEpochSnapshot = Record<ChatMemoryScope, ChatCacheEpoch>;
+export type ChatWriteTokenSnapshot = Record<ChatMemoryScope, ChatWriteToken>;
 
-export interface ChatStorage {
+/** Minimal delete-only view of Web Storage used solely to sweep legacy persisted keys. */
+export interface LegacyChatStorage {
  readonly length?: number;
  key?(index: number): string | null;
- getItem(key: string): string | null;
- setItem(key: string, value: string): void;
  removeItem(key: string): void;
 }
 
 export interface ChatMemoryOptions {
- storage?: (scope: ChatMemoryScope) => ChatStorage | null;
  maxAgents?: number;
  maxEntries?: number;
  maxTotalEntries?: number;
- persistMaxEntries?: number;
- persistMaxAgentBytes?: number;
- persistMaxTotalBytes?: number;
- prefix?: string;
+ maxPruneLog?: number;
+ legacyStorages?: () => readonly (LegacyChatStorage | null | undefined)[];
 }
 
-interface IndexEntry {
- key: string;
- id: string;
- bytes: number;
+interface CachedEntry {
+ readonly target: ChatCacheTarget;
+ readonly chat: RememberedChat;
 }
 
-const DEFAULT_PREFIX = "herdrup.chatCache.v1";
+interface PruneRecord {
+ readonly seq: number;
+ readonly keep: ReadonlySet<string>;
+}
+
+interface ScopeState {
+ readonly entries: Map<string, CachedEntry>;
+ scopeEpoch: number;
+ readonly machineEpochs: Map<string, number>;
+ pruneSeq: number;
+ pruneLog: PruneRecord[];
+}
+
 const KNOWN_SCOPES: readonly ChatMemoryScope[] = ["owner", "web-owner", "guest"];
-const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
-function utf8Bytes(text: string): number {
- return utf8Encoder ? utf8Encoder.encode(text).byteLength : text.length * 2;
+function targetKey(target: ChatCacheTarget): string {
+ return JSON.stringify([target.machineID, target.session, target.paneID]);
 }
 
-function machineIDOfChatKey(key: string): string | null {
- try {
-  const parsed = JSON.parse(key);
-  if (parsed && typeof parsed === "object" && typeof (parsed as { machineID?: unknown }).machineID === "string") {
-   return (parsed as { machineID: string }).machineID;
-  }
- } catch {
-  /* non-JSON custom key */
+function sameTarget(a: ChatCacheTarget, b: ChatCacheTarget): boolean {
+ return a.machineID === b.machineID && a.session === b.session && a.paneID === b.paneID;
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+ if (a.size !== b.size) return false;
+ for (const value of a) {
+  if (!b.has(value)) return false;
  }
- return null;
+ return true;
 }
 
-function safeStorage(kind: "localStorage" | "sessionStorage"): ChatStorage | null {
+function safeLegacyStorage(kind: "localStorage" | "sessionStorage"): LegacyChatStorage | null {
  try {
-  const s = (globalThis as Record<string, unknown>)[kind] as ChatStorage | undefined;
-  if (!s || typeof s.getItem !== "function" || typeof s.setItem !== "function" || typeof s.removeItem !== "function") return null;
+  const s = (globalThis as Record<string, unknown>)[kind] as LegacyChatStorage | undefined;
+  if (!s || typeof s.removeItem !== "function") return null;
   return s;
  } catch {
   return null;
  }
 }
 
-function defaultStorageFor(scope: ChatMemoryScope): ChatStorage | null {
- // Guest shares stay strictly in sessionStorage so they never share localStorage with owner chats.
- return scope === "guest" ? safeStorage("sessionStorage") : safeStorage("localStorage");
+function defaultLegacyStorages(): readonly (LegacyChatStorage | null)[] {
+ return [safeLegacyStorage("localStorage"), safeLegacyStorage("sessionStorage")];
 }
 
-function isValidRememberedChat(value: unknown): value is RememberedChat {
- if (!value || typeof value !== "object") return false;
- const v = value as Record<string, unknown>;
- if (!v.page || typeof v.page !== "object") return false;
- const p = v.page as Record<string, unknown>;
- if (typeof p.after !== "string" || typeof p.session_id !== "string") return false;
- if (!Array.isArray(v.entries)) return false;
- if (v.oldestCursor !== undefined && typeof v.oldestCursor !== "string") return false;
- if (v.trimmed !== undefined && typeof v.trimmed !== "boolean") return false;
- return true;
-}
-
-/** Scoped LRU cache for agent transcripts with optional synchronous Web Storage persistence. */
-export class ChatMemory {
- private readonly storageFor: (scope: ChatMemoryScope) => ChatStorage | null;
- private readonly maxAgents: number;
- private readonly maxEntries: number;
- private readonly maxTotalEntries: number;
- private readonly persistMaxEntries: number;
- private readonly persistMaxAgentBytes: number;
- private readonly persistMaxTotalBytes: number;
- private readonly prefix: string;
- private readonly scopes = new Map<ChatMemoryScope, Map<string, RememberedChat>>();
- private readonly lastPersisted = new Map<ChatMemoryScope, Map<string, string>>();
- private readonly scopeEpochs = new Map<ChatMemoryScope, number>();
- private readonly connectionEpochs = new Map<string, number>();
- private idSeq = 0;
-
- constructor(options: ChatMemoryOptions = {}) {
-  this.storageFor = options.storage ?? defaultStorageFor;
-  this.maxAgents = options.maxAgents ?? CHAT_MEMORY_AGENTS;
-  this.maxEntries = options.maxEntries ?? CHAT_MEMORY_MAX_ENTRIES;
-  this.maxTotalEntries = options.maxTotalEntries ?? CHAT_MEMORY_MAX_TOTAL_ENTRIES;
-  this.persistMaxEntries = options.persistMaxEntries ?? CHAT_PERSIST_MAX_ENTRIES;
-  this.persistMaxAgentBytes = options.persistMaxAgentBytes ?? CHAT_PERSIST_MAX_AGENT_BYTES;
-  this.persistMaxTotalBytes = options.persistMaxTotalBytes ?? CHAT_PERSIST_MAX_TOTAL_BYTES;
-  this.prefix = options.prefix ?? DEFAULT_PREFIX;
- }
-
- private scopePrefix(scope: ChatMemoryScope): string { return `${this.prefix}:${scope}:`; }
- private indexKey(scope: ChatMemoryScope): string { return `${this.prefix}:${scope}:index`; }
- private itemKey(scope: ChatMemoryScope, id: string): string { return `${this.prefix}:${scope}:item:${id}`; }
-
- private scopeEpoch(scope: ChatMemoryScope): number { return this.scopeEpochs.get(scope) ?? 0; }
- private bumpScopeEpoch(scope: ChatMemoryScope) { this.scopeEpochs.set(scope, this.scopeEpoch(scope) + 1); }
-
- private connectionEpochKey(scope: ChatMemoryScope, machineID: string): string { return `${scope}\0${machineID}`; }
- private connectionEpoch(scope: ChatMemoryScope, machineID: string): number {
-  return this.connectionEpochs.get(this.connectionEpochKey(scope, machineID)) ?? 0;
- }
- private bumpConnectionEpoch(scope: ChatMemoryScope, machineID: string) {
-  const k = this.connectionEpochKey(scope, machineID);
-  this.connectionEpochs.set(k, (this.connectionEpochs.get(k) ?? 0) + 1);
- }
-
- /** Monotonic epoch pair for `(scope, machineID)`: any `forget()` or targeted connection purge
-  *  bumps the relevant counter so in-flight or retained pre-sign-out polls cannot write back. */
- epoch(scope: ChatMemoryScope, machineID = ""): ChatCacheEpoch {
-  return {
-   scope: this.scopeEpoch(scope),
-   connection: machineID ? this.connectionEpoch(scope, machineID) : 0,
-  };
- }
-
- /** Captures the current epoch for every scope (and `machineID` if provided) when a view opens. */
- snapshotEpochs(machineID = ""): ChatCacheEpochSnapshot {
-  return {
-   owner: this.epoch("owner", machineID),
-   "web-owner": this.epoch("web-owner", machineID),
-   guest: this.epoch("guest", machineID),
-  };
- }
-
- private ramMap(scope: ChatMemoryScope): Map<string, RememberedChat> {
-  let map = this.scopes.get(scope);
-  if (!map) { map = new Map(); this.scopes.set(scope, map); }
-  return map;
- }
-
- private persistedMap(scope: ChatMemoryScope): Map<string, string> {
-  let map = this.lastPersisted.get(scope);
-  if (!map) { map = new Map(); this.lastPersisted.set(scope, map); }
-  return map;
- }
-
- private readIndex(storage: ChatStorage, scope: ChatMemoryScope): IndexEntry[] {
-  try {
-   const raw = storage.getItem(this.indexKey(scope));
-   if (!raw) return [];
-   const parsed = JSON.parse(raw);
-   if (!Array.isArray(parsed)) return [];
-   return parsed.filter((e): e is IndexEntry =>
-    !!e && typeof e === "object"
-    && typeof (e as IndexEntry).key === "string"
-    && typeof (e as IndexEntry).id === "string"
-    && typeof (e as IndexEntry).bytes === "number"
-    && Number.isFinite((e as IndexEntry).bytes)
-    && (e as IndexEntry).bytes >= 0,
-   );
-  } catch {
-   return [];
-  }
- }
-
- private writeIndex(storage: ChatStorage, scope: ChatMemoryScope, index: IndexEntry[]): boolean {
-  try {
-   if (!index.length) {
-    storage.removeItem(this.indexKey(scope));
-    return true;
-   }
-   storage.setItem(this.indexKey(scope), JSON.stringify(index));
-   return true;
-  } catch {
-   return false;
-  }
- }
-
- private sweepPrefix(storage: ChatStorage, prefix: string) {
-  if (typeof storage.length !== "number" || typeof storage.key !== "function") return;
+/** Removes any legacy `#1050` chat-cache keys (`herdrup.chatCache.*` / `herdrup.chatMemory.*`)
+ *  from Web Storage without reading or writing transcript payloads or touching unrelated keys. */
+export function purgeLegacyChatStorage(storages: readonly (LegacyChatStorage | null | undefined)[] = defaultLegacyStorages()) {
+ const seen = new Set<LegacyChatStorage>();
+ for (const storage of storages) {
+  if (!storage || seen.has(storage)) continue;
+  seen.add(storage);
+  if (typeof storage.length !== "number" || typeof storage.key !== "function") continue;
   try {
    for (let i = storage.length - 1; i >= 0; i--) {
-    const k = storage.key(i);
-    if (k !== null && k.startsWith(prefix)) {
-     try { storage.removeItem(k); } catch { /* ignore */ }
+    const key = storage.key(i);
+    if (key !== null && LEGACY_CHAT_STORAGE_PREFIXES.some(prefix => key.startsWith(prefix))) {
+     try { storage.removeItem(key); } catch { /* ignore */ }
     }
    }
   } catch {
    /* ignore */
   }
  }
+}
 
- private allocateId(index: readonly IndexEntry[]): string {
-  const used = new Set(index.map(e => e.id));
-  for (;;) {
-   const candidate = `${Date.now().toString(36)}_${(++this.idSeq).toString(36)}`;
-   if (!used.has(candidate)) return candidate;
-  }
+/** Scoped RAM-only LRU cache for agent transcripts with fail-closed write-token fencing. */
+export class ChatMemory {
+ private readonly maxAgents: number;
+ private readonly maxEntries: number;
+ private readonly maxTotalEntries: number;
+ private readonly maxPruneLog: number;
+ private readonly legacyStorages: () => readonly (LegacyChatStorage | null | undefined)[];
+ private readonly scopes = new Map<ChatMemoryScope, ScopeState>();
+
+ constructor(options: ChatMemoryOptions = {}) {
+  this.maxAgents = options.maxAgents ?? CHAT_MEMORY_AGENTS;
+  this.maxEntries = options.maxEntries ?? CHAT_MEMORY_MAX_ENTRIES;
+  this.maxTotalEntries = options.maxTotalEntries ?? CHAT_MEMORY_MAX_TOTAL_ENTRIES;
+  this.maxPruneLog = options.maxPruneLog ?? CHAT_MEMORY_MAX_PRUNE_LOG;
+  this.legacyStorages = options.legacyStorages ?? defaultLegacyStorages;
+  this.purgeLegacyStorage();
  }
 
- private enforceRamBudgets(map: Map<string, RememberedChat>) {
+ private stateOf(scope: ChatMemoryScope): ScopeState {
+  let state = this.scopes.get(scope);
+  if (!state) {
+   state = {
+    entries: new Map(),
+    scopeEpoch: 0,
+    machineEpochs: new Map(),
+    pruneSeq: 0,
+    pruneLog: [],
+   };
+   this.scopes.set(scope, state);
+  }
+  return state;
+ }
+
+ private enforceRamBudgets(map: Map<string, CachedEntry>) {
   while (map.size > this.maxAgents) {
    const oldest = map.keys().next().value;
    if (oldest === undefined) break;
    map.delete(oldest);
   }
   let total = 0;
-  for (const chat of map.values()) total += chat.entries.length;
+  for (const { chat } of map.values()) total += chat.entries.length;
   while (total > this.maxTotalEntries && map.size > 1) {
    const oldest = map.keys().next().value;
    if (oldest === undefined) break;
    const removed = map.get(oldest);
    map.delete(oldest);
-   if (removed) total -= removed.entries.length;
+   if (removed) total -= removed.chat.entries.length;
   }
  }
 
- /** Serializes a compact tail snapshot that fits within persistMaxEntries and persistMaxAgentBytes. */
- private serializeForStorage(chat: RememberedChat): { raw: string; bytes: number } | null {
-  const slimPage: TranscriptPage = { ...chat.page, entries: [] };
-  let trimmed = !!chat.trimmed;
-  let entries = chat.entries;
-  if (entries.length > this.persistMaxEntries) {
-   entries = entries.slice(-this.persistMaxEntries);
-   trimmed = true;
-  }
-  const encode = (slice: Entry[], isTrimmed: boolean) => {
-   const payload: RememberedChat = {
-    page: slimPage,
-    entries: slice,
-    oldestCursor: isTrimmed ? undefined : chat.oldestCursor,
-    ...(isTrimmed ? { trimmed: true } : {}),
-   };
-   const raw = JSON.stringify(payload);
-   return { raw, bytes: utf8Bytes(raw) };
+ /** Sweeps any leftover legacy Web Storage keys without touching unrelated storage keys. */
+ purgeLegacyStorage() {
+  purgeLegacyChatStorage(this.legacyStorages());
+ }
+
+ /** Captures a fail-closed write token for `(scope, target)` before a view reads transcripts. */
+ beginWrite(scope: ChatMemoryScope, target: ChatCacheTarget): ChatWriteToken {
+  const state = this.stateOf(scope);
+  const frozenTarget: ChatCacheTarget = {
+   machineID: target.machineID,
+   session: target.session,
+   paneID: target.paneID,
   };
-  let encoded = encode(entries, trimmed);
-  if (encoded.bytes <= this.persistMaxAgentBytes) return encoded;
-
-  // Binary search for the largest tail suffix of entries that fits within persistMaxAgentBytes.
-  const emptyEncoded = encode([], true);
-  if (emptyEncoded.bytes > this.persistMaxAgentBytes) return null;
-  let lo = 0, hi = entries.length - 1;
-  let best = emptyEncoded;
-  while (lo <= hi) {
-   const mid = (lo + hi) >> 1;
-   const candidate = encode(entries.slice(entries.length - mid), true);
-   if (candidate.bytes <= this.persistMaxAgentBytes) {
-    best = candidate;
-    lo = mid + 1;
-   } else {
-    hi = mid - 1;
-   }
-  }
-  return best;
+  return {
+   scope,
+   target: frozenTarget,
+   scopeEpoch: state.scopeEpoch,
+   machineEpoch: state.machineEpochs.get(frozenTarget.machineID) ?? 0,
+   pruneSeq: state.pruneSeq,
+  };
  }
 
- private removePersistedKey(scope: ChatMemoryScope, key: string) {
-  this.lastPersisted.get(scope)?.delete(key);
-  const storage = this.storageFor(scope);
-  if (!storage) return;
-  const index = this.readIndex(storage, scope);
-  const at = index.findIndex(e => e.key === key);
-  if (at < 0) return;
-  const [removed] = index.splice(at, 1);
-  try { storage.removeItem(this.itemKey(scope, removed!.id)); } catch { /* ignore */ }
-  this.writeIndex(storage, scope, index);
+ /** Captures write tokens across all 3 scopes when a view opens before its scope is known. */
+ beginWriteAll(target: ChatCacheTarget): ChatWriteTokenSnapshot {
+  return {
+   owner: this.beginWrite("owner", target),
+   "web-owner": this.beginWrite("web-owner", target),
+   guest: this.beginWrite("guest", target),
+  };
  }
 
- private persist(scope: ChatMemoryScope, key: string, chat: RememberedChat) {
-  const storage = this.storageFor(scope);
-  if (!storage) return;
-  const serialized = this.serializeForStorage(chat);
-  if (!serialized || serialized.bytes > this.persistMaxTotalBytes) {
-   this.removePersistedKey(scope, key);
-   return;
-  }
-  const persisted = this.persistedMap(scope);
-  const index = this.readIndex(storage, scope);
-  const existingAt = index.findIndex(e => e.key === key);
-  if (persisted.get(key) === serialized.raw && existingAt >= 0) {
-   // Payload unchanged: only touch LRU order if it is not already the newest entry.
-   if (existingAt !== index.length - 1) {
-    const [item] = index.splice(existingAt, 1);
-    index.push(item!);
-    this.writeIndex(storage, scope, index);
-   }
-   return;
-  }
-  const id = existingAt >= 0 ? index.splice(existingAt, 1)[0]!.id : this.allocateId(index);
-  index.push({ key, id, bytes: serialized.bytes });
-
-  // Enforce persisted count and byte budgets (LRU eviction).
-  const totalBytes = () => index.reduce((sum, e) => sum + e.bytes, 0);
-  while ((index.length > this.maxAgents || totalBytes() > this.persistMaxTotalBytes) && index.length > 1) {
-   const evicted = index.shift()!;
-   persisted.delete(evicted.key);
-   try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
-  }
-
-  // Write payload; on QuotaExceededError, evict oldest entries and retry. If even a single entry
-  // cannot be written, explicitly remove `id` so Web Storage never keeps a replaced value unindexed.
-  for (;;) {
-   try {
-    storage.setItem(this.itemKey(scope, id), serialized.raw);
-    break;
-   } catch {
-    if (index.length <= 1) {
-     try { storage.removeItem(this.itemKey(scope, id)); } catch { /* ignore */ }
-     index.pop();
-     persisted.delete(key);
-     this.writeIndex(storage, scope, index);
-     return;
-    }
-    const evicted = index.shift()!;
-    persisted.delete(evicted.key);
-    try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
+ /** Reports whether `token` is still valid (no scope clear, targeted machine removal, or
+  *  excluding roster prune occurred since `beginWrite`). */
+ isTokenValid(token: ChatWriteToken): boolean {
+  const state = this.stateOf(token.scope);
+  if (token.scopeEpoch !== state.scopeEpoch) return false;
+  if (token.machineEpoch !== (state.machineEpochs.get(token.target.machineID) ?? 0)) return false;
+  for (const record of state.pruneLog) {
+   if (record.seq > token.pruneSeq && !record.keep.has(token.target.machineID)) {
+    return false;
    }
   }
-
-  // Commit index; if QuotaExceededError hits on the index write, evict oldest entries and retry,
-  // rolling back the payload key if even a 1-entry index cannot be persisted.
-  for (;;) {
-   if (this.writeIndex(storage, scope, index)) {
-    persisted.set(key, serialized.raw);
-    return;
-   }
-   if (index.length <= 1) {
-    try { storage.removeItem(this.itemKey(scope, id)); } catch { /* ignore */ }
-    index.pop();
-    persisted.delete(key);
-    this.writeIndex(storage, scope, index);
-    return;
-   }
-   const evicted = index.shift()!;
-   persisted.delete(evicted.key);
-   try { storage.removeItem(this.itemKey(scope, evicted.id)); } catch { /* ignore */ }
-  }
+  return true;
  }
 
- /** The chat last read for `key` in `scope`, now the most recently used; undefined when none. */
- recall(key: string, scope: ChatMemoryScope = "owner"): RememberedChat | undefined {
-  const map = this.ramMap(scope);
-  const cached = map.get(key);
-  if (cached) {
-   map.delete(key);
-   map.set(key, cached);
-   const storage = this.storageFor(scope);
-   if (storage) {
-    const index = this.readIndex(storage, scope);
-    const at = index.findIndex(e => e.key === key);
-    if (at >= 0 && at !== index.length - 1) {
-     const [entry] = index.splice(at, 1);
-     index.push(entry!);
-     this.writeIndex(storage, scope, index);
-    }
-   }
-   return cached;
-  }
-  const storage = this.storageFor(scope);
-  if (!storage) return undefined;
-  const index = this.readIndex(storage, scope);
-  const at = index.findIndex(e => e.key === key);
-  if (at < 0) return undefined;
-  const entry = index[at]!;
-  let raw: string | null = null;
-  try { raw = storage.getItem(this.itemKey(scope, entry.id)); } catch { return undefined; }
-  if (!raw) {
-   index.splice(at, 1);
-   this.writeIndex(storage, scope, index);
-   return undefined;
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch {
-   index.splice(at, 1);
-   try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
-   this.writeIndex(storage, scope, index);
-   return undefined;
-  }
-  if (!isValidRememberedChat(parsed)) {
-   index.splice(at, 1);
-   try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
-   this.writeIndex(storage, scope, index);
-   return undefined;
-  }
-  // Touch LRU in storage index and hydrate RAM cache.
-  if (at !== index.length - 1) {
-   index.splice(at, 1);
-   index.push(entry);
-   this.writeIndex(storage, scope, index);
-  }
-  map.set(key, parsed);
-  this.enforceRamBudgets(map);
-  this.persistedMap(scope).set(key, raw);
-  return parsed;
- }
-
- /** Keeps `chat` for `key` in `scope` (dropping it when it has too many entries) and enforces LRU
-  *  budgets. When `expectedEpoch` is provided and no longer matches the current scope/connection
-  *  epoch (because `forget()` or a targeted connection purge happened since the view opened), the
-  *  write is dropped for both RAM and storage. */
- remember(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner", expectedEpoch?: ChatCacheEpoch) {
-  if (expectedEpoch !== undefined) {
-   const machineID = machineIDOfChatKey(key) ?? "";
-   const current = this.epoch(scope, machineID);
-   if (expectedEpoch.scope !== current.scope || (machineID !== "" && expectedEpoch.connection !== current.connection)) {
-    return;
-   }
-  }
-  const map = this.ramMap(scope);
+ /** Commits `chat` into RAM only if `token` is still valid and `chat` fits within entry budgets. */
+ commitWrite(token: ChatWriteToken, chat: RememberedChat): boolean {
+  if (!this.isTokenValid(token)) return false;
+  const map = this.stateOf(token.scope).entries;
+  const key = targetKey(token.target);
   map.delete(key);
-  if (chat.entries.length > this.maxEntries) {
-   this.removePersistedKey(scope, key);
+  if (chat.entries.length > this.maxEntries) return false;
+  map.set(key, { target: token.target, chat });
+  this.enforceRamBudgets(map);
+  return true;
+ }
+
+ /** The chat last read for `(scope, target)`, now the most recently used; undefined when absent
+  *  or when an optional `token` has already been invalidated. */
+ recall(scope: ChatMemoryScope, target: ChatCacheTarget, token?: ChatWriteToken): RememberedChat | undefined {
+  if (token !== undefined) {
+   if (token.scope !== scope || !sameTarget(token.target, target) || !this.isTokenValid(token)) {
+    return undefined;
+   }
+  }
+  const map = this.stateOf(scope).entries;
+  const key = targetKey(target);
+  const cached = map.get(key);
+  if (!cached) return undefined;
+  map.delete(key);
+  map.set(key, cached);
+  return cached.chat;
+ }
+
+ /** Deletes cached entries for `machineID` in `scope`, bumps its machine epoch so in-flight reads
+  *  cannot commit, and sweeps any legacy Web Storage keys. */
+ removeMachine(scope: ChatMemoryScope, machineID: string) {
+  if (!machineID) return;
+  const state = this.stateOf(scope);
+  state.machineEpochs.set(machineID, (state.machineEpochs.get(machineID) ?? 0) + 1);
+  for (const [key, entry] of state.entries) {
+   if (entry.target.machineID === machineID) state.entries.delete(key);
+  }
+  this.purgeLegacyStorage();
+ }
+
+ /** Deletes cached entries in `scope` whose `machineID` is not in `keepMachineIDs` and records the
+  *  prune in a bounded per-scope log so even a removed machine's first in-flight read fails closed. */
+ pruneMachines(scope: ChatMemoryScope, keepMachineIDs: ReadonlySet<string>) {
+  const state = this.stateOf(scope);
+  const keep = new Set(keepMachineIDs);
+  for (const [key, entry] of state.entries) {
+   if (!keep.has(entry.target.machineID)) state.entries.delete(key);
+  }
+  state.pruneSeq++;
+  const last = state.pruneLog[state.pruneLog.length - 1];
+  if (last && setsEqual(last.keep, keep)) {
+   state.pruneLog[state.pruneLog.length - 1] = { seq: state.pruneSeq, keep: last.keep };
    return;
   }
-  map.set(key, chat);
-  this.enforceRamBudgets(map);
-  this.persist(scope, key, chat);
- }
-
- /** Forgets one key from `scope` in both memory and storage. */
- forgetKey(key: string, scope: ChatMemoryScope = "owner") {
-  this.scopes.get(scope)?.delete(key);
-  this.removePersistedKey(scope, key);
- }
-
- /** Forgets every cached chat in `scope` whose key satisfies `predicate`, in memory and storage. */
- forgetMatching(scope: ChatMemoryScope, predicate: (key: string) => boolean) {
-  const bumped = new Set<string>();
-  const bumpKey = (key: string) => {
-   const id = machineIDOfChatKey(key);
-   if (id !== null && !bumped.has(id)) {
-    bumped.add(id);
-    this.bumpConnectionEpoch(scope, id);
-   }
-  };
-  const map = this.scopes.get(scope);
-  if (map) {
-   for (const key of [...map.keys()]) {
-    if (predicate(key)) {
-     map.delete(key);
-     bumpKey(key);
-    }
-   }
+  state.pruneLog.push({ seq: state.pruneSeq, keep });
+  if (state.pruneLog.length > this.maxPruneLog) {
+   state.scopeEpoch++;
+   state.pruneLog = [];
   }
-  const persisted = this.lastPersisted.get(scope);
-  if (persisted) {
-   for (const key of [...persisted.keys()]) {
-    if (predicate(key)) {
-     persisted.delete(key);
-     bumpKey(key);
-    }
-   }
+ }
+
+ /** Clears every cached entry in `scope`, bumps `scopeEpoch`, resets `pruneLog`, and sweeps legacy
+  *  Web Storage keys. */
+ clearScope(scope: ChatMemoryScope) {
+  const state = this.stateOf(scope);
+  state.scopeEpoch++;
+  state.entries.clear();
+  state.machineEpochs.clear();
+  state.pruneLog = [];
+  this.purgeLegacyStorage();
+ }
+
+ /** Clears all 3 scopes, bumps every `scopeEpoch`, and sweeps legacy Web Storage keys once. */
+ clearAll() {
+  for (const scope of KNOWN_SCOPES) {
+   const state = this.stateOf(scope);
+   state.scopeEpoch++;
+   state.entries.clear();
+   state.machineEpochs.clear();
+   state.pruneLog = [];
   }
-  const storage = this.storageFor(scope);
-  if (!storage) return;
-  const index = this.readIndex(storage, scope);
-  const kept: IndexEntry[] = [];
-  let changed = false;
-  for (const entry of index) {
-   if (predicate(entry.key)) {
-    changed = true;
-    bumpKey(entry.key);
-    try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
-   } else {
-    kept.push(entry);
-   }
-  }
-  if (changed) this.writeIndex(storage, scope, kept);
+  this.purgeLegacyStorage();
  }
 
- /** Forgets every cached chat belonging to `machineID` in `scope` (whether active or inactive). */
- forgetConnection(machineID: string, scope: ChatMemoryScope) {
-  if (!machineID) return;
-  this.bumpConnectionEpoch(scope, machineID);
-  this.forgetMatching(scope, key => machineIDOfChatKey(key) === machineID);
- }
-
- /** Prunes any cached chat in `scope` whose `machineID` is no longer in `allowedMachineIDs`. */
- pruneConnections(allowedMachineIDs: ReadonlySet<string>, scope: ChatMemoryScope) {
-  this.forgetMatching(scope, key => {
-   const id = machineIDOfChatKey(key);
-   return id !== null && !allowedMachineIDs.has(id);
-  });
- }
-
- /** Forgets every chat in `scope`, or across all 3 known scopes when omitted (disconnect, removed
-  *  machine, left share, or sign-out). Increments the monotonic epoch so in-flight or retained
-  *  pre-sign-out polls cannot write back cleared history, and sweeps every storage key under our
-  *  prefix so orphaned items are guaranteed deleted. */
+ /** Clears one scope, or all 3 known scopes when omitted. */
  forget(scope?: ChatMemoryScope) {
   if (scope !== undefined) {
-   this.bumpScopeEpoch(scope);
    this.clearScope(scope);
    return;
   }
-  const storages = new Set<ChatStorage>();
-  for (const s of KNOWN_SCOPES) {
-   this.bumpScopeEpoch(s);
-   this.clearScope(s);
-   const st = this.storageFor(s);
-   if (st) storages.add(st);
-  }
-  const rootPrefix = `${this.prefix}:`;
-  for (const st of storages) this.sweepPrefix(st, rootPrefix);
+  this.clearAll();
+ }
+}
+
+/** Tracks account sign-in transitions so one sign-out, account deletion, or current-device removal
+ *  invalidates cached chats once immediately when initiated and does not repeat the clear when
+ *  follow-up `accountChanged` / `accountDeleted` events arrive for the same transition. */
+export class AccountCacheTransition {
+ private signedIn: boolean | null = null;
+ private cleared = false;
+
+ constructor(private readonly onClear: () => void) {}
+
+ /** Seeds initial account state at startup without clearing. */
+ seed(signedIn: boolean) {
+  if (this.signedIn !== null || this.cleared) return;
+  this.signedIn = signedIn;
+  this.cleared = !signedIn;
  }
 
- private clearScope(scope: ChatMemoryScope) {
-  this.scopes.delete(scope);
-  this.lastPersisted.delete(scope);
-  const storage = this.storageFor(scope);
-  if (!storage) return;
-  const index = this.readIndex(storage, scope);
-  for (const entry of index) {
-   try { storage.removeItem(this.itemKey(scope, entry.id)); } catch { /* ignore */ }
+ /** Immediately invalidates chats when a sign-out, deletion, or current-device removal begins. */
+ beginSignOut() {
+  this.signedIn = false;
+  if (this.cleared) return;
+  this.cleared = true;
+  this.onClear();
+ }
+
+ /** Reconciles an observed account state change; clears once when leaving a signed-in session. */
+ observe(signedIn: boolean) {
+  if (signedIn) {
+   this.signedIn = true;
+   this.cleared = false;
+   return;
   }
-  try { storage.removeItem(this.indexKey(scope)); } catch { /* ignore */ }
-  this.sweepPrefix(storage, this.scopePrefix(scope));
+  const was = this.signedIn;
+  this.signedIn = false;
+  if (this.cleared || was === false) return;
+  this.cleared = true;
+  this.onClear();
+ }
+
+ /** Resets transition tracking (for tests). */
+ reset() {
+  this.signedIn = null;
+  this.cleared = false;
  }
 }
 
 const defaultMemory = new ChatMemory();
+const defaultAccountTransition = new AccountCacheTransition(() => defaultMemory.clearAll());
 
-/** Current monotonic cache epoch for `(scope, machineID)`. */
-export function chatCacheEpoch(scope: ChatMemoryScope, machineID = ""): ChatCacheEpoch {
- return defaultMemory.epoch(scope, machineID);
+/** Captures a fail-closed write token for `(scope, target)` before reading transcripts. */
+export function beginChatWrite(scope: ChatMemoryScope, target: ChatCacheTarget): ChatWriteToken {
+ return defaultMemory.beginWrite(scope, target);
 }
 
-/** Captures the current cache epochs across all scopes for `machineID` when a view opens. */
-export function snapshotChatCacheEpochs(machineID = ""): ChatCacheEpochSnapshot {
- return defaultMemory.snapshotEpochs(machineID);
+/** Captures write tokens across all scopes when a view opens before its scope is resolved. */
+export function beginChatWriteAll(target: ChatCacheTarget): ChatWriteTokenSnapshot {
+ return defaultMemory.beginWriteAll(target);
 }
 
-/** The chat last read for `key`, now the most recently used; undefined when none. */
-export function recallChat(key: string, scope: ChatMemoryScope = "owner"): RememberedChat | undefined {
- return defaultMemory.recall(key, scope);
+/** Commits `chat` into RAM only while `token` remains valid. */
+export function commitChatWrite(token: ChatWriteToken, chat: RememberedChat): boolean {
+ return defaultMemory.commitWrite(token, chat);
 }
 
-/** Keeps `chat` for `key` (dropping it when it has too many entries) and the newest agents only. */
-export function rememberChat(key: string, chat: RememberedChat, scope: ChatMemoryScope = "owner", expectedEpoch?: ChatCacheEpoch) {
- defaultMemory.remember(key, chat, scope, expectedEpoch);
+/** The chat last read for `(scope, target)`, now the most recently used; undefined when absent. */
+export function recallChat(scope: ChatMemoryScope, target: ChatCacheTarget, token?: ChatWriteToken): RememberedChat | undefined {
+ return defaultMemory.recall(scope, target, token);
 }
 
-/** Forgets every chat belonging to `machineID` in `scope` (active or inactive). */
-export function forgetChatConnection(machineID: string, scope: ChatMemoryScope) {
- defaultMemory.forgetConnection(machineID, scope);
+/** Forgets every cached chat belonging to `machineID` in `scope` and fences its in-flight reads. */
+export function removeChatMachine(scope: ChatMemoryScope, machineID: string) {
+ defaultMemory.removeMachine(scope, machineID);
 }
 
-/** Prunes cached chats in `scope` whose `machineID` is no longer in `allowedMachineIDs`. */
-export function pruneChatConnections(allowedMachineIDs: ReadonlySet<string>, scope: ChatMemoryScope) {
- defaultMemory.pruneConnections(allowedMachineIDs, scope);
+/** Prunes cached chats in `scope` whose `machineID` is not in `keepMachineIDs` and fences in-flight reads. */
+export function pruneChatMachines(scope: ChatMemoryScope, keepMachineIDs: ReadonlySet<string>) {
+ defaultMemory.pruneMachines(scope, keepMachineIDs);
 }
 
-/** Forgets every chat: the connection ended (disconnect, a removed machine, a left share, sign-out). */
-export function forgetChats(scope: ChatMemoryScope | undefined = undefined) {
+/** Forgets cached chats in `scope` (or all scopes when omitted) and sweeps legacy Web Storage keys. */
+export function forgetChats(scope?: ChatMemoryScope) {
  defaultMemory.forget(scope);
+}
+
+/** Seeds initial account sign-in state without clearing. */
+export function seedAccountChatState(signedIn: boolean) {
+ defaultAccountTransition.seed(signedIn);
+}
+
+/** Immediately invalidates cached chats once when sign-out, account deletion, or current-device removal starts. */
+export function beginAccountSignOutChatClear() {
+ defaultAccountTransition.beginSignOut();
+}
+
+/** Observes an `accountChanged` state and clears cached chats once when transitioning out of sign-in. */
+export function observeAccountChatState(signedIn: boolean) {
+ defaultAccountTransition.observe(signedIn);
+}
+
+/** Resets default account-transition state (for tests). */
+export function resetAccountChatTransition() {
+ defaultAccountTransition.reset();
 }

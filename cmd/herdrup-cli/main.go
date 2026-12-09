@@ -88,7 +88,10 @@ var calls = map[string]handler{
 	"ping":                noParams((*engine.Client).Ping),
 	"machine.status":      noParams((*engine.Client).MachineStatus),
 	"agent.list":          typed((*engine.Client).AgentList),
-	"agent.transcript":    typed((*engine.Client).AgentTranscript),
+	"agent.transcript": typed(func(c *engine.Client, ctx context.Context, p herdrapi.AgentTranscriptParams) (json.RawMessage, error) {
+		page, err := c.AgentTranscript(ctx, p)
+		return page.Raw, err
+	}),
 	"agent.prompt":        typed((*engine.Client).AgentPrompt),
 	"agent.answer":        typed((*engine.Client).AgentAnswer),
 	"agent.avatar.get":    typed((*engine.Client).AgentAvatarGet),

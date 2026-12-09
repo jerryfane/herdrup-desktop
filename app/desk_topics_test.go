@@ -822,6 +822,9 @@ func TestColdTopicsFollowOrderIndependent(t *testing.T) {
 			var listCalls atomic.Int32
 			started := make(chan struct{}, 4)
 			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
 			fixture := fakeherdr.NewTopics()
 			fixture.ListFail = func() string {
 				listCalls.Add(1)
@@ -845,12 +848,19 @@ func TestColdTopicsFollowOrderIndependent(t *testing.T) {
 			if err := tc.next(d); err != nil {
 				t.Fatal(err)
 			}
-			close(release)
+			unblock()
+			v, err := d.agentView("view")
+			if err != nil {
+				t.Fatal(err)
+			}
 			waitFor(t, "topics update", func() bool {
 				return len(updates()) >= 1
 			})
-			// Wait briefly for any queued duplicate read to fire.
-			time.Sleep(50 * time.Millisecond)
+			waitFor(t, "topics read idle", func() bool {
+				v.topics.mu.Lock()
+				defer v.topics.mu.Unlock()
+				return !v.topics.reading
+			})
 			if got := listCalls.Load(); got != 1 {
 				t.Fatalf("cold follow order %s issued %d agent.topics.list calls, want 1", tc.name, got)
 			}

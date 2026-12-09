@@ -24,8 +24,7 @@ import { OwnerRuns } from "./ownerRuns";
 import { approvalParts, approvedMachines, collapsedApprovalParts, machineAccess, machineSection, noticeCard, ownerLayout, thisBrowser, type MachineSection, type RowGlyphs } from "./ownerScreen";
 import { IndexedDBOwnerStore, type OwnerRecord } from "./ownerStore";
 import { sharedMachines, sharedSection, syncedSharesNow } from "../sharedWithYou";
-import { grantKey } from "../grantKey";
-import { forgetChats, pruneChatConnections } from "../chatMemory";
+import { pruneChatMachines } from "../chatMemory";
 
 /** The page starts over for whoever is signed in now (boot.ts chooses again): a sign-out, another
  *  account, or the person asking for the guest page (a choice, which takes the place of the page
@@ -91,13 +90,9 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
  let sharedVersion = 0;
  async function refreshShared() {
   const at = ++sharedVersion;
-  const [grantsResult, synced] = await Promise.all([
-   Desk.sharedConnections().then(list => ({ ok: true as const, list }), () => ({ ok: false as const, list: [] as Awaited<ReturnType<typeof Desk.sharedConnections>> })),
-   syncedSharesNow(signedIn),
-  ]);
+  const [grants, synced] = await Promise.all([Desk.sharedConnections().catch(() => []), syncedSharesNow(signedIn)]);
   if (at !== sharedVersion) return;
-  if (grantsResult.ok) pruneChatConnections(new Set(grantsResult.list.map(g => `guest:${grantKey(g)}`)), "guest");
-  await shared.draw(sharedMachines(grantsResult.list, synced));
+  await shared.draw(sharedMachines(grants, synced));
  }
  events.syncedSharesChanged.on(() => { void refreshShared(); });
  events.accountChanged.on(() => { void refreshAccount(); });
@@ -139,7 +134,6 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
   // opened, else the open one, however its last list went; one still opening is forgotten, not
   // failed).
   end: () => {
-   forgetChats("web-owner");
    work.end(() => ({ approval: approvalRunning(phase.kind), listRefresh: refreshing !== null, probes: probing !== null,
     link: closingLink(opening, currentOwnerLink()) }));
    const wasOpening = opening !== null;
@@ -244,7 +238,7 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
    }
    if (fresh === undefined || !runs.isCurrent(run) || phase.kind !== "approved") return;
    phase = { kind: "approved", record: fresh };
-   pruneChatConnections(new Set(approvedMachines(fresh).machines.map(m => `owner:${m.hostID}`)), "web-owner");
+   pruneChatMachines("web-owner", new Set(approvedMachines(fresh).machines.map(m => `owner:${m.hostID}`)));
    draw();
   } finally { if (refreshing === run) refreshing = null; }
  }
@@ -260,7 +254,7 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
     if (!runs.isCurrent(run) || phase.kind !== "idle") return;
     if (saved !== null) {
      phase = { kind: "approved", record: saved };
-     pruneChatConnections(new Set(approvedMachines(saved).machines.map(m => `owner:${m.hostID}`)), "web-owner");
+     pruneChatMachines("web-owner", new Set(approvedMachines(saved).machines.map(m => `owner:${m.hostID}`)));
      void refreshShown(run, saved);
      draw();
     }
@@ -278,7 +272,7 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
     if (!runs.isCurrent(run)) return;
     phase = p;
     if (p.kind === "approved") {
-     pruneChatConnections(new Set(approvedMachines(p.record).machines.map(m => `owner:${m.hostID}`)), "web-owner");
+     pruneChatMachines("web-owner", new Set(approvedMachines(p.record).machines.map(m => `owner:${m.hostID}`)));
      void refreshShown(run, p.record);
     }
     draw();

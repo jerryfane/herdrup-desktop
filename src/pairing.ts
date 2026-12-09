@@ -4,7 +4,7 @@ import { dialogShell, footerButton } from "./overlay";
 import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
 import "./pairing.css";
 import { errorText } from "./errors";
-import { forgetChatConnection } from "./chatMemory";
+import { removeChatMachine } from "./chatMemory";
 import { setBusy, spinner } from "./spinner";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
@@ -369,17 +369,17 @@ export function machineWrites(changed: () => void, desk: Pick<typeof Desk, "edit
       if (!fromResult) await desk.editMachine(profile.localId ?? "", profile.id, patch);
       else if (!await desk.editPairedMachine(profile.localId ?? "", patch)) throw refused();
       if (patch.host !== undefined || patch.user !== undefined || patch.port !== undefined) {
-        forgetChatConnection(profile.id, "owner");
+        removeChatMachine("owner", profile.id);
       }
     },
     remove: async (at: MachineAt) => {
       if (typeof at === "string") {
         await desk.removeMachine(at);
-        forgetChatConnection(at, "owner");
+        removeChatMachine("owner", at);
         return;
       }
       if (!await desk.removePairedMachine(at)) throw refused();
-      forgetChatConnection(at.id, "owner");
+      removeChatMachine("owner", at.id);
     },
   };
 }

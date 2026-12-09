@@ -29,7 +29,7 @@ import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
-import { chatCacheEpoch, forgetChats, recallChat, rememberChat, snapshotChatCacheEpochs, type ChatCacheEpochSnapshot, type ChatMemoryScope } from "./chatMemory";
+import { beginAccountSignOutChatClear, beginChatWriteAll, commitChatWrite, forgetChats, observeAccountChatState, recallChat, seedAccountChatState, type ChatMemoryScope, type ChatWriteTokenSnapshot } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
@@ -189,12 +189,9 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
  // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
  events.refreshChosen.on(() => { refreshInteraction(); });
- let accountSignedIn: boolean | null = null;
- events.accountChanged.on(s => {
-  if (accountSignedIn === true && !s.signedIn) forgetChats();
-  accountSignedIn = s.signedIn;
- });
- events.accountDeleted.on(r => { if (r.deleted) forgetChats(); });
+ void Desk.accountState().then(s => { if (s && typeof s.signedIn === "boolean") seedAccountChatState(s.signedIn); }, () => undefined);
+ events.accountChanged.on(s => { observeAccountChatState(s.signedIn); });
+ events.accountDeleted.on(r => { if (r.deleted) beginAccountSignOutChatClear(); });
  events.stateChanged.on(state => {
   // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
@@ -554,7 +551,7 @@ class Detail {
  /** Set when a wakeup arrives while a topic covers the Inbox, so returning to Inbox refreshes at once. */
  private inboxWakeDirty = false;
  /** Cache epochs captured when this view opened; a sign-out or connection purge invalidates writes. */
- private readonly chatCacheEpochs: ChatCacheEpochSnapshot;
+ private readonly chatWriteTokens: ChatWriteTokenSnapshot;
  /** Last scheduled poll timer delay (ms), so visibility/focus wakeups know if we're backed off. */
  private refreshTimerDelay = 0;
  /** Timestamp (ms) when the last live transcript read landed. */
@@ -797,7 +794,7 @@ class Detail {
  olderCopy = el("button", "composer-line-action", "Copy");
  olderDismiss = el("button", "composer-line-action", "Dismiss");
  constructor(readonly target: AgentTarget, initialDraft?: string, readonly plainTerminal = false) {
-  this.chatCacheEpochs = snapshotChatCacheEpochs(target.machineID);
+  this.chatWriteTokens = beginChatWriteAll(target);
   this.status.setAttribute("role", "status");
   this.draftKey = JSON.stringify(target);
   this.draft = composerDrafts.pane(this.draftKey);
@@ -2985,13 +2982,9 @@ async switchMode(choice: PageChoice) {
   this.placeComposer();
   // The chat as last read draws at once; the first read asks only for what came after it.
   const scope = this.chatMemoryScope();
-  const openedEpoch = this.chatCacheEpochs[scope];
-  const currentEpoch = chatCacheEpoch(scope, this.target.machineID);
-  const remembered = openedEpoch.scope === currentEpoch.scope && openedEpoch.connection === currentEpoch.connection
-   ? recallChat(JSON.stringify(this.target), scope)
-   : undefined;
+  const remembered = recallChat(scope, this.target, this.chatWriteTokens[scope]);
   if (remembered) {
-   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, !!remembered.trimmed);
+   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, false);
    if (this.mode === "chat") this.drawChat();
   }
   if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
@@ -3167,7 +3160,7 @@ async switchMode(choice: PageChoice) {
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
    const scope = this.chatMemoryScope();
-   rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor }, scope, this.chatCacheEpochs[scope]);
+   commitChatWrite(this.chatWriteTokens[scope], { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
    this.chatLanded = true;
    this.lastChatLandedAt = Date.now();
    this.shownChanged();
@@ -3351,7 +3344,7 @@ async switchMode(choice: PageChoice) {
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    const scope = this.chatMemoryScope();
-   rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor }, scope, this.chatCacheEpochs[scope]);
+   commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
    this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
    this.drawChat(false);
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).

@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 
@@ -269,14 +268,18 @@ func (c *Client) gate(ctx context.Context, m herdrapi.Method) error {
 
 // checkTagValue fails unless got is one of m's listed result tags.
 func checkTagValue(m herdrapi.Method, got string) error {
+	if got != "" {
+		for _, res := range m.Results {
+			if res.Tag == got {
+				return nil
+			}
+		}
+	}
 	want := make([]string, len(m.Results))
 	for i, res := range m.Results {
 		want[i] = res.Tag
 	}
-	if got == "" || !slices.Contains(want, got) {
-		return &ResultTagError{Method: m.Name, Got: got, Want: want}
-	}
-	return nil
+	return &ResultTagError{Method: m.Name, Got: got, Want: want}
 }
 
 // checkTag fails unless r's type is one m lists.
