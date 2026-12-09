@@ -789,6 +789,8 @@ function renderContent() {
 function showState(node: HTMLElement) {
   clearScrollSweep();
   cancelLanding();
+  cleanupScrollerListeners?.();
+  cleanupScrollerListeners = null;
   programmaticScrollTop = null;
   landingAtBottom = false;
   scroller = null;
@@ -808,13 +810,13 @@ function loadingState(): HTMLElement {
 // ---- The inbox feed (WindowedBottomFeed) ----
 
 const SCROLL_SWEEP_DELAY_MS = 120;
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const markReadScheduler = new model.GramMarkReadScheduler();
 let scrollSweepTimer: number | undefined;
 let landSeq = 0;
 let landFrame: number | undefined;
 let programmaticScrollTop: number | null = null;
 let landingAtBottom = false;
+let cleanupScrollerListeners: (() => void) | null = null;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
@@ -829,9 +831,6 @@ function openingLanes(): model.OpeningLane[] {
       id: "",
       phase: snap.phase,
       headSeq: snap.headSeq ?? 0,
-      unreadCount: snap.unreadCount,
-      loadedUnread: snap.messages.filter((m) => m.unread).length,
-      hasMore: snap.hasMore,
     },
   ];
 }
@@ -877,10 +876,10 @@ function cancelUserOpening() {
   cancelLanding();
 }
 
-function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number) {
-  showingNew = false;
+function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number, preserveNew = false) {
   scrollToOpenTarget(sc, targetID);
   landingAtBottom = targetID === null || atBottom();
+  if (!preserveNew || landingAtBottom) showingNew = false;
   if (landed) {
     feedTip = tip;
     sweepVisibleUnread();
@@ -898,6 +897,10 @@ function scheduleLanding(sc: HTMLElement, targetID: string | null, tip: number) 
     }
     scrollToOpenTarget(sc, targetID);
     landingAtBottom = targetID === null || atBottom();
+    if (!preserveNew || landingAtBottom) {
+      showingNew = false;
+      setPillVisible(newButton, false);
+    }
     landed = true;
     feedTip = tip;
     sweepVisibleUnread();
@@ -909,43 +912,51 @@ function ensureScroller(kind: "inbox" | "saved") {
   if (scroller && scroller.dataset.kind === kind && scroller.parentElement === content) return;
   clearScrollSweep();
   cancelLanding();
+  cleanupScrollerListeners?.();
+  cleanupScrollerListeners = null;
   programmaticScrollTop = null;
   landingAtBottom = false;
   const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
-  scroller = el("div", "gram-scroll");
-  scroller.dataset.kind = kind;
+  const sc = el("div", "gram-scroll");
+  scroller = sc;
+  sc.dataset.kind = kind;
   const col = el("div", "gram-feed gcol");
   feedList = el("div", "gram-rows");
   footerEl = el("div", "gram-footer");
   col.append(feedList, footerEl);
-  scroller.append(col);
+  sc.append(col);
   let pointerScrolling = false;
-  const clearPointerScroll = () => {
+  const endPointerScroll = () => {
+    if (!pointerScrolling) return;
     pointerScrolling = false;
+    window.removeEventListener("pointerup", endPointerScroll);
+    window.removeEventListener("pointercancel", endPointerScroll);
   };
   if (kind === "inbox") {
-    scroller.addEventListener("wheel", cancelUserOpening, { passive: true });
-    scroller.addEventListener("touchmove", cancelUserOpening, { passive: true });
-    scroller.addEventListener("keydown", (e) => {
-      if (SCROLL_KEYS.has(e.key)) cancelUserOpening();
+    sc.addEventListener("wheel", cancelUserOpening, { passive: true });
+    sc.addEventListener("touchmove", cancelUserOpening, { passive: true });
+    sc.addEventListener("keydown", (e) => {
+      if (model.isFeedScrollKey(e, sc)) cancelUserOpening();
     });
-    scroller.addEventListener("pointerdown", () => {
+    sc.addEventListener("pointerdown", () => {
+      if (pointerScrolling) return;
       pointerScrolling = true;
-      window.addEventListener("pointerup", clearPointerScroll, { once: true });
-      window.addEventListener("pointercancel", clearPointerScroll, { once: true });
+      window.addEventListener("pointerup", endPointerScroll);
+      window.addEventListener("pointercancel", endPointerScroll);
     });
+    cleanupScrollerListeners = endPointerScroll;
   }
-  scroller.addEventListener("scroll", () => {
+  sc.addEventListener("scroll", () => {
     if (kind === "inbox") {
       if (pointerScrolling) {
         cancelUserOpening();
       } else if (landed) {
-        if (scroller && programmaticScrollTop !== null && Math.abs(scroller.scrollTop - programmaticScrollTop) <= 1) {
+        if (programmaticScrollTop !== null && Math.abs(sc.scrollTop - programmaticScrollTop) <= 1) {
           // Own programmatic setScrollTop — ignore.
-        } else if (scroller && landingAtBottom && atBottom()) {
+        } else if (landingAtBottom && atBottom()) {
           // Browser layout clamp at bottom — update baseline without cancelling opening.
-          programmaticScrollTop = scroller.scrollTop;
+          programmaticScrollTop = sc.scrollTop;
         } else {
           cancelUserOpening();
         }
@@ -1106,10 +1117,9 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   const keep = fresh ? null : pageAnchor ?? anchorRow();
   const tip = Math.max(0, ...snap.messages.map((m) => m.createdUnixMs));
   const tipIsMine = snap.messages.some((m) => m.createdUnixMs === tip && m.pending);
-  const currentTargetID = model.openScrollTarget(visible, search);
   const openingDecision = openingTracker.evaluate(openingLanes(), visible);
   const shouldLand = !landed || openingDecision.landTargetID !== null;
-  const landingTarget = openingDecision.landTargetID ?? (!landed ? currentTargetID : null);
+  const landingTarget = openingDecision.landTargetID ?? (!landed ? model.openScrollTarget(visible, search) : null);
   if (openingDecision.unreadRule !== undefined) {
     if (openingDecision.unreadRule !== null) {
       ruleCaptured = true;
@@ -1223,14 +1233,14 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
 
   const hasOpeningUnread = openingDecision.unreadRule !== undefined && openingDecision.unreadRule !== null;
   if (shouldLand) {
-    scheduleLanding(sc, landingTarget, tip);
+    scheduleLanding(sc, landingTarget, tip, showingNew || openingDecision.hasSettledLiveUnread);
   } else if (tip > feedTip) {
     cancelLanding();
     // A newer message: followed only at the bottom (once no opening unread anchor holds the feed) or when it is your own post.
     if ((wasAtBottom && !hasOpeningUnread) || tipIsMine) setScrollTop(sc, sc.scrollHeight);
     else {
       restoreAnchor(keep);
-      if (!hasOpeningUnread) showingNew = true;
+      if ((!hasOpeningUnread || openingDecision.hasSettledLiveUnread) && !atBottom()) showingNew = true;
     }
     feedTip = tip;
     sweepVisibleUnread();
@@ -2466,6 +2476,7 @@ export function showGram(on: boolean) {
     renderAll();
   } else {
     // The next visit captures its own "N unread" rule.
+    cleanupScrollerListeners?.();
     openingTracker.cancel();
     ruleCaptured = false;
     unreadRule = null;
