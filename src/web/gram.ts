@@ -85,7 +85,7 @@ interface State {
   *  one discarded puts them back; the Gram's end (reset) tells whatever is left. */
  headWaiters: (() => void)[];
  badge: number;
- /** Increments on every completed head load (changed or unchanged), never on badge-only polls. */
+ /** Increments on every completed head-load attempt (changed, unchanged, or failed), never on badge-only polls. */
  headSeq: number;
  /** Accepted answers that set the badge from a count of the WHOLE store, so far; an unread-only
   *  walk asked before one of them is older than that count and is dropped. The rule: an answer
@@ -786,6 +786,7 @@ async function headAnswer(state: State, link: WebLink, limit: number, sent: Writ
  if (discarded) { queueMicrotask(() => recover(state)); publish(); return "discarded"; }
  if (!answer) {
   state.failures++;
+  state.headSeq++;
   const entry = hubEntryFor(state);
   if (entry) entry.error = error instanceof Error ? error.message : String(error);
   const empty = visible(state).length === 0, unavailable = apiCode(error) === "gram_unavailable";

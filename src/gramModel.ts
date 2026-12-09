@@ -101,26 +101,23 @@ export const MARK_READ_RETRY_BASE_MS = 4_000;
 /** Maximum exponential backoff cooldown for repeated mark-read failures (prevents spin on dead links). */
 export const MARK_READ_RETRY_MAX_MS = 60_000;
 
-export type VerticalRect = { top: number; bottom: number; left?: number; right?: number };
+export type Rect = { top: number; bottom: number; left: number; right: number };
 
 /** Whether a row's rect intersects the scroller's visible band below the floating header with
  *  positive area on both axes. Rejects hidden or unlaid-out 0x0 elements and zero-area edge
  *  contact. */
-export function isRectVisible(row: VerticalRect, viewport: VerticalRect, headerHeight: number): boolean {
+export function isRectVisible(row: Rect, viewport: Rect, headerHeight: number): boolean {
   const visibleTop = viewport.top + Math.max(0, headerHeight);
-  if (viewport.bottom <= visibleTop) return false;
-  if (row.bottom <= row.top) return false;
-  if (!(row.bottom > visibleTop && row.top < viewport.bottom)) return false;
-  if (
-    row.left !== undefined
-    && row.right !== undefined
-    && viewport.left !== undefined
-    && viewport.right !== undefined
-  ) {
-    if (viewport.right <= viewport.left || row.right <= row.left) return false;
-    if (!(row.right > viewport.left && row.left < viewport.right)) return false;
-  }
-  return true;
+  return (
+    viewport.bottom > visibleTop
+    && viewport.right > viewport.left
+    && row.bottom > row.top
+    && row.right > row.left
+    && row.bottom > visibleTop
+    && row.top < viewport.bottom
+    && row.right > viewport.left
+    && row.left < viewport.right
+  );
 }
 
 /** Per-message in-flight guard and exponential retry-backoff for automatic `gramMarkRead` calls.
@@ -192,18 +189,23 @@ export type OpeningLane = {
   hasMore?: boolean;
 };
 
-export type OpeningDecision =
-  | { action: "none" }
-  | { action: "land"; targetID: string; remeasureUnreadRule: boolean };
+export type OpeningDecision = {
+  landTargetID: string | null;
+  /** Accumulated opening unread rule while active, or undefined when opening was not active. */
+  unreadRule: UnreadRule | null | undefined;
+  /** True when this evaluation finished waiting on all in-scope opening lanes. */
+  settled: boolean;
+};
 
 /** Fail-safe opening state machine for landing on the oldest unread message across delayed head
  *  loads, late background badges, and staggered multi-grant guest feeds. Stays active until every
- *  in-scope lane's opening head load has completed or the user explicitly cancels (scroll, hide,
+ *  in-scope lane's opening head attempt has completed or the user explicitly cancels (scroll, hide,
  *  Saved, search). */
 export class GramOpeningTracker {
   private active = false;
   private expectFreshHead = false;
   private baseline = new Map<string, number>();
+  private openingUnreadIDs = new Set<string>();
   private landedTargetID: string | null = null;
   private landedTargetCreatedUnixMs: number | null = null;
 
@@ -215,6 +217,7 @@ export class GramOpeningTracker {
     this.active = true;
     this.expectFreshHead = expectFreshHead;
     this.baseline.clear();
+    this.openingUnreadIDs.clear();
     if (expectFreshHead) {
       for (const lane of lanes) {
         this.baseline.set(lane.id, lane.headSeq);
@@ -234,49 +237,58 @@ export class GramOpeningTracker {
     if (this.expectFreshHead) {
       const base = this.baseline.get(lane.id);
       if (base !== undefined) {
-        if (lane.headSeq <= base) return true;
-        return !lane.hasMore && lane.unreadCount > lane.loadedUnread;
+        return lane.headSeq <= base;
       }
-      if (lane.headSeq === 0) return true;
+      return lane.headSeq === 0;
     }
     return lane.unreadCount > lane.loadedUnread && (lane.loadedUnread === 0 || !lane.hasMore);
   }
 
   evaluate(
     lanes: readonly OpeningLane[],
-    currentTargetID: string | null,
-    visible: readonly { id: string; createdUnixMs: number }[] = [],
+    visible: readonly (Pick<FeedMessage, "id" | "createdUnixMs"> & { unread: boolean })[],
   ): OpeningDecision {
-    if (!this.active) return { action: "none" };
-    const anyPending = lanes.length === 0 || lanes.some((lane) => this.lanePending(lane));
-    let shouldLandTarget = false;
-    if (currentTargetID !== null && currentTargetID !== this.landedTargetID) {
-      if (this.landedTargetID === null || visible.length === 0) {
-        shouldLandTarget = true;
+    if (!this.active) return { landTargetID: null, unreadRule: undefined, settled: false };
+    for (const m of visible) {
+      if (m.unread) this.openingUnreadIDs.add(m.id);
+    }
+    const openingRows = visible.filter((m) => this.openingUnreadIDs.has(m.id));
+    const combinedRule: UnreadRule | null =
+      openingRows.length > 0
+        ? { messageID: openingRows[openingRows.length - 1]!.id, count: openingRows.length }
+        : null;
+    const oldestTargetID = combinedRule?.messageID ?? null;
+    let shouldLand = false;
+    if (oldestTargetID !== null && oldestTargetID !== this.landedTargetID) {
+      if (this.landedTargetID === null) {
+        shouldLand = true;
       } else {
-        const targetIdx = visible.findIndex((m) => m.id === currentTargetID);
+        const targetIdx = visible.findIndex((m) => m.id === oldestTargetID);
         const landedIdx = visible.findIndex((m) => m.id === this.landedTargetID);
         if (targetIdx >= 0 && landedIdx >= 0) {
           // `visible` is newest-first: a higher index is strictly older in the feed.
-          shouldLandTarget = targetIdx > landedIdx;
+          shouldLand = targetIdx > landedIdx;
         } else if (targetIdx >= 0 && this.landedTargetCreatedUnixMs !== null) {
-          shouldLandTarget = visible[targetIdx]!.createdUnixMs < this.landedTargetCreatedUnixMs;
+          shouldLand = visible[targetIdx]!.createdUnixMs < this.landedTargetCreatedUnixMs;
         } else {
-          shouldLandTarget = true;
+          shouldLand = true;
         }
       }
     }
-    if (shouldLandTarget && currentTargetID !== null) {
-      this.landedTargetID = currentTargetID;
-      const targetMsg = visible.find((m) => m.id === currentTargetID);
+    const anyPending = lanes.length === 0 || lanes.some((lane) => this.lanePending(lane));
+    if (shouldLand && oldestTargetID !== null) {
+      this.landedTargetID = oldestTargetID;
+      const targetMsg = visible.find((m) => m.id === oldestTargetID);
       this.landedTargetCreatedUnixMs = targetMsg ? targetMsg.createdUnixMs : null;
-      if (!anyPending) this.active = false;
-      return { action: "land", targetID: currentTargetID, remeasureUnreadRule: true };
     }
     if (!anyPending) {
       this.active = false;
     }
-    return { action: "none" };
+    return {
+      landTargetID: shouldLand ? oldestTargetID : null,
+      unreadRule: combinedRule,
+      settled: !anyPending,
+    };
   }
 }
 

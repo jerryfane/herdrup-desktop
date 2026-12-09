@@ -146,8 +146,9 @@ type GramSnapshot struct {
 	// held list, without deleted ones.
 	Messages    []GramMessage `json:"messages"`
 	UnreadCount int           `json:"unreadCount"`
-	// HeadSeq increments on every completed head load (changed or unchanged),
-	// never on badge-only polls, so the page knows when an opening head load landed.
+	// HeadSeq increments on every completed head-load attempt (changed, unchanged,
+	// or failed), never on badge-only polls, so the page knows when an opening
+	// head attempt settled.
 	HeadSeq int `json:"headSeq"`
 	// HasMore reports older messages beyond those held.
 	HasMore      bool `json:"hasMore"`
@@ -831,6 +832,7 @@ func (d *Desk) gramLoadLocked(ctx context.Context, l *link) (outcome gramOutcome
 	queued, g.refreshQueued = g.refreshQueued, false
 	if err != nil {
 		g.failures++
+		g.headSeq++
 		empty := len(g.visibleLocked()) == 0
 		var api *bridge.APIError
 		switch {

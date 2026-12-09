@@ -104,3 +104,31 @@ test("same-named agents of two grants are two sender groups in the merged feed",
  const rows = [...guestGramView(two, null).snapshot.messages].reverse();
  expect(feedEntries(rows, null, () => true).map(e => e.startsGroup)).toEqual([true, true]);
 });
+
+test("openingLanes carries real per-grant headSeq from scope while merged snapshot keeps headSeq 0", () => {
+ const g1 = grant("market", "Jerry", [msg("market", "m2", 300, { unread: true }), msg("market", "m1", 100)], { unread: 4, hasMore: true });
+ g1.gram.headSeq = 7;
+ const g2 = grant("ledger", "Alex", [msg("ledger", "l1", 200, { unread: true })]);
+ g2.gram.headSeq = 3;
+ const pending: GuestGramState = {
+  grant: { id: "pending", agent: "pending", owner: "Alex", machine: "lab-box", terminal: "w2", gram: false, ready: false },
+  gram: snap([], { phase: "idle", headSeq: 0 }),
+ };
+ const quiet = grant("quiet", "Alex", [msg("quiet", "q1", 50)], { gram: false });
+ quiet.gram.headSeq = 9;
+ const multi: GuestGramSnapshot = { active: true, recipient: "", saved: [], grants: [g1, g2, pending, quiet] };
+
+ const allView = guestGramView(multi, null);
+ expect(allView.snapshot.headSeq).toBe(0);
+ expect(allView.openingLanes).toEqual([
+  { id: "market", phase: "loaded", headSeq: 7, unreadCount: 4, loadedUnread: 1, hasMore: true },
+  { id: "ledger", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1, hasMore: false },
+  { id: "pending", phase: "loading", headSeq: 0, unreadCount: 0, loadedUnread: 0, hasMore: false },
+ ]);
+
+ const singleView = guestGramView(multi, "ledger");
+ expect(singleView.snapshot.headSeq).toBe(0);
+ expect(singleView.openingLanes).toEqual([
+  { id: "ledger", phase: "loaded", headSeq: 3, unreadCount: 1, loadedUnread: 1, hasMore: false },
+ ]);
+});
