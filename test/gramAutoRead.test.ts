@@ -19,6 +19,8 @@ mock.module("../src/gramMarkdown", () => ({
 }));
 
 const ROW_H = 100;
+const SEP_H = 24;
+const RULE_H = 16;
 const HEADER_H = 80;
 const VIEWPORT_H = 380; // visible band below 80px header is 300px = 3 rows
 
@@ -56,6 +58,7 @@ class GramFakeElement extends FakeElement {
   }
   override querySelectorAll(selector: string): FakeElement[] {
     if (selector === "[data-id]") return this.all().filter((n) => n !== this && n.dataset.id !== undefined);
+    if (selector === "[data-read-id]") return this.all().filter((n) => n !== this && n.dataset.readId !== undefined);
     if (selector.startsWith(".")) {
       const cls = selector.slice(1);
       return this.all().filter((n) => n !== this && n.className.split(" ").includes(cls));
@@ -91,10 +94,11 @@ class GramFakeElement extends FakeElement {
     if (!this.connected() || !this.shown()) {
       return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     }
-    if (this.className.split(" ").includes("gram-scroll")) {
+    const classes = this.className.split(" ");
+    if (classes.includes("gram-scroll")) {
       return { left: 0, top: 0, right: 600, bottom: this.clientHeight, width: 600, height: this.clientHeight };
     }
-    if (this.className.split(" ").includes("gslot") || this.className.split(" ").includes("gsentinel")) {
+    if (classes.includes("gslot") || classes.includes("gsentinel")) {
       const scroller = this.closest(".gram-scroll");
       const rowsHost = this.parent;
       if (scroller && rowsHost) {
@@ -102,6 +106,21 @@ class GramFakeElement extends FakeElement {
         const contentTop = HEADER_H + 16 + idx * ROW_H;
         const top = contentTop - scroller.scrollTop;
         return { left: 0, top, right: 560, bottom: top + ROW_H, width: 560, height: ROW_H };
+      }
+    }
+    if (classes.includes("grow")) {
+      const slot = this.closest(".gslot");
+      if (slot) {
+        const slotRect = slot.getBoundingClientRect();
+        let markerOffset = 0;
+        for (const child of slot.children) {
+          if (child === this) break;
+          const childClasses = child.className.split(" ");
+          if (childClasses.includes("gseparator")) markerOffset += SEP_H;
+          if (childClasses.includes("gunread")) markerOffset += RULE_H;
+        }
+        const top = slotRect.top + markerOffset;
+        return { left: 0, top, right: 560, bottom: slotRect.bottom, width: 560, height: Math.max(0, slotRect.bottom - top) };
       }
     }
     return { left: 0, top: 0, right: 560, bottom: 40, width: 560, height: 40 };
@@ -231,7 +250,12 @@ beforeAll(async () => {
       setItem: (k: string, v: string) => { stored.set(k, String(v)); },
       removeItem: (k: string) => { stored.delete(k); },
     },
-    getComputedStyle: () => ({ fontWeight: "400", fontSize: "15px", fontFamily: "sans-serif", getPropertyValue: () => "" }),
+    getComputedStyle: () => ({
+      fontWeight: "400",
+      fontSize: "15px",
+      fontFamily: "sans-serif",
+      getPropertyValue: (name: string) => (name === "--space-stack-large" ? "12px" : ""),
+    }),
     CSS: { escape: (text: string) => text },
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     requestAnimationFrame: (fn: () => void) => {
@@ -601,11 +625,12 @@ test("IntersectionObserver firing while landed marks read and deduplicates with 
   await flushMicrotasks();
   expect(markReadCalls()).toEqual(["m2"]);
 
-  // IntersectionObserver fires for m2 while the first call is still in flight -> must not duplicate.
+  // IntersectionObserver fires for m2's .grow while the first call is still in flight -> must not duplicate.
   const latestIO = ioInstances.at(-1)!;
-  const m2Slot = [...latestIO.observed].find((n) => n.dataset.id === "m2")!;
-  expect(m2Slot).toBeDefined();
-  latestIO.cb([{ target: m2Slot, isIntersecting: true }]);
+  const m2Row = [...latestIO.observed].find((n) => n.dataset.readId === "m2")!;
+  expect(m2Row).toBeDefined();
+  expect(m2Row.className.split(" ")).toContain("grow");
+  latestIO.cb([{ target: m2Row, isIntersecting: true }]);
   await flushMicrotasks();
   expect(markReadCalls()).toEqual(["m2"]);
 
@@ -632,4 +657,235 @@ test("tab return with background badge count waits for fresh unread messages bef
   // Unread rule is drawn above m3 and both newly arrived visible messages are marked read.
   expect(detail.querySelector(".gunread")?.text()).toContain("2 unread");
   expect(markReadCalls().sort()).toEqual(["m3", "m4"]);
+});
+
+test("delayed-head unread open scrolls to oldest unread (owner Gram) instead of skipping to bottom, unless user scrolled up", async () => {
+  // 1. Stale cached read-only messages (m1..m4) with nonzero badge unreadCount = 16.
+  const stale: GramMessage[] = [];
+  for (let i = 4; i >= 1; i--) stale.push(msg(`m${i}`, T0 + i * 1000, false));
+  emit("gram:changed", snap(stale, { unreadCount: 16 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+  expect(markReadCalls()).toEqual([]);
+
+  // Fresh head load arrives with 16 unread messages (m5..m20).
+  const fresh: GramMessage[] = [];
+  for (let i = 20; i >= 5; i--) fresh.push(msg(`m${i}`, T0 + i * 1000, true));
+  fresh.push(...stale);
+  emit("gram:changed", snap(fresh, { unreadCount: 16 }));
+  flushRAF();
+  await flushMicrotasks();
+
+  const maxScrollTop = sc.scrollHeight - sc.clientHeight;
+  // m5 is at idx 4 -> contentTop = 80 + 16 + 400 = 496; desired scrollTop = 496 - (80 + 12) = 404 < maxScrollTop (1732).
+  expect(sc.scrollTop).toBeLessThan(maxScrollTop);
+  expect(sc.scrollTop).toBeCloseTo(404, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("16 unread");
+  expect(markReadCalls()).toContain("m5");
+  expect(markReadCalls()).not.toContain("m20");
+
+  // 2. If the user deliberately scrolls up before the delayed unread head arrives, do NOT override their scroll.
+  gram.showGram(false);
+  calls = [];
+  const stale10: GramMessage[] = [];
+  for (let i = 10; i >= 1; i--) stale10.push(msg(`m${i}`, T0 + i * 1000, false));
+  emit("gram:changed", snap(stale10, { unreadCount: 16 }));
+  gram.showGram(true);
+  const sc2 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc2.scrollTop).toBe(sc2.scrollHeight - sc2.clientHeight);
+
+  // User scrolls deliberately up away from the bottom.
+  sc2.scrollTop = 100;
+  sc2.dispatchEvent(new Event("scroll"));
+  const topBeforeFresh = sc2.scrollTop;
+
+  const fresh26: GramMessage[] = [];
+  for (let i = 26; i >= 11; i--) fresh26.push(msg(`m${i}`, T0 + i * 1000, true));
+  fresh26.push(...stale10);
+  emit("gram:changed", snap(fresh26, { unreadCount: 16 }));
+  flushRAF();
+  await flushMicrotasks();
+
+  // Scroll stays anchored near user's position (not jumped to m11 or bottom).
+  expect(sc2.scrollTop).toBeCloseTo(topBeforeFresh, 0);
+  expect(markReadCalls()).not.toContain("m11");
+  expect(markReadCalls()).not.toContain("m26");
+});
+
+test("delayed-head unread open scrolls to oldest unread in guest Gram too", async () => {
+  const grantID = "grant-alpha";
+  const gmsg = (n: number, unread: boolean) => msg(`${grantID}\u001fg${n}`, T0 + n * 1000, unread);
+  const stale: GramMessage[] = [];
+  for (let i = 4; i >= 1; i--) stale.push(gmsg(i, false));
+  const mkGuest = (messages: GramMessage[], unreadCount: number): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantID,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantID, agent: "jarvis", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(messages, { unreadCount }),
+      },
+    ],
+  });
+
+  answers["Desk.GuestGramState"] = () => mkGuest(stale, 16);
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  const fresh: GramMessage[] = [];
+  for (let i = 20; i >= 5; i--) fresh.push(gmsg(i, true));
+  fresh.push(...stale);
+  emit("guest-gram:changed", mkGuest(fresh, 16));
+  flushRAF();
+  await flushMicrotasks();
+
+  const maxScrollTop = sc.scrollHeight - sc.clientHeight;
+  expect(sc.scrollTop).toBeLessThan(maxScrollTop);
+  expect(sc.scrollTop).toBeCloseTo(404, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("16 unread");
+  expect(markReadCalls()).toContain(`${grantID}\u001fg5`);
+  expect(markReadCalls()).not.toContain(`${grantID}\u001fg20`);
+});
+
+test("delayed-head unread open clears when fresh loaded snapshot has unreadCount === 0, and arms on Saved -> Inbox", async () => {
+  // 1. Cached read-only messages with stale badge unreadCount = 4, then fresh loaded snapshot reports 0 unread.
+  const base: GramMessage[] = [];
+  for (let i = 10; i >= 1; i--) base.push(msg(`m${i}`, T0 + i * 1000, false));
+  emit("gram:changed", snap(base, { unreadCount: 4 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Confirmed 0 unread clears pendingUnreadOpen.
+  emit("gram:changed", snap(base, { unreadCount: 0 }));
+  await flushMicrotasks();
+
+  // Later, a batch of new unread messages arrives while user sits at the bottom -> follows bottom normally.
+  const later: GramMessage[] = [];
+  for (let i = 16; i >= 11; i--) later.push(msg(`m${i}`, T0 + i * 1000, true));
+  later.push(...base);
+  emit("gram:changed", snap(later, { unreadCount: 6 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // 2. Switching Saved -> Inbox with stale read-only feed + nonzero badge arms pendingUnreadOpen.
+  const savedToggle = detail.querySelector(".gsaved-toggle") as FakeElement;
+  savedToggle.click();
+  flushRAF();
+  const stale: GramMessage[] = [];
+  for (let i = 4; i >= 1; i--) stale.push(msg(`s${i}`, T0 + i * 1000, false));
+  emit("gram:changed", snap(stale, { unreadCount: 16 }));
+  savedToggle.click();
+  const scInbox = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(scInbox.scrollTop).toBe(scInbox.scrollHeight - scInbox.clientHeight);
+
+  const fresh: GramMessage[] = [];
+  for (let i = 20; i >= 5; i--) fresh.push(msg(`s${i}`, T0 + i * 1000, true));
+  fresh.push(...stale);
+  emit("gram:changed", snap(fresh, { unreadCount: 16 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(scInbox.scrollTop).toBeCloseTo(404, 0);
+
+  // 3. If the user scrolls between the delayed-open sync scroll and its settle rAF, the rAF does NOT override them.
+  gram.showGram(false);
+  emit("gram:changed", snap(stale, { unreadCount: 16 }));
+  gram.showGram(true);
+  const sc3 = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  emit("gram:changed", snap(fresh, { unreadCount: 16 }));
+  // Sync scroll jumped to m5 (~404), and a settle rAF is queued; user scrolls down to 900 before rAF runs.
+  expect(sc3.scrollTop).toBeCloseTo(404, 0);
+  sc3.scrollTop = 900;
+  sc3.dispatchEvent(new Event("scroll"));
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc3.scrollTop).toBe(900);
+});
+
+test("separator-only visibility below viewport does not mark unseen message read via sweep or IntersectionObserver", async () => {
+  // m1..m4 read; m5..m10 unread; m8 is >1h after m7 so m8's .gslot has a 24px .gseparator above its .grow.
+  const H = 3_600_000;
+  const messages: GramMessage[] = [
+    msg("m10", T0 + 2 * H + 3000, true),
+    msg("m9", T0 + 2 * H + 2000, true),
+    msg("m8", T0 + 2 * H + 1000, true),
+    msg("m7", T0 + 7000, true),
+    msg("m6", T0 + 6000, true),
+    msg("m5", T0 + 5000, true),
+    msg("m4", T0 + 4000, false),
+    msg("m3", T0 + 3000, false),
+    msg("m2", T0 + 2000, false),
+    msg("m1", T0 + 1000, false),
+  ];
+  emit("gram:changed", snap(messages));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Verify m8's slot actually rendered a .gseparator above its .grow.
+  const m8Slot = detail.querySelectorAll(".gslot").find((n) => n.dataset.id === "m8")!;
+  const m8Row = m8Slot.querySelector(".grow")!;
+  expect(m8Slot.querySelector(".gseparator")).not.toBeNull();
+  expect(m8Row).not.toBeNull();
+
+  // Clear initial calls for m5..m7 and mark them read in snapshot.
+  const remaining = messages.map((m) => (["m5", "m6", "m7"].includes(m.id) ? { ...m, unread: false } : m));
+  emit("gram:changed", snap(remaining));
+  calls = [];
+
+  // Position scroll so 10px of m8's .gseparator peeks into bottom of viewport (slot.top = 370 < 380),
+  // while m8's .grow message row starts 14px BELOW viewport (row.top = 394 >= 380).
+  // m8 is at idx 7 -> contentTop = 80 + 16 + 700 = 796. scrollTop = 796 - 370 = 426.
+  sc.scrollTop = 426;
+  expect(m8Slot.getBoundingClientRect().top).toBe(370);
+  expect(m8Row.getBoundingClientRect().top).toBe(394);
+
+  // 1. Geometric sweep (via snapshot update and scroll settle) must NOT mark m8 read.
+  emit("gram:changed", snap(remaining));
+  sc.dispatchEvent(new Event("scroll"));
+  await new Promise((r) => setTimeout(r, 160));
+  await flushMicrotasks();
+  expect(markReadCalls()).not.toContain("m8");
+
+  // 2. IntersectionObserver must observe .grow (not .gslot); intersecting .gslot alone must NOT mark m8 read.
+  const latestIO = ioInstances.at(-1)!;
+  expect(latestIO.observed.has(m8Slot)).toBe(false);
+  expect(latestIO.observed.has(m8Row)).toBe(true);
+  latestIO.cb([{ target: m8Slot, isIntersecting: true }]);
+  await flushMicrotasks();
+  expect(markReadCalls()).not.toContain("m8");
+
+  // 3. Scroll 20px further so m8's .grow intersects the viewport (row.top = 374 < 380) -> marks m8 read!
+  sc.scrollTop = 446;
+  expect(m8Row.getBoundingClientRect().top).toBe(374);
+  sc.dispatchEvent(new Event("scroll"));
+  await new Promise((r) => setTimeout(r, 160));
+  await flushMicrotasks();
+  expect(markReadCalls()).toContain("m8");
+
+  // 4. IntersectionObserver firing on an actual .grow element (m9) marks it read.
+  calls = [];
+  const m9Slot = detail.querySelectorAll(".gslot").find((n) => n.dataset.id === "m9")!;
+  const m9Row = m9Slot.querySelector(".grow")!;
+  latestIO.cb([{ target: m9Row, isIntersecting: true }]);
+  await flushMicrotasks();
+  expect(markReadCalls()).toContain("m9");
 });

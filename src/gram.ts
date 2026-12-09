@@ -77,6 +77,7 @@ export function setGuestGram(on: boolean) {
   cancelLanding();
   markReadScheduler.reset();
   landed = false;
+  pendingUnreadOpen = shown && !showingSaved && search === "";
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -101,6 +102,7 @@ export function selectGuestGram(grant: string | null) {
   cancelLanding();
   markReadScheduler.clearBackoff();
   landed = false;
+  pendingUnreadOpen = shown && !showingSaved && search === "";
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
@@ -182,6 +184,8 @@ let unreadRule: model.UnreadRule | null = null;
 let ruleCaptured = false;
 /** The feed has landed on the newest message since it showed. */
 let landed = false;
+/** Waiting for a delayed unread head load after entering Inbox so the first unread isn't skipped. */
+let pendingUnreadOpen = false;
 /** The sentinel may fetch: once per arrival, re-armed when it leaves. */
 let pageArmed = true;
 let pageRequested = false;
@@ -385,6 +389,7 @@ function setSearch(text: string) {
   searchingOlder = false;
   pageRequested = false;
   pageArmed = text === "";
+  if (text !== "") pendingUnreadOpen = false;
   landed = false;
   renderContent();
 }
@@ -579,6 +584,9 @@ function setSaved(saved: boolean) {
   showingSaved = saved;
   savedToggled = true;
   landed = false;
+  pendingUnreadOpen = !saved && shown && search === "";
+  ruleCaptured = false;
+  unreadRule = null;
   if (!saved) markReadScheduler.clearBackoff();
   renderAll();
   // GramView.swift 751: withAnimation(.easeInOut(duration: 0.15)) { showingSaved.toggle() }.
@@ -717,6 +725,7 @@ function renderContent() {
     renderSaved();
     return;
   }
+  if (snap.phase === "loaded" && snap.unreadCount === 0) pendingUnreadOpen = false;
   const messages = snap.messages;
   const visible = visibleMessages();
   const setup = !guest && model.showsSetupCard(localStorage.getItem(SETUP_DISMISSED) === "1", messages);
@@ -798,12 +807,12 @@ const markReadScheduler = new model.GramMarkReadScheduler();
 let scrollSweepTimer: number | undefined;
 let landSeq = 0;
 let landFrame: number | undefined;
+let delayedOpenTop: number | null = null;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
-const rowNodes = new Map<string, { sig: string; node: HTMLElement; hasCode: boolean }>();
+const rowNodes = new Map<string, { sig: string; node: HTMLElement; row: HTMLElement; hasCode: boolean }>();
 let feedObserver: IntersectionObserver | null = null;
-const onScreen = new Set<string>();
 
 function clearScrollSweep() {
   if (scrollSweepTimer !== undefined) {
@@ -822,6 +831,7 @@ function scheduleScrollSweep() {
 
 function cancelLanding() {
   landSeq++;
+  delayedOpenTop = null;
   if (landFrame !== undefined) {
     cancelAnimationFrame(landFrame);
     landFrame = undefined;
@@ -834,7 +844,6 @@ function ensureScroller(kind: "inbox" | "saved") {
   cancelLanding();
   const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
-  onScreen.clear();
   scroller = el("div", "gram-scroll");
   scroller.dataset.kind = kind;
   const col = el("div", "gram-feed gcol");
@@ -843,6 +852,12 @@ function ensureScroller(kind: "inbox" | "saved") {
   col.append(feedList, footerEl);
   scroller.append(col);
   scroller.addEventListener("scroll", () => {
+    if (kind === "inbox" && landed) {
+      if (!atBottom()) pendingUnreadOpen = false;
+      if (delayedOpenTop !== null && scroller && Math.abs(scroller.scrollTop - delayedOpenTop) > 1) {
+        cancelLanding();
+      }
+    }
     if (atBottom()) {
       showingNew = false;
       setPillVisible(newButton, false);
@@ -868,7 +883,6 @@ function atBottom(): boolean {
 /** The rows' and the sentinel's visibility below the floating header. */
 function observeFeed() {
   feedObserver?.disconnect();
-  onScreen.clear();
   if (!scroller) return;
   feedObserver = new IntersectionObserver(
     (entries) => {
@@ -879,17 +893,14 @@ function observeFeed() {
           else if (!pageRequested) pageArmed = true;
           continue;
         }
-        const id = t.dataset.id;
+        const id = t.dataset.readId;
         if (!id) continue;
-        if (e.isIntersecting) {
-          onScreen.add(id);
-          if (landed) rowSeen(id);
-        } else onScreen.delete(id);
+        if (e.isIntersecting && landed) rowSeen(id);
       }
     },
     { root: scroller, rootMargin: `-${Math.round(headerHeight)}px 0px 0px 0px` },
   );
-  for (const n of feedList.querySelectorAll<HTMLElement>("[data-id]")) feedObserver.observe(n);
+  for (const n of feedList.querySelectorAll<HTMLElement>("[data-read-id]")) feedObserver.observe(n);
   if (sentinelEl && sentinelEl.isConnected) feedObserver.observe(sentinelEl);
 }
 
@@ -897,35 +908,35 @@ function canAutoRead(): boolean {
   return shown && !showingSaved && landed && (typeof document === "undefined" || document.visibilityState !== "hidden");
 }
 
-function rowSeen(id: string) {
+function markMessageRead(m: GramMessage) {
   // Only a row on screen while Gram shows and has landed is read: never while hidden (#702),
   // viewing Saved, or before initial scroll lands.
   if (!canAutoRead()) return;
-  const m = snap?.messages.find((x) => x.id === id);
-  if (!m) return;
   if (!ruleCaptured) captureRule();
   if (!m.unread) return;
-  const token = markReadScheduler.begin(id);
+  const token = markReadScheduler.begin(m.id);
   if (token === null) return;
-  void Desk.gramMarkRead(id).then(
-    () => markReadScheduler.finish(id, token, true),
-    () => markReadScheduler.finish(id, token, false),
+  void Desk.gramMarkRead(m.id).then(
+    () => markReadScheduler.finish(m.id, token, true),
+    () => markReadScheduler.finish(m.id, token, false),
   );
 }
 
-/** Reconciles every geometrically visible unread row in the inbox viewport below the header. */
+function rowSeen(id: string) {
+  if (!canAutoRead()) return;
+  const m = snap?.messages.find((x) => x.id === id);
+  if (!m) return;
+  markMessageRead(m);
+}
+
+/** Reconciles every geometrically visible unread message row in the inbox viewport below the header. */
 function sweepVisibleUnread() {
   if (!canAutoRead() || !scroller || scroller.dataset.kind !== "inbox") return;
-  const unreadIDs = new Set<string>();
   for (const m of snap?.messages ?? []) {
-    if (m.unread) unreadIDs.add(m.id);
-  }
-  if (unreadIDs.size === 0) return;
-  for (const [id, entry] of rowNodes) {
-    if (!unreadIDs.has(id)) continue;
-    if (!entry.node.isConnected) continue;
-    if (!isOnScreen(entry.node)) continue;
-    rowSeen(id);
+    if (!m.unread) continue;
+    const entry = rowNodes.get(m.id);
+    if (!entry || !entry.row.isConnected || !isOnScreen(entry.row)) continue;
+    markMessageRead(m);
   }
 }
 
@@ -939,6 +950,10 @@ function captureRule() {
   }
 }
 
+function openUnreadTopMargin(): number {
+  return parseFloat(getComputedStyle(page).getPropertyValue("--space-stack-large")) || 0;
+}
+
 function scrollToOpenTarget(sc: HTMLElement, targetID: string | null) {
   if (targetID) {
     const node = rowNodes.get(targetID)?.node;
@@ -950,6 +965,7 @@ function scrollToOpenTarget(sc: HTMLElement, targetID: string | null) {
         viewportTop: sc.getBoundingClientRect().top,
         headerHeight,
         targetTop: node.getBoundingClientRect().top,
+        topMargin: openUnreadTopMargin(),
       });
       return;
     }
@@ -989,9 +1005,11 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   const keep = fresh ? null : pageAnchor ?? anchorRow();
   const tip = Math.max(0, ...snap.messages.map((m) => m.createdUnixMs));
   const tipIsMine = snap.messages.some((m) => m.createdUnixMs === tip && m.pending);
-  if (!ruleCaptured && shown) captureRule();
+  const delayedTarget = landed && pendingUnreadOpen && search === "" ? model.openScrollTarget(visible, search) : null;
+  if (delayedTarget) captureRule();
+  else if (!ruleCaptured && shown) captureRule();
 
-  const openTarget = !landed ? model.openScrollTarget(visible, search) : null;
+  const openTarget = !landed ? model.openScrollTarget(visible, search) : delayedTarget;
   if (openTarget) renderLimit = model.renderLimitForTarget(visible, renderLimit, openTarget);
 
   const drawn = model.drawnWindow(visible, renderLimit);
@@ -1039,18 +1057,18 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     }
     const parsed = parseRowMessage(m.text);
     const row = messageRow(m, parsed, entry.startsGroup, entry.endsGroup);
+    row.dataset.readId = m.id;
     row.style.marginTop = `${gaps.row}px`;
     slot.append(row);
-    if (cached) feedObserver?.unobserve(cached.node);
-    rowNodes.set(m.id, { sig: sigOf(parsed.hasCode), node: slot, hasCode: parsed.hasCode });
-    newlyObserved.push(slot);
+    if (cached) feedObserver?.unobserve(cached.row);
+    rowNodes.set(m.id, { sig: sigOf(parsed.hasCode), node: slot, row, hasCode: parsed.hasCode });
+    newlyObserved.push(row);
     nodes.push(slot);
   });
   for (const [id, r] of rowNodes) {
     if (!seen.has(id)) {
-      feedObserver?.unobserve(r.node);
+      feedObserver?.unobserve(r.row);
       rowNodes.delete(id);
-      onScreen.delete(id);
     }
   }
   // The sentinel: older messages held above the window, or on herdr.
@@ -1094,6 +1112,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   if (!landed) {
     scrollToOpenTarget(sc, openTarget);
     const seq = ++landSeq;
+    delayedOpenTop = null;
     if (landFrame !== undefined) cancelAnimationFrame(landFrame);
     landFrame = requestAnimationFrame(() => {
       landFrame = undefined;
@@ -1106,11 +1125,31 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
       }
       scrollToOpenTarget(sc, openTarget);
       landed = true;
+      if (openTarget !== null) pendingUnreadOpen = false;
       feedTip = tip;
       sweepVisibleUnread();
       if (sentinelEl && isOnScreen(sentinelEl)) onSentinelArrival();
     });
+  } else if (delayedTarget) {
+    pendingUnreadOpen = false;
+    showingNew = false;
+    scrollToOpenTarget(sc, delayedTarget);
+    feedTip = tip;
+    sweepVisibleUnread();
+    const seq = ++landSeq;
+    delayedOpenTop = sc.scrollTop;
+    if (landFrame !== undefined) cancelAnimationFrame(landFrame);
+    landFrame = requestAnimationFrame(() => {
+      landFrame = undefined;
+      const expectedTop = delayedOpenTop;
+      delayedOpenTop = null;
+      if (seq !== landSeq || scroller !== sc || !shown || showingSaved) return;
+      if (expectedTop !== null && Math.abs(sc.scrollTop - expectedTop) > 1) return;
+      scrollToOpenTarget(sc, delayedTarget);
+      sweepVisibleUnread();
+    });
   } else if (tip > feedTip) {
+    if (delayedOpenTop !== null) cancelLanding();
     // A newer message: followed only at the bottom or when it is your own post.
     if (wasAtBottom || tipIsMine) sc.scrollTop = sc.scrollHeight;
     else {
@@ -1120,6 +1159,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     feedTip = tip;
     sweepVisibleUnread();
   } else if (wasAtBottom && !pageAnchor) {
+    if (delayedOpenTop !== null) cancelLanding();
     sc.scrollTop = sc.scrollHeight;
     sweepVisibleUnread();
   } else {
@@ -1254,11 +1294,18 @@ function renderSaved() {
     const parsed = parseRowMessage(s.text);
     const slot = el("div", "gslot saved");
     slot.dataset.id = s.id;
-    slot.append(savedRow(s, parsed));
-    rowNodes.set(s.id, { sig: sigOf(parsed.hasCode), node: slot, hasCode: parsed.hasCode });
+    const row = savedRow(s, parsed);
+    slot.append(row);
+    if (cached) feedObserver?.unobserve(cached.row);
+    rowNodes.set(s.id, { sig: sigOf(parsed.hasCode), node: slot, row, hasCode: parsed.hasCode });
     nodes.push(slot);
   }
-  for (const id of rowNodes.keys()) if (!seen.has(id)) rowNodes.delete(id);
+  for (const [id, r] of rowNodes) {
+    if (!seen.has(id)) {
+      feedObserver?.unobserve(r.row);
+      rowNodes.delete(id);
+    }
+  }
   if (all.length > 0 && visible.length > savedLimit) {
     const s = el("div", "gsentinel");
     const sp = el("span", "gsentinel-spin");
@@ -2265,6 +2312,9 @@ function applySnapshot(s: GramSnapshot) {
     cancelLanding();
     markReadScheduler.reset();
     landed = false;
+    pendingUnreadOpen = shown && !showingSaved && search === "";
+    ruleCaptured = false;
+    unreadRule = null;
     renderLimit = model.RENDER_WINDOW;
     images.clear();
     faces.clear();
@@ -2335,12 +2385,14 @@ export function showGram(on: boolean) {
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;
+    pendingUnreadOpen = !showingSaved && search === "";
     pageArmed = search === "";
     barKey = "";
     column.update();
     renderAll();
   } else {
     // The next visit captures its own "N unread" rule.
+    pendingUnreadOpen = false;
     ruleCaptured = false;
     unreadRule = null;
     showingNew = false;
