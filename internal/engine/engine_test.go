@@ -717,3 +717,64 @@ func TestSessionTransferNeedsItsCapability(t *testing.T) {
 		t.Error("agent.transfer_session was sent to a herdr without agent_session_transfer")
 	}
 }
+
+func TestAgentTranscriptRawPassthroughAndValidation(t *testing.T) {
+	t.Run("passes raw payload through and extracts session_id", func(t *testing.T) {
+		_, c := start(t, map[string]bool{"agent_transcript": true}, func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "agent.transcript" {
+				return map[string]any{
+					"type":         "agent_transcript",
+					"after":        "c1",
+					"agent":        "omp",
+					"pane_id":      "w1:p1",
+					"session_id":   "sess-42",
+					"entries":      []any{map[string]any{"kind": "reply", "id": "r1", "ts_ms": 1, "text": "hello", "future_field": "kept"}},
+					"future_extra": true,
+				}, nil
+			}
+			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+		}, nil)
+		raw, sessionID, err := c.AgentTranscriptRaw(ctx(t), herdrapi.AgentTranscriptParams{Target: "w1:p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sessionID != "sess-42" {
+			t.Fatalf("session_id = %q, want sess-42", sessionID)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded["future_extra"] != true {
+			t.Fatalf("raw passthrough dropped unknown field: %s", string(raw))
+		}
+	})
+
+	t.Run("rejects wrong result tag", func(t *testing.T) {
+		_, c := start(t, map[string]bool{"agent_transcript": true}, func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "agent.transcript" {
+				return map[string]any{"type": "pong", "version": "1.0", "protocol": 22}, nil
+			}
+			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+		}, nil)
+		_, _, err := c.AgentTranscriptRaw(ctx(t), herdrapi.AgentTranscriptParams{Target: "w1:p1"})
+		var tagErr *engine.ResultTagError
+		if !errors.As(err, &tagErr) || tagErr.Got != "pong" {
+			t.Fatalf("got %v, want ResultTagError(pong)", err)
+		}
+	})
+
+	t.Run("enforces agent_transcript capability gate", func(t *testing.T) {
+		h, c := start(t, map[string]bool{}, func(string, json.RawMessage) (any, *fakeherdr.APIError) {
+			return nil, &fakeherdr.APIError{Code: "unknown_method"}
+		}, nil)
+		_, _, err := c.AgentTranscriptRaw(ctx(t), herdrapi.AgentTranscriptParams{Target: "w1:p1"})
+		var unsupported *engine.ErrUnsupported
+		if !errors.As(err, &unsupported) || unsupported.Capability != herdrapi.CapabilityAgentTranscript {
+			t.Fatalf("got %v, want ErrUnsupported for agent_transcript", err)
+		}
+		if slices.Contains(h.methods(), "agent.transcript") {
+			t.Error("agent.transcript was sent without agent_transcript capability")
+		}
+	})
+}

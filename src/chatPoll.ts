@@ -2,8 +2,10 @@
 // (internal/guest/transport.go), and the relay refuses a network past 30 guest connects a minute,
 // so a guest polls as herdrup's ChatModel does (herdrup ca284ac App/ChatView.swift:103-113,
 // 196-225): every 3 s while a send waits to show up in the transcript or while omp works, every
-// 30 s otherwise. herdrup's owner chat also follows the pane's events (ChatView.swift:227-241);
-// the owner here has none and keeps its 1.5 s poll over SSH, which has no connect limit.
+// 30 s otherwise. The owner polls over SSH at 1.5 s while working or awaiting a sent prompt,
+// 7.5 s while idle with active CI checks / pending reviews / running subagents / needs-you, and
+// backs off to 30 s when completely idle (with immediate wakeup on board status/activity events,
+// sends, visibility return, or window focus).
 
 import type { Entry } from "./interactionModel";
 
@@ -11,28 +13,51 @@ import type { Entry } from "./interactionModel";
 export const CHAT_POLL_FAST_MS = 3_000;
 /** ChatModel.waitForPoll's slow poll: a backstop while the agent is idle. */
 export const CHAT_POLL_IDLE_MS = 30_000;
-/** The owner's poll over SSH. */
+/** The owner's fast poll over SSH while working or awaiting a sent prompt. */
 export const CHAT_POLL_OWNER_MS = 1_500;
+/** The owner's moderate poll over SSH while idle with active CI/reviews/subagents/needs-you. */
+export const CHAT_POLL_OWNER_ACTIVE_MS = 7_500;
+/** The owner's slow backstop poll over SSH while completely idle (events wake immediately). */
+export const CHAT_POLL_OWNER_IDLE_MS = 30_000;
 /** How long a send keeps the poll fast (ChatModel.followSend): TranscriptOutbox.unseenAfter, the
  *  minute before an unmatched send is demoted, plus the poll that demotes it. */
 export const CHAT_SEND_FOLLOW_MS = 60_000 + CHAT_POLL_FAST_MS;
 
 export interface ChatPollState {
  guest: boolean;
- /** The transcript's `working`: omp is on a turn. */
+ /** The agent or transcript is actively working on a turn. */
  working: boolean;
  /** A send has not shown up in the transcript yet. */
  sendPending: boolean;
  /** Until when (ms) the last send keeps the poll fast. */
  followUntil: number;
  now: number;
+ /** Idle agent still has active CI checks, pending gitmoot reviews, running subagents, or needs-you. */
+ activeWatch?: boolean;
+ /** Document/window is hidden (minimized or occluded). */
+ hidden?: boolean;
+ /** Last transcript read failed; back off unless a send is actively waiting. */
+ failed?: boolean;
+}
+
+/** Whether the page is currently hidden/occluded (safe in headless test runtimes). */
+export function isDocumentHidden(): boolean {
+ return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
 /** The wait before the next transcript read (ChatModel.waitForPoll, ChatView.swift:207-213). */
 export function chatPollDelay(s: ChatPollState): number {
- if (!s.guest) return CHAT_POLL_OWNER_MS;
- if (s.sendPending && s.now < s.followUntil) return CHAT_POLL_FAST_MS;
- return s.working ? CHAT_POLL_FAST_MS : CHAT_POLL_IDLE_MS;
+ const followingSend = s.sendPending && s.now < s.followUntil;
+ if (s.guest) {
+  if (s.hidden) return CHAT_POLL_IDLE_MS;
+  if (followingSend || s.working) return CHAT_POLL_FAST_MS;
+  return CHAT_POLL_IDLE_MS;
+ }
+ if (s.hidden) return CHAT_POLL_OWNER_IDLE_MS;
+ if (s.failed && !followingSend) return CHAT_POLL_OWNER_IDLE_MS;
+ if (followingSend || s.working) return CHAT_POLL_OWNER_MS;
+ if (s.activeWatch) return CHAT_POLL_OWNER_ACTIVE_MS;
+ return CHAT_POLL_OWNER_IDLE_MS;
 }
 
 /** What a guest's page says while the relay refuses its connects with 429 rate_limited: Go backs

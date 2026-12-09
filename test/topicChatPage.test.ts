@@ -10,7 +10,7 @@ import { importPage } from "./importPage";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
-import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
+import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS } from "../src/chatPoll";
 
 // DOMPurify needs a real DOM, which Bun lacks: a message's markdown is its text here, with
 // Markdown links materialized as `<a>` children so focus-retention tests can target real links.
@@ -1256,7 +1256,7 @@ test("the subagent sheet whose older cursor herdr expired hides Earlier messages
 // next read starting over too, never resending the expired cursor, and the error it showed goes
 // once a page lands. A poll Refresh took over reads nothing more when its cursor expires.
 function statusText() { return doc.body.all().find(n => n.className === "interaction-status")!.textContent; }
-const CHAT_POLL_DELAYS = new Set([CHAT_POLL_OWNER_MS, CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS]);
+const CHAT_POLL_DELAYS = new Set([CHAT_POLL_OWNER_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS]);
 /** Runs body with the page's chat poll timer (chatPollDelay) held, never run by the clock:
  *  `poll()` runs the Inbox's next read now. */
 async function withHeldPoll(body: (poll: () => Promise<void>) => Promise<void>) {

@@ -23,13 +23,13 @@ import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
-import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
+import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
-import { forgetChats, recallChat, rememberChat } from "./chatMemory";
+import { forgetChats, recallChat, rememberChat, type ChatMemoryScope } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
@@ -231,6 +231,12 @@ events.stateChanged.on(state => {
   if (fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") void current.toggleSidebar(); }
   if (event.key === "Escape" && current.findOpen) { event.preventDefault(); event.stopPropagation(); current.toggleFind(false); }
  }, true);
+ if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => current?.onVisibilityChange());
+ }
+ if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("focus", () => current?.onWindowFocus());
+ }
 }
 export function interactionVisible() { return current !== null; }
 /** Whether an agent's page is currently open and drawn (not hidden behind Gram, Settings, or host home). */
@@ -265,8 +271,10 @@ export function refreshInteraction(): boolean {
 }
 // A page still leaving (closing) stays drawn until its animation ends.
 export function showInteraction(show: boolean) {
+ const wasHidden = root?.hidden ?? true;
  if (root) root.hidden = !show || (!current && !closing);
  if (!show) { current?.dictation.stop(); current?.dismissChatSheets(); }
+ else if (wasHidden) current?.wakeChatPoll();
  shownChatListener();
 }
 let closing: Animation | null = null;
@@ -306,7 +314,17 @@ export function interactionBoard(board: BoardUpdate | null) {
  if (current?.view && board) {
   for (const section of board.board.sections) {
    const row = section.rows.find(row => row.id === current!.target.paneID);
-   if (row) { current.updateStatus(section.key, section.label, row.statusSinceUnixMs); current.topics?.setInboxPreview(boardActivity(board, current.target)); }
+   if (row) {
+    const activity = row.activity ?? "";
+    const [prevGroup, , prevSince] = current.shownStatus;
+    const prevActivity = current.boardActivityText;
+    current.boardActivityText = activity;
+    current.updateStatus(section.key, section.label, row.statusSinceUnixMs);
+    current.topics?.setInboxPreview(activity);
+    if (prevGroup !== section.key || prevSince !== row.statusSinceUnixMs || prevActivity !== activity) {
+     current.wakeChatPoll();
+    }
+   }
   }
  }
 }
@@ -523,6 +541,14 @@ class Detail {
  // The terminal area holds the paused message rather than a stream (replaceTerminal).
  terminalPaused = false;
  shownStatus: [group: string, label: string, since?: number] = ["", ""];
+ /** Last observed board activity line for this pane, used to detect turn/activity changes. */
+ boardActivityText = "";
+ /** Set when a wakeup event arrives while a transcript read is already in flight. */
+ private chatWakePending = false;
+ /** Last scheduled poll timer delay (ms), so visibility/focus wakeups know if we're backed off. */
+ private refreshTimerDelay = 0;
+ /** Timestamp (ms) when the last live transcript read landed. */
+ private lastChatLandedAt = 0;
  /** The working dots, the recap and the model line under the chat (chatTail.ts, a topic's too). */
  private readonly tail = new ChatTail();
  /** The last transcript load failed (ChatModel.failure): the working row waits for the next. */
@@ -1435,7 +1461,18 @@ class Detail {
  }
  async open() {
   this.attach.setAttribute("aria-label", "Attach file");
-  this.attach.append(await symbol("paperclip", 18, "regular"));
+  const showPromptLog = promptLogOffered() && !this.plainTerminal;
+  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, promptLogEl] = await Promise.all([
+   symbol("paperclip", 18, "regular"),
+   symbol("chevron.left", 16, "semibold"),
+   symbol("arrow.clockwise", 15, "medium"),
+   symbol("magnifyingglass", 15, "semibold"),
+   symbol("chevron.up", 12, "semibold"),
+   symbol("chevron.down", 12, "semibold"),
+   showPromptLog ? promptLogButton() : Promise.resolve(null),
+  ]);
+  if (this.disposed) return;
+  this.attach.append(attachIcon);
   const bar = this.toolbar = el("header", "interaction-toolbar");
   // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
   const iconButton = (label: string, action: () => void, cls = "") => {
@@ -1445,16 +1482,16 @@ class Detail {
   };
   const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round glass glass-control glass-pill");
   back.setAttribute("data-glass-lens", "");
-  back.append(await symbol("chevron.left", 16, "semibold"));
+  back.append(backIcon);
   const capsule = el("div", "pane-header-capsule glass glass-control glass-pill");
   capsule.setAttribute("data-glass-lens", "");
   const refresh = iconButton("Refresh", () => this.refresh());
-  refresh.append(await symbol("arrow.clockwise", 15, "medium"));
+  refresh.append(refreshIcon);
   // InlineSearchToggle (InlineSearchField.swift): 15 pt semibold, a toggle (toggleFind sets
   // aria-pressed).
   const find = iconButton("Search", () => this.toggleFind());
   find.setAttribute("aria-pressed", "false");
-  find.append(await symbol("magnifyingglass", 15, "semibold"));
+  find.append(findIcon);
   this.findToggle = find;
   // The ••• menu (HerdrApp.swift 6227-6281, PaneHeaderControls.swift 80-119) is Go's native
   // menu (Desk.paneMenu); the item chosen comes back as events.paneActionChosen.
@@ -1462,7 +1499,7 @@ class Detail {
   more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
   this.more = more; void this.showMuted(false);
   // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
-  capsule.append(find, refresh, ...(promptLogOffered() && !this.plainTerminal ? [await promptLogButton()] : []), more);
+  capsule.append(find, refresh, ...(promptLogEl ? [promptLogEl] : []), more);
   this.findBar.setAttribute("data-glass-lens", "");
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
@@ -1470,8 +1507,8 @@ class Detail {
    if (event.key === "Escape") { event.preventDefault(); this.toggleFind(false); }
    if (event.key === "Enter") { event.preventDefault(); this.updateFind(false, event.shiftKey ? -1 : 1); }
   };
-  const previous = iconButton("Previous match", () => this.updateFind(false, -1)); previous.append(await symbol("chevron.up", 12, "semibold"));
-  const next = iconButton("Next match", () => this.updateFind(false, 1)); next.append(await symbol("chevron.down", 12, "semibold"));
+  const previous = iconButton("Previous match", () => this.updateFind(false, -1)); previous.append(prevIcon);
+  const next = iconButton("Next match", () => this.updateFind(false, 1)); next.append(nextIcon);
   this.findBar.append(this.findInput, this.findCount, previous, next); this.findBar.hidden = true;
   this.titleBlock.append(this.title, this.stateLine);
   const modes = this.modeSwitch = el("div", "chat-terminal-switch glass glass-pill");
@@ -1492,6 +1529,7 @@ class Detail {
    // A guest's page starts watching only; a terminal-scope web owner's learns it may type from
    // the connection below, before the terminal opens.
    this.terminalTyping = !view.guest;
+   this.boardActivityText = boardActivity(lastBoard, this.target);
    this.updateStatus(view.group, view.status, view.statusSinceUnixMs);
    void Desk.paneMuted(view.paneID).then(muted => this.showMuted(muted), () => undefined);
    // A failed check (null) is no answer: Refresh asks again (#584).
@@ -1554,7 +1592,7 @@ class Detail {
   // The terminal is unmounted while paused and remounted fresh on resume (:441-445, streamGen).
   void this.reconnectTerminal();
   // The chat reads no more while paused (live: false, :133) and polls again on resume.
-  if (next) clearTimeout(this.refreshTimer);
+  if (next) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; }
   else if (this.mode === "chat") void this.refreshChat(this.generation);
  }
  /** Pill, note line and composer for the share's availability: paused, the composer is off and
@@ -2100,7 +2138,7 @@ class Detail {
   this.composerResize?.disconnect(); this.composerResize = null;
   this.modeResize?.disconnect(); this.modeResize = null;
   this.column.dispose();
-  clearTimeout(this.refreshTimer);
+  clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
   clearInterval(this.subagentTick); this.subagentTick = undefined;
   clearInterval(this.reviewTick); this.reviewTick = undefined;
   this.ciCheckLiveCards.clear();
@@ -2335,7 +2373,7 @@ async switchMode(choice: PageChoice) {
   }
   // The Inbox poll runs on while Chat stays selected: only a real mode change stops it (the sidebar
   // opening or closing is not one).
-  if (prevMode !== mode) clearTimeout(this.refreshTimer);
+  if (prevMode !== mode) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; }
   if (!this.mounted) {
    this.mounted = true;
    this.body.append(this.terminalSurface, this.chatSurface, ...this.column.handles, this.column.readout);
@@ -2934,9 +2972,9 @@ async switchMode(choice: PageChoice) {
   // In the body, or under the open topic when the page opens on Topics.
   this.placeComposer();
   // The chat as last read draws at once; the first read asks only for what came after it.
-  const remembered = recallChat(JSON.stringify(this.target));
+  const remembered = recallChat(JSON.stringify(this.target), this.chatMemoryScope());
   if (remembered) {
-   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, false);
+   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, !!remembered.trimmed);
    if (this.mode === "chat") this.drawChat();
   }
   if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
@@ -2995,8 +3033,9 @@ async switchMode(choice: PageChoice) {
   await this.switchMode(this.resolvedChoice());
   this.syncToolbarInset();
   this.positionModeThumb(true);
-  // Ask the agent once whether it has topics (#745 .task): the answer may add the Topics button.
-  if (this.topicsCapable) void Desk.topicsRefresh(this.token).catch(() => undefined);
+  // Ask the agent once whether it has topics (#745 .task): in Chat mode switchMode already
+  // kicked off a topics read (via topicsFollow / topicsFollowInbox); only Terminal needs topicsRefresh.
+  if (this.topicsCapable && this.mode !== "chat") void Desk.topicsRefresh(this.token).catch(() => undefined);
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
  // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
@@ -3008,6 +3047,9 @@ async switchMode(choice: PageChoice) {
   if (this.chatRestart) this.newestPoll = poll;
   this.chatReading = poll;
   clearTimeout(this.refreshTimer);
+  this.refreshTimer = undefined;
+  this.refreshTimerDelay = 0;
+  this.chatWakePending = false;
   try {
    // held_from: the oldest page held, "" once nothing is older (herdr #430). A server without
    // `resent` may re-send a prompt the chat has not loaded: readLive reads the newest page then.
@@ -3106,8 +3148,9 @@ async switchMode(choice: PageChoice) {
    this.drawChat(true, false);
    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
    requestAnimationFrame(() => this.checkTop());
-   rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
+   rememberChat(JSON.stringify(this.target), { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor }, this.chatMemoryScope());
    this.chatLanded = true;
+   this.lastChatLandedAt = Date.now();
    this.shownChanged();
   } catch(e) {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
@@ -3128,9 +3171,84 @@ async switchMode(choice: PageChoice) {
    // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
    if (!this.disposed && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) this.promptSeek.readSettled();
    if (!this.disposed && !this.guestPaused && this.mode === "chat" && generation === this.generation && epoch === this.chatEpoch && poll === this.chatPoll) {
-    const delay = chatPollDelay({ guest: !!this.view?.guest, working: !!this.chat?.working, sendPending: !!this.sendFollow, followUntil: this.sendFollow?.until ?? 0, now: Date.now() });
-    this.refreshTimer = window.setTimeout(() => { void this.refreshChat(generation); }, delay);
+    if (this.chatWakePending && !isDocumentHidden()) {
+     this.chatWakePending = false;
+     void this.refreshChat(generation);
+    } else {
+     this.chatWakePending = false;
+     const delay = this.nextChatPollDelay();
+     this.refreshTimerDelay = delay;
+     this.refreshTimer = window.setTimeout(() => { this.refreshTimer = undefined; this.refreshTimerDelay = 0; void this.refreshChat(generation); }, delay);
+    }
    }
+  }
+ }
+ /** Whether the idle chat still has active watchers (CI checks, pending reviews, running subagents,
+  *  or a needs-you question) that warrant moderate polling instead of the 30 s idle backstop. */
+ private hasActiveChatWatch(): boolean {
+  if (!this.chatLive()) return false;
+  if (this.shownStatus[0] === "needsYou") return true;
+  const page = this.chat;
+  if (!page) return false;
+  if (page.reviews?.some(r => !reviewIsFinished(r))) return true;
+  if (page.ci_checks?.some(c => !ciCheckIsFinished(c))) return true;
+  if (page.subagents?.some(a => a.status === "running")) return true;
+  return false;
+ }
+ /** Computes the next transcript poll delay from live working, send-follow, active watchers, and visibility. */
+ private nextChatPollDelay(): number {
+  const now = Date.now();
+  const pendingOutgoing = this.outgoing.filter(o => o.state === "sending" || o.state === "submitted" || o.state === "unconfirmed");
+  const sendPending = !!this.sendFollow || pendingOutgoing.length > 0;
+  const followUntil = Math.max(this.sendFollow?.until ?? 0, ...pendingOutgoing.map(o => o.until));
+  return chatPollDelay({
+   guest: !!this.view?.guest,
+   working: this.agentWorking(),
+   sendPending,
+   followUntil,
+   now,
+   activeWatch: this.hasActiveChatWatch(),
+   hidden: isDocumentHidden(),
+   failed: this.chatFailed,
+  });
+ }
+ /** Immediately wakes a sleeping Chat poll (on board status/activity change, visibility return,
+  *  or window focus) so idle backoff never delays seeing a new turn. */
+ wakeChatPoll(force = false) {
+  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat") return;
+  if (isDocumentHidden()) return;
+  if (this.topicOpen) { this.topics?.wake(); return; }
+  if (this.chatReading !== null) {
+   this.chatWakePending = true;
+   return;
+  }
+  if (!force && this.refreshTimer === undefined) return;
+  clearTimeout(this.refreshTimer);
+  this.refreshTimer = undefined;
+  this.refreshTimerDelay = 0;
+  void this.refreshChat(this.generation);
+ }
+ /** Slows polling when the window is occluded and wakes immediately on return to visible. */
+ onVisibilityChange() {
+  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat") return;
+  if (isDocumentHidden()) {
+   if (this.refreshTimer !== undefined && this.refreshTimerDelay < CHAT_POLL_IDLE_MS) {
+    const generation = this.generation;
+    clearTimeout(this.refreshTimer);
+    const delay = this.nextChatPollDelay();
+    this.refreshTimerDelay = delay;
+    this.refreshTimer = window.setTimeout(() => { this.refreshTimer = undefined; this.refreshTimerDelay = 0; void this.refreshChat(generation); }, delay);
+   }
+   return;
+  }
+  this.wakeChatPoll();
+ }
+ /** Wakes an idle/backed-off poll immediately when the window regains focus. */
+ onWindowFocus() {
+  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat" || isDocumentHidden()) return;
+  if (this.topicOpen) { this.topics?.wake(); return; }
+  if (this.refreshTimer !== undefined && (this.refreshTimerDelay > CHAT_POLL_OWNER_MS || Date.now() - this.lastChatLandedAt >= CHAT_POLL_OWNER_MS)) {
+   this.wakeChatPoll();
   }
  }
  /** Rows above the drawn window, loaded or not (as of the last draw: this runs on every scroll). */
@@ -3211,7 +3329,7 @@ async switchMode(choice: PageChoice) {
    const drawn = before.slice(drawnStart(before, this.drawFrom));
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
-   rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
+   rememberChat(JSON.stringify(this.target), { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor }, this.chatMemoryScope());
    this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
    this.drawChat(false);
    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
@@ -3226,6 +3344,11 @@ async switchMode(choice: PageChoice) {
    this.olderLoad = now ? "failed" : "idle"; if (this.renderEarlier()) this.showEarlierWhole();
    return now ? this.noPage : "superseded";
   }
+ }
+ /** Cache scope separating desktop owner, web owner, and guest share transcripts. */
+ private chatMemoryScope(): ChatMemoryScope {
+  if (!this.view?.guest) return "owner";
+  return this.ownerScope !== undefined ? "web-owner" : "guest";
  }
  /** The chat's paging state: the oldest page's cursor and whether a restart made it unusable
   *  (chatRestart). Both change only here, and the top's Earlier messages follows at once. True
@@ -3392,9 +3515,12 @@ async switchMode(choice: PageChoice) {
   *  (refreshChat tells it once the read has landed instead). */
  drawChat(follow = true, notify = true) {
   // Disclosures by their row and place in it, so a row leaving the window and coming back keeps
-  // every one's state, whether or not its renderer named it.
+  // every one's state, whether or not its renderer named it. Build the [data-id] lookup map once
+  // so the row loop resolves existing nodes in O(1) instead of scanning the DOM per row.
+  const existingById = new Map<string, HTMLElement>();
   for (const node of this.transcript.children) {
    if (!(node instanceof HTMLElement) || !node.dataset.id) continue;
+   existingById.set(node.dataset.id, node);
    disclosures(node).forEach((d, i) => { const key = disclosureKey(d, node.dataset.id!, i); if (d.open) this.openRows.add(key); else this.openRows.delete(key); });
   }
   const opened = this.openRows;
@@ -3423,8 +3549,7 @@ async switchMode(choice: PageChoice) {
   const askSteps: { card: HTMLElement; prevHeight: number | null; state: AskFormState }[] = [];
   const askRestores: { askID: string; node: HTMLElement; captured: AskCardFocus; skipControlRestore: boolean }[] = [];
   const oldAskRow = (id: string, exact: HTMLElement | null) =>
-   exact ?? this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
-    ?? this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(`pending-ask:${id}`)}"]`);
+   exact ?? existingById.get(id) ?? existingById.get(`pending-ask:${id}`) ?? null;
   const captureAsk = (id: string, oldRow: HTMLElement | null, newRow: HTMLElement) => {
    const state = this.formStates.get(id);
    if (!state?.stepDir) return;
@@ -3433,7 +3558,7 @@ async switchMode(choice: PageChoice) {
    if (newCard) askSteps.push({ card: newCard, prevHeight: oldCard ? oldCard.getBoundingClientRect().height : null, state });
   };
   const nodes = rows.slice(start).map(row => {
-   const old = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(row.id)}"]`);
+   const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && live;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
@@ -3471,7 +3596,7 @@ async switchMode(choice: PageChoice) {
    // Kept attached while unchanged, as entry rows are: a form's Other or text field keeps its
    // focus and caret across polls.
    const id = `pending-ask:${pending.id}`, signature = JSON.stringify(this.questionKey(pending.id));
-   const old = this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+   const old = existingById.get(id) ?? null;
    if (old?.dataset.signature === signature) nodes.push(old);
    else {
     const prev = oldAskRow(pending.id, old);
@@ -3632,12 +3757,16 @@ async switchMode(choice: PageChoice) {
   }
  }
  renderPlan(items: PlanItem[], container: HTMLElement = this.transcript, session = this.chat?.session_id): HTMLElement {
+  const sessionKey = session ?? "";
+  const signature = JSON.stringify([sessionKey, items]);
+  const previous = container.querySelector<HTMLElement>(".chat-plan");
+  if (previous?.dataset.signature === signature) return previous;
   const card = el("section", "chat-plan chat-message");
+  card.dataset.signature = signature;
   // ChatView.swift's ChatStyle.ok is distinct from the shared agent-state green.
   card.style.setProperty("--chat-ok", "#7fc89a");
-  card.dataset.session = session ?? "";
-  const previous = container.querySelector<HTMLElement>(".chat-plan");
-  const sameSession = previous?.dataset.session === card.dataset.session;
+  card.dataset.session = sessionKey;
+  const sameSession = previous?.dataset.session === sessionKey;
   let open = sameSession && previous?.dataset.open === "true";
   const prevDoneTexts = new Set<string>();
   if (sameSession && previous) {
@@ -5021,8 +5150,8 @@ async switchMode(choice: PageChoice) {
     topic.note(deliveryNote);
    }
    if (!this.disposed && this.plainTerminal && result.delivery === "written") this.focusTerminal();
-   // A guest has no events: look for the prompt now rather than at the next poll (GuestPaneView.swift:882-886).
-   if (!this.disposed && this.view?.guest && this.mode === "chat") void this.refreshChat(this.generation);
+   // Look for the sent prompt immediately rather than waiting on an idle poll timer (GuestPaneView.swift:882-886).
+   if (!this.disposed && !topic && this.mode === "chat") void this.refreshChat(this.generation);
   } catch(e) {
    if (dispatched) {
     // The text went out: the failure is this page's (the receipt, the drawing), not the send's.
