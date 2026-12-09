@@ -270,7 +270,7 @@ const EMPTY_ID_SET: ReadonlySet<string> = new Set();
  *  `settledLiveIDs` instead of inflating the opening divider. */
 export class GramOpeningTracker {
   private active = false;
-  private baseline: ReadonlyMap<string, number> | null = null;
+  private baseline = new Map<string, number>();
   private settledLanes = new Set<string>();
   private openingUnreadIDs = new Set<string>();
   private landedTargetID: string | null = null;
@@ -280,11 +280,11 @@ export class GramOpeningTracker {
     return this.active;
   }
 
-  /** Arms opening with the visit's headSeq baseline map (`null` for passive mode where already
-   *  loaded lanes settle immediately; a Map waits for `lane.headSeq > base`, or `> 0` if absent). */
-  arm(baseline: ReadonlyMap<string, number> | null): void {
+  /** Arms opening with the visit's headSeq baseline map (each known lane waits for
+   *  `lane.headSeq > base`; a lane absent from the map waits for `lane.headSeq > 0`). */
+  arm(baseline: ReadonlyMap<string, number>): void {
     this.active = true;
-    this.baseline = baseline ? new Map(baseline) : null;
+    this.baseline = new Map(baseline);
     this.settledLanes.clear();
     this.openingUnreadIDs.clear();
     this.landedTargetID = null;
@@ -298,7 +298,6 @@ export class GramOpeningTracker {
   lanePending(lane: OpeningLane): boolean {
     if (lane.phase === "unavailable") return false;
     if (lane.phase === "loading" || lane.phase === "idle") return true;
-    if (this.baseline === null) return false;
     const base = this.baseline.get(lane.id);
     if (base !== undefined) return lane.headSeq <= base;
     return lane.headSeq === 0;
@@ -311,7 +310,7 @@ export class GramOpeningTracker {
     if (!this.active) {
       return { landTargetID: null, unreadRule: undefined, settled: false, settledLiveIDs: EMPTY_ID_SET };
     }
-    // Capture opening unread IDs from each unsettled lane's unmerged snapshot (survives paging floors).
+    // Raw lanes are the single source of opening unread membership (survives multi-grant paging floors).
     for (const lane of lanes) {
       if (!this.settledLanes.has(lane.id)) {
         for (const id of lane.unreadIDs) this.openingUnreadIDs.add(id);
@@ -319,14 +318,11 @@ export class GramOpeningTracker {
     }
     let settledLiveIDs: Set<string> | null = null;
     const selected = selectOldestMatching(visible, (m) => {
-      if (m.unread && !this.openingUnreadIDs.has(m.id)) {
-        if (this.settledLanes.has(m.source ?? "")) {
-          (settledLiveIDs ??= new Set()).add(m.id);
-        } else {
-          this.openingUnreadIDs.add(m.id);
-        }
+      if (this.openingUnreadIDs.has(m.id)) return true;
+      if (m.unread && this.settledLanes.has(m.source ?? "")) {
+        (settledLiveIDs ??= new Set()).add(m.id);
       }
-      return this.openingUnreadIDs.has(m.id);
+      return false;
     });
     const combinedRule = selected?.rule ?? null;
     const oldestTargetID = combinedRule?.messageID ?? null;

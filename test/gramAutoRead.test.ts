@@ -1790,4 +1790,74 @@ test("settled live unread shows New messages pill on simultaneous re-land and wh
   await flushMicrotasks();
   expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
   expect(newPill.hidden).toBe(false);
+
+  // 4. Marking that live row read elsewhere clears the New messages pill immediately!
+  emit("guest-gram:changed", mkTwo(
+    { messages: [{ ...aLiveOlderTip, unread: false }, ...a25, ...aBase], unreadCount: 25, headSeq: 12 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 20 },
+  ));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(true);
+});
+
+test("pending undiscovered guest grant does not erase visit baseline for cached grants with heads in flight", async () => {
+  const grantA = "grant-a";
+  const grantPending = "grant-pending";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+
+  const aCached: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) aCached.push(amsg(i, T0 + i * 1_000, false));
+
+  const mkState = (a: { messages: GramMessage[]; unreadCount: number; headSeq: number }, includePending: boolean): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq }),
+      },
+      ...(includePending
+        ? [{
+            grant: { id: grantPending, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: false, ready: false },
+            gram: snap([], { phase: "idle", headSeq: 0, unreadCount: 0 }),
+          }]
+        : []),
+    ],
+  });
+
+  // Open Gram with cached Grant A (headSeq: 5) and no pending grant yet -> visitBaseline captures grantA => 5.
+  answers["Desk.GuestGramState"] = () => mkState({ messages: aCached, unreadCount: 0, headSeq: 5 }, false);
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // An undiscovered sibling grant appears -> All agents merged view temporarily becomes loading/empty.
+  emit("guest-gram:changed", mkState({ messages: aCached, unreadCount: 0, headSeq: 5 }, true));
+  flushRAF();
+  await flushMicrotasks();
+
+  // User selects cached Grant A before Grant A's fresh head (headSeq 5 -> 6) returns.
+  gram.selectGuestGram(grantA);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  expect(sc.scrollTop).toBe(sc.scrollHeight - sc.clientHeight);
+
+  // Grant A's fresh opening head arrives (headSeq 5 -> 6) with 25 unread rows -> MUST still land on a21!
+  const aFresh: GramMessage[] = [];
+  for (let i = 45; i >= 21; i--) aFresh.push(amsg(i, T0 + i * 1_000, true));
+  aFresh.push(...aCached);
+  emit("guest-gram:changed", mkState({ messages: aFresh, unreadCount: 25, headSeq: 6 }, true));
+  flushRAF();
+  await flushMicrotasks();
+
+  expect(sc.scrollTop).toBeCloseTo(2004, 0);
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(markReadCalls()).toContain(`${grantA}\u001fa21`);
+  expect(markReadCalls()).not.toContain(`${grantA}\u001fa45`);
 });
