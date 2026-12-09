@@ -104,8 +104,8 @@ export function sharedListing(list: GuestList, target: string): { agents: AgentI
 /** engine.GuestAgentList through the link's client: agent.list's result checked for its
  *  agent_list tag (anything else, e.g. a pong, is a protocol failure, never an empty list). The
  *  Desk's lists and the machine probe (ownerProbe.ts) both read agents this way. */
-export async function listAgents(client: GuestClient, signal?: AbortSignal, onAgentRev?: (rev: number) => void): Promise<GuestList> {
- return guestList(await client.call("agent.list", {}, "agent_list", "", signal, undefined, onAgentRev));
+export async function listAgents(client: GuestClient, signal?: AbortSignal, onAgentRev?: (rev: number) => void, freshSession?: boolean): Promise<GuestList> {
+ return guestList(await client.call("agent.list", {}, "agent_list", "", signal, undefined, onAgentRev, freshSession));
 }
 
 /** An owner link's availability for its open agent (herdr owner_gate.rs owner_paused): "paused"
@@ -775,37 +775,55 @@ export function createGuestDesk(env: DeskEnv) {
   let listed = false;
   let kicked = false;
   let overtakenRetries = 0;
+  let confirmedFresh = false;
+  let forceFresh = false;
   let wake: (() => void) | null = null;
   l.kick = () => { if (wake) wake(); else kicked = true; };
   while (!signal.aborted) {
    let wait = GUEST_STATUS_POLL_MS;
    let result: GuestList | null = null, failure: unknown = null;
    let callRev = 0;
-   try { result = await listAgents(l.client, signal, rev => { callRev = rev; }); } catch (error) { failure = error; }
+   const useFresh = forceFresh;
+   forceFresh = false;
+   try { result = await listAgents(l.client, signal, rev => { callRev = rev; }, useFresh); } catch (error) { failure = error; }
    if (signal.aborted) return;
    if (failure instanceof GuestError && failure.kind === "rate_limited") {
+    overtakenRetries = 0;
+    confirmedFresh = false;
     wait = Math.max(wait, (l.transport.rateLimitedUntil() ?? 0) - now());
     publish(listed ? "connected" : "connecting", rateLimitedMessage(wait), "reconnecting");
    } else if (failure !== null) {
+    overtakenRetries = 0;
+    confirmedFresh = false;
     publish("error", message(failure), guestAvailability(failure));
     if (failure instanceof GuestError && failure.kind === "revoked") return;
    } else if (!l.owner && (callRev === 0 || callRev !== l.transport.agentRev)) {
-    // Overtaken by a concurrent rebind (or answered on a stale hello): discard this stale listing
-    // instead of publishing a false paused state or empty board, and immediately poll on the new target.
+    // Overtaken by a concurrent rebind: discard this stale listing instead of publishing a false
+    // paused state or empty board, and immediately poll on the new target.
     if (overtakenRetries < 3) {
      overtakenRetries++;
      continue;
     }
     overtakenRetries = 0;
+    confirmedFresh = false;
    } else {
-    overtakenRetries = 0;
-    listed = true;
     // An owner's machine: every agent, and the open one's availability (owner_paused).
     // A plain terminal's pane isn't an agent: its availability is the link's. A provisional
     // started agent runs until the roster decides (startedAgents.ts).
     if (l.owner) l.started?.listed(result!.agents);
     const open = mounted?.active === l && !mounted.view.plainTerminal ? mounted.paneID : null;
     const { agents, availability } = l.owner ? { agents: result!.agents, availability: open !== null && l.started?.get(open) ? "" : ownerAvailability(result!.agents, open) } : sharedListing(result!, l.access.agentTarget);
+    // On a reused multi_request session, herdr reloads the grant per request so a live rebind can
+    // return a non-empty list whose agent no longer matches our cached target without a new hello.
+    // Perform one bounded fresh-admission confirmation before publishing paused/empty board.
+    if (!l.owner && agents.length === 0 && result!.agents.length > 0 && !confirmedFresh) {
+     confirmedFresh = true;
+     forceFresh = true;
+     continue;
+    }
+    overtakenRetries = 0;
+    confirmedFresh = false;
+    listed = true;
     // A guest's shared agent as the host names it now: in the access before publication, so a
     // rename is a change of the connection (the roster and share Settings read it from there).
     if (!l.owner && agents.length > 0) l.access = { ...l.access, agentName: displayName(agents[0]!) };

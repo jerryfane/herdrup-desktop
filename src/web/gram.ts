@@ -298,12 +298,24 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
   recordSingleRequestTurn(entry.state, entry.link);
   try {
    let callRev = entry.link.agentRev ?? 1;
-   const result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; });
+   let result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; });
    if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-   const currentRev = entry.link.agentRev ?? 1;
+   let currentRev = entry.link.agentRev ?? 1;
+   let agents = Array.isArray(result?.agents) ? result.agents : [];
+   // If a reused multi_request session returned a non-empty list whose agent no longer matches our
+   // cached target, confirm once on a fresh session so the returning handshake updates agentTarget.
+   if (callRev !== 0 && callRev === currentRev && entry.link.access.agentTarget !== "" && agents.length > 0
+    && agents.some(a => Boolean(a.terminal_id || a.pane_id))
+    && !agents.some(a => a.terminal_id === entry.link.access.agentTarget || a.pane_id === entry.link.access.agentTarget)) {
+    recordSingleRequestTurn(entry.state, entry.link);
+    callRev = entry.link.agentRev ?? 1;
+    result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; }, true);
+    if (guestHub.get(entry.id) !== entry || signal.aborted) return;
+    currentRev = entry.link.agentRev ?? 1;
+    agents = Array.isArray(result?.agents) ? result.agents : [];
+   }
    if (callRev !== 0 && callRev === currentRev) {
     const target = entry.link.access.agentTarget;
-    const agents = Array.isArray(result?.agents) ? result.agents : [];
     const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
     if (matched?.name && matched.name.trim() !== "") {
      entry.agentName = matched.name.trim();

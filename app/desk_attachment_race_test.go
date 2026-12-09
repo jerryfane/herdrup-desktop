@@ -14,7 +14,7 @@ import (
 func TestAttachmentLinkReadsTheShareUnderTheLock(t *testing.T) {
 	const rounds = 10000
 	d := &Desk{}
-	l := &link{guest: &guest.Transport{}, access: &guest.Access{GuestID: "g"}}
+	l := &link{grantID: "/g", guest: &guest.Transport{}, access: &guest.Access{GuestID: "g"}}
 	d.link = l
 	d.guestGram.Store(&guestGramHub{}) // a combined guest Gram runs: the share's ID is looked up in it
 	done := make(chan struct{})

@@ -60,53 +60,74 @@ const reuseIdleLimit = 50 * time.Second
 // 388428, as herdrup#612 does on iOS).
 const reuseAgeLimit = 120 * time.Second
 
-// HelloOrder orders returning hello observations across one or more Transports
-// sharing a guest grant so a delayed older hello never overwrites a newer
-// rebind in live state or storage, and tracks the grant's agent revision so an
-// in-flight agent.list can detect when a concurrent handshake rebound the grant.
+// HelloOrder serializes returning Noise handshakes (admission + observation
+// application) across one or more Transports sharing a guest grant so host
+// evaluation order and client observation order always match, and tracks the
+// grant's agent revision so an in-flight agent.list can detect when a
+// concurrent handshake rebound the grant.
 type HelloOrder struct {
-	nextSeq atomic.Uint64
+	gateOnce sync.Once
+	// gate is a 1-slot semaphore held across a returning handshake (dial,
+	// Noise admission, and observation/persistence callbacks). Never acquired
+	// while holding Desk.mu or guestGramHub.mu.
+	gate chan struct{}
 
-	// applyMu serialises hello acceptance, store persistence, and live
-	// publication for one grant. Never acquired while holding Desk.mu or
-	// guestGramHub.mu.
-	applyMu    sync.Mutex
-	appliedSeq uint64
-	agentRev   atomic.Uint64
-	target     string
-	name       string
-	features   Features
+	mu       sync.Mutex
+	agentRev atomic.Uint64
+	target   string
+	name     string
 }
 
 // NewHelloOrder returns a HelloOrder seeded with the grant's saved target and name.
 func NewHelloOrder(target, name string) *HelloOrder {
-	o := &HelloOrder{target: target, name: name}
+	o := &HelloOrder{
+		gate:   make(chan struct{}, 1),
+		target: target,
+		name:   name,
+	}
 	o.agentRev.Store(1)
 	return o
 }
 
-// Next reserves a monotonic handshake attempt sequence number before dialing.
-func (o *HelloOrder) Next() uint64 { return o.nextSeq.Add(1) }
+func (o *HelloOrder) initGate() {
+	o.gateOnce.Do(func() {
+		if o.gate == nil {
+			o.gate = make(chan struct{}, 1)
+		}
+	})
+}
+
+// acquire waits for the grant's handshake gate, respecting ctx.Done().
+// The returned release function is idempotent and must be called once the
+// handshake and its observation callbacks finish.
+func (o *HelloOrder) acquire(ctx context.Context) (func(), error) {
+	o.initGate()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case o.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-o.gate
+			return nil, err
+		}
+		var once sync.Once
+		return func() { once.Do(func() { <-o.gate }) }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // AgentRev returns the grant's current agent revision (starts at 1, increments
-// whenever an accepted hello changes the grant's target or effective name).
+// whenever a handshake observation changes the grant's target or effective name).
 func (o *HelloOrder) AgentRev() uint64 { return o.agentRev.Load() }
 
-// Apply accepts a returning hello attempt seq iff no newer attempt has already
-// been applied. When accepted, it updates the tracked target/name/features
-// (bumping AgentRev on target/name change), runs onFresh while holding applyMu
-// so store writes and live updates stay in exact causal order, and returns the
-// resulting AgentRev, current features, and true. Stale attempts return
-// (0, latestFeatures, false) without invoking onFresh so a second Transport
-// sharing the grant still sees the newer features instead of a zero value.
-func (o *HelloOrder) Apply(seq uint64, target, name string, hasAgent bool, features Features, onFresh func()) (uint64, Features, bool) {
-	o.applyMu.Lock()
-	defer o.applyMu.Unlock()
-	if seq < o.appliedSeq {
-		return 0, o.features, false
-	}
-	o.appliedSeq = seq
-	o.features = features
+// observe records a validated agent observation from a serialized returning
+// handshake, bumping AgentRev on target or effective name change, and returns
+// the resulting AgentRev. Must be called while holding the handshake gate.
+func (o *HelloOrder) observe(target, name string, hasAgent bool) uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if hasAgent {
 		nextName := name
 		if nextName == "" {
@@ -118,16 +139,13 @@ func (o *HelloOrder) Apply(seq uint64, target, name string, hasAgent bool, featu
 			o.agentRev.Add(1)
 		}
 	}
-	if onFresh != nil {
-		onFresh()
-	}
-	return o.agentRev.Load(), o.features, true
+	return o.agentRev.Load()
 }
 
 type callRevKey struct{}
 
 // WithCallRev returns a context that records the agent revision of the session
-// that answered a Transport.Call into *rev (0 when answered on a stale hello).
+// that answered a Transport.Call into *rev.
 func WithCallRev(ctx context.Context, rev *uint64) context.Context {
 	return context.WithValue(ctx, callRevKey{}, rev)
 }
@@ -136,6 +154,19 @@ func recordCallRev(ctx context.Context, rev uint64) {
 	if out, ok := ctx.Value(callRevKey{}).(*uint64); ok && out != nil {
 		*out = rev
 	}
+}
+
+type freshSessionKey struct{}
+
+// WithFreshSession returns a context that forces Transport.Call to drop any
+// idle multi-request session and perform a fresh returning Noise handshake.
+func WithFreshSession(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshSessionKey{}, true)
+}
+
+func wantsFreshSession(ctx context.Context) bool {
+	v, _ := ctx.Value(freshSessionKey{}).(bool)
+	return v
 }
 
 // Transport opens an authenticated Noise session for API requests. A host
@@ -196,26 +227,24 @@ type idleSession struct {
 // nil, hears the shared agent's valid target (and valid name, or "" when
 // absent/invalid) every connect's hello reply gives (herdr rebinds the
 // grant when the agent's pane is recreated). Both run synchronously on the
-// connecting goroutine before the call proceeds.
-func NewTransport(access Access, identity Identity, clock Clock, statements StatementSource, onLabel func(label string), onAgent func(target, name string)) *Transport {
+// connecting goroutine before the call proceeds. order, when not nil, shares
+// a per-grant HelloOrder coordinator across multiple Transports for the same
+// grant; when nil, a private HelloOrder is created.
+func NewTransport(access Access, identity Identity, clock Clock, statements StatementSource, onLabel func(label string), onAgent func(target, name string), order *HelloOrder) *Transport {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Transport{access: access, identity: identity, clock: clock, statements: statements, order: NewHelloOrder(access.AgentTarget, access.AgentName), ctx: ctx, cancel: cancel, onLabel: onLabel, onAgent: onAgent}
-}
-
-// UseHelloOrder attaches a shared HelloOrder coordinator before the Transport
-// starts serving calls (used when foreground and GuestGramHub transports share
-// one guest grant).
-func (t *Transport) UseHelloOrder(order *HelloOrder) {
-	if order != nil {
-		t.order = order
+	if order == nil {
+		order = NewHelloOrder(access.AgentTarget, access.AgentName)
 	}
+	return &Transport{access: access, identity: identity, clock: clock, statements: statements, order: order, ctx: ctx, cancel: cancel, onLabel: onLabel, onAgent: onAgent}
 }
 
 // AgentRev returns the grant's current agent revision.
 func (t *Transport) AgentRev() uint64 { return t.order.AgentRev() }
 func (t *Transport) Done() <-chan struct{} { return t.ctx.Done() }
-func (t *Transport) Close() error {
-	t.cancel()
+
+// DropIdle closes and discards any currently parked idle session so the next
+// call performs a fresh returning Noise handshake.
+func (t *Transport) DropIdle() {
 	t.idleMu.Lock()
 	idle := t.idle
 	t.idle = nil
@@ -224,6 +253,11 @@ func (t *Transport) Close() error {
 		close(idle.taken)
 		idle.session.close()
 	}
+}
+
+func (t *Transport) Close() error {
+	t.cancel()
+	t.DropIdle()
 	return nil
 }
 func (t *Transport) Features() Features { t.mu.RLock(); defer t.mu.RUnlock(); return t.features }
@@ -300,7 +334,9 @@ func (t *Transport) Call(ctx context.Context, method string, params, result any)
 	if err != nil {
 		return err
 	}
-	if reused := t.takeIdle(); reused != nil {
+	if wantsFreshSession(ctx) {
+		t.DropIdle()
+	} else if reused := t.takeIdle(); reused != nil {
 		line, sent, open, err := roundTrip(ctx, reused, request)
 		if err == nil {
 			recordCallRev(ctx, reused.agentRev)
@@ -512,6 +548,14 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 		}
 		bound = &boundStatement{statements: t.statements, host: host, exp: st.Exp, cutoff: st.Exp, jws: st.JWS, admitted: admitted}
 	}
+	if _, ok := t.attempt(); !ok {
+		return nil, nil, ErrRateLimited
+	}
+	release, err := t.order.acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	refusals, ok := t.attempt()
 	if !ok {
 		return nil, nil, ErrRateLimited
@@ -529,7 +573,6 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	if err != nil {
 		return nil, nil, err
 	}
-	seq := t.order.Next()
 	connected, err := openSession(ctx, t.access.Endpoint, t.identity, payload, live, stale)
 	if errors.Is(err, ErrRateLimited) {
 		t.limited()
@@ -561,17 +604,13 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	if l := connected.reply.MachineLabel; l != "" && validLabel(l) {
 		label = l
 	}
-	agentRev, latestFeatures, fresh := t.order.Apply(seq, agentTarget, agentName, hasAgent, connected.reply.Features, func() {
-		t.admitted(refusals, connected.reply.Features)
-		if label != "" && t.onLabel != nil {
-			t.onLabel(label)
-		}
-		if hasAgent && t.onAgent != nil {
-			t.onAgent(agentTarget, agentName)
-		}
-	})
-	if !fresh {
-		t.admitted(refusals, latestFeatures)
+	agentRev := t.order.observe(agentTarget, agentName, hasAgent)
+	t.admitted(refusals, connected.reply.Features)
+	if label != "" && t.onLabel != nil {
+		t.onLabel(label)
+	}
+	if hasAgent && t.onAgent != nil {
+		t.onAgent(agentTarget, agentName)
 	}
 	connected.agentRev = agentRev
 	connected.handshook = t.clock.Now()

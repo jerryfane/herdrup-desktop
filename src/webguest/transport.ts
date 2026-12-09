@@ -658,34 +658,69 @@ export function decodeReply(line: string): unknown {
  return "result" in reply ? reply.result ?? null : null;
 }
 
-/** Orders returning hello observations across one or more transports sharing a guest grant so a
- *  delayed older hello never overwrites a newer rebind in live state or storage, and tracks the
- *  grant's agent revision so in-flight agent.list calls and cached names detect rebinds. */
+/** Serializes returning hello handshakes (admission + observation/application) across one or more
+ *  transports sharing a guest grant so host evaluation order and client observation order always
+ *  match, and tracks the grant's agent revision so in-flight agent.list calls and cached names
+ *  detect rebinds. */
 export class HelloOrder {
- #nextSeq = 0;
- #appliedSeq = 0;
+ #locked = false;
+ #waiters: { grant: () => void; cancel: () => void }[] = [];
  #agentRev = 1;
  #agentTarget: string;
  #agentName: string;
- #features: Features | null = null;
 
  constructor(agentTarget = "", agentName = "") {
   this.#agentTarget = agentTarget;
   this.#agentName = agentName;
  }
 
- next(): number { return ++this.#nextSeq; }
-
- accept(seq: number, features: Features): { fresh: boolean; features: Features } {
-  if (seq < this.#appliedSeq) return { fresh: false, features: this.#features ?? features };
-  this.#appliedSeq = seq;
-  this.#features = features;
-  return { fresh: true, features };
+ /** Acquires the grant's handshake gate, respecting signal. Returns an idempotent release callback
+  *  that must be called once the handshake and its observation callbacks finish. */
+ async acquire(signal: AbortSignal): Promise<() => void> {
+  if (signal.aborted) throw signal.reason;
+  if (this.#locked) {
+   await new Promise<void>((resolve, reject) => {
+    const waiter = {
+     grant: () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+     },
+     cancel: () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.reason);
+     },
+    };
+    const onAbort = () => {
+     const idx = this.#waiters.indexOf(waiter);
+     if (idx >= 0) {
+      this.#waiters.splice(idx, 1);
+      waiter.cancel();
+     }
+    };
+    this.#waiters.push(waiter);
+    signal.addEventListener("abort", onAbort, { once: true });
+   });
+  } else {
+   this.#locked = true;
+  }
+  let released = false;
+  const release = () => {
+   if (released) return;
+   released = true;
+   const next = this.#waiters.shift();
+   if (next !== undefined) next.grant();
+   else this.#locked = false;
+  };
+  if (signal.aborted) {
+   release();
+   throw signal.reason;
+  }
+  return release;
  }
 
  get agentRev(): number { return this.#agentRev; }
 
- /** Records a validated agent observation from an accepted hello. Bumps agentRev when target or
+ /** Records a validated agent observation from a serialized hello. Bumps agentRev when target or
   *  effective name changes. */
  observeAgent(target: string, name: string): boolean {
   const nextName = name || this.#agentName;
@@ -805,8 +840,9 @@ export interface StreamOptions { signal?: AbortSignal; sendSignal?: never }
 /** A unary request's options: signal ends it at any point. sendSignal ends it only while it is
  *  unsent (waiting for a connection, the relay's admission and the handshake included): once its
  *  frame is handed to the socket herdr may act on it, so its reply is still awaited (within signal)
- *  whatever sendSignal does. onAgentRev hears the agent revision of the session that answered. */
-export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal; onAgentRev?: (rev: number) => void }
+ *  whatever sendSignal does. onAgentRev hears the agent revision of the session that answered.
+ *  freshSession drops any idle session and forces a fresh returning Noise handshake. */
+export interface RequestOptions { signal?: AbortSignal; sendSignal?: AbortSignal; onAgentRev?: (rev: number) => void; freshSession?: boolean }
 
 // tsc's check of the above (test/ isn't type-checked): a RequestOptions isn't a StreamOptions.
 type Holds<T extends true> = T;
@@ -883,14 +919,19 @@ export class GuestTransport {
   *  grant again per request, so a renewal's new scope shows on the next connect). "" before any. */
  get scope(): string { return this.#scope; }
  get closed(): boolean { return this.#life.signal.aborted; }
- close() {
-  if (!this.closed) this.#life.abort(closed());
+ /** Closes and discards any parked idle sessions so the next call performs a fresh handshake. */
+ dropIdle() {
   const idle = this.#idle;
   this.#idle = null;
-  if (idle !== null) { clearTimeout(idle.timer); idle.session.close(); }
+  if (idle !== null) { clearTimeout(idle.timer); idle.unpark(); idle.session.close(); }
   const typing = this.#typingIdle;
   this.#typingIdle = null;
-  if (typing !== null) { clearTimeout(typing.timer); typing.session.close(); }
+  if (typing !== null) { clearTimeout(typing.timer); typing.unpark(); typing.session.close(); }
+ }
+
+ close() {
+  if (!this.closed) this.#life.abort(closed());
+  this.dropIdle();
  }
 
  /** When the transport connects again after a refusal; null when it is not waiting (transport.go:78-87). */
@@ -935,7 +976,8 @@ export class GuestTransport {
    // In the turn the idle session is taken and the request handed over: a call ended before then
    // sends nothing and leaves the idle session to the next call.
    if (unsent.aborted) throw notSent(unsent.reason);
-   const reused = typing ? (this.#takeSlot("typing") ?? this.#takeSlot("default")) : this.#takeSlot("default");
+   if (options.freshSession) this.dropIdle();
+   const reused = options.freshSession ? null : (typing ? (this.#takeSlot("typing") ?? this.#takeSlot("default")) : this.#takeSlot("default"));
    if (reused !== null) {
     const outcome = await roundTrip(reused, request, ends);
     if ("line" in outcome) {
@@ -981,23 +1023,37 @@ export class GuestTransport {
 
  /** A session for the access (transport.go connect), unless the relay's backoff holds connects back. */
  async #connect(signal: AbortSignal): Promise<Session> {
-  const refusals = this.#refusals;
   if (this.#now() < this.#retryAt) throw rateLimited();
   let session: Session;
   // A retry's statement stays in the sign-in of the attempt before it (earlier); the session's
   // refreshes stay in the sign-in of the attempt admitted (admittedLive).
   let earlier: (() => boolean) | undefined, admittedLive: (() => boolean) | undefined;
-  let seq = 0;
   for (let attempt = 0; ; attempt++) {
    let hello: LinkHello | null = null;
+   let release: (() => void) | null = null;
    try {
     hello = await this.#link.hello(signal, earlier);
-    seq = this.#order.next();
-    session = await openSession(this.#link.endpoint, this.#identity, hello.payload, signal, this.#factory, hello.live, code => this.#link.refusal?.(code) ?? refusal(code), hello.stale);
+    release = await this.#order.acquire(signal);
+    const refusals = this.#refusals;
+    if (this.#now() < this.#retryAt) throw rateLimited();
+    try {
+     session = await openSession(this.#link.endpoint, this.#identity, hello.payload, signal, this.#factory, hello.live, code => this.#link.refusal?.(code) ?? refusal(code), hello.stale);
+    } catch (error) {
+     if (error instanceof GuestError && error.kind === "rate_limited") this.#limited();
+     throw error;
+    }
     admittedLive = hello.live;
+    try { this.#link.admit(session.reply); } catch (error) { session.close(); throw error; }
+    this.#link.observe?.(session.reply, this.#order);
+    this.#scope = session.reply.scope;
+    this.#admitted(refusals, session.reply.features);
+    session.agentRev = this.#order.agentRev;
+    session.handshook = this.#now();
+    release();
+    release = null;
     break;
    } catch (error) {
-    if (error instanceof GuestError && error.kind === "rate_limited") this.#limited();
+    release?.();
     // A refused statement is dropped, every time; a fresh one goes once: it may have gone stale
     // on the way.
     if (freshStatementMayAdmit(error) && hello?.refused) {
@@ -1007,19 +1063,10 @@ export class GuestTransport {
     throw error;
    }
   }
-  try { this.#link.admit(session.reply); } catch (error) { session.close(); throw error; }
-  const { fresh, features } = this.#order.accept(seq, session.reply.features);
-  if (fresh) {
-   this.#link.observe?.(session.reply, this.#order);
-   this.#scope = session.reply.scope;
-  }
   if (session.reply.deadlineUnix > 0 && this.#link.statement) {
    const statement = this.#link.statement.bind(this.#link);
    session.keepAccount(session.reply.deadlineUnix * 1000, statement, this.#now, admittedLive ?? (() => true));
   }
-  this.#admitted(refusals, features);
-  session.agentRev = fresh ? this.#order.agentRev : 0;
-  session.handshook = this.#now();
   return session;
  }
 

@@ -19,8 +19,9 @@ export interface WebLink {
  /** One herdr request and its result. Errors are the transport's, worded as Go's guest client words
   *  them (webguest/errors.ts), herdr's API errors as HerdrAPIError ("herdr: code: message").
   *  sendSignal ends it only while it is unsent (RequestOptions.sendSignal). onAgentRev hears the
-  *  agent revision of the session that answered. */
- call<T = unknown>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void): Promise<T>;
+  *  agent revision of the session that answered. freshSession drops idle reuse and forces a fresh
+  *  returning handshake. */
+ call<T = unknown>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void, freshSession?: boolean): Promise<T>;
  /** A request whose reply lines are read until the host closes (pane.stream): each line as parsed
   *  JSON, the acknowledgement first. Aborting signal closes the connection. */
  stream(method: string, params: unknown, signal: AbortSignal): AsyncIterable<unknown>;
@@ -104,7 +105,7 @@ export function transportLink(access: GuestAccess | (() => GuestAccess), transpo
   get access() { return readAccess(); },
   get agentRev() { return transport.agentRev; },
   features: () => transport.features,
-  call: async <T>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void) => await transport.call(method, params, { signal, sendSignal, onAgentRev }) as T,
+  call: async <T>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal, onAgentRev?: (rev: number) => void, freshSession?: boolean) => await transport.call(method, params, { signal, sendSignal, onAgentRev, freshSession }) as T,
   async *stream(method: string, params: unknown, signal: AbortSignal) {
    const lines = await transport.openStream(method, params, { signal });
    const close = () => lines.close();

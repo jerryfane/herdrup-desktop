@@ -999,7 +999,7 @@ func (d *Desk) dropGoneShares(acct string, gone map[string]bool, mark goneShareM
 	}
 	for _, g := range grants {
 		if g.AccountBound && (g.Account == "" || g.Account == acct) && gone[g.ShareID()] {
-			if err := d.guestStore.Remove(g.ID()); err != nil {
+			if err := d.removeGuestGrant(g.ID()); err != nil {
 				return ended, err
 			}
 		}
