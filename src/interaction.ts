@@ -3904,17 +3904,11 @@ async switchMode(choice: PageChoice) {
   }
   const active = checks.filter(check => !ciCheckIsFinished(check));
   const finished = checks.filter(ciCheckIsFinished);
-  const hasLiveOutcome = (node: HTMLElement): boolean => {
-   for (const child of node.children) {
-    if (!(child instanceof HTMLElement)) continue;
-    if (child.classList.contains("chat-ci-outcome") && Number(child.dataset.started) > 0) return true;
-    if (hasLiveOutcome(child)) return true;
-   }
-   return false;
-  };
   const syncCardTick = (targetCard: HTMLElement) => {
-   const isOpen = targetCard.firstElementChild?.getAttribute("aria-expanded") === "true";
-   const hasLive = isOpen && hasLiveOutcome(targetCard);
+   let hasLive = false;
+   for (const outcome of targetCard.querySelectorAll<HTMLElement>(".chat-ci-outcome[data-started]")) {
+    if (Number(outcome.dataset.started) > 0) { hasLive = true; break; }
+   }
    if (hasLive) this.ciCheckLiveCards.add(topic);
    else this.ciCheckLiveCards.delete(topic);
    this.syncCiCheckTick();
@@ -3952,6 +3946,7 @@ async switchMode(choice: PageChoice) {
    const title = el("span", "chat-ci-title", words.title);
    const sub = el("span", "chat-ci-summary", words.subtitle);
    const lines = el("span", "chat-ci-lines"); lines.append(title, sub);
+   const lead = el("span", "chat-ci-lead"); lead.append(dot, lines);
    const outcome = el("span", "chat-ci-outcome", words.outcome);
    if (words.hasElapsed) outcome.classList.add("chat-ci-elapsed");
    if ((words.status === "running" || words.status === "queued") && words.startedMs > 0) {
@@ -3959,7 +3954,7 @@ async switchMode(choice: PageChoice) {
     outcome.dataset.fallback = words.status;
    }
    const end = el("span", "chat-ci-end"); end.append(outcome);
-   item.append(dot, lines, end);
+   item.append(lead, end);
    if (opens) {
     const chevron = el("span", "chat-subagent-chevron"); chevron.setAttribute("aria-hidden", "true");
     void symbol("chevron.right", 10, "bold").then(icon => chevron.append(icon));
@@ -4029,6 +4024,14 @@ async switchMode(choice: PageChoice) {
   header.append(headerTitle, doneBtn);
   const body = el("div", "ci-sheet-body");
   const meta = el("div", "ci-sheet-meta");
+  const metaSummary = el("div", "ci-sheet-summary");
+  const metaDotEl = el("span", "chat-ci-dot"); metaDotEl.setAttribute("aria-hidden", "true");
+  const metaSummaryText = el("span", "ci-sheet-summary-text");
+  metaSummary.append(metaDotEl, metaSummaryText);
+  const metaContext = el("p", "ci-sheet-context"); metaContext.hidden = true;
+  let metaLinkEl: HTMLAnchorElement | null = null;
+  let metaLinkUrl: string | null = null;
+  meta.append(metaSummary, metaContext);
   const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
   const jobsList = el("div", "ci-sheet-jobs");
   body.append(meta, notice, jobsList);
@@ -4045,7 +4048,8 @@ async switchMode(choice: PageChoice) {
    link.rel = "noopener noreferrer";
    link.onclick = (event) => {
     event.preventDefault();
-    void Desk.openExternalURL(url).catch(() => {});
+    const targetUrl = link.getAttribute("href");
+    if (targetUrl) void Desk.openExternalURL(targetUrl).catch(() => {});
    };
    return link;
   };
@@ -4086,6 +4090,7 @@ async switchMode(choice: PageChoice) {
    const lines = el("span", "ci-job-lines");
    lines.append(el("span", "ci-job-name", info.name));
    if (info.detail) lines.append(el("span", "ci-job-detail", info.detail));
+   const lead = el("span", "ci-job-lead"); lead.append(dot, lines);
    const end = el("span", "ci-job-end");
    end.append(el("span", "ci-job-status", info.statusText));
    if (info.duration) {
@@ -4101,7 +4106,7 @@ async switchMode(choice: PageChoice) {
     const ext = el("span", "ci-job-ext", "↗"); ext.setAttribute("aria-hidden", "true");
     end.append(ext);
    }
-   rowEl.replaceChildren(dot, lines, end);
+   rowEl.replaceChildren(lead, end);
   };
   const renderSnapshot = (check: TranscriptCiCheck, omitted = false) => {
    if (!omitted) lastSnapshot = check;
@@ -4123,23 +4128,34 @@ async switchMode(choice: PageChoice) {
    const metaSig = JSON.stringify([metaDot, words.title, words.subtitle, words.outcome, check.title ?? null, check.branch ?? null, check.head_sha ?? null, check.pr_state ?? null, safeCheckUrl]);
    if (metaSig !== lastMetaSig) {
     lastMetaSig = metaSig;
-    const summaryLine = el("div", "ci-sheet-summary");
-    const dot = el("span", "chat-ci-dot"); dot.dataset.dot = metaDot; dot.setAttribute("aria-hidden", "true");
-    summaryLine.append(dot, el("span", "ci-sheet-summary-text", words.subtitle));
-    const parts: HTMLElement[] = [summaryLine];
+    metaDotEl.dataset.dot = metaDot;
+    metaSummaryText.textContent = words.subtitle;
     const details = [
      check.title?.trim() || null,
      check.branch?.trim() || null,
      check.head_sha ? check.head_sha.slice(0, 7) : null,
      check.pr_state?.trim() || null,
     ].filter((part): part is string => !!part);
-    if (details.length) parts.push(el("p", "ci-sheet-context", details.join(" · ")));
+    metaContext.textContent = details.join(" · ");
+    metaContext.hidden = details.length === 0;
     if (safeCheckUrl) {
-     const link = makeLink("ci-sheet-link", safeCheckUrl);
-     link.textContent = "Open on GitHub ↗";
-     parts.push(link);
+     if (!metaLinkEl) {
+      metaLinkEl = makeLink("ci-sheet-link", safeCheckUrl);
+      metaLinkEl.textContent = "Open on GitHub ↗";
+      meta.append(metaLinkEl);
+      metaLinkUrl = safeCheckUrl;
+     } else if (metaLinkUrl !== safeCheckUrl) {
+      metaLinkEl.href = safeCheckUrl;
+      metaLinkEl.setAttribute("href", safeCheckUrl);
+      metaLinkUrl = safeCheckUrl;
+     }
+    } else if (metaLinkEl) {
+     const linkFocused = document.activeElement === metaLinkEl || metaLinkEl.contains(document.activeElement);
+     metaLinkEl.remove();
+     metaLinkEl = null;
+     metaLinkUrl = null;
+     if (linkFocused) doneBtn.focus({ preventScroll: true });
     }
-    meta.replaceChildren(...parts);
    }
    let focusedRow: HTMLElement | null = null;
    if (document.activeElement instanceof HTMLElement && jobsList.contains(document.activeElement)) {

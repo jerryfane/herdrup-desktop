@@ -371,6 +371,36 @@ function ciSheet() {
  return doc.body.all().find(n => n.tagName === "dialog" && n.classList.contains("ci-sheet"));
 }
 
+async function withFakeClock<T>(initialNow: number, fn: (clock: {
+ now(): number;
+ advance(ms: number): void;
+ tick(): void;
+ activeIntervals: Map<number, () => void>;
+ clearedCount(): number;
+}) => Promise<T>): Promise<T> {
+ const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
+ const realSet = win.setInterval, realClear = win.clearInterval, realNow = Date.now;
+ const activeIntervals = new Map<number, () => void>();
+ let nextId = 1, cleared = 0, fakeNow = initialNow;
+ win.setInterval = ((cb: () => void) => { const id = nextId++; activeIntervals.set(id, cb); return id; }) as unknown as typeof setInterval;
+ win.clearInterval = ((id: number) => { if (activeIntervals.delete(id)) cleared++; }) as unknown as typeof clearInterval;
+ Date.now = () => fakeNow;
+ try {
+  return await fn({
+   now: () => fakeNow,
+   advance: (ms: number) => { fakeNow += ms; },
+   tick: () => { for (const cb of [...activeIntervals.values()]) cb(); },
+   activeIntervals,
+   clearedCount: () => cleared,
+  });
+ } finally {
+  Date.now = realNow;
+  win.setInterval = realSet;
+  win.clearInterval = realClear;
+  pageMod.closeInteraction();
+ }
+}
+
 async function mountChatWithCiChecks(
  transcriptFn: () => unknown,
  guest = false,
@@ -622,25 +652,7 @@ test("CI detail sheet live-updates from transcript polls without stealing scroll
 });
 
 test("tickCiChecks updates active row and open detail sheet job elapsed times locally", async () => {
- const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
- const realSet = win.setInterval, realClear = win.clearInterval;
- const ticks: (() => void)[] = [];
- win.setInterval = ((fn: () => void) => { ticks.push(fn); return ticks.length; }) as unknown as typeof setInterval;
- win.clearInterval = (() => {}) as unknown as typeof clearInterval;
-
- // FakeElement.querySelectorAll only matches tag names by default; support `.cls[data-started]`
- // locally in this test so we exercise the real tickCiChecks() DOM queries without changing fakeDom.ts.
- const realQsa = FakeElement.prototype.querySelectorAll;
- FakeElement.prototype.querySelectorAll = function (selector: string) {
-  const m = /^\.([\w-]+)\[data-started\]$/.exec(selector);
-  if (m) return this.all().filter(n => n !== this && n.classList.contains(m[1]!) && n.dataset.started !== undefined);
-  return realQsa.call(this, selector);
- };
-
- const realNow = Date.now;
- let fakeNow = 1_700_000_100_000;
- Date.now = () => fakeNow;
- try {
+ await withFakeClock(1_700_000_100_000, async (clock) => {
   const check: TranscriptCiCheck = {
    id: "pr:jerryfane/herdr#748",
    kind: "pull_request",
@@ -652,8 +664,8 @@ test("tickCiChecks updates active row and open detail sheet job elapsed times lo
    running: 1,
    skipped: 0,
    total: 1,
-   updated_ms: fakeNow - 15_000,
-   jobs: [{ name: "test", status: "running", started_ms: fakeNow - 15_000 }],
+   updated_ms: clock.now() - 15_000,
+   jobs: [{ name: "test", status: "running", started_ms: clock.now() - 15_000 }],
   };
   const { root } = await mountChatWithCiChecks(() => JSON.stringify({
    after: "a1", session_id: "s1", entries: [], ci_checks: [check],
@@ -666,20 +678,14 @@ test("tickCiChecks updates active row and open detail sheet job elapsed times lo
   expect(sheet.all().find(n => n.classList.contains("ci-job-duration"))?.textContent).toBe("15 s");
 
   // Advance clock by 60 seconds and invoke captured interval tick.
-  fakeNow += 60_000;
-  expect(ticks.length).toBeGreaterThanOrEqual(1);
-  for (const tick of ticks) tick();
+  clock.advance(60_000);
+  expect(clock.activeIntervals.size).toBeGreaterThanOrEqual(1);
+  clock.tick();
 
   expect(row.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("1 min");
   expect(sheet.all().find(n => n.classList.contains("ci-job-duration"))?.textContent).toBe("1 min");
   sheet.close();
- } finally {
-  FakeElement.prototype.querySelectorAll = realQsa;
-  Date.now = realNow;
-  win.setInterval = realSet;
-  win.clearInterval = realClear;
-  pageMod.closeInteraction();
- }
+ });
 });
 
 test("owner links open CI checks sheet; guest share links stay strictly non-interactive", async () => {
@@ -972,43 +978,35 @@ test("P1b model + P2a duplicate/tag-change + P3b interval lifecycle: stale jobs 
  const cachedDone = ciJobRow({ name: "lint", status: "passed", started_ms: now - 90_000, completed_ms: now - 60_000 }, now, { stale: true });
  expect(cachedDone).toMatchObject({ dot: "muted", statusText: "last known: passed", live: false, duration: "30 s" });
 
- const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
- const realSet = win.setInterval, realClear = win.clearInterval;
- const activeIntervals = new Map<number, () => void>();
- let nextId = 1;
- let clearedCount = 0;
- win.setInterval = ((fn: () => void) => { const id = nextId++; activeIntervals.set(id, fn); return id; }) as unknown as typeof setInterval;
- win.clearInterval = ((id: number) => { if (activeIntervals.delete(id)) clearedCount++; }) as unknown as typeof clearInterval;
-
- const base = Date.now();
- let currentChecks: TranscriptCiCheck[] = [
-  {
-   id: "pr:jerryfane/herdr#808",
-   kind: "pull_request",
-   repo: "jerryfane/herdr",
-   pull_request: 808,
-   status: "running",
-   passed: 0,
-   failed: 0,
-   running: 3,
-   skipped: 0,
-   total: 3,
-   updated_ms: base - 20_000,
-   jobs: [
-    { name: "test", status: "running", started_ms: base - 20_000 },
-    { name: "test", status: "queued", started_ms: base - 10_000 },
-    { name: "test#2", status: "running", started_ms: base - 15_000, url: "https://github.com/jerryfane/herdr/actions/runs/9/job/3" },
-   ],
-  },
- ];
- let polls = 0;
- try {
+ await withFakeClock(Date.now(), async (clock) => {
+  const base = clock.now();
+  let currentChecks: TranscriptCiCheck[] = [
+   {
+    id: "pr:jerryfane/herdr#808",
+    kind: "pull_request",
+    repo: "jerryfane/herdr",
+    pull_request: 808,
+    status: "running",
+    passed: 0,
+    failed: 0,
+    running: 3,
+    skipped: 0,
+    total: 3,
+    updated_ms: base - 20_000,
+    jobs: [
+     { name: "test", status: "running", started_ms: base - 20_000 },
+     { name: "test", status: "queued", started_ms: base - 10_000 },
+     { name: "test#2", status: "running", started_ms: base - 15_000, url: "https://github.com/jerryfane/herdr/actions/runs/9/job/3" },
+    ],
+   },
+  ];
+  let polls = 0;
   const { root } = await mountChatWithCiChecks(() => {
    polls++;
    return JSON.stringify({ after: `a${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
   });
   // Active running check starts exactly one interval.
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
 
   // Open detail sheet and check distinct non-colliding jobKeys for [test, test, test#2].
   root.all().find(n => n.classList.contains("chat-ci-row"))!.click();
@@ -1046,8 +1044,8 @@ test("P1b model + P2a duplicate/tag-change + P3b interval lifecycle: stale jobs 
   expect(updatedRows[2]!.tagName).toBe("div");
   expect(sheet.contains(doc.activeElement)).toBe(true);
   // Once no live checks or jobs remain, the 1-second interval is stopped immediately!
-  expect(activeIntervals.size).toBe(0);
-  expect(clearedCount).toBeGreaterThanOrEqual(1);
+  expect(clock.activeIntervals.size).toBe(0);
+  expect(clock.clearedCount()).toBeGreaterThanOrEqual(1);
 
   // Flipping to failed-with-running keeps the check in active (not collapsed) with died dot.
   currentChecks = [
@@ -1071,66 +1069,44 @@ test("P1b model + P2a duplicate/tag-change + P3b interval lifecycle: stale jobs 
   expect(visibleRows[0]!.dataset.dot).toBe("died");
   expect(visibleRows[0]!.dataset.status).toBe("failed");
   // The open sheet has a live job so interval is active again; closing sheet stops it because card outcome is "failed" (not ticking).
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
   sheet.close();
-  expect(activeIntervals.size).toBe(0);
- } finally {
-  win.setInterval = realSet;
-  win.clearInterval = realClear;
-  pageMod.closeInteraction();
- }
+  expect(clock.activeIntervals.size).toBe(0);
+ });
 });
 
 test("P1 regression: collapsing a topic CI card does not freeze a visibly expanded Inbox CI timer on unchanged refresh", async () => {
- const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
- const realSet = win.setInterval, realClear = win.clearInterval;
- const activeIntervals = new Map<number, () => void>();
- let nextId = 1;
- win.setInterval = ((fn: () => void) => { const id = nextId++; activeIntervals.set(id, fn); return id; }) as unknown as typeof setInterval;
- win.clearInterval = ((id: number) => { activeIntervals.delete(id); }) as unknown as typeof clearInterval;
+ await withFakeClock(1_700_000_200_000, async (clock) => {
+  const inboxCheck: TranscriptCiCheck = {
+   id: "pr:jerryfane/herdr#901",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 901,
+   status: "running",
+   passed: 1,
+   failed: 0,
+   running: 1,
+   skipped: 0,
+   total: 2,
+   updated_ms: clock.now() - 15_000,
+   jobs: [{ name: "inbox-test", status: "running", started_ms: clock.now() - 15_000 }],
+  };
+  const topicCheck: TranscriptCiCheck = {
+   id: "pr:jerryfane/herdr#902",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 902,
+   status: "running",
+   passed: 0,
+   failed: 0,
+   running: 1,
+   skipped: 0,
+   total: 1,
+   updated_ms: clock.now() - 20_000,
+   jobs: [{ name: "topic-test", status: "running", started_ms: clock.now() - 20_000 }],
+  };
 
- const realQsa = FakeElement.prototype.querySelectorAll;
- FakeElement.prototype.querySelectorAll = function (selector: string) {
-  const m = /^\.([\w-]+)\[data-started\]$/.exec(selector);
-  if (m) return this.all().filter(n => n !== this && n.classList.contains(m[1]!) && n.dataset.started !== undefined);
-  return realQsa.call(this, selector);
- };
-
- const realNow = Date.now;
- let fakeNow = 1_700_000_200_000;
- Date.now = () => fakeNow;
-
- const inboxCheck: TranscriptCiCheck = {
-  id: "pr:jerryfane/herdr#901",
-  kind: "pull_request",
-  repo: "jerryfane/herdr",
-  pull_request: 901,
-  status: "running",
-  passed: 1,
-  failed: 0,
-  running: 1,
-  skipped: 0,
-  total: 2,
-  updated_ms: fakeNow - 15_000,
-  jobs: [{ name: "inbox-test", status: "running", started_ms: fakeNow - 15_000 }],
- };
- const topicCheck: TranscriptCiCheck = {
-  id: "pr:jerryfane/herdr#902",
-  kind: "pull_request",
-  repo: "jerryfane/herdr",
-  pull_request: 902,
-  status: "running",
-  passed: 0,
-  failed: 0,
-  running: 1,
-  skipped: 0,
-  total: 1,
-  updated_ms: fakeNow - 20_000,
-  jobs: [{ name: "topic-test", status: "running", started_ms: fakeNow - 20_000 }],
- };
-
- let inboxPolls = 0;
- try {
+  let inboxPolls = 0;
   const { root } = await mountChatWithCiChecks(
    () => {
     inboxPolls++;
@@ -1139,7 +1115,7 @@ test("P1 regression: collapsing a topic CI card does not freeze a visibly expand
    false,
    undefined,
    {
-    view: { topicSessions: [{ topicID: "t1", title: "Release prep", createdMs: fakeNow - 60_000 }] },
+    view: { topicSessions: [{ topicID: "t1", title: "Release prep", createdMs: clock.now() - 60_000 }] },
     answers: {
      "Desk.TopicsAvailable": () => true,
      "Desk.TopicsFollowInbox": () => undefined,
@@ -1154,7 +1130,7 @@ test("P1 regression: collapsing a topic CI card does not freeze a visibly expand
   expect(inboxCard).toBeDefined();
   expect(inboxCard.firstElementChild?.getAttribute("aria-expanded")).toBe("true");
   expect(inboxCard.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("15 s");
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
 
   // Open Topics sidebar, open topic "Release prep", and collapse the topic's CI card.
   const topicsBtn = root.all().find(n => n.tagName === "button" && n.text().includes("Topics"));
@@ -1186,71 +1162,47 @@ test("P1 regression: collapsing a topic CI card does not freeze a visibly expand
   expect(inboxCardAfter).toBe(inboxCard);
   expect(inboxCardAfter.firstElementChild?.getAttribute("aria-expanded")).toBe("true");
   // Ticker MUST still be active for the visibly expanded Inbox card!
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
 
-  fakeNow += 60_000;
-  for (const tick of [...activeIntervals.values()]) tick();
+  clock.advance(60_000);
+  clock.tick();
   expect(inboxCardAfter.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("1 min");
- } finally {
-  FakeElement.prototype.querySelectorAll = realQsa;
-  Date.now = realNow;
-  win.setInterval = realSet;
-  win.clearInterval = realClear;
-  pageMod.closeInteraction();
- }
+ });
 });
 
 test("P2 #1044 regression: omitted check's cached job stops ticking even while another running check keeps the interval alive, then resumes on return", async () => {
- const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
- const realSet = win.setInterval, realClear = win.clearInterval;
- const activeIntervals = new Map<number, () => void>();
- let nextId = 1;
- win.setInterval = ((fn: () => void) => { const id = nextId++; activeIntervals.set(id, fn); return id; }) as unknown as typeof setInterval;
- win.clearInterval = ((id: number) => { activeIntervals.delete(id); }) as unknown as typeof clearInterval;
+ await withFakeClock(1_700_000_300_000, async (clock) => {
+  const checkA: TranscriptCiCheck = {
+   id: "pr:jerryfane/herdr#910",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 910,
+   status: "running",
+   passed: 0,
+   failed: 0,
+   running: 1,
+   skipped: 0,
+   total: 1,
+   updated_ms: clock.now() - 15_000,
+   jobs: [{ name: "build-a", status: "running", started_ms: clock.now() - 15_000 }],
+  };
+  const checkB: TranscriptCiCheck = {
+   id: "pr:jerryfane/herdr#911",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 911,
+   status: "running",
+   passed: 0,
+   failed: 0,
+   running: 1,
+   skipped: 0,
+   total: 1,
+   updated_ms: clock.now() - 15_000,
+   jobs: [{ name: "build-b", status: "running", started_ms: clock.now() - 15_000 }],
+  };
 
- const realQsa = FakeElement.prototype.querySelectorAll;
- FakeElement.prototype.querySelectorAll = function (selector: string) {
-  const m = /^\.([\w-]+)\[data-started\]$/.exec(selector);
-  if (m) return this.all().filter(n => n !== this && n.classList.contains(m[1]!) && n.dataset.started !== undefined);
-  return realQsa.call(this, selector);
- };
-
- const realNow = Date.now;
- let fakeNow = 1_700_000_300_000;
- Date.now = () => fakeNow;
-
- const checkA: TranscriptCiCheck = {
-  id: "pr:jerryfane/herdr#910",
-  kind: "pull_request",
-  repo: "jerryfane/herdr",
-  pull_request: 910,
-  status: "running",
-  passed: 0,
-  failed: 0,
-  running: 1,
-  skipped: 0,
-  total: 1,
-  updated_ms: fakeNow - 15_000,
-  jobs: [{ name: "build-a", status: "running", started_ms: fakeNow - 15_000 }],
- };
- const checkB: TranscriptCiCheck = {
-  id: "pr:jerryfane/herdr#911",
-  kind: "pull_request",
-  repo: "jerryfane/herdr",
-  pull_request: 911,
-  status: "running",
-  passed: 0,
-  failed: 0,
-  running: 1,
-  skipped: 0,
-  total: 1,
-  updated_ms: fakeNow - 15_000,
-  jobs: [{ name: "build-b", status: "running", started_ms: fakeNow - 15_000 }],
- };
-
- let currentChecks: TranscriptCiCheck[] = [checkA, checkB];
- let polls = 0;
- try {
+  let currentChecks: TranscriptCiCheck[] = [checkA, checkB];
+  let polls = 0;
   const { root } = await mountChatWithCiChecks(() => {
    polls++;
    return JSON.stringify({ after: `a${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
@@ -1266,9 +1218,9 @@ test("P2 #1044 regression: omitted check's cached job stops ticking even while a
   let jobRow = sheet.all().find(n => n.classList.contains("ci-job-row"))!;
   let dur = jobRow.all().find(n => n.classList.contains("ci-job-duration"));
   expect(jobRow.dataset.dot).toBe("working");
-  expect(dur?.dataset.started).toBe(String(fakeNow - 15_000));
+  expect(dur?.dataset.started).toBe(String(clock.now() - 15_000));
   expect(dur?.textContent).toBe("15 s");
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
 
   // Poll 1: checkA disappears from recent checks while checkB keeps the shared 1s interval alive.
   currentChecks = [checkB];
@@ -1279,7 +1231,7 @@ test("P2 #1044 regression: omitted check's cached job stops ticking even while a
   const notice = sheet.all().find(n => n.classList.contains("ci-sheet-notice"))!;
   expect(notice.hidden).toBe(false);
   expect(notice.text()).toContain("no longer in recent checks");
-  expect(activeIntervals.size).toBe(1);
+  expect(clock.activeIntervals.size).toBe(1);
 
   // Omitted check's cached job MUST be downgraded to last-known/stale with NO data-started!
   jobRow = sheet.all().find(n => n.classList.contains("ci-job-row"))!;
@@ -1289,8 +1241,8 @@ test("P2 #1044 regression: omitted check's cached job stops ticking even while a
   expect(dur?.dataset.started).toBeUndefined();
 
   // Advance clock by 60s and fire the shared interval: checkB ticks, omitted checkA sheet job does NOT!
-  fakeNow += 60_000;
-  for (const tick of [...activeIntervals.values()]) tick();
+  clock.advance(60_000);
+  clock.tick();
   const checkBRow = root.all().find(n => n.classList.contains("chat-ci-row") && n.dataset.checkId === checkB.id)!;
   expect(checkBRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("1 min");
   expect(sheet.all().find(n => n.classList.contains("ci-job-duration"))?.textContent ?? "").not.toBe("1 min");
@@ -1305,15 +1257,111 @@ test("P2 #1044 regression: omitted check's cached job stops ticking even while a
   expect(jobRow.dataset.dot).toBe("working");
   expect(dur?.dataset.started).toBe(String(checkA.jobs![0]!.started_ms));
 
-  fakeNow += 60_000;
-  for (const tick of [...activeIntervals.values()]) tick();
+  clock.advance(60_000);
+  clock.tick();
   expect(dur?.textContent).toBe("2 min");
   sheet.close();
+ });
+});
+
+test("P1 regression: automatic poll keeps Open on GitHub link node and keyboard focus across omission, return, and summary updates", async () => {
+ const base = 1_700_000_400_000;
+ const check: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#920",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 920,
+  title: "Keep link focus",
+  branch: "fix/ci-focus",
+  head_sha: "abcdef1234567890",
+  pr_state: "open",
+  status: "passed",
+  passed: 2,
+  failed: 0,
+  running: 0,
+  skipped: 0,
+  total: 2,
+  updated_ms: base - 30_000,
+  url: "https://github.com/jerryfane/herdr/pull/920",
+  jobs: [
+   { name: "lint", status: "passed", started_ms: base - 45_000, completed_ms: base - 30_000 },
+  ],
+ };
+ let currentChecks: TranscriptCiCheck[] = [check];
+ let polls = 0;
+ try {
+  const { root } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `f${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
+  });
+  const card = root.all().find(n => n.classList.contains("chat-ci"))!;
+  card.all().find(n => n.classList.contains("chat-subagents-finished"))!.click();
+  card.all().find(n => n.classList.contains("chat-ci-row"))!.click();
+  await settle();
+
+  const sheet = ciSheet()!;
+  expect(sheet).toBeDefined();
+  const linkBefore = sheet.all().find(n => n.classList.contains("ci-sheet-link"))!;
+  expect(linkBefore).toBeDefined();
+  const insertedBefore = linkBefore.inserted;
+  linkBefore.focus();
+  expect(doc.activeElement).toBe(linkBefore);
+  expect(linkBefore.isConnected).toBe(true);
+
+  const refreshBtn = root.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
+
+  // Poll 1: check is omitted from recent checks -> metaDot flips to "muted".
+  currentChecks = [];
+  refreshBtn.click();
+  await settle();
+
+  const metaDotOmitted = sheet.all().find(n => n.classList.contains("ci-sheet-summary"))!.all().find(n => n.classList.contains("chat-ci-dot"))!;
+  expect(metaDotOmitted.dataset.dot).toBe("muted");
+  const linkAfterOmit = sheet.all().find(n => n.classList.contains("ci-sheet-link"))!;
+  expect(linkAfterOmit).toBe(linkBefore);
+  expect(linkBefore.isConnected).toBe(true);
+  expect(linkBefore.inserted).toBe(insertedBefore);
+  expect(sheet.contains(doc.activeElement)).toBe(true);
+  expect(doc.activeElement).toBe(linkBefore);
+
+  // Poll 2: check returns -> metaDot flips back to "done".
+  currentChecks = [check];
+  refreshBtn.click();
+  await settle();
+
+  const metaDotReturned = sheet.all().find(n => n.classList.contains("ci-sheet-summary"))!.all().find(n => n.classList.contains("chat-ci-dot"))!;
+  expect(metaDotReturned.dataset.dot).toBe("done");
+  const linkAfterReturn = sheet.all().find(n => n.classList.contains("ci-sheet-link"))!;
+  expect(linkAfterReturn).toBe(linkBefore);
+  expect(linkBefore.isConnected).toBe(true);
+  expect(linkBefore.inserted).toBe(insertedBefore);
+  expect(doc.activeElement).toBe(linkBefore);
+
+  // Poll 3: URL changes to another safe GitHub URL -> same <a> stays focused and opens new URL.
+  const nextUrl = "https://github.com/jerryfane/herdr/pull/920/checks";
+  currentChecks = [{ ...check, url: nextUrl }];
+  refreshBtn.click();
+  await settle();
+
+  const linkAfterUrlChange = sheet.all().find(n => n.classList.contains("ci-sheet-link"))!;
+  expect(linkAfterUrlChange).toBe(linkBefore);
+  expect(linkAfterUrlChange.getAttribute("href")).toBe(nextUrl);
+  expect(linkBefore.inserted).toBe(insertedBefore);
+  expect(doc.activeElement).toBe(linkBefore);
+  linkAfterUrlChange.click();
+  await settle();
+  expect(calls.filter(c => c.method === "Desk.OpenExternalURL").at(-1)?.args[0]).toBe(nextUrl);
+
+  // Poll 4: URL disappears while focused -> focus moves cleanly to Done inside the sheet.
+  currentChecks = [{ ...check, url: null }];
+  refreshBtn.click();
+  await settle();
+
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-link"))).toBeUndefined();
+  expect(sheet.contains(doc.activeElement)).toBe(true);
+  expect(doc.activeElement?.tagName).toBe("button");
+  sheet.close();
  } finally {
-  FakeElement.prototype.querySelectorAll = realQsa;
-  Date.now = realNow;
-  win.setInterval = realSet;
-  win.clearInterval = realClear;
   pageMod.closeInteraction();
  }
 });
