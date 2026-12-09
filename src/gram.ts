@@ -73,6 +73,13 @@ function guestRecipient(): GuestGramGrantInfo | null {
 export function setGuestGram(on: boolean) {
   if (on === (guest !== null)) return;
   if (shown) void (guest ? Desk.guestGramSetVisible(false) : Desk.gramSetVisible(false));
+  clearScrollSweep();
+  cancelLanding();
+  markReadScheduler.reset();
+  landed = false;
+  ruleCaptured = false;
+  unreadRule = null;
+  renderLimit = model.RENDER_WINDOW;
   if (!on) {
     guest = null;
     guestPicked = null;
@@ -90,7 +97,12 @@ export function setGuestGram(on: boolean) {
 export function selectGuestGram(grant: string | null) {
   guestSelected = grant;
   if (!guest) return;
+  clearScrollSweep();
+  cancelLanding();
+  markReadScheduler.clearBackoff();
   landed = false;
+  ruleCaptured = false;
+  unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
   onGuestSnapshot(guest.raw);
 }
@@ -122,7 +134,10 @@ function onGuestSnapshot(s: GuestGramSnapshot) {
 // selected one, else all). Message calls (mark read, files, save) take an id that names its own.
 const scope = () => (guest?.selected ? [guest.selected] : []);
 const markAllRead = () => (guest ? Desk.guestGramMarkAllRead(scope()) : Desk.gramMarkAllRead()).catch(() => undefined);
-const refresh = () => (guest ? Desk.guestGramRefresh(scope()) : Desk.gramRefresh()).catch(() => undefined);
+const refresh = () => {
+  markReadScheduler.clearBackoff();
+  return (guest ? Desk.guestGramRefresh(scope()) : Desk.gramRefresh()).catch(() => undefined);
+};
 /** Earlier: the guest's pages the grants the merge names (its safe floor), together. */
 async function loadOlder(): Promise<boolean> {
   if (!guest) {
@@ -559,9 +574,12 @@ function savedFileName(s: SavedGram): string | null {
 let savedToggled = false;
 function setSaved(saved: boolean) {
   if (saved === showingSaved) return;
+  clearScrollSweep();
+  cancelLanding();
   showingSaved = saved;
   savedToggled = true;
   landed = false;
+  if (!saved) markReadScheduler.clearBackoff();
   renderAll();
   // GramView.swift 751: withAnimation(.easeInOut(duration: 0.15)) { showingSaved.toggle() }.
   const quick = motionSeconds("quick");
@@ -599,6 +617,7 @@ function buildPage(): HTMLElement {
     measureFolds(page);
     void deps.placeInitials(page);
     layoutComposer();
+    sweepVisibleUnread();
     requestAnimationFrame(() => { for (const name of page.querySelectorAll<HTMLElement>(".gram-middle-name")) fitMiddleName(name); });
   };
   new ResizeObserver(relayout).observe(page);
@@ -756,6 +775,8 @@ function renderContent() {
 }
 
 function showState(node: HTMLElement) {
+  clearScrollSweep();
+  cancelLanding();
   scroller = null;
   feedObserver?.disconnect();
   setPillVisible(newButton, false);
@@ -772,6 +793,11 @@ function loadingState(): HTMLElement {
 
 // ---- The inbox feed (WindowedBottomFeed) ----
 
+const SCROLL_SWEEP_DELAY_MS = 120;
+const markReadScheduler = new model.GramMarkReadScheduler();
+let scrollSweepTimer: number | undefined;
+let landSeq = 0;
+let landFrame: number | undefined;
 let feedList: HTMLElement;
 let sentinelEl: HTMLElement | null = null;
 let footerEl: HTMLElement;
@@ -779,8 +805,33 @@ const rowNodes = new Map<string, { sig: string; node: HTMLElement; hasCode: bool
 let feedObserver: IntersectionObserver | null = null;
 const onScreen = new Set<string>();
 
+function clearScrollSweep() {
+  if (scrollSweepTimer !== undefined) {
+    clearTimeout(scrollSweepTimer);
+    scrollSweepTimer = undefined;
+  }
+}
+
+function scheduleScrollSweep() {
+  clearScrollSweep();
+  scrollSweepTimer = window.setTimeout(() => {
+    scrollSweepTimer = undefined;
+    sweepVisibleUnread();
+  }, SCROLL_SWEEP_DELAY_MS);
+}
+
+function cancelLanding() {
+  landSeq++;
+  if (landFrame !== undefined) {
+    cancelAnimationFrame(landFrame);
+    landFrame = undefined;
+  }
+}
+
 function ensureScroller(kind: "inbox" | "saved") {
   if (scroller && scroller.dataset.kind === kind && scroller.parentElement === content) return;
+  clearScrollSweep();
+  cancelLanding();
   const fromSkeleton = [...content.children].some((n) => n.classList.contains("gloading") || !!n.querySelector?.(".sk-region"));
   rowNodes.clear();
   onScreen.clear();
@@ -795,6 +846,12 @@ function ensureScroller(kind: "inbox" | "saved") {
     if (atBottom()) {
       showingNew = false;
       setPillVisible(newButton, false);
+      if (kind === "inbox") {
+        clearScrollSweep();
+        sweepVisibleUnread();
+      }
+    } else if (kind === "inbox" && canAutoRead()) {
+      scheduleScrollSweep();
     }
   });
   content.replaceChildren(scroller);
@@ -811,6 +868,7 @@ function atBottom(): boolean {
 /** The rows' and the sentinel's visibility below the floating header. */
 function observeFeed() {
   feedObserver?.disconnect();
+  onScreen.clear();
   if (!scroller) return;
   feedObserver = new IntersectionObserver(
     (entries) => {
@@ -832,21 +890,71 @@ function observeFeed() {
     { root: scroller, rootMargin: `-${Math.round(headerHeight)}px 0px 0px 0px` },
   );
   for (const n of feedList.querySelectorAll<HTMLElement>("[data-id]")) feedObserver.observe(n);
-  if (sentinelEl) feedObserver.observe(sentinelEl);
+  if (sentinelEl && sentinelEl.isConnected) feedObserver.observe(sentinelEl);
+}
+
+function canAutoRead(): boolean {
+  return shown && !showingSaved && landed && (typeof document === "undefined" || document.visibilityState !== "hidden");
 }
 
 function rowSeen(id: string) {
-  // Only a row on screen while Gram shows is read: never while the tab is hidden (#702).
-  if (showingSaved || !shown) return;
+  // Only a row on screen while Gram shows and has landed is read: never while hidden (#702),
+  // viewing Saved, or before initial scroll lands.
+  if (!canAutoRead()) return;
   const m = snap?.messages.find((x) => x.id === id);
   if (!m) return;
   if (!ruleCaptured) captureRule();
-  if (m.unread) void Desk.gramMarkRead(id).catch(() => undefined);
+  if (!m.unread) return;
+  const token = markReadScheduler.begin(id);
+  if (token === null) return;
+  void Desk.gramMarkRead(id).then(
+    () => markReadScheduler.finish(id, token, true),
+    () => markReadScheduler.finish(id, token, false),
+  );
+}
+
+/** Reconciles every geometrically visible unread row in the inbox viewport below the header. */
+function sweepVisibleUnread() {
+  if (!canAutoRead() || !scroller || scroller.dataset.kind !== "inbox") return;
+  const unreadIDs = new Set<string>();
+  for (const m of snap?.messages ?? []) {
+    if (m.unread) unreadIDs.add(m.id);
+  }
+  if (unreadIDs.size === 0) return;
+  for (const [id, entry] of rowNodes) {
+    if (!unreadIDs.has(id)) continue;
+    if (!entry.node.isConnected) continue;
+    if (!isOnScreen(entry.node)) continue;
+    rowSeen(id);
+  }
 }
 
 function captureRule() {
-  ruleCaptured = true;
-  unreadRule = model.captureUnreadRule(snap?.messages ?? []);
+  const rule = model.captureUnreadRule(snap?.messages ?? []);
+  // Don't lock in an empty rule while unreadCount > 0 hasn't arrived in snap.messages yet
+  // (e.g. tab return before the visible head load completes).
+  if (rule !== null || (snap?.unreadCount ?? 0) === 0) {
+    ruleCaptured = true;
+    unreadRule = rule;
+  }
+}
+
+function scrollToOpenTarget(sc: HTMLElement, targetID: string | null) {
+  if (targetID) {
+    const node = rowNodes.get(targetID)?.node;
+    if (node && node.isConnected) {
+      sc.scrollTop = model.openScrollTop({
+        scrollTop: sc.scrollTop,
+        scrollHeight: sc.scrollHeight,
+        clientHeight: sc.clientHeight,
+        viewportTop: sc.getBoundingClientRect().top,
+        headerHeight,
+        targetTop: node.getBoundingClientRect().top,
+      });
+      return;
+    }
+  }
+  sc.scrollTop = sc.scrollHeight;
 }
 
 /** The first row on screen and how far below the viewport's top it is, to put back after the
@@ -883,10 +991,14 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
   const tipIsMine = snap.messages.some((m) => m.createdUnixMs === tip && m.pending);
   if (!ruleCaptured && shown) captureRule();
 
+  const openTarget = !landed ? model.openScrollTarget(visible, search) : null;
+  if (openTarget) renderLimit = model.renderLimitForTarget(visible, renderLimit, openTarget);
+
   const drawn = model.drawnWindow(visible, renderLimit);
   const entries = model.feedEntries(drawn, unreadRule);
   const now = new Date();
   const nodes: HTMLElement[] = [];
+  const newlyObserved: HTMLElement[] = [];
   const seen = new Set<string>();
   entries.forEach((entry, index) => {
     const m = entry.message;
@@ -931,7 +1043,7 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     slot.append(row);
     if (cached) feedObserver?.unobserve(cached.node);
     rowNodes.set(m.id, { sig: sigOf(parsed.hasCode), node: slot, hasCode: parsed.hasCode });
-    feedObserver?.observe(slot);
+    newlyObserved.push(slot);
     nodes.push(slot);
   });
   for (const [id, r] of rowNodes) {
@@ -965,25 +1077,37 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
     }
     if (sentinelEl) feedObserver?.unobserve(sentinelEl);
     sentinelEl = s;
-    feedObserver?.observe(s);
+    newlyObserved.push(s);
     nodes.unshift(s);
   } else {
     if (sentinelEl) feedObserver?.unobserve(sentinelEl);
     sentinelEl = null;
   }
   feedList.replaceChildren(...nodes);
+  // Observe only after nodes are attached inside `scroller` so WebKit/WKWebView and Chromium
+  // always receive initial intersection entries.
+  for (const n of newlyObserved) feedObserver?.observe(n);
   footerEl.replaceChildren(...(setup ? [setupCard()] : []));
   measureFolds(feedList);
   void deps.placeInitials(feedList);
 
   if (!landed) {
-    sc.scrollTop = sc.scrollHeight;
-    requestAnimationFrame(() => {
-      if (scroller !== sc) return;
-      sc.scrollTop = sc.scrollHeight;
+    scrollToOpenTarget(sc, openTarget);
+    const seq = ++landSeq;
+    if (landFrame !== undefined) cancelAnimationFrame(landFrame);
+    landFrame = requestAnimationFrame(() => {
+      landFrame = undefined;
+      if (seq !== landSeq || scroller !== sc || !shown || showingSaved) return;
+      const h = header.offsetHeight;
+      if (h > 0 && Math.abs(h - headerHeight) > 0.5) {
+        headerHeight = h;
+        page.style.setProperty("--gram-header", `${h}px`);
+        observeFeed();
+      }
+      scrollToOpenTarget(sc, openTarget);
       landed = true;
       feedTip = tip;
-      for (const id of onScreen) rowSeen(id);
+      sweepVisibleUnread();
       if (sentinelEl && isOnScreen(sentinelEl)) onSentinelArrival();
     });
   } else if (tip > feedTip) {
@@ -994,20 +1118,21 @@ function renderFeed(visible: GramMessage[], setup: boolean) {
       showingNew = true;
     }
     feedTip = tip;
+    sweepVisibleUnread();
   } else if (wasAtBottom && !pageAnchor) {
     sc.scrollTop = sc.scrollHeight;
+    sweepVisibleUnread();
   } else {
     restoreAnchor(keep);
+    sweepVisibleUnread();
   }
   pageAnchor = null;
   setPillVisible(newButton, showingNew);
 }
 
 function isOnScreen(n: HTMLElement): boolean {
-  if (!scroller) return false;
-  const r = n.getBoundingClientRect();
-  const s = scroller.getBoundingClientRect();
-  return r.bottom > s.top + headerHeight && r.top < s.bottom;
+  if (!scroller || !scroller.isConnected || !n.isConnected) return false;
+  return model.isRectVisible(n.getBoundingClientRect(), scroller.getBoundingClientRect(), headerHeight);
 }
 
 function onSentinelArrival() {
@@ -1141,16 +1266,23 @@ function renderSaved() {
     s.append(sp, el("span", "", "Loading older saved messages…"));
     if (sentinelEl) feedObserver?.unobserve(sentinelEl);
     sentinelEl = s;
-    feedObserver?.observe(s);
     nodes.unshift(s);
-  } else sentinelEl = null;
+  } else {
+    if (sentinelEl) feedObserver?.unobserve(sentinelEl);
+    sentinelEl = null;
+  }
   feedList.replaceChildren(...nodes);
+  if (sentinelEl) feedObserver?.observe(sentinelEl);
   footerEl.replaceChildren();
   measureFolds(feedList);
   void deps.placeInitials(feedList);
   if (!landed) {
     sc.scrollTop = sc.scrollHeight;
-    requestAnimationFrame(() => {
+    const seq = ++landSeq;
+    if (landFrame !== undefined) cancelAnimationFrame(landFrame);
+    landFrame = requestAnimationFrame(() => {
+      landFrame = undefined;
+      if (seq !== landSeq || scroller !== sc || !shown || !showingSaved) return;
       sc.scrollTop = sc.scrollHeight;
       landed = true;
       if (sentinelEl && isOnScreen(sentinelEl)) revealOlderSaved();
@@ -2124,8 +2256,14 @@ function applySnapshot(s: GramSnapshot) {
   }
   // A new visit's rule: unread went from none to some.
   if (prevUnread === 0 && s.unreadCount > 0 && shown) captureRule();
+  const unreadIDs = new Set<string>();
+  for (const m of s.messages) if (m.unread) unreadIDs.add(m.id);
+  markReadScheduler.prune(unreadIDs);
   if (s.phase === "loading" && s.messages.length === 0) {
     // A new connection: nothing of the last one's feed applies.
+    clearScrollSweep();
+    cancelLanding();
+    markReadScheduler.reset();
     landed = false;
     renderLimit = model.RENDER_WINDOW;
     images.clear();
@@ -2137,6 +2275,14 @@ function applySnapshot(s: GramSnapshot) {
     return;
   }
   renderAll();
+}
+
+let visibilityBound = false;
+function onDocumentVisibilityChange() {
+  if (document.visibilityState === "visible" && canAutoRead()) {
+    markReadScheduler.clearBackoff();
+    sweepVisibleUnread();
+  }
 }
 
 /** Builds the Gram page into `detail` and its sidebar into `sidebar`, both hidden until shown. */
@@ -2155,6 +2301,10 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   sidebar.insertBefore(buildSidebar(), before);
   page.hidden = true;
   side.hidden = true;
+  if (!visibilityBound) {
+    visibilityBound = true;
+    document.addEventListener("visibilitychange", onDocumentVisibilityChange);
+  }
   events.gramChanged.on(onSnapshot);
   events.guestGramChanged.on(onGuestSnapshot);
   events.gramUpload.on((ev) => {
@@ -2175,12 +2325,15 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
 export function showGram(on: boolean) {
   if (on === shown || !page) return;
   shown = on;
+  clearScrollSweep();
+  cancelLanding();
   if (!on) dictation?.stop();
   page.hidden = !on;
   side.hidden = !on;
   if (!on) prompts?.hide();
   void (guest ? Desk.guestGramSetVisible(on) : Desk.gramSetVisible(on));
   if (on) {
+    markReadScheduler.clearBackoff();
     landed = false;
     pageArmed = search === "";
     barKey = "";
