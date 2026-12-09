@@ -121,7 +121,7 @@ test("ciCheckRow formats running checks, named failures, durations, and rate-lim
   status: "running",
   pending: true,
   title: "PR #748 · herdr",
-  subtitle: "5/7 passed · 2 running",
+  subtitle: "5/7 passed · 2 pending",
   outcome: "1 min",
   hasElapsed: true,
  });
@@ -279,12 +279,18 @@ test("seeded property/fuzz test: 360 randomized TranscriptCiCheck payloads and a
    expect(parsed.port).toBe("");
   }
 
+  const stale = ciCheckStatus(check.status) === "unknown";
   for (const job of jobs) {
-   const jr = ciJobRow(job, now);
+   const jr = ciJobRow(job, now, { stale });
    expect(validDots.has(jr.dot)).toBe(true);
    expect(jr.name.length).toBeGreaterThan(0);
    expect(jr.statusText.length).toBeGreaterThan(0);
    expect(jr.duration ?? "").not.toContain("NaN");
+   if (stale) {
+    expect(jr.live).toBe(false);
+    expect(jr.dot).toBe("muted");
+    expect(jr.statusText.startsWith("last known: ")).toBe(true);
+   }
    if (jr.url !== null) {
     expect(jr.url.startsWith("https://github.com/")).toBe(true);
     const parsed = new URL(jr.url);
@@ -465,7 +471,7 @@ test("CI Checks card renders active runs, folds completed runs, opens detail she
   expect(rows).toHaveLength(1);
   expect(rows[0]!.tagName).toBe("button");
   expect(rows[0]!.text()).toContain("PR #748 · herdr");
-  expect(rows[0]!.text()).toContain("5/7 passed · 2 running");
+  expect(rows[0]!.text()).toContain("5/7 passed · 2 pending");
 
   // Unfold completed runs.
   const completedToggle = card!.all().find(n => n.classList.contains("chat-subagents-finished"));
@@ -713,6 +719,358 @@ test("owner links open CI checks sheet; guest share links stay strictly non-inte
   expect(ciSheet()).toBeUndefined();
   expect(calls.filter(c => c.method === "Desk.OpenExternalURL")).toHaveLength(0);
  } finally {
+  pageMod.closeInteraction();
+ }
+});
+
+test("P1a regression: queued checks report queued (not running) and failed checks with outstanding jobs stay unfinished", () => {
+ const queuedCheck: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#801",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 801,
+  status: "queued",
+  passed: 0,
+  failed: 0,
+  running: 2,
+  skipped: 0,
+  total: 2,
+  updated_ms: now - 10_000,
+ };
+ const queuedRow = ciCheckRow(queuedCheck, now);
+ expect(queuedRow.subtitle).toBe("2 queued");
+ expect(queuedRow.subtitle).not.toContain("running");
+
+ const mixedRunningCheck: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#802",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 802,
+  status: "running",
+  passed: 3,
+  failed: 0,
+  running: 2,
+  skipped: 0,
+  total: 5,
+  updated_ms: now - 10_000,
+ };
+ expect(ciCheckRow(mixedRunningCheck, now).subtitle).toBe("3/5 passed · 2 pending");
+
+ const failedWithRunning: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#803",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 803,
+  status: "failed",
+  passed: 2,
+  failed: 1,
+  running: 1,
+  skipped: 0,
+  total: 4,
+  updated_ms: now - 10_000,
+  jobs: [
+   { name: "lint", status: "failed", conclusion: "failure" },
+   { name: "test", status: "running", started_ms: now - 10_000 },
+  ],
+ };
+ expect(ciCheckIsFinished(failedWithRunning)).toBe(false);
+ expect(ciCheckRow(failedWithRunning, now)).toMatchObject({
+  dot: "died",
+  status: "failed",
+  pending: true,
+  subtitle: "lint failed · 1 pending",
+ });
+
+ const cancelledWithRunning: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#804",
+  repo: "jerryfane/herdr",
+  status: "cancelled",
+  running: 1,
+  total: 2,
+ };
+ expect(ciCheckIsFinished(cancelledWithRunning)).toBe(false);
+});
+
+test("P1b regression: unknown/rate-limited CI snapshot presents cached jobs as last-known and non-live", async () => {
+ const base = Date.now();
+ const staleCheck: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#805",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 805,
+  status: "unknown",
+  rate_limited: true,
+  passed: 3,
+  failed: 0,
+  running: 1,
+  skipped: 0,
+  total: 4,
+  updated_ms: base - 45_000,
+  jobs: [
+   { name: "build", status: "running", started_ms: base - 45_000, url: "https://github.com/jerryfane/herdr/actions/runs/5/job/1" },
+   { name: "lint", status: "passed", started_ms: base - 90_000, completed_ms: base - 60_000 },
+  ],
+ };
+
+ const cardModel = ciCheckRow(staleCheck, base);
+ expect(cardModel.subtitle).toContain("last known");
+ expect(cardModel.subtitle).not.toContain("1 running");
+ expect(cardModel.hasElapsed).toBe(false);
+
+ const { root } = await mountChatWithCiChecks(() => JSON.stringify({
+  after: "a1", session_id: "s1", entries: [], ci_checks: [staleCheck],
+ }));
+ try {
+  const row = root.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(row.text()).toContain("last known");
+  expect(row.text()).not.toContain("1 running");
+  row.click();
+  await settle();
+  const sheet = ciSheet()!;
+  const jobRows = sheet.all().filter(n => n.classList.contains("ci-job-row"));
+  expect(jobRows).toHaveLength(2);
+  // Cached running job must NOT be live-ticking or pulsing while updates are paused/unknown.
+  expect(jobRows[0]!.dataset.dot).toBe("muted");
+  expect(jobRows[0]!.text()).toContain("last known: running");
+  const dur = jobRows[0]!.all().find(n => n.classList.contains("ci-job-duration"));
+  expect(dur?.dataset.started).toBeUndefined();
+  sheet.close();
+ } finally {
+  pageMod.closeInteraction();
+ }
+});
+
+test("P2a regression: CI refresh preserves keyboard focus on the focused job link when it transitions running to passed with same URL", async () => {
+ const base = Date.now();
+ const jobUrl = "https://github.com/jerryfane/herdr/actions/runs/77/job/202";
+ let currentChecks: TranscriptCiCheck[] = [
+  {
+   id: "pr:jerryfane/herdr#806",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 806,
+   status: "running",
+   passed: 0,
+   failed: 0,
+   running: 1,
+   skipped: 0,
+   total: 1,
+   updated_ms: base - 30_000,
+   jobs: [
+    { name: "test", status: "running", detail: "running suite", started_ms: base - 30_000, url: jobUrl },
+   ],
+  },
+ ];
+ let polls = 0;
+ const { root } = await mountChatWithCiChecks(() => {
+  polls++;
+  return JSON.stringify({ after: `a${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
+ });
+ try {
+  root.all().find(n => n.classList.contains("chat-ci-row"))!.click();
+  await settle();
+  const sheet = ciSheet()!;
+  const jobBefore = sheet.all().filter(n => n.classList.contains("ci-job-row"))[0]!;
+  expect(jobBefore.tagName).toBe("a");
+  jobBefore.focus();
+  expect(doc.activeElement).toBe(jobBefore);
+
+  // Same job transitions running -> passed with the same URL.
+  currentChecks = [
+   {
+    ...currentChecks[0]!,
+    status: "passed",
+    passed: 1,
+    running: 0,
+    jobs: [
+     { name: "test", status: "passed", conclusion: "success", started_ms: base - 30_000, completed_ms: base - 2_000, url: jobUrl },
+    ],
+   },
+  ];
+  const refreshBtn = doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
+  refreshBtn.click();
+  await settle();
+
+  const jobAfter = sheet.all().filter(n => n.classList.contains("ci-job-row"))[0]!;
+  expect(jobAfter).toBe(jobBefore);
+  expect(jobBefore.isConnected).toBe(true);
+  expect(jobBefore.inserted).toBe(1);
+  expect(doc.activeElement).toBe(jobAfter);
+  expect(jobAfter.dataset.status).toBe("passed");
+  expect(jobAfter.dataset.dot).toBe("done");
+  expect(jobAfter.text()).toContain("passed");
+  sheet.close();
+ } finally {
+  pageMod.closeInteraction();
+ }
+});
+
+test("P2b regression: missing-check notice clears when the exact same check snapshot returns", async () => {
+ const base = Date.now();
+ const snapshot: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#807",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 807,
+  status: "passed",
+  passed: 2,
+  failed: 0,
+  running: 0,
+  skipped: 0,
+  total: 2,
+  updated_ms: base - 60_000,
+  jobs: [
+   { name: "lint", status: "passed", started_ms: base - 60_000, completed_ms: base - 30_000 },
+  ],
+ };
+ let currentChecks: TranscriptCiCheck[] = [snapshot];
+ let polls = 0;
+ const { root } = await mountChatWithCiChecks(() => {
+  polls++;
+  return JSON.stringify({ after: `a${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
+ });
+ try {
+  // Completed check starts folded; expand and open sheet.
+  const completedToggle = root.all().find(n => n.classList.contains("chat-subagents-finished"))!;
+  completedToggle.click();
+  root.all().find(n => n.classList.contains("chat-ci-row"))!.click();
+  await settle();
+  const sheet = ciSheet()!;
+  const notice = sheet.all().find(n => n.classList.contains("ci-sheet-notice"))!;
+  expect(notice.hidden).toBe(true);
+
+  const refreshBtn = doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
+  // Poll 1: check omitted -> notice appears.
+  currentChecks = [];
+  refreshBtn.click();
+  await settle();
+  expect(notice.hidden).toBe(false);
+  expect(notice.text()).toContain("no longer in recent checks");
+
+  // Poll 2: exact same snapshot returns -> notice must clear!
+  currentChecks = [snapshot];
+  refreshBtn.click();
+  await settle();
+  expect(notice.hidden).toBe(true);
+  expect(notice.text()).toBe("");
+  sheet.close();
+ } finally {
+  pageMod.closeInteraction();
+ }
+});
+
+test("P1b model + P2a duplicate/tag-change + P3b interval lifecycle: stale jobs stay non-live, duplicate job names do not collide, and ticker stops when idle", async () => {
+ // Direct ciJobRow stale check.
+ const cachedRunning = ciJobRow({ name: "build", status: "running", started_ms: now - 40_000 }, now, { stale: true });
+ expect(cachedRunning).toMatchObject({ dot: "muted", statusText: "last known: running", live: false, duration: null });
+ const cachedDone = ciJobRow({ name: "lint", status: "passed", started_ms: now - 90_000, completed_ms: now - 60_000 }, now, { stale: true });
+ expect(cachedDone).toMatchObject({ dot: "muted", statusText: "last known: passed", live: false, duration: "30 s" });
+
+ const win = G.window as { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
+ const realSet = win.setInterval, realClear = win.clearInterval;
+ const activeIntervals = new Map<number, () => void>();
+ let nextId = 1;
+ let clearedCount = 0;
+ win.setInterval = ((fn: () => void) => { const id = nextId++; activeIntervals.set(id, fn); return id; }) as unknown as typeof setInterval;
+ win.clearInterval = ((id: number) => { if (activeIntervals.delete(id)) clearedCount++; }) as unknown as typeof clearInterval;
+
+ const base = Date.now();
+ let currentChecks: TranscriptCiCheck[] = [
+  {
+   id: "pr:jerryfane/herdr#808",
+   kind: "pull_request",
+   repo: "jerryfane/herdr",
+   pull_request: 808,
+   status: "running",
+   passed: 0,
+   failed: 0,
+   running: 3,
+   skipped: 0,
+   total: 3,
+   updated_ms: base - 20_000,
+   jobs: [
+    { name: "test", status: "running", started_ms: base - 20_000 },
+    { name: "test", status: "queued", started_ms: base - 10_000 },
+    { name: "test#2", status: "running", started_ms: base - 15_000, url: "https://github.com/jerryfane/herdr/actions/runs/9/job/3" },
+   ],
+  },
+ ];
+ let polls = 0;
+ try {
+  const { root } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `a${polls}`, session_id: "s1", entries: [], ci_checks: currentChecks });
+  });
+  // Active running check starts exactly one interval.
+  expect(activeIntervals.size).toBe(1);
+
+  // Open detail sheet and check distinct non-colliding jobKeys for [test, test, test#2].
+  root.all().find(n => n.classList.contains("chat-ci-row"))!.click();
+  await settle();
+  const sheet = ciSheet()!;
+  const jobRows = sheet.all().filter(n => n.classList.contains("ci-job-row"));
+  expect(jobRows).toHaveLength(3);
+  const keys = new Set(jobRows.map(r => r.dataset.jobKey));
+  expect(keys.size).toBe(3);
+
+  // Focus the <a> job (test#2), then remove its URL so it transitions <a> -> <div>; focus stays in dialog.
+  const linkedJob = jobRows[2]!;
+  expect(linkedJob.tagName).toBe("a");
+  linkedJob.focus();
+  expect(doc.activeElement).toBe(linkedJob);
+
+  const refreshBtn = doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
+  currentChecks = [
+   {
+    ...currentChecks[0]!,
+    status: "passed",
+    passed: 3,
+    running: 0,
+    jobs: [
+     { name: "test", status: "passed", started_ms: base - 20_000, completed_ms: base - 5_000 },
+     { name: "test", status: "passed", started_ms: base - 10_000, completed_ms: base - 5_000 },
+     { name: "test#2", status: "passed", started_ms: base - 15_000, completed_ms: base - 5_000, url: null },
+    ],
+   },
+  ];
+  refreshBtn.click();
+  await settle();
+
+  const updatedRows = sheet.all().filter(n => n.classList.contains("ci-job-row"));
+  expect(updatedRows[2]!.tagName).toBe("div");
+  expect(sheet.contains(doc.activeElement)).toBe(true);
+  // Once no live checks or jobs remain, the 1-second interval is stopped immediately!
+  expect(activeIntervals.size).toBe(0);
+  expect(clearedCount).toBeGreaterThanOrEqual(1);
+
+  // Flipping to failed-with-running keeps the check in active (not collapsed) with died dot.
+  currentChecks = [
+   {
+    ...currentChecks[0]!,
+    status: "failed",
+    passed: 1,
+    failed: 1,
+    running: 1,
+    jobs: [
+     { name: "lint", status: "failed", conclusion: "failure" },
+     { name: "test", status: "running", started_ms: base - 10_000 },
+    ],
+   },
+  ];
+  refreshBtn.click();
+  await settle();
+  const card = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const visibleRows = card.all().filter(n => n.classList.contains("chat-ci-row"));
+  expect(visibleRows).toHaveLength(1);
+  expect(visibleRows[0]!.dataset.dot).toBe("died");
+  expect(visibleRows[0]!.dataset.status).toBe("failed");
+  // The open sheet has a live job so interval is active again; closing sheet stops it because card outcome is "failed" (not ticking).
+  expect(activeIntervals.size).toBe(1);
+  sheet.close();
+  expect(activeIntervals.size).toBe(0);
+ } finally {
+  win.setInterval = realSet;
+  win.clearInterval = realClear;
   pageMod.closeInteraction();
  }
 });
