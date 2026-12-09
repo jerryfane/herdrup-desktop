@@ -81,17 +81,12 @@ export function typesInTerminal(view: { guest: boolean }, connection: { ownerSco
  return !view.guest || connection?.ownerScope === "terminal";
 }
 
-/** Whether review rows open the review's conversation: on the owner's own page, or a web owner's
- *  under either scope (only the browser Desk sets `ownerScope`, on an owner link; herdr serves
- *  agent.transcript to every owner scope). A share's rows stay read-only. */
-export function opensReviews(guest: boolean, ownerScope: string | undefined): boolean {
+/** Whether the viewer opens owner-only detail sheets (review conversations and CI check details):
+ *  on the owner's own page, or a web owner's under either scope (only the browser Desk sets
+ *  `ownerScope`, on an owner link; herdr serves owner detail endpoints to every owner scope and
+ *  omits `ci_checks` for guests). A share's rows stay read-only. */
+export function opensOwnerDetails(guest: boolean, ownerScope: string | undefined): boolean {
  return !guest || ownerScope !== undefined;
-}
-
-/** Whether CI check rows open the detail sheet and GitHub links: owner on the desktop or a web
- *  owner link under either scope. herdr omits `ci_checks` for guests; a share's rows stay read-only. */
-export function opensCiChecks(guest: boolean, ownerScope: string | undefined): boolean {
- return opensReviews(guest, ownerScope);
 }
 
 /** A refused terminal size the page answers by keeping the host's grid (GuestPaneView

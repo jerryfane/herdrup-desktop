@@ -321,9 +321,10 @@ const CI_STATUS_DOT: Record<TranscriptCiCheckStatus, CiDot> = {
 export function ciCheckStatus(raw?: string | null): TranscriptCiCheckStatus {
  return raw && CI_STATUSES.has(raw as TranscriptCiCheckStatus) ? raw as TranscriptCiCheckStatus : "unknown";
 }
-/** Completed CI runs (passed, failed, cancelled) fold below active/pending ones. */
+/** Completed CI runs (passed, failed, cancelled) with no outstanding jobs fold below active ones. */
 export function ciCheckIsFinished(check: TranscriptCiCheck): boolean {
  const status = ciCheckStatus(check.status);
+ if (nonNegInt(check.running) > 0) return false;
  return status === "passed" || status === "failed" || status === "cancelled";
 }
 const GITHUB_ORIGIN = "https://github.com";
@@ -388,8 +389,9 @@ export function ciCheckDurationMs(check: TranscriptCiCheck): number | null {
  }
  return earliest > 0 && latest > earliest ? latest - earliest : null;
 }
-/** One job row inside the CI Checks detail sheet. */
-export function ciJobRow(job: TranscriptCiJob, nowMs: number): {
+/** One job row inside the CI Checks detail sheet. When `stale` is true (parent status is
+ *  "unknown"), cached jobs are shown as last-known and never live-ticking. */
+export function ciJobRow(job: TranscriptCiJob, nowMs: number, options?: { stale?: boolean }): {
  dot: CiDot;
  status: TranscriptCiCheckStatus;
  name: string;
@@ -401,18 +403,20 @@ export function ciJobRow(job: TranscriptCiJob, nowMs: number): {
  url: string | null;
  spoken: string;
 } {
+ const stale = !!options?.stale;
  const status = ciCheckStatus(job.status);
  const conclusion = job.conclusion?.trim() || null;
  const skipped = conclusion === "skipped" || conclusion === "neutral";
- const dot: CiDot = skipped ? "muted" : CI_STATUS_DOT[status];
- const statusText = skipped
+ const dot: CiDot = stale ? "muted" : skipped ? "muted" : CI_STATUS_DOT[status];
+ const baseStatusText = skipped
   ? conclusion!
   : status === "failed" && conclusion && conclusion !== "failure" && conclusion !== "failed"
    ? conclusion.replace(/_/g, " ")
    : CI_STATUS_WORD[status];
+ const statusText = stale ? `last known: ${baseStatusText}` : baseStatusText;
  const startedMs = positiveMs(job.started_ms);
  const completedMs = positiveMs(job.completed_ms);
- const live = (status === "running" || status === "queued") && startedMs > 0 && completedMs === 0;
+ const live = !stale && (status === "running" || status === "queued") && startedMs > 0 && completedMs === 0;
  let duration: string | null = null;
  if (completedMs > startedMs && startedMs > 0) duration = chatDuration(completedMs - startedMs);
  else if (live && nowMs > startedMs) duration = chatDuration(nowMs - startedMs);
@@ -443,25 +447,38 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  const running = nonNegInt(check.running);
  const skipped = nonNegInt(check.skipped);
  const total = nonNegInt(check.total);
- const queued = Math.max(0, total - passed - failed - running - skipped);
  const jobs = check.jobs ?? [];
  const failedJobs = jobs.filter(job => ciCheckStatus(job.status) === "failed" && (job.name ?? "").trim());
+ // herdr's `running` counter aggregates both queued and in-progress jobs (ci_checks.rs:805-813).
+ const outstandingLabel = status === "queued" ? `${running} queued` : `${running} pending`;
  const parts: string[] = [];
- if (status === "failed" || failed > 0) {
+ if (status === "unknown") {
+  const cached: string[] = [];
+  if (failed > 0) {
+   if (failedJobs.length === 1) cached.push(`${failedJobs[0]!.name.trim()} failed`);
+   else if (failedJobs.length > 1) cached.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
+   else cached.push(total > 0 ? `${failed}/${total} failed` : `${failed} failed`);
+   if (running > 0) cached.push(`${running} pending`);
+  } else if (total > 0 || running > 0 || passed > 0 || skipped > 0) {
+   if (passed > 0 && total > 0) cached.push(`${passed}/${total} passed`);
+   if (running > 0) cached.push(`${running} pending`);
+   if (!cached.length && skipped > 0) cached.push(`${skipped} skipped`);
+  }
+  if (cached.length) parts.push(`last known: ${cached.join(" · ")}`);
+  else if (check.rate_limited) parts.push("rate limited");
+  else parts.push("waiting for GitHub");
+ } else if (status === "failed" || failed > 0) {
   if (failedJobs.length === 1) parts.push(`${failedJobs[0]!.name.trim()} failed`);
   else if (failedJobs.length > 1) parts.push(`${failedJobs[0]!.name.trim()} +${failedJobs.length - 1} failed`);
   else parts.push(total > 0 ? `${failed}/${total} failed` : `${failed || 1} failed`);
-  if (running > 0) parts.push(`${running} running`);
- } else if (total > 0) {
-  if (passed > 0 || status === "passed") parts.push(`${passed}/${total} passed`);
-  if (running > 0) parts.push(`${running} running`);
-  if (queued > 0 && status !== "cancelled") parts.push(`${queued} queued`);
+  if (running > 0) parts.push(outstandingLabel);
+ } else if (total > 0 || running > 0) {
+  if (total > 0 && (passed > 0 || status === "passed")) parts.push(`${passed}/${total} passed`);
+  if (running > 0) parts.push(outstandingLabel);
   if (!parts.length && skipped > 0) parts.push(`${skipped} skipped`);
   if (!parts.length) parts.push(CI_STATUS_WORD[status]);
  } else if (check.rate_limited) {
   parts.push("rate limited");
- } else if (status === "unknown") {
-  parts.push("waiting for GitHub");
  } else {
   parts.push(CI_STATUS_WORD[status]);
  }
