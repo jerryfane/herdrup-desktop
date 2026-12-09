@@ -185,9 +185,10 @@ func (d *Desk) TopicsRefresh(ctx context.Context, token string) error {
 
 // TopicsFollow keeps the list current while the page's Topics shows, and
 // stops when shown goes false (unless the Inbox still follows) or the view
-// closes. Joining an in-flight read avoids duplicate cold-open list RPCs
-// regardless of whether TopicsFollow or TopicsFollowInbox arrives first.
+// closes.
 func (d *Desk) TopicsFollow(token string, shown bool) error {
+	// Joining an in-flight read avoids duplicate cold-open list RPCs
+	// regardless of whether TopicsFollow or TopicsFollowInbox arrives first.
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
