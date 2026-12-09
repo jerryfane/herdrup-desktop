@@ -11,7 +11,7 @@ import "./herdrupAccount.css";
 import { Desk, events } from "./mygo";
 import type { AccountDeleteInfo, AccountDevice, AccountDevices, AccountState, AccountSyncStatus } from "./mygo";
 import { errorText } from "./errors";
-import { beginAccountSignOutChatClear, observeAccountChatState } from "./chatMemory";
+import { beginAccountSignOutChatClear } from "./chatMemory";
 import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
 import { askAlert, confirmAlert, dialogShell, footerButton } from "./overlay";
@@ -355,9 +355,12 @@ export class HerdrUpAccountPanel {
    device.current ? `This signs this computer out of the account. ${KEPT.replace("Your machines", "Its machines")}`
     : `${device.name} is signed out of the account and can no longer open shares bound to it.`, "Remove device");
   if (ok) {
-   if (device.current) beginAccountSignOutChatClear();
-   await this.deviceAction(this.bridge.desk.accountRemoveDevice(device.id), `Couldn't remove ${device.name}`);
-   if (device.current && this.state?.signedIn) observeAccountChatState(true);
+   const finishSignOut = device.current ? beginAccountSignOutChatClear(true) : null;
+   try {
+    await this.deviceAction(this.bridge.desk.accountRemoveDevice(device.id), `Couldn't remove ${device.name}`);
+   } finally {
+    finishSignOut?.(!!this.state?.signedIn);
+   }
   }
  }
 
@@ -412,10 +415,10 @@ export class HerdrUpAccountPanel {
 
  private async signOut() {
   this.busy = "signing-out"; this.draw();
-  beginAccountSignOutChatClear();
+  const finishSignOut = beginAccountSignOutChatClear(true);
   let next: AccountState;
   try { next = await this.bridge.desk.accountSignOut(); } catch (error) { next = { signedIn: false, persistent: true, problem: errorText(error) }; }
-  if (next.signedIn) observeAccountChatState(true);
+  finishSignOut(next.signedIn);
   this.busy = ""; this.applyState(next);
   this.draw(); this.changed();
  }

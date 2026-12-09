@@ -24,7 +24,7 @@ import { OwnerRuns } from "./ownerRuns";
 import { approvalParts, approvedMachines, collapsedApprovalParts, machineAccess, machineSection, noticeCard, ownerLayout, thisBrowser, type MachineSection, type RowGlyphs } from "./ownerScreen";
 import { IndexedDBOwnerStore, type OwnerRecord } from "./ownerStore";
 import { sharedMachines, sharedSection, syncedSharesNow } from "../sharedWithYou";
-import { pruneChatMachines } from "../chatMemory";
+import { pruneChatMachines, withoutIdleChatClear } from "../chatMemory";
 
 /** The page starts over for whoever is signed in now (boot.ts chooses again): a sign-out, another
  *  account, or the person asking for the guest page (a choice, which takes the place of the page
@@ -134,8 +134,10 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
   // opened, else the open one, however its last list went; one still opening is forgotten, not
   // failed).
   end: () => {
-   work.end(() => ({ approval: approvalRunning(phase.kind), listRefresh: refreshing !== null, probes: probing !== null,
-    link: closingLink(opening, currentOwnerLink()) }));
+   withoutIdleChatClear(() => {
+    work.end(() => ({ approval: approvalRunning(phase.kind), listRefresh: refreshing !== null, probes: probing !== null,
+     link: closingLink(opening, currentOwnerLink()) }));
+   });
    const wasOpening = opening !== null;
    runs.stop(); opening = null; refreshing = null; attempt++;
    if (probing !== null) { void probing(); probing = null; }

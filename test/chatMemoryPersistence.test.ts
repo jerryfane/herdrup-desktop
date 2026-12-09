@@ -6,6 +6,7 @@ import {
  CHAT_MEMORY_MAX_PRUNE_LOG,
  CHAT_MEMORY_MAX_TOTAL_ENTRIES,
  ChatMemory,
+ purgeLegacyChatStorage,
  type ChatCacheTarget,
  type LegacyChatStorage,
 } from "../src/chatMemory";
@@ -290,4 +291,139 @@ test("P3 #5: AccountCacheTransition clears exactly once per sign-out or deletion
  signedOutBoot.seed(false);
  signedOutBoot.observe(false);
  expect(signedOutClears).toBe(0);
+});
+
+test("R2 P1 #1: purgeLegacyChatStorage snapshots keys before deleting so Chromium-style reordering leaves zero survivors", () => {
+ class ReorderingStorage implements LegacyChatStorage {
+  private entries: Array<[string, string]> = [];
+  setItem(key: string, value: string) {
+   const idx = this.entries.findIndex(([k]) => k === key);
+   if (idx >= 0) this.entries[idx] = [key, value];
+   else this.entries.push([key, value]);
+  }
+  get length(): number { return this.entries.length; }
+  key(index: number): string | null { return this.entries[index]?.[0] ?? null; }
+  removeItem(key: string) {
+   const idx = this.entries.findIndex(([k]) => k === key);
+   if (idx < 0) return;
+   this.entries.splice(idx, 1);
+   // Simulate Chromium StorageArea hash-table reordering on every deletion.
+   if (this.entries.length > 1) {
+    const moved = this.entries.shift()!;
+    this.entries.push(moved);
+   }
+  }
+  keys(): string[] { return this.entries.map(([k]) => k); }
+ }
+
+ const local = new ReorderingStorage();
+ const session = new ReorderingStorage();
+ for (let i = 0; i < 64; i++) {
+  local.setItem(`herdrup.chatCache.v1:owner:item:${i}`, `local-secret-${i}`);
+  session.setItem(`herdrup.chatMemory.v1:guest:item:${i}`, `session-secret-${i}`);
+ }
+ local.setItem("herdrup.theme", "dark");
+ session.setItem("unrelated.pref", "keep");
+
+ purgeLegacyChatStorage([local, session]);
+
+ expect(local.keys()).toEqual(["herdrup.theme"]);
+ expect(session.keys()).toEqual(["unrelated.pref"]);
+});
+
+test("R2 P2 #2: sign-out pending fences tokens opened during sign-out and settles without a second legacy sweep", () => {
+ let sweeps = 0;
+ const storage: LegacyChatStorage = {
+  get length() { sweeps++; return 0; },
+  key: () => null,
+  removeItem: () => {},
+ };
+ const mem = new ChatMemory({ legacyStorages: () => [storage] });
+ sweeps = 0; // exclude constructor startup sweep
+
+ const transition = new AccountCacheTransition(
+  () => mem.clearAll(),
+  pending => mem.setWritesBlocked(pending),
+ );
+ const t = target("m1", "p1");
+ transition.seed(true);
+ expect(mem.commitWrite(mem.beginWrite("owner", t), { page: page("before"), entries: makeEntries(1, "BEFORE"), oldestCursor: undefined })).toBe(true);
+
+ // Scoped sign-out begins: clears once, blocks writes even across intermediate accountChanged(false).
+ const finish = transition.beginSignOut(true);
+ expect(sweeps).toBe(1);
+ expect(mem.recall("owner", t)).toBeUndefined();
+
+ const tokenBeforeEvent = mem.beginWrite("owner", t);
+ transition.observe(false); // e.g. Web synchronous sign-out-sending
+ const tokenAfterIntermediateEvent = mem.beginWrite("owner", t);
+ expect(sweeps).toBe(1);
+
+ // Sign-out settles signed out -> releases fence with NO second sweep.
+ finish(false);
+ expect(sweeps).toBe(1);
+
+ // Held reads started while sign-out was pending MUST still fail closed after settlement.
+ expect(mem.commitWrite(tokenBeforeEvent, { page: page("p1"), entries: makeEntries(1, "HELD_1"), oldestCursor: undefined })).toBe(false);
+ expect(mem.commitWrite(tokenAfterIntermediateEvent, { page: page("p2"), entries: makeEntries(1, "HELD_2"), oldestCursor: undefined })).toBe(false);
+ expect(mem.recall("owner", t)).toBeUndefined();
+
+ // Fresh view opened AFTER settlement caches normally.
+ expect(mem.commitWrite(mem.beginWrite("owner", t), { page: page("after"), entries: makeEntries(1, "FRESH"), oldestCursor: undefined })).toBe(true);
+ expect(mem.recall("owner", t)?.entries[0]?.text).toBe("FRESH");
+
+ // Refused/failed sign-out that stays signed in also releases the fence without a second sweep and allows a retry to clear.
+ transition.observe(true);
+ const finishRefused = transition.beginSignOut(true);
+ expect(sweeps).toBe(2);
+ const tokenDuringRefused = mem.beginWrite("owner", t);
+ finishRefused(true);
+ expect(sweeps).toBe(2);
+ expect(mem.commitWrite(tokenDuringRefused, { page: page("ref"), entries: makeEntries(1, "REFUSED_HELD"), oldestCursor: undefined })).toBe(false);
+ expect(mem.commitWrite(mem.beginWrite("owner", t), { page: page("ok"), entries: makeEntries(1, "AFTER_REFUSED"), oldestCursor: undefined })).toBe(true);
+ // Retry sign-out clears again cleanly.
+ const finishRetry = transition.beginSignOut(true);
+ expect(sweeps).toBe(3);
+ finishRetry(false);
+ expect(sweeps).toBe(3);
+});
+
+test("R2 P2 #3: confirmedRoster rejects fresh tokens for a pruned host until reapproved, while unpruned scopes cache normally", () => {
+ const mem = new ChatMemory({ legacyStorages: () => [] });
+ const firstAgent = target("owner:host-removed", "p1");
+ const secondAgent = target("owner:host-removed", "p2");
+ const thirdAgent = target("owner:host-removed", "p3");
+ const ownerDesktop = target("ssh-host", "p1");
+
+ // Pre-prune token for first agent on host-removed.
+ const firstToken = mem.beginWrite("web-owner", firstAgent);
+ // Prune web-owner roster to only host-kept.
+ mem.pruneMachines("web-owner", new Set(["owner:host-kept"]));
+
+ const firstCommitted = mem.commitWrite(firstToken, { page: page("1"), entries: makeEntries(1, "FIRST"), oldestCursor: undefined });
+ expect(firstCommitted).toBe(false);
+
+ // Opening a second agent on the SAME removed host without reapproval MUST also be rejected.
+ const secondToken = mem.beginWrite("web-owner", secondAgent);
+ const secondCommitted = mem.commitWrite(secondToken, { page: page("2"), entries: makeEntries(1, "SECOND"), oldestCursor: undefined });
+ expect(secondCommitted).toBe(false);
+ expect(mem.recall("web-owner", secondAgent)).toBeUndefined();
+
+ // Unpruned desktop/guest scopes keep confirmedRoster === null and cache normally.
+ expect(mem.commitWrite(mem.beginWrite("owner", ownerDesktop), { page: page("d1"), entries: makeEntries(1, "DESKTOP"), oldestCursor: undefined })).toBe(true);
+ expect(mem.commitWrite(mem.beginWrite("guest", target("guest:H1/G1", "p1")), { page: page("g1"), entries: makeEntries(1, "GUEST"), oldestCursor: undefined })).toBe(true);
+
+ // Re-adding host-removed in a subsequent prune allows fresh writes while still rejecting pre-removal & removed-window tokens.
+ mem.pruneMachines("web-owner", new Set(["owner:host-kept", "owner:host-removed"]));
+ expect(mem.commitWrite(firstToken, { page: page("1b"), entries: makeEntries(1, "STALE_1"), oldestCursor: undefined })).toBe(false);
+ expect(mem.commitWrite(secondToken, { page: page("2b"), entries: makeEntries(1, "STALE_2"), oldestCursor: undefined })).toBe(false);
+
+ const thirdToken = mem.beginWrite("web-owner", thirdAgent);
+ const thirdCommitted = mem.commitWrite(thirdToken, { page: page("3"), entries: makeEntries(1, "THIRD_REAPPROVED"), oldestCursor: undefined });
+ expect(thirdCommitted).toBe(true);
+ expect(mem.recall("web-owner", thirdAgent)?.entries[0]?.text).toBe("THIRD_REAPPROVED");
+
+ // clearScope resets confirmedRoster to null.
+ mem.clearScope("web-owner");
+ expect(mem.commitWrite(mem.beginWrite("web-owner", target("owner:any-new", "p1")), { page: page("4"), entries: makeEntries(1, "POST_CLEAR"), oldestCursor: undefined })).toBe(true);
 });

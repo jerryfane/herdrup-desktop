@@ -1158,7 +1158,7 @@ async function init(rendered: () => void) {
   if (parts.starAsk) starAsk = initStarAsk($("sidebar"), symbol, render);
   if (parts.appUpdates) appUpdateAsk = initAppUpdateAsk($("sidebar"), symbol, render);
   // Its Settings are the app's own (settings.ts, show's share), not a page of its own.
-  guestHome = initGuestHome($("sidebar"), $("detail"), { symbol, rowAvatar, placeInitials }, guestActions, { settings: false });
+  guestHome = initGuestHome($("sidebar"), $("detail"), { symbol, rowAvatar, placeInitials }, guestActions, { settings: false, invalidateChat: !webGuest });
   void refreshShared();
   initInteraction($("detail"), symbol, target => {
     selectedAgent = target; refreshRowSelection();

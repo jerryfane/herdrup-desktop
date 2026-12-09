@@ -29,7 +29,7 @@ import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
-import { beginAccountSignOutChatClear, beginChatWriteAll, commitChatWrite, forgetChats, observeAccountChatState, recallChat, seedAccountChatState, type ChatMemoryScope, type ChatWriteTokenSnapshot } from "./chatMemory";
+import { beginChatWriteAll, commitChatWrite, forgetChatsOnIdle, observeAccountChatState, recallChat, seedAccountChatState, type ChatMemoryScope, type ChatWriteTokenSnapshot } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
@@ -191,11 +191,11 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.refreshChosen.on(() => { refreshInteraction(); });
  void Desk.accountState().then(s => { if (s && typeof s.signedIn === "boolean") seedAccountChatState(s.signedIn); }, () => undefined);
  events.accountChanged.on(s => { observeAccountChatState(s.signedIn); });
- events.accountDeleted.on(r => { if (r.deleted) beginAccountSignOutChatClear(); });
+ events.accountDeleted.on(r => { if (r.deleted) observeAccountChatState(false); });
  events.stateChanged.on(state => {
   // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChats(); forgetScreens(); }
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;

@@ -16,7 +16,20 @@ import { probeList, probeMachine, type MachineStatus } from "../src/web/ownerPro
 import { IndexedDBGrantStore, MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
 import { currentOwnerLink } from "../src/web/ownerLink";
 import { onLinkChanged } from "../src/web/link";
-import { closingLink } from "../src/web/ownerSession";
+import { closingLink, followSession, OwnerWork } from "../src/web/ownerSession";
+import { WebAccount } from "../src/web/account";
+import {
+ beginAccountSignOutChatClear,
+ beginChatWrite,
+ commitChatWrite,
+ forgetChats,
+ forgetChatsOnIdle,
+ observeAccountChatState,
+ pruneChatMachines,
+ recallChat,
+ withoutIdleChatClear,
+} from "../src/chatMemory";
+import { forgetScreens, recallScreen, rememberScreen } from "../src/terminalMemory";
 import type { Avatar, BoardUpdate, ConnState } from "../src/mygo";
 import { CONNECTS_LIMIT_MS, startRelay, type HostSession, type TestRelay } from "./webguestResponder";
 import { ComposerDrafts, type DraftStore } from "../src/composerDraft";
@@ -1235,4 +1248,161 @@ test("an agent prompt the host has no method for definitely failed: the send's t
   expect(await sent.catch((e: unknown) => e)).toBeInstanceOf(ErrUnsupported);
   expect(draft.draft()).toBe("make deploy");
  } finally { desk.disconnectOwner(); relay.stop(); }
+});
+
+test("R2 P2 #3: loopback Web Owner Desk rejects a second agent on a pruned host until reapproved", async () => {
+ const relay = host();
+ const desk = await deskWithKey();
+ const session = new AbortController();
+ try {
+  forgetChats();
+  const listed = boardOf(relay);
+  await desk.connectOwner(machineOn(relay), statements, "Chrome", session.signal);
+  await listed;
+  const hostKey = `owner:${relay.hostID}`;
+  const firstTarget = { machineID: hostKey, session: "", paneID: "p1" };
+  const secondTarget = { machineID: hostKey, session: "", paneID: "p2" };
+  const thirdTarget = { machineID: hostKey, session: "", paneID: "p3" };
+
+  // First agent opens before roster prune.
+  const firstToken = beginChatWrite("web-owner", firstTarget);
+  await desk.openAgentView(firstTarget, "v-first");
+
+  // Roster refresh removes this host.
+  pruneChatMachines("web-owner", new Set(["owner:other-approved-host"]));
+  const firstCommitted = commitChatWrite(firstToken, {
+   page: { after: "a1", session_id: "s1", entries: [] },
+   entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "FIRST_AGENT_SECRET" }],
+   oldestCursor: undefined,
+  });
+  expect(firstCommitted).toBe(false);
+
+  // Opening a second agent on the SAME removed host right afterward must NOT admit cache writes.
+  const secondToken = beginChatWrite("web-owner", secondTarget);
+  await desk.openAgentView(secondTarget, "v-second");
+  const secondCommitted = commitChatWrite(secondToken, {
+   page: { after: "a2", session_id: "s2", entries: [] },
+   entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "SECOND_AGENT_SECRET" }],
+   oldestCursor: undefined,
+  });
+  expect(secondCommitted).toBe(false);
+  expect(recallChat("web-owner", secondTarget)).toBeUndefined();
+
+  // Reapproving the host in a subsequent prune allows fresh writes while keeping old tokens rejected.
+  pruneChatMachines("web-owner", new Set(["owner:other-approved-host", hostKey]));
+  expect(commitChatWrite(firstToken, { page: { after: "a1b", session_id: "s1", entries: [] }, entries: [], oldestCursor: undefined })).toBe(false);
+  expect(commitChatWrite(secondToken, { page: { after: "a2b", session_id: "s2", entries: [] }, entries: [], oldestCursor: undefined })).toBe(false);
+
+  const thirdToken = beginChatWrite("web-owner", thirdTarget);
+  await desk.openAgentView(thirdTarget, "v-third");
+  const thirdCommitted = commitChatWrite(thirdToken, {
+   page: { after: "a3", session_id: "s3", entries: [] },
+   entries: [{ kind: "reply", id: "r3", ts_ms: 3, text: "THIRD_REAPPROVED" }],
+   oldestCursor: undefined,
+  });
+  expect(thirdCommitted).toBe(true);
+  expect(recallChat("web-owner", thirdTarget)?.entries[0]?.text).toBe("THIRD_REAPPROVED");
+ } finally {
+  forgetChats();
+  session.abort();
+  desk.disconnectOwner();
+  relay.stop();
+ }
+});
+
+test("R2 P3 #4: Web owner sign-out with an open link sweeps legacy storage once while clearing terminal screens, and non-account disconnect still clears web-owner", async () => {
+ let sweeps = 0;
+ const savedLocal = Reflect.get(globalThis, "localStorage");
+ const savedSession = Reflect.get(globalThis, "sessionStorage");
+ Reflect.set(globalThis, "localStorage", undefined);
+ Reflect.set(globalThis, "sessionStorage", {
+  get length() { sweeps++; return 0; },
+  key: () => null,
+  removeItem: () => {},
+ });
+ const relay = host();
+ const desk = await deskWithKey();
+ const offIdle = events.stateChanged.on(s => {
+  if (s.phase === "idle") {
+   forgetChatsOnIdle();
+   forgetScreens();
+  }
+ });
+ try {
+  forgetChats();
+  forgetScreens();
+  const fakeFetch: typeof fetch = (async (input: string | URL | Request) => {
+   const url = String(input);
+   if (url.endsWith("/v1/auth/refresh")) {
+    return new Response(JSON.stringify({
+     account_id: "acct-1",
+     access_token: "a1." + "a".repeat(22) + "." + "b".repeat(43),
+     access_expires_in: 3600,
+    }), { status: 200, headers: { "content-type": "application/json" } });
+   }
+   return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const account = new WebAccount(fakeFetch, "https://accounts.example", Date.now, null);
+  await account.check();
+  observeAccountChatState(true);
+
+  const work = new OwnerWork<EnvelopeMachine>();
+  account.onSessionChange(() => { observeAccountChatState(!!account.current); });
+  followSession(account, {
+   end: () => {
+    withoutIdleChatClear(() => {
+     work.end(() => ({ approval: false, listRefresh: false, probes: false, link: null }));
+    });
+   },
+   startOver: () => {},
+   restored: () => {},
+  });
+
+  const listed = boardOf(relay);
+  await desk.connectOwner(machineOn(relay), statements, "Chrome", work.signal!);
+  await listed;
+  const ownerTarget = { machineID: `owner:${relay.hostID}`, session: "", paneID: "p1" };
+  commitChatWrite(beginChatWrite("web-owner", ownerTarget), {
+   page: { after: "a1", session_id: "s1", entries: [] },
+   entries: [{ kind: "reply", id: "r1", ts_ms: 1, text: "WEB_OWNER_SECRET" }],
+   oldestCursor: undefined,
+  });
+  rememberScreen(ownerTarget, "SECRET_TERMINAL_SCREEN", 80, 24);
+
+  // Sign out with an open Web owner link -> MUST sweep legacy storage exactly ONCE and clear BOTH chat and terminal screens!
+  sweeps = 0;
+  const finishSignOut = beginAccountSignOutChatClear(true);
+  try {
+   await account.signOut();
+  } finally {
+   finishSignOut(false);
+  }
+  const sweepsForSignOut = sweeps;
+  expect(sweepsForSignOut).toBe(1);
+  expect(recallChat("web-owner", ownerTarget)).toBeUndefined();
+  expect(recallScreen(ownerTarget)).toBeUndefined();
+
+  // A non-account-teardown owner disconnect / idle transition MUST still clear web-owner properly!
+  const standaloneSession = new AbortController();
+  const listed2 = boardOf(relay);
+  await desk.connectOwner(machineOn(relay), statements, "Chrome", standaloneSession.signal);
+  await listed2;
+  commitChatWrite(beginChatWrite("web-owner", ownerTarget), {
+   page: { after: "a2", session_id: "s2", entries: [] },
+   entries: [{ kind: "reply", id: "r2", ts_ms: 2, text: "NON_ACCOUNT_SECRET" }],
+   oldestCursor: undefined,
+  });
+  sweeps = 0;
+  desk.disconnectOwner();
+  expect(sweeps).toBe(1);
+  expect(recallChat("web-owner", ownerTarget)).toBeUndefined();
+ } finally {
+  offIdle();
+  forgetChats();
+  forgetScreens();
+  desk.disconnectOwner();
+  relay.stop();
+  Reflect.set(globalThis, "localStorage", savedLocal);
+  Reflect.set(globalThis, "sessionStorage", savedSession);
+ }
 });

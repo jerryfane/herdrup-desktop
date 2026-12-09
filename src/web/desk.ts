@@ -33,7 +33,7 @@ import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
 import { grantKey } from "../grantKey";
-import { removeChatMachine } from "../chatMemory";
+import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
@@ -494,7 +494,7 @@ export function createGuestDesk(env: DeskEnv) {
   for (const id of ids) removeChatMachine("guest", "guest:" + id);
   if (active?.id.startsWith("guest:") && active.access.accountBound === true && active.access.account === acct && ids.includes(active.id.slice("guest:".length))) {
    disconnect();
-   publishIdle();
+   withoutIdleChatClear(() => publishIdle());
   }
  });
  shares?.onChange(change => reconcile(shares, change).catch(error => console.error(error)));
@@ -507,7 +507,7 @@ export function createGuestDesk(env: DeskEnv) {
      await shares.dropLocked(acct, id, async () => {
       const latest = await env.grants.get(id);
       if (latest?.accountBound === true && latest.account === acct) {
-       if (active?.id === "guest:" + id) { disconnect(); publishIdle(); }
+       if (active?.id === "guest:" + id) { disconnect(); withoutIdleChatClear(() => publishIdle()); }
        grantCoords.delete(id);
        await env.grants.remove(id);
        removeChatMachine("guest", "guest:" + id);
@@ -1001,22 +1001,41 @@ export function createGuestDesk(env: DeskEnv) {
    *  is done by the reconcile that follows, or a later one). A plain one is this browser's alone. */
   async forgetGuestConnection(id: string): Promise<void> {
    const grant = await env.grants.get(id);
-   const forget = async () => {
-    if (active?.id === "guest:" + id) {
-     disconnect();
-     publishIdle();
-    }
-    removeChatMachine("guest", "guest:" + id);
-    if (grant === undefined) return;
-    env.owner.set(grant.ownerName);
-    grantCoords.delete(id);
-    await env.grants.remove(id);
-    notifyGrantsChanged();
-   };
    const leaveAcct = grant?.accountBound && grant.account !== undefined
     ? grant.account
     : env.shares?.pendingLeaveAccount(id);
-   if (env.shares && leaveAcct !== undefined) await env.shares.leave(id, leaveAcct, forget);
+   const isBound = Boolean(env.shares && leaveAcct !== undefined);
+   const forget = async () => {
+    if (isBound) {
+     // Bound share is already masked in r.drop by shares.leave before forget runs:
+     // detach an open link and invalidate cached chats immediately even if IDB remove fails.
+     if (active?.id === "guest:" + id) {
+      disconnect();
+      withoutIdleChatClear(() => publishIdle());
+     }
+     removeChatMachine("guest", "guest:" + id);
+     if (grant === undefined) return;
+     env.owner.set(grant.ownerName);
+     grantCoords.delete(id);
+     await env.grants.remove(id);
+     notifyGrantsChanged();
+     return;
+    }
+    // Plain grant: remove from storage first so a storage failure that leaves the grant held
+    // does not disconnect or wipe its cached chats prematurely.
+    if (grant !== undefined) {
+     await env.grants.remove(id);
+     env.owner.set(grant.ownerName);
+     grantCoords.delete(id);
+     notifyGrantsChanged();
+    }
+    if (active?.id === "guest:" + id) {
+     disconnect();
+     withoutIdleChatClear(() => publishIdle());
+    }
+    removeChatMachine("guest", "guest:" + id);
+   };
+   if (isBound) await env.shares!.leave(id, leaveAcct!, forget);
    else await forget();
   },
 

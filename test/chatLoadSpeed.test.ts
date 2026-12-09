@@ -9,11 +9,12 @@ import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, 
 import {
  CHAT_MEMORY_AGENTS,
  ChatMemory,
+ beginAccountSignOutChatClear,
  beginChatWrite,
  commitChatWrite,
  forgetChats,
+ observeAccountChatState,
  recallChat,
- resetAccountChatTransition,
 } from "../src/chatMemory";
 import { machineWrites } from "../src/pairing";
 import type { TranscriptPage } from "../src/interactionModel";
@@ -165,7 +166,6 @@ afterAll(() => {
 beforeEach(() => {
  page.closeInteraction();
  forgetChats();
- resetAccountChatTransition();
  calls = [];
  stored.clear();
  scheduledTimers = [];
@@ -572,4 +572,41 @@ test("P1 #4: board wakeup while a topic covers the Inbox refreshes the Inbox imm
  inboxBtn!.click();
  await settle();
  expect(inboxReads).toBe(2);
+});
+
+test("R2 P2 #2: Detail opened while account sign-out is in flight cannot refill cache after sign-out completes", async () => {
+ let reads = 0;
+ let releaseHeldTranscript!: (v: string) => void;
+ setupOwnerAnswers(() => {
+  reads++;
+  if (reads === 1) return new Promise<string>(resolve => { releaseHeldTranscript = resolve; });
+  return makePage({ after: `post-${reads}`, entries: [{ kind: "reply", id: `r${reads}`, ts_ms: reads, text: "POST_SIGNOUT_FRESH" }] });
+ });
+
+ // Ensure signed-in state before starting sign-out.
+ observeAccountChatState(true);
+ const finishSignOut = beginAccountSignOutChatClear(true);
+ try {
+  // Open Detail WHILE sign-out is still in flight; its Desk.ChatTranscript stays held.
+  await page.selectInteraction(target);
+  await settle();
+  expect(reads).toBe(1);
+
+  // Sign-out completes: accountChanged(false) fires and the sign-out request settles.
+  for (const l of listeners.get("account:changed") ?? []) l({ signedIn: false, persistent: true });
+  finishSignOut(false);
+
+  // Now the held transcript read from during sign-out resolves: MUST NOT refill RAM cache!
+  releaseHeldTranscript(makePage({ after: "held", entries: [{ kind: "reply", id: "r-held", ts_ms: 1, text: "LEAKED_DURING_SIGNOUT" }] }));
+  await settle();
+  expect(recallChat("owner", target)).toBeUndefined();
+
+  // Opening a fresh Detail view AFTER sign-out completes caches normally.
+  page.closeInteraction();
+  await page.selectInteraction(target);
+  await settle();
+  expect(recallChat("owner", target)?.entries[0]?.text).toBe("POST_SIGNOUT_FRESH");
+ } finally {
+  finishSignOut(false);
+ }
 });
