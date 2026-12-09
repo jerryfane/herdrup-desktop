@@ -24,6 +24,7 @@ import { ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { SavedStore } from "./gramSaved";
 import { GuestError, HerdrAPIError } from "../webguest/errors";
 import { paneAttachmentPrompt } from "../chatAttachments";
+import { confirmGuestList } from "./guestList";
 
 /** The owner's Saved list's storage key (one list, every machine); a guest's is per grant. */
 const OWNER_SAVED_KEY = "herdrup.gram.saved";
@@ -295,32 +296,23 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
  const signal = entry.state.life.signal;
  const run = (async () => {
   if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
-  recordSingleRequestTurn(entry.state, entry.link);
   try {
-   let callRev = entry.link.agentRev ?? 1;
-   let result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; });
-   if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-   let currentRev = entry.link.agentRev ?? 1;
-   let agents = Array.isArray(result?.agents) ? result.agents : [];
-   // If a reused multi_request session returned a non-empty list whose agent no longer matches our
-   // cached target, confirm once on a fresh session so the returning handshake updates agentTarget.
-   if (callRev !== 0 && callRev === currentRev && entry.link.access.agentTarget !== "" && agents.length > 0
-    && agents.some(a => Boolean(a.terminal_id || a.pane_id))
-    && !agents.some(a => a.terminal_id === entry.link.access.agentTarget || a.pane_id === entry.link.access.agentTarget)) {
-    recordSingleRequestTurn(entry.state, entry.link);
-    callRev = entry.link.agentRev ?? 1;
-    result = await entry.link.call<{ agents?: { name?: string; terminal_id?: string; pane_id?: string }[] }>("agent.list", {}, signal, undefined, rev => { callRev = rev; }, true);
-    if (guestHub.get(entry.id) !== entry || signal.aborted) return;
-    currentRev = entry.link.agentRev ?? 1;
-    agents = Array.isArray(result?.agents) ? result.agents : [];
-   }
-   if (callRev !== 0 && callRev === currentRev) {
-    const target = entry.link.access.agentTarget;
-    const matched = agents.find(a => a.terminal_id === target || a.pane_id === target) ?? agents[0];
-    if (matched?.name && matched.name.trim() !== "") {
-     entry.agentName = matched.name.trim();
-     entry.agentNameRev = callRev;
-    }
+   type SiblingListReply = { agents?: { name?: string; terminal_id?: string; pane_id?: string }[] };
+   const confirmed = await confirmGuestList({
+    fetch: (onRev, freshSession) => {
+     recordSingleRequestTurn(entry.state, entry.link);
+     return entry.link.call<SiblingListReply>("agent.list", {}, signal, undefined, onRev, freshSession);
+    },
+    rows: list => Array.isArray(list?.agents) ? list.agents : [],
+    currentRev: () => entry.link.agentRev ?? 1,
+    target: () => entry.link.access.agentTarget,
+    alive: () => guestHub.get(entry.id) === entry && !signal.aborted,
+    allowLegacyFirstRow: true,
+   });
+   if (confirmed.status === "aborted") return;
+   if (confirmed.status === "ok" && confirmed.matched?.name && confirmed.matched.name.trim() !== "") {
+    entry.agentName = confirmed.matched.name.trim();
+    entry.agentNameRev = confirmed.rev;
    }
    entry.ready = true;
    entry.error = "";

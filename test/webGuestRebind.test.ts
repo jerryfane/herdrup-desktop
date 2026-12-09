@@ -967,3 +967,245 @@ test("cancelling a handshake waiter or holder releases the per-grant gate cleanl
   t2.close();
  }
 }, CONNECTS_LIMIT_MS);
+
+// Regression test for P1 (stalled-stream-handshake-blocks-grant):
+// When openStream stalls during dial/Noise admission with an unbounded lifetime signal, its
+// admission timeout must abort the stalled socket and release HelloOrder so concurrent healthy
+// requests (agent.list) dial and succeed promptly.
+test("stalled openStream handshake times out and unblocks concurrent healthy requests", async () => {
+ let connCount = 0;
+ const conn1Stalled = Promise.withResolvers<void>();
+ const conn1Closed = Promise.withResolvers<void>();
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(conn, handshake) {
+   const n = ++connCount;
+   const h = await handshake();
+   if (n === 1) {
+    conn1Stalled.resolve();
+    await conn.closed;
+    conn1Closed.resolve();
+    return;
+   }
+   const session = h.reply({
+    ok: true,
+    guest_id: "grant-stream-timeout",
+    machine_label: "Studio",
+    agent: { name: "Worker OK", target: "term_ok" },
+    features: { multi_request: false },
+   });
+   const line = await session.readLine();
+   if (line === null) return;
+   const req = JSON.parse(line) as Request;
+   if (n === 3) {
+    answer(session, req, { result: { type: "stream_started" } });
+    // Hold past helloTimeoutMs before sending a second frame to prove post-admission lifetime
+    // is separate from the admission timeout.
+    await new Promise(r => setTimeout(r, 350));
+    session.write(JSON.stringify({ stream: "pane.bytes", frame: "after_timeout" }) + "\n");
+    await conn.closed;
+    return;
+   }
+   answer(session, req, { result: { type: "agent_list", agents: [] } });
+  },
+ });
+ relays.push(relay);
+
+ const key = staticKey(await generateIdentity());
+ const access: Access = {
+  guestID: "grant-stream-timeout", guestName: "visitor", machineLabel: "Studio", ownerName: "Owner",
+  agentName: "Worker Old", agentTarget: "term_old",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000),
+ };
+ const sharedOrder = new HelloOrder("term_old", "Worker Old");
+ const t1 = new GuestTransport(guestLink(access), key, { helloOrder: sharedOrder, helloTimeoutMs: 250 });
+ const t2 = new GuestTransport(guestLink(access), key, { helloOrder: sharedOrder, helloTimeoutMs: 250, callLimitMs: 5000 });
+ try {
+  const stalledStream = t1.openStream("pane.stream", { pane_id: "p1" }).then(() => null, e => e);
+  await conn1Stalled.promise;
+
+  const listResult = await t2.call("agent.list");
+  expect(listResult).toEqual({ type: "agent_list", agents: [] });
+
+  const streamErr = await stalledStream;
+  expect(streamErr).toBeInstanceOf(Error);
+  await conn1Closed.promise;
+  expect(relay.connects).toBe(2);
+
+  // Allowed path: a healthy stream opened with helloTimeoutMs=250 stays alive past 350ms
+  // and still closes promptly when its caller lifetime signal aborts.
+  const life = new AbortController();
+  const healthy = await t1.openStream("pane.stream", { pane_id: "p1" }, { signal: life.signal });
+  try {
+   expect(JSON.parse((await healthy.next())!)).toEqual({ id: expect.any(String), result: { type: "stream_started" } });
+   expect(JSON.parse((await healthy.next())!)).toEqual({ stream: "pane.bytes", frame: "after_timeout" });
+   life.abort(new Error("caller closed stream"));
+   expect(await healthy.next().then(() => null, e => e)).toBeInstanceOf(Error);
+  } finally {
+   healthy.close();
+  }
+ } finally {
+  t1.close();
+  t2.close();
+ }
+}, CONNECTS_LIMIT_MS);
+
+// Regression test for P2 (#1041):
+// If the host rebinds again between a sibling's fresh confirmation hello (term_mid / beta-mid)
+// and its agent.list reply (term_new / beta-new), sibling discovery must NOT fall back to
+// agents[0] and cache beta-new under term_mid's revision; it must keep the hello name (beta-mid)
+// while still supporting legacy identifier-less replies.
+test("sibling Gram discovery does not cache conflicting row name after fresh confirmation rebind (#1041)", async () => {
+ const startActiveRelay = () => {
+  const r = startRelay({
+   async serve(_conn, handshake) {
+    const session = (await handshake()).reply({
+     ok: true,
+     guest_id: "g-a",
+     machine_label: "Studio",
+     agent: { name: "alpha", target: "term_a" },
+     features: { gram: true, multi_request: true },
+    });
+    for (;;) {
+     const line = await session.readLine();
+     if (line === null) return;
+     const req = JSON.parse(line) as Request;
+     if (req.method === "agent.list") {
+      answer(session, req, { result: { type: "agent_list", agents: [{ pane_id: "pane_a", terminal_id: "term_a", name: "alpha", agent: "claude", guest_running: true }] } });
+     } else if (req.method === "gram.list") {
+      answer(session, req, { result: { messages: [], has_more: false } });
+     } else {
+      answer(session, req, { result: { type: "ok" } });
+     }
+    }
+   },
+  });
+  relays.push(r);
+  return r;
+ };
+
+ let siblingConnects = 0;
+ const relayB = startRelay({
+  async serve(_conn, handshake) {
+   const n = ++siblingConnects;
+   const h = await handshake();
+   // Connect 1: hello reports term_old/beta-old, but live rebind moved host to term_mid/beta-mid
+   // before agent.list runs on the reused session.
+   // Connect 2 (fresh confirmation): hello reports term_mid/beta-mid, then host rebinds AGAIN to
+   // term_new/beta-new before agent.list runs on that confirmation session.
+   const helloAgent = n === 1
+    ? { name: "beta-old", target: "term_old" }
+    : { name: "beta-mid", target: "term_mid" };
+   const session = h.reply({
+    ok: true,
+    guest_id: "g-b",
+    machine_label: "Studio",
+    agent: helloAgent,
+    features: { gram: true, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Request;
+    if (req.method === "agent.list") {
+     const listed = n === 1
+      ? { pane_id: "pane_mid", terminal_id: "term_mid", name: "beta-mid", agent: "claude", guest_running: true }
+      : { pane_id: "pane_new", terminal_id: "term_new", name: "beta-new", agent: "claude", guest_running: true };
+     answer(session, req, { result: { type: "agent_list", agents: [listed] } });
+    } else if (req.method === "gram.list") {
+     answer(session, req, { result: { messages: [], has_more: false } });
+    } else {
+     answer(session, req, { result: { type: "ok" } });
+    }
+   }
+  },
+ });
+ relays.push(relayB);
+ let legacyConnects = 0;
+ const relayC = startRelay({
+  async serve(_conn, handshake) {
+   legacyConnects++;
+   const session = (await handshake()).reply({
+    ok: true,
+    guest_id: "g-c",
+    machine_label: "Studio",
+    agent: { name: "gamma-hello", target: "term_c" },
+    features: { gram: true, multi_request: true },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Request;
+    if (req.method === "agent.list") {
+     // Legacy reply: row carries NO terminal_id and NO pane_id.
+     answer(session, req, { result: { type: "agent_list", agents: [{ name: "gamma-legacy" }] } });
+    } else if (req.method === "gram.list") {
+     answer(session, req, { result: { messages: [], has_more: false } });
+    } else {
+     answer(session, req, { result: { type: "ok" } });
+    }
+   }
+  },
+ });
+ relays.push(relayC);
+ const relayA = startActiveRelay();
+
+ const identities = {
+  record: undefined as { privateKey: Uint8Array; publicKey: Uint8Array } | undefined,
+  async get() { return this.record; },
+  async put(v: { privateKey: Uint8Array; publicKey: Uint8Array }) { this.record = v; },
+ };
+ await identities.put(await generateIdentity());
+ const grants = new MemoryGrantStore();
+ await grants.put({
+  guestID: "g-a", guestName: "visitor", machineLabel: "Studio", ownerName: "Jerry",
+  agentName: "alpha", agentTarget: "term_a",
+  endpoint: { relay: relayA.url, hostID: relayA.hostID, hostPublicKey: relayA.hostPublic },
+  acceptedAt: new Date(1000),
+ });
+ await grants.put({
+  guestID: "g-b", guestName: "visitor", machineLabel: "Studio", ownerName: "Jerry",
+  agentName: "beta-old", agentTarget: "term_old",
+  endpoint: { relay: relayB.url, hostID: relayB.hostID, hostPublicKey: relayB.hostPublic },
+  acceptedAt: new Date(2000),
+ });
+ await grants.put({
+  guestID: "g-c", guestName: "visitor", machineLabel: "Studio", ownerName: "Jerry",
+  agentName: "gamma-hello", agentTarget: "term_c",
+  endpoint: { relay: relayC.url, hostID: relayC.hostID, hostPublicKey: relayC.hostPublic },
+  acceptedAt: new Date(3000),
+ });
+
+ const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ setGuestGramSource(desk.guestGramSource);
+ const idA = `${relayA.hostID}/g-a`;
+ const idB = `${relayB.hostID}/g-b`;
+ const idC = `${relayC.hostID}/g-c`;
+
+ try {
+  await desk.connectGuest(idA);
+  const deadline = Date.now() + 5000;
+  let gB: { terminal: string; agent: string; ready: boolean } | undefined;
+  let gC: { terminal: string; agent: string; ready: boolean } | undefined;
+  while (Date.now() < deadline) {
+   const snap = await guestGramDesk.guestGramState!();
+   gB = snap.grants.find(g => g.grant.id === idB)?.grant;
+   gC = snap.grants.find(g => g.grant.id === idC)?.grant;
+   if (gB?.ready && siblingConnects >= 2 && gC?.ready) break;
+   await new Promise(r => setTimeout(r, 20));
+  }
+  expect(siblingConnects).toBe(2);
+  expect(gB?.ready).toBe(true);
+  expect(gB?.terminal).toBe("term_mid");
+  expect(gB?.agent).toBe("beta-mid");
+  // Legacy identifier-less reply uses rows[0].name without wasting an extra confirmation connect.
+  expect(legacyConnects).toBe(1);
+  expect(gC?.ready).toBe(true);
+  expect(gC?.agent).toBe("gamma-legacy");
+ } finally {
+  await desk.forgetGuestConnection(idA);
+  await desk.forgetGuestConnection(idB);
+  await desk.forgetGuestConnection(idC);
+ }
+}, CONNECTS_LIMIT_MS);

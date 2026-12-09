@@ -33,6 +33,7 @@ import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
 import { grantKey } from "../grantKey";
+import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
@@ -774,63 +775,61 @@ export function createGuestDesk(env: DeskEnv) {
   setState(l, l.conn);
   let listed = false;
   let kicked = false;
-  let overtakenRetries = 0;
-  let confirmedFresh = false;
-  let forceFresh = false;
   let wake: (() => void) | null = null;
   l.kick = () => { if (wake) wake(); else kicked = true; };
   while (!signal.aborted) {
    let wait = GUEST_STATUS_POLL_MS;
-   let result: GuestList | null = null, failure: unknown = null;
-   let callRev = 0;
-   const useFresh = forceFresh;
-   forceFresh = false;
-   try { result = await listAgents(l.client, signal, rev => { callRev = rev; }, useFresh); } catch (error) { failure = error; }
-   if (signal.aborted) return;
+   let failure: unknown = null;
+   let ownerList: GuestList | null = null;
+   let guestConfirmed: ConfirmedGuestList<AgentInfo, GuestList> | null = null;
+   try {
+    if (l.owner) {
+     ownerList = await listAgents(l.client, signal);
+    } else {
+     guestConfirmed = await confirmGuestList({
+      fetch: (onRev, freshSession) => listAgents(l.client, signal, onRev, freshSession),
+      rows: list => list.agents,
+      currentRev: () => l.transport.agentRev,
+      target: () => l.access.agentTarget,
+      alive: () => !signal.aborted && active === l,
+     });
+    }
+   } catch (error) { failure = error; }
+   if (signal.aborted || guestConfirmed?.status === "aborted") return;
    if (failure instanceof GuestError && failure.kind === "rate_limited") {
-    overtakenRetries = 0;
-    confirmedFresh = false;
     wait = Math.max(wait, (l.transport.rateLimitedUntil() ?? 0) - now());
     publish(listed ? "connected" : "connecting", rateLimitedMessage(wait), "reconnecting");
    } else if (failure !== null) {
-    overtakenRetries = 0;
-    confirmedFresh = false;
     publish("error", message(failure), guestAvailability(failure));
     if (failure instanceof GuestError && failure.kind === "revoked") return;
-   } else if (!l.owner && (callRev === 0 || callRev !== l.transport.agentRev)) {
-    // Overtaken by a concurrent rebind: discard this stale listing instead of publishing a false
-    // paused state or empty board, and immediately poll on the new target.
-    if (overtakenRetries < 3) {
-     overtakenRetries++;
-     continue;
-    }
-    overtakenRetries = 0;
-    confirmedFresh = false;
-   } else {
+   } else if (l.owner) {
     // An owner's machine: every agent, and the open one's availability (owner_paused).
     // A plain terminal's pane isn't an agent: its availability is the link's. A provisional
     // started agent runs until the roster decides (startedAgents.ts).
-    if (l.owner) l.started?.listed(result!.agents);
+    l.started?.listed(ownerList!.agents);
     const open = mounted?.active === l && !mounted.view.plainTerminal ? mounted.paneID : null;
-    const { agents, availability } = l.owner ? { agents: result!.agents, availability: open !== null && l.started?.get(open) ? "" : ownerAvailability(result!.agents, open) } : sharedListing(result!, l.access.agentTarget);
-    // On a reused multi_request session, herdr reloads the grant per request so a live rebind can
-    // return a non-empty list whose agent no longer matches our cached target without a new hello.
-    // Perform one bounded fresh-admission confirmation before publishing paused/empty board.
-    if (!l.owner && agents.length === 0 && result!.agents.length > 0 && !confirmedFresh) {
-     confirmedFresh = true;
-     forceFresh = true;
-     continue;
-    }
-    overtakenRetries = 0;
-    confirmedFresh = false;
+    const agents = ownerList!.agents;
+    const availability = open !== null && l.started?.get(open) ? "" : ownerAvailability(agents, open);
     listed = true;
-    // A guest's shared agent as the host names it now: in the access before publication, so a
-    // rename is a change of the connection (the roster and share Settings read it from there).
-    if (!l.owner && agents.length > 0) l.access = { ...l.access, agentName: displayName(agents[0]!) };
     publish("connected", "", availability);
     if (signal.aborted || active !== l) return;
     l.agents = agents;
-    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), l.owner ? 0 : callRev);
+    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), 0);
+    l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
+    publishBoard(l);
+    // desk_groups.go: a list reads the folder document again, at most once a minute.
+    void l.groups?.refresh();
+   } else if (guestConfirmed?.status === "ok") {
+    const agents = guestConfirmed.matched ? [guestConfirmed.matched] : [];
+    const availability = guestConfirmed.matched && guestConfirmed.list.running[guestConfirmed.matchedIndex] ? "" : "paused";
+    listed = true;
+    // A guest's shared agent as the host names it now: in the access before publication, so a
+    // rename is a change of the connection (the roster and share Settings read it from there).
+    if (agents.length > 0) l.access = { ...l.access, agentName: displayName(agents[0]!) };
+    publish("connected", "", availability);
+    if (signal.aborted || active !== l) return;
+    l.agents = agents;
+    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), guestConfirmed.rev);
     l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
     publishBoard(l);
     // desk_groups.go: a list reads the folder document again, at most once a minute.
@@ -1412,11 +1411,24 @@ export function createGuestDesk(env: DeskEnv) {
    } catch (error) {
     if (!(error instanceof HerdrAPIError && refusedHere(error.code))) throw error;
     if (v.active.keyTaken?.has(v.paneID)) return {};
-    let list: GuestList;
-    try { list = await listAgents(v.active.client, within(v)); } catch { return {}; }
-    // The mounted pane: an owner link's access names no agent (agentTarget is "").
-    const { agents, availability } = sharedListing(list, v.paneID);
-    return agents[0] && availability === "" && liveGroup(agents[0]).key === "needsYou" ? { ownerAnswers: true } : {};
+    if (v.active.owner) {
+     let list: GuestList;
+     try { list = await listAgents(v.active.client, within(v)); } catch { return {}; }
+     // The mounted pane: an owner link's access names no agent (agentTarget is "").
+     const { agents, availability } = sharedListing(list, v.paneID);
+     return agents[0] && availability === "" && liveGroup(agents[0]).key === "needsYou" ? { ownerAnswers: true } : {};
+    }
+    let confirmed: ConfirmedGuestList<AgentInfo, GuestList>;
+    try {
+     confirmed = await confirmGuestList({
+      fetch: (onRev, freshSession) => listAgents(v.active.client, within(v), onRev, freshSession),
+      rows: list => list.agents,
+      currentRev: () => v.active.transport.agentRev,
+      target: () => v.active.access.agentTarget,
+     });
+    } catch { return {}; }
+    if (confirmed.status !== "ok" || !confirmed.matched || !confirmed.list.running[confirmed.matchedIndex]) return {};
+    return liveGroup(confirmed.matched).key === "needsYou" ? { ownerAnswers: true } : {};
    } finally {
     v.active.kick();
    }

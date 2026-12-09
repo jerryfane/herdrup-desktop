@@ -60,19 +60,26 @@ const reuseIdleLimit = 50 * time.Second
 // 388428, as herdrup#612 does on iOS).
 const reuseAgeLimit = 120 * time.Second
 
+// defaultHelloTimeout bounds a single returning handshake (dial + Noise
+// admission) while holding the per-grant HelloOrder gate, separately from any
+// post-admission stream lifetime, so a stalled stream handshake cannot block
+// healthy requests on the grant.
+const defaultHelloTimeout = 15 * time.Second
+
 // HelloOrder serializes returning Noise handshakes (admission + observation
 // application) across one or more Transports sharing a guest grant so host
 // evaluation order and client observation order always match, and tracks the
 // grant's agent revision so an in-flight agent.list can detect when a
 // concurrent handshake rebound the grant.
+//
+// Always construct via NewHelloOrder; the zero value is invalid.
 type HelloOrder struct {
-	gateOnce sync.Once
 	// gate is a 1-slot semaphore held across a returning handshake (dial,
-	// Noise admission, and observation/persistence callbacks). Never acquired
-	// while holding Desk.mu or guestGramHub.mu.
+	// Noise admission, and observation/persistence callbacks). Holding gate
+	// exclusively owns target and name. Never acquired while holding Desk.mu
+	// or guestGramHub.mu.
 	gate chan struct{}
 
-	mu       sync.Mutex
 	agentRev atomic.Uint64
 	target   string
 	name     string
@@ -89,19 +96,10 @@ func NewHelloOrder(target, name string) *HelloOrder {
 	return o
 }
 
-func (o *HelloOrder) initGate() {
-	o.gateOnce.Do(func() {
-		if o.gate == nil {
-			o.gate = make(chan struct{}, 1)
-		}
-	})
-}
-
 // acquire waits for the grant's handshake gate, respecting ctx.Done().
 // The returned release function is idempotent and must be called once the
 // handshake and its observation callbacks finish.
 func (o *HelloOrder) acquire(ctx context.Context) (func(), error) {
-	o.initGate()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -126,8 +124,6 @@ func (o *HelloOrder) AgentRev() uint64 { return o.agentRev.Load() }
 // handshake, bumping AgentRev on target or effective name change, and returns
 // the resulting AgentRev. Must be called while holding the handshake gate.
 func (o *HelloOrder) observe(target, name string, hasAgent bool) uint64 {
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	if hasAgent {
 		nextName := name
 		if nextName == "" {
@@ -203,6 +199,10 @@ type Transport struct {
 	// order orders returning hello observations and tracks agent revisions.
 	order *HelloOrder
 
+	// helloTimeout bounds dial + Noise admission while holding order's gate;
+	// zero uses defaultHelloTimeout.
+	helloTimeout time.Duration
+
 	// onLabel hears the machine's name each hello reply gives.
 	onLabel func(label string)
 	// onAgent hears the shared agent's target (and valid name, if any) each
@@ -241,6 +241,13 @@ func NewTransport(access Access, identity Identity, clock Clock, statements Stat
 // AgentRev returns the grant's current agent revision.
 func (t *Transport) AgentRev() uint64 { return t.order.AgentRev() }
 func (t *Transport) Done() <-chan struct{} { return t.ctx.Done() }
+
+func (t *Transport) helloLimit() time.Duration {
+	if t.helloTimeout > 0 {
+		return t.helloTimeout
+	}
+	return defaultHelloTimeout
+}
 
 // DropIdle closes and discards any currently parked idle session so the next
 // call performs a fresh returning Noise handshake.
@@ -573,7 +580,9 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	if err != nil {
 		return nil, nil, err
 	}
-	connected, err := openSession(ctx, t.access.Endpoint, t.identity, payload, live, stale)
+	admitCtx, cancelAdmit := context.WithTimeout(ctx, t.helloLimit())
+	defer cancelAdmit()
+	connected, err := openSession(admitCtx, t.access.Endpoint, t.identity, payload, live, stale)
 	if errors.Is(err, ErrRateLimited) {
 		t.limited()
 	}
@@ -632,7 +641,9 @@ func (t *Transport) OpenStream(parent context.Context, method string, params any
 	if err := t.ctx.Err(); err != nil {
 		return nil, bridge.Unsent(ctx, err)
 	}
-	connected, err := t.connect(ctx)
+	connectCtx, cancelConnect := context.WithTimeout(ctx, max(roundTripLimit, t.helloLimit()))
+	connected, err := t.connect(connectCtx)
+	cancelConnect()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, bridge.Unsent(ctx, err)

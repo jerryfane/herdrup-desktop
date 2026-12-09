@@ -366,3 +366,192 @@ func TestHelloOrderCancellationOfWaiterAndHolderReleasesGateCleanly(t *testing.T
 		t.Fatalf("connects = %d, want 2 (A and C only)", n)
 	}
 }
+
+// Regression test for P1 (stalled-stream-handshake-blocks-grant):
+// When OpenStream stalls during dial/Noise admission on an unbounded lifetime
+// context, its admission timeout must abort the stalled handshake and release
+// the per-grant HelloOrder gate so a concurrent healthy request (agent.list)
+// dials and succeeds promptly, while a healthy stream stays open past the
+// admission timeout.
+func TestStalledStreamHandshakeTimesOutAndUnblocksConcurrentRequests(t *testing.T) {
+	host, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := LoadIdentity(filepath.Join(t.TempDir(), "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 16))
+
+	var connects atomic.Int32
+	conn1Stalled := make(chan struct{})
+	conn1Closed := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connects.Add(1)
+		socket, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer socket.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+
+		handshake, err := noise.NewHandshakeState(noise.Config{
+			CipherSuite:   cipherSuite,
+			Pattern:       noise.HandshakeIK,
+			Prologue:      []byte("herdr-guest/1:" + hostID),
+			StaticKeypair: host,
+		})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, encrypted, err := socket.Read(ctx)
+		if err != nil {
+			return
+		}
+		if _, _, _, err := handshake.ReadMessage(nil, encrypted); err != nil {
+			t.Error(err)
+			return
+		}
+
+		if n == 1 {
+			// Stall mid-handshake without replying or closing until the client aborts.
+			close(conn1Stalled)
+			_, _, _ = socket.Read(ctx)
+			close(conn1Closed)
+			return
+		}
+
+		replyPayload, _ := json.Marshal(map[string]any{
+			"ok":       true,
+			"guest_id": "grant-stream-timeout",
+			"agent":    map[string]string{"target": "term_ok", "name": "Worker OK"},
+			"features": map[string]bool{"multi_request": false},
+		})
+		msg, receive, send, err := handshake.WriteMessage(nil, replyPayload)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := socket.Write(ctx, websocket.MessageBinary, msg); err != nil {
+			return
+		}
+		var line []byte
+		for !bytes.Contains(line, []byte{'\n'}) {
+			_, encrypted, err := socket.Read(ctx)
+			if err != nil {
+				return
+			}
+			plain, err := receive.Decrypt(nil, nil, encrypted)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			line = append(line, plain...)
+		}
+		reply, err := send.Encrypt(nil, nil, []byte(`{"result":{"type":"agent_list","agents":[]}}`+"\n"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = socket.Write(ctx, websocket.MessageBinary, reply)
+		if n == 3 {
+			// Healthy stream: hold past helloTimeout before sending a second frame to prove
+			// the admission timeout is detached once admitted.
+			select {
+			case <-time.After(650 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
+			second, err := send.Encrypt(nil, nil, []byte(`{"stream":"pane.bytes","frame":"after_timeout"}`+"\n"))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = socket.Write(ctx, websocket.MessageBinary, second)
+			_, _, _ = socket.Read(ctx)
+			return
+		}
+		_ = socket.Close(websocket.StatusNormalClosure, "")
+	}))
+	defer server.Close()
+
+	sharedOrder := NewHelloOrder("term_old", "Worker Old")
+	access := Access{
+		GuestID:     "grant-stream-timeout",
+		AgentTarget: "term_old",
+		AgentName:   "Worker Old",
+		Endpoint:    Endpoint{Relay: server.URL, HostID: hostID, HostPublicKey: host.Public},
+	}
+	t1 := NewTransport(access, identity, SystemClock, nil, nil, nil, sharedOrder)
+	t1.helloTimeout = 500 * time.Millisecond
+	defer t1.Close()
+	t2 := NewTransport(access, identity, SystemClock, nil, nil, nil, sharedOrder)
+	t2.helloTimeout = 500 * time.Millisecond
+	defer t2.Close()
+
+	// 1. OpenStream with an unbounded lifetime context stalls mid-handshake.
+	streamDone := make(chan error, 1)
+	go func() {
+		s, err := t1.OpenStream(context.Background(), "pane.stream", map[string]string{"pane_id": "p1"})
+		if s != nil {
+			_ = s.Close()
+		}
+		streamDone <- err
+	}()
+	select {
+	case <-conn1Stalled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stalled stream handshake")
+	}
+
+	// 2. Concurrent healthy agent.list on the same grant must NOT time out waiting on the stalled stream.
+	callCtx, cancelCall := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelCall()
+	var listResp map[string]any
+	if err := t2.Call(callCtx, "agent.list", nil, &listResp); err != nil {
+		t.Fatalf("healthy agent.list blocked by stalled stream handshake: %v (connects=%d)", err, connects.Load())
+	}
+	select {
+	case err := <-streamDone:
+		if err == nil {
+			t.Fatal("stalled stream unexpectedly succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled stream did not fail after admission timeout")
+	}
+	select {
+	case <-conn1Closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled stream socket was not closed on admission timeout")
+	}
+	if n := connects.Load(); n != 2 {
+		t.Fatalf("connects = %d, want 2", n)
+	}
+
+	// 3. Allowed path: a healthy stream opened with helloTimeout=80ms stays alive past 160ms
+	// and still closes when its lifetime context is cancelled.
+	lifeCtx, cancelLife := context.WithCancel(context.Background())
+	defer cancelLife()
+	s, err := t1.OpenStream(lifeCtx, "pane.stream", map[string]string{"pane_id": "p1"})
+	if err != nil {
+		t.Fatalf("healthy OpenStream failed: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.Next(); err != nil {
+		t.Fatalf("healthy stream first line: %v", err)
+	}
+	line2, err := s.Next()
+	if err != nil {
+		t.Fatalf("healthy stream closed prematurely by admission timeout: %v", err)
+	}
+	if !bytes.Contains(line2, []byte("after_timeout")) {
+		t.Fatalf("healthy stream second line = %q, want after_timeout", string(line2))
+	}
+	cancelLife()
+	if _, err := s.Next(); err == nil {
+		t.Fatal("stream did not close after lifetime context cancellation")
+	}
+}
