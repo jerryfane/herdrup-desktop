@@ -93,6 +93,9 @@ type Transport struct {
 
 	// onLabel hears the machine's name each hello reply gives.
 	onLabel func(label string)
+	// onAgent hears the shared agent's target (and valid name, if any) each
+	// hello reply gives (herdr rebinds the grant when the agent pane moves).
+	onAgent func(target, name string)
 }
 
 // idleSession is a session waiting for a call since since; taken closes
@@ -108,11 +111,14 @@ type idleSession struct {
 // onLabel, when not nil, hears the machine's name every connect's hello
 // reply gives (the owner may have relabeled the machine, herdr #519), an
 // unchanged one too, so the share keeps when a hello last named it: a
-// valid label, never an absent one (an older herdr's). It runs on the
-// connecting goroutine.
-func NewTransport(access Access, identity Identity, clock Clock, statements StatementSource, onLabel func(label string)) *Transport {
+// valid label, never an absent one (an older herdr's). onAgent, when not
+// nil, hears the shared agent's valid target (and valid name, or "" when
+// absent/invalid) every connect's hello reply gives (herdr rebinds the
+// grant when the agent's pane is recreated). Both run synchronously on the
+// connecting goroutine before the call proceeds.
+func NewTransport(access Access, identity Identity, clock Clock, statements StatementSource, onLabel func(label string), onAgent func(target, name string)) *Transport {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Transport{access: access, identity: identity, clock: clock, statements: statements, ctx: ctx, cancel: cancel, onLabel: onLabel}
+	return &Transport{access: access, identity: identity, clock: clock, statements: statements, ctx: ctx, cancel: cancel, onLabel: onLabel, onAgent: onAgent}
 }
 func (t *Transport) Done() <-chan struct{} { return t.ctx.Done() }
 func (t *Transport) Close() error {
@@ -449,6 +455,13 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	t.admitted(refusals, connected.reply.Features)
 	if label := connected.reply.MachineLabel; label != "" && validLabel(label) && t.onLabel != nil {
 		t.onLabel(label)
+	}
+	if agent := connected.reply.Agent; agent != nil && validTarget(agent.Target) && t.onAgent != nil {
+		name := ""
+		if validLabel(agent.Name) {
+			name = agent.Name
+		}
+		t.onAgent(agent.Target, name)
 	}
 	connected.handshook = t.clock.Now()
 	return connected, nil, nil

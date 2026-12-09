@@ -82,10 +82,11 @@ export function setLink(link: WebLink | null, owner: OwnerLink | null = null): v
  for (const f of [...watchers]) f(link, currentOwnerLink());
 }
 
-/** A WebLink over transport. access is the grant as the page shows it. */
-export function transportLink(access: GuestAccess, transport: GuestTransport): WebLink {
+/** A WebLink over transport. access is the grant as the page shows it (or a getter reading live access). */
+export function transportLink(access: GuestAccess | (() => GuestAccess), transport: GuestTransport): WebLink {
+ const readAccess = typeof access === "function" ? access : () => access;
  return {
-  access,
+  get access() { return readAccess(); },
   features: () => transport.features,
   call: async <T>(method: string, params?: unknown, signal?: AbortSignal, sendSignal?: AbortSignal) => await transport.call(method, params, { signal, sendSignal }) as T,
   async *stream(method: string, params: unknown, signal: AbortSignal) {

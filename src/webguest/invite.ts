@@ -80,6 +80,15 @@ export function validLabel(value: string): boolean {
  return true;
 }
 
+/** invite.go validTarget: non-empty, no leading/trailing whitespace, at most 256 graphemes,
+ *  and no control or format characters. */
+export function validTarget(value: string): boolean {
+ if (value === "" || value.trim() !== value || /[\p{Cc}\p{Cf}]/u.test(value)) return false;
+ let count = 0;
+ for (const _ of graphemes.segment(value)) if (++count > 256) return false;
+ return true;
+}
+
 /** herdr's bound on an invite's machine_label (guest.invite.create, src/guest/mod.rs
  *  create_invite): 64 Unicode characters. */
 const SHARE_LABEL_MAX = 64;

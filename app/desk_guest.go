@@ -265,7 +265,7 @@ func (d *Desk) ConnectGuest(id string) error {
 	if err != nil {
 		return err
 	}
-	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) })
+	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) })
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: "guest:" + id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	d.mu.Lock()
@@ -423,8 +423,11 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			// Paused while the shared agent is missing or not running
 			// (App/GuestPaneView.swift:737-753).
 			availability := "paused"
+			d.mu.Lock()
+			target := l.access.AgentTarget
+			d.mu.Unlock()
 			for i, agent := range result.Agents {
-				if agent.TerminalID == l.access.AgentTarget || agent.PaneID == l.access.AgentTarget {
+				if agent.TerminalID == target || agent.PaneID == target {
 					agents = append(agents, agent)
 					if running[i] {
 						availability = ""
@@ -475,6 +478,61 @@ func (d *Desk) guestRelabeled(id, label string) {
 		g.Access.MachineLabel, s.Machine, s.Guest = label, label, &g
 		d.state = s
 		StateChanged.Broadcast(s)
+	}
+}
+
+// guestRebound keeps the shared agent's current target (and name, when valid)
+// from a returning hello reply (herdr rebinds the grant when the owner
+// recreates the agent's pane): persisted on the saved share if it still exists
+// (never resurrecting a forgotten share), updated on the open link and
+// combined guest Gram hub before agent.list matching runs, and published in
+// ConnState when already connected.
+func (d *Desk) guestRebound(id, target, name string) {
+	if !guest.ValidTarget(target) {
+		return
+	}
+	if name != "" && !guest.ValidLabel(name) {
+		name = ""
+	}
+	if err := d.guestStore.Rebind(id, target, name); err != nil {
+		log.Printf("guest rebind: %s: %v", id, err)
+	}
+	h := d.guestGram.Load()
+	var hubLink *link
+	if h != nil {
+		hubLink = h.link(id)
+	}
+	d.mu.Lock()
+	if hubLink != nil && hubLink.guestCtx.Err() == nil {
+		hubLink.access.AgentTarget = target
+		if name != "" {
+			hubLink.access.AgentName = name
+		}
+	}
+	l := d.link
+	if l != nil && l.guest != nil && l.access.ID() == id && l.guestCtx.Err() == nil {
+		changed := l.access.AgentTarget != target
+		if changed {
+			l.access.AgentTarget = target
+		}
+		if name != "" && l.access.AgentName != name {
+			l.access.AgentName = name
+			changed = true
+		}
+		if changed {
+			if s := d.state; s.Phase == "connected" && s.Guest != nil && s.Guest.Access.ID() == id {
+				g := *s.Guest
+				g.Access.AgentTarget = l.access.AgentTarget
+				g.Access.AgentName = l.access.AgentName
+				s.Guest = &g
+				d.state = s
+				StateChanged.Broadcast(s)
+			}
+		}
+	}
+	d.mu.Unlock()
+	if h != nil {
+		h.rebindGrant(id, target, name)
 	}
 }
 

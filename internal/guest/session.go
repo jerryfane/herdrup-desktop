@@ -740,7 +740,7 @@ func Accept(ctx context.Context, invite Invite, identity Identity, device string
 	}
 	defer connected.close()
 	reply := connected.reply
-	if reply.GuestID == "" || reply.Agent == nil || reply.Agent.Target == "" {
+	if reply.GuestID == "" || reply.Agent == nil || !validTarget(reply.Agent.Target) {
 		return Access{}, errors.New("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.")
 	}
 	fallback := func(value, other string) string {
@@ -749,6 +749,10 @@ func Accept(ctx context.Context, invite Invite, identity Identity, device string
 		}
 		return value
 	}
+	agentName := invite.AgentName
+	if validLabel(reply.Agent.Name) {
+		agentName = reply.Agent.Name
+	}
 	// A host that bound the share says so with the session's deadline; one
 	// that predates accounts ignores the statement, and the share is plain.
 	bound := statement.JWS != "" && reply.Account != nil
@@ -756,7 +760,7 @@ func Accept(ctx context.Context, invite Invite, identity Identity, device string
 	if bound {
 		account = statement.Account
 	}
-	return Access{GuestID: reply.GuestID, GuestName: fallback(reply.Name, invite.GuestName), MachineLabel: fallback(reply.MachineLabel, invite.MachineLabel), OwnerName: fallback(reply.OwnerName, invite.OwnerName), AgentName: fallback(reply.Agent.Name, invite.AgentName), AgentTarget: reply.Agent.Target, Endpoint: invite.Endpoint, AcceptedAt: now, AccountBound: bound, Account: account}, nil
+	return Access{GuestID: reply.GuestID, GuestName: fallback(reply.Name, invite.GuestName), MachineLabel: fallback(reply.MachineLabel, invite.MachineLabel), OwnerName: fallback(reply.OwnerName, invite.OwnerName), AgentName: agentName, AgentTarget: reply.Agent.Target, Endpoint: invite.Endpoint, AcceptedAt: now, AccountBound: bound, Account: account}, nil
 }
 
 // errNotBound is a returning hello herdr answered as a plain grant's: the
@@ -835,7 +839,7 @@ func Open(ctx context.Context, share Access, identity Identity, now time.Time, b
 		return Access{}, ErrRevoked
 	case reply.Account == nil:
 		return Access{}, errNotBound
-	case reply.Agent == nil || reply.Agent.Target == "":
+	case reply.Agent == nil || !validTarget(reply.Agent.Target):
 		return Access{}, errors.New("The owner admitted this device but returned incomplete access. Ask the owner to inspect the guest grant before trying again.")
 	}
 	fallback := func(value, other string) string {
@@ -844,5 +848,9 @@ func Open(ctx context.Context, share Access, identity Identity, now time.Time, b
 		}
 		return value
 	}
-	return Access{GuestID: reply.GuestID, GuestName: fallback(reply.Name, share.GuestName), MachineLabel: fallback(reply.MachineLabel, share.MachineLabel), OwnerName: fallback(reply.OwnerName, share.OwnerName), AgentName: fallback(reply.Agent.Name, share.AgentName), AgentTarget: reply.Agent.Target, Endpoint: share.Endpoint, AcceptedAt: now, AccountBound: true, Account: account}, nil
+	agentName := share.AgentName
+	if validLabel(reply.Agent.Name) {
+		agentName = reply.Agent.Name
+	}
+	return Access{GuestID: reply.GuestID, GuestName: fallback(reply.Name, share.GuestName), MachineLabel: fallback(reply.MachineLabel, share.MachineLabel), OwnerName: fallback(reply.OwnerName, share.OwnerName), AgentName: agentName, AgentTarget: reply.Agent.Target, Endpoint: share.Endpoint, AcceptedAt: now, AccountBound: true, Account: account}, nil
 }
