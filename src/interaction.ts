@@ -32,7 +32,7 @@ import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFor
 import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
 import { beginChatWriteAll, commitChatWrite, forgetChatsOnIdle, observeAccountChatState, recallChat, seedAccountChatState, type ChatMemoryScope, type ChatWriteTokenSnapshot } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
-import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
+import { drawnStart, firstDrawnIndex, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
@@ -51,7 +51,7 @@ import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
 import { drawnTurns, hasPreviousMine, isMine, nextPreviousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
 import { agentPromptAge, agentPromptSubtitle, buildAgentPromptHistory } from "./agentPromptHistoryModel";
-import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame } from "./promptHistorySurface";
+import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame, setPromptHistoryFocusKey } from "./promptHistorySurface";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -712,7 +712,6 @@ class Detail {
  private cachedMineIds: string[] = [];
  private cachedMineIdSet: ReadonlySet<string> = new Set();
  private drawnRowsById = new Map<string, HTMLElement>();
- private chatTranscriptLoaded = false;
  private agentPromptHistoryButton: HTMLButtonElement | null = null;
  private agentPromptHistoryDialog: HTMLDialogElement | null = null;
  // requestAnimationFrame id while a tail glide runs (glideChatToLatest); 0 otherwise.
@@ -1770,13 +1769,14 @@ class Detail {
   // polls, failed ones included: each redraws when whether it shows no longer matches the page.
   if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || !!this.renderWorking() !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
  }
- toggleFind(open = !this.findOpen) {
+ toggleFind(open = !this.findOpen, options?: { keepNav?: boolean }) {
   if (open && this.topicOpen) return;
-  // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2).
+  // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2), unless
+  // Find is being closed as part of starting a prompt-history navigation (`keepNav`).
   if (open !== this.findOpen) {
    this.findGeneration++;
    this.lastJumpedMineId = null;
-   this.beginChatNav();
+   if (!options?.keepNav) this.beginChatNav();
    if (open) this.promptSeek.cancel();
   }
   this.findOpen = open;
@@ -1853,32 +1853,28 @@ class Detail {
  }
  /** Opens this agent's own prompt history popover/sheet (newest-first user prompts in this
   *  conversation), separate from the Agents list's cross-agent prompt history. On a cold open
-  *  (e.g. Terminal-first with no cached transcript), kicks off the initial transcript fetch so
-  *  the popover shows a loading state instead of a false empty conversation. */
+  *  (e.g. Terminal-first with no cached transcript) or when a newest-page cursor recovery is owed,
+  *  kicks off a newest-page transcript read so the popover shows live loading/retry states. */
  private openAgentPromptHistory(anchor: HTMLElement, keyboard = false) {
   this.agentPromptHistoryDialog?.close();
   if (this.disposed || !this.chatAvailable || !opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
-  if (!this.chatTranscriptLoaded && this.chatReading === null) {
+  if ((this.chat === null || this.chatRestart) && this.chatReading === null) {
    this.chatFailed = false;
    void this.refreshChat(this.generation);
   }
-  const d = openPromptHistoryDialog({
+  this.agentPromptHistoryDialog = openPromptHistoryDialog({
    anchor,
    keyboard,
    extraClass: "agent-prompt-history",
-   onBeforeShow: dialogEl => {
-    dialogEl.dataset.scope = "agent";
-    this.agentPromptHistoryDialog = dialogEl;
-   },
-   paint: () => this.paintAgentPromptHistory(),
-   onClose: () => {
-    if (this.agentPromptHistoryDialog === d) this.agentPromptHistoryDialog = null;
+   scope: "agent",
+   paint: dialogEl => this.paintAgentPromptHistory(dialogEl),
+   onClose: dialogEl => {
+    if (this.agentPromptHistoryDialog === dialogEl) this.agentPromptHistoryDialog = null;
    },
   });
  }
  /** Repaints the open per-agent prompt history popover in place, keeping scroll and focus. */
- private paintAgentPromptHistory() {
-  const d = this.agentPromptHistoryDialog;
+ private paintAgentPromptHistory(d: HTMLDialogElement | null = this.agentPromptHistoryDialog) {
   if (!d) return;
   const agentName = this.view?.name?.trim();
   const items = buildAgentPromptHistory(this.entries);
@@ -1891,13 +1887,12 @@ class Detail {
    section.append(head);
    for (const item of items) {
     const row = el("div", "prompt-log-row");
-    const openBtn = button("", () => {
+    const openBtn = setPromptHistoryFocusKey(button("", () => {
      d.close();
      void this.jumpToPromptFromHistory(item.id);
-    });
+    }), `prompt:${item.id}`);
     openBtn.className = "prompt-log-open";
     openBtn.dataset.promptId = item.id;
-    openBtn.dataset.promptHistoryFocus = `prompt:${item.id}`;
     const lines = el("div", "prompt-log-lines");
     const first = el("div", "prompt-log-line");
     first.append(el("span", "prompt-log-prompt", item.text));
@@ -1911,16 +1906,15 @@ class Detail {
     section.append(row);
    }
    nodes.push(section);
-  } else if (!this.chatTranscriptLoaded) {
+  } else if (this.chat === null) {
    if (this.chatFailed && this.chatReading === null) {
-    const retryBtn = button("Couldn't load prompts · Retry", () => {
+    const retryBtn = setPromptHistoryFocusKey(button("Couldn't load prompts · Retry", () => {
      if (this.chatReading !== null) return;
      this.chatFailed = false;
      void this.refreshChat(this.generation);
      this.paintAgentPromptHistory();
-    });
+    }), "retry-initial");
     retryBtn.className = "prompt-log-older";
-    retryBtn.dataset.promptHistoryFocus = "retry-initial";
     nodes.push(retryBtn);
    } else {
     nodes.push(el("p", "prompt-log-empty", "Loading prompts…"));
@@ -1928,7 +1922,20 @@ class Detail {
   } else {
    nodes.push(el("p", "prompt-log-empty", "No prompts in this conversation"));
   }
-  if (this.paging) {
+  if (this.chat !== null && this.chatRestart) {
+   const loading = this.chatReading !== null;
+   const label = loading ? "Loading earlier prompts…" : "Couldn't refresh earlier prompts · Retry";
+   const recoveryBtn = setPromptHistoryFocusKey(button(label, () => {
+    if (this.chatReading !== null) return;
+    this.chatFailed = false;
+    void this.refreshChat(this.generation);
+    this.paintAgentPromptHistory();
+   }), "older");
+   recoveryBtn.className = "prompt-log-older";
+   recoveryBtn.disabled = loading;
+   recoveryBtn.dataset.state = loading ? "loading" : "failed";
+   nodes.push(recoveryBtn);
+  } else if (this.paging) {
    const loading = this.olderLoad === "loading";
    const failed = this.olderLoad === "failed";
    const label = loading
@@ -1936,22 +1943,19 @@ class Detail {
     : failed
      ? "Couldn't load earlier prompts · Retry"
      : "Load earlier prompts";
-   const olderBtn = button(label, () => {
+   const olderBtn = setPromptHistoryFocusKey(button(label, () => {
     if (this.olderLoad === "loading") return;
     if (this.olderLoad === "failed") this.olderLoad = "idle";
     void this.loadEarlier(this.generation);
-   });
+   }), "older");
    olderBtn.className = "prompt-log-older";
    olderBtn.disabled = loading;
    olderBtn.dataset.state = this.olderLoad;
-   olderBtn.dataset.promptHistoryFocus = "older";
    nodes.push(olderBtn);
   }
   renderPromptHistoryFrame(d, {
    title: agentName ? `Prompt history · ${agentName}` : "Prompt history",
    nodes,
-   focusDatasetKey: "promptHistoryFocus",
-   focusAttrName: "prompt-history-focus",
   });
  }
  /** Advances the shared monotonic chat navigation token, superseding any in-flight Up search. */
@@ -1983,7 +1987,7 @@ class Detail {
   if (this.mode !== "chat") await this.chooseMode("chat");
   if (this.disposed || nav !== this.chatNavSeq) return;
   this.topics?.showInbox();
-  if (this.findOpen) this.toggleFind(false);
+  if (this.findOpen) this.toggleFind(false, { keepNav: true });
   if (nav !== this.chatNavSeq) return;
   this.jumpToPrompt(id);
  }
@@ -2089,8 +2093,9 @@ class Detail {
   return this.promptSeek.seek({
    prepare: async () => {
     if (this.mode !== "chat") await this.chooseMode("chat");
+    if (this.disposed || nav !== this.chatNavSeq) return;
     this.topics?.showInbox();
-    if (this.findOpen) this.toggleFind(false);
+    if (this.findOpen) this.toggleFind(false, { keepNav: true });
     generation = this.generation;
    },
    entries: () => this.chat ? this.entries : null,
@@ -3082,7 +3087,7 @@ async switchMode(choice: PageChoice) {
   finally { this.picking = false; this.attach.disabled = this.sending || !!this.guestPaused; }
  }
  openChat(generation: number) {
-  this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatTranscriptLoaded = false; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
+  this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
   this.coldCiBudget.reset();
   this.chatPlace = null;
   this.chatLandedPoll = 0;
@@ -3227,7 +3232,7 @@ async switchMode(choice: PageChoice) {
   const scope = this.chatMemoryScope();
   const remembered = recallChat(scope, this.target, this.chatWriteTokens[scope]);
   if (remembered) {
-   this.chat = remembered.page; this.entries = remembered.entries; this.chatTranscriptLoaded = true; this.setPaging(remembered.oldestCursor, false);
+   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, false);
    if (this.mode === "chat") this.drawChat();
   }
   if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
@@ -3367,7 +3372,7 @@ async switchMode(choice: PageChoice) {
    }
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
-   this.entries = live.entries; this.chat = page; this.chatFailed = false; this.chatTranscriptLoaded = true;
+   this.entries = live.entries; this.chat = page; this.chatFailed = false;
    this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
    this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
@@ -3408,8 +3413,6 @@ async switchMode(choice: PageChoice) {
     this.drawChat(true, false);
     // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
     requestAnimationFrame(() => this.checkTop());
-   } else if (this.agentPromptHistoryDialog) {
-    this.paintAgentPromptHistory();
    }
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
@@ -3629,8 +3632,10 @@ async switchMode(choice: PageChoice) {
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
    if (!merged) return this.olderPageInvalid(generation);
+   const beforeRows = this.drawFrom !== null || this.mode === "chat" ? this.chatRows() : [];
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
+   this.syncDrawnAnchorAfterPrepend(beforeRows);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
    if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
@@ -3647,6 +3652,27 @@ async switchMode(choice: PageChoice) {
    if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
    return now ? this.noPage : "superseded";
   }
+ }
+ /** Re-anchors `drawFrom` (if the merge rekeyed the top work group) and updates `drawnIndex`
+  *  after `loadEarlier()` prepends older rows without immediately redrawing Chat, so scrolling
+  *  Chat to the top can reveal the prepended rows even when the older cursor is now exhausted. */
+ private syncDrawnAnchorAfterPrepend(beforeRows: readonly (ChatRow | SuggestionRow)[]) {
+  const afterRows = this.chatRows();
+  if (!afterRows.length) {
+   this.drawFrom = null;
+   this.drawnIndex = 0;
+   return;
+  }
+  if (this.drawFrom === null) {
+   if (this.mode === "chat" && this.chat && !beforeRows.length) this.drawChat(false);
+   return;
+  }
+  if (!afterRows.some(row => row.id === this.drawFrom)) {
+   const prevDrawn = beforeRows.slice(drawnStart(beforeRows, this.drawFrom));
+   const at = firstDrawnIndex(afterRows, prevDrawn);
+   this.drawFrom = at >= 0 ? windowStarting(afterRows, at) : windowStarting(afterRows, afterRows.length - 1);
+  }
+  this.drawnIndex = drawnStart(afterRows, this.drawFrom);
  }
  /** Cache scope separating desktop owner, web owner, and guest share transcripts. */
  private chatMemoryScope(): ChatMemoryScope {
@@ -3968,7 +3994,6 @@ async switchMode(choice: PageChoice) {
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }
   if (!options?.skipKeepPlace) this.noteChatPlace();
   this.refreshQuestion?.();
-  if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
  }
  /** What a question card shows depends on, in the Inbox and in the question sheet alike; each
   *  adds what its own card shows around it. Redraw a card only when one of these changes. */

@@ -38,6 +38,28 @@ test("each tap goes to the next prompt above the view and stops at the first", (
   expect(hasPreviousMine([], topOf, 5000)).toBe(false);
 });
 
+test("hasPreviousMine checks directly against the earliest loaded owner prompt without scanning", () => {
+  const measured: string[] = [];
+  const tops: Record<string, number> = { b: 900, c: 1800 };
+  const topOf = (id: string) => {
+    measured.push(id);
+    return id in tops ? tops[id]! : null;
+  };
+  const ids = ["a", "b", "c"];
+  // Excluding the earliest prompt immediately returns false with zero layout reads.
+  expect(hasPreviousMine(ids, topOf, 2000, "a")).toBe(false);
+  expect(measured).toEqual([]);
+  // Excluding a later prompt (or none) checks only ids[0] (undrawn -> null -> true).
+  expect(hasPreviousMine(ids, topOf, 2000, "b")).toBe(true);
+  expect(measured).toEqual(["a"]);
+  // When ids[0] is drawn at/below viewTop, returns false even if a later prompt is excluded.
+  measured.length = 0;
+  expect(hasPreviousMine(["b", "c"], topOf, 900, "c")).toBe(false);
+  expect(measured).toEqual(["b"]);
+  expect(hasPreviousMine(["b", "c"], topOf, 902, "c")).toBe(true);
+  expect(measured).toEqual(["b", "b"]);
+});
+
 // Prompt history's Open: the transcript user entry a logged prompt is.
 const T = 1_700_000_000_000;
 // A user entry as the pinned herdr sends the owner's turns: no origin (herdr 1bc05a52

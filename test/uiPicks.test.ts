@@ -175,7 +175,7 @@ test("MarkRead=P3: promptLog renders full-width row with unread dot in age slot 
     expect(markBtn.tagName).toBe("button");
     expect(markBtn.getAttribute("aria-label")).toBe("Mark read");
     expect(markBtn.title).toBe("Mark read");
-    expect(markBtn.dataset.promptLogFocus).toBe("read:|p1");
+    expect(markBtn.getAttribute("data-prompt-focus-key")).toBe("read:|p1");
     // Icon-only button: no visible "Mark read" text splitting the row.
     expect(markBtn.text()).toBe("");
 

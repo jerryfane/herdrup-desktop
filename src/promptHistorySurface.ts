@@ -48,14 +48,23 @@ export async function createPromptHistoryClockButton(options: PromptHistoryClock
   return b;
 }
 
+/** Shared data attribute used by both prompt-history dialogs to preserve focus across repaints. */
+export const PROMPT_HISTORY_FOCUS_ATTR = "data-prompt-focus-key";
+
+/** Marks a control inside a prompt-history dialog so focus stays on it across in-place repaints. */
+export function setPromptHistoryFocusKey<T extends HTMLElement>(node: T, key: string): T {
+  node.setAttribute(PROMPT_HISTORY_FOCUS_ATTR, key);
+  return node;
+}
+
 export interface OpenPromptHistoryDialogOptions {
   anchor: HTMLElement;
   keyboard?: boolean;
   extraClass?: string;
   ariaLabel?: string;
-  onBeforeShow?: (dialog: HTMLDialogElement) => void;
+  scope?: string;
   paint: (dialog: HTMLDialogElement) => void;
-  onClose: () => void;
+  onClose: (dialog: HTMLDialogElement) => void;
 }
 
 /** Opens a prompt-history dialog as an anchored popover on wide viewports or as a modal sheet
@@ -65,12 +74,12 @@ export function openPromptHistoryDialog(options: OpenPromptHistoryDialogOptions)
   const baseClass = popover ? "prompt-log prompt-log-popover" : "subagent-sheet prompt-log prompt-log-sheet";
   const d = el("dialog", options.extraClass ? `${baseClass} ${options.extraClass}` : baseClass);
   d.setAttribute("aria-label", options.ariaLabel ?? "Prompt history");
+  if (options.scope) d.dataset.scope = options.scope;
   // The sheet's showModal focuses the dialog, not its first button (no phantom ring on open).
   // Pointer-opened popovers also focus the container; keyboard open focuses the first control.
   d.autofocus = !popover;
-  options.onBeforeShow?.(d);
   options.paint(d);
-  showAnchoredDialog(d, options.anchor, popover, options.onClose, { focusFirst: !!options.keyboard });
+  showAnchoredDialog(d, options.anchor, popover, () => options.onClose(d), { focusFirst: !!options.keyboard });
   if (popover) {
     const rect = options.anchor.getBoundingClientRect();
     const gap = tokenPx("--space-stack-medium", 8);
@@ -84,14 +93,12 @@ export interface PromptHistoryFrameOptions {
   title: string;
   headerActions?: HTMLElement[];
   nodes: HTMLElement[];
-  focusDatasetKey: string;
-  focusAttrName: string;
 }
 
 /** Paints the shared prompt-history dialog header (with automatic Done button in sheet mode)
  *  and scrollable body in place while preserving scroll position and keyboard focus. */
 export function renderPromptHistoryFrame(dialog: HTMLDialogElement, options: PromptHistoryFrameOptions) {
-  const focused = (document.activeElement as HTMLElement | null)?.dataset[options.focusDatasetKey];
+  const focused = (document.activeElement as HTMLElement | null)?.getAttribute(PROMPT_HISTORY_FOCUS_ATTR);
   const header = el("header");
   header.append(el("strong", "", options.title));
   const actions = el("span", "prompt-log-header-actions");
@@ -111,6 +118,6 @@ export function renderPromptHistoryFrame(dialog: HTMLDialogElement, options: Pro
   dialog.replaceChildren(header, body);
   body.scrollTop = scroll;
   if (focused) {
-    dialog.querySelector<HTMLElement>(`[data-${options.focusAttrName}="${CSS.escape(focused)}"]`)?.focus();
+    dialog.querySelector<HTMLElement>(`[${PROMPT_HISTORY_FOCUS_ATTR}="${CSS.escape(focused)}"]`)?.focus();
   }
 }
