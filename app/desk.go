@@ -460,6 +460,10 @@ type link struct {
 	// transcriptAgy is capabilities.transcript_agy from the same ping
 	// (read outside the pinned herdr schema until the pin carries it).
 	transcriptAgy bool
+	// backgroundWork maps pane_id to running background work count from
+	// agent.list / agent.background_work_changed when the server advertises
+	// capabilities.agent_background_work.
+	backgroundWork map[string]int
 	// gram is the Gram state of a shared agent in the combined guest Gram
 	// (guestGramHub); nil for the connection Desk.gram follows. cancelGram
 	// ends that shared agent's reads.
@@ -1572,7 +1576,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		l.agentActionID = agentLinkIDs.Add(1)
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false
+		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, nil
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
@@ -1623,7 +1627,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Unlock()
 				return
 			}
-			l.agents, l.caps, l.transcriptAgy, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, peers
+			l.agents, l.caps, l.transcriptAgy, l.backgroundWork, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.BackgroundWork, peers
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)
@@ -1636,7 +1640,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 					}
 				}
 			}
-			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, groups.view()), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
+			boardView := groups.view()
+			boardView.BackgroundWork = u.BackgroundWork
+			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, boardView), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
 			d.publishLocked(b)
 			d.boards.store(b)
 			d.gramRoster(l, u.Agents, u.Pong.Capabilities, u.GramReply)
@@ -1672,7 +1678,9 @@ func (d *Desk) republish(ctx context.Context, l *link) {
 		d.mu.Unlock()
 		return
 	}
-	d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(l.agents, l.groups.view()), ListedAt: d.board.ListedAt, Session: l.session, MachineID: l.id})
+	boardView := l.groups.view()
+	boardView.BackgroundWork = l.backgroundWork
+	d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(l.agents, boardView), ListedAt: d.board.ListedAt, Session: l.session, MachineID: l.id})
 }
 
 // setState publishes s unless ctx, the connection it describes, has been

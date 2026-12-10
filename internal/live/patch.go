@@ -32,6 +32,10 @@ type Change struct {
 	// TurnOrigin is who started the finished turn: mine, other, or nil when
 	// herdr does not know (or is older than turn origins).
 	TurnOrigin *herdrapi.TurnOrigin
+	// BackgroundWorkChanged is true for agent.background_work_changed.
+	BackgroundWorkChanged bool
+	// BackgroundWorkTotal is the running background work total (0 when null or all zeros).
+	BackgroundWorkTotal int
 }
 
 // Effect is what one stream line does to the listed agents.
@@ -75,6 +79,19 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 			PromptKind:   p.Pane.InputPromptKind, Agent: p.Pane.Agent,
 			TurnN: &turn, TurnEpoch: &epoch, CompletedUnixMs: p.CompletedUnixMs, TurnOrigin: p.TurnOrigin,
 		}, false
+	case "agent_background_work_changed":
+		var p struct {
+			PaneID         string                        `json:"pane_id"`
+			BackgroundWork *herdrapi.AgentBackgroundWork `json:"background_work"`
+		}
+		if json.Unmarshal(e.Data, &p) != nil || p.PaneID == "" {
+			return nil, false
+		}
+		return &Change{
+			BackgroundWorkChanged: true,
+			PaneID:                p.PaneID,
+			BackgroundWorkTotal:   p.BackgroundWork.Total(),
+		}, false
 	case "pane_created", "pane_closed", "pane_exited", "pane_agent_detected":
 		return nil, true
 	}
@@ -85,6 +102,9 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 // which the event does not carry, and is used only when the status really
 // changes, so an event the row already reflects leaves its age alone.
 func (c Change) Apply(a herdrapi.AgentInfo, at time.Time) herdrapi.AgentInfo {
+	if c.BackgroundWorkChanged {
+		return a
+	}
 	setStatus := func() {
 		if c.Status == a.AgentStatus {
 			return
@@ -214,11 +234,46 @@ func (l *ledger) replay(agents []herdrapi.AgentInfo, mark uint64) (_ []herdrapi.
 		if e.index <= mark {
 			continue
 		}
+		if e.c.BackgroundWorkChanged {
+			continue
+		}
 		if next := e.c.ApplyTo(agents, e.at); next != nil {
 			agents = next
 		}
 	}
 	return agents, true
+}
+
+// replayBackgroundWork applies any agent.background_work_changed events
+// recorded after mark onto bg for panes present in agents.
+func (l *ledger) replayBackgroundWork(bg map[string]int, agents []herdrapi.AgentInfo, mark uint64) map[string]int {
+	for _, e := range l.entries {
+		if e.index <= mark || !e.c.BackgroundWorkChanged {
+			continue
+		}
+		if !slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == e.c.PaneID }) {
+			continue
+		}
+		bg = setBackgroundWork(bg, e.c.PaneID, e.c.BackgroundWorkTotal)
+	}
+	return bg
+}
+
+func setBackgroundWork(bg map[string]int, paneID string, total int) map[string]int {
+	if total <= 0 {
+		if bg != nil {
+			delete(bg, paneID)
+			if len(bg) == 0 {
+				return nil
+			}
+		}
+		return bg
+	}
+	if bg == nil {
+		bg = make(map[string]int)
+	}
+	bg[paneID] = total
+	return bg
 }
 
 // settle forgets the changes recorded at or before mark.

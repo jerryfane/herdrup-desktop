@@ -423,10 +423,11 @@ func (d *Desk) SearchBoard(query string) *herdr.Board {
 	}
 	// Both read under d.mu: SelectSession replaces l.groups (and l.agents)
 	// under the same lock, so reading l.groups after unlocking could see nil.
-	agents, groups := l.agents, l.groups
+	agents, groups, bgWork := l.agents, l.groups, l.backgroundWork
 	d.mu.Unlock()
 	v := groups.view()
 	v.Query = query
+	v.BackgroundWork = bgWork
 	b := herdr.BuildBoard(agents, v)
 	return &b
 }

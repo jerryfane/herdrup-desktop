@@ -30,6 +30,18 @@ func BoardSubscriptions() []herdrapi.Subscription {
 	}
 }
 
+// BoardSubscriptionsWithBackgroundWork adds agent.background_work_changed to
+// BoardSubscriptions for servers advertising capabilities.agent_background_work.
+func BoardSubscriptionsWithBackgroundWork() []herdrapi.Subscription {
+	subs := BoardSubscriptions()
+	return append(subs, herdrapi.Subscription{
+		Value: herdrapi.UnknownVariant{
+			Tag: "agent.background_work_changed",
+			Raw: json.RawMessage(`{"type":"agent.background_work_changed"}`),
+		},
+	})
+}
+
 // Backoff is an exponential reconnect delay: Initial, doubling, capped at
 // Max, each scaled by a random factor in [JitterMin, JitterMax] (herdrup
 // ReconnectBackoff). The zero value is 1 s to 30 s with 0.6 to 1.0 jitter.

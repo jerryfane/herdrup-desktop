@@ -1499,6 +1499,12 @@ export interface Row {
    * when there is none (herdrup activityText): the needs-you pill's detail.
    */
   activity?: string;
+  /**
+   * BackgroundWork is the total count of running background work
+   * (subagents, reviews, CI checks) when the server advertises
+   * agent_background_work; 0/omitted when none or unsupported.
+   */
+  backgroundWork?: number;
 }
 
 /** SavedFile is a saved copy's attachment metadata; the bytes are never kept. */
