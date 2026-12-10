@@ -11,7 +11,7 @@ import { wireFindShortcut } from "./findShortcut";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
 import { agentMenu, buildFolderRow, initFolders, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
-import { backgroundWorkLabel, renderBackgroundMark } from "./backgroundWork";
+import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "./backgroundWork";
 import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
@@ -425,7 +425,7 @@ function backgroundMark(count: number, label: string, textClass: string, existin
 }
 
 function rowBackgroundMark(r: Row, existing?: HTMLElement | null): HTMLElement | null {
-  const n = r.backgroundWork ?? 0;
+  const n = r.backgroundWork ?? backgroundWorkTotal(r.backgroundWorkBreakdown);
   if (n <= 0 || r.badge === "working") return null;
   return backgroundMark(n, backgroundWorkLabel(n, r.backgroundWorkBreakdown), "t-row-age", existing);
 }
@@ -459,7 +459,11 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
         c.append(symbolNow("chevron.right", 12, "semibold"));
         return c;
       })();
-      line1.replaceChildren(name, ...(starEl ? [starEl] : []), ...rowMarkers(r), ...(bg ? [bg] : []), spacer, ...(age ? [age] : []), chev);
+      const chevSym = chev.firstElementChild?.firstElementChild;
+      if (!chev.firstElementChild || (chevSym instanceof HTMLElement && chevSym.dataset.symbolMissing === "true")) {
+        chev.replaceChildren(symbolNow("chevron.right", 12, "semibold"));
+      }
+      reconcileChildren(line1, [name, ...(starEl ? [starEl] : []), ...rowMarkers(r), ...(bg ? [bg] : []), spacer, ...(age ? [age] : []), chev]);
     }
     const preview = text?.querySelector<HTMLElement>(":scope > .preview");
     if (preview && preview.textContent !== r.preview) preview.textContent = r.preview;

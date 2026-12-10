@@ -244,8 +244,8 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 		r := rowOf(e.info, e.group)
 		if v.BackgroundWork != nil {
 			if bw, ok := v.BackgroundWork[e.info.PaneID]; ok && bw.Total() > 0 {
-				r.BackgroundWork = bw.Total()
 				cp := bw
+				r.BackgroundWork = cp.Total()
 				r.BackgroundWorkBreakdown = &cp
 			}
 		}

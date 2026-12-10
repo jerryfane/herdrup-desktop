@@ -111,6 +111,18 @@ export function loadPhoto(a: Avatar): Promise<string | null> {
 /** How many asks are out, for tests: a settled one is not. */
 export const photoAsksOut = () => loading.size;
 
+/** Whether an image avatar's mounted face should retry through the photo cache
+ *  on redraw: true when the photo is now cached or eligible to fetch again
+ *  (not refused on this connection and not already showing or actively loading). */
+export function needsPhotoRetry(a: Avatar | undefined, face: Element | null): boolean {
+  if (a?.kind !== "image" || !a.sha256) return false;
+  const known = knownPhoto(a);
+  if (known === null) return false;
+  if (face?.classList.contains("photo")) return false;
+  if (known === undefined && face?.classList.contains("loading") && loading.has(photoKey(a))) return false;
+  return true;
+}
+
 /** The mascot's art, synced from herdrup (public/herdrup/mascots). */
 export const mascotURL = (id: string) => `${import.meta.env.BASE_URL}herdrup/mascots/${id}.svg`;
 

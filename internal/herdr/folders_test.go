@@ -337,4 +337,16 @@ func TestFolderBackgroundWorkSummation(t *testing.T) {
 			t.Errorf("open=%v f-empty = (%d, %+v), want (0, nil)", open, empty.BackgroundWork, empty.BackgroundWorkBreakdown)
 		}
 	}
+
+	// sumFolderBackgroundWork derives total solely from component breakdowns (single source of truth).
+	gotTotal, gotBD := sumFolderBackgroundWork([]member{
+		{row: Row{Badge: "none", BackgroundWork: 99, BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{Subagents: 2, Reviews: 1}}},
+		{row: Row{Badge: "waiting", BackgroundWork: 0, BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{CIChecks: 1}}},
+		{row: Row{Badge: "working", BackgroundWork: 5, BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{Subagents: 5}}},
+		{row: Row{Badge: "none", BackgroundWork: 7}},
+	})
+	wantBD := herdrapi.AgentBackgroundWork{Subagents: 2, Reviews: 1, CIChecks: 1}
+	if gotTotal != 4 || gotBD == nil || *gotBD != wantBD {
+		t.Errorf("sumFolderBackgroundWork single-source = (%d, %+v), want (4, %+v)", gotTotal, gotBD, wantBD)
+	}
 }

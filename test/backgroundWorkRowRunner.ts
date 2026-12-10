@@ -31,7 +31,16 @@ function enhance(node: FakeElement): FakeElement {
     },
     scrollTo(opts?: { top?: number }) { if (typeof opts?.top === "number") node.scrollTop = opts.top; },
     insertAdjacentHTML() {},
-    cloneNode() { return enhance(node.ownerDocument.createElement(node.tagName)); },
+    cloneNode(deep = false) {
+      const copy = enhance(node.ownerDocument.createElement(node.tagName));
+      copy.className = node.className;
+      copy.textContent = node.textContent;
+      Object.assign(copy.style, node.style);
+      Object.assign(copy.dataset, node.dataset);
+      for (const [k, v] of node.attributes) copy.setAttribute(k, v);
+      if (deep) for (const child of node.children) copy.append(child.cloneNode(true));
+      return copy;
+    },
   });
   if (node.tagName === "select") {
     Object.defineProperty(node, "options", {
@@ -215,16 +224,24 @@ function makeFolderBoard(opts: {
   agyOpen: boolean;
   agyBg?: number;
   agyBreakdown?: { subagents: number; reviews: number; ci_checks: number };
+  agyWaiting?: number;
+  memberAAvatar?: Record<string, unknown>;
+  memberBAvatar?: Record<string, unknown>;
   quietOpen?: boolean;
 }) {
   const memberA = mkRow("p-agy-a", "agy", "none", {
     folderID: "f-agy",
+    ...(opts.memberAAvatar ? { avatar: opts.memberAAvatar } : {}),
     ...(opts.agyBg ? { backgroundWork: opts.agyBg, ...(opts.agyBreakdown ? { backgroundWorkBreakdown: opts.agyBreakdown } : {}) } : {}),
   });
-  const memberB = mkRow("p-agy-b", "agy-helper", "none", { folderID: "f-agy" });
+  const memberB = mkRow("p-agy-b", "agy-helper", "none", {
+    folderID: "f-agy",
+    ...(opts.memberBAvatar ? { avatar: opts.memberBAvatar } : {}),
+  });
   const quietMember = mkRow("p-q1", "quiet-agent", "none", { folderID: "f-quiet" });
   const agyFolder = mkFolder("f-agy", "agy", opts.agyOpen, "2 agents", {
     picture: [memberA, memberB],
+    ...(opts.agyWaiting !== undefined ? { waiting: opts.agyWaiting } : {}),
     ...(opts.agyBg !== undefined && opts.agyBg > 0 ? { backgroundWork: opts.agyBg } : {}),
     ...(opts.agyBreakdown ? { backgroundWorkBreakdown: opts.agyBreakdown } : {}),
   });
@@ -254,9 +271,23 @@ function makeFolderBoard(opts: {
   };
 }
 
-let currentBoard: Record<string, unknown> = scenario === "folder-background-work"
-  ? makeFolderBoard({ agyOpen: false })
-  : makeBoard({ p1Bg: 3, p2Bg: 1, p5Bg: 0, p3Bg: 2 });
+const PHOTO_SHA_A = "a".repeat(64);
+const PHOTO_SHA_B = "b".repeat(64);
+const PHOTO_URL_A = "data:image/png;base64,PHOTO_A_OK";
+const avatarImageCalls: Array<{ target: string; sha256: string }> = [];
+let failPhotoA = scenario === "folder-photo-retry";
+let failChevron = scenario === "folder-chevron-recovery";
+let chevronSymbolCalls = 0;
+
+let currentBoard: Record<string, unknown> = scenario === "folder-photo-retry"
+  ? makeFolderBoard({
+    agyOpen: false,
+    memberAAvatar: { kind: "image", sha256: PHOTO_SHA_A, target: "t-p-agy-a" },
+    memberBAvatar: { kind: "image", sha256: PHOTO_SHA_B, target: "t-p-agy-b" },
+  })
+  : scenario === "folder-background-work" || scenario === "folder-chevron-recovery"
+    ? makeFolderBoard({ agyOpen: false })
+    : makeBoard({ p1Bg: 3, p2Bg: 1, p5Bg: 0, p3Bg: 2 });
 
 async function settle(ticks = 60) {
   for (let i = 0; i < ticks; i++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -317,6 +348,28 @@ Object.assign(globalThis, {
       if (method === "Desk.SetFolderOpen") {
         setFolderOpenCalls.push({ id: String(args[0]), open: Boolean(args[1]) });
         return Promise.resolve(null);
+      }
+      if (method === "Desk.AvatarImage") {
+        const target = String(args[0]);
+        const sha256 = String(args[1]);
+        avatarImageCalls.push({ target, sha256 });
+        if (sha256 === PHOTO_SHA_A) {
+          if (failPhotoA) return Promise.reject(new Error("transient ssh interruption"));
+          return Promise.resolve({ url: PHOTO_URL_A });
+        }
+        if (sha256 === PHOTO_SHA_B) {
+          return Promise.resolve({ unavailable: true });
+        }
+        return Promise.resolve({ unavailable: true });
+      }
+      if (method === "Symbols.Image") {
+        const name = String(args[0]);
+        if (name === "chevron.right") {
+          chevronSymbolCalls++;
+          if (failChevron) return Promise.reject(new Error("transient symbol render failure"));
+          return Promise.resolve({ width: 15, height: 15, dataURL: "data:image/png;base64,CHEV_OK" });
+        }
+        return Promise.resolve({ width: 15, height: 15, dataURL: "data:image/png;base64," });
       }
       const answers: Record<string, () => unknown> = {
         "Desk.Machine": () => null,
@@ -487,11 +540,34 @@ if (scenario === "rows-and-disclosure") {
   assert.deepEqual(setFolderOpenCalls.at(-1), { id: "f-agy", open: true });
 
   // Expand folder with 5 -> 3 (1 subagent, 2 CI checks) and verify both folder and member row.
+  // Instrument mark5 and line1 to prove .bg-mark is NEVER detached or re-inserted across live updates.
   const spinnerBefore = mark5.children[0]!;
+  const insertedBefore = mark5.inserted;
+  let markDetached = 0;
+  let markReinserted = 0;
+  const origMarkRemove = mark5.remove.bind(mark5);
+  mark5.remove = () => { markDetached++; origMarkRemove(); };
+  const origRemoveChild = line1Collapsed.removeChild.bind(line1Collapsed);
+  line1Collapsed.removeChild = (n: FakeElement) => {
+    if (n === mark5) markDetached++;
+    return origRemoveChild(n);
+  };
+  const origAppendChild = line1Collapsed.appendChild.bind(line1Collapsed);
+  line1Collapsed.appendChild = (n: FakeElement) => {
+    if (n === mark5) markReinserted++;
+    return origAppendChild(n);
+  };
+  const origInsertBefore = line1Collapsed.insertBefore.bind(line1Collapsed);
+  line1Collapsed.insertBefore = (n: FakeElement, ref: FakeElement | null) => {
+    if (n === mark5) markReinserted++;
+    return origInsertBefore(n, ref);
+  };
+
   emitBoard(makeFolderBoard({
     agyOpen: true,
     agyBg: 3,
     agyBreakdown: { subagents: 1, reviews: 0, ci_checks: 2 },
+    agyWaiting: 1,
   }));
   await settle(60);
 
@@ -500,8 +576,17 @@ if (scenario === "rows-and-disclosure") {
   assert.equal(agyRowExpanded.getAttribute("aria-expanded"), "true");
   const wantLabel3 = "3 running: 1 subagent, 2 CI checks";
   const mark3 = assertBgMark(agyRowExpanded.querySelector(".line1")!, "3", wantLabel3, "t-row-age");
+  assert.equal(mark3, mark5, "folder .bg-mark element must be reused in place");
   assert.equal(mark3.title, wantLabel3);
   assert.equal(mark3.children[0], spinnerBefore, "spinner element must be reused in place without restarting animation");
+  assert.equal(mark3.parentNode, line1Collapsed, "folder .bg-mark must stay attached to line1");
+  assert.equal(mark3.inserted, insertedBefore, "folder .bg-mark must not be detached/re-inserted on 5 -> 3 live update");
+  assert.equal(markDetached, 0, "remove/removeChild must not be called on unchanged .bg-mark");
+  assert.equal(markReinserted, 0, "appendChild/insertBefore must not be called on unchanged .bg-mark");
+  mark5.remove = origMarkRemove;
+  line1Collapsed.removeChild = origRemoveChild;
+  line1Collapsed.appendChild = origAppendChild;
+  line1Collapsed.insertBefore = origInsertBefore;
   // Member row inside expanded folder also renders matching breakdown tooltip.
   const memberMark = assertBgMark(doc.getElementById("roster-row-p-agy-a")!.querySelector(".line1")!, "3", wantLabel3, "t-row-age");
   assert.equal(memberMark.title, wantLabel3);
@@ -518,6 +603,94 @@ if (scenario === "rows-and-disclosure") {
   assert.equal(agyRowDone.getAttribute("aria-expanded"), "false");
   assert.equal(agyRowDone.getAttribute("aria-controls"), null, "closed folder must clear stale aria-controls");
   assert.equal(agyRowDone.querySelector(".bg-mark"), null, "folder .bg-mark must vanish when total drops to 0");
+} else if (scenario === "folder-photo-retry") {
+  // Initial render: member A's avatar fetch fails transiently, member B is refused (unavailable: true).
+  const agyRow0 = doc.getElementById("roster-folder-f-agy")!;
+  assert.ok(agyRow0, "expected agy folder row");
+  agyRow0.focus();
+  assert.equal(doc.activeElement, agyRow0);
+
+  const pic0 = agyRow0.querySelector(".folder-pic")!;
+  assert.ok(pic0, "expected .folder-pic");
+  assert.equal(pic0.querySelector(".photo"), null, "failed initial fetch must fall back to initial tile");
+  assert.equal(pic0.querySelectorAll(".tile").length, 2, "both members should show fallback initial tiles initially");
+  const callsA1 = avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_A).length;
+  const callsB1 = avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_B).length;
+  assert.equal(callsA1, 1, "member A photo should have been requested once initially");
+  assert.equal(callsB1, 1, "member B photo should have been requested once initially");
+
+  // Transient error clears; emit a live redraw with unchanged member list/avatars.
+  failPhotoA = false;
+  emitBoard(makeFolderBoard({
+    agyOpen: false,
+    agyBg: 2,
+    agyBreakdown: { subagents: 2, reviews: 0, ci_checks: 0 },
+    memberAAvatar: { kind: "image", sha256: PHOTO_SHA_A, target: "t-p-agy-a" },
+    memberBAvatar: { kind: "image", sha256: PHOTO_SHA_B, target: "t-p-agy-b" },
+  }));
+  await settle(60);
+
+  const agyRow1 = doc.getElementById("roster-folder-f-agy")!;
+  assert.equal(agyRow1, agyRow0, "folder row must stay mounted in place while retrying photos");
+  assert.equal(doc.activeElement, agyRow1, "focus on folder row must survive photo retry");
+  const photoBox = pic0.querySelector(".photo");
+  assert.ok(photoBox, "member A fallback tile must retry and swap to .face.photo after transient failure");
+  const photoImg = photoBox.querySelector("img");
+  assert.ok(photoImg, "expected <img> inside recovered .face.photo");
+  assert.equal(photoImg.src, PHOTO_URL_A);
+  assert.equal(avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_A).length, 2, "member A should retry once after transient failure");
+  assert.equal(avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_B).length, 1, "refused (unavailable: true) member B must not spam retries on same connection");
+
+  // Next redraw must keep the loaded .face.photo node intact without re-fetching.
+  emitBoard(makeFolderBoard({
+    agyOpen: false,
+    agyBg: 1,
+    agyBreakdown: { subagents: 1, reviews: 0, ci_checks: 0 },
+    memberAAvatar: { kind: "image", sha256: PHOTO_SHA_A, target: "t-p-agy-a" },
+    memberBAvatar: { kind: "image", sha256: PHOTO_SHA_B, target: "t-p-agy-b" },
+  }));
+  await settle(60);
+
+  assert.equal(pic0.querySelector(".photo"), photoBox, "loaded folder photo node must be preserved on subsequent redraws");
+  assert.equal(avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_A).length, 2, "loaded photo must not re-fetch");
+} else if (scenario === "folder-chevron-recovery") {
+  // Initial render: chevron symbol failed, leaving mounted .chev without a rendered icon.
+  const agyRow0 = doc.getElementById("roster-folder-f-agy")!;
+  assert.ok(agyRow0, "expected agy folder row");
+  const chev0 = agyRow0.querySelector(".chev")!;
+  assert.ok(chev0, "expected .chev container");
+  const sym0 = chev0.firstElementChild;
+  assert.equal(sym0?.style["--sym"] ?? "", "", "failed initial chevron must have no rendered --sym image");
+  assert.ok(chevronSymbolCalls >= 1, "initial render should have attempted chevron symbol");
+
+  // Symbol service recovers; next board redraw must keep .chev mounted and install the resolved icon.
+  failChevron = false;
+  emitBoard(makeFolderBoard({
+    agyOpen: false,
+    agyBg: 1,
+    agyBreakdown: { subagents: 1, reviews: 0, ci_checks: 0 },
+  }));
+  await settle(60);
+
+  const agyRow1 = doc.getElementById("roster-folder-f-agy")!;
+  assert.equal(agyRow1, agyRow0, "folder row must remain mounted on chevron recovery");
+  const chev1 = agyRow1.querySelector(".chev")!;
+  assert.equal(chev1, chev0, ".chev container must stay mounted in place");
+  const sym1 = chev1.firstElementChild;
+  assert.ok(sym1, "expected rendered chevron icon inside .chev");
+  assert.equal(sym1.style["--sym"], 'url("data:image/png;base64,CHEV_OK")', "recovered chevron icon must be installed");
+  assert.equal(sym1.style.width, "15px");
+
+  // Subsequent redraw preserves the rendered icon node in place.
+  emitBoard(makeFolderBoard({
+    agyOpen: true,
+    agyBg: 1,
+    agyBreakdown: { subagents: 1, reviews: 0, ci_checks: 0 },
+  }));
+  await settle(60);
+
+  assert.equal(chev1.firstElementChild, sym1, "rendered chevron icon must stay mounted on subsequent redraws");
+  assert.ok(chev1.classList.contains("open"), "chevron must reflect open state");
 } else {
   throw new Error(`unknown scenario: ${scenario}`);
 }

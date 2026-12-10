@@ -9,8 +9,7 @@ export interface BackgroundWorkInput {
 }
 
 export interface BackgroundWorkMember {
-  backgroundWork?: number;
-  backgroundWorkBreakdown?: AgentBackgroundWork | null;
+  backgroundWorkBreakdown?: BackgroundWorkInput | null;
   badge?: string;
 }
 
@@ -42,33 +41,25 @@ export function backgroundWorkTotal(bw?: BackgroundWorkInput | null): number {
 
 /** Pure summation helper for a folder's visible non-working member rows.
  *  Matches rowBackgroundMark and Section.BackgroundWorkCount by excluding
- *  working rows (`badge === "working"`). Returns `{ total: 0, breakdown: null }`
- *  when no member has running background work; omits `breakdown` if any
- *  contributing member lacks a breakdown matching its total. */
+ *  working rows (`badge === "working"`). Sums normalized component breakdowns
+ *  once and derives `total = subagents + reviews + ci_checks` from the result;
+ *  returns `{ total: 0, breakdown: null }` when no member has running background work. */
 export function sumBackgroundWork(members: Iterable<BackgroundWorkMember | null | undefined>): BackgroundWorkSummary {
-  let total = 0;
   let subagents = 0;
   let reviews = 0;
   let ci_checks = 0;
-  let hasAllBreakdowns = true;
 
   for (const m of members) {
     if (m == null || m.badge === "working") continue;
     const norm = normalizeBackgroundWork(m.backgroundWorkBreakdown);
-    const n = norm !== null ? backgroundWorkTotal(norm) : nonNegInt(m.backgroundWork);
-    if (n <= 0) continue;
-    total += n;
-    if (norm !== null && (m.backgroundWork === undefined || nonNegInt(m.backgroundWork) === n)) {
-      subagents += norm.subagents;
-      reviews += norm.reviews;
-      ci_checks += norm.ci_checks;
-    } else {
-      hasAllBreakdowns = false;
-    }
+    if (norm === null) continue;
+    subagents += norm.subagents;
+    reviews += norm.reviews;
+    ci_checks += norm.ci_checks;
   }
 
+  const total = subagents + reviews + ci_checks;
   if (total === 0) return { total: 0, breakdown: null };
-  if (!hasAllBreakdowns) return { total, breakdown: null };
   return { total, breakdown: { subagents, reviews, ci_checks } };
 }
 
