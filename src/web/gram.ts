@@ -1594,6 +1594,8 @@ export const gramDesk: Partial<DeskFns> = {
 
  async gramRetryAttachment(path: string) { gramComposer(recipientState()).retry(path); },
 
+ async gramDetachReply() { gramComposer(recipientState()).detachReply(); },
+
  /** GramPost: each attached file its own Gram, the text on the first. The owner's goes to `to` (or
   *  the shared queue) and shows at once until a list has it; a guest's goes to the shared agent and
   *  the list is refreshed after it instead. */

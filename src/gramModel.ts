@@ -806,6 +806,46 @@ export function resolveReplyPreview(
   return { id: m.replyTo, from: "", textExcerpt: "Original message", hasFile: false };
 }
 
+export type EffectiveDestination =
+  | { kind: "queue"; explicitTo: null; effectiveTo: null }
+  | { kind: "agent"; explicitTo: string; effectiveTo: string }
+  | { kind: "reply"; explicitTo: null; effectiveTo: string | null }
+  | { kind: "invalid"; explicitTo: null; effectiveTo: null };
+
+/** Single source of truth for where the owner's Gram composer will deliver:
+ *  used by the reply banner, the "Write to" sheet checkmark, and the send payload. */
+export function effectiveDestination(
+  address: DraftAddress,
+  replyTarget: ReplyTargetMessage | null,
+  retainedExplicitTo: string | null = null,
+): EffectiveDestination {
+  switch (address.route.kind) {
+    case "ambiguous":
+    case "unknown":
+      return { kind: "invalid", explicitTo: null, effectiveTo: null };
+    case "agent":
+      return { kind: "agent", explicitTo: address.route.agent.from, effectiveTo: address.route.agent.from };
+    case "queue": {
+      const explicit = replyTarget !== null ? (retainedExplicitTo?.trim() ?? "") : "";
+      if (explicit !== "") {
+        return { kind: "agent", explicitTo: explicit, effectiveTo: explicit };
+      }
+      if (replyTarget !== null) {
+        const effectiveTo = replyTarget.fromAgent ? (replyTarget.replyTarget || replyTarget.from || null) : null;
+        return { kind: "reply", explicitTo: null, effectiveTo };
+      }
+      return { kind: "queue", explicitTo: null, effectiveTo: null };
+    }
+  }
+}
+
+/** Whether the "Write to" sheet row for `agent` (null for Shared queue) matches the composer's
+ *  effective destination. */
+export function isDestinationSelected(dest: EffectiveDestination, agent: GramAgent | null): boolean {
+  if (agent === null) return dest.kind === "queue";
+  return dest.effectiveTo !== null && dest.effectiveTo === agent.from;
+}
+
 export type StatusDotTone = "pending" | "delivered" | "warning" | "grabbed";
 
 export type NotificationStatusDisplay = {
@@ -814,27 +854,37 @@ export type NotificationStatusDisplay = {
   dotTone?: StatusDotTone;
 };
 
+type DescribedStandalone = { label: string; dotTone?: StatusDotTone };
+type DescribedClaimed = { label: string | null; dotTone?: StatusDotTone };
+
+function describeNotification(notification: GramNotificationModel, mode: "standalone"): DescribedStandalone;
+function describeNotification(notification: GramNotificationModel, mode: "claimed"): DescribedClaimed;
 function describeNotification(
   notification: GramNotificationModel,
-): { label: string | null; savedPrefix: boolean; dotTone?: StatusDotTone } {
+  mode: "standalone" | "claimed",
+): DescribedStandalone | DescribedClaimed {
   const target = notification.target?.trim() ?? "";
+  const saved = (detail: string | null, dotTone?: StatusDotTone) => ({
+    label: mode === "standalone" ? (detail ? `Saved · ${detail}` : "Saved") : detail,
+    ...(dotTone ? { dotTone } : {}),
+  });
   switch (notification.status) {
     case "pending":
-      return { label: target ? `Notifying ${target}…` : "Notifying…", savedPrefix: false, dotTone: "pending" };
+      return { label: target ? `Notifying ${target}…` : "Notifying…", dotTone: "pending" };
     case "delivered_inbox":
-      return { label: target ? `Notified ${target} via inbox` : "Notified via inbox", savedPrefix: false, dotTone: "delivered" };
+      return { label: target ? `Notified ${target} via inbox` : "Notified via inbox", dotTone: "delivered" };
     case "delivered_prompt":
-      return { label: target ? `Notified ${target} in terminal` : "Notified in terminal", savedPrefix: false, dotTone: "delivered" };
+      return { label: target ? `Notified ${target} in terminal` : "Notified in terminal", dotTone: "delivered" };
     case "agent_blocked":
-      return { label: target ? `${target} blocked on dialog` : "agent blocked on dialog", savedPrefix: true, dotTone: "warning" };
+      return saved(target ? `${target} blocked on dialog` : "agent blocked on dialog", "warning");
     case "agent_offline":
-      return { label: target ? `${target} offline` : "agent offline", savedPrefix: true };
+      return saved(target ? `${target} offline` : "agent offline");
     case "no_target":
-      return { label: "not from a live agent", savedPrefix: true };
+      return saved("not from a live agent");
     case "failed":
-      return { label: "notification failed", savedPrefix: true, dotTone: "warning" };
+      return saved("notification failed", "warning");
     default:
-      return { label: null, savedPrefix: true };
+      return saved(null);
   }
 }
 
@@ -848,22 +898,20 @@ export function formatNotificationStatus(
   grabbedBy?: string,
 ): NotificationStatusDisplay | null {
   const claimed = grabbedBy?.trim() ?? "";
-  const described = notification ? describeNotification(notification) : null;
   if (claimed !== "") {
     const claimVerb = fallbackVerb || "Grabbed";
     const claimRest = fallbackRest || `by ${agentName(claimed)}`;
+    const described = notification ? describeNotification(notification, "claimed") : null;
     return {
       claim: { verb: claimVerb, rest: claimRest },
       ...(described?.label ? { notification: described.label } : {}),
       dotTone: "grabbed",
     };
   }
-  if (described) {
-    const text = described.savedPrefix
-      ? (described.label ? `Saved · ${described.label}` : "Saved")
-      : described.label!;
+  if (notification) {
+    const described = describeNotification(notification, "standalone");
     return {
-      notification: text,
+      notification: described.label,
       ...(described.dotTone ? { dotTone: described.dotTone } : {}),
     };
   }

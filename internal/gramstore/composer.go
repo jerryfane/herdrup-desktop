@@ -118,6 +118,10 @@ type Composer struct {
 	// destinations already received a notification so retrying or sending a
 	// disjoint subset never overwrites notification history for untouched files.
 	notifiedByPath map[string]map[BatchRoute]bool
+	// replyEpoch advances whenever DetachReply explicitly detaches staged files
+	// from any prior reply batch, preventing an in-flight send from writing stale
+	// notification history back onto remaining files after cancellation.
+	replyEpoch uint64
 }
 
 // NewComposer returns a composer whose files upload with upload.
@@ -215,12 +219,23 @@ func (c *Composer) Retry(path string) { c.up.Retry(path) }
 func (c *Composer) Pause()  { c.up.Pause() }
 func (c *Composer) Resume() { c.up.Resume() }
 
+// DetachReply explicitly clears per-path reply notification history so staged
+// files left over from a prior reply batch notify fresh if later sent under a
+// new reply (e.g., after Cancel reply, switching reply target, or Shared queue).
+func (c *Composer) DetachReply() {
+	c.mu.Lock()
+	c.replyEpoch++
+	c.notifiedByPath = nil
+	c.mu.Unlock()
+}
+
 // Close abandons the draft.
 func (c *Composer) Close() {
 	c.mu.Lock()
 	c.closed = true
 	files := c.files
 	c.files = nil
+	c.replyEpoch++
 	c.notifiedByPath = nil
 	c.mu.Unlock()
 	c.up.Close()
@@ -295,11 +310,15 @@ func (c *Composer) SendPrompt(ctx context.Context, paths []string, post PostFunc
 	}, finish)
 }
 
-func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, postedAny bool) {
+func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, postedAny bool, startEpoch uint64) {
+	if c.replyEpoch != startEpoch {
+		// DetachReply ran while this send was in flight: do not persist
+		// notification history from the detached reply onto remaining files.
+		return
+	}
 	if route.ReplyTo == "" {
-		// An explicit non-reply send (e.g. after Cancel reply) detaches these
-		// paths from any prior reply batch even if the new send fails, while
-		// leaving untouched staged files intact.
+		// Defensive: a direct non-reply send without an intervening DetachReply
+		// still detaches its own paths while leaving untouched staged files intact.
 		for _, p := range paths {
 			delete(c.notifiedByPath, p)
 		}
@@ -345,6 +364,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.mu.Unlock()
 		return nil
 	}
+	startEpoch := c.replyEpoch
 	routeNotified := false
 	if len(batch) > 0 && route.ReplyTo != "" {
 		for _, a := range batch {
@@ -443,7 +463,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.failedPath = failure.attachment.Path
 	}
 	if consume {
-		c.updateBatchLocked(paths, route, postedAny)
+		c.updateBatchLocked(paths, route, postedAny, startEpoch)
 	}
 	c.mu.Unlock()
 	c.up.Forget(posted)

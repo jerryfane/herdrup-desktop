@@ -1918,6 +1918,23 @@ test("owner web Gram reply batch retries preserve explicit recipient, respect Ca
   { file: "dis-c.txt", to: "build", reply_to: "m1", notify: false },
   { file: "dis-e.txt", to: "ops", reply_to: "m2", notify: false },
  ]);
+
+ // 6. P3 #1 (1061 follow-up): explicit gramDetachReply() detaches staged failed files so starting
+ // a brand-new reply to the same (to, reply_to) notifies fresh without an intervening non-reply send.
+ posts.length = 0;
+ failTarget = "det-two.txt";
+ const detachPaths = registerFiles([
+  new File(["x"], "det-one.txt", { type: "text/plain" }),
+  new File(["y"], "det-two.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("first", ["build"], detachPaths, "m1")).rejects.toThrow(/Sent 1 of 2/);
+ await gramDesk.gramDetachReply!();
+ await gramDesk.gramPost!("fresh reply", ["build"], [detachPaths[1]!], "m1");
+ expect(posts.map(p => ({ file: (p.file as { name?: string })?.name, to: p.to, reply_to: p.reply_to, notify: p.notify }))).toEqual([
+  { file: "det-one.txt", to: "build", reply_to: "m1", notify: undefined },
+  { file: "det-two.txt", to: "build", reply_to: "m1", notify: false },
+  { file: "det-two.txt", to: "build", reply_to: "m1", notify: undefined },
+ ]);
 });
 
 test("owner web Gram recovers reply capability on the same link after an initial ping failure", async () => {
