@@ -258,6 +258,54 @@ func (c *Composer) Chip(path string) (Chip, bool) {
 	return Chip{}, false
 }
 
+// BindReply attaches replyTo to the staged files of paths before a send so any
+// file that survives a partial failure stays on that reply route across retries.
+// If any file in paths already notified replyTo, the whole batch inherits that
+// state so retries do not notify the agent again.
+func (c *Composer) BindReply(paths []string, replyTo string) {
+	if replyTo == "" || len(paths) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.sending {
+		return
+	}
+	alreadyNotified := false
+	for _, p := range paths {
+		if i := c.index(p); i >= 0 && c.files[i].ReplyTo == replyTo && c.files[i].ReplyNotified {
+			alreadyNotified = true
+			break
+		}
+	}
+	for _, p := range paths {
+		if i := c.index(p); i >= 0 {
+			c.files[i].ReplyTo = replyTo
+			c.files[i].ReplyNotified = alreadyNotified
+		}
+	}
+}
+
+// MarkReplyNotified records that an attachment in paths has already posted and
+// notified replyTo, so remaining staged files in that batch suppress duplicate
+// notifications if they are retried in a later send.
+func (c *Composer) MarkReplyNotified(paths []string, replyTo string) {
+	if replyTo == "" || len(paths) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	for _, p := range paths {
+		if i := c.index(p); i >= 0 && (c.files[i].ReplyTo == "" || c.files[i].ReplyTo == replyTo) {
+			c.files[i].ReplyTo = replyTo
+			c.files[i].ReplyNotified = true
+		}
+	}
+}
+
 // Send posts text and the staged files of paths, in that order (herdrup
 // GramView.send). Text alone is one post. With files, each posts as its
 // own Gram and the text rides on the first; the files that posted leave

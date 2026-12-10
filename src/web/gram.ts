@@ -100,6 +100,7 @@ interface State {
  /** Owner link only: whether the connected herdr advertises capabilities.gram_reply. */
  replySupported: boolean;
  replyProbed: boolean;
+ replyProbeInFlight: boolean;
  wake: (() => void) | null;
  shortenWait: ((ms: number) => void) | null;
  badgeAbort: AbortController | null;
@@ -117,7 +118,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbeInFlight: false, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -561,15 +562,20 @@ function visible(state: State = g): GramInfo[] {
 }
 
 function probeReplyCapability(state: State): void {
- if (!state.owner || state.replyProbed || !isLive(state)) return;
- state.replyProbed = true;
- void state.owner.client.supports("gram_reply", state.life.signal).then(supported => {
+ if (!state.owner || state.replyProbed || state.replyProbeInFlight || !isLive(state)) return;
+ state.replyProbeInFlight = true;
+ void state.owner.client.probe(state.life.signal).then(pong => {
+  state.replyProbeInFlight = false;
   if (!isLive(state) || !state.owner) return;
+  state.replyProbed = true;
+  const supported = pong.capabilities?.gram_reply === true;
   if (state.replySupported !== supported) {
    state.replySupported = supported;
    publish();
   }
- }, () => undefined);
+ }, () => {
+  state.replyProbeInFlight = false;
+ });
 }
 
 function hasPendingNotification(state: State): boolean {
@@ -884,6 +890,7 @@ async function load(state: State, link: WebLink) {
 /** gramRefresh: never dropped; a tap during a load runs after it. */
 async function refresh(state: State, link: WebLink) {
  if (!isLive(state)) return;
+ if (state.owner && !state.replyProbed) probeReplyCapability(state);
  if (state.loading) { state.refreshQueued = true; ack("Refreshing…", false, state); publish(); return; }
  state.loading = true; state.refreshing = true;
  const outcome = await loadHead(state, link);
@@ -963,6 +970,7 @@ async function watch(state: State, link: WebLink) {
   let wait = badgeInterval;
   if (shares(state, link)) {
    if (state.visible) {
+    if (state.owner && !state.replyProbed) probeReplyCapability(state);
     await load(state, link);
     wait = state.failures > 0 ? GRAM_POLL_FAILING_MS : hasPendingNotification(state) ? Math.min(GRAM_POLL_VISIBLE_MS, pendingPollMs) : GRAM_POLL_VISIBLE_MS;
    } else {
@@ -1599,7 +1607,8 @@ export const gramDesk: Partial<DeskFns> = {
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
   const replyAllowed = state.owner !== null && state.replySupported;
-  let replySent = false;
+  if (replyAllowed && staged.length > 0 && reply !== "") c.bindReply(staged, reply);
+  const notifiedReplies = new Set<string>();
   setNote(state, "send", "");
   publish();
   try {
@@ -1610,17 +1619,34 @@ export const gramDesk: Partial<DeskFns> = {
     const params: Record<string, unknown> = { text: caption };
     if (recipient) params.to = recipient;
     if (a) params.file = { upload_id: a.uploadID, name: a.name, mime: a.mime };
-    if (replyAllowed && reply !== "") {
+    let effectiveReply = "";
+    let replyAlreadyNotified = false;
+    if (replyAllowed) {
+     if (reply !== "") {
+      effectiveReply = reply;
+      replyAlreadyNotified = notifiedReplies.has(effectiveReply) || (a?.replyTo === effectiveReply && a.replyNotified === true);
+     } else if (a?.replyTo && !recipient) {
+      // Retry after a partial reply failure where the caption was cleared:
+      // keep remaining staged attachments on their original reply route
+      // instead of falling into the shared queue.
+      effectiveReply = a.replyTo;
+      replyAlreadyNotified = notifiedReplies.has(effectiveReply) || a.replyNotified === true;
+     }
+    }
+    if (effectiveReply !== "") {
      // Carry reply_to on every attachment in the batch so subsequent attachments stay
      // on the reply route instead of falling into the shared queue; suppress duplicate
      // notifications after the first post.
-     params.reply_to = reply;
-     if (replySent) params.notify = false;
+     params.reply_to = effectiveReply;
+     if (replyAlreadyNotified) params.notify = false;
     }
     let listed: Promise<void> | null = null;
     const replyRes = await writing(state, async () => {
      const r = await link.call<{ message?: OwnerGramMessage }>("gram.post", params, signal);
-     if (params.reply_to !== undefined) replySent = true;
+     if (typeof params.reply_to === "string" && params.reply_to !== "") {
+      notifiedReplies.add(params.reply_to);
+      if (staged.length > 0) c.markReplyNotified(staged, params.reply_to);
+     }
      // The post's own acknowledgement shows it (pending) until an accepted head list, which is
      // sent after the post settled (gramInbox.ts acceptAnswer), so after this acknowledgement.
      const posted = r?.message;

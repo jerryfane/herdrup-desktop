@@ -28,6 +28,10 @@ export interface Attachment {
  blob: Blob;
  uploadID?: string;
  messageID?: string;
+ /** Reply target bound to a staged attachment batch so retrying remaining files stays on the reply route. */
+ replyTo?: string;
+ /** Whether an earlier file in this reply batch already notified the target, so retries pass notify:false. */
+ replyNotified?: boolean;
 }
 
 /** herdr's error code (link errors are HerdrAPIError, webguest/errors.ts). */
@@ -422,6 +426,30 @@ export class Composer {
  }
  chip(path: string): GramAttachment | undefined { return this.snapshot().chips.find(c => c.path === path); }
  paths(): string[] { return this.#files.map(a => a.path); }
+
+ /** Attaches replyTo to the staged files of paths before a send so files surviving a partial
+  *  failure keep their reply route across retries; inherits already-notified state for the same reply. */
+ bindReply(paths: string[], replyTo: string) {
+  if (this.#closed || this.#sending || replyTo === "" || paths.length === 0) return;
+  const alreadyNotified = paths.some(p => {
+   const f = this.#files.find(a => a.path === p);
+   return f?.replyTo === replyTo && f.replyNotified === true;
+  });
+  for (const p of paths) {
+   const f = this.#files.find(a => a.path === p);
+   if (f) { f.replyTo = replyTo; f.replyNotified = alreadyNotified; }
+  }
+ }
+
+ /** Records that a file in paths has already posted and notified replyTo, so remaining staged
+  *  files suppress duplicate notifications if retried in a later send. */
+ markReplyNotified(paths: string[], replyTo: string) {
+  if (this.#closed || replyTo === "" || paths.length === 0) return;
+  for (const p of paths) {
+   const f = this.#files.find(a => a.path === p);
+   if (f && (!f.replyTo || f.replyTo === replyTo)) { f.replyTo = replyTo; f.replyNotified = true; }
+  }
+ }
 
  /** Composer.Send: text and the staged files of paths; each file its own Gram, the text on the first. */
  send(text: string, paths: string[], post: PostFunc, signal?: AbortSignal): Promise<void> {

@@ -171,7 +171,7 @@
 .grow.mine .gparts { align-items: flex-end; }
 /* Subtle hover Reply button on message rows (neutral surface, no decorative colour). */
 .gram .greply-btn {
-  flex: none; align-self: center; width: var(--gram-avatar); height: var(--gram-avatar); border-radius: 50%;
+  flex: none; align-self: center; width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   border: var(--size-hairline) solid transparent; background: transparent; color: var(--color-text-dim);
   opacity: 0; cursor: pointer;
@@ -295,7 +295,7 @@
   transition: background-color var(--motion-quick-duration) var(--motion-quick-ease);
 }
 .gram .gquote.static { cursor: default; }
-.gram .gquote.in-card { width: calc(100% - var(--space-screen-inset)); margin: var(--space-stack-medium) var(--space-stack-medium) 0; }
+.gram .gquote.in-card { width: calc(100% - 2 * var(--space-stack-medium)); margin: var(--space-stack-medium) var(--space-stack-medium) 0; }
 .gram .gquote.solo { margin-bottom: var(--space-stack-tight); }
 .gram button.gquote:hover { background: var(--color-highlight); }
 .gram .gquote.out {
@@ -309,8 +309,9 @@
 .gquote.out .gquote-text { color: color-mix(in srgb, var(--color-on-accent) 82%, transparent); }
 .gstatus { display: inline-flex; align-items: center; gap: var(--space-stack-small); padding: var(--space-stack-tight) var(--space-stack-tight) 0 0; font-size: var(--text-marker-pill-size); font-weight: 500; color: var(--color-text-faint); }
 .gstatus strong { font-weight: 600; }
-.gstatus.grabbed { color: var(--status-done); }
-.gstatus-dot { flex: none; width: var(--space-stack-small); height: var(--space-stack-small); border-radius: 50%; background: var(--color-text-faint); }
+.gstatus-claim { color: var(--status-done); }
+.gstatus-detail { color: var(--color-text-faint); }
+.gstatus-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
 .gstatus-dot.delivered, .gstatus-dot.grabbed { background: var(--status-done); }
 .gstatus-dot.warning { background: var(--status-waiting); }
 
@@ -416,7 +417,7 @@
 .greply-banner-head { display: flex; align-items: center; gap: var(--space-stack-small); min-width: 0; flex-wrap: wrap; }
 .greply-banner-title { font-size: var(--text-card-subtitle-size); font-weight: 600; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .greply-banner-badge {
-  flex: none; padding: var(--space-stack-tight) var(--space-stack-small); border-radius: 999px;
+  flex: none; padding: var(--space-stack-tight) var(--space-stack-small); border-radius: var(--radius-badge-square);
   border: var(--size-hairline) solid var(--color-hairline); background: var(--color-surface-raised);
   font-size: var(--text-marker-pill-size); font-weight: 500; color: var(--color-text-dim);
 }

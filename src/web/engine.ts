@@ -67,6 +67,13 @@ export class GuestClient {
   return pong;
  }
 
+ /** Returns the cached pong when already known, else sends one ping; rejects on ping failure so
+  *  callers can distinguish an unanswered probe from a host lacking a capability. */
+ async probe(unsent?: AbortSignal): Promise<Pong> {
+  if (this.#probed !== null) return this.#probed;
+  return this.ping(unsent);
+ }
+
  /** engine.go gate: refuses a call the host's pong says it lacks; an unanswered ping lets it through.
   *  The ping is the call's pre-send work, so unsent (the call's pre-send signal) ends it too, and
   *  every check reads unsent: a call cancelled before it is sent is a NotSentError with the reason

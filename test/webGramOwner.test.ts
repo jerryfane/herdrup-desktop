@@ -1783,3 +1783,116 @@ test("owner web Gram cancels pending-notification poll wakeup on link swap witho
   gramTesting.setPendingPollMs(1_500);
  }
 });
+
+test("owner web Gram retrying a partially failed multi-attachment reply keeps reply_to and notify:false", async () => {
+ const posts: Record<string, unknown>[] = [];
+ let failSecond = true;
+ ownerLink((method, params) => {
+  if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-partial", store_id: "s-partial" });
+  if (method === "gram.upload_chunk") return { type: "ok" };
+  if (method === "gram.post") {
+   posts.push(params);
+   const file = params.file as { name?: string } | undefined;
+   if (file?.name === "two.txt" && failSecond) {
+    failSecond = false;
+    throw new HerdrAPIError("internal", "temporary failure", null);
+   }
+   return {
+    type: "gram_sent",
+    message: row(`p${posts.length}`, {
+     direction: "owner_to_agent",
+     from: "owner",
+     text: params.text as string,
+     reply_to: params.reply_to as string | undefined,
+    }),
+   };
+  }
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.gramReplySupported && s.messages.length === 1);
+
+ const paths = registerFiles([
+  new File(["first"], "one.txt", { type: "text/plain" }),
+  new File(["second"], "two.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("both files", [], paths, "m1")).rejects.toThrow(/Sent 1 of 2/);
+
+ // File 1 posted and cleared; file 2 stays staged for retry.
+ const afterFail = await gramDesk.gramState!();
+ expect(afterFail.attachments.map(a => a.path)).toEqual([paths[1]!]);
+ expect(afterFail.draftPosted).toBe(1);
+
+ // Retrying file 2 (even with empty caption and empty replyTo after draftPosted cleared) keeps reply_to and notify:false.
+ await gramDesk.gramPost!("", [], [paths[1]!], "");
+ expect(posts).toHaveLength(3);
+ expect(posts[0]?.reply_to).toBe("m1");
+ expect(posts[0]?.notify).toBeUndefined();
+ expect(posts[2]?.reply_to).toBe("m1");
+ expect(posts[2]?.notify).toBe(false);
+ expect(posts[2]?.to).toBeUndefined();
+
+ // Also verify retrying with explicit replyTo="m1" still passes notify:false instead of re-notifying.
+ posts.length = 0;
+ failSecond = true;
+ const paths2 = registerFiles([
+  new File(["first2"], "one.txt", { type: "text/plain" }),
+  new File(["second2"], "two.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("second batch", [], paths2, "m1")).rejects.toThrow(/Sent 1 of 2/);
+ await gramDesk.gramPost!("", [], [paths2[1]!], "m1");
+ expect(posts).toHaveLength(3);
+ expect(posts[0]?.reply_to).toBe("m1");
+ expect(posts[0]?.notify).toBeUndefined();
+ expect(posts[2]?.reply_to).toBe("m1");
+ expect(posts[2]?.notify).toBe(false);
+});
+
+test("owner web Gram recovers reply capability on the same link after an initial ping failure", async () => {
+ let pingCalls = 0;
+ const posts: Record<string, unknown>[] = [];
+ ownerLink((method, params) => {
+  if (method === "ping") {
+   pingCalls++;
+   if (pingCalls === 1) throw new Error("transient ping timeout");
+   return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  }
+  if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-rec", store_id: "s-rec" });
+  if (method === "gram.post") {
+   posts.push(params);
+   return {
+    type: "gram_sent",
+    message: row("p1", {
+     direction: "owner_to_agent",
+     from: "owner",
+     text: params.text as string,
+     reply_to: params.reply_to as string | undefined,
+    }),
+   };
+  }
+  throw new Error("unexpected " + method);
+ });
+
+ // Initial open: first ping fails while gram.list succeeds.
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.phase === "loaded" && s.messages.length === 1);
+ // Let the first failed ping settle.
+ await new Promise(resolve => setTimeout(resolve, 10));
+ expect(pingCalls).toBe(1);
+ expect((await gramDesk.gramState!()).gramReplySupported).toBe(false);
+
+ // Subsequent refresh on the SAME link re-probes, gets a healthy pong, and enables replies.
+ await gramDesk.gramRefresh!();
+ await until(s => s.gramReplySupported);
+ expect(pingCalls).toBe(2);
+ expect((await gramDesk.gramState!()).gramReplySupported).toBe(true);
+
+ await gramDesk.gramPost!("back online", [], [], "m1");
+ expect(posts).toEqual([{ text: "back online", reply_to: "m1" }]);
+
+ // Once definitively probed, another refresh does not re-ping.
+ await gramDesk.gramRefresh!();
+ await new Promise(resolve => setTimeout(resolve, 10));
+ expect(pingCalls).toBe(2);
+});
