@@ -10,6 +10,7 @@ import { openGuestShare } from "./guestShare";
 import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
+import "./promptLog.css";
 import { Desk, events } from "./mygo";
 import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TopicsUpdate } from "./mygo";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
@@ -34,7 +35,7 @@ import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
-import { animateHeight, cubicBezier, easeOut, glide, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
+import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
@@ -48,7 +49,11 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import { drawnTurns, isMine, previousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
+import clockIcon from "../third_party/phosphor/web/clock.svg?url";
+import { drawnTurns, isMine, nextPreviousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
+import { agentPromptAge, agentPromptSubtitle, buildAgentPromptHistory } from "./agentPromptHistoryModel";
+import { showAnchoredDialog } from "./anchoredDialog";
+import { placeFloating, tokenPx } from "./menu";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -60,9 +65,8 @@ import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
 import { appleSymbols } from "./platform";
-import { promptLogOffered, sharesAgent } from "./shellModel";
+import { sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
-import { promptLogButton } from "./promptLog";
 import { spinner } from "./spinner";
 import { tooltip } from "./tooltip";
 
@@ -699,7 +703,14 @@ class Detail {
  // older pages until one is found; busy while it loads.
  chatJumpMine = jumpToLatestButton("chat-jump-previous-mine", "Jump to my previous message", () => { void this.jumpToPreviousMine(); }, "arrow.up", arrowUpIcon);
  private mineBusy = false;
- // requestAnimationFrame id while a jump button's glide runs (glideChatToLatest, glideChatTo); 0 otherwise.
+ private lastJumpedMineId: string | null = null;
+ private jumpingToRow = false;
+ private jumpSettling = false;
+ private jumpSettleSeq = 0;
+ private agentPromptHistoryButton: HTMLButtonElement | null = null;
+ private agentPromptHistoryDialog: HTMLDialogElement | null = null;
+ private agentPromptHistoryLoading = false;
+ // requestAnimationFrame id while a tail glide runs (glideChatToLatest); 0 otherwise.
  chatGlide = 0;
  // The terminal's jump button (HerdrApp.swift:5856-5858 owner, GuestPaneView.swift:470-472 guest).
  terminalJump = jumpToLatestButton("terminal-jump-latest", "Jump to latest output", () => this.jumpTerminalToTail());
@@ -1470,17 +1481,35 @@ class Detail {
  }
  async open() {
   this.attach.setAttribute("aria-label", "Attach file");
-  const showPromptLog = promptLogOffered() && !this.plainTerminal;
-  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, promptLogEl] = await Promise.all([
+  const showPromptHistory = !this.plainTerminal;
+  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, clockEl] = await Promise.all([
    symbol("paperclip", 18, "regular"),
    symbol("chevron.left", 16, "semibold"),
    symbol("arrow.clockwise", 15, "medium"),
    symbol("magnifyingglass", 15, "semibold"),
    symbol("chevron.up", 12, "semibold"),
    symbol("chevron.down", 12, "semibold"),
-   showPromptLog ? promptLogButton() : Promise.resolve(null),
+   showPromptHistory && appleSymbols() ? symbol("clock", 15, "medium") : Promise.resolve(null),
   ]);
   if (this.disposed) return;
+  let promptHistoryBtn: HTMLButtonElement | null = null;
+  if (showPromptHistory) {
+   promptHistoryBtn = el("button", "icon-button prompt-log-button agent-prompt-history-button");
+   promptHistoryBtn.type = "button";
+   promptHistoryBtn.hidden = true;
+   tooltip(promptHistoryBtn, "Prompt history");
+   promptHistoryBtn.setAttribute("aria-label", "Prompt history");
+   promptHistoryBtn.setAttribute("aria-haspopup", "dialog");
+   promptHistoryBtn.setAttribute("aria-expanded", "false");
+   promptHistoryBtn.addEventListener("click", (event) => this.openAgentPromptHistory(promptHistoryBtn!, event.detail === 0));
+   if (clockEl) promptHistoryBtn.append(clockEl);
+   else {
+    const mask = el("span", "prompt-log-glyph");
+    mask.style.setProperty("--prompt-log-icon", `url("${clockIcon}")`);
+    promptHistoryBtn.append(mask);
+   }
+   this.agentPromptHistoryButton = promptHistoryBtn;
+  }
   this.attach.append(attachIcon);
   const bar = this.toolbar = el("header", "interaction-toolbar");
   // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
@@ -1507,8 +1536,8 @@ class Detail {
   const more = iconButton(this.plainTerminal ? "Terminal actions" : "Agent actions", () => this.showPaneMenu());
   more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
   this.more = more; void this.showMuted(false);
-  // Prompt history's clock sits before •••, on an agent's toolbar (it hides itself in a share).
-  capsule.append(find, refresh, ...(promptLogEl ? [promptLogEl] : []), more);
+  // Per-agent prompt history clock sits before ••• on an agent's toolbar (hidden in guest shares / plain terminals).
+  capsule.append(find, refresh, ...(promptHistoryBtn ? [promptHistoryBtn] : []), more);
   this.findBar.setAttribute("data-glass-lens", "");
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
@@ -1572,6 +1601,7 @@ class Detail {
   if (scope === this.ownerScope) return;
   this.ownerScope = scope;
   this.scopeGeneration++;
+  this.syncAgentPromptHistoryButton();
   this.lastSentTerminalSize = null;
   if (!this.resizeRefused) return;
   this.resizeRefused = false;
@@ -1798,18 +1828,137 @@ class Detail {
    this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }
+ private syncAgentPromptHistoryButton() {
+  if (!this.agentPromptHistoryButton) return;
+  const show = this.chatAvailable && opensOwnerDetails(!!this.view?.guest, this.ownerScope);
+  this.agentPromptHistoryButton.hidden = !show;
+  if (!show) {
+   this.agentPromptHistoryDialog?.close();
+   this.agentPromptHistoryDialog = null;
+  }
+ }
+ /** Opens this agent's own prompt history popover/sheet (newest-first user prompts in this
+  *  conversation), separate from the Agents list's cross-agent prompt history. */
+ private openAgentPromptHistory(anchor: HTMLElement, keyboard = false) {
+  this.agentPromptHistoryDialog?.close();
+  if (this.disposed || !this.chatAvailable || !opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
+  const popover = !matchMedia("(max-width: 700px)").matches;
+  const d = el("dialog", popover ? "prompt-log prompt-log-popover agent-prompt-history" : "subagent-sheet prompt-log prompt-log-sheet agent-prompt-history");
+  d.dataset.scope = "agent";
+  d.setAttribute("aria-label", "Prompt history");
+  d.autofocus = !popover;
+  this.agentPromptHistoryDialog = d;
+  this.paintAgentPromptHistory();
+  showAnchoredDialog(d, anchor, popover, () => {
+   if (this.agentPromptHistoryDialog === d) this.agentPromptHistoryDialog = null;
+  }, { focusFirst: keyboard });
+  if (popover) {
+   const a = anchor.getBoundingClientRect(), gap = tokenPx("--space-stack-medium", 8);
+   d.style.maxHeight = `${Math.max(200, innerHeight - a.bottom - 3 * gap)}px`;
+   placeFloating(d, a, "bottom", "end", gap);
+  }
+ }
+ /** Repaints the open per-agent prompt history popover in place, keeping scroll and focus. */
+ private paintAgentPromptHistory() {
+  const d = this.agentPromptHistoryDialog;
+  if (!d) return;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset.promptHistoryFocus;
+  const header = el("header");
+  const agentName = this.view?.name?.trim();
+  header.append(el("strong", "", agentName ? `Prompt history · ${agentName}` : "Prompt history"));
+  const actions = el("span", "prompt-log-header-actions");
+  if (d.classList.contains("prompt-log-sheet")) {
+   const done = button("Done", () => d.close());
+   done.className = "prompt-log-done";
+   actions.append(done);
+  }
+  header.append(actions);
+  const body = d.querySelector<HTMLElement>(".prompt-log-body") ?? el("div", "prompt-log-body");
+  const scroll = body.scrollTop;
+  const items = buildAgentPromptHistory(this.entries);
+  const now = Date.now();
+  const nodes: HTMLElement[] = [];
+  if (items.length) {
+   const section = el("section", "prompt-log-section");
+   const head = el("div", "prompt-log-section-head");
+   head.append(el("span", "prompt-log-section-title", "This agent"), el("span", "prompt-log-section-count", String(items.length)));
+   section.append(head);
+   for (const item of items) {
+    const row = el("div", "prompt-log-row");
+    const openBtn = button("", () => {
+     d.close();
+     void this.jumpToPromptFromHistory(item.id);
+    });
+    openBtn.className = "prompt-log-open";
+    openBtn.dataset.promptId = item.id;
+    openBtn.dataset.promptHistoryFocus = `prompt:${item.id}`;
+    const lines = el("div", "prompt-log-lines");
+    const first = el("div", "prompt-log-line");
+    first.append(el("span", "prompt-log-prompt", item.text));
+    const age = agentPromptAge(item, now);
+    if (age) first.append(el("span", "prompt-log-age", age));
+    lines.append(first);
+    const sub = agentPromptSubtitle(item);
+    if (sub) lines.append(el("div", "prompt-log-subtitle", sub));
+    openBtn.append(lines);
+    row.append(openBtn);
+    section.append(row);
+   }
+   nodes.push(section);
+  } else {
+   nodes.push(el("p", "prompt-log-empty", this.chatReading !== null && !this.chat ? "Loading…" : "No prompts in this conversation"));
+  }
+  if (this.paging) {
+   const olderBtn = button(this.agentPromptHistoryLoading ? "Loading earlier prompts…" : "Load earlier prompts", () => {
+    if (this.agentPromptHistoryLoading) return;
+    this.agentPromptHistoryLoading = true;
+    this.paintAgentPromptHistory();
+    void this.loadEarlier(this.generation).finally(() => {
+     this.agentPromptHistoryLoading = false;
+     this.paintAgentPromptHistory();
+    });
+   });
+   olderBtn.className = "prompt-log-older";
+   olderBtn.disabled = this.agentPromptHistoryLoading;
+   olderBtn.dataset.promptHistoryFocus = "older";
+   nodes.push(olderBtn);
+  }
+  body.replaceChildren(...nodes);
+  d.replaceChildren(header, body);
+  body.scrollTop = scroll;
+  if (focused) d.querySelector<HTMLElement>(`[data-prompt-history-focus="${CSS.escape(focused)}"]`)?.focus();
+ }
+ /** Jumps straight to a prompt clicked inside this agent's prompt history popover. */
+ private async jumpToPromptFromHistory(id: string) {
+  if (this.disposed || !this.chatAvailable) return;
+  this.promptSeek.cancel();
+  this.stopChatGlide();
+  if (this.mode !== "chat") await this.chooseMode("chat");
+  if (this.disposed) return;
+  this.topics?.showInbox();
+  if (this.findOpen) this.toggleFind(false);
+  this.jumpToPrompt(id);
+ }
  chatAtBottom() { return this.chatScroll.scrollHeight - this.chatScroll.scrollTop - this.chatScroll.clientHeight <= 8; }
  updateChatJump() {
-  // An up glide leaves the tail: only a glide to the tail counts as being there.
+  // An up jump leaves the tail: only a glide to the tail counts as being there.
   const away = !!this.chat && !(this.chatGlide && this.chatFollowing) && !this.chatAtBottom();
   this.chatSurface.classList.toggle("away-from-tail", away);
   setPillVisible(this.chatJump, away && !this.findOpen);
-  const first = this.mineNodes(1)[0];
-  const above = !!first && this.chatTop(first) < this.chatVisibleTop() - 1;
-  setPillVisible(this.chatJumpMine, !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine && (above || this.hasEarlier() || this.mineBusy));
+  const drawnMine = this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) }));
+  const hasPrev = nextPreviousMine(this.allMineIds(), drawnMine, this.chatVisibleTop(), this.lastJumpedMineId) !== null;
+  setPillVisible(this.chatJumpMine, !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine && (hasPrev || this.paging || this.mineBusy));
   this.chatJumpMine.disabled = this.mineBusy;
   this.chatJumpMine.classList.toggle("busy", this.mineBusy);
   this.chatJumpMine.setAttribute("aria-busy", String(this.mineBusy));
+ }
+ /** Every loaded owner prompt ID in transcript order (drawn or unrendered above the window). */
+ private allMineIds(): string[] {
+  const ids: string[] = [];
+  for (const entry of this.entries) {
+   if (isMine(entry, this.ownerOriginMarked)) ids.push(entry.id);
+  }
+  return ids;
  }
  /** The owner's own prompts on screen, in transcript order (the first `limit` of them). */
  private mineNodes(limit = Infinity): HTMLElement[] {
@@ -1834,27 +1983,36 @@ class Detail {
  private chatRow(id: string) {
   return this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
  }
- /** The up arrow's tap: glide to the owner's prompt closest above the view, loading older pages
-  *  (as Earlier messages does) until one is found or the retained history ends. Opening or
-  *  closing Find while a page loads cancels it, so a landing page never pulls the chat away
-  *  from the search. */
+ /** The up arrow's tap: jumps immediately to the owner's previous prompt above the view. If the
+  *  target prompt is already loaded above the drawn window, widens the window straight to it in
+  *  one step (never 40-row incremental reveals); otherwise fetches older server pages without
+  *  wasting intermediate redraws until a prompt is found or history ends. */
  async jumpToPreviousMine() {
   if (this.mineBusy) return;
   const generation = this.generation, find = this.findGeneration;
   const stale = () => this.disposed || generation !== this.generation || find !== this.findGeneration || this.findOpen || this.mode !== "chat";
+  let deferredDraw = false;
   try {
    for (;;) {
     if (stale()) return;
-    const target = previousMine(this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) })), this.chatVisibleTop());
-    if (target !== null) {
-     this.glideChatToRow(target, () => this.pulseFoundRow(target));
+    const drawnMine = this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) }));
+    const next = nextPreviousMine(this.allMineIds(), drawnMine, this.chatVisibleTop(), this.lastJumpedMineId);
+    if (next !== null) {
+     deferredDraw = false;
+     this.lastJumpedMineId = next.id;
+     this.jumpToPrompt(next.id);
      return;
     }
-    if (!this.hasEarlier()) return;
+    if (!this.paging) return;
     this.mineBusy = true; this.updateChatJump();
-    if (!(await this.showEarlier(generation))) return;
+    const res = await this.loadEarlier(generation, { deferDraw: true });
+    if (res !== "loaded") return;
+    deferredDraw = true;
    }
-  } finally { this.mineBusy = false; this.updateChatJump(); }
+  } finally {
+   if (deferredDraw && !stale()) this.drawChat(false);
+   this.mineBusy = false; this.updateChatJump();
+  }
  }
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
  private readonly promptSeek = new PromptSeeker(PROMPT_PAGES);
@@ -1891,7 +2049,7 @@ class Detail {
    readLanded: () => this.chatLandedPoll,
    read: () => { void this.refreshChat(generation); },
    showTail: () => this.glideChatToLatest(),
-   show: id => this.glideToPrompt(id),
+   show: id => this.jumpToPrompt(id),
   }, prompt, pressed);
  }
  /** The offset the app last gave the chat (scrollChat), as the chat took it; null before any. */
@@ -1908,10 +2066,10 @@ class Detail {
   *  The offset the chat took (the browser clamps it to the content and rounds it) is recorded, so
   *  the scroll it fires is told from the reader's (readerScrolled), and the reader's place is
   *  noted where it now stands. `to`: the offset, or a write that moves it. */
- private scrollChat(to: number | (() => void)) {
+ private scrollChat(to: number | (() => void), pinRow?: HTMLElement) {
   if (typeof to === "number") this.chatScroll.scrollTop = to; else to();
   this.chatAuthored = this.chatScroll.scrollTop;
-  this.noteChatPlace();
+  this.noteChatPlace(pinRow);
  }
  /** Notes the reader's place: the first row reaching into the view that keeps it, else the last
   *  one above it, and the stable rows under it. Its renderer tells which rows keep it (drawChat's
@@ -1920,19 +2078,26 @@ class Detail {
   *  rows stack top to bottom, so the one
   *  reaching into the view is found by halving: a handful of layout reads, however many rows are
   *  drawn. The browser's own scroll anchoring is off on the chat (interaction.css): the app keeps
-  *  the place itself (keepChatPlace). */
- private noteChatPlace() {
+  *  the place itself (keepChatPlace). When `pinRow` is supplied (a direct prompt jump), anchors
+  *  directly to that row so async reflows above never displace it. */
+ private noteChatPlace(pinRow?: HTMLElement) {
   if (this.mode !== "chat") return;
   // The transcript holds only the page's own elements (placeRows), all HTML.
   const rows = this.transcript.children as HTMLCollectionOf<HTMLElement>, viewTop = this.chatScroll.getBoundingClientRect().top;
-  let low = 0, high = rows.length;
-  while (low < high) {
-   const mid = (low + high) >> 1;
-   if (rows[mid]!.getBoundingClientRect().bottom > viewTop) high = mid; else low = mid + 1;
+  let at = -1, low = 0;
+  if (pinRow && pinRow.parentElement === this.transcript && pinRow.dataset.anchor) {
+   for (let i = 0; i < rows.length; i++) if (rows[i] === pinRow) { at = i; low = i; break; }
   }
-  let at = low;
-  while (at < rows.length && !rows[at]!.dataset.anchor) at++;
-  if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
+  if (at < 0) {
+   let high = rows.length;
+   while (low < high) {
+    const mid = (low + high) >> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom > viewTop) high = mid; else low = mid + 1;
+   }
+   at = low;
+   while (at < rows.length && !rows[at]!.dataset.anchor) at++;
+   if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
+  }
   if (at < 0) { this.chatPlace = null; return; }
   // A work group in the view or under its top is also found, once a merge rekeyed it, by the run
   // holding its key (workGroupHolding, groupMoved): `work` on the place's first row.
@@ -2039,46 +2204,45 @@ class Detail {
   if (!node) return;
   node.classList.remove("found"); void node.offsetWidth; node.classList.add("found");
  }
- /** Draws the window down to row `id` when it is above it, glides it to the top of the view with
-  *  the up arrow's margin, and outlines it for a moment (.found) once the glide lands. */
- private glideToPrompt(id: string) {
+ /** Widens the render window straight to row `id` in one step when it sits above the drawn
+  *  window, jumps immediately to it (no slow smooth-scroll glide), pins the anchor on it, and
+  *  outlines it for a moment (.found). */
+ private jumpToPrompt(id: string) {
   const rows = this.chatRows(), index = rows.findIndex(row => row.id === id);
-  if (index >= 0 && index < drawnStart(rows, this.drawFrom)) { this.chatFollowing = false; this.drawFrom = windowStarting(rows, index); this.drawChat(false); }
+  if (index >= 0 && index < drawnStart(rows, this.drawFrom)) {
+   this.chatFollowing = false;
+   this.drawFrom = windowStarting(rows, index);
+   this.drawChat(false, true, { skipKeepPlace: true });
+  }
   if (!this.chatRow(id)) return;
-  this.glideChatToRow(id, () => this.pulseFoundRow(id));
+  this.jumpChatToRow(id, () => this.pulseFoundRow(id));
  }
- /** Glides the chat to row `id`'s top less the up arrow's margin, like the down arrow's glide
-  *  (Reduce Motion jumps): from more than two screens away it first snaps to one screen below
-  *  it. The row's place is read every frame (motion.ts glide): a glide to a row near the top of
-  *  the drawn window reaches the top on its way, where checkTop reveals the earlier rows and
-  *  moves scrollTop by their height to keep the reader's place; the glide moves with the row
-  *  rather than ending at the row's old offset, the top of the chat. */
- glideChatToRow(id: string, onLand?: () => void) {
-  const scroll = this.chatScroll, seconds = motionSeconds("glide");
-  if (!this.chatRow(id)) return;
-  this.stopChatGlide(); this.chatFollowing = false;
-  // A row a redraw dropped mid-glide keeps the place it last had.
-  let to = 0;
-  const target = () => {
-   const node = this.chatRow(id);
-   if (node) to = Math.max(0, Math.min(this.chatTop(node) - 12 - this.floatingHeaderHeight(), scroll.scrollHeight - scroll.clientHeight));
-   return to;
-  };
-  const land = () => { this.chatGlide = 0; this.chatFollowing = this.chatAtBottom(); this.updateChatJump(); onLand?.(); };
-  // Read before the Reduce Motion check: it short-circuits, and its jump needs the row's place.
-  target();
-  if (!seconds || Math.abs(to - scroll.scrollTop) <= 0.5) { this.scrollChat(to); land(); return; }
-  if (scroll.scrollTop - to > 2 * scroll.clientHeight) this.scrollChat(to + scroll.clientHeight);
-  const at = glide(scroll.scrollTop, target), start = performance.now();
-  const step = (now: number) => {
-   if (this.findOpen || this.mode !== "chat") { this.stopChatGlide(); return; }
-   const progress = Math.min(1, (now - start) / (seconds * 1000));
-   this.scrollChat(at(progress));
-   if (progress < 1) this.chatGlide = requestAnimationFrame(step);
-   else land();
-  };
-  this.chatGlide = requestAnimationFrame(step);
+ /** Jumps the chat instantaneously (`behavior: "auto"` via direct scrollTop) to row `id`'s top
+  *  less the 12 px margin and floating header height, suppressing competing `followReader` /
+  *  `checkTop` / `keepChatPlace` effects while the jump settles. */
+ jumpChatToRow(id: string, onLand?: () => void) {
+  const scroll = this.chatScroll;
+  const node = this.chatRow(id);
+  if (!node) return;
+  this.stopChatGlide();
+  this.chatFollowing = false;
+  const maxScroll = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+  const to = Math.max(0, Math.min(this.chatTop(node) - 12 - this.floatingHeaderHeight(), maxScroll));
+  const settleSeq = ++this.jumpSettleSeq;
+  this.jumpingToRow = true;
+  this.jumpSettling = true;
+  this.topReached = to <= TOP_SLOP;
+  try {
+   this.scrollChat(to, node);
+   this.chatFollowing = false;
+  } finally {
+   this.jumpingToRow = false;
+  }
+  requestAnimationFrame(() => {
+   if (this.jumpSettleSeq === settleSeq) this.jumpSettling = false;
+  });
   this.updateChatJump();
+  onLand?.();
  }
  followChat() {
   if (this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") {
@@ -2094,7 +2258,7 @@ class Detail {
  glideChatToLatest(motion?: { seconds: number; curve: (x: number) => number }) {
   const scroll = this.chatScroll, seconds = motion ? motion.seconds : motionSeconds("glide"), curve = motion?.curve ?? easeOut;
   const bottom = () => scroll.scrollHeight - scroll.clientHeight;
-  this.stopChatGlide(); this.chatFollowing = true;
+  this.stopChatGlide(); this.chatFollowing = true; this.lastJumpedMineId = null; this.jumpSettling = false;
   if (!seconds || Math.abs(bottom() - scroll.scrollTop) <= 0.5) { this.followChat(); return; }
   if (bottom() - scroll.scrollTop > 2 * scroll.clientHeight) this.scrollChat(bottom() - scroll.clientHeight);
   const from = scroll.scrollTop, start = performance.now();
@@ -2130,6 +2294,7 @@ class Detail {
  }
  dismissChatSheets() {
   this.subagentSheet?.close(); this.ciSheet?.dialog.close(); this.questionSheet?.close(); this.noteSheet?.close(); this.selectionSheet?.close();
+  this.agentPromptHistoryDialog?.close(); this.agentPromptHistoryDialog = null;
   this.guestShareSheet?.close(); this.guestShareSheet = null;
   this.messageMenu = null;
  }
@@ -2945,7 +3110,19 @@ async switchMode(choice: PageChoice) {
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
   // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, the reader's place
   // kept, a glide, the tail followed) never does. Either way the reader's place is noted first.
-  this.chatScroll.onscroll = () => { this.noteChatPlace(); if (this.readerScrolled()) this.promptSeek.readerMoved(); if (!this.chatGlide) this.followReader(); this.updateChatJump(); this.checkTop(); };
+  this.chatScroll.onscroll = () => {
+   if (this.jumpingToRow) return;
+   const moved = this.readerScrolled();
+   if (moved) {
+    this.jumpSettling = false;
+    this.lastJumpedMineId = null;
+    this.promptSeek.readerMoved();
+   }
+   if (!this.jumpSettling) this.noteChatPlace();
+   if (!this.chatGlide && !this.jumpSettling) this.followReader();
+   this.updateChatJump();
+   if (!this.jumpSettling) this.checkTop();
+  };
   // The reader's own wheel or press ends a glide still running, rather than fighting it. A
   // vertical wheel up at the top asks for earlier messages again (a page that left the top in view
   // reveals only).
@@ -2962,8 +3139,8 @@ async switchMode(choice: PageChoice) {
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
    if (e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX ?? 0)) return;
-   if (this.chatCanScroll(e.deltaY < 0)) this.promptSeek.readerMoved();
-   if (e.deltaY < 0) this.checkTop(true);
+   if (this.chatCanScroll(e.deltaY < 0)) { this.jumpSettling = false; this.lastJumpedMineId = null; this.promptSeek.readerMoved(); }
+   if (e.deltaY < 0) { this.jumpSettling = false; this.lastJumpedMineId = null; this.checkTop(true); }
   };
   this.chatScroll.addEventListener("touchstart", (e: TouchEvent) => { const t = e.touches[0]; this.chatTouch = t ? { x: t.clientX, y: t.clientY } : null; }, { passive: true });
   this.chatScroll.addEventListener("touchmove", (e: TouchEvent) => {
@@ -3028,6 +3205,7 @@ async switchMode(choice: PageChoice) {
   this.chatUnknown = chat === null;
   const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
   this.chatAvailable = chatAvailable;
+  this.syncAgentPromptHistoryButton();
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
@@ -3114,6 +3292,7 @@ async switchMode(choice: PageChoice) {
     if (this.legacyRetrying?.askID !== kept) this.legacyRetrying = null;
     for (const drafts of [this.localAnswers, this.formStates, this.localFormAnswers, this.localDismissed]) for (const id of drafts.keys()) if (id !== kept) drafts.delete(id);
     this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear();
+    this.lastJumpedMineId = null; this.jumpSettling = false;
     // The page restores paging, and a failed older page's Retry with it: a reader still in the
     // top's region sees it whole (#890), at a place noted in the history it was read in.
     if (this.setPaging(page.before, false)) this.showEarlierWhole();
@@ -3290,7 +3469,7 @@ async switchMode(choice: PageChoice) {
   *  #239): rows that do not fill the view never scroll, and a touch has no wheel. `force`: the
   *  reader asked again (a wheel up at the top). */
  checkTop(force = false) {
-  if (this.disposed || this.mode !== "chat" || !this.chat) return;
+  if (this.disposed || this.mode !== "chat" || !this.chat || this.jumpSettling) return;
   const s = this.chatScroll;
   const at = { scrollTop: s.scrollTop, scrollHeight: s.scrollHeight, clientHeight: s.clientHeight, following: this.chatFollowing, finding: this.findOpen };
   const reached = topAction({ ...at, drawnStart: 0, olderPage: true, load: "idle", fetches: true }) === "fetch";
@@ -3333,16 +3512,16 @@ async switchMode(choice: PageChoice) {
   *  A page that lands after the chat started its history over (historyEpoch) belongs to history
   *  it no longer holds, and is dropped (#241). Asked again for the same generation while that
   *  page is read, it answers with that read: a second Open waits for the page the first asked for. */
- loadEarlier(generation: number): Promise<OlderPage> {
+ loadEarlier(generation: number, options?: { deferDraw?: boolean }): Promise<OlderPage> {
   if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
   if (!this.chat) return Promise.resolve("none");
   if (!this.paging) return Promise.resolve(this.noPage);
-  const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
+  const held = { generation, read: this.readEarlier(generation, this.chat.session_id, !!options?.deferDraw) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
   return held.read;
  }
- private async readEarlier(generation: number, session: string): Promise<OlderPage> {
+ private async readEarlier(generation: number, session: string, deferDraw = false): Promise<OlderPage> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
   this.olderLoad = "loading"; if (this.renderEarlier()) this.showEarlierWhole();
@@ -3359,10 +3538,12 @@ async switchMode(choice: PageChoice) {
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
-   this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
-   this.drawChat(false);
-   // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
-   requestAnimationFrame(() => this.checkTop());
+   if (!deferDraw) {
+    this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
+    this.drawChat(false);
+    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
+    requestAnimationFrame(() => this.checkTop());
+   }
    return "loaded";
   } catch (error) {
    if (epoch !== this.chatEpoch) return "superseded";
@@ -3542,7 +3723,7 @@ async switchMode(choice: PageChoice) {
  }
  /** Draws the chat's window. `notify`: tell prompt history when the draw adds a reply row
   *  (refreshChat tells it once the read has landed instead). */
- drawChat(follow = true, notify = true) {
+ drawChat(follow = true, notify = true, options?: { skipKeepPlace?: boolean }) {
   // Disclosures by their row and place in it, so a row leaving the window and coming back keeps
   // every one's state, whether or not its renderer named it. Build the [data-id] lookup map once
   // so the row loop resolves existing nodes in O(1) instead of scanning the DOM per row.
@@ -3684,11 +3865,12 @@ async switchMode(choice: PageChoice) {
   // Rows above the reader's place that this draw grew or shrank (an earlier reply streamed, a
   // window revealed or paged above) leave it where it was (keepChatPlace).
   this.watchChatRows();
-  this.keepChatPlace();
+  if (!options?.skipKeepPlace) this.keepChatPlace();
   if (follow) this.followChat();
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }
-  this.noteChatPlace();
+  if (!options?.skipKeepPlace) this.noteChatPlace();
   this.refreshQuestion?.();
+  if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
  }
  /** What a question card shows depends on, in the Inbox and in the question sheet alike; each
   *  adds what its own card shows around it. Redraw a card only when one of these changes. */
