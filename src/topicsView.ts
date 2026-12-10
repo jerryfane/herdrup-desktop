@@ -1108,6 +1108,7 @@ class TopicChat {
  private active = false;
  private readFailed = false;
  private coldCiBudget = new ColdCiPollBudget();
+ private coldCiDeadlineTimer: number | undefined;
  private liveNotice = "";
  private disposed = false;
  private timer: number | undefined;
@@ -1216,13 +1217,21 @@ class TopicChat {
   if (active === this.active || this.disposed) return;
   this.active = active;
   clearTimeout(this.timer);
+  this.clearColdCiDeadlineTimer();
   this.host.composer(active ? this.composer : null);
-  if (active) void this.load(false);
+  if (active) {
+   if (this.page) {
+    this.host.renderCiChecks?.(this.page.ci_checks ?? [], this.messages, this.topic.topic_id, this.checkingCiIds());
+    this.syncColdCiDeadlineTimer();
+   }
+   void this.load(false);
+  }
  }
 
  dispose() {
   if (this.active) this.host.composer(null);
   this.disposed = true; this.active = false; clearTimeout(this.timer);
+  this.clearColdCiDeadlineTimer();
   this.resize.disconnect(); this.column.dispose();
  }
 
@@ -1282,6 +1291,30 @@ class TopicChat {
   return this.coldCiBudget.checkingIds(this.coldCiIds());
  }
 
+ private clearColdCiDeadlineTimer() {
+  if (this.coldCiDeadlineTimer !== undefined) {
+   clearTimeout(this.coldCiDeadlineTimer);
+   this.coldCiDeadlineTimer = undefined;
+  }
+ }
+
+ /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline so mounted
+  *  CI cards and open sheets settle to "Status unknown" at the 8 s cutoff even while a topic read
+  *  is held in flight, without triggering any transcript RPC. */
+ private syncColdCiDeadlineTimer() {
+  this.clearColdCiDeadlineTimer();
+  if (this.disposed || !this.active || this.host.guest || this.readFailed || this.host.paused?.()) return;
+  const delay = this.coldCiBudget.nextDeadlineMs(this.coldCiIds());
+  if (delay === null) return;
+  this.coldCiDeadlineTimer = window.setTimeout(() => {
+   this.coldCiDeadlineTimer = undefined;
+   if (this.disposed || !this.active) return;
+   const checks = this.page?.ci_checks ?? [];
+   this.host.renderCiChecks?.(checks, this.messages, this.topic.topic_id, this.checkingCiIds());
+   this.syncColdCiDeadlineTimer();
+  }, delay);
+ }
+
  private async load(older: boolean, pollFollowUp = false) {
   if (this.disposed || !this.active || (older && !this.paging)) return;
   if (this.transcriptUnsupported || this.host.topicTranscriptUnsupported?.()) {
@@ -1324,7 +1357,10 @@ class TopicChat {
     measure();
     if (live.reset) {
      this.setPaging(live.page.before, false);
-     if (this.page && this.page.session_id !== live.page.session_id) this.coldCiBudget.reset();
+     if (this.page && this.page.session_id !== live.page.session_id) {
+      this.coldCiBudget.reset();
+      this.clearColdCiDeadlineTimer();
+     }
     }
     this.entries = live.entries; this.page = live.page;
     this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
@@ -1376,7 +1412,7 @@ class TopicChat {
       || !!this.page.ci_checks?.some(c => !ciCheckIsFinished(c))
       || !!this.page.subagents?.some(a => a.status === "running")
      );
-     const decision = selectChatPollDelay({
+     const delay = selectChatPollDelay({
       guest: this.host.guest,
       working: topicWorking(this.topic, this.page),
       sendPending: this.outgoing.length > 0,
@@ -1390,7 +1426,7 @@ class TopicChat {
      this.timer = window.setTimeout(() => {
       this.timer = undefined;
       void this.load(false, true);
-     }, decision.delayMs);
+     }, delay);
     }
    }
   }
@@ -1430,6 +1466,7 @@ class TopicChat {
   const ciChecks = page?.ci_checks ?? [];
   const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, this.checkingCiIds()) ?? null;
   if (ciCard) nodes.push(ciCard);
+  this.syncColdCiDeadlineTimer();
   const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.

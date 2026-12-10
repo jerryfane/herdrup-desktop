@@ -55,36 +55,22 @@ export function isDocumentHidden(): boolean {
  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-export type ChatPollReason =
- | "hidden"
- | "failed"
- | "send_follow"
- | "working"
- | "cold_ci"
- | "active_watch"
- | "idle";
-
-export interface ChatPollDecision {
- delayMs: number;
- reason: ChatPollReason;
-}
-
-/** Selects the next transcript poll delay along with the explicit reason it was chosen. */
-export function selectChatPollDelay(s: ChatPollState): ChatPollDecision {
+/** Selects the next transcript poll delay in milliseconds. */
+export function selectChatPollDelay(s: ChatPollState): number {
  const followingSend = s.sendPending && s.now < s.followUntil;
  if (s.guest) {
-  if (s.hidden) return { delayMs: CHAT_POLL_IDLE_MS, reason: "hidden" };
-  if (followingSend) return { delayMs: CHAT_POLL_FAST_MS, reason: "send_follow" };
-  if (s.working) return { delayMs: CHAT_POLL_FAST_MS, reason: "working" };
-  return { delayMs: CHAT_POLL_IDLE_MS, reason: "idle" };
+  if (s.hidden) return CHAT_POLL_IDLE_MS;
+  if (followingSend) return CHAT_POLL_FAST_MS;
+  if (s.working) return CHAT_POLL_FAST_MS;
+  return CHAT_POLL_IDLE_MS;
  }
- if (s.hidden) return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "hidden" };
- if (s.failed && !followingSend) return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "failed" };
- if (followingSend) return { delayMs: CHAT_POLL_OWNER_MS, reason: "send_follow" };
- if (s.working) return { delayMs: CHAT_POLL_OWNER_MS, reason: "working" };
- if (s.coldCiWatch) return { delayMs: CHAT_POLL_CI_COLD_MS, reason: "cold_ci" };
- if (s.activeWatch) return { delayMs: CHAT_POLL_OWNER_ACTIVE_MS, reason: "active_watch" };
- return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "idle" };
+ if (s.hidden) return CHAT_POLL_OWNER_IDLE_MS;
+ if (s.failed && !followingSend) return CHAT_POLL_OWNER_IDLE_MS;
+ if (followingSend) return CHAT_POLL_OWNER_MS;
+ if (s.working) return CHAT_POLL_OWNER_MS;
+ if (s.coldCiWatch) return CHAT_POLL_CI_COLD_MS;
+ if (s.activeWatch) return CHAT_POLL_OWNER_ACTIVE_MS;
+ return CHAT_POLL_OWNER_IDLE_MS;
 }
 
 interface ColdCiEntry {
@@ -98,13 +84,9 @@ interface ColdCiEntry {
 export class ColdCiPollBudget {
  private entries = new Map<string, ColdCiEntry>();
  private readonly now: () => number;
- private readonly maxFollowUps: number;
- private readonly maxAgeMs: number;
 
- constructor(options?: { now?: () => number; maxFollowUps?: number; maxAgeMs?: number }) {
-  this.now = options?.now ?? Date.now;
-  this.maxFollowUps = options?.maxFollowUps ?? CHAT_POLL_CI_COLD_MAX_ATTEMPTS;
-  this.maxAgeMs = options?.maxAgeMs ?? CHAT_POLL_CI_COLD_MAX_AGE_MS;
+ constructor(now: () => number = () => Date.now()) {
+  this.now = now;
  }
 
  /** Reconciles tracked cold CI check IDs against a landed live transcript read.
@@ -113,12 +95,12 @@ export class ColdCiPollBudget {
   *  - Existing cold IDs advance `followUps` when `countFollowUp` is true (any scheduled poll read
   *    landed, whether `working`, `cold_ci`, `send_follow`, `active_watch`, `idle`, or `hidden`).
   *  - Already-exhausted IDs remain exhausted across same-session refreshes and cursor reloads. */
- observe(coldIds: readonly string[], options?: { countFollowUp?: boolean; now?: number }) {
+ observe(coldIds: readonly string[], options?: { countFollowUp?: boolean }) {
   if (!coldIds.length) {
    this.entries.clear();
    return;
   }
-  const now = options?.now ?? this.now();
+  const now = this.now();
   const countFollowUp = !!options?.countFollowUp;
   const active = new Set(coldIds);
   for (const id of this.entries.keys()) {
@@ -128,28 +110,55 @@ export class ColdCiPollBudget {
    const existing = this.entries.get(id);
    if (!existing) {
     this.entries.set(id, { firstSeenMs: now, followUps: 0 });
-   } else if (countFollowUp && existing.followUps < this.maxFollowUps) {
+   } else if (countFollowUp && existing.followUps < CHAT_POLL_CI_COLD_MAX_ATTEMPTS) {
     existing.followUps++;
    }
   }
  }
 
+ private isEntryChecking(entry: ColdCiEntry, now: number): boolean {
+  return entry.followUps < CHAT_POLL_CI_COLD_MAX_ATTEMPTS && (now - entry.firstSeenMs) < CHAT_POLL_CI_COLD_MAX_AGE_MS;
+ }
+
  /** Pure check: whether a cold check ID is still within its provisional "Checking…" window.
   *  Fails closed (`false`) for unobserved IDs, exhausted follow-ups, or expired wall-clock age. */
- isChecking(id: string, now = this.now()): boolean {
+ isChecking(id: string): boolean {
   const entry = this.entries.get(id);
   if (!entry) return false;
-  return entry.followUps < this.maxFollowUps && (now - entry.firstSeenMs) < this.maxAgeMs;
+  return this.isEntryChecking(entry, this.now());
  }
 
  /** Pure check: whether any currently cold check still warrants cold-CI fast polling. */
- needsFastPoll(coldIds: readonly string[], now = this.now()): boolean {
-  return coldIds.some(id => this.isChecking(id, now));
+ needsFastPoll(coldIds: readonly string[]): boolean {
+  const now = this.now();
+  return coldIds.some(id => {
+   const entry = this.entries.get(id);
+   return !!entry && this.isEntryChecking(entry, now);
+  });
  }
 
  /** Returns the subset of `coldIds` that are still provisionally checking. */
- checkingIds(coldIds: readonly string[], now = this.now()): string[] {
-  return coldIds.filter(id => this.isChecking(id, now));
+ checkingIds(coldIds: readonly string[]): string[] {
+  const now = this.now();
+  return coldIds.filter(id => {
+   const entry = this.entries.get(id);
+   return !!entry && this.isEntryChecking(entry, now);
+  });
+ }
+
+ /** Remaining milliseconds until the earliest active provisional check expires, or `null` if no
+  *  provisional check is active. */
+ nextDeadlineMs(coldIds: readonly string[]): number | null {
+  const now = this.now();
+  let earliestExpiry: number | null = null;
+  for (const id of coldIds) {
+   const entry = this.entries.get(id);
+   if (!entry || !this.isEntryChecking(entry, now)) continue;
+   const expiry = entry.firstSeenMs + CHAT_POLL_CI_COLD_MAX_AGE_MS;
+   if (earliestExpiry === null || expiry < earliestExpiry) earliestExpiry = expiry;
+  }
+  if (earliestExpiry === null) return null;
+  return Math.max(0, earliestExpiry - now);
  }
 
  reset() {
