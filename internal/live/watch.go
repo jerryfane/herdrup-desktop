@@ -5,6 +5,8 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,14 +39,17 @@ var DefaultTiming = Timing{
 type Update struct {
 	// Agents is the latest agent.list with every live change since applied.
 	Agents []herdrapi.AgentInfo
-	Pong   herdrapi.ResponseResultPong
+	// BackgroundWork maps pane_id to total running background work when the
+	// server advertises capabilities.agent_background_work. Nil otherwise.
+	BackgroundWork map[string]int
+	Pong           herdrapi.ResponseResultPong
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
 	Live      bool // true when events_v2 drives updates, false when polling
-	Listed        time.Time
+	Listed    time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
 	// disappearing from a filtered list or an unavailable federation peer.
 	ExitedPaneID   string
@@ -67,16 +72,19 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	}
 	transcriptAgy := c.CachedTranscriptAgy()
 	gramReply := c.CachedGramReply()
+	agentBgWork := c.CachedAgentBackgroundWork()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
 
 	type listed struct {
-		res   herdrapi.ResponseResultAgentList
-		err   error
-		mark  uint64
-		start time.Time
+		res    herdrapi.ResponseResultAgentList
+		bgWork map[string]int
+		err    error
+		mark   uint64
+		start  time.Time
 	}
 	var (
 		agents   []herdrapi.AgentInfo
+		bgWork   map[string]int
 		changes  ledger
 		unlisted = unlistedReloads{}
 		loading  bool
@@ -87,8 +95,13 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		loading = true
 		mark, start := changes.mark(), time.Now()
 		go func() {
+			if agentBgWork {
+				res, bg, err := c.AgentListWithBackgroundWork(ctx, herdrapi.AgentListParams{})
+				results <- listed{res, bg, err, mark, start}
+				return
+			}
 			res, err := c.AgentList(ctx, herdrapi.AgentListParams{})
-			results <- listed{res, err, mark, start}
+			results <- listed{res, nil, err, mark, start}
 		}()
 	}
 	reload := func() {
@@ -114,8 +127,13 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			return nil
 		}
 		agents = replayed
+		if agentBgWork {
+			bgWork = changes.replayBackgroundWork(r.bgWork, agents, r.mark)
+		} else {
+			bgWork = nil
+		}
 		unlisted.published(r.start)
-		update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: time.Now()})
+		update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: time.Now()})
 		if queued {
 			queued = false
 			load()
@@ -130,7 +148,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	stream := make(chan streamMsg)
 	streamErr := make(chan error, 1)
 	if live {
-		go func() { streamErr <- follow(ctx, c, t, stream) }()
+		go func() { streamErr <- follow(ctx, c, t, agentBgWork, stream) }()
 	}
 	interval := t.Poll
 	if live {
@@ -154,11 +172,22 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			reload()
 		case m := <-stream:
 			if m.exitedPaneID != "" {
-				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, ExitedPaneID: m.exitedPaneID})
+				update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, ExitedPaneID: m.exitedPaneID})
 			}
 			if m.change == nil {
 				if m.reload {
 					reload()
+				}
+				continue
+			}
+			if m.change.BackgroundWorkChanged {
+				if !agentBgWork {
+					continue
+				}
+				changes.record(*m.change, m.at)
+				if slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == m.change.PaneID }) {
+					bgWork = setBackgroundWork(bgWork, m.change.PaneID, m.change.BackgroundWorkTotal)
+					update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, Live: live, Listed: m.at})
 				}
 				continue
 			}
@@ -179,7 +208,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 					}
 				}
 				agents = patched
-				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, FinishedPaneID: finished})
+				update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, FinishedPaneID: finished})
 			case ReloadUnlisted:
 				if unlisted.request(m.change.PaneID, m.at) {
 					reload()
@@ -203,7 +232,7 @@ type streamMsg struct {
 // event, a lag notice and a reopened stream, since events may have been
 // missed while it was down. The watcher lists itself, so Subscribe's own
 // re-lists are off.
-func follow(ctx context.Context, c *engine.Client, t Timing, out chan<- streamMsg) error {
+func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork bool, out chan<- streamMsg) error {
 	send := func(m streamMsg) {
 		m.at = time.Now()
 		select {
@@ -211,8 +240,12 @@ func follow(ctx context.Context, c *engine.Client, t Timing, out chan<- streamMs
 		case <-ctx.Done():
 		}
 	}
+	opts := engine.SubscribeOptions{Silence: t.Silence, Backoff: t.Reconnect, NoList: true}
+	if agentBgWork {
+		opts.Subscriptions = engine.BoardSubscriptionsWithBackgroundWork()
+	}
 	first := true
-	return c.Subscribe(ctx, engine.SubscribeOptions{Silence: t.Silence, Backoff: t.Reconnect, NoList: true}, func(e engine.Event) {
+	return c.Subscribe(ctx, opts, func(e engine.Event) {
 		switch e.Kind {
 		case engine.EventStarted:
 			if !first {

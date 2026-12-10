@@ -122,6 +122,10 @@ type Row struct {
 	// Activity is the terminal title without its prompt and spinner, ""
 	// when there is none (herdrup activityText): the needs-you pill's detail.
 	Activity string `json:"activity,omitempty"`
+	// BackgroundWork is the total count of running background work
+	// (subagents, reviews, CI checks) when the server advertises
+	// agent_background_work; 0/omitted when none or unsupported.
+	BackgroundWork int `json:"backgroundWork,omitempty"`
 }
 
 // Section is one group of rows.
@@ -162,6 +166,9 @@ type View struct {
 	// Query keeps the agents it matches (Matches); every folder counts as
 	// open and empty folders are left out (herdrup rosterLayout).
 	Query string
+	// BackgroundWork maps pane id to running background work count when the
+	// server advertises agent_background_work. Nil when unsupported or none.
+	BackgroundWork map[string]int
 }
 
 // Matches is the sidebar search's test (herdrup visibleSections): the
@@ -228,6 +235,11 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 			b.NeedsYou++
 		}
 		r := rowOf(e.info, e.group)
+		if v.BackgroundWork != nil {
+			if n := v.BackgroundWork[e.info.PaneID]; n > 0 {
+				r.BackgroundWork = n
+			}
+		}
 		if !Matches(r.Match, v.Query) {
 			continue
 		}

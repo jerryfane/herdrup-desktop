@@ -419,12 +419,30 @@ function refreshRowSelection() {
   }
 }
 
+function backgroundMark(count: number, label: string, textClass: string): HTMLElement {
+  const m = el("span", `bg-mark ${textClass}`);
+  m.setAttribute("aria-label", label);
+  const spinner = el("span", "activity-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  const num = el("span", "", String(count));
+  num.setAttribute("aria-hidden", "true");
+  m.append(spinner, num);
+  return m;
+}
+
+function rowBackgroundMark(r: Row): HTMLElement | null {
+  const n = r.backgroundWork ?? 0;
+  if (n <= 0 || r.badge === "working") return null;
+  return backgroundMark(n, `${n} running in background`, "t-row-age");
+}
+
 function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existing?: HTMLElement): HTMLElement {
   const row = existing ?? el("div", "row");
   row.classList.toggle("waiting", r.badge === "waiting");
   row.classList.toggle("no-sep", !separator);
   row.classList.toggle("indented", !!r.folderID);
   const age = rowAge(r, Date.now());
+  const bg = rowBackgroundMark(r);
   if (existing) {
     const avatar = existing.querySelector<HTMLElement>(":scope > .avatar");
     if (avatar) {
@@ -447,7 +465,7 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
         c.append(symbolNow("chevron.right", 12, "semibold"));
         return c;
       })();
-      line1.replaceChildren(name, ...(starEl ? [starEl] : []), ...rowMarkers(r), spacer, ...(age ? [age] : []), chev);
+      line1.replaceChildren(name, ...(starEl ? [starEl] : []), ...rowMarkers(r), ...(bg ? [bg] : []), spacer, ...(age ? [age] : []), chev);
     }
     const preview = text?.querySelector<HTMLElement>(":scope > .preview");
     if (preview && preview.textContent !== r.preview) preview.textContent = r.preview;
@@ -482,7 +500,7 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
   chev.append(symbolNow("chevron.right", 12, "semibold"));
   line1.append(el("span", "name t-row-name", r.title));
   if (starEl) line1.append(starEl);
-  line1.append(...rowMarkers(r), el("span", "spacer"), ...(age ? [age] : []), chev);
+  line1.append(...rowMarkers(r), ...(bg ? [bg] : []), el("span", "spacer"), ...(age ? [age] : []), chev);
   agentMenu(row, r);
   text.append(line1, el("div", "preview t-row-preview", r.preview));
   const account = accountLine(r);
@@ -493,7 +511,7 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
 
 // A group's disclosure (Radix Collapsible trigger): a button that says whether the group shows
 // (aria-expanded) and names its rows (aria-controls, renderRows). Its chevron turns a quarter.
-async function disclosure(key: "idle" | "archived", title: string, count: number): Promise<HTMLElement> {
+async function disclosure(key: "idle" | "archived", title: string, count: number, backgroundCount = 0): Promise<HTMLElement> {
   const d = el("button", "disclosure");
   d.type = "button";
   d.id = `roster-disclosure-${key}`;
@@ -502,9 +520,13 @@ async function disclosure(key: "idle" | "archived", title: string, count: number
   const chev = el("span", "chev");
   chev.setAttribute("aria-hidden", "true");
   chev.append(await symbol("chevron.right", 12, "semibold"));
+  const bg = key === "idle" && backgroundCount > 0
+    ? backgroundMark(backgroundCount, `${backgroundCount} with background work`, "t-disclosure-count")
+    : null;
   d.append(
     el("span", "title t-disclosure-title", title),
     el("span", "spacer"),
+    ...(bg ? [bg] : []),
     el("span", "count t-disclosure-count", String(count)),
     chev,
   );
@@ -620,7 +642,7 @@ async function renderRows() {
             if (generation !== rowsGeneration) return;
             break;
           case "disclosure":
-            prepared.push({ kind: "node", node: await disclosure(e.key, e.title, e.count) });
+            prepared.push({ kind: "node", node: await disclosure(e.key, e.title, e.count, e.backgroundCount) });
             if (generation !== rowsGeneration) return;
             break;
           case "archived":

@@ -20,13 +20,17 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	}
 	var extra struct {
 		Capabilities struct {
-			TranscriptAgy bool `json:"transcript_agy"`
-			GramReply     bool `json:"gram_reply"`
+			TranscriptAgy       bool `json:"transcript_agy"`
+			GramReply           bool `json:"gram_reply"`
+			AgentBackgroundWork bool `json:"agent_background_work"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
 	c.mu.Lock()
-	c.probed, c.pong, c.transcriptAgy, c.gramReply = true, pong, extra.Capabilities.TranscriptAgy, extra.Capabilities.GramReply
+	c.probed, c.pong = true, pong
+	c.transcriptAgy = extra.Capabilities.TranscriptAgy
+	c.gramReply = extra.Capabilities.GramReply
+	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
 	c.mu.Unlock()
 	return pong, nil
 }
@@ -56,6 +60,39 @@ func (c *Client) UpdateStatus(ctx context.Context) (herdrapi.ResponseResultUpdat
 // AgentList is agent.list.
 func (c *Client) AgentList(ctx context.Context, p herdrapi.AgentListParams) (herdrapi.ResponseResultAgentList, error) {
 	return call[herdrapi.ResponseResultAgentList](ctx, c, "agent.list", p)
+}
+
+// AgentListWithBackgroundWork is agent.list plus each agent's running
+// background_work total (read from raw JSON until the pinned herdr schema
+// carries it). The returned map contains only panes with a non-zero total
+// (nil when none).
+func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.AgentListParams) (list herdrapi.ResponseResultAgentList, bgWork map[string]int, err error) {
+	v, raw, err := c.doRaw(ctx, "agent.list", p)
+	if err != nil {
+		return list, nil, err
+	}
+	list, ok := v.(herdrapi.ResponseResultAgentList)
+	if !ok {
+		return list, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
+	}
+	var extra struct {
+		Agents []struct {
+			PaneID         string                        `json:"pane_id"`
+			BackgroundWork *herdrapi.AgentBackgroundWork `json:"background_work"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &extra); err != nil {
+		return list, nil, err
+	}
+	for _, a := range extra.Agents {
+		if total := a.BackgroundWork.Total(); total > 0 && a.PaneID != "" {
+			if bgWork == nil {
+				bgWork = make(map[string]int)
+			}
+			bgWork[a.PaneID] = total
+		}
+	}
+	return list, bgWork, nil
 }
 
 // GuestAgentList is agent.list through herdr's guest gate, whose agents

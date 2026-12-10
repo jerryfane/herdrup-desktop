@@ -91,11 +91,12 @@ type Client struct {
 	// app: the owner drives this client from the app (NewApp).
 	app bool
 
-	mu            sync.Mutex
-	probed        bool // a ping has answered; pong is its result
-	pong          herdrapi.ResponseResultPong
-	transcriptAgy bool // capabilities.transcript_agy, until the herdr schema pin carries it
-	gramReply     bool // capabilities.gram_reply, until the herdr schema pin carries it
+	mu                  sync.Mutex
+	probed              bool // a ping has answered; pong is its result
+	pong                herdrapi.ResponseResultPong
+	transcriptAgy       bool // capabilities.transcript_agy, until the herdr schema pin carries it
+	gramReply           bool // capabilities.gram_reply, until the herdr schema pin carries it
+	agentBackgroundWork bool // capabilities.agent_background_work, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -262,6 +263,14 @@ func (c *Client) CachedGramReply() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.gramReply
+}
+
+// CachedAgentBackgroundWork reports whether the last successful Ping advertised
+// capabilities.agent_background_work (not yet in the pinned herdr schema).
+func (c *Client) CachedAgentBackgroundWork() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.agentBackgroundWork
 }
 
 // gate refuses m when its capability is known to be missing.

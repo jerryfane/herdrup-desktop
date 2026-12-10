@@ -434,6 +434,7 @@ html, body {
 .row .name { color: var(--color-text); overflow: hidden; text-overflow: ellipsis; }
 .row .spacer { flex: 1; min-width: var(--space-stack-small); }
 .row .age { color: var(--color-text-dim); }
+.row .bg-mark { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--color-text-dim); }
 .row .chev { color: var(--color-text-faint); }
 .row .preview {
   color: var(--color-text-dim);
@@ -569,6 +570,7 @@ html, body {
 .disclosure .title { color: var(--color-text); }
 .disclosure .spacer { flex: 1; min-width: var(--space-stack-medium); }
 .disclosure .count { color: var(--color-text-dim); }
+.disclosure .bg-mark { display: inline-flex; align-items: center; gap: 5px; margin-right: var(--space-stack-medium); color: var(--color-text-dim); }
 .disclosure .chev { color: var(--color-text-faint); }
 .disclosure::after {
   content: "";

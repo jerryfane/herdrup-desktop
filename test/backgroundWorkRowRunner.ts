@@ -67,8 +67,17 @@ function enhance(node: FakeElement): FakeElement {
     if (idSel) return node.id === idSel[1];
     return origMatches(selector);
   };
-  node.querySelectorAll = (selector: string) =>
-    node.all().filter(n => n !== node && (n.matches(selector) || n.tagName === selector));
+  const origQuerySelector = node.querySelector.bind(node);
+  node.querySelector = (selector: string) => {
+    const scoped = /^:scope\s*>\s*(.+)$/.exec(selector);
+    if (scoped) return node.children.find(c => c.matches(scoped[1]!)) ?? null;
+    return origQuerySelector(selector);
+  };
+  node.querySelectorAll = (selector: string) => {
+    const scoped = /^:scope\s*>\s*(.+)$/.exec(selector);
+    if (scoped) return node.children.filter(c => c.matches(scoped[1]!));
+    return node.all().filter(n => n !== node && (n.matches(selector) || n.tagName === selector));
+  };
   return node;
 }
 
@@ -289,10 +298,12 @@ function assertBgMark(container: FakeElement, expectedCount: string, expectedLab
   assert.ok(mark, `expected .bg-mark in ${container.id || container.className}`);
   assert.ok(mark.classList.contains(expectedClass), `expected .${expectedClass} on .bg-mark, got "${mark.className}"`);
   assert.equal(mark.getAttribute("aria-label"), expectedLabel);
-  assert.equal(mark.textContent, expectedCount);
-  const spinner = mark.querySelector(".activity-spinner");
-  assert.ok(spinner, "expected .activity-spinner inside .bg-mark");
+  assert.equal(mark.children.length, 2, "expected spinner and count inside .bg-mark");
+  const spinner = mark.children[0]!;
+  assert.ok(spinner.classList.contains("activity-spinner"), "expected .activity-spinner first inside .bg-mark");
   assert.equal(spinner.getAttribute("aria-hidden"), "true");
+  assert.equal(mark.children[1]!.textContent, expectedCount);
+  assert.equal(mark.children[1]!.getAttribute("aria-hidden"), "true");
   return mark;
 }
 
