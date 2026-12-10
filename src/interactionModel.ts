@@ -432,22 +432,34 @@ export function ciJobRow(job: TranscriptCiJob, nowMs: number, options?: { stale?
  const spoken = [name, statusText, detail, duration].filter(Boolean).join(", ");
  return { dot, status, name, statusText, detail, duration, live, startedMs, url, spoken };
 }
-/** One row of the chat's CI Checks card. */
-export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
- dot: CiDot;
+export interface CiCheckPresentation {
  status: TranscriptCiCheckStatus;
+ checking: boolean;
+ stale: boolean;
  pending: boolean;
+ dot: CiDot;
  title: string;
  subtitle: string;
- outcome: string;
- hasElapsed: boolean;
- startedMs: number;
+ outcomeLabel: string;
+ sheetStatusLabel: string;
+ sheetSectionHeader: "CHECKS" | "LAST-KNOWN CHECKS";
+ sheetNotice: string | null;
+ sheetEmptyText: string;
  url: string | null;
- spoken: string;
-} {
+}
+/** Single source of truth for a CI check snapshot's presentation across the card row and detail
+ *  sheet. Provisional "Checking…" state applies only while a cold check (`fetched_ms == null`)
+ *  still has active cold-poll budget (`isChecking !== false`) and is not omitted. */
+export function describeCiCheck(
+ check: TranscriptCiCheck,
+ options?: { isChecking?: boolean; omitted?: boolean },
+): CiCheckPresentation {
  const status = ciCheckStatus(check.status);
+ const omitted = !!options?.omitted;
  const cold = ciCheckIsCold(check);
+ const checking = !omitted && cold && (options?.isChecking ?? true);
  const pending = !ciCheckIsFinished(check);
+ const stale = omitted || status === "unknown";
  const title = ciCheckTitle(check);
  const passed = nonNegInt(check.passed);
  const failed = nonNegInt(check.failed);
@@ -455,6 +467,7 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  const skipped = nonNegInt(check.skipped);
  const total = nonNegInt(check.total);
  const jobs = check.jobs ?? [];
+ const hasCached = jobs.length > 0 || total > 0;
  const failedJobs = jobs.filter(job => ciCheckStatus(job.status) === "failed" && (job.name ?? "").trim());
  // herdr's `running` counter aggregates both queued and in-progress jobs (ci_checks.rs:805-813).
  const outstandingLabel = status === "queued" ? `${running} queued` : `${running} pending`;
@@ -475,36 +488,90 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  } else if (check.rate_limited) {
   parts.push("rate limited");
  } else if (status === "unknown") {
-  parts.push(cold ? "Waiting for GitHub" : "GitHub status unavailable");
+  parts.push(checking ? "Waiting for GitHub" : "GitHub status unavailable");
  } else {
   parts.push(CI_STATUS_WORD[status]);
  }
  if (check.rate_limited && !parts.includes("rate limited")) parts.push("rate limited");
  const subtitle = parts.join(" · ");
- const startedMs = ciCheckStartedMs(check);
- const active = status === "running" || status === "queued";
- const hasElapsed = active && startedMs > 0 && nowMs > startedMs;
- const doneDuration = !pending ? ciCheckDurationMs(check) : null;
- let outcome: string;
- if (active) {
-  outcome = hasElapsed ? chatDuration(nowMs - startedMs) : CI_STATUS_WORD[status];
- } else if (status === "unknown") {
-  outcome = check.rate_limited ? "paused" : (cold ? "Checking…" : "Status unknown");
- } else {
-  outcome = doneDuration ? `${CI_STATUS_WORD[status]} · ${chatDuration(doneDuration)}` : CI_STATUS_WORD[status];
- }
+ const dot: CiDot = omitted ? "muted" : CI_STATUS_DOT[status];
+ const outcomeLabel = status === "unknown"
+  ? (check.rate_limited ? "paused" : (checking ? "Checking…" : "Status unknown"))
+  : CI_STATUS_WORD[status];
+ const sheetStatusLabel = !omitted && status === "unknown" && !check.rate_limited && !hasCached
+  ? (checking ? "Checking…" : "Status unknown")
+  : subtitle;
+ const sheetSectionHeader: "CHECKS" | "LAST-KNOWN CHECKS" = stale && !checking ? "LAST-KNOWN CHECKS" : "CHECKS";
+ const sheetNotice = omitted
+  ? "This check is no longer in recent checks."
+  : check.rate_limited
+   ? "GitHub rate limit reached; updates are paused."
+   : stale && hasCached
+    ? "Updates paused; showing last known status."
+    : null;
+ const sheetEmptyText = omitted
+  ? "No individual checks reported."
+  : check.rate_limited
+   ? "No cached checks available."
+   : status === "unknown"
+    ? (checking ? "Waiting for GitHub check runs…" : "Check status is currently unavailable.")
+    : pending
+     ? "Waiting for GitHub check runs…"
+     : "No individual checks reported.";
  const url = safeGitHubUrl(check.url);
- const spoken = [title, subtitle.replace(/ · /g, ", "), active ? CI_STATUS_WORD[status] : outcome.replace(/ · /g, ", ")].filter(Boolean).join(", ");
  return {
-  dot: CI_STATUS_DOT[status],
   status,
+  checking,
+  stale,
   pending,
+  dot,
   title,
   subtitle,
+  outcomeLabel,
+  sheetStatusLabel,
+  sheetSectionHeader,
+  sheetNotice,
+  sheetEmptyText,
+  url,
+ };
+}
+/** One row of the chat's CI Checks card. */
+export function ciCheckRow(check: TranscriptCiCheck, nowMs: number, options?: { isChecking?: boolean }): {
+ dot: CiDot;
+ status: TranscriptCiCheckStatus;
+ pending: boolean;
+ title: string;
+ subtitle: string;
+ outcome: string;
+ hasElapsed: boolean;
+ startedMs: number;
+ url: string | null;
+ spoken: string;
+} {
+ const view = describeCiCheck(check, { isChecking: options?.isChecking });
+ const startedMs = ciCheckStartedMs(check);
+ const active = view.status === "running" || view.status === "queued";
+ const hasElapsed = active && startedMs > 0 && nowMs > startedMs;
+ const doneDuration = !view.pending ? ciCheckDurationMs(check) : null;
+ let outcome: string;
+ if (active) {
+  outcome = hasElapsed ? chatDuration(nowMs - startedMs) : view.outcomeLabel;
+ } else if (view.status === "unknown") {
+  outcome = view.outcomeLabel;
+ } else {
+  outcome = doneDuration ? `${view.outcomeLabel} · ${chatDuration(doneDuration)}` : view.outcomeLabel;
+ }
+ const spoken = [view.title, view.subtitle.replace(/ · /g, ", "), active ? view.outcomeLabel : outcome.replace(/ · /g, ", ")].filter(Boolean).join(", ");
+ return {
+  dot: view.dot,
+  status: view.status,
+  pending: view.pending,
+  title: view.title,
+  subtitle: view.subtitle,
   outcome,
   hasElapsed,
   startedMs,
-  url,
+  url: view.url,
   spoken,
  };
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited } from "../src/chatPoll";
+import { CHAT_POLL_CI_COLD_MS, CHAT_POLL_FAST_MS, CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, isRelayRateLimited, selectChatPollDelay } from "../src/chatPoll";
 
 /** Chat reads in a simulated minute after the page's first, each scheduled by chatPollDelay. */
 function readsInAMinute(guest: boolean, working: (now: number) => boolean, followUntil = 0, sentUsers = 0, shownUsers = (_now: number) => 0, activeWatch = false) {
@@ -65,4 +65,21 @@ test("the owner polls at 1.5 s while working or sending, 7.5 s with active watch
 test("the relay's 429 reads as Go words it", () => {
  expect(isRelayRateLimited("The relay is receiving too many connections. Try again shortly.")).toBe(true);
  expect(isRelayRateLimited("The shared machine is busy. Try again shortly.")).toBe(false);
+});
+
+test("selectChatPollDelay returns explicit poll reasons alongside delays", () => {
+ const ownerBase = { guest: false, working: false, sendPending: false, followUntil: 0, now: 0 };
+ expect(selectChatPollDelay(ownerBase)).toEqual({ delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "idle" });
+ expect(selectChatPollDelay({ ...ownerBase, activeWatch: true })).toEqual({ delayMs: CHAT_POLL_OWNER_ACTIVE_MS, reason: "active_watch" });
+ expect(selectChatPollDelay({ ...ownerBase, activeWatch: true, coldCiWatch: true })).toEqual({ delayMs: CHAT_POLL_CI_COLD_MS, reason: "cold_ci" });
+ expect(selectChatPollDelay({ ...ownerBase, working: true, coldCiWatch: true })).toEqual({ delayMs: CHAT_POLL_OWNER_MS, reason: "working" });
+ expect(selectChatPollDelay({ ...ownerBase, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS, coldCiWatch: true })).toEqual({ delayMs: CHAT_POLL_OWNER_MS, reason: "send_follow" });
+ expect(selectChatPollDelay({ ...ownerBase, coldCiWatch: true, failed: true })).toEqual({ delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "failed" });
+ expect(selectChatPollDelay({ ...ownerBase, coldCiWatch: true, hidden: true })).toEqual({ delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "hidden" });
+
+ const guestBase = { guest: true, working: false, sendPending: false, followUntil: 0, now: 0 };
+ expect(selectChatPollDelay({ ...guestBase, coldCiWatch: true })).toEqual({ delayMs: CHAT_POLL_IDLE_MS, reason: "idle" });
+ expect(selectChatPollDelay({ ...guestBase, working: true })).toEqual({ delayMs: CHAT_POLL_FAST_MS, reason: "working" });
+ expect(selectChatPollDelay({ ...guestBase, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS })).toEqual({ delayMs: CHAT_POLL_FAST_MS, reason: "send_follow" });
+ expect(selectChatPollDelay({ ...guestBase, working: true, hidden: true })).toEqual({ delayMs: CHAT_POLL_IDLE_MS, reason: "hidden" });
 });
