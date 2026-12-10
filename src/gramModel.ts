@@ -807,10 +807,10 @@ export function resolveReplyPreview(
 }
 
 export type EffectiveDestination =
-  | { kind: "queue"; explicitTo: null; effectiveTo: null }
-  | { kind: "agent"; explicitTo: string; effectiveTo: string }
-  | { kind: "reply"; explicitTo: null; effectiveTo: string | null }
-  | { kind: "invalid"; explicitTo: null; effectiveTo: null };
+  | { kind: "queue"; explicitTo: null; explicitAgent: null; effectiveTo: null }
+  | { kind: "agent"; explicitTo: string; explicitAgent: GramAgent; effectiveTo: string }
+  | { kind: "reply"; explicitTo: null; explicitAgent: null; effectiveTo: string | null }
+  | { kind: "invalid"; explicitTo: null; explicitAgent: null; effectiveTo: null };
 
 /** Single source of truth for where the owner's Gram composer will deliver:
  *  used by the reply banner, the "Write to" sheet checkmark, and the send payload. */
@@ -822,18 +822,18 @@ export function effectiveDestination(
   switch (address.route.kind) {
     case "ambiguous":
     case "unknown":
-      return { kind: "invalid", explicitTo: null, effectiveTo: null };
+      return { kind: "invalid", explicitTo: null, explicitAgent: null, effectiveTo: null };
     case "agent":
-      return { kind: "agent", explicitTo: address.route.agent.from, effectiveTo: address.route.agent.from };
+      return { kind: "agent", explicitTo: address.route.agent.from, explicitAgent: address.route.agent, effectiveTo: address.route.agent.from };
     case "queue": {
       if (replyTarget !== null && pickedAgent !== null) {
-        return { kind: "agent", explicitTo: pickedAgent.from, effectiveTo: pickedAgent.from };
+        return { kind: "agent", explicitTo: pickedAgent.from, explicitAgent: pickedAgent, effectiveTo: pickedAgent.from };
       }
       if (replyTarget !== null) {
         const effectiveTo = replyTarget.fromAgent ? (replyTarget.replyTarget || replyTarget.from || null) : null;
-        return { kind: "reply", explicitTo: null, effectiveTo };
+        return { kind: "reply", explicitTo: null, explicitAgent: null, effectiveTo };
       }
-      return { kind: "queue", explicitTo: null, effectiveTo: null };
+      return { kind: "queue", explicitTo: null, explicitAgent: null, effectiveTo: null };
     }
   }
 }

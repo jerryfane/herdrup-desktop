@@ -2611,12 +2611,7 @@ async function send() {
   const to = guest ? null : dest.explicitTo;
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
   const replyBatchId = replyID !== "" ? activeReplyBatchId : "";
-  const explicitAgent =
-    replyID === ""
-      ? null
-      : a.route.kind === "agent"
-        ? a.route.agent
-        : pickedAgent;
+  const explicitAgent = replyID === "" ? null : dest.explicitAgent;
   const paths = attachments.map((x) => x.path);
   const composerKey = guestTarget ? guestTarget.id : "";
   const sub: SubmittedSend = {

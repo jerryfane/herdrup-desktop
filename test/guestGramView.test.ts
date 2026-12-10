@@ -154,3 +154,36 @@ test("All agents picks an eligible ready grant when the first listed share is st
  };
  expect(guestGramView(allLoading, null).recipient).toBeNull();
 });
+
+test("All agents leaves recipient null while Gram-sharing grants have not loaded their first inbox yet", () => {
+ const discoveringDocs: GuestGramState = {
+  grant: { id: "g1", agent: "docs", owner: "Jerry", machine: "Mac Studio", terminal: "w1", gram: false, ready: false },
+  gram: snap([], { phase: "idle" }),
+ };
+ const loadingOps: GuestGramState = {
+  grant: { id: "g2", agent: "ops", owner: "Alex", machine: "lab-box", terminal: "w2", gram: true, ready: true },
+  gram: snap([], { phase: "loading" }),
+ };
+ const idleOps: GuestGramState = {
+  grant: { id: "g2", agent: "ops", owner: "Alex", machine: "lab-box", terminal: "w2", gram: true, ready: true },
+  gram: snap([], { phase: "idle" }),
+ };
+ // Neither a still-loading nor an idle-before-first-list Gram-sharing grant may become an automatic All agents target.
+ expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, loadingOps] }, null).recipient).toBeNull();
+ expect(guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, loadingOps] }, null).recipient).toBeNull();
+ expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, idleOps] }, null).recipient).toBeNull();
+
+ // An existing attachment pin still holds on its uploading grant.
+ const pinnedOps: GuestGramState = {
+  ...loadingOps,
+  gram: snap([], {
+   phase: "loading",
+   attachments: [{ path: "/a.pdf", name: "a.pdf", mime: "application/pdf", isImage: false, size: 1, state: "uploaded", label: "", fraction: 1, determinate: true, indeterminate: false, failed: false }],
+  }),
+ };
+ expect(guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, pinnedOps] }, null).recipient?.id).toBe("g2");
+
+ // Once ops finishes its first load, All agents selects it automatically.
+ const loadedOps: GuestGramState = { ...loadingOps, gram: snap([], { phase: "loaded" }) };
+ expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, loadedOps] }, null).recipient?.id).toBe("g2");
+});
