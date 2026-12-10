@@ -9,7 +9,7 @@ import { Desk, events, type AgentTarget, type BoardUpdate, type ConnState, type 
 import { avatarFace } from "./avatars";
 import { errorText } from "./errors";
 import { initialTile, placeInitials } from "./faces";
-import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame } from "./promptHistorySurface";
+import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame, setPromptHistoryFocusKey } from "./promptHistorySurface";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbolNow } from "./symbol";
 import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, twinnedReading, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
@@ -221,14 +221,13 @@ function paint() {
 function openDialog(anchor: HTMLElement, keyboard = false) {
   dialog?.close();
   if (!scope || !supported) return;
-  const d = openPromptHistoryDialog({
+  dialog = openPromptHistoryDialog({
     anchor,
     keyboard,
-    onBeforeShow: elDialog => { dialog = elDialog; },
-    paint: () => paintDialog(),
-    onClose: () => { if (dialog === d) dialog = null; },
+    paint: d => paintDialog(d),
+    onClose: d => { if (dialog === d) dialog = null; },
   });
-  void placeInitials(d);
+  void placeInitials(dialog);
   void refresh();
 }
 
@@ -241,8 +240,7 @@ function showOlder() {
 }
 
 /** The dialog's header and sections from the last build, the focused control kept. */
-function paintDialog() {
-  const d = dialog;
+function paintDialog(d: HTMLDialogElement | null = dialog) {
   if (!d) return;
   const shown = view.board;
   const headerActions = shown.newReplies.length ? [focusable(button("Mark all read", "prompt-log-mark-all", () => void markRead("all")), "mark-all")] : [];
@@ -272,14 +270,12 @@ function paintDialog() {
     title: "Waiting on agents",
     headerActions,
     nodes,
-    focusDatasetKey: "promptLogFocus",
-    focusAttrName: "prompt-log-focus",
   });
   if (d.isConnected) void placeInitials(d);
 }
 
 function focusable<T extends HTMLElement>(node: T, key: string): T {
-  node.dataset.promptLogFocus = key; return node;
+  return setPromptHistoryFocusKey(node, key);
 }
 
 /** The connected board's agents, to find each prompt's by its terminal or pane. */

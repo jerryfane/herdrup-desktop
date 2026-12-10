@@ -187,10 +187,15 @@ function installLinearLayout(scroll: FakeElement, rowHeight = 100, overrides: Re
  };
 }
 
-async function mountAgentChat(name: string, transcriptFn: (...args: unknown[]) => unknown, extraAnswers: Record<string, (...args: unknown[]) => unknown> = {}) {
+async function mountAgentChat(
+ name: string,
+ transcriptFn: (...args: unknown[]) => unknown,
+ extraAnswers: Record<string, (...args: unknown[]) => unknown> = {},
+ paneID = "p-alpha",
+) {
  answers = {
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({
-   token, paneID: "p-alpha", name, harness: "omp",
+   token, paneID, name, harness: "omp",
    heading: `${name} · omp`, group: "idle", status: "Idle",
    guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [],
   }),
@@ -207,7 +212,7 @@ async function mountAgentChat(name: string, transcriptFn: (...args: unknown[]) =
   "Symbols.Image": () => ({ width: 12, height: 12, dataURL: "data:image/png;base64," }),
   ...extraAnswers,
  };
- await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "p-alpha" } as unknown as AgentTarget);
+ await pageMod.selectInteraction({ machineID: "m1", session: "", paneID } as unknown as AgentTarget);
  await settle();
  const detail = doc.getElementById("detail")!;
  const scroll = detail.all().find(n => n.className === "chat-scroll")!;
@@ -901,5 +906,284 @@ test("P2: popover surfaces older-page load failure with a working Retry button",
   dialog.close();
  } finally {
   layout.restore();
+ }
+});
+
+test("P1-1 (#1083): selecting a prompt from per-agent history or cross-agent Open while Find is open closes Find and jumps to the target prompt", async () => {
+ const now = Date.now();
+ const entries: Record<string, unknown>[] = [];
+ for (let i = 1; i <= 20; i++) {
+  entries.push({ kind: "user", id: `u${i}`, ts_ms: now - (60 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+  entries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (59 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+ }
+ let pollNum = 0;
+ const { detail, scroll } = await mountAgentChat("alpha", (_token, after) => {
+  pollNum++;
+  if (after) return JSON.stringify({ after: `a${pollNum}`, session_id: "s-find", entries: [] });
+  return JSON.stringify({ after: "a1", session_id: "s-find", entries });
+ });
+
+ const layout = installLinearLayout(scroll, 100);
+ try {
+  const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+  const toolbar = detail.all().find(n => n.classList.contains("interaction-toolbar"))!;
+  const findBar = detail.all().find(n => n.classList.contains("pane-find"))!;
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+
+  layout.syncHeight();
+  const tailScroll = scroll.scrollHeight - scroll.clientHeight;
+  scroll.scrollTop = tailScroll;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  // Subcase A: Per-agent prompt history selection while Find is open must close Find AND jump/highlight u3.
+  expect(pageMod.openInteractionFind()).toBe(true);
+  expect(findBar.hidden).toBe(false);
+  expect(toolbar.dataset.findOpen).toBe("true");
+
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  dialog.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u3")!.click();
+  await settle();
+
+  const u3 = scroll.querySelector('[data-id="u3"]')!;
+  const u3ExpectedTop = Math.max(0, transcript.children.indexOf(u3) * 100 - 12);
+  expect(findBar.hidden).toBe(true);
+  expect(toolbar.dataset.findOpen).toBe("false");
+  expect(u3.classList.contains("found")).toBe(true);
+  expect(scroll.scrollTop).toBe(u3ExpectedTop);
+
+  // Subcase B: Cross-agent Open (selectInteraction with OpenedPrompt) while Find is open must close Find AND jump/highlight u7.
+  scroll.scrollTop = tailScroll;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+  expect(pageMod.openInteractionFind()).toBe(true);
+  expect(findBar.hidden).toBe(false);
+  expect(toolbar.dataset.findOpen).toBe("true");
+
+  const u7Ts = now - (60 - 7 * 2) * 1_000;
+  await pageMod.selectInteraction(
+   { machineID: "m1", session: "", paneID: "p-alpha" } as unknown as AgentTarget,
+   undefined,
+   false,
+   {
+    text: "Prompt 7",
+    text_truncated: false,
+    created_unix_ms: u7Ts - 1_000,
+    via: "chat",
+    author: "owner",
+    state: "replied",
+    replied_unix_ms: u7Ts + 5_000,
+    reply: "Reply 7",
+    twinned: false,
+   },
+  );
+  await settle();
+
+  const u7 = scroll.querySelector('[data-id="u7"]')!;
+  const u7ExpectedTop = Math.max(0, transcript.children.indexOf(u7) * 100 - 12);
+  expect(findBar.hidden).toBe(true);
+  expect(toolbar.dataset.findOpen).toBe("false");
+  expect(u7.classList.contains("found")).toBe(true);
+  expect(scroll.scrollTop).toBe(u7ExpectedTop);
+ } finally {
+  layout.restore();
+ }
+});
+
+test("P1-2 (#1083): loading the final older page in the popover and scrolling Chat to the top reveals the prepended rows", async () => {
+ const now = Date.now();
+ const makeRange = (from: number, to: number) => {
+  const list: Record<string, unknown>[] = [];
+  for (let i = from; i <= to; i++) {
+   list.push({ kind: "user", id: `u${i}`, ts_ms: now - (100 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+   list.push({ kind: "reply", id: `r${i}`, ts_ms: now - (99 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+  }
+  return list;
+ };
+
+ // Simulate a real browser viewport height on `.chat-scroll` BEFORE mount so initial checkTop
+ // sees overflowing content at the tail instead of a 0px fake viewport that immediately auto-fetches b1.
+ const origCreate = doc.createElement.bind(doc);
+ let liveScroll: FakeElement | null = null;
+ doc.createElement = (tag: string) => {
+  const node = origCreate(tag);
+  const origDesc = Object.getOwnPropertyDescriptor(node, "className");
+  let cls = node.className;
+  Object.defineProperty(node, "className", {
+   configurable: true,
+   get: () => cls,
+   set: (v: string) => {
+    cls = v;
+    if (origDesc?.set) origDesc.set.call(node, v);
+    if (v === "chat-scroll") {
+     liveScroll = node;
+     node.clientHeight = 600;
+     Object.defineProperty(node, "scrollHeight", {
+      configurable: true,
+      get: () => {
+       const tr = node.all().find(n => n.classList.contains("chat-transcript"));
+       return (tr?.children.length ?? 0) * 100;
+      },
+      set: () => {},
+     });
+    }
+   },
+  });
+  return node;
+ };
+
+ try {
+  const { detail, scroll } = await mountAgentChat("alpha", (_token, _after, before) => {
+   if (before === "b1") {
+    // Final older page: no further `before` cursor.
+    return JSON.stringify({ after: "a1", session_id: "s-reveal", entries: makeRange(1, 10) });
+   }
+   // Initial page fits in one render window (20 entries <= RENDER_WINDOW) so drawnIndex starts at 0.
+   return JSON.stringify({ after: "a1", before: "b1", session_id: "s-reveal", entries: makeRange(11, 20) });
+  }, {}, "p-reveal");
+
+  expect(liveScroll).toBe(scroll);
+  const layout = installLinearLayout(scroll, 100);
+  try {
+   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+   expect(scroll.querySelector('[data-id="u11"]')).not.toBeNull();
+   expect(scroll.querySelector('[data-id="u1"]')).toBeNull();
+
+   // Open popover and load the final older page (exhausting `before` cursor).
+   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+
+   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+   expect(loadBtn).toBeDefined();
+   loadBtn.click();
+   await settle();
+
+   expect(dialog.text()).toContain("Prompt 1");
+   expect(dialog.all().find(n => n.classList.contains("prompt-log-older"))).toBeUndefined();
+   dialog.close();
+
+   // Scrolling Chat to the top MUST reveal the prepended older rows!
+   scroll.scrollTop = 0;
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+   await settle();
+
+   expect(scroll.querySelector('[data-id="u1"]')).not.toBeNull();
+   expect(scroll.querySelector('[data-id="u10"]')).not.toBeNull();
+  } finally {
+   layout.restore();
+  }
+ } finally {
+  doc.createElement = origCreate;
+ }
+});
+
+test("P1-3 (#1083): failed cursor recovery in Terminal prompt history shows Retry for newest page and retries automatically on reopen", async () => {
+ const now = Date.now();
+ stored.set("chat.ompOpensIn", "terminal");
+ const makeRange = (from: number, to: number) => {
+  const list: Record<string, unknown>[] = [];
+  for (let i = from; i <= to; i++) {
+   list.push({ kind: "user", id: `u${i}`, ts_ms: now - (120 - i * 2) * 1_000, text: `Terminal prompt ${i}`, author: "owner" });
+   list.push({ kind: "reply", id: `r${i}`, ts_ms: now - (119 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+  }
+  return list;
+ };
+
+ const calls: { after: string; before: string }[] = [];
+ let newestCallCount = 0;
+ const realOpen = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+
+ try {
+  const { detail } = await mountAgentChat("alpha", (_token, after, before) => {
+   const a = String(after ?? ""), b = String(before ?? "");
+   calls.push({ after: a, before: b });
+   if (b === "b-expired") {
+    return Promise.reject(Object.assign(new Error("cursor expired"), { code: "cursor_expired" }));
+   }
+   if (b === "b-fresh") {
+    return JSON.stringify({ after: "a2", session_id: "s-term-rec", entries: makeRange(1, 20) });
+   }
+   newestCallCount++;
+   if (newestCallCount === 1) {
+    return JSON.stringify({ after: "a1", before: "b-expired", session_id: "s-term-rec", entries: makeRange(21, 30) });
+   }
+   if (newestCallCount === 2 || newestCallCount === 3) {
+    return Promise.reject(new Error("request timed out"));
+   }
+   return JSON.stringify({ after: "a2", before: "b-fresh", session_id: "s-term-rec", entries: makeRange(21, 31) });
+  }, {
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.ResizeTerminal": () => undefined,
+   "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),
+  }, "p-term-rec");
+
+  const body = detail.all().find(n => n.dataset.mode !== undefined)!;
+  expect(body.dataset.mode).toBe("terminal");
+
+  // Open popover in Terminal mode -> initial newest page loads with cursor b-expired.
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  expect(dialog.text()).toContain("Terminal prompt 30");
+  const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(loadBtn.text()).toBe("Load earlier prompts");
+
+  // Clicking Load earlier prompts hits cursor_expired -> automatic recovery newest-page read times out!
+  loadBtn.click();
+  await settle();
+
+  expect(calls).toEqual([
+   { after: "", before: "" },
+   { after: "", before: "b-expired" },
+   { after: "", before: "" },
+  ]);
+  expect(dialog.text()).toContain("Terminal prompt 30");
+  const retryBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn).toBeDefined();
+  expect(retryBtn.disabled).toBe(false);
+  expect(retryBtn.text()).toContain("Retry");
+
+  // Clicking Retry MUST fetch the newest page (NOT the expired cursor!), and if it fails again keeps Retry visible.
+  retryBtn.click();
+  await settle();
+  expect(calls.at(-1)).toEqual({ after: "", before: "" });
+  const retryBtn2 = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn2).toBeDefined();
+  expect(retryBtn2.disabled).toBe(false);
+  expect(retryBtn2.text()).toContain("Retry");
+
+  // Closing and reopening Prompt history while recovery failed in Terminal mode MUST automatically retry the newest page!
+  dialog.close();
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+
+  expect(calls.at(-1)).toEqual({ after: "", before: "" });
+  const reopened = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  expect(reopened.text()).toContain("Terminal prompt 31");
+  const freshLoadBtn = reopened.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(freshLoadBtn).toBeDefined();
+  expect(freshLoadBtn.text()).toBe("Load earlier prompts");
+
+  // And the refreshed cursor now loads older prompts cleanly.
+  freshLoadBtn.click();
+  await settle();
+  expect(calls.at(-1)).toEqual({ after: "", before: "b-fresh" });
+  expect(reopened.text()).toContain("Terminal prompt 1");
+  reopened.close();
+ } finally {
+  Terminal.prototype.open = realOpen;
  }
 });

@@ -43,15 +43,12 @@ export function revealedFrom(rows: readonly WindowRow[], start: number): string 
  return windowStarting(rows, (rows[start]?.kind === "day" ? start + 1 : start) - RENDER_WINDOW);
 }
 
-/** After older rows merged above the drawn ones (`drawn`, top first, as drawn before), the window
- *  revealing RENDER_WINDOW more rows above the first of them still loaded. A merge can take the
- *  top's key away (#835 review): a work group is keyed by its first thought or step, so older ones
- *  extending its run rekey it, and a day's mark goes with the earliest prompt of its day (it is
- *  never the top here). The first drawn row still loaded, in the order drawn before, is looked up:
- *  not the first loaded row among the drawn ones, as a row the merge moved (a suggestion that now
- *  goes with an older prompt) would reveal above rows that were never on top. The drawn rows are
- *  ranked, then the loaded ones scanned once for the best rank. Null when none of them is loaded. */
-export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
+/** The index in `rows` of the first previously drawn row still loaded (in the order drawn before),
+ *  or -1 when none of them is loaded. A merge can take the top's key away (#835 review): a work
+ *  group is keyed by its first thought or step, so older ones extending its run rekey it, and a
+ *  day's mark goes with the earliest prompt of its day. Ranking the drawn rows first avoids
+ *  anchoring on a row a merge moved above rows that were never on top. */
+export function firstDrawnIndex(rows: readonly WindowRow[], drawn: readonly WindowRow[]): number {
  const rank = new Map<string, number>();
  for (let i = 0; i < drawn.length; i++) if (drawn[i]!.kind !== "day" && !rank.has(drawn[i]!.id)) rank.set(drawn[i]!.id, i);
  let best = drawn.length, at = -1;
@@ -59,6 +56,14 @@ export function revealedAbove(rows: readonly WindowRow[], drawn: readonly Window
   const r = rows[i]!.kind === "day" ? undefined : rank.get(rows[i]!.id);
   if (r !== undefined && r < best) { best = r; at = i; }
  }
+ return at;
+}
+
+/** After older rows merged above the drawn ones (`drawn`, top first, as drawn before), the window
+ *  revealing RENDER_WINDOW more rows above the first of them still loaded. Null when none of them
+ *  is loaded. */
+export function revealedAbove(rows: readonly WindowRow[], drawn: readonly WindowRow[]): string | null {
+ const at = firstDrawnIndex(rows, drawn);
  return at < 0 ? null : windowStarting(rows, at - RENDER_WINDOW);
 }
 

@@ -57,16 +57,14 @@ export function nextPreviousMine(
 
 /** Whether any loaded owner prompt lies before the current view (for Up-arrow visibility on
  *  scroll). Because transcript rows stack top-to-bottom and the drawn window is a contiguous
- *  suffix, checks at most the single earliest eligible prompt (0–1 layout reads). */
+ *  suffix, checks directly against `allMineIds[0]` (0–1 layout reads, O(1) without scanning). */
 export function hasPreviousMine(
   allMineIds: readonly string[],
   topOf: (id: string) => number | null,
   viewTop: number,
   excludeId?: string | null,
 ): boolean {
-  if (!allMineIds.length) return false;
-  const excludeIdx = excludeId ? allMineIds.indexOf(excludeId) : -1;
-  if (excludeIdx === 0) return false;
+  if (!allMineIds.length || (excludeId != null && allMineIds[0] === excludeId)) return false;
   const firstTop = topOf(allMineIds[0]!);
   return firstTop === null || firstTop < viewTop - 1;
 }
