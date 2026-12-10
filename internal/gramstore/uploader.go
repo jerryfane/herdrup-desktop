@@ -20,13 +20,7 @@ type Attachment struct {
 	UploadID string `json:"-"`
 	// MessageID is the posted Gram, kept so a retry skips this file.
 	MessageID string `json:"-"`
-	// ReplyTo is the reply target bound to a staged attachment batch so retrying
-	// remaining files after a partial failure stays on the reply route.
-	ReplyTo string `json:"-"`
-	// ReplyNotified reports whether an earlier file in this reply batch already
-	// notified the reply target, so retries suppress duplicate notifications.
-	ReplyNotified bool `json:"-"`
-	source        *stagedSource
+	source    *stagedSource
 }
 
 // PhaseKind is where one attachment's upload stands.

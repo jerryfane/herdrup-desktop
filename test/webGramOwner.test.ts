@@ -1784,9 +1784,9 @@ test("owner web Gram cancels pending-notification poll wakeup on link swap witho
  }
 });
 
-test("owner web Gram retrying a partially failed multi-attachment reply keeps reply_to and notify:false", async () => {
+test("owner web Gram reply batch retries preserve explicit recipient, respect Cancel reply, and re-notify on changed recipient", async () => {
  const posts: Record<string, unknown>[] = [];
- let failSecond = true;
+ let failTarget: string | null = "two.txt";
  ownerLink((method, params) => {
   if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
   if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-partial", store_id: "s-partial" });
@@ -1794,8 +1794,8 @@ test("owner web Gram retrying a partially failed multi-attachment reply keeps re
   if (method === "gram.post") {
    posts.push(params);
    const file = params.file as { name?: string } | undefined;
-   if (file?.name === "two.txt" && failSecond) {
-    failSecond = false;
+   if (failTarget && file?.name === failTarget) {
+    failTarget = null;
     throw new HerdrAPIError("internal", "temporary failure", null);
    }
    return {
@@ -1804,6 +1804,7 @@ test("owner web Gram retrying a partially failed multi-attachment reply keeps re
      direction: "owner_to_agent",
      from: "owner",
      text: params.text as string,
+     to: params.to as string | undefined,
      reply_to: params.reply_to as string | undefined,
     }),
    };
@@ -1813,19 +1814,16 @@ test("owner web Gram retrying a partially failed multi-attachment reply keeps re
  await gramDesk.gramSetVisible!(true);
  await until(s => s.gramReplySupported && s.messages.length === 1);
 
+ // 1. Implicit reply partial failure -> retry on same (to="", replyTo="m1") sets notify:false.
  const paths = registerFiles([
   new File(["first"], "one.txt", { type: "text/plain" }),
   new File(["second"], "two.txt", { type: "text/plain" }),
  ]);
  await expect(gramDesk.gramPost!("both files", [], paths, "m1")).rejects.toThrow(/Sent 1 of 2/);
-
- // File 1 posted and cleared; file 2 stays staged for retry.
  const afterFail = await gramDesk.gramState!();
  expect(afterFail.attachments.map(a => a.path)).toEqual([paths[1]!]);
  expect(afterFail.draftPosted).toBe(1);
-
- // Retrying file 2 (even with empty caption and empty replyTo after draftPosted cleared) keeps reply_to and notify:false.
- await gramDesk.gramPost!("", [], [paths[1]!], "");
+ await gramDesk.gramPost!("", [], [paths[1]!], "m1");
  expect(posts).toHaveLength(3);
  expect(posts[0]?.reply_to).toBe("m1");
  expect(posts[0]?.notify).toBeUndefined();
@@ -1833,29 +1831,77 @@ test("owner web Gram retrying a partially failed multi-attachment reply keeps re
  expect(posts[2]?.notify).toBe(false);
  expect(posts[2]?.to).toBeUndefined();
 
- // Also verify retrying with explicit replyTo="m1" still passes notify:false instead of re-notifying.
+ // 2. P1 #1: Explicit @build + replyTo="m1" partial failure -> retry keeps BOTH to="build" and reply_to="m1" with notify:false.
  posts.length = 0;
- failSecond = true;
- const paths2 = registerFiles([
-  new File(["first2"], "one.txt", { type: "text/plain" }),
-  new File(["second2"], "two.txt", { type: "text/plain" }),
+ failTarget = "two.txt";
+ const pathsBuild = registerFiles([
+  new File(["first-b"], "one.txt", { type: "text/plain" }),
+  new File(["second-b"], "two.txt", { type: "text/plain" }),
  ]);
- await expect(gramDesk.gramPost!("second batch", [], paths2, "m1")).rejects.toThrow(/Sent 1 of 2/);
- await gramDesk.gramPost!("", [], [paths2[1]!], "m1");
+ await expect(gramDesk.gramPost!("for build", ["build"], pathsBuild, "m1")).rejects.toThrow(/Sent 1 of 2/);
+ await gramDesk.gramPost!("", ["build"], [pathsBuild[1]!], "m1");
  expect(posts).toHaveLength(3);
+ expect(posts[0]?.to).toBe("build");
  expect(posts[0]?.reply_to).toBe("m1");
  expect(posts[0]?.notify).toBeUndefined();
+ expect(posts[2]?.to).toBe("build");
  expect(posts[2]?.reply_to).toBe("m1");
  expect(posts[2]?.notify).toBe(false);
+
+ // 3. P1 #2: Single-file rejection before any file posts -> Cancel reply (replyTo="") MUST NOT resurrect reply_to.
+ posts.length = 0;
+ failTarget = "only.txt";
+ const onlyPath = registerFiles([new File(["solo"], "only.txt", { type: "text/plain" })]);
+ await expect(gramDesk.gramPost!("", [], onlyPath, "m1")).rejects.toThrow(/temporary failure/);
+ await gramDesk.gramPost!("", [], onlyPath, "");
+ expect(posts).toHaveLength(2);
+ expect(posts[1]?.reply_to).toBeUndefined();
+ expect(posts[1]?.to).toBeUndefined();
+ expect(posts[1]?.notify).toBeUndefined();
+
+ // 3b. P1 #2 (2-file partial failure -> Cancel reply): MUST NOT resurrect reply_to either.
+ posts.length = 0;
+ failTarget = "two.txt";
+ const cancelPaths = registerFiles([
+  new File(["c1"], "one.txt", { type: "text/plain" }),
+  new File(["c2"], "two.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("hi", [], cancelPaths, "m1")).rejects.toThrow(/Sent 1 of 2/);
+ await gramDesk.gramPost!("", [], [cancelPaths[1]!], "");
+ expect(posts).toHaveLength(3);
+ expect(posts[2]?.reply_to).toBeUndefined();
+ expect(posts[2]?.to).toBeUndefined();
+ expect(posts[2]?.notify).toBeUndefined();
+
+ // 4. P1 #3: Changing recipient on retry (from implicit docs to explicit @build on same parent m1) MUST NOT suppress build's first notification.
+ posts.length = 0;
+ failTarget = "two.txt";
+ const retargetPaths = registerFiles([
+  new File(["r1"], "one.txt", { type: "text/plain" }),
+  new File(["r2"], "two.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("for docs", [], retargetPaths, "m1")).rejects.toThrow(/Sent 1 of 2/);
+ await gramDesk.gramPost!("", ["build"], [retargetPaths[1]!], "m1");
+ expect(posts).toHaveLength(3);
+ expect(posts[0]?.to).toBeUndefined();
+ expect(posts[0]?.reply_to).toBe("m1");
+ expect(posts[0]?.notify).toBeUndefined();
+ expect(posts[2]?.to).toBe("build");
+ expect(posts[2]?.reply_to).toBe("m1");
+ expect(posts[2]?.notify).toBeUndefined();
 });
 
 test("owner web Gram recovers reply capability on the same link after an initial ping failure", async () => {
  let pingCalls = 0;
+ const firstPingReached = Promise.withResolvers<void>();
  const posts: Record<string, unknown>[] = [];
  ownerLink((method, params) => {
   if (method === "ping") {
    pingCalls++;
-   if (pingCalls === 1) throw new Error("transient ping timeout");
+   if (pingCalls === 1) {
+    firstPingReached.resolve();
+    throw new Error("transient ping timeout");
+   }
    return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
   }
   if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-rec", store_id: "s-rec" });
@@ -1877,13 +1923,14 @@ test("owner web Gram recovers reply capability on the same link after an initial
  // Initial open: first ping fails while gram.list succeeds.
  await gramDesk.gramSetVisible!(true);
  await until(s => s.phase === "loaded" && s.messages.length === 1);
- // Let the first failed ping settle.
- await new Promise(resolve => setTimeout(resolve, 10));
+ await firstPingReached.promise;
+ await gramTesting.awaitReplyProbe();
  expect(pingCalls).toBe(1);
  expect((await gramDesk.gramState!()).gramReplySupported).toBe(false);
 
  // Subsequent refresh on the SAME link re-probes, gets a healthy pong, and enables replies.
  await gramDesk.gramRefresh!();
+ await gramTesting.awaitReplyProbe();
  await until(s => s.gramReplySupported);
  expect(pingCalls).toBe(2);
  expect((await gramDesk.gramState!()).gramReplySupported).toBe(true);
@@ -1891,8 +1938,8 @@ test("owner web Gram recovers reply capability on the same link after an initial
  await gramDesk.gramPost!("back online", [], [], "m1");
  expect(posts).toEqual([{ text: "back online", reply_to: "m1" }]);
 
- // Once definitively probed, another refresh does not re-ping.
+ // Once definitively probed, another completed refresh does not re-ping.
  await gramDesk.gramRefresh!();
- await new Promise(resolve => setTimeout(resolve, 10));
+ await gramTesting.awaitReplyProbe();
  expect(pingCalls).toBe(2);
 });

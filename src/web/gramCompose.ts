@@ -28,10 +28,6 @@ export interface Attachment {
  blob: Blob;
  uploadID?: string;
  messageID?: string;
- /** Reply target bound to a staged attachment batch so retrying remaining files stays on the reply route. */
- replyTo?: string;
- /** Whether an earlier file in this reply batch already notified the target, so retries pass notify:false. */
- replyNotified?: boolean;
 }
 
 /** herdr's error code (link errors are HerdrAPIError, webguest/errors.ts). */
@@ -375,6 +371,23 @@ export const ERR_SENDING = "a send is running";
 /** One post: text alone (a null attachment) or one uploaded file; returns the message id. */
 export type PostFunc = (text: string, a: Attachment | null, signal?: AbortSignal) => Promise<string>;
 
+/** Explicit destination of a Gram send batch. Notification deduplication is keyed on the full
+ *  (to, replyTo) destination so changing recipient on retry still delivers its first notification. */
+export interface BatchRoute {
+ to: string;
+ replyTo: string;
+}
+
+/** One post in a routed batch; alreadyNotified is true iff an earlier posted file in the same
+ *  batch already notified route. */
+export type BatchPostFunc = (text: string, a: Attachment | null, route: BatchRoute, alreadyNotified: boolean, signal?: AbortSignal) => Promise<string>;
+
+function batchRouteKey(route: BatchRoute): string {
+ return `${route.to}\0${route.replyTo}`;
+}
+
+const EMPTY_ROUTE: BatchRoute = { to: "", replyTo: "" };
+
 export interface ComposerState { chips: GramAttachment[]; sending: boolean; draftPosted: number; progress: number | null }
 
 export class Composer {
@@ -385,6 +398,7 @@ export class Composer {
  #sendingPath = "";
  #failedPath = "";
  #draftPosted = 0;
+ #batch: { paths: Set<string>; notified: Set<string> } | null = null;
  readonly up: Uploader;
  constructor(upload: UploadFunc, discard: (uploadID: string) => void, private readonly changed: (path: string) => void) {
   this.up = new Uploader(upload, discard, changed);
@@ -411,6 +425,10 @@ export class Composer {
   if (i < 0) return;
   const [a] = this.#files.splice(i, 1);
   if (this.#failedPath === path) this.#failedPath = "";
+  if (this.#batch) {
+   this.#batch.paths.delete(path);
+   if (this.#batch.paths.size === 0) this.#batch = null;
+  }
   if (a) this.up.remove(a);
   this.changed("");
  }
@@ -418,7 +436,7 @@ export class Composer {
  retry(path: string) { this.up.retry(path); }
  pause() { this.up.pause(); }
  resume() { this.up.resume(); }
- close() { this.#closed = true; this.#files = []; this.up.close(); }
+ close() { this.#closed = true; this.#files = []; this.#batch = null; this.up.close(); }
 
  snapshot(): ComposerState {
   const chips = this.#files.map(a => gramAttachment(a, chipStateFor(a, this.up.phase(a.path), this.#sending, this.#sendingPath, this.#failedPath)));
@@ -427,49 +445,53 @@ export class Composer {
  chip(path: string): GramAttachment | undefined { return this.snapshot().chips.find(c => c.path === path); }
  paths(): string[] { return this.#files.map(a => a.path); }
 
- /** Attaches replyTo to the staged files of paths before a send so files surviving a partial
-  *  failure keep their reply route across retries; inherits already-notified state for the same reply. */
- bindReply(paths: string[], replyTo: string) {
-  if (this.#closed || this.#sending || replyTo === "" || paths.length === 0) return;
-  const alreadyNotified = paths.some(p => {
-   const f = this.#files.find(a => a.path === p);
-   return f?.replyTo === replyTo && f.replyNotified === true;
-  });
-  for (const p of paths) {
-   const f = this.#files.find(a => a.path === p);
-   if (f) { f.replyTo = replyTo; f.replyNotified = alreadyNotified; }
-  }
- }
-
- /** Records that a file in paths has already posted and notified replyTo, so remaining staged
-  *  files suppress duplicate notifications if retried in a later send. */
- markReplyNotified(paths: string[], replyTo: string) {
-  if (this.#closed || replyTo === "" || paths.length === 0) return;
-  for (const p of paths) {
-   const f = this.#files.find(a => a.path === p);
-   if (f && (!f.replyTo || f.replyTo === replyTo)) { f.replyTo = replyTo; f.replyNotified = true; }
-  }
- }
-
  /** Composer.Send: text and the staged files of paths; each file its own Gram, the text on the first. */
  send(text: string, paths: string[], post: PostFunc, signal?: AbortSignal): Promise<void> {
-  return this.#send(text, paths, post, null, signal);
+  return this.#send(text, paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), null, signal);
+ }
+ /** Composer.SendBatch: posts text and staged files along route, atomically tracking notified
+  *  (to, replyTo) destinations across files in this batch and retries of remaining unposted files. */
+ sendBatch(text: string, paths: string[], route: BatchRoute, post: BatchPostFunc, signal?: AbortSignal): Promise<void> {
+  return this.#send(text, paths, route, post, null, signal);
  }
  /** Composer.SendPrompt: posts the files, then finish (the agent prompt) decides whether they leave. */
  sendPrompt(paths: string[], post: PostFunc, finish: (files: Attachment[]) => Promise<boolean>, signal?: AbortSignal): Promise<void> {
-  return this.#send("", paths, post, finish, signal);
+  return this.#send("", paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), finish, signal);
  }
 
- async #send(text: string, paths: string[], post: PostFunc, finish: ((files: Attachment[]) => Promise<boolean>) | null, signal?: AbortSignal) {
+ #updateBatch(paths: string[], route: BatchRoute, notified: Set<string>) {
+  if (route.replyTo !== "" && notified.size > 0) {
+   const remaining = new Set(paths.filter(p => this.#files.some(f => f.path === p)));
+   if (remaining.size > 0) {
+    this.#batch = { paths: remaining, notified };
+    return;
+   }
+  }
+  if (!this.#batch) return;
+  if (route.replyTo === "") {
+   for (const p of paths) this.#batch.paths.delete(p);
+  }
+  for (const p of [...this.#batch.paths]) {
+   if (!this.#files.some(f => f.path === p)) this.#batch.paths.delete(p);
+  }
+  if (this.#batch.paths.size === 0) this.#batch = null;
+ }
+
+ async #send(text: string, paths: string[], route: BatchRoute, post: BatchPostFunc, finish: ((files: Attachment[]) => Promise<boolean>) | null, signal?: AbortSignal) {
   if (this.#closed) throw canceled();
   if (this.#sending) throw new Error(ERR_SENDING);
   const batch = paths.map(p => this.#files.find(a => a.path === p)).filter((a): a is Attachment => !!a);
   if (text === "" && batch.length === 0) return;
+  const notified = new Set<string>();
+  if (batch.length > 0 && route.replyTo !== "" && this.#batch && batch.some(a => this.#batch!.paths.has(a.path))) {
+   for (const key of this.#batch.notified) notified.add(key);
+  }
+  const routeKey = batchRouteKey(route);
   this.#sending = true; this.#failedPath = "";
   this.changed("");
   try {
    if (batch.length === 0) {
-    try { await post(text, null, signal); }
+    try { await post(text, null, route, false, signal); }
     catch (error) { throw new SendError(apiMessage(error) ?? "Couldn't send. Try again.", error); }
     this.#draftPosted++;
     return;
@@ -484,7 +506,9 @@ export class Composer {
    // send: draftPosted++ for the caption's file), so the page clears it and a retry of the rest
    // never sends it again.
    const failure = await this.#deliverAll(batch, async a => {
-    const id = await post(a.path === caption ? text : "", a, signal);
+    const alreadyNotified = route.replyTo !== "" && notified.has(routeKey);
+    const id = await post(a.path === caption ? text : "", a, route, alreadyNotified, signal);
+    if (route.replyTo !== "") notified.add(routeKey);
     if (a.path === caption) this.#draftPosted++;
     return id;
    }, update, signal);
@@ -499,6 +523,7 @@ export class Composer {
     return true;
    });
    if (failure) this.#failedPath = failure.attachment.path;
+   if (consume) this.#updateBatch(paths, route, notified);
    this.up.forget(left);
    if (!failure) { if (finishError) throw finishError; return; }
    const reason = isUploadInProgress(failure.error) ? "Still finishing the last upload. Tap Send again." : apiMessage(failure.error) ?? "Couldn't send. Try again.";

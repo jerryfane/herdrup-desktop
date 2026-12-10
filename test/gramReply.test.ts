@@ -521,25 +521,44 @@ test("quoted reply jump clears active search to reveal loaded parent, and render
   expect(revealedParent.querySelector(".grow")?.className).toContain("grow-jump-highlight");
 });
 
-test("notification status renders grabbedBy claim separately from historical notification detail", async () => {
-  const claimed = makeMsg("c1", {
+test("notification status renders grabbedBy claims uniformly with or without historical notification detail", async () => {
+  const claimedWithNotif = makeMsg("c1", {
     fromAgent: false,
     from: "owner",
     name: "owner",
     text: "pick this up",
+    createdUnixMs: 1_700_000_005_000,
     grabbedBy: "vetrina",
     statusVerb: "Grabbed",
     statusRest: "by vetrina",
     notification: { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1_700_000_005_000 },
   });
-  emit("gram:changed", makeSnap([claimed], { gramReplySupported: true }));
+  const claimedOnly = makeMsg("c2", {
+    fromAgent: false,
+    from: "owner",
+    name: "owner",
+    text: "legacy queue item",
+    createdUnixMs: 1_700_000_006_000,
+    grabbedBy: "docs",
+    statusVerb: "Grabbed",
+    statusRest: "by docs",
+  });
+  emit("gram:changed", makeSnap([claimedOnly, claimedWithNotif], { gramReplySupported: true }));
 
-  const st = detail.querySelector(".gstatus")!;
-  expect(st.className).not.toContain("grabbed");
-  expect(st.querySelector(".gstatus-dot")?.className).toContain("grabbed");
-  expect(textOf(st.querySelector(".gstatus-claim"))).toBe("Grabbed by vetrina");
-  expect(textOf(st.querySelector(".gstatus-detail"))).toBe(" · Notified vetrina via inbox");
-  expect(textOf(st)).toBe("Grabbed by vetrina · Notified vetrina via inbox");
+  const statuses = detail.querySelectorAll(".gstatus");
+  expect(statuses).toHaveLength(2);
+  const stWithNotif = statuses[0]!;
+  expect(stWithNotif.className).not.toContain("grabbed");
+  expect(stWithNotif.querySelector(".gstatus-dot")?.className).toContain("grabbed");
+  expect(textOf(stWithNotif.querySelector(".gstatus-claim"))).toBe("Grabbed by vetrina");
+  expect(textOf(stWithNotif.querySelector(".gstatus-detail"))).toBe(" · Notified vetrina via inbox");
+  expect(textOf(stWithNotif)).toBe("Grabbed by vetrina · Notified vetrina via inbox");
+
+  const stOnly = statuses[1]!;
+  expect(stOnly.querySelector(".gstatus-dot")?.className).toContain("grabbed");
+  expect(textOf(stOnly.querySelector(".gstatus-claim"))).toBe("Grabbed by docs");
+  expect(stOnly.querySelector(".gstatus-detail")).toBeNull();
+  expect(textOf(stOnly)).toBe("Grabbed by docs");
 });
 
 test("retrying a partially failed multi-attachment reply keeps replyTo after caption draftPosted clears", async () => {
@@ -630,5 +649,236 @@ test("removing the last failed attachment of a partially sent reply clears the r
 
   // User discards f2 -> snapshot reports attachments: [] -> retained reply banner clears.
   emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 21, sending: false, attachments: [] }));
+  expect(banner.hidden).toBe(true);
+});
+
+test("P1 #1: retrying a partially failed reply addressed to @build retains explicit recipient in banner and send", async () => {
+  const target = makeMsg("m-docs-p1", { from: "docs", name: "docs", text: "send to build", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/p1-one.txt", name: "p1-one.txt", mime: "text/plain", isImage: false, size: 12,
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/p1-two.txt", name: "p1-two.txt", mime: "text/plain", isImage: false, size: 18,
+    state: "uploaded", label: "18 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f1Sent = { ...f1, state: "sent", label: "Sent · 12 B" };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+  const agents = [
+    { from: "docs", name: "docs", machine: "hetzner" },
+    { from: "build", name: "build", machine: "hetzner" },
+  ];
+
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 30, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-p1", item: "Reply" });
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  input.value = "@build here are both";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  let attempt = 0;
+  answers["Desk.GramPost"] = async () => {
+    attempt++;
+    if (attempt === 1) {
+      // File 1 succeeds (clearing caption @build), file 2 fails and remains staged.
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 31, sending: true, attachments: [f1Sent, f2] }));
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 31, sending: false, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2. Couldn't send. Try again.");
+    }
+    if (attempt === 2) {
+      // Second attempt also fails before posting f2: retained @build must survive for attempt 3.
+      throw new Error("Couldn't send. Try again.");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 32, sending: false, attachments: [] }));
+  };
+
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  // Caption cleared, but reply banner MUST still show → build!
+  expect(input.value).toBe("");
+  expect(banner.hidden).toBe(false);
+  expect(banner.querySelector(".greply-banner-title")?.textContent).toBe("Replying to docs");
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  // Retry 1 (fails again): MUST pass to=["build"] and replyTo="m-docs-p1".
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(banner.hidden).toBe(false);
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  // Retry 2 (succeeds): MUST still pass to=["build"] and replyTo="m-docs-p1", then clear banner.
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  const postCalls = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls.map((c) => c.args)).toEqual([
+    ["here are both", ["build"], ["/tmp/p1-one.txt", "/tmp/p1-two.txt"], "m-docs-p1"],
+    ["", ["build"], ["/tmp/p1-two.txt"], "m-docs-p1"],
+    ["", ["build"], ["/tmp/p1-two.txt"], "m-docs-p1"],
+  ]);
+  expect(banner.hidden).toBe(true);
+});
+
+test("P1 #2 & #3: Cancel reply drops retained route on retry, and editing @recipient overrides retained route", async () => {
+  const target = makeMsg("m-docs-p2", { from: "docs", name: "docs", text: "attach file", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/p2-one.txt", name: "p2-one.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/p2-two.txt", name: "p2-two.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f1Failed = { ...f1, state: "failed", label: "Failed · tap send to retry", failed: true };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+  const agents = [
+    { from: "docs", name: "docs", machine: "hetzner" },
+    { from: "build", name: "build", machine: "hetzner" },
+  ];
+
+  // P1 #2 single-file case: fails before posting -> Cancel reply -> sends with empty to & empty replyTo.
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 40, attachments: [f1] }));
+  emit("gram:menu", { id: "m-docs-p2", item: "Reply" });
+  const banner = detail.querySelector(".greply-banner")!;
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+
+  let failFirst = true;
+  answers["Desk.GramPost"] = async () => {
+    if (failFirst) {
+      failFirst = false;
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 40, attachments: [f1Failed] }));
+      throw new Error("rejected");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 41, attachments: [] }));
+  };
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  banner.querySelector(".greply-banner-close")!.dispatchEvent(ev("click"));
+  expect(banner.hidden).toBe(true);
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost").map((c) => c.args)).toEqual([
+    ["", [], ["/tmp/p2-one.txt"], "m-docs-p2"],
+    ["", [], ["/tmp/p2-one.txt"], ""],
+  ]);
+
+  // P1 #2 two-file partial failure with @build -> Cancel reply -> clears BOTH replyTo AND retained @build.
+  calls = [];
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 41, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-p2", item: "Reply" });
+  input.value = "@build cap";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  let partial = true;
+  answers["Desk.GramPost"] = async () => {
+    if (partial) {
+      partial = false;
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 42, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2.");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 43, attachments: [] }));
+  };
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+  banner.querySelector(".greply-banner-close")!.dispatchEvent(ev("click"));
+  expect(banner.hidden).toBe(true);
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost").map((c) => c.args)).toEqual([
+    ["cap", ["build"], ["/tmp/p2-one.txt", "/tmp/p2-two.txt"], "m-docs-p2"],
+    ["", [], ["/tmp/p2-two.txt"], ""],
+  ]);
+
+  // P1 #3: implicit reply to docs fails on file 2 -> user addresses @build -> sends to=["build"], replyTo="m-docs-p2".
+  calls = [];
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 43, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-p2", item: "Reply" });
+  input.value = "for docs";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  partial = true;
+  answers["Desk.GramPost"] = async () => {
+    if (partial) {
+      partial = false;
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 44, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2.");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 45, attachments: [] }));
+  };
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  input.value = "@build";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost").map((c) => c.args)).toEqual([
+    ["for docs", [], ["/tmp/p2-one.txt", "/tmp/p2-two.txt"], "m-docs-p2"],
+    ["", ["build"], ["/tmp/p2-two.txt"], "m-docs-p2"],
+  ]);
+});
+
+test("P1 #4: last attachment acknowledgement does not strip reply banner from a newly typed follow-up draft", async () => {
+  const target = makeMsg("m-docs-p4", { from: "docs", name: "docs", text: "send both", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/p4-one.txt", name: "p4-one.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/p4-two.txt", name: "p4-two.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f1Sent = { ...f1, state: "sent", label: "Sent · 10 B" };
+  const f2Sending = { ...f2, state: "sending", label: "Sending…", indeterminate: true };
+
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 50, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-p4", item: "Reply" });
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  input.value = "here are both";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  const finishFile2 = Promise.withResolvers<void>();
+  answers["Desk.GramPost"] = async () => {
+    // File 1 succeeds (clearing caption via draftPosted), while file 2 is still in flight.
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 51, sending: true, attachments: [f1Sent, f2Sending] }));
+    await finishFile2.promise;
+    // File 2 finishes and attachments empty.
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 51, sending: false, attachments: [] }));
+  };
+
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(input.value).toBe("");
+  expect(banner.hidden).toBe(false);
+
+  // While file 2 is still in flight, user types a follow-up draft under the still-visible Replying to docs banner.
+  input.value = "follow-up note";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  // File 2 finishes and drains attachments, then Desk.GramPost resolves.
+  finishFile2.resolve();
+  await flush();
+
+  // The newly typed draft AND its reply banner MUST both survive intact!
+  expect(input.value).toBe("follow-up note");
+  expect(banner.hidden).toBe(false);
+  expect(banner.querySelector(".greply-banner-title")?.textContent).toBe("Replying to docs");
+
+  // Sending the follow-up sends it as a reply to m-docs-p4, not to the shared queue.
+  answers["Desk.GramPost"] = async () => {
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 52, sending: false, attachments: [] }));
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  const postCalls = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls[1]?.args).toEqual(["follow-up note", [], [], "m-docs-p4"]);
   expect(banner.hidden).toBe(true);
 });

@@ -466,3 +466,87 @@ func TestComposerRejectsLateOwnedPasteWithoutDeletingPickedFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestComposerSendBatchTracksNotifiedByFullRouteAndClearsOnCancelOrEmpty(t *testing.T) {
+	r := newRig()
+	t.Cleanup(r.c.Close)
+
+	type postRecord struct {
+		file            string
+		route           BatchRoute
+		alreadyNotified bool
+	}
+	var records []postRecord
+	batchPost := func(ctx context.Context, text string, a *Attachment, route BatchRoute, alreadyNotified bool) (string, error) {
+		name := "text"
+		if a != nil {
+			name = a.Name
+		}
+		records = append(records, postRecord{file: name, route: route, alreadyNotified: alreadyNotified})
+		return r.post(ctx, text, a)
+	}
+
+	// 1. Failing before any file posts does not persist batch notification state;
+	// cancelling reply (empty route) posts with empty route and alreadyNotified=false.
+	p1 := r.stage(t, "only.txt")
+	r.postErrors["only.txt"] = []error{errors.New("rejected")}
+	if err := r.c.SendBatch(context.Background(), "", p1, BatchRoute{ReplyTo: "m1"}, batchPost); err == nil {
+		t.Fatal("expected initial post rejection")
+	}
+	if err := r.c.SendBatch(context.Background(), "", p1, BatchRoute{}, batchPost); err != nil {
+		t.Fatalf("cancelled retry failed: %v", err)
+	}
+	if len(records) != 2 || records[1].route != (BatchRoute{}) || records[1].alreadyNotified {
+		t.Fatalf("unexpected records after zero-posted cancel: %+v", records)
+	}
+
+	// 2. Partial failure on (to="build", replyTo="m1") suppresses duplicate notify on
+	// retry to the same destination, notifies once on a changed recipient (to="ops",
+	// replyTo="m1"), and suppresses the 3rd file to that new destination.
+	records = nil
+	p2 := r.stage(t, "a.txt", "b.txt", "c.txt")
+	r.postErrors["b.txt"] = []error{errors.New("temporary")}
+	routeBuild := BatchRoute{To: "build", ReplyTo: "m1"}
+	if err := r.c.SendBatch(context.Background(), "hi", p2, routeBuild, batchPost); err == nil {
+		t.Fatal("expected partial failure on b.txt")
+	}
+	// Retry b.txt alone on the same (build, m1) route -> alreadyNotified=true.
+	if err := r.c.SendBatch(context.Background(), "", []string{"b.txt"}, routeBuild, batchPost); err != nil {
+		t.Fatalf("retry b.txt failed: %v", err)
+	}
+	// Stage d.txt alongside remaining c.txt and change destination to (ops, m1):
+	// c.txt notifies ops (alreadyNotified=false), d.txt suppresses duplicate (alreadyNotified=true).
+	r.stage(t, "d.txt")
+	routeOps := BatchRoute{To: "ops", ReplyTo: "m1"}
+	if err := r.c.SendBatch(context.Background(), "", []string{"c.txt", "d.txt"}, routeOps, batchPost); err != nil {
+		t.Fatalf("changed-recipient retry failed: %v", err)
+	}
+	want := []postRecord{
+		{file: "a.txt", route: routeBuild, alreadyNotified: false},
+		{file: "b.txt", route: routeBuild, alreadyNotified: true},
+		{file: "b.txt", route: routeBuild, alreadyNotified: true},
+		{file: "c.txt", route: routeOps, alreadyNotified: false},
+		{file: "d.txt", route: routeOps, alreadyNotified: true},
+	}
+	if !slices.Equal(records, want) {
+		t.Fatalf("batch records mismatch:\n got: %+v\nwant: %+v", records, want)
+	}
+
+	// 3. Removing the last remaining file clears batch state so a new file notifies again.
+	records = nil
+	p3 := r.stage(t, "x.txt", "y.txt")
+	r.postErrors["y.txt"] = []error{errors.New("fail y")}
+	if err := r.c.SendBatch(context.Background(), "cap", p3, routeBuild, batchPost); err == nil {
+		t.Fatal("expected y.txt to fail")
+	}
+	if err := r.c.Remove("y.txt"); err != nil {
+		t.Fatal(err)
+	}
+	p4 := r.stage(t, "z.txt")
+	if err := r.c.SendBatch(context.Background(), "", p4, routeBuild, batchPost); err != nil {
+		t.Fatalf("fresh file send failed: %v", err)
+	}
+	if last := records[len(records)-1]; last.file != "z.txt" || last.alreadyNotified {
+		t.Fatalf("fresh file after Remove must notify again, got %+v", last)
+	}
+}

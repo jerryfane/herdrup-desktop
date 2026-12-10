@@ -13,7 +13,7 @@ import { fileForPath, forgetFile, pickFiles, registerFiles } from "./files";
 import { currentLink, onLinkChanged, onLinkUpdated, type WebLink } from "./link";
 import { agentView, sharedAgents, sharedAgentsRev, type GuestView } from "./view";
 import {
- type Attachment, apiCode, Composer, displaySize, ERR_SENDING, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
+ type Attachment, apiCode, type BatchRoute, Composer, displaySize, ERR_SENDING, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
 } from "./gramCompose";
 import { sleep } from "../webguest/abort";
 import { BLOB_SAVE_MAX_BYTES, type FileChunk, FileTooLarge, imageMime, openPlan, PREVIEW_MAX_BYTES, readChunks, savePlan, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
@@ -100,7 +100,7 @@ interface State {
  /** Owner link only: whether the connected herdr advertises capabilities.gram_reply. */
  replySupported: boolean;
  replyProbed: boolean;
- replyProbeInFlight: boolean;
+ replyProbe: Promise<void> | null;
  wake: (() => void) | null;
  shortenWait: ((ms: number) => void) | null;
  badgeAbort: AbortController | null;
@@ -118,7 +118,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbeInFlight: false, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbe: null, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -562,10 +562,9 @@ function visible(state: State = g): GramInfo[] {
 }
 
 function probeReplyCapability(state: State): void {
- if (!state.owner || state.replyProbed || state.replyProbeInFlight || !isLive(state)) return;
- state.replyProbeInFlight = true;
- void state.owner.client.probe(state.life.signal).then(pong => {
-  state.replyProbeInFlight = false;
+ if (!state.owner || state.replyProbed || state.replyProbe || !isLive(state)) return;
+ const run = state.owner.client.probe(state.life.signal).then(pong => {
+  if (state.replyProbe === run) state.replyProbe = null;
   if (!isLive(state) || !state.owner) return;
   state.replyProbed = true;
   const supported = pong.capabilities?.gram_reply === true;
@@ -574,8 +573,9 @@ function probeReplyCapability(state: State): void {
    publish();
   }
  }, () => {
-  state.replyProbeInFlight = false;
+  if (state.replyProbe === run) state.replyProbe = null;
  });
+ state.replyProbe = run;
 }
 
 function hasPendingNotification(state: State): boolean {
@@ -1607,46 +1607,30 @@ export const gramDesk: Partial<DeskFns> = {
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
   const replyAllowed = state.owner !== null && state.replySupported;
-  if (replyAllowed && staged.length > 0 && reply !== "") c.bindReply(staged, reply);
-  const notifiedReplies = new Set<string>();
+  const route: BatchRoute = {
+   to: state.owner ? (to[0] ?? "") : "",
+   replyTo: replyAllowed ? reply : "",
+  };
   setNote(state, "send", "");
   publish();
   try {
-   await c.send(body, staged, async (caption, a, signal) => {
+   await c.sendBatch(body, staged, route, async (caption, a, batchRoute, alreadyNotified, signal) => {
     const link = gramLinkFor(state);
-    const recipient = state.owner ? to[0] ?? "" : agentNameFor(state, link);
+    const recipient = state.owner ? batchRoute.to : agentNameFor(state, link);
     if (!state.owner && !recipient) throw new Error("The shared agent is not available for Gram");
     const params: Record<string, unknown> = { text: caption };
     if (recipient) params.to = recipient;
     if (a) params.file = { upload_id: a.uploadID, name: a.name, mime: a.mime };
-    let effectiveReply = "";
-    let replyAlreadyNotified = false;
-    if (replyAllowed) {
-     if (reply !== "") {
-      effectiveReply = reply;
-      replyAlreadyNotified = notifiedReplies.has(effectiveReply) || (a?.replyTo === effectiveReply && a.replyNotified === true);
-     } else if (a?.replyTo && !recipient) {
-      // Retry after a partial reply failure where the caption was cleared:
-      // keep remaining staged attachments on their original reply route
-      // instead of falling into the shared queue.
-      effectiveReply = a.replyTo;
-      replyAlreadyNotified = notifiedReplies.has(effectiveReply) || a.replyNotified === true;
-     }
-    }
-    if (effectiveReply !== "") {
+    if (batchRoute.replyTo !== "") {
      // Carry reply_to on every attachment in the batch so subsequent attachments stay
-     // on the reply route instead of falling into the shared queue; suppress duplicate
-     // notifications after the first post.
-     params.reply_to = effectiveReply;
-     if (replyAlreadyNotified) params.notify = false;
+     // on the reply route; suppress duplicate notifications only when this exact
+     // (to, reply_to) destination was already notified earlier in the batch.
+     params.reply_to = batchRoute.replyTo;
+     if (alreadyNotified) params.notify = false;
     }
     let listed: Promise<void> | null = null;
     const replyRes = await writing(state, async () => {
      const r = await link.call<{ message?: OwnerGramMessage }>("gram.post", params, signal);
-     if (typeof params.reply_to === "string" && params.reply_to !== "") {
-      notifiedReplies.add(params.reply_to);
-      if (staged.length > 0) c.markReplyNotified(staged, params.reply_to);
-     }
      // The post's own acknowledgement shows it (pending) until an accepted head list, which is
      // sent after the post settled (gramInbox.ts acceptAnswer), so after this acknowledgement.
      const posted = r?.message;
@@ -1855,5 +1839,12 @@ export const gramDesk: Partial<DeskFns> = {
  async paneRetryAttachment(token: string, path: string) { paneComposer(agentView(token)).retry(path); },
 };
 
-/** For tests: the save path with another in-memory cap, and the pending-notification poll cadence. */
-export const testing = { saveFile, stage, snapshot, reset, setPendingPollMs: (ms: number) => { pendingPollMs = ms; } };
+/** For tests: the save path with another in-memory cap, pending-notification poll cadence, and reply probe barrier. */
+export const testing = {
+ saveFile,
+ stage,
+ snapshot,
+ reset,
+ setPendingPollMs: (ms: number) => { pendingPollMs = ms; },
+ awaitReplyProbe: () => g.replyProbe ?? Promise.resolve(),
+};
