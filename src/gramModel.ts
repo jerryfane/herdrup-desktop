@@ -807,10 +807,22 @@ export function resolveReplyPreview(
 }
 
 export type EffectiveDestination =
-  | { kind: "queue"; explicitTo: null; explicitAgent: null; effectiveTo: null }
-  | { kind: "agent"; explicitTo: string; explicitAgent: GramAgent; effectiveTo: string }
-  | { kind: "reply"; explicitTo: null; explicitAgent: null; effectiveTo: string | null }
-  | { kind: "invalid"; explicitTo: null; explicitAgent: null; effectiveTo: null };
+  | { kind: "queue" }
+  | { kind: "agent"; agent: GramAgent }
+  | { kind: "reply"; effectiveTo: string | null }
+  | { kind: "invalid" };
+
+/** Routing name when an explicit recipient overrides the reply target or shared queue. */
+export function explicitDestinationTo(dest: EffectiveDestination): string | null {
+  return dest.kind === "agent" ? dest.agent.from : null;
+}
+
+/** Effective routing name for display and "Write to" selection checks. */
+export function effectiveDestinationTo(dest: EffectiveDestination): string | null {
+  if (dest.kind === "agent") return dest.agent.from;
+  if (dest.kind === "reply") return dest.effectiveTo;
+  return null;
+}
 
 /** Single source of truth for where the owner's Gram composer will deliver:
  *  used by the reply banner, the "Write to" sheet checkmark, and the send payload. */
@@ -822,18 +834,18 @@ export function effectiveDestination(
   switch (address.route.kind) {
     case "ambiguous":
     case "unknown":
-      return { kind: "invalid", explicitTo: null, explicitAgent: null, effectiveTo: null };
+      return { kind: "invalid" };
     case "agent":
-      return { kind: "agent", explicitTo: address.route.agent.from, explicitAgent: address.route.agent, effectiveTo: address.route.agent.from };
+      return { kind: "agent", agent: address.route.agent };
     case "queue": {
       if (replyTarget !== null && pickedAgent !== null) {
-        return { kind: "agent", explicitTo: pickedAgent.from, explicitAgent: pickedAgent, effectiveTo: pickedAgent.from };
+        return { kind: "agent", agent: pickedAgent };
       }
       if (replyTarget !== null) {
         const effectiveTo = replyTarget.fromAgent ? (replyTarget.replyTarget || replyTarget.from || null) : null;
-        return { kind: "reply", explicitTo: null, explicitAgent: null, effectiveTo };
+        return { kind: "reply", effectiveTo };
       }
-      return { kind: "queue", explicitTo: null, explicitAgent: null, effectiveTo: null };
+      return { kind: "queue" };
     }
   }
 }
@@ -842,7 +854,8 @@ export function effectiveDestination(
  *  effective destination. */
 export function isDestinationSelected(dest: EffectiveDestination, agent: GramAgent | null): boolean {
   if (agent === null) return dest.kind === "queue";
-  return dest.effectiveTo !== null && dest.effectiveTo === agent.from;
+  const effectiveTo = effectiveDestinationTo(dest);
+  return effectiveTo !== null && effectiveTo === agent.from;
 }
 
 export type StatusDotTone = "pending" | "delivered" | "warning" | "grabbed";

@@ -133,7 +133,8 @@ function onGuestSnapshot(s: GuestGramSnapshot) {
     guestSelected = null;
     resetGuestScope();
   }
-  guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked) };
+  const established = guest.selected === null && guestSelected === null ? guest.view.recipient?.id ?? null : null;
+  guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked, established) };
   applySnapshot(guest.view.snapshot);
   deps.guestGramChanged();
   // Nothing showable above the safe floor, but older pages remain: load them (#702 @1a8e0bbb),
@@ -165,7 +166,8 @@ async function loadOlder(): Promise<boolean> {
   const grew = await Desk.guestGramLoadOlder(guest.view.merge.grantsToPage).catch(() => false);
   const raw = await Desk.guestGramState();
   if (guest) {
-    guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked) };
+    const established = guest.selected === null && guestSelected === null ? guest.view.recipient?.id ?? null : null;
+    guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked, established) };
     installSnapshot(guest.view.snapshot, true);
   }
   return grew;
@@ -2400,7 +2402,7 @@ function renderComposer() {
   }
   renderMirror(a);
   renderMentions(listOpen ? list : null, matches);
-  renderReplyBanner(guest ? null : composerDestination(a).explicitTo);
+  renderReplyBanner(guest ? null : model.explicitDestinationTo(composerDestination(a)));
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -2608,10 +2610,10 @@ async function send() {
   // Capture route, composer identity, and revisions. An acknowledgement belongs to this
   // submission, never to text or a reply banner started while its upload or post was pending.
   const dest = composerDestination(a);
-  const to = guest ? null : dest.explicitTo;
+  const to = guest ? null : model.explicitDestinationTo(dest);
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
   const replyBatchId = replyID !== "" ? activeReplyBatchId : "";
-  const explicitAgent = replyID === "" ? null : dest.explicitAgent;
+  const explicitAgent = replyID === "" ? null : dest.kind === "agent" ? dest.agent : null;
   const paths = attachments.map((x) => x.path);
   const composerKey = guestTarget ? guestTarget.id : "";
   const sub: SubmittedSend = {

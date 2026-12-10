@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import * as GramMention from "../src/gramMention";
 import type { GramAgent } from "../src/gramMention";
-import { effectiveDestination } from "../src/gramModel";
+import { effectiveDestination, explicitDestinationTo } from "../src/gramModel";
 
 const agents = ["vetrina", "clientloop", "trend-scout", "ci-watch"];
 
@@ -300,14 +300,14 @@ test("draftAddress: no mention is the queue", () => {
   expect(a.route).toEqual({ kind: "queue" });
   expect(a.body).toBe("ship it @nobody");
   expect(GramMention.draftHint(a.route)).toBeNull();
-  expect(effectiveDestination(a, null, null).explicitTo).toBeNull();
+  expect(explicitDestinationTo(effectiveDestination(a, null, null))).toBeNull();
 });
 
 test("draftAddress: one agent with the name is that agent, accent on the mention", () => {
   const a = GramMention.draftAddress("@vetrina, ship it", [vetrinaB, scout], null);
   expect(a.route).toEqual({ kind: "agent", agent: vetrinaB });
   expect(a).toMatchObject({ body: "ship it", leading: true, accent: { start: 0, end: 8 } });
-  expect(effectiveDestination(a, null, null).explicitTo).toBe("hetzner-1/vetrina"); // the full routing name
+  expect(explicitDestinationTo(effectiveDestination(a, null, null))).toBe("hetzner-1/vetrina"); // the full routing name
 });
 
 test("draftAddress: a shared name is ambiguous unless picked", () => {
