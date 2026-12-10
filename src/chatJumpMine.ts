@@ -35,6 +35,35 @@ export function previousMine(rows: { id: string; top: number }[], viewTop: numbe
   return null;
 }
 
+/** Picks the owner's previous prompt above the current view across ALL loaded rows (drawn or
+ *  unrendered above the drawn window):
+ *  - First checks drawn owner prompts (`drawnMine`, transcript order) strictly above `viewTop`.
+ *    When `excludeId` is set (the prompt just jumped to, before any manual reader scroll), only
+ *    prompts strictly earlier than `excludeId` are considered so floating-header clamping at
+ *    `scrollTop === 0` or subpixel drift never traps repeated taps on the same prompt.
+ *  - If none is strictly above `viewTop` among drawn rows, jumps directly to the closest earlier
+ *    loaded owner prompt in `allMineIds` (above the drawn window) in ONE step, avoiding slow
+ *    chunk-by-chunk window reveals.
+ *  - Returns null only when no earlier loaded owner prompt exists. */
+export function nextPreviousMine(
+  allMineIds: readonly string[],
+  drawnMine: readonly { id: string; top: number }[],
+  viewTop: number,
+  excludeId?: string | null,
+): { id: string; drawn: boolean } | null {
+  const drawnExcludeIdx = excludeId ? drawnMine.findIndex(row => row.id === excludeId) : -1;
+  const startIdx = drawnExcludeIdx >= 0 ? drawnExcludeIdx - 1 : drawnMine.length - 1;
+  for (let i = startIdx; i >= 0; i--) {
+    const row = drawnMine[i]!;
+    if (row.top < viewTop - 1) return { id: row.id, drawn: true };
+  }
+  if (!allMineIds.length) return null;
+  const boundaryId = drawnExcludeIdx >= 0 ? excludeId! : drawnMine[0]?.id;
+  const boundary = boundaryId ? allMineIds.indexOf(boundaryId) : allMineIds.length;
+  if (boundary <= 0) return null;
+  return { id: allMineIds[boundary - 1]!, drawn: false };
+}
+
 /** How far a transcript prompt's stamp may lie before its log entry's creation when herdr logged
  *  it on detecting it in the terminal (prompt_log.rs TERMINAL_TEXT_MATCH_WINDOW_MS), and, for a
  *  logged prompt without text, after it. */

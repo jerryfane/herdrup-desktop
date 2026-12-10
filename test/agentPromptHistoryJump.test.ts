@@ -1,0 +1,509 @@
+import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+setDefaultTimeout(20_000);
+import { FakeDocument, FakeElement } from "./fakeDom";
+import { importPage } from "./importPage";
+import type * as Interaction from "../src/interaction";
+import type * as PromptLog from "../src/promptLog";
+import { forgetChats } from "../src/chatMemory";
+import * as chatMarkdown from "../src/chatMarkdown";
+import type { AgentTarget } from "../src/mygo";
+
+mock.module("../src/chatMarkdown", () => ({
+ ...chatMarkdown,
+ markdown: (text: string) => {
+  const body = document.createElement("div");
+  body.className = "chat-markdown";
+  body.textContent = text;
+  return body;
+ },
+}));
+
+const doc = new FakeDocument();
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+let answers: Record<string, (...args: unknown[]) => unknown> = {};
+let pageMod: typeof Interaction;
+let promptLogMod: typeof PromptLog;
+let glideDurationCSS = "300ms";
+let toolbarHeightPx = 0;
+
+async function settle() {
+ for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+beforeAll(async () => {
+ const origCreate = doc.createElement.bind(doc);
+ doc.createElement = (tag: string) => {
+  const node = origCreate(tag);
+  (node as unknown as { cloneNode: () => FakeElement }).cloneNode = () => {
+   const copy = origCreate(tag);
+   copy.className = node.className;
+   return copy;
+  };
+  const classes = () => new Set(node.className.split(" ").filter(Boolean));
+  (node as unknown as { classList: Record<string, unknown> }).classList = {
+   add: (...names: string[]) => {
+    const s = classes();
+    for (const n of names) s.add(n);
+    node.className = [...s].join(" ");
+   },
+   remove: (...names: string[]) => {
+    const s = classes();
+    for (const n of names) s.delete(n);
+    node.className = [...s].join(" ");
+   },
+   toggle: (name: string, force?: boolean) => {
+    const s = classes();
+    const on = force === undefined ? !s.has(name) : force;
+    if (on) s.add(name); else s.delete(name);
+    node.className = [...s].join(" ");
+    return on;
+   },
+   contains: (name: string) => classes().has(name),
+  };
+  if (tag === "dialog") {
+   node.show = () => { node.open = true; };
+   const origQS = node.querySelector.bind(node);
+   node.querySelector = (sel: string) => {
+    if (sel.includes("button:not(:disabled)")) {
+     return node.all().find(n => n !== node && n.tagName === "button" && !n.disabled) ?? null;
+    }
+    return origQS(sel);
+   };
+  }
+  return node;
+ };
+
+ const globals: Record<string, unknown> = {
+  document: doc,
+  HTMLElement: FakeElement,
+  HTMLButtonElement: class {},
+  HTMLDetailsElement: class {},
+  HTMLInputElement: class {},
+  Node: FakeElement,
+  window: Object.assign(doc.defaultView, {
+   setTimeout,
+   clearTimeout,
+   setInterval,
+   clearInterval,
+   devicePixelRatio: 1,
+   innerWidth: 1200,
+   innerHeight: 800,
+  }),
+  innerWidth: 1200,
+  innerHeight: 800,
+  devicePixelRatio: 1,
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  getComputedStyle: () => ({
+   getPropertyValue: (name: string) => {
+    if (name === "--motion-glide-duration") return glideDurationCSS;
+    if (name === "--space-stack-medium") return "8px";
+    return "";
+   },
+  }),
+  CSS: { escape: (text: string) => text },
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  requestAnimationFrame: (run: () => void) => setImmediate(() => run(performance.now())),
+  cancelAnimationFrame: (id: ReturnType<typeof setImmediate>) => clearImmediate(id),
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  mygo: {
+   call: async (method: string, ...args: unknown[]) => answers[method]?.(...args),
+   on: () => () => {},
+   once: () => () => {},
+  },
+ };
+ for (const [k, v] of Object.entries(globals)) {
+  saved[k] = G[k];
+  G[k] = v;
+ }
+ pageMod = await importPage(() => import("../src/interaction"));
+ promptLogMod = await importPage(() => import("../src/promptLog"));
+ const detail = doc.createElement("div");
+ detail.id = "detail";
+ doc.body.append(detail);
+ pageMod.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
+});
+
+afterAll(() => {
+ pageMod?.closeInteraction();
+ promptLogMod?.updatePromptLog({ phase: "idle" } as never, null);
+ for (const dialog of doc.body.all().filter(n => n.tagName === "dialog")) dialog.close();
+ for (const [k, v] of Object.entries(saved)) {
+  if (v === undefined) delete G[k];
+  else G[k] = v;
+ }
+});
+
+beforeEach(() => {
+ pageMod.closeInteraction();
+ forgetChats();
+ promptLogMod.updatePromptLog({ phase: "idle" } as never, null);
+ for (const dialog of doc.body.all().filter(n => n.tagName === "dialog")) dialog.close();
+ for (const child of [...doc.body.children]) {
+  if (child.id !== "detail") child.remove();
+ }
+ answers = {
+  "Symbols.Image": () => ({ width: 12, height: 12, dataURL: "data:image/png;base64," }),
+ };
+ glideDurationCSS = "300ms";
+ toolbarHeightPx = 0;
+});
+
+function installLinearLayout(scroll: FakeElement, rowHeight = 100, overrides: Record<string, number> = {}) {
+ const origRect = FakeElement.prototype.getBoundingClientRect;
+ const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+ scroll.clientHeight = 600;
+ const syncHeight = () => {
+  const count = transcript.children.length;
+  scroll.scrollHeight = Math.max(count * rowHeight, ...Object.values(overrides).map(v => v + rowHeight));
+ };
+ syncHeight();
+ FakeElement.prototype.getBoundingClientRect = function (this: FakeElement) {
+  if (this === scroll) return { left: 0, top: 0, right: 800, bottom: scroll.clientHeight, width: 800, height: scroll.clientHeight };
+  if (this.classList.contains("interaction-toolbar")) {
+   return { left: 0, top: 0, right: 800, bottom: toolbarHeightPx, width: 800, height: toolbarHeightPx };
+  }
+  if (this.parentElement === transcript) {
+   syncHeight();
+   const id = this.dataset.id ?? "";
+   const idx = transcript.children.indexOf(this);
+   const contentTop = id in overrides ? overrides[id]! : idx * rowHeight;
+   const top = contentTop - scroll.scrollTop;
+   return { left: 0, top, right: 800, bottom: top + rowHeight, width: 800, height: rowHeight };
+  }
+  return origRect.call(this);
+ };
+ return {
+  syncHeight,
+  restore: () => { FakeElement.prototype.getBoundingClientRect = origRect; },
+ };
+}
+
+async function mountAgentChat(name: string, transcriptFn: (...args: unknown[]) => unknown, extraAnswers: Record<string, (...args: unknown[]) => unknown> = {}) {
+ answers = {
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({
+   token, paneID: "p-alpha", name, harness: "omp",
+   heading: `${name} · omp`, group: "idle", status: "Idle",
+   guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [],
+  }),
+  "Desk.CloseAgentView": () => undefined,
+  "Desk.ChatTranscript": transcriptFn,
+  "Desk.TopicsAvailable": () => false,
+  "Desk.PaneMuted": () => false,
+  "Desk.SavedPrompts": () => [],
+  "Desk.ComposerAttachments": () => ({ chips: [] }),
+  "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: false }),
+  "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false } } }),
+  "Desk.MachineStatuses": () => [],
+  "Desk.Peers": () => [],
+  "Symbols.Image": () => ({ width: 12, height: 12, dataURL: "data:image/png;base64," }),
+  ...extraAnswers,
+ };
+ await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "p-alpha" } as unknown as AgentTarget);
+ await settle();
+ const detail = doc.getElementById("detail")!;
+ const scroll = detail.all().find(n => n.className === "chat-scroll")!;
+ return { detail, scroll };
+}
+
+test("Agents list prompt-history icon shows cross-agent history while Agent ChatView icon shows only that open agent prompts", async () => {
+ const now = Date.now();
+ answers["Desk.MachineStatuses"] = () => [];
+ answers["Desk.Peers"] = () => [];
+ answers["Desk.PromptLog"] = () => ({
+  machineID: "m1",
+  session: "default",
+  revision: 1,
+  entries: [
+   {
+    id: "pl-beta", terminal_id: "t-beta", pane_id: "p-beta", agent_name: "beta",
+    via: "chat", author: "owner", state: "replied", read: false, needs_you: false,
+    text: "Deploy beta service", reply: "Beta deployed.",
+    created_unix_ms: now - 30_000, replied_unix_ms: now - 10_000,
+   },
+   {
+    id: "pl-alpha", terminal_id: "t-alpha", pane_id: "p-alpha", agent_name: "alpha",
+    via: "chat", author: "owner", state: "replied", read: false, needs_you: false,
+    text: "Cross-agent alpha log entry", reply: "Done.",
+    created_unix_ms: now - 60_000, replied_unix_ms: now - 40_000,
+   },
+  ],
+  open: 0,
+  unread: 2,
+  older: "",
+ });
+
+ // 1. Agents list (sidebar) icon keeps showing cross-agent "Waiting on agents" history.
+ promptLogMod.initPromptLog(() => {}, () => null);
+ const listClock = (await promptLogMod.promptLogButton()) as unknown as FakeElement;
+ doc.body.append(listClock);
+ promptLogMod.updatePromptLog(
+  { phase: "connected", machine: "Home" } as never,
+  {
+   machineID: "m1",
+   session: "default",
+   board: {
+    sections: [{
+     key: "idle",
+     label: "Idle",
+     rows: [
+      { id: "p-alpha", terminalID: "t-alpha", title: "alpha", initial: "A", tint: 0 },
+      { id: "p-beta", terminalID: "t-beta", title: "beta", initial: "B", tint: 1 },
+     ],
+    }],
+    archived: [],
+   },
+  } as never,
+ );
+ await settle();
+
+ listClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+ await settle();
+ const listDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+ expect(listDialog).toBeDefined();
+ expect(listDialog.text()).toContain("Waiting on agents");
+ expect(listDialog.text()).toContain("Deploy beta service");
+ expect(listDialog.text()).toContain("Cross-agent alpha log entry");
+ listDialog.close();
+
+ // 2. Inside Agent `alpha` ChatView, the toolbar prompt-history icon opens ONLY `alpha`'s conversation prompts.
+ const { detail } = await mountAgentChat("alpha", () => JSON.stringify({
+  after: "a1",
+  session_id: "s-alpha",
+  entries: [
+   { kind: "user", id: "u1", ts_ms: now - 120_000, text: "First alpha prompt", author: "owner" },
+   { kind: "reply", id: "r1", ts_ms: now - 110_000, text: "First alpha reply", final: true },
+   { kind: "user", id: "u2", ts_ms: now - 60_000, text: "Second alpha prompt", author: "owner" },
+   { kind: "reply", id: "r2", ts_ms: now - 50_000, text: "Second alpha reply", final: true },
+  ],
+ }), { "Desk.PromptLog": answers["Desk.PromptLog"]! });
+
+ const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+ expect(chatClock).toBeDefined();
+ expect(chatClock.hidden).toBe(false);
+ chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+ await settle();
+
+ const agentDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+ expect(agentDialog).toBeDefined();
+ expect(agentDialog.text()).not.toContain("Waiting on agents");
+ expect(agentDialog.text()).not.toContain("Deploy beta service");
+ const promptRows = agentDialog.all().filter(n => n.classList.contains("prompt-log-open"));
+ expect(promptRows.map(r => r.all().find(n => n.classList.contains("prompt-log-prompt"))?.textContent)).toEqual([
+  "Second alpha prompt",
+  "First alpha prompt",
+ ]);
+ expect(agentDialog.text()).toContain("Second alpha reply");
+ expect(agentDialog.text()).toContain("First alpha reply");
+ agentDialog.close();
+});
+
+test("clicking a historical prompt far back in a long transcript widens the window directly and jumps straight without snapback", async () => {
+ const win = G.window as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+ const realSet = win.setTimeout, realClear = win.clearTimeout;
+ const pollTimers: { id: number; run: () => void; cleared: boolean }[] = [];
+ let nextTimerId = 1;
+ win.setTimeout = ((cb: () => void, ms?: number) => {
+  if ((ms ?? 0) >= 1_000) {
+   const t = { id: nextTimerId++, run: cb, cleared: false };
+   pollTimers.push(t);
+   return t.id as unknown as ReturnType<typeof setTimeout>;
+  }
+  return realSet(cb, ms);
+ }) as typeof setTimeout;
+ win.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+  const found = pollTimers.find(t => t.id === (id as unknown as number));
+  if (found) found.cleared = true;
+  else realClear(id);
+ }) as typeof clearTimeout;
+
+ const now = Date.now();
+ const entries: Record<string, unknown>[] = [];
+ for (let i = 0; i < 100; i++) {
+  entries.push({ kind: "user", id: `u${i}`, ts_ms: now - (200 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+  entries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (199 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+ }
+ let pollCount = 0;
+ try {
+  const { detail, scroll } = await mountAgentChat("alpha", (_token, after) => {
+   pollCount++;
+   if (after) {
+    // Live follow-up poll appends a new assistant reply at the tail.
+    return JSON.stringify({
+     after: `a${pollCount}`,
+     session_id: "s-long",
+     entries: [{ kind: "reply", id: `r-live-${pollCount}`, ts_ms: now + pollCount * 1_000, text: "Late tail output", final: true }],
+    });
+   }
+   return JSON.stringify({ after: "a1", session_id: "s-long", entries });
+  });
+
+  const layout = installLinearLayout(scroll, 100);
+  try {
+   // Initially only the newest ~40 rows are drawn; u5 is NOT yet rendered in DOM.
+   expect(scroll.querySelector('[data-id="u5"]')).toBeNull();
+   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+
+   // Open per-agent prompt history and click Prompt 5 (190 rows above the tail).
+   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const agentDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   const targetBtn = agentDialog.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u5")!;
+   expect(targetBtn).toBeDefined();
+
+   targetBtn.click();
+   // Synchronous microtask settle only: must jump IMMEDIATELY even with 300ms glide duration!
+   await Promise.resolve();
+   await Promise.resolve();
+
+   const u5Node = scroll.querySelector('[data-id="u5"]')!;
+   expect(u5Node).not.toBeNull();
+   const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+   const u5ExpectedTop = Math.max(0, transcript.children.indexOf(u5Node) * 100 - 12);
+   expect(scroll.scrollTop).toBe(u5ExpectedTop);
+   expect(u5Node.classList.contains("found")).toBe(true);
+
+   // Simulated async scroll event for the jump + live poll appending output at the tail must NOT snap back to bottom!
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+   await settle();
+   expect(scroll.scrollTop).toBe(u5ExpectedTop);
+
+   const activePoll = pollTimers.filter(t => !t.cleared).at(-1)!;
+   activePoll.run();
+   await settle();
+   expect(pollCount).toBe(2);
+   expect(scroll.querySelector('[data-id="u5"]')).not.toBeNull();
+   expect(scroll.scrollTop).toBe(u5ExpectedTop);
+  } finally {
+   layout.restore();
+  }
+ } finally {
+  pageMod.closeInteraction();
+  win.setTimeout = realSet;
+  win.clearTimeout = realClear;
+ }
+});
+
+test("up-arrow prompt jump reaches an older loaded prompt far above the drawn window in one step without incremental 40-row redraws or glide lag", async () => {
+ const now = Date.now();
+ const entries: Record<string, unknown>[] = [
+  { kind: "user", id: "u-early", ts_ms: now - 500_000, text: "Earliest owner prompt", author: "owner" },
+ ];
+ // 180 non-owner replies between u-early and u-recent so u-early sits 4+ RENDER_WINDOW chunks above the drawn window.
+ for (let i = 0; i < 180; i++) {
+  entries.push({ kind: "reply", id: `r-${i}`, ts_ms: now - (499 - i) * 1_000, text: `Step output ${i}`, final: true });
+ }
+ entries.push({ kind: "user", id: "u-recent", ts_ms: now - 20_000, text: "Recent owner prompt", author: "owner" });
+ // Add 10 replies after u-recent so u-recent sits above the 600px viewport when at the tail.
+ for (let j = 0; j < 10; j++) {
+  entries.push({ kind: "reply", id: `r-tail-${j}`, ts_ms: now - (15 - j) * 1_000, text: `Tail reply ${j}`, final: true });
+ }
+
+ const { detail, scroll } = await mountAgentChat("alpha", () => JSON.stringify({
+  after: "a1",
+  session_id: "s-arrow",
+  entries,
+ }));
+
+ const layout = installLinearLayout(scroll, 100);
+ try {
+  const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+  expect(scroll.querySelector('[data-id="u-early"]')).toBeNull();
+  expect(scroll.querySelector('[data-id="u-recent"]')).not.toBeNull();
+
+  // Start at tail.
+  layout.syncHeight();
+  scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
+  expect(upArrow.hidden).toBe(false);
+
+  // Tap 1: lands immediately on u-recent (no 300ms glide delay!).
+  const uRecent = scroll.querySelector('[data-id="u-recent"]')!;
+  const uRecentTop = transcript.children.indexOf(uRecent) * 100 - 12;
+  upArrow.click();
+  expect(scroll.scrollTop).toBe(uRecentTop);
+
+  // Instrument transcript child mutations to prove jumping 180 rows back widens in ONE single draw, not 5 incremental 40-row loops!
+  let childMutations = 0;
+  const origInsertBefore = transcript.insertBefore.bind(transcript);
+  transcript.insertBefore = function (...args: Parameters<FakeElement["insertBefore"]>) {
+   childMutations++;
+   return origInsertBefore(...args);
+  };
+
+  // Tap 2: jumps directly across 180 unrendered rows to u-early in ONE step!
+  upArrow.click();
+  const uEarly = scroll.querySelector('[data-id="u-early"]')!;
+  expect(uEarly).not.toBeNull();
+  const uEarlyTop = Math.max(0, transcript.children.indexOf(uEarly) * 100 - 12);
+  expect(scroll.scrollTop).toBe(uEarlyTop);
+  expect(uEarly.classList.contains("found")).toBe(true);
+  // 181 newly drawn rows inserted once (not re-drawn 5 times in 40-row chunks; day mark + u-early + 180 replies <= 190).
+  expect(childMutations).toBeLessThanOrEqual(190);
+ } finally {
+  layout.restore();
+ }
+});
+
+test("up-arrow prompt jump does not get stuck when clamped at scrollTop 0 under a floating header or on rapid taps", async () => {
+ const now = Date.now();
+ toolbarHeightPx = 56;
+ const { detail, scroll } = await mountAgentChat("alpha", () => JSON.stringify({
+  after: "a1",
+  session_id: "s-header",
+  entries: [
+   { kind: "user", id: "u1", ts_ms: now - 30_000, text: "First prompt", author: "owner" },
+   { kind: "reply", id: "r1", ts_ms: now - 25_000, text: "First reply", final: true },
+   { kind: "user", id: "u2", ts_ms: now - 20_000, text: "Second prompt", author: "owner" },
+   { kind: "reply", id: "r2", ts_ms: now - 15_000, text: "Second reply", final: true },
+   { kind: "user", id: "u3", ts_ms: now - 10_000, text: "Third prompt", author: "owner" },
+   { kind: "reply", id: "r3", ts_ms: now - 5_000, text: "Third reply", final: true },
+  ],
+ }));
+
+ const toolbar = detail.all().find(n => n.classList.contains("interaction-toolbar")) as unknown as { offsetHeight: number };
+ toolbar.offsetHeight = 56;
+ const layout = installLinearLayout(scroll, 100, {
+  u1: 10,
+  r1: 25,
+  u2: 40,
+  r2: 120,
+  u3: 900,
+  r3: 1500,
+ });
+ try {
+  scroll.scrollHeight = 2400;
+  scroll.scrollTop = 1800;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
+  const u1 = scroll.querySelector('[data-id="u1"]')!;
+  const u2 = scroll.querySelector('[data-id="u2"]')!;
+  const u3 = scroll.querySelector('[data-id="u3"]')!;
+
+  // Tap 1: lands immediately on u3 (900 - 12 - 56 = 832).
+  upArrow.click();
+  expect(scroll.scrollTop).toBe(900 - 12 - 56);
+  expect(u3.classList.contains("found")).toBe(true);
+
+  // Rapid Tap 2: lands immediately on u2 (clamped at 0 under 56px floating header).
+  u2.classList.remove("found");
+  upArrow.click();
+  expect(scroll.scrollTop).toBe(0);
+  expect(u2.classList.contains("found")).toBe(true);
+
+  // Rapid Tap 3 (at scrollTop 0, where u2's top 40 < floating header 56): MUST advance to u1 instead of sticking on u2!
+  u1.classList.remove("found");
+  u2.classList.remove("found");
+  upArrow.click();
+  expect(scroll.scrollTop).toBe(0);
+  expect(u1.classList.contains("found")).toBe(true);
+  expect(u2.classList.contains("found")).toBe(false);
+ } finally {
+  layout.restore();
+ }
+});
