@@ -449,7 +449,8 @@ export interface CiCheckPresentation {
 }
 /** Single source of truth for a CI check snapshot's presentation across the card row and detail
  *  sheet. Provisional "Checking…" state applies only while a cold check (`fetched_ms == null`)
- *  still has active cold-poll budget (`isChecking !== false`) and is not omitted. */
+ *  is explicitly marked provisional (`isChecking === true`) and is not omitted; omitting
+ *  `isChecking` fails safe to `false` ("Status unknown"). */
 export function describeCiCheck(
  check: TranscriptCiCheck,
  options?: { isChecking?: boolean; omitted?: boolean },
@@ -457,7 +458,7 @@ export function describeCiCheck(
  const status = ciCheckStatus(check.status);
  const omitted = !!options?.omitted;
  const cold = ciCheckIsCold(check);
- const checking = !omitted && cold && (options?.isChecking ?? true);
+ const checking = !omitted && cold && !!options?.isChecking;
  const pending = !ciCheckIsFinished(check);
  const stale = omitted || status === "unknown";
  const title = ciCheckTitle(check);
@@ -575,9 +576,14 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number, options?: { 
   spoken,
  };
 }
-/** The CI Checks card's heading count: e.g. `1 running · 2 passed`, `1 failed · 1 passed`. */
-export function ciChecksSummary(checks: readonly TranscriptCiCheck[]): string {
- let running = 0, queued = 0, failed = 0, passed = 0, cancelled = 0, unknown = 0;
+/** The CI Checks card's heading count: e.g. `1 running · 2 passed`, `1 failed · 1 passed`,
+ *  `1 checking`, or `1 unknown`. Provisional cold checks in `checkingIds` count as `checking`;
+ *  settled or rate-limited unknown checks count as `unknown` (never `pending`). */
+export function ciChecksSummary(
+ checks: readonly TranscriptCiCheck[],
+ checkingIds?: ReadonlySet<string>,
+): string {
+ let running = 0, queued = 0, failed = 0, passed = 0, cancelled = 0, checking = 0, unknown = 0;
  for (const check of checks) {
   switch (ciCheckStatus(check.status)) {
    case "running": running++; break;
@@ -585,16 +591,20 @@ export function ciChecksSummary(checks: readonly TranscriptCiCheck[]): string {
    case "failed": failed++; break;
    case "passed": passed++; break;
    case "cancelled": cancelled++; break;
-   default: unknown++; break;
+   default:
+    if (ciCheckIsCold(check) && checkingIds?.has(check.id)) checking++;
+    else unknown++;
+    break;
   }
  }
  const counts: string[] = [];
  if (running > 0) counts.push(`${running} running`);
  if (queued > 0) counts.push(`${queued} queued`);
+ if (checking > 0) counts.push(`${checking} checking`);
  if (failed > 0) counts.push(`${failed} failed`);
  if (passed > 0) counts.push(`${passed} passed`);
  if (cancelled > 0) counts.push(`${cancelled} cancelled`);
- if (unknown > 0) counts.push(`${unknown} pending`);
+ if (unknown > 0) counts.push(`${unknown} unknown`);
  return counts.join(" · ");
 }
 /** The chat's model line, as AgentTranscript.swift TranscriptModel words it:

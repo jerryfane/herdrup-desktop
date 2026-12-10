@@ -78,7 +78,7 @@ export interface TopicsHost {
  renderPlan(items: PlanItem[], container: HTMLElement, session: string | undefined): HTMLElement;
  renderSubagents(agents: TranscriptSubagent[], container: HTMLElement): HTMLElement;
  renderReviews?(reviews: TranscriptReview[], container: HTMLElement, topic: string): HTMLElement;
- renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string, checkingIds?: readonly string[]): HTMLElement | null;
+ renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string, checkingIds: readonly string[]): HTMLElement | null;
  /** The chat's bubble for a send from its composer (its files folded under it), until the
   *  transcript shows it. */
  renderOutgoing(message: Outgoing): HTMLElement;
@@ -1282,7 +1282,7 @@ class TopicChat {
   return this.coldCiBudget.checkingIds(this.coldCiIds());
  }
 
- private async load(older: boolean) {
+ private async load(older: boolean, pollFollowUp = false) {
   if (this.disposed || !this.active || (older && !this.paging)) return;
   if (this.transcriptUnsupported || this.host.topicTranscriptUnsupported?.()) {
    this.transcriptUnsupported = true;
@@ -1327,7 +1327,7 @@ class TopicChat {
      if (this.page && this.page.session_id !== live.page.session_id) this.coldCiBudget.reset();
     }
     this.entries = live.entries; this.page = live.page;
-    this.coldCiBudget.sync(this.coldCiIds());
+    this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
     const working = !!this.page?.working;
     this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
     if (working && this.outgoing.length) this.followUntil = Math.max(this.followUntil, Date.now() + CHAT_SEND_FOLLOW_MS);
@@ -1383,14 +1383,13 @@ class TopicChat {
       followUntil: this.followUntil,
       now: Date.now(),
       activeWatch,
-      coldCiWatch: !this.host.guest && this.coldCiBudget.hasBudget(coldIds),
+      coldCiWatch: !this.host.guest && this.coldCiBudget.needsFastPoll(coldIds),
       hidden: isDocumentHidden(),
       failed: this.readFailed,
      });
      this.timer = window.setTimeout(() => {
       this.timer = undefined;
-      if (decision.reason === "cold_ci") this.coldCiBudget.record(coldIds);
-      void this.load(false);
+      void this.load(false, true);
      }, decision.delayMs);
     }
    }

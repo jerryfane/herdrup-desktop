@@ -185,18 +185,29 @@ test("cold CI check shows Checking… with neutral dot while fetched unknown sho
   rate_limited: true,
  };
 
- expect(ciCheckRow(coldNull, now)).toMatchObject({
+ expect(ciCheckRow(coldNull, now, { isChecking: true })).toMatchObject({
   dot: "idle",
   status: "unknown",
   pending: true,
   outcome: "Checking…",
  });
- expect(ciCheckRow(coldNull, now).subtitle).not.toContain("Status unknown");
- expect(ciCheckRow(coldOmitted, now)).toMatchObject({
+ expect(ciCheckRow(coldNull, now, { isChecking: true }).subtitle).not.toContain("Status unknown");
+ // Omitting isChecking must fail safe to Status unknown (never unbounded Checking…).
+ expect(ciCheckRow(coldNull, now)).toMatchObject({
+  dot: "idle",
+  status: "unknown",
+  pending: true,
+  outcome: "Status unknown",
+ });
+ expect(ciCheckRow(coldOmitted, now, { isChecking: true })).toMatchObject({
   dot: "idle",
   outcome: "Checking…",
  });
- expect(ciCheckRow(fetchedUnknown, now)).toMatchObject({
+ expect(ciCheckRow(coldOmitted, now)).toMatchObject({
+  dot: "idle",
+  outcome: "Status unknown",
+ });
+ expect(ciCheckRow(fetchedUnknown, now, { isChecking: true })).toMatchObject({
   dot: "idle",
   status: "unknown",
   pending: true,
@@ -207,11 +218,12 @@ test("cold CI check shows Checking… with neutral dot while fetched unknown sho
   subtitle: "last known: 2/3 passed · 1 pending",
   outcome: "Status unknown",
  });
- expect(ciCheckRow(rateLimitedCold, now)).toMatchObject({
+ expect(ciCheckRow(rateLimitedCold, now, { isChecking: true })).toMatchObject({
   subtitle: "rate limited",
   outcome: "paused",
  });
 
+ const timers = captureLongTimers();
  let currentChecks: TranscriptCiCheck[] = [coldNull];
  let polls = 0;
  try {
@@ -231,13 +243,13 @@ test("cold CI check shows Checking… with neutral dot while fetched unknown sho
   expect(sheet.text()).toContain("Waiting for GitHub check runs…");
   expect(sheet.text()).not.toContain("Status unknown");
 
-  // Once a fetch completes (fetched_ms != null) and still returns unknown, both card and sheet switch to Status unknown.
+  // Once a live poll completes with fetched_ms != null and still returns unknown, both card and open sheet switch to Status unknown.
   currentChecks = [fetchedUnknown];
-  const refreshBtn = root.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
-  refreshBtn.click();
+  timers.active().at(-1)!.run();
   await settle();
 
   const updatedRow = root.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(updatedRow).toBe(row);
   expect(updatedRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
   expect(updatedRow.text()).not.toContain("Checking…");
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
@@ -245,6 +257,7 @@ test("cold CI check shows Checking… with neutral dot while fetched unknown sho
   sheet.close();
  } finally {
   pageMod.closeInteraction();
+  timers.restore();
  }
 });
 
@@ -435,7 +448,10 @@ test("P1 regression: settled 404 transitions card and open sheet from Checking�
   const sheet = ciSheet()!;
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
   expect(sheet.text()).toContain("Waiting for GitHub check runs…");
-  expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.dataset.section).toBe("CHECKS");
+  const jobsList = sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))!;
+  expect(jobsList.tagName).toBe("section");
+  expect(jobsList.getAttribute("aria-label")).toBe("CHECKS");
+  expect(jobsList.dataset.section).toBeUndefined();
 
   // Fast poll 1 fires -> still 1 attempt left -> stays Checking….
   const t1 = timers.active().at(-1)!;
@@ -459,7 +475,7 @@ test("P1 regression: settled 404 transitions card and open sheet from Checking�
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(sheet.text()).toContain("Check status is currently unavailable.");
   expect(sheet.text()).not.toContain("Waiting for GitHub check runs…");
-  expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.dataset.section).toBe("LAST-KNOWN CHECKS");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.getAttribute("aria-label")).toBe("LAST-KNOWN CHECKS");
   expect(timers.active().at(-1)!.ms).toBe(7_500);
 
   // A genuinely new cold check ID arriving later gets its own Checking… + 2.5s budget while the exhausted 404 stays Status unknown.
@@ -540,23 +556,31 @@ test("P1 + P2 regression in TopicChat: settled 404 transitions to Status unknown
   expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
   expect(timers.active().at(-1)!.ms).toBe(7_500);
 
+  // Close the modal sheet via Done before clicking the background toolbar Refresh button.
+  sheet.all().find(n => n.tagName === "button" && n.textContent === "Done")!.click();
+  await settle();
+  expect(ciSheet()).toBeUndefined();
+
   // Same-session manual Refresh on the topic MUST NOT replenish budget or flip back to Checking….
   const refreshBtn = root.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!;
   refreshBtn.click();
   await settle();
   expect(topicPolls).toBe(4);
   expect(topicChat.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
 
   // Genuine session rollover inside the topic resets budget and returns to Checking… + 2.5s.
   topicSession = "ts2";
   refreshBtn.click();
   await settle();
-  expect(topicChat.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
-  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+  const rolledRow = topicChat.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(rolledRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
   expect(timers.active().some(t => t.ms === 2_500)).toBe(true);
-  sheet.close();
+  rolledRow.click();
+  await settle();
+  const reopenedSheet = ciSheet()!;
+  expect(reopenedSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+  reopenedSheet.close();
  } finally {
   pageMod.closeInteraction();
   timers.restore();
@@ -789,7 +813,9 @@ test("P3 regression: rate-limited empty CI detail sheet explains rate limiting o
   expect(notice.hidden).toBe(false);
   expect(notice.textContent).toBe("GitHub rate limit reached; updates are paused.");
   expect(empty.textContent).toBe("No cached checks available.");
-  expect(jobsList.dataset.section).toBe("LAST-KNOWN CHECKS");
+  expect(jobsList.tagName).toBe("section");
+  expect(jobsList.getAttribute("aria-label")).toBe("LAST-KNOWN CHECKS");
+  expect(jobsList.dataset.section).toBeUndefined();
   expect(sheet.text().match(/GitHub rate limit reached/gi) ?? []).toHaveLength(1);
   sheet.close();
  } finally {
@@ -854,4 +880,274 @@ test("describeCiCheck unifies card and sheet presentation across cold, settled, 
   sheetNotice: null,
   sheetEmptyText: "Check status is currently unavailable.",
  });
+ // Omitting isChecking must fail safe to false (Status unknown), never unbounded Checking….
+ expect(describe(coldCheck)).toMatchObject({
+  checking: false,
+  subtitle: "GitHub status unavailable",
+  outcomeLabel: "Status unknown",
+  sheetStatusLabel: "Status unknown",
+  sheetSectionHeader: "LAST-KNOWN CHECKS",
+  sheetNotice: null,
+  sheetEmptyText: "Check status is currently unavailable.",
+ });
+});
+
+test("P1-1 regression: settled 404 transitions from Checking… to Status unknown while agent is working (1.5s polling) in Inbox and TopicChat", async () => {
+ const timers = captureLongTimers();
+ const inbox404: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#951",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 951,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ const topic404: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#952",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 952,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ let inboxPolls = 0;
+ let topicPolls = 0;
+ try {
+  // 1) Inbox while working (1.5s cadence): settled 404 must expire after 2 follow-up reads.
+  const { root } = await mountChatWithCiChecks(
+   () => {
+    inboxPolls++;
+    return JSON.stringify({
+     after: `w-${inboxPolls}`,
+     session_id: "s-work",
+     entries: [],
+     working: { intent: "Running tests" },
+     ci_checks: [inbox404],
+    });
+   },
+   {
+    view: {
+     group: "working",
+     status: "Working",
+     topicSessions: [{ topicID: "t-work", title: "Working CI", state: "running", createdMs: now - 60_000 }],
+    },
+    answers: {
+     "Desk.TopicsAvailable": () => true,
+     "Desk.TopicsFollowInbox": () => undefined,
+     "Desk.TopicsRefresh": () => undefined,
+     "Desk.TopicTranscript": () => {
+      topicPolls++;
+      return JSON.stringify({
+       after: `tw-${topicPolls}`,
+       session_id: "ts-work",
+       entries: [],
+       working: { intent: "Investigating CI" },
+       ci_checks: [topic404],
+      });
+     },
+    },
+   },
+  );
+  expect(inboxPolls).toBe(1);
+  const inboxCard = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const inboxHeading = inboxCard.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const inboxRow = inboxCard.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(inboxRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  inboxRow.click();
+  await settle();
+  const inboxSheet = ciSheet()!;
+  expect(inboxSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+
+  // Working poll 1 (1.5s): still 1 follow-up left -> Checking….
+  const w1 = timers.active().at(-1)!;
+  expect(w1.ms).toBe(1_500);
+  w1.run();
+  await settle();
+  expect(inboxPolls).toBe(2);
+  expect(inboxRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  expect(inboxSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+
+  // Working poll 2 (1.5s): exhausted -> transitions to Status unknown across row, heading, and open sheet while keeping 1.5s working poll!
+  const w2 = timers.active().at(-1)!;
+  expect(w2.ms).toBe(1_500);
+  w2.run();
+  await settle();
+  expect(inboxPolls).toBe(3);
+  expect(root.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(inboxHeading.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(inboxHeading.getAttribute("aria-label")).toBe("CI checks, 1 unknown");
+  expect(inboxSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
+  expect(inboxSheet.text()).toContain("Check status is currently unavailable.");
+  expect(timers.active().at(-1)!.ms).toBe(1_500);
+  inboxSheet.all().find(n => n.tagName === "button" && n.textContent === "Done")!.click();
+  await settle();
+
+  // 2) TopicChat while working (1.5s cadence): settled 404 also expires cleanly after 2 follow-up reads.
+  root.all().find(n => n.tagName === "button" && n.text().includes("Topics"))!.click();
+  await settle();
+  root.all().find(n => n.tagName === "button" && n.text().includes("Working CI"))!.click();
+  await settle();
+  const topicChat = root.all().find(n => n.className === "topic-chat")!;
+  expect(topicPolls).toBe(1);
+  const topicCard = topicChat.all().find(n => n.classList.contains("chat-ci"))!;
+  const topicHeading = topicCard.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const topicRow = topicCard.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(topicRow.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  topicRow.click();
+  await settle();
+  const topicSheet = ciSheet()!;
+  expect(topicSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+
+  const tw1 = timers.active().filter(t => t.ms === 1_500).at(-1)!;
+  tw1.run();
+  await settle();
+  expect(topicPolls).toBe(2);
+  expect(topicChat.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+
+  const tw2 = timers.active().filter(t => t.ms === 1_500).at(-1)!;
+  tw2.run();
+  await settle();
+  expect(topicPolls).toBe(3);
+  expect(topicChat.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(topicHeading.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(topicHeading.getAttribute("aria-label")).toBe("CI checks, 1 unknown");
+  expect(topicSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
+  expect(topicSheet.text()).toContain("Check status is currently unavailable.");
+  expect(timers.active().filter(t => t.ms === 1_500).length).toBeGreaterThanOrEqual(1);
+  topicSheet.close();
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+ }
+});
+
+test("P1-2 regression: focused CI row button preserves DOM identity and keyboard focus when Checking… expires and opens settled sheet", async () => {
+ const timers = captureLongTimers();
+ const check404: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#953",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 953,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ let polls = 0;
+ try {
+  const { root } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `focus-${polls}`, session_id: "s-focus", entries: [], ci_checks: [check404] });
+  });
+  const cardBefore = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const rowBtn = cardBefore.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(rowBtn.tagName).toBe("button");
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+
+  // User Tabs to the CI row button while it says Checking….
+  rowBtn.focus();
+  const insertedBefore = rowBtn.inserted;
+  expect(doc.activeElement).toBe(rowBtn);
+  expect(rowBtn.isConnected).toBe(true);
+
+  // Fast poll 1 (still Checking…): exact same button stays focused and never detached.
+  timers.active().at(-1)!.run();
+  await settle();
+  expect(doc.activeElement).toBe(rowBtn);
+  expect(rowBtn.isConnected).toBe(true);
+  expect(rowBtn.inserted).toBe(insertedBefore);
+
+  // Fast poll 2 (Checking… -> Status unknown): card and row patch in place, focus NEVER drops!
+  timers.active().at(-1)!.run();
+  await settle();
+  const cardAfter = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const rowAfter = cardAfter.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(cardAfter).toBe(cardBefore);
+  expect(rowAfter).toBe(rowBtn);
+  expect(rowBtn.isConnected).toBe(true);
+  expect(rowBtn.inserted).toBe(insertedBefore);
+  expect(doc.activeElement).toBe(rowBtn);
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(rowBtn.getAttribute("aria-label")).toContain("Status unknown");
+
+  // Pressing Enter / activating the still-focused button opens the detail sheet with the settled Status unknown state.
+  rowBtn.click();
+  await settle();
+  const sheet = ciSheet()!;
+  expect(sheet).toBeDefined();
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
+  expect(sheet.text()).toContain("Check status is currently unavailable.");
+
+  // Closing the sheet restores focus to the exact same connected row button.
+  sheet.close();
+  expect(doc.activeElement).toBe(rowBtn);
+  expect(rowBtn.isConnected).toBe(true);
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+ }
+});
+
+test("P1-3 regression: CI card heading reports checking while provisional and unknown once settled (never pending), keeping 7.5s poll cadence", async () => {
+ const timers = captureLongTimers();
+ const settled404: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#954",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 954,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ const newerCold: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#955",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 955,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 100,
+ };
+ let currentChecks: TranscriptCiCheck[] = [settled404];
+ let polls = 0;
+ try {
+  const { root } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `head-${polls}`, session_id: "s-head", entries: [], ci_checks: currentChecks });
+  });
+  const heading = root.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  expect(heading.text()).toContain("CI CHECKS · 1 CHECKING");
+  expect(heading.text()).not.toContain("PENDING");
+  expect(heading.getAttribute("aria-label")).toBe("CI checks, 1 checking");
+
+  // Exhaust fast polls -> settled 404 heading and aria-label switch to unknown, NOT pending, while keeping 7.5s active-watch cadence.
+  timers.active().at(-1)!.run();
+  await settle();
+  timers.active().at(-1)!.run();
+  await settle();
+
+  expect(heading.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(heading.text()).not.toContain("PENDING");
+  expect(heading.text()).not.toContain("CHECKING");
+  expect(heading.getAttribute("aria-label")).toBe("CI checks, 1 unknown");
+  expect(timers.active().at(-1)!.ms).toBe(7_500);
+
+  // Mixed provisional + settled unknown counts both distinctly.
+  currentChecks = [settled404, newerCold];
+  timers.active().at(-1)!.run();
+  await settle();
+  expect(heading.text()).toContain("CI CHECKS · 1 CHECKING · 1 UNKNOWN");
+  expect(heading.text()).not.toContain("PENDING");
+  expect(heading.getAttribute("aria-label")).toBe("CI checks, 1 checking · 1 unknown");
+  expect(timers.active().at(-1)!.ms).toBe(2_500);
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+ }
 });

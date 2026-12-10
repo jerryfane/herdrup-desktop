@@ -183,10 +183,13 @@ test("ciCheckRow formats running checks, named failures, durations, and rate-lim
 });
 
 test("ciChecksSummary formats status counts for card header", () => {
- const mk = (status: string): TranscriptCiCheck => ({ id: status, repo: "o/r", status });
+ const mk = (status: string, over?: Partial<TranscriptCiCheck>): TranscriptCiCheck => ({ id: status, repo: "o/r", status, ...over });
  expect(ciChecksSummary([mk("running"), mk("passed"), mk("passed")])).toBe("1 running · 2 passed");
  expect(ciChecksSummary([mk("failed"), mk("passed")])).toBe("1 failed · 1 passed");
- expect(ciChecksSummary([mk("queued"), mk("cancelled"), mk("unknown")])).toBe("1 queued · 1 cancelled · 1 pending");
+ expect(ciChecksSummary([mk("queued"), mk("cancelled"), mk("unknown")])).toBe("1 queued · 1 cancelled · 1 unknown");
+ expect(ciChecksSummary([mk("queued"), mk("cancelled"), mk("unknown", { fetched_ms: null })], new Set(["unknown"]))).toBe("1 queued · 1 checking · 1 cancelled");
+ expect(ciChecksSummary([mk("unknown", { fetched_ms: now - 1_000 })], new Set(["unknown"]))).toBe("1 unknown");
+ expect(ciChecksSummary([mk("unknown", { fetched_ms: null, rate_limited: true })], new Set(["unknown"]))).toBe("1 unknown");
 });
 
 test("seeded property/fuzz test: 360 randomized TranscriptCiCheck payloads and adversarial URLs hold invariants", () => {
@@ -299,6 +302,8 @@ test("seeded property/fuzz test: 360 randomized TranscriptCiCheck payloads and a
    }
   }
   expect(ciChecksSummary([check]).length).toBeGreaterThan(0);
+  expect(ciChecksSummary([check], new Set([check.id])).length).toBeGreaterThan(0);
+  expect(ciCheckRow(check, now, { isChecking: true }).outcome.length).toBeGreaterThan(0);
  }
  expect(Date.now() - t0).toBeLessThan(2000);
 });

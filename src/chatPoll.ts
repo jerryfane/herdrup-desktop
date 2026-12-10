@@ -17,8 +17,11 @@ export const CHAT_POLL_IDLE_MS = 30_000;
 export const CHAT_POLL_OWNER_MS = 1_500;
 /** Quick bounded follow-up poll while a newly opened chat has cold (unfetched) CI checks. */
 export const CHAT_POLL_CI_COLD_MS = 2_500;
-/** Max consecutive fast follow-up polls per cold CI check before backing off to normal cadence. */
+/** Max consecutive follow-up poll reads per cold CI check before settling to "Status unknown". */
 export const CHAT_POLL_CI_COLD_MAX_ATTEMPTS = 2;
+/** Wall-clock safety cap for provisional "Checking…" state per cold CI check even if poll timers
+ *  are preempted by wakes or manual refreshes. */
+export const CHAT_POLL_CI_COLD_MAX_AGE_MS = 8_000;
 /** The owner's moderate poll over SSH while idle with active CI/reviews/subagents/needs-you. */
 export const CHAT_POLL_OWNER_ACTIVE_MS = 7_500;
 /** The owner's slow backstop poll over SSH while completely idle (events wake immediately). */
@@ -84,56 +87,73 @@ export function selectChatPollDelay(s: ChatPollState): ChatPollDecision {
  return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "idle" };
 }
 
-/** The wait before the next transcript read (ChatModel.waitForPoll, ChatView.swift:207-213). */
-export function chatPollDelay(s: ChatPollState): number {
- return selectChatPollDelay(s).delayMs;
+interface ColdCiEntry {
+ firstSeenMs: number;
+ followUps: number;
 }
 
-/** Tracks bounded fast follow-up polls for cold CI checks (ones with `fetched_ms == null`) so a
- *  newly opened chat refreshes promptly without hammering GitHub. */
+/** Tracks bounded provisional "Checking…" state and fast-poll eligibility for cold CI checks
+ *  (`fetched_ms == null && !rate_limited`), decoupled from poll timer reason so working chats
+ *  (1.5 s cadence) and idle chats (2.5 s cold cadence) both settle cleanly. */
 export class ColdCiPollBudget {
- private attempts = new Map<string, number>();
+ private entries = new Map<string, ColdCiEntry>();
+ private readonly now: () => number;
+ private readonly maxFollowUps: number;
+ private readonly maxAgeMs: number;
 
- /** Drops entries for checks that are no longer cold (fetched_ms arrived, resolved, or gone). */
- sync(coldIds: readonly string[]) {
+ constructor(options?: { now?: () => number; maxFollowUps?: number; maxAgeMs?: number }) {
+  this.now = options?.now ?? Date.now;
+  this.maxFollowUps = options?.maxFollowUps ?? CHAT_POLL_CI_COLD_MAX_ATTEMPTS;
+  this.maxAgeMs = options?.maxAgeMs ?? CHAT_POLL_CI_COLD_MAX_AGE_MS;
+ }
+
+ /** Reconciles tracked cold CI check IDs against a landed live transcript read.
+  *  - Drops IDs that are no longer cold (fetched_ms arrived, resolved, rate-limited, or gone).
+  *  - Newly seen cold IDs start provisional (`followUps = 0`, `firstSeenMs = now`).
+  *  - Existing cold IDs advance `followUps` when `countFollowUp` is true (any scheduled poll read
+  *    landed, whether `working`, `cold_ci`, `send_follow`, `active_watch`, `idle`, or `hidden`).
+  *  - Already-exhausted IDs remain exhausted across same-session refreshes and cursor reloads. */
+ observe(coldIds: readonly string[], options?: { countFollowUp?: boolean; now?: number }) {
   if (!coldIds.length) {
-   this.attempts.clear();
+   this.entries.clear();
    return;
   }
+  const now = options?.now ?? this.now();
+  const countFollowUp = !!options?.countFollowUp;
   const active = new Set(coldIds);
-  for (const id of this.attempts.keys()) {
-   if (!active.has(id)) this.attempts.delete(id);
+  for (const id of this.entries.keys()) {
+   if (!active.has(id)) this.entries.delete(id);
   }
- }
-
- /** Pure check: whether a specific cold check ID still has fast-poll budget remaining. */
- hasBudgetFor(id: string): boolean {
-  return (this.attempts.get(id) ?? 0) < CHAT_POLL_CI_COLD_MAX_ATTEMPTS;
- }
-
- /** Pure check: whether any currently cold check still has fast-poll budget remaining. */
- hasBudget(coldIds: readonly string[]): boolean {
-  return coldIds.some(id => this.hasBudgetFor(id));
- }
-
- /** Returns the subset of `coldIds` that still have fast-poll budget remaining. */
- checkingIds(coldIds: readonly string[]): string[] {
-  return coldIds.filter(id => this.hasBudgetFor(id));
- }
-
- /** Consumes one fast-poll attempt for cold checks that still have budget when a scheduled
-  *  cold-CI poll timer actually fires. */
- record(coldIds: readonly string[]) {
-  for (const id of coldIds) {
-   const count = this.attempts.get(id) ?? 0;
-   if (count < CHAT_POLL_CI_COLD_MAX_ATTEMPTS) {
-    this.attempts.set(id, count + 1);
+  for (const id of active) {
+   const existing = this.entries.get(id);
+   if (!existing) {
+    this.entries.set(id, { firstSeenMs: now, followUps: 0 });
+   } else if (countFollowUp && existing.followUps < this.maxFollowUps) {
+    existing.followUps++;
    }
   }
  }
 
+ /** Pure check: whether a cold check ID is still within its provisional "Checking…" window.
+  *  Fails closed (`false`) for unobserved IDs, exhausted follow-ups, or expired wall-clock age. */
+ isChecking(id: string, now = this.now()): boolean {
+  const entry = this.entries.get(id);
+  if (!entry) return false;
+  return entry.followUps < this.maxFollowUps && (now - entry.firstSeenMs) < this.maxAgeMs;
+ }
+
+ /** Pure check: whether any currently cold check still warrants cold-CI fast polling. */
+ needsFastPoll(coldIds: readonly string[], now = this.now()): boolean {
+  return coldIds.some(id => this.isChecking(id, now));
+ }
+
+ /** Returns the subset of `coldIds` that are still provisionally checking. */
+ checkingIds(coldIds: readonly string[], now = this.now()): string[] {
+  return coldIds.filter(id => this.isChecking(id, now));
+ }
+
  reset() {
-  this.attempts.clear();
+  this.entries.clear();
  }
 }
 
