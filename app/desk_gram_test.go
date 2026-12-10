@@ -93,7 +93,7 @@ func TestGramLoadsPostsMarksAndDeletes(t *testing.T) {
 	}
 
 	// A post shows at once, before any list has it.
-	if err := d.GramPost(ctx, "  ship it  ", []string{"vetrina"}, nil, ""); err != nil {
+	if err := d.GramPost(ctx, "  ship it  ", []string{"vetrina"}, nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	s = d.GramState()
@@ -144,10 +144,10 @@ func TestGramAttachmentUploadsPostsAndOpensFromTheCache(t *testing.T) {
 	if err := os.Truncate(big, 100<<20+1); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(ctx, "", nil, []string{big}, ""); err == nil || d.GramState().Status != "Skipped: too large or unreadable: big.bin." {
+	if err := d.GramPost(ctx, "", nil, []string{big}, "", ""); err == nil || d.GramState().Status != "Skipped: too large or unreadable: big.bin." {
 		t.Fatalf("over-limit file: %v, status %q", err, d.GramState().Status)
 	}
-	if err := d.GramPost(ctx, "the notes", nil, []string{path}, ""); err != nil {
+	if err := d.GramPost(ctx, "the notes", nil, []string{path}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	msgs := g.Messages()
@@ -575,7 +575,7 @@ func TestGramOffersEveryAgentHerdrDeliversTo(t *testing.T) {
 	// An agent that never wrote is reached by its routing name. Gram's own
 	// polls run alongside, so the post is looked for among the calls.
 	for _, to := range []string{"docs", "studio/docs"} {
-		if err := d.GramPost(ctx, "hello", []string{to}, nil, ""); err != nil {
+		if err := d.GramPost(ctx, "hello", []string{to}, nil, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		var p herdrapi.GramPostParams
@@ -709,7 +709,7 @@ func TestGramOpenShowsThePostedBytesNotTheFilesLaterContents(t *testing.T) {
 	if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(ctx, "", nil, []string{path}, ""); err != nil {
+	if err := d.GramPost(ctx, "", nil, []string{path}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	msgs := g.Messages()
@@ -892,7 +892,7 @@ func TestGramReplyCapabilityGatingAndWireFields(t *testing.T) {
 	if s := d.GramState(); len(s.Messages) != 1 || s.Messages[0].ReplyTarget != "vetrina" {
 		t.Fatalf("expected replyTarget vetrina, got %+v", s.Messages)
 	}
-	if err := d.GramPost(ctx, "go ahead", nil, nil, "a1"); err != nil {
+	if err := d.GramPost(ctx, "go ahead", nil, nil, "a1", "r1"); err != nil {
 		t.Fatal(err)
 	}
 	calls := g.Calls()
@@ -921,7 +921,7 @@ func TestGramReplyCapabilityGatingAndWireFields(t *testing.T) {
 	if dOld.GramState().GramReplySupported {
 		t.Fatal("legacy daemon should report GramReplySupported=false")
 	}
-	if err := dOld.GramPost(ctx, "hi", nil, nil, "a1"); err != nil {
+	if err := dOld.GramPost(ctx, "hi", nil, nil, "a1", "r1"); err != nil {
 		t.Fatal(err)
 	}
 	var oldPost map[string]any
@@ -957,7 +957,7 @@ func TestGramPendingNotificationPollsQuicklyToCompletion(t *testing.T) {
 	d.GramSetVisible(true)
 	t.Cleanup(func() { d.GramSetVisible(false) })
 
-	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1"); err != nil {
+	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1", "r1"); err != nil {
 		t.Fatal(err)
 	}
 	postedID := d.GramState().Messages[0].ID
@@ -1001,7 +1001,7 @@ func TestGramMultiAttachmentReplyStaysOnReplyRouteWithoutDuplicateNotify(t *test
 	if err := os.WriteFile(f2, []byte("second file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1"); err != nil {
+	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1", "r1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1054,7 +1054,7 @@ func TestGramPendingNotificationWakeClearedOnLinkSwap(t *testing.T) {
 	d.GramSetVisible(true)
 	t.Cleanup(func() { d.GramSetVisible(false) })
 
-	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1"); err != nil {
+	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1", "r1"); err != nil {
 		t.Fatal(err)
 	}
 	// Swap the link (disconnect) immediately before the pending wakeup deadline fires.
@@ -1110,7 +1110,7 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 	}
 
 	// First send: file 1 succeeds (clearing caption via DraftPosted), file 2 fails and stays staged.
-	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1", "r1"); err == nil {
 		t.Fatal("expected partial send error on second file")
 	}
 	st := d.GramState()
@@ -1121,8 +1121,8 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 		t.Fatalf("expected only second file remaining staged, got %+v", st.Attachments)
 	}
 
-	// Retry remaining file with replyTo="a1" (UI kept reply target): must send reply_to="a1" and notify=false.
-	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1"); err != nil {
+	// Retry remaining file with replyTo="a1" and same replyBatchID="r1": must send reply_to="a1" and notify=false.
+	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1", "r1"); err != nil {
 		t.Fatalf("retry send failed: %v", err)
 	}
 
@@ -1162,10 +1162,10 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 	failSecond = true
 	f3 := filepath.Join(dir, "one.txt")
 	f4 := filepath.Join(dir, "two.txt")
-	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f3, f4}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f3, f4}, "a1", "r2"); err == nil {
 		t.Fatal("expected partial send error on explicit-recipient batch")
 	}
-	if err := d.GramPost(ctx, "", []string{"build"}, []string{f4}, "a1"); err != nil {
+	if err := d.GramPost(ctx, "", []string{"build"}, []string{f4}, "a1", "r2"); err != nil {
 		t.Fatalf("retry with explicit recipient failed: %v", err)
 	}
 	posts = readPosts()
@@ -1182,6 +1182,24 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 	}
 	if notify, ok := explicitRetry["notify"].(bool); !ok || notify {
 		t.Fatalf("explicit-recipient retry must set notify=false: %+v", explicitRetry)
+	}
+
+	// Starting a brand-new reply batch (r3 -> r4) after partial failure on the SAME (build, a1)
+	// must notify fresh synchronously without any separate detach RPC (P3 #1).
+	failSecond = true
+	if err := d.GramPost(ctx, "for build batch 3", []string{"build"}, []string{f3, f4}, "a1", "r3"); err == nil {
+		t.Fatal("expected partial send error on batch r3")
+	}
+	if err := d.GramPost(ctx, "fresh reply", []string{"build"}, []string{f4}, "a1", "r4"); err != nil {
+		t.Fatalf("fresh reply under r4 failed: %v", err)
+	}
+	posts = readPosts()
+	freshReply := posts[len(posts)-1]
+	if freshReply["to"] != "build" || freshReply["reply_to"] != "a1" {
+		t.Fatalf("fresh reply under r4 mismatch: %+v", freshReply)
+	}
+	if _, hasNotify := freshReply["notify"]; hasNotify {
+		t.Fatalf("fresh reply under new replyBatchID must not suppress notify: %+v", freshReply)
 	}
 }
 
@@ -1209,10 +1227,10 @@ func TestGramCancelReplyAfterFailedFileDoesNotResurrectReplyRoute(t *testing.T) 
 	}
 
 	// P1 #2: 1-file reply fails before any file posts -> user cancels reply -> sends without replyTo.
-	if err := d.GramPost(ctx, "", nil, []string{f1}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "", nil, []string{f1}, "a1", "r1"); err == nil {
 		t.Fatal("expected initial post rejection")
 	}
-	if err := d.GramPost(ctx, "", nil, []string{f1}, ""); err != nil {
+	if err := d.GramPost(ctx, "", nil, []string{f1}, "", ""); err != nil {
 		t.Fatalf("send after cancel reply failed: %v", err)
 	}
 
@@ -1241,10 +1259,10 @@ func TestGramCancelReplyAfterFailedFileDoesNotResurrectReplyRoute(t *testing.T) 
 		}
 		return nil
 	}
-	if err := d.GramPost(ctx, "hi", nil, []string{f2, f3}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "hi", nil, []string{f2, f3}, "a1", "r2"); err == nil {
 		t.Fatal("expected partial failure on second.txt")
 	}
-	if err := d.GramPost(ctx, "", nil, []string{f3}, ""); err != nil {
+	if err := d.GramPost(ctx, "", nil, []string{f3}, "", ""); err != nil {
 		t.Fatalf("send after cancelling partial reply failed: %v", err)
 	}
 
@@ -1312,20 +1330,20 @@ func TestGramRetryChangingRecipientNotifiesNewRecipient(t *testing.T) {
 
 	// P1 #3: File 1 notifies implicit reply target (docs), file 2 fails; user retargets
 	// file 2 on the same parent a1 to explicit @build -> build MUST get its first notification.
-	if err := d.GramPost(ctx, "for docs", nil, []string{f1, f2}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "for docs", nil, []string{f1, f2}, "a1", "r1"); err == nil {
 		t.Fatal("expected partial failure on two.txt")
 	}
-	if err := d.GramPost(ctx, "", []string{"build"}, []string{f2}, "a1"); err != nil {
+	if err := d.GramPost(ctx, "", []string{"build"}, []string{f2}, "a1", "r1"); err != nil {
 		t.Fatalf("retargeted retry failed: %v", err)
 	}
 
 	// Reverse case: File 1 notifies explicit @build on a1, file 2 fails; user drops @build
 	// to reply implicitly to docs on a1 -> docs MUST get its first notification.
 	failSecond = true
-	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f1, f2}, "a1"); err == nil {
+	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f1, f2}, "a1", "r2"); err == nil {
 		t.Fatal("expected partial failure on reverse batch")
 	}
-	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1"); err != nil {
+	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1", "r2"); err != nil {
 		t.Fatalf("reverse retargeted retry failed: %v", err)
 	}
 

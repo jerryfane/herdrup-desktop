@@ -587,7 +587,7 @@ func TestComposerSendBatchTracksNotifiedByFullRouteAndClearsOnCancelOrEmpty(t *t
 	}
 }
 
-func TestComposerDetachReplyClearsHistoryBeforeNewReplyAndDuringInFlightSend(t *testing.T) {
+func TestComposerReplyBatchIDResetsHistorySynchronously(t *testing.T) {
 	r := newRig()
 	t.Cleanup(r.c.Close)
 
@@ -597,52 +597,39 @@ func TestComposerDetachReplyClearsHistoryBeforeNewReplyAndDuringInFlightSend(t *
 		alreadyNotified bool
 	}
 	var records []postRecord
-	routeBuild := BatchRoute{To: "build", ReplyTo: "m1"}
+	routeBatch1 := BatchRoute{To: "build", ReplyTo: "m1", ReplyBatchID: "r1"}
+	routeBatch2 := BatchRoute{To: "build", ReplyTo: "m1", ReplyBatchID: "r2"}
 
-	// 1. Partial failure -> DetachReply() -> new reply to the SAME (build, m1) notifies fresh
-	// without needing an intervening non-reply send.
-	p1 := r.stage(t, "d1.txt", "d2.txt")
+	// 1. Partial failure under r1 -> retry under r1 suppresses duplicate notify,
+	// while starting a fresh reply under r2 to the SAME (build, m1) notifies fresh
+	// synchronously without any separate detach RPC.
+	p1 := r.stage(t, "d1.txt", "d2.txt", "d3.txt")
 	r.postErrors["d2.txt"] = []error{errors.New("temporary")}
+	r.postErrors["d3.txt"] = []error{errors.New("temporary")}
 	batchPost := func(ctx context.Context, text string, a *Attachment, route BatchRoute, alreadyNotified bool) (string, error) {
 		records = append(records, postRecord{file: a.Name, route: route, alreadyNotified: alreadyNotified})
 		return r.post(ctx, text, a)
 	}
-	if err := r.c.SendBatch(context.Background(), "cap", p1, routeBuild, batchPost); err == nil {
+	if err := r.c.SendBatch(context.Background(), "cap", p1, routeBatch1, batchPost); err == nil {
 		t.Fatal("expected d2.txt failure")
 	}
-	r.c.DetachReply()
-	if err := r.c.SendBatch(context.Background(), "new reply", []string{"d2.txt"}, routeBuild, batchPost); err != nil {
-		t.Fatalf("new reply after DetachReply failed: %v", err)
+	// Retry d2.txt + d3.txt under same r1 -> d2 succeeds with alreadyNotified=true, d3 fails.
+	if err := r.c.SendBatch(context.Background(), "", []string{"d2.txt", "d3.txt"}, routeBatch1, batchPost); err == nil {
+		t.Fatal("expected d3.txt failure")
 	}
-	want1 := []postRecord{
-		{file: "d1.txt", route: routeBuild, alreadyNotified: false},
-		{file: "d2.txt", route: routeBuild, alreadyNotified: true},
-		{file: "d2.txt", route: routeBuild, alreadyNotified: false},
+	// Cancel + immediately start a new reply r2 to the same (build, m1) with remaining d3.txt:
+	// r2 synchronously purges r1 history under c.mu and notifies fresh (alreadyNotified=false).
+	if err := r.c.SendBatch(context.Background(), "new reply", []string{"d3.txt"}, routeBatch2, batchPost); err != nil {
+		t.Fatalf("new reply under r2 failed: %v", err)
 	}
-	if !slices.Equal(records, want1) {
-		t.Fatalf("DetachReply records mismatch:\n got: %+v\nwant: %+v", records, want1)
+	want := []postRecord{
+		{file: "d1.txt", route: routeBatch1, alreadyNotified: false},
+		{file: "d2.txt", route: routeBatch1, alreadyNotified: true},
+		{file: "d2.txt", route: routeBatch1, alreadyNotified: true},
+		{file: "d3.txt", route: routeBatch1, alreadyNotified: true},
+		{file: "d3.txt", route: routeBatch2, alreadyNotified: false},
 	}
-
-	// 2. DetachReply() called while a multi-file send is in flight prevents the finishing
-	// send from persisting stale notification history onto a remaining failed file.
-	records = nil
-	p2 := r.stage(t, "f1.txt", "f2.txt")
-	r.postErrors["f2.txt"] = []error{errors.New("temporary")}
-	inFlightPost := func(ctx context.Context, text string, a *Attachment, route BatchRoute, alreadyNotified bool) (string, error) {
-		records = append(records, postRecord{file: a.Name, route: route, alreadyNotified: alreadyNotified})
-		if a.Name == "f2.txt" {
-			// Simulate user cancelling reply while f2.txt is failing in flight.
-			r.c.DetachReply()
-		}
-		return r.post(ctx, text, a)
-	}
-	if err := r.c.SendBatch(context.Background(), "cap2", p2, routeBuild, inFlightPost); err == nil {
-		t.Fatal("expected f2.txt failure")
-	}
-	if err := r.c.SendBatch(context.Background(), "fresh reply", []string{"f2.txt"}, routeBuild, batchPost); err != nil {
-		t.Fatalf("fresh reply after in-flight DetachReply failed: %v", err)
-	}
-	if last := records[len(records)-1]; last.file != "f2.txt" || last.alreadyNotified {
-		t.Fatalf("in-flight DetachReply leaked stale notification state: %+v", records)
+	if !slices.Equal(records, want) {
+		t.Fatalf("replyBatchID records mismatch:\n got: %+v\nwant: %+v", records, want)
 	}
 }

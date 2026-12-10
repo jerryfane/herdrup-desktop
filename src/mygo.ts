@@ -2331,14 +2331,6 @@ export const Desk = {
     return call("Desk.GramDelete", id);
   },
   /**
-   * GramDetachReply detaches staged attachments from any prior reply batch's
-   * notification history when the user cancels a reply, switches reply targets,
-   * or chooses the shared queue.
-   */
-  gramDetachReply(): Promise<void> {
-    return call("Desk.GramDetachReply");
-  },
-  /**
    * GramImage returns a picture attachment as a data: URL for the feed's
    * card: only an image of at most 8 MiB, fetched at most two at a time.
    * The page decides when a card has shown long enough to ask.
@@ -2415,13 +2407,16 @@ export const Desk = {
    * GramPost sends a Gram: text alone, or each attached file of attachments
    * as its own Gram with text on the first. to is the agent's routing name,
    * or empty for the shared queue. replyTo, when non-empty on an owner daemon
-   * that advertises capabilities.gram_reply, marks the first post as a reply to
-   * that message id. A file not attached yet is attached first. The post shows
-   * at once and stays until a list has it; on failure the banner says why and
-   * the files not sent stay attached for a retry.
+   * that advertises capabilities.gram_reply, marks the posts as a reply to
+   * that message id. replyBatchID identifies the active reply session so
+   * starting a new reply synchronously resets prior notification history on
+   * staged attachments without a separate detach RPC. A file not attached yet
+   * is attached first. The post shows at once and stays until a list has it;
+   * on failure the banner says why and the files not sent stay attached for a
+   * retry.
    */
-  gramPost(text: string, to: string[], attachments: string[], replyTo: string): Promise<void> {
-    return call("Desk.GramPost", text, to, attachments, replyTo);
+  gramPost(text: string, to: string[], attachments: string[], replyTo: string, replyBatchID: string): Promise<void> {
+    return call("Desk.GramPost", text, to, attachments, replyTo, replyBatchID);
   },
   /**
    * GramRefresh loads the inbox now, as Refresh does: never dropped (a tap

@@ -105,7 +105,7 @@ export function mergeGuestGram<M extends GuestGramMessage>(lanes: readonly Guest
  const shownUnreadByGrant = new Map<string, string[]>();
  for (const item of items) if (item.message.unread) shownUnreadByGrant.set(item.grant, [...shownUnreadByGrant.get(item.grant) ?? [], item.message.id]);
  const grants = lanes.map(lane => lane.grant);
- let defaultTarget: string | null = grants[0] ?? null;
+ let defaultTarget: string | null = lanes.find(lane => lane.loaded)?.grant ?? null;
  for (let i = items.length - 1; i >= 0; i--) if (items[i]!.message.fromAgent) { defaultTarget = items[i]!.grant; break; }
  return {
   items, floorUnixMs: floor, pending, grantsToPage, hasMore: grantsToPage.length > 0, hiddenCount: all.length - items.length, grants,

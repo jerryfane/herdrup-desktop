@@ -69,11 +69,14 @@ func SkipNote(bad []string, capped int) string {
 type PostFunc func(ctx context.Context, text string, a *Attachment) (string, error)
 
 // BatchRoute is the explicit routing destination of a Gram send batch.
-// Notification deduplication is keyed on the full (To, ReplyTo) destination so
-// changing the recipient on a retry still delivers that agent's first notification.
+// Notification deduplication is keyed on (To, ReplyTo, ReplyBatchID) so
+// changing the recipient on a retry or starting a new reply batch still
+// delivers that destination's first notification synchronously with no
+// separate detach RPC.
 type BatchRoute struct {
-	To      string
-	ReplyTo string
+	To           string
+	ReplyTo      string
+	ReplyBatchID string
 }
 
 // BatchPostFunc posts one Gram along route; alreadyNotified is true iff an
@@ -114,14 +117,12 @@ type Composer struct {
 	// draftPosted counts posts that carried the draft's text: the page
 	// clears its draft when it moves, so a retry never posts it again.
 	draftPosted int
-	// notifiedByPath tracks, per unfinished staged path, which (To, ReplyTo)
-	// destinations already received a notification so retrying or sending a
-	// disjoint subset never overwrites notification history for untouched files.
+	// notifiedByPath tracks, per unfinished staged path, which
+	// (To, ReplyTo, ReplyBatchID) destinations already received a notification
+	// so retrying or sending a disjoint subset never overwrites notification
+	// history for untouched files, while a new ReplyBatchID or non-reply send
+	// synchronously purges stale history under c.mu before dispatching.
 	notifiedByPath map[string]map[BatchRoute]bool
-	// replyEpoch advances whenever DetachReply explicitly detaches staged files
-	// from any prior reply batch, preventing an in-flight send from writing stale
-	// notification history back onto remaining files after cancellation.
-	replyEpoch uint64
 }
 
 // NewComposer returns a composer whose files upload with upload.
@@ -219,23 +220,12 @@ func (c *Composer) Retry(path string) { c.up.Retry(path) }
 func (c *Composer) Pause()  { c.up.Pause() }
 func (c *Composer) Resume() { c.up.Resume() }
 
-// DetachReply explicitly clears per-path reply notification history so staged
-// files left over from a prior reply batch notify fresh if later sent under a
-// new reply (e.g., after Cancel reply, switching reply target, or Shared queue).
-func (c *Composer) DetachReply() {
-	c.mu.Lock()
-	c.replyEpoch++
-	c.notifiedByPath = nil
-	c.mu.Unlock()
-}
-
 // Close abandons the draft.
 func (c *Composer) Close() {
 	c.mu.Lock()
 	c.closed = true
 	files := c.files
 	c.files = nil
-	c.replyEpoch++
 	c.notifiedByPath = nil
 	c.mu.Unlock()
 	c.up.Close()
@@ -310,15 +300,35 @@ func (c *Composer) SendPrompt(ctx context.Context, paths []string, post PostFunc
 	}, finish)
 }
 
-func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, postedAny bool, startEpoch uint64) {
-	if c.replyEpoch != startEpoch {
-		// DetachReply ran while this send was in flight: do not persist
-		// notification history from the detached reply onto remaining files.
+func (c *Composer) resetStaleBatchHistoryLocked(batch []Attachment, route BatchRoute) {
+	if len(c.notifiedByPath) == 0 {
 		return
 	}
+	for _, a := range batch {
+		if route.ReplyTo == "" {
+			delete(c.notifiedByPath, a.Path)
+			continue
+		}
+		if route.ReplyBatchID == "" {
+			continue
+		}
+		routes := c.notifiedByPath[a.Path]
+		if len(routes) == 0 {
+			continue
+		}
+		for prev := range routes {
+			if prev.ReplyBatchID != route.ReplyBatchID {
+				delete(routes, prev)
+			}
+		}
+		if len(routes) == 0 {
+			delete(c.notifiedByPath, a.Path)
+		}
+	}
+}
+
+func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, postedAny bool) {
 	if route.ReplyTo == "" {
-		// Defensive: a direct non-reply send without an intervening DetachReply
-		// still detaches its own paths while leaving untouched staged files intact.
 		for _, p := range paths {
 			delete(c.notifiedByPath, p)
 		}
@@ -364,7 +374,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.mu.Unlock()
 		return nil
 	}
-	startEpoch := c.replyEpoch
+	c.resetStaleBatchHistoryLocked(batch, route)
 	routeNotified := false
 	if len(batch) > 0 && route.ReplyTo != "" {
 		for _, a := range batch {
@@ -463,7 +473,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.failedPath = failure.attachment.Path
 	}
 	if consume {
-		c.updateBatchLocked(paths, route, postedAny, startEpoch)
+		c.updateBatchLocked(paths, route, postedAny)
 	}
 	c.mu.Unlock()
 	c.up.Forget(posted)

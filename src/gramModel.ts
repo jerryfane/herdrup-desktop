@@ -816,8 +816,8 @@ export type EffectiveDestination =
  *  used by the reply banner, the "Write to" sheet checkmark, and the send payload. */
 export function effectiveDestination(
   address: DraftAddress,
+  pickedAgent: GramAgent | null,
   replyTarget: ReplyTargetMessage | null,
-  retainedExplicitTo: string | null = null,
 ): EffectiveDestination {
   switch (address.route.kind) {
     case "ambiguous":
@@ -826,9 +826,8 @@ export function effectiveDestination(
     case "agent":
       return { kind: "agent", explicitTo: address.route.agent.from, effectiveTo: address.route.agent.from };
     case "queue": {
-      const explicit = replyTarget !== null ? (retainedExplicitTo?.trim() ?? "") : "";
-      if (explicit !== "") {
-        return { kind: "agent", explicitTo: explicit, effectiveTo: explicit };
+      if (replyTarget !== null && pickedAgent !== null) {
+        return { kind: "agent", explicitTo: pickedAgent.from, effectiveTo: pickedAgent.from };
       }
       if (replyTarget !== null) {
         const effectiveTo = replyTarget.fromAgent ? (replyTarget.replyTarget || replyTarget.from || null) : null;
@@ -978,19 +977,6 @@ export function agentTitle(agent: GramAgent, shared: ReadonlySet<string>): { tit
     return { title: `${agent.name} · ${agent.machine ?? "this device"}`, machineLine: null };
   }
   return { title: agent.name, machineLine: agent.machine };
-}
-
-/** Whether the draft goes to `agent` (by routing name), or with null to the shared queue: the
- * sheet's checkmark. */
-export function isAddressed(address: DraftAddress, agent: GramAgent | null): boolean {
-  switch (address.route.kind) {
-    case "queue":
-      return agent === null;
-    case "agent":
-      return agent !== null && address.route.agent.from === agent.from;
-    default:
-      return false;
-  }
 }
 
 /** Whether Send may fire: the route allows it and there is something to say, and no send or
