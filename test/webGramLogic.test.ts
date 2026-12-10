@@ -136,7 +136,7 @@ test("a post refused for a lost upload uploads once more; upload_in_progress pos
  c.add([file("a"), file("b")]);
  const posts: string[] = [];
  let lost = true, busy = 1;
- await c.send("hi", ["a", "b"], async (text, a) => {
+ await c.sendBatch("hi", ["a", "b"], { to: "", replyTo: "" }, async (text, a) => {
   posts.push(`${a!.path}:${a!.uploadID}:${text}`);
   if (a!.path === "a" && lost) { lost = false; throw new HerdrAPIError("invalid_params", "no staged upload for id", {}); }
   if (a!.path === "b" && busy-- > 0) throw new HerdrAPIError("upload_in_progress", "busy", {});
@@ -150,14 +150,14 @@ test("a post refused for a lost upload uploads once more; upload_in_progress pos
 test("a failed file stays for a retry and the note counts what was sent", async () => {
  const c = new Composer(async a => "u-" + a.path, () => {}, () => {});
  c.add([file("a"), file("b")]);
- const error = await c.send("", ["a", "b"], async (_t, a) => { if (a!.path === "b") throw new HerdrAPIError("gram_full", "Gram is full", {}); return "m"; }).catch(e => e);
+ const error = await c.sendBatch("", ["a", "b"], { to: "", replyTo: "" }, async (_t, a) => { if (a!.path === "b") throw new HerdrAPIError("gram_full", "Gram is full", {}); return "m"; }).catch(e => e);
  expect(error).toBeInstanceOf(SendError);
  expect((error as SendError).note).toBe("Sent 1 of 2. Gram is full");
  expect(c.paths()).toEqual(["b"]);
  expect(c.chip("b")?.label).toBe("Failed · tap send to retry");
  // Sending again posts only b, on its finished upload.
  const again: string[] = [];
- await c.send("", ["b"], async (_t, a) => { again.push(a!.uploadID!); return "m2"; });
+ await c.sendBatch("", ["b"], { to: "", replyTo: "" }, async (_t, a) => { again.push(a!.uploadID!); return "m2"; });
  expect(again).toEqual(["u-b"]);
 });
 

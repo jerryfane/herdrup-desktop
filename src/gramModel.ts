@@ -806,54 +806,41 @@ export function resolveReplyPreview(
   return { id: m.replyTo, from: "", textExcerpt: "Original message", hasFile: false };
 }
 
+export type StatusDotTone = "pending" | "delivered" | "warning" | "grabbed";
+
 export type NotificationStatusDisplay = {
   claim?: { verb: string; rest?: string };
   notification?: string;
-  tone: "pending" | "delivered" | "warning" | "muted" | "grabbed";
-  showDot: boolean;
+  dotTone?: StatusDotTone;
 };
 
 function describeNotification(
   notification: GramNotificationModel,
-): { text: string; detail: string | null; tone: "pending" | "delivered" | "warning" | "muted" } {
+): { label: string | null; savedPrefix: boolean; dotTone?: StatusDotTone } {
   const target = notification.target?.trim() ?? "";
   switch (notification.status) {
-    case "pending": {
-      const text = target ? `Notifying ${target}…` : "Notifying…";
-      return { text, detail: text, tone: "pending" };
-    }
-    case "delivered_inbox": {
-      const text = target ? `Notified ${target} via inbox` : "Notified via inbox";
-      return { text, detail: text, tone: "delivered" };
-    }
-    case "delivered_prompt": {
-      const text = target ? `Notified ${target} in terminal` : "Notified in terminal";
-      return { text, detail: text, tone: "delivered" };
-    }
-    case "agent_blocked": {
-      const detail = target ? `${target} blocked on dialog` : "agent blocked on dialog";
-      return { text: `Saved · ${detail}`, detail, tone: "warning" };
-    }
-    case "agent_offline": {
-      const detail = target ? `${target} offline` : "agent offline";
-      return { text: `Saved · ${detail}`, detail, tone: "muted" };
-    }
-    case "no_target": {
-      const detail = "not from a live agent";
-      return { text: `Saved · ${detail}`, detail, tone: "muted" };
-    }
-    case "failed": {
-      const detail = "notification failed";
-      return { text: `Saved · ${detail}`, detail, tone: "warning" };
-    }
+    case "pending":
+      return { label: target ? `Notifying ${target}…` : "Notifying…", savedPrefix: false, dotTone: "pending" };
+    case "delivered_inbox":
+      return { label: target ? `Notified ${target} via inbox` : "Notified via inbox", savedPrefix: false, dotTone: "delivered" };
+    case "delivered_prompt":
+      return { label: target ? `Notified ${target} in terminal` : "Notified in terminal", savedPrefix: false, dotTone: "delivered" };
+    case "agent_blocked":
+      return { label: target ? `${target} blocked on dialog` : "agent blocked on dialog", savedPrefix: true, dotTone: "warning" };
+    case "agent_offline":
+      return { label: target ? `${target} offline` : "agent offline", savedPrefix: true };
+    case "no_target":
+      return { label: "not from a live agent", savedPrefix: true };
+    case "failed":
+      return { label: "notification failed", savedPrefix: true, dotTone: "warning" };
     default:
-      return { text: "Saved", detail: null, tone: "muted" };
+      return { label: null, savedPrefix: true };
   }
 }
 
 /** Human-readable delivery / notification status line for owner-sent messages.
  *  Returns one structured claim prefix and/or notification label so the view renders
- *  each piece once with status colour reserved for the indicator dot. */
+ *  each piece once with status colour reserved for the optional indicator dot. */
 export function formatNotificationStatus(
   notification: GramNotificationModel | undefined,
   fallbackVerb?: string,
@@ -867,23 +854,22 @@ export function formatNotificationStatus(
     const claimRest = fallbackRest || `by ${agentName(claimed)}`;
     return {
       claim: { verb: claimVerb, rest: claimRest },
-      ...(described?.detail ? { notification: described.detail } : {}),
-      tone: "grabbed",
-      showDot: true,
+      ...(described?.label ? { notification: described.label } : {}),
+      dotTone: "grabbed",
     };
   }
   if (described) {
+    const text = described.savedPrefix
+      ? (described.label ? `Saved · ${described.label}` : "Saved")
+      : described.label!;
     return {
-      notification: described.text,
-      tone: described.tone,
-      showDot: described.tone !== "muted",
+      notification: text,
+      ...(described.dotTone ? { dotTone: described.dotTone } : {}),
     };
   }
   if (!fallbackVerb) return null;
   return {
     claim: { verb: fallbackVerb, ...(fallbackRest ? { rest: fallbackRest } : {}) },
-    tone: "muted",
-    showDot: false,
   };
 }
 

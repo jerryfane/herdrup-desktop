@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -81,11 +80,6 @@ type BatchRoute struct {
 // earlier posted file in the same batch already notified route.
 type BatchPostFunc func(ctx context.Context, text string, a *Attachment, route BatchRoute, alreadyNotified bool) (string, error)
 
-type batchState struct {
-	paths    map[string]bool
-	notified map[BatchRoute]bool
-}
-
 // SendError is a send that stopped; Note is what the banner says.
 type SendError struct {
 	Note string
@@ -120,9 +114,10 @@ type Composer struct {
 	// draftPosted counts posts that carried the draft's text: the page
 	// clears its draft when it moves, so a retry never posts it again.
 	draftPosted int
-	// batch tracks which (To, ReplyTo) destinations already received a
-	// notification for remaining unposted files of a partially sent batch.
-	batch *batchState
+	// notifiedByPath tracks, per unfinished staged path, which (To, ReplyTo)
+	// destinations already received a notification so retrying or sending a
+	// disjoint subset never overwrites notification history for untouched files.
+	notifiedByPath map[string]map[BatchRoute]bool
 }
 
 // NewComposer returns a composer whose files upload with upload.
@@ -205,12 +200,7 @@ func (c *Composer) Remove(path string) error {
 	if c.failedPath == path {
 		c.failedPath = ""
 	}
-	if c.batch != nil {
-		delete(c.batch.paths, path)
-		if len(c.batch.paths) == 0 {
-			c.batch = nil
-		}
-	}
+	delete(c.notifiedByPath, path)
 	c.mu.Unlock()
 	c.up.Remove(a)
 	a.retireSource()
@@ -231,7 +221,7 @@ func (c *Composer) Close() {
 	c.closed = true
 	files := c.files
 	c.files = nil
-	c.batch = nil
+	c.notifiedByPath = nil
 	c.mu.Unlock()
 	c.up.Close()
 	for _, a := range files {
@@ -286,19 +276,11 @@ func (c *Composer) Chip(path string) (Chip, bool) {
 	return Chip{}, false
 }
 
-// Send posts text and the staged files of paths, in that order (herdrup
-// GramView.send). Text alone is one post. With files, each posts as its
-// own Gram and the text rides on the first; the files that posted leave
-// the composer and a failed one stays for a retry. Nothing is sent when
-// there is neither text nor a staged file of paths.
-func (c *Composer) Send(ctx context.Context, text string, paths []string, post PostFunc) error {
-	return c.send(ctx, text, paths, BatchRoute{}, func(ctx context.Context, text string, a *Attachment, _ BatchRoute, _ bool) (string, error) {
-		return post(ctx, text, a)
-	}, nil)
-}
-
-// SendBatch posts text and the staged files of paths along route, atomically
-// tracking which (To, ReplyTo) destinations already received a notification
+// SendBatch posts text and the staged files of paths along route, in that
+// order (herdrup GramView.send). Text alone is one post. With files, each
+// posts as its own Gram and the text rides on the first; the files that posted
+// leave the composer and a failed one stays for a retry. It atomically tracks
+// per-path which (To, ReplyTo) destinations already received a notification
 // across files in this batch and any retries of remaining unposted files.
 func (c *Composer) SendBatch(ctx context.Context, text string, paths []string, route BatchRoute, post BatchPostFunc) error {
 	return c.send(ctx, text, paths, route, post, nil)
@@ -313,36 +295,33 @@ func (c *Composer) SendPrompt(ctx context.Context, paths []string, post PostFunc
 	}, finish)
 }
 
-func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, notified map[BatchRoute]bool) {
-	if route.ReplyTo != "" && len(notified) > 0 {
-		remaining := make(map[string]bool)
-		for _, p := range paths {
-			if c.index(p) >= 0 {
-				remaining[p] = true
-			}
-		}
-		if len(remaining) > 0 {
-			c.batch = &batchState{paths: remaining, notified: notified}
-			return
-		}
-	}
-	if c.batch == nil {
-		return
-	}
+func (c *Composer) updateBatchLocked(paths []string, route BatchRoute, postedAny bool) {
 	if route.ReplyTo == "" {
 		// An explicit non-reply send (e.g. after Cancel reply) detaches these
-		// paths from any prior reply batch even if the new send fails.
+		// paths from any prior reply batch even if the new send fails, while
+		// leaving untouched staged files intact.
 		for _, p := range paths {
-			delete(c.batch.paths, p)
+			delete(c.notifiedByPath, p)
+		}
+	} else if postedAny {
+		if c.notifiedByPath == nil {
+			c.notifiedByPath = make(map[string]map[BatchRoute]bool)
+		}
+		for _, p := range paths {
+			if c.index(p) >= 0 {
+				routes := c.notifiedByPath[p]
+				if routes == nil {
+					routes = make(map[BatchRoute]bool)
+					c.notifiedByPath[p] = routes
+				}
+				routes[route] = true
+			}
 		}
 	}
-	for p := range c.batch.paths {
+	for p := range c.notifiedByPath {
 		if c.index(p) < 0 {
-			delete(c.batch.paths, p)
+			delete(c.notifiedByPath, p)
 		}
-	}
-	if len(c.batch.paths) == 0 {
-		c.batch = nil
 	}
 }
 
@@ -366,11 +345,11 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.mu.Unlock()
 		return nil
 	}
-	notified := map[BatchRoute]bool{}
-	if len(batch) > 0 && route.ReplyTo != "" && c.batch != nil {
+	routeNotified := false
+	if len(batch) > 0 && route.ReplyTo != "" {
 		for _, a := range batch {
-			if c.batch.paths[a.Path] {
-				maps.Copy(notified, c.batch.notified)
+			if c.notifiedByPath[a.Path][route] {
+				routeNotified = true
 				break
 			}
 		}
@@ -400,6 +379,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 	}
 
 	caption := batch[0].Path
+	postedAny := false
 	s := sender{upload: c.up.Upload, preUploaded: func(ctx context.Context, a Attachment) (string, bool, error) {
 		return c.up.Wait(ctx, a.Path)
 	}, keep: c.Keep, delay: c.RetryDelay, post: func(ctx context.Context, a Attachment) (string, error) {
@@ -407,11 +387,12 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		if a.Path == caption {
 			body = text
 		}
-		alreadyNotified := route.ReplyTo != "" && notified[route]
+		alreadyNotified := route.ReplyTo != "" && routeNotified
 		id, err := post(ctx, body, &a, route, alreadyNotified)
 		if err == nil {
+			postedAny = true
 			if route.ReplyTo != "" {
-				notified[route] = true
+				routeNotified = true
 			}
 			if a.Path == caption {
 				c.mu.Lock()
@@ -462,7 +443,7 @@ func (c *Composer) send(ctx context.Context, text string, paths []string, route 
 		c.failedPath = failure.attachment.Path
 	}
 	if consume {
-		c.updateBatchLocked(paths, route, notified)
+		c.updateBatchLocked(paths, route, postedAny)
 	}
 	c.mu.Unlock()
 	c.up.Forget(posted)

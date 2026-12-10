@@ -14,7 +14,7 @@ import (
 )
 
 // Translated from herdrup Tests/HerdrKitTests/GramAttachmentSenderTests.swift
-// at 9876878, driven through Composer.Send (the Gram page's send). Uploads
+// at 9876878, driven through Composer.SendBatch (the Gram page's send). Uploads
 // and posts are scripted and recorded as "upload <name>" / "post
 // <name>@<upload id>"; a text-only post is "post text".
 
@@ -70,6 +70,10 @@ func (r *rig) post(_ context.Context, text string, a *Attachment) (string, error
 	return fmt.Sprintf("m%d", r.posts), nil
 }
 
+func (r *rig) postBatch(ctx context.Context, text string, a *Attachment, _ BatchRoute, _ bool) (string, error) {
+	return r.post(ctx, text, a)
+}
+
 // stage adds files and waits for their pre-uploads to settle, so the
 // recorded calls are in a known order.
 func (r *rig) stage(t *testing.T, names ...string) []string {
@@ -103,7 +107,7 @@ func (r *rig) take() []string {
 func TestComposerPostsEachFileInOrderWithTheCaptionOnTheFirst(t *testing.T) {
 	r := newRig()
 	paths := r.stage(t, "a.txt", "b.png")
-	if err := r.c.Send(context.Background(), "hello", paths, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "hello", paths, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"upload a.txt", "upload b.png", "post a.txt@u1", "post b.png@u2"}) {
@@ -123,7 +127,7 @@ func TestComposerARetryResumesWhereTheBatchStopped(t *testing.T) {
 	paths := r.stage(t, "a.txt", "b.txt", "c.txt")
 	r.take()
 	r.postErrors["b.txt"] = []error{errors.New("connection lost")}
-	err := r.c.Send(context.Background(), "x", paths, r.post)
+	err := r.c.SendBatch(context.Background(), "x", paths, BatchRoute{}, r.postBatch)
 	var se *SendError
 	if !errors.As(err, &se) || se.Note != "Sent 1 of 3. Couldn't send. Try again." {
 		t.Fatalf("err %v", err)
@@ -133,7 +137,7 @@ func TestComposerARetryResumesWhereTheBatchStopped(t *testing.T) {
 		t.Fatalf("after failure %+v", st.Chips)
 	}
 	r.take()
-	if err := r.c.Send(context.Background(), "", []string{"b.txt", "c.txt"}, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", []string{"b.txt", "c.txt"}, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"post b.txt@u2", "post c.txt@u3"}) {
@@ -146,14 +150,14 @@ func TestComposerAFailedUploadIsUploadedAgainOnTheRetry(t *testing.T) {
 	r := newRig()
 	r.uploadErrs["a.txt"] = []error{errors.New("timed out"), errors.New("timed out")}
 	paths := r.stage(t, "a.txt")
-	if err := r.c.Send(context.Background(), "", paths, r.post); err == nil {
+	if err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch); err == nil {
 		t.Fatal("the upload should fail")
 	}
 	if r.posts != 0 {
 		t.Fatal("posted")
 	}
 	r.take()
-	if err := r.c.Send(context.Background(), "", paths, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"upload a.txt", "post a.txt@u1"}) {
@@ -167,7 +171,7 @@ func TestComposerAStaleUploadIsUploadedAgainAndPostedOnce(t *testing.T) {
 	paths := r.stage(t, "a.txt")
 	r.take()
 	r.postErrors["a.txt"] = []error{stale}
-	if err := r.c.Send(context.Background(), "", paths, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"post a.txt@u1", "upload a.txt", "post a.txt@u2"}) {
@@ -181,7 +185,7 @@ func TestComposerAStaleUploadIsUploadedAgainOnlyOnce(t *testing.T) {
 	paths := r.stage(t, "a.txt")
 	r.take()
 	r.postErrors["a.txt"] = []error{stale, stale}
-	err := r.c.Send(context.Background(), "", paths, r.post)
+	err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch)
 	if !IsStaleUpload(err) {
 		t.Fatalf("err %v", err)
 	}
@@ -196,7 +200,7 @@ func TestComposerAnInProgressPostIsAskedAgain(t *testing.T) {
 	paths := r.stage(t, "a.txt")
 	r.take()
 	r.postErrors["a.txt"] = []error{inProgress, inProgress}
-	if err := r.c.Send(context.Background(), "", paths, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"post a.txt@u1", "post a.txt@u1", "post a.txt@u1"}) {
@@ -210,7 +214,7 @@ func TestComposerTheInProgressRetryIsBounded(t *testing.T) {
 	paths := r.stage(t, "a.txt")
 	r.take()
 	r.postErrors["a.txt"] = slices.Repeat([]error{inProgress}, 10)
-	err := r.c.Send(context.Background(), "", paths, r.post)
+	err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch)
 	var se *SendError
 	if !errors.As(err, &se) || se.Note != "Still finishing the last upload. Tap Send again." {
 		t.Fatalf("err %v", err)
@@ -229,7 +233,7 @@ func TestComposerOtherPostRefusalsAreNotRetried(t *testing.T) {
 	paths := r.stage(t, "a.txt")
 	r.take()
 	r.postErrors["a.txt"] = []error{&bridge.APIError{Code: "invalid_params", Message: "text too long"}}
-	err := r.c.Send(context.Background(), "", paths, r.post)
+	err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch)
 	var se *SendError
 	if !errors.As(err, &se) || se.Note != "text too long" {
 		t.Fatalf("err %v", err)
@@ -257,7 +261,7 @@ func TestComposerFinishedUploadsPostFirst(t *testing.T) {
 	r.uploadErrs["a.txt"] = []error{errors.New("lost")}
 	paths := r.stage(t, "a.txt", "b.txt")
 	r.take()
-	if err := r.c.Send(context.Background(), "", paths, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", paths, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.take(); !slices.Equal(got, []string{"post b.txt@u1", "upload a.txt", "post a.txt@u2"}) {
@@ -268,15 +272,15 @@ func TestComposerFinishedUploadsPostFirst(t *testing.T) {
 // Text alone is one post; an API refusal is its message (GramView.send).
 func TestComposerTextOnly(t *testing.T) {
 	r := newRig()
-	if err := r.c.Send(context.Background(), "hi", nil, r.post); err != nil || r.c.Snapshot().DraftPosted != 1 {
+	if err := r.c.SendBatch(context.Background(), "hi", nil, BatchRoute{}, r.postBatch); err != nil || r.c.Snapshot().DraftPosted != 1 {
 		t.Fatalf("err %v", err)
 	}
 	r.postErrors["text"] = []error{&bridge.APIError{Code: "invalid_params", Message: "no live agent named 'x'"}}
 	var se *SendError
-	if err := r.c.Send(context.Background(), "hi", nil, r.post); !errors.As(err, &se) || se.Note != "no live agent named 'x'" {
+	if err := r.c.SendBatch(context.Background(), "hi", nil, BatchRoute{}, r.postBatch); !errors.As(err, &se) || se.Note != "no live agent named 'x'" {
 		t.Fatalf("err %v", err)
 	}
-	if err := r.c.Send(context.Background(), "", nil, r.post); err != nil || len(r.take()) != 2 {
+	if err := r.c.SendBatch(context.Background(), "", nil, BatchRoute{}, r.postBatch); err != nil || len(r.take()) != 2 {
 		t.Fatal("an empty send posted")
 	}
 }
@@ -400,7 +404,7 @@ func TestComposerOwnedPasteSurvivesRetryUntilPostSucceeds(t *testing.T) {
 	t.Cleanup(r.c.Close)
 	r.postErrors[a.Name] = []error{errors.New("refused")}
 	r.c.Add([]Attachment{a})
-	if err := r.c.Send(context.Background(), "", []string{a.Path}, r.post); err == nil {
+	if err := r.c.SendBatch(context.Background(), "", []string{a.Path}, BatchRoute{}, r.postBatch); err == nil {
 		t.Fatal("post was not refused")
 	}
 	if data, err := os.ReadFile(a.Path); err != nil || string(data) != "retry bytes" {
@@ -419,7 +423,7 @@ func TestComposerOwnedPasteSurvivesRetryUntilPostSucceeds(t *testing.T) {
 		}
 		kept = string(data)
 	}
-	if err := r.c.Send(context.Background(), "", []string{a.Path}, r.post); err != nil {
+	if err := r.c.SendBatch(context.Background(), "", []string{a.Path}, BatchRoute{}, r.postBatch); err != nil {
 		t.Fatal(err)
 	}
 	if kept != "retry bytes" {
@@ -548,5 +552,37 @@ func TestComposerSendBatchTracksNotifiedByFullRouteAndClearsOnCancelOrEmpty(t *t
 	}
 	if last := records[len(records)-1]; last.file != "z.txt" || last.alreadyNotified {
 		t.Fatalf("fresh file after Remove must notify again, got %+v", last)
+	}
+
+	// 4. Disjoint partial send (d/e on ops/m2) must not overwrite notification
+	// history for untouched staged files (b/c on build/m1).
+	records = nil
+	r.stage(t, "p-a.txt", "p-b.txt", "p-c.txt", "p-d.txt", "p-e.txt")
+	r.postErrors["p-b.txt"] = []error{errors.New("fail b")}
+	r.postErrors["p-e.txt"] = []error{errors.New("fail e")}
+	routeM2Ops := BatchRoute{To: "ops", ReplyTo: "m2"}
+	if err := r.c.SendBatch(context.Background(), "first", []string{"p-a.txt", "p-b.txt", "p-c.txt"}, routeBuild, batchPost); err == nil {
+		t.Fatal("expected p-b.txt to fail")
+	}
+	if err := r.c.SendBatch(context.Background(), "second", []string{"p-d.txt", "p-e.txt"}, routeM2Ops, batchPost); err == nil {
+		t.Fatal("expected p-e.txt to fail")
+	}
+	if err := r.c.SendBatch(context.Background(), "", []string{"p-b.txt", "p-c.txt"}, routeBuild, batchPost); err != nil {
+		t.Fatalf("retry p-b/p-c failed: %v", err)
+	}
+	if err := r.c.SendBatch(context.Background(), "", []string{"p-e.txt"}, routeM2Ops, batchPost); err != nil {
+		t.Fatalf("retry p-e failed: %v", err)
+	}
+	wantDisjoint := []postRecord{
+		{file: "p-a.txt", route: routeBuild, alreadyNotified: false},
+		{file: "p-b.txt", route: routeBuild, alreadyNotified: true},
+		{file: "p-d.txt", route: routeM2Ops, alreadyNotified: false},
+		{file: "p-e.txt", route: routeM2Ops, alreadyNotified: true},
+		{file: "p-b.txt", route: routeBuild, alreadyNotified: true},
+		{file: "p-c.txt", route: routeBuild, alreadyNotified: true},
+		{file: "p-e.txt", route: routeM2Ops, alreadyNotified: true},
+	}
+	if !slices.Equal(records, wantDisjoint) {
+		t.Fatalf("disjoint batch records mismatch:\n got: %+v\nwant: %+v", records, wantDisjoint)
 	}
 }

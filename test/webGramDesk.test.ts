@@ -32,14 +32,14 @@ test("a sent caption counts as posted, so the page clears it and a retry never s
  const file = (path: string) => ({ path, name: path, mime: "text/plain", isImage: false, size: 1, blob: new Blob(["x"]) });
  c.add([file("a"), file("b")]);
  const posts: string[] = [];
- await c.send("caption", ["a", "b"], async (text, a) => {
+ await c.sendBatch("caption", ["a", "b"], { to: "", replyTo: "" }, async (text, a) => {
   posts.push(a!.path + ":" + text);
   if (a!.path === "b") throw new Error("down");
   return "m-" + a!.path;
  }).catch(() => {});
  expect(c.snapshot().draftPosted).toBe(1);
  // The page cleared its draft (draftPosted moved) and sends again with what it now holds.
- await c.send("", ["b"], async (text, a) => { posts.push(a!.path + ":" + text); return "m-b"; });
+ await c.sendBatch("", ["b"], { to: "", replyTo: "" }, async (text, a) => { posts.push(a!.path + ":" + text); return "m-b"; });
  expect(posts).toEqual(["a:caption", "b:", "b:"]);
  expect(c.paths()).toEqual([]);
 });

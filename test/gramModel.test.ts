@@ -762,20 +762,24 @@ describe("gram reply & notification model", () => {
   });
 
   test("formatNotificationStatus returns unified structured claim and notification labels", () => {
-    const cases: [string, string | undefined, string, m.NotificationStatusDisplay["tone"], boolean][] = [
-      ["pending", "vetrina", "Notifying vetrina…", "pending", true],
-      ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered", true],
-      ["delivered_prompt", "vetrina", "Notified vetrina in terminal", "delivered", true],
-      ["agent_blocked", "vetrina", "Saved · vetrina blocked on dialog", "warning", true],
-      ["agent_offline", "vetrina", "Saved · vetrina offline", "muted", false],
-      ["no_target", undefined, "Saved · not from a live agent", "muted", false],
-      ["failed", "vetrina", "Saved · notification failed", "warning", true],
+    const cases: [string, string | undefined, string, m.StatusDotTone | undefined][] = [
+      ["pending", "vetrina", "Notifying vetrina…", "pending"],
+      ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered"],
+      ["delivered_prompt", "vetrina", "Notified vetrina in terminal", "delivered"],
+      ["agent_blocked", "vetrina", "Saved · vetrina blocked on dialog", "warning"],
+      ["agent_offline", "vetrina", "Saved · vetrina offline", undefined],
+      ["no_target", undefined, "Saved · not from a live agent", undefined],
+      ["failed", "vetrina", "Saved · notification failed", "warning"],
+      ["unknown_future_status", undefined, "Saved", undefined],
     ];
-    for (const [status, target, wantLabel, wantTone, wantDot] of cases) {
+    for (const [status, target, wantLabel, wantDotTone] of cases) {
       const got = m.formatNotificationStatus({ status, target, updatedUnixMs: 1000 }, "Delivered", "to vetrina");
-      expect(got).toEqual({ notification: wantLabel, tone: wantTone, showDot: wantDot });
+      expect(got).toEqual({
+        notification: wantLabel,
+        ...(wantDotTone ? { dotTone: wantDotTone } : {}),
+      });
     }
-    // Queue claim (`grabbedBy`) returns one structured claim and optional notification label.
+    // Queue claim (`grabbedBy`) returns one structured claim and optional notification label (no "Saved · " prefix).
     expect(
       m.formatNotificationStatus(
         { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1000 },
@@ -786,8 +790,7 @@ describe("gram reply & notification model", () => {
     ).toEqual({
       claim: { verb: "Grabbed", rest: "by vetrina" },
       notification: "Notified vetrina via inbox",
-      tone: "grabbed",
-      showDot: true,
+      dotTone: "grabbed",
     });
     expect(
       m.formatNotificationStatus(
@@ -799,8 +802,7 @@ describe("gram reply & notification model", () => {
     ).toEqual({
       claim: { verb: "Grabbed", rest: "by docs" },
       notification: "not from a live agent",
-      tone: "grabbed",
-      showDot: true,
+      dotTone: "grabbed",
     });
     expect(
       m.formatNotificationStatus(
@@ -811,18 +813,14 @@ describe("gram reply & notification model", () => {
       ),
     ).toEqual({
       claim: { verb: "Grabbed", rest: "by docs" },
-      tone: "grabbed",
-      showDot: true,
+      dotTone: "grabbed",
     });
     expect(m.formatNotificationStatus(undefined, "Delivered", "to vetrina")).toEqual({
       claim: { verb: "Delivered", rest: "to vetrina" },
-      tone: "muted",
-      showDot: false,
     });
     expect(m.formatNotificationStatus(undefined, "Grabbed", "by vetrina", "vetrina")).toEqual({
       claim: { verb: "Grabbed", rest: "by vetrina" },
-      tone: "grabbed",
-      showDot: true,
+      dotTone: "grabbed",
     });
     expect(m.formatNotificationStatus(undefined)).toBeNull();
   });
