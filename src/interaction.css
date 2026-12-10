@@ -394,7 +394,7 @@
 .agent-detail .chat-review-row { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; width:100%; min-width:0; padding:0; border:0; background:none; color:var(--color-text); text-align:left; }
 .agent-detail button.chat-review-row { cursor:pointer; }
 .chat-review-dot { flex:none; width:var(--size-status-dot); height:var(--size-status-dot); border-radius:50%; background:var(--color-text-faint); }
-.chat-review-dot[data-dot="working"] { background:var(--status-working); }
+.chat-review-dot[data-dot="working"] { background:var(--status-working); animation:chat-ci-pulse 1.6s ease-in-out infinite; }
 .chat-review-dot[data-dot="done"] { background:var(--status-done); }
 .chat-review-dot[data-dot="waiting"] { background:var(--status-waiting); }
 .chat-review-dot[data-dot="died"] { background:var(--status-died); }
@@ -683,7 +683,7 @@ button.ask-form-other-caption { cursor:pointer; }
   .terminal-key-row button, .terminal-ctrl-cue, .chat-plan-progress-fill { transition: none; }
   .terminal-key-row button:active:not(:disabled) { transform: none; }
   .interaction-status:not(:empty) { animation: none; }
-  .chat-ci-dot[data-dot="working"] { animation: none; }
+  .chat-ci-dot[data-dot="working"], .chat-review-dot[data-dot="working"] { animation: none; }
   .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { transform: translateX(-50%); transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
   .agent-detail .chat-jump-previous-mine { transform: none; transition: opacity var(--motion-quick-duration) var(--motion-quick-ease); }
   .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform: translateX(-50%); }
@@ -699,4 +699,4 @@ button.ask-form-other-caption { cursor:pointer; }
 .holds-still .interaction-status:not(:empty) { transition: none; animation: none; }
 .holds-still .terminal-key-row button:active:not(:disabled) { transform: none; }
 .holds-still .subagent-sheet[open], .holds-still .subagent-sheet[open]::backdrop { animation: none; }
-.holds-still .chat-ci-dot[data-dot="working"] { animation: none; }
+.holds-still .chat-ci-dot[data-dot="working"], .holds-still .chat-review-dot[data-dot="working"] { animation: none; }
