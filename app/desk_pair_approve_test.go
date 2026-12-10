@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -235,16 +236,24 @@ func (w *pairWorld) save(t *testing.T, name string, m Machine) {
 	w.ids[name] = machineID(m)
 }
 
-// freePort is a local port nothing listens on.
+// freePort is a local port nothing listens on. It is taken below every
+// platform's ephemeral range (Linux 32768+, macOS and Windows 49152+), so
+// a later Listen("127.0.0.1:0") of a fake machine can never be handed the
+// same port: that made the fake answer at the dead address and collide
+// with its saved user@host:port.
 func freePort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 200 {
+		port := 20000 + mrand.IntN(12000)
+		ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		ln.Close()
+		return port
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
+	t.Fatal("no free port below the ephemeral range")
+	return 0
 }
 
 func newPairWorld(t *testing.T) *pairWorld {
