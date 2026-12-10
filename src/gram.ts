@@ -22,7 +22,6 @@ import {
   complete,
   draftAddress,
   draftHint,
-  draftRecipient,
   mentionNames,
   pickStillHolds,
   sharedNames,
@@ -85,10 +84,8 @@ export function setGuestGram(on: boolean) {
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
-  replyTargetMessage = null;
-  replyRevision++;
+  clearReplyState(false);
   submittedSend = null;
-  retainedReplyBatch = null;
   if (!on) {
     guest = null;
     guestPicked = null;
@@ -225,31 +222,40 @@ let draft = "";
 let caret = 0;
 let pickedAgent: GramAgent | null = null;
 type SubmittedSend = {
+  batchId: number;
   draftRevision: number;
-  replyRevision: number;
-  replyID: string | null;
-  to: string | null;
-  /** Staged attachment paths submitted in this send. */
-  paths: string[];
+  /** Posting composer identity: "" for owner, or the shared agent's grant id for guest. */
+  composerKey: string;
 };
 
-type RetainedReplyBatch = {
+type PendingReplyBatch = {
+  batchId: number;
   replyID: string;
   replyRevision: number;
-  /** Explicit @recipient (`to`) carried by the batch before the caption cleared; null for implicit reply. */
+  /** Explicit @recipient (`to`) carried by the batch; null for implicit reply. */
   to: string | null;
   /** Exact unfinished staged attachment paths belonging to this batch. */
   paths: Set<string>;
-  /** Draft revision immediately after `draftPosted` cleared the caption.
-   *  Used only to decide whether draining the batch should clear an untouched reply banner. */
-  clearedDraftRevision: number;
+  /** Draft revision when the send was submitted. */
+  submittedDraftRevision: number;
+  /** Draft revision immediately after `draftPosted` cleared the caption; null until cleared. */
+  clearedDraftRevision: number | null;
+  /** True once `Desk.gramPost` resolved without error. */
+  postResolved: boolean;
+  /** True once `Desk.gramPost` rejected. */
+  postFailed: boolean;
+  /** True once `draftPosted` acknowledged this batch's caption (or a prior attempt of the same reply). */
+  captionPosted: boolean;
 };
 
+let nextBatchId = 1;
 let replyTargetMessage: model.ReplyTargetMessage | null = null;
 let replyRevision = 0;
+/** Explicit recipient (`to`) preserved for a reply draft composed while a batch's `→ to` badge was shown. */
+let replyExplicitTo: string | null = null;
 let submittedSend: SubmittedSend | null = null;
-/** Reply route kept alive after `draftPosted` cleared a caption while staged attachments remain. */
-let retainedReplyBatch: RetainedReplyBatch | null = null;
+/** Active unfinished reply batch settled through the single `settleReplyBatch` path. */
+let activeReplyBatch: PendingReplyBatch | null = null;
 let prevLocalMachine = "";
 let jumpHighlightTimer: number | undefined;
 let jumpHighlightNode: HTMLElement | null = null;
@@ -1625,36 +1631,110 @@ function replyArrowIcon(): HTMLElement {
   return host;
 }
 
+function unfinishedAttachmentsOf(s: GramSnapshot | null): GramAttachment[] {
+  return (s?.attachments ?? []).filter((a) => a.state !== "sent");
+}
+
+function clearReplyState(detachBackend: boolean) {
+  if (replyTargetMessage === null && replyExplicitTo === null && activeReplyBatch === null) return;
+  replyTargetMessage = null;
+  replyExplicitTo = null;
+  activeReplyBatch = null;
+  replyRevision++;
+  if (detachBackend && !guest) {
+    void Desk.gramDetachReply().catch(() => undefined);
+  }
+}
+
 function startReply(m: GramMessage) {
+  const switching = replyTargetMessage !== null && replyTargetMessage.id !== m.id;
+  const hadBatch = activeReplyBatch !== null;
   replyTargetMessage = model.replyTargetFromMessage(m);
   replyRevision++;
-  retainedReplyBatch = null;
+  replyExplicitTo = null;
+  activeReplyBatch = null;
+  if ((switching || hadBatch) && !guest) {
+    void Desk.gramDetachReply().catch(() => undefined);
+  }
   renderComposer();
   input?.focus();
 }
 
 function clearReply() {
-  if (replyTargetMessage === null) return;
-  replyTargetMessage = null;
-  replyRevision++;
-  retainedReplyBatch = null;
+  if (replyTargetMessage === null && replyExplicitTo === null && activeReplyBatch === null) return;
+  clearReplyState(true);
   renderComposer();
 }
 
-function activeRetainedTo(): string | null {
+function activeBatchExplicitTo(): string | null {
+  const batch = activeReplyBatch;
   if (
-    !retainedReplyBatch ||
-    retainedReplyBatch.to === null ||
+    !batch ||
+    batch.to === null ||
     replyTargetMessage === null ||
-    replyTargetMessage.id !== retainedReplyBatch.replyID ||
-    replyRevision !== retainedReplyBatch.replyRevision
+    replyTargetMessage.id !== batch.replyID ||
+    replyRevision !== batch.replyRevision
   ) {
     return null;
   }
-  const hasRetainedAttachment = (snap?.attachments ?? []).some(
-    (a) => a.state !== "sent" && retainedReplyBatch!.paths.has(a.path),
-  );
-  return hasRetainedAttachment ? retainedReplyBatch.to : null;
+  const hasBatchAttachment = unfinishedAttachmentsOf(snap).some((a) => batch.paths.has(a.path));
+  return hasBatchAttachment ? batch.to : null;
+}
+
+function activeExplicitReplyTo(): string | null {
+  if (guest || !snap?.gramReplySupported || replyTargetMessage === null) return null;
+  return replyExplicitTo ?? activeBatchExplicitTo();
+}
+
+function composerDestination(a: DraftAddress = address()): model.EffectiveDestination {
+  const reply = !guest && snap?.gramReplySupported ? replyTargetMessage : null;
+  return model.effectiveDestination(a, reply, activeExplicitReplyTo());
+}
+
+/** Single settlement path for `activeReplyBatch`, independent of whether `draftPosted`,
+ *  attachment drainage, or `Desk.gramPost` resolution arrives first. Returns true if composer
+ *  reply state changed and requires re-rendering when called outside `applySnapshot`. */
+function settleReplyBatch(unfinishedAttachments: readonly GramAttachment[]): boolean {
+  const batch = activeReplyBatch;
+  if (!batch) return false;
+  if (replyTargetMessage?.id !== batch.replyID || replyRevision !== batch.replyRevision) {
+    activeReplyBatch = null;
+    return false;
+  }
+  const unfinishedPaths = new Set(unfinishedAttachments.map((a) => a.path));
+  for (const p of [...batch.paths]) {
+    if (!unfinishedPaths.has(p)) batch.paths.delete(p);
+  }
+  if (batch.paths.size > 0) return false;
+  if (!batch.postResolved && !batch.captionPosted) {
+    if (batch.postFailed) {
+      activeReplyBatch = null;
+    }
+    return false;
+  }
+  activeReplyBatch = null;
+
+  const draftUntouched =
+    (draftRevision === batch.submittedDraftRevision ||
+      (batch.clearedDraftRevision !== null && draftRevision === batch.clearedDraftRevision)) &&
+    draft.trim().length === 0;
+  const resolvedWithoutDraftEdit =
+    batch.postResolved && !batch.captionPosted && draftRevision === batch.submittedDraftRevision;
+
+  if (unfinishedAttachments.length === 0 && (draftUntouched || resolvedWithoutDraftEdit)) {
+    clearReplyState(false);
+    return true;
+  }
+
+  // The user already started a newer draft while this batch's `→ to` badge was displayed:
+  // preserve that explicit recipient on the draft so the displayed destination never switches
+  // silently underneath typed text when the last attachment finishes.
+  const a = address();
+  if (batch.to !== null && draft.trim().length > 0 && a.route.kind === "queue") {
+    replyExplicitTo = batch.to;
+    return true;
+  }
+  return false;
 }
 
 function jumpToMessage(targetID: string) {
@@ -2233,6 +2313,9 @@ function buildComposer(): HTMLElement {
     draftRevision++;
     caret = input.selectionStart ?? draft.length;
     if (pickedAgent && !pickStillHolds(draft, agents(), pickedAgent)) pickedAgent = null;
+    if (replyExplicitTo !== null && !guest && address().route.kind === "agent") {
+      replyExplicitTo = null;
+    }
     renderComposer();
   });
   input.addEventListener("keyup", caretMoved);
@@ -2392,7 +2475,7 @@ function renderComposer() {
   }
   renderMirror(a);
   renderMentions(listOpen ? list : null, matches);
-  renderReplyBanner(guest ? null : (draftRecipient(a) ?? activeRetainedTo()));
+  renderReplyBanner(guest ? null : composerDestination(a).explicitTo);
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -2557,6 +2640,8 @@ function pick(agent: GramAgent) {
   if (!active) return;
   const next = complete(draft, active, agent.name);
   pickedAgent = agent;
+  replyExplicitTo = null;
+  if (activeReplyBatch) activeReplyBatch.to = null;
   setDraft(next, model.caretAfter(draft, caret, next));
   input.focus();
 }
@@ -2589,41 +2674,57 @@ async function send() {
   const a = address();
   const attachments = snap?.attachments ?? [];
   if (!model.canSend(a, attachments.length, (snap?.sending ?? false) || posting, picking)) return;
-  // Capture both route and revisions. An acknowledgement belongs to this
+  // Capture route, composer identity, and revisions. An acknowledgement belongs to this
   // submission, never to text or a reply banner started while its upload or post was pending.
-  const to = guest ? null : (draftRecipient(a) ?? activeRetainedTo());
+  const dest = composerDestination(a);
+  const to = guest ? null : dest.explicitTo;
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
   const paths = attachments.map((x) => x.path);
-  const current: SubmittedSend = {
+  const batchId = nextBatchId++;
+  const composerKey = guest ? (guestRecipient()?.id ?? "") : "";
+  const priorCaptionPosted =
+    replyID !== "" &&
+    activeReplyBatch !== null &&
+    activeReplyBatch.replyID === replyID &&
+    activeReplyBatch.replyRevision === replyRevision &&
+    activeReplyBatch.captionPosted;
+  submittedSend = {
+    batchId,
     draftRevision,
-    replyRevision,
-    replyID: replyID || null,
-    to,
-    paths,
+    composerKey,
   };
-  submittedSend = current;
+  if (replyID !== "") {
+    activeReplyBatch = {
+      batchId,
+      replyID,
+      replyRevision,
+      to,
+      paths: new Set(paths),
+      submittedDraftRevision: draftRevision,
+      clearedDraftRevision: null,
+      postResolved: false,
+      postFailed: false,
+      captionPosted: priorCaptionPosted,
+    };
+  }
   posting = true;
   try {
     await fixRecipient();
     await Desk.gramPost(a.body, to ? [to] : [], paths, replyID);
-    const unfinishedCount = (snap?.attachments ?? []).filter((x) => x.state !== "sent").length;
-    const unchangedDraft =
-      draftRevision === current.draftRevision ||
-      (retainedReplyBatch !== null &&
-        retainedReplyBatch.replyRevision === current.replyRevision &&
-        draftRevision === retainedReplyBatch.clearedDraftRevision &&
-        draft.trim().length === 0);
-    if (
-      replyID !== "" &&
-      unchangedDraft &&
-      replyRevision === current.replyRevision &&
-      replyTargetMessage?.id === replyID &&
-      unfinishedCount === 0
-    ) {
-      clearReply();
+    if (activeReplyBatch?.batchId === batchId) {
+      activeReplyBatch.postResolved = true;
+      if (settleReplyBatch(unfinishedAttachmentsOf(snap))) {
+        renderComposer();
+      }
     }
   } catch {
-    // The backend's banner reports failure; leave unsent text and retained batch route intact.
+    // The backend's banner reports failure; leave unsent text and active batch route intact.
+    if (activeReplyBatch?.batchId === batchId) {
+      activeReplyBatch.postFailed = true;
+      if (settleReplyBatch(unfinishedAttachmentsOf(snap))) {
+        renderComposer();
+      }
+    }
   } finally {
     posting = false;
   }
@@ -2678,29 +2779,32 @@ function openAgentsSheet() {
       }
       shell.body.replaceChildren(first, label, ...sections);
     } else {
+      const dest = composerDestination(a);
       const write = el("div", "gsheet-group");
       const shared = sharedNames(agents());
       for (const agent of agents()) {
         const t = model.agentTitle(agent, shared);
         const row = sheetRow(null, t.title, t.machineLine, () => {
           pickedAgent = agent;
+          replyExplicitTo = null;
+          if (activeReplyBatch) activeReplyBatch.to = null;
           const next = addressing(draft, agent.name, mentionNames(agents()));
           setDraft(next, next.length);
           d.close();
         });
         row.prepend(gramAvatar(agent.from, 32));
-        if (model.isAddressed(a, agent)) chosen(row);
+        if (model.isDestinationSelected(dest, agent)) chosen(row);
         write.append(row);
       }
       const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
         pickedAgent = null;
-        if (retainedReplyBatch) retainedReplyBatch.to = null;
+        clearReplyState(true);
         const next = unaddressed(draft, mentionNames(agents()));
         setDraft(next, next.length);
         d.close();
       });
       queue.classList.add("queue");
-      if (model.isAddressed(a, null)) chosen(queue);
+      if (model.isDestinationSelected(dest, null)) chosen(queue);
       write.append(queue);
       shell.body.replaceChildren(first, label, write);
     }
@@ -2751,88 +2855,49 @@ function applySnapshot(s: GramSnapshot) {
   const arrivedUnread = installSnapshot(s, false);
   let posted = false, reset = false;
   const counters: [string, number][] = guest ? guest.raw.grants.map(g => [g.grant.id, g.gram.draftPosted]) : [["", s.draftPosted]];
+  const subComposer = submittedSend?.composerKey ?? null;
   for (const [composer, n] of counters) {
     const seen = draftPosted.get(composer);
-    if (seen !== undefined && n > seen) posted = true;
-    else if (seen !== undefined && n < seen) reset = true;
+    if (seen !== undefined && (subComposer === null || composer === subComposer)) {
+      if (n > seen) posted = true;
+      else if (n < seen) reset = true;
+    }
     draftPosted.set(composer, n);
   }
-  const unfinishedAttachments = s.attachments.filter((a) => a.state !== "sent");
-  const unfinishedPaths = new Set(unfinishedAttachments.map((a) => a.path));
+  const unfinishedAttachments = unfinishedAttachmentsOf(s);
   if (posted) {
     const sub = submittedSend;
     if (sub && sub.draftRevision === draftRevision) {
       pickedAgent = null;
-      const remainingPaths = new Set(sub.paths.filter((p) => unfinishedPaths.has(p)));
-      const ownsReply =
-        sub.replyID !== null &&
-        sub.replyRevision === replyRevision &&
-        replyTargetMessage?.id === sub.replyID;
-      if (ownsReply && remainingPaths.size === 0 && unfinishedAttachments.length === 0) {
-        replyTargetMessage = null;
-        replyRevision++;
-        retainedReplyBatch = null;
-      }
+      replyExplicitTo = null;
       setDraft("", 0);
-      if (ownsReply && remainingPaths.size > 0) {
-        // Caption posted on the first file, while remaining attachments of this batch are
-        // still in flight or failed: retain reply target, explicit recipient, and exact
-        // unfinished paths until those paths finish/are removed or reply is cancelled.
-        retainedReplyBatch = {
-          replyID: sub.replyID!,
-          replyRevision,
-          to: sub.to,
-          paths: remainingPaths,
-          clearedDraftRevision: draftRevision,
-        };
-      } else if (!ownsReply || remainingPaths.size === 0) {
-        retainedReplyBatch = null;
+      if (activeReplyBatch && activeReplyBatch.batchId === sub.batchId) {
+        activeReplyBatch.captionPosted = true;
+        activeReplyBatch.clearedDraftRevision = draftRevision;
       }
     }
     submittedSend = null;
   } else if (reset) {
-    // Reconnecting replaces the backend composer and resets its counter.
+    // Reconnecting replaces the posting backend composer and resets its counter.
     submittedSend = null;
-    retainedReplyBatch = null;
+    activeReplyBatch = null;
   }
-  if (retainedReplyBatch !== null) {
-    for (const p of [...retainedReplyBatch.paths]) {
-      if (!unfinishedPaths.has(p)) retainedReplyBatch.paths.delete(p);
-    }
-    if (retainedReplyBatch.paths.size === 0) {
-      const batch = retainedReplyBatch;
-      retainedReplyBatch = null;
-      // Never strip replyTargetMessage when retained attachments drain if the user has
-      // already started typing a newer draft, staged newer files, or changed the reply target.
-      if (
-        unfinishedAttachments.length === 0 &&
-        replyTargetMessage?.id === batch.replyID &&
-        replyRevision === batch.replyRevision &&
-        draftRevision === batch.clearedDraftRevision &&
-        draft.trim().length === 0
-      ) {
-        replyTargetMessage = null;
-        replyRevision++;
-      }
-    }
+  settleReplyBatch(unfinishedAttachments);
+  const ownerLinkReset =
+    !guest &&
+    (s.phase === "idle" ||
+      (prevLocalMachine !== "" && s.localMachine !== "" && s.localMachine !== prevLocalMachine));
+  const guestPostingReset =
+    guest !== null &&
+    submittedSend !== null &&
+    !guest.raw.grants.some(
+      (g) => g.grant.id === submittedSend!.composerKey && g.grant.gram && g.gram.phase !== "idle",
+    );
+  if (ownerLinkReset || !s.gramReplySupported) {
+    clearReplyState(false);
   }
-  const linkReset =
-    s.phase === "idle" ||
-    (prevLocalMachine !== "" && s.localMachine !== "" && s.localMachine !== prevLocalMachine);
-  if (linkReset || !s.gramReplySupported) {
-    if (replyTargetMessage !== null) {
-      replyTargetMessage = null;
-      replyRevision++;
-    }
-    retainedReplyBatch = null;
-    if (linkReset) {
-      submittedSend = null;
-    } else if (submittedSend !== null) {
-      // Guest mode, legacy daemons, and capability loss must not wipe draftRevision tracking
-      // for an in-flight send, or draftPosted will leave the sent draft in the composer.
-      submittedSend.replyID = null;
-      submittedSend.to = null;
-    }
+  if (ownerLinkReset || guestPostingReset) {
+    submittedSend = null;
   }
   if (s.localMachine !== "") prevLocalMachine = s.localMachine;
   else if (s.phase === "idle") prevLocalMachine = "";
@@ -2843,7 +2908,9 @@ function applySnapshot(s: GramSnapshot) {
   // A new visit's rule: unread went from none to some.
   if (prevUnread === 0 && s.unreadCount > 0 && shown && !openingTracker.isActive()) captureRule();
   if (s.phase === "loading" && s.messages.length === 0) {
-    // A new connection: nothing of the last one's feed applies.
+    // A new connection or pending multi-share merge: reset feed state only.
+    // Do NOT clear `submittedSend` here — in guest All agents, another share still loading
+    // holds the merged feed at `loading` with 0 rows while the posting composer is live.
     clearScrollSweep();
     cancelLanding();
     markReadScheduler.reset();
@@ -2852,15 +2919,14 @@ function applySnapshot(s: GramSnapshot) {
     knownMessageIDs.clear();
     knownLanes.clear();
     // Only reset visitBaseline on a real owner connection reset, not a temporary guest merge.pending.
-    if (!guest) visitBaseline = shown ? new Map() : null;
+    if (!guest) {
+      visitBaseline = shown ? new Map() : null;
+      clearReplyState(false);
+    }
     armOpening();
     ruleCaptured = false;
     unreadRule = null;
     renderLimit = model.RENDER_WINDOW;
-    replyTargetMessage = null;
-    replyRevision++;
-    submittedSend = null;
-    retainedReplyBatch = null;
     images.clear();
     faces.clear();
     facesKnown.clear();

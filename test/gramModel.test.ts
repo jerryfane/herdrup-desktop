@@ -824,4 +824,53 @@ describe("gram reply & notification model", () => {
     });
     expect(m.formatNotificationStatus(undefined)).toBeNull();
   });
+
+  test("effectiveDestination and isDestinationSelected unify banner, Write to sheet, and send routing", () => {
+    const docs = { from: "docs", name: "docs", machine: "hetzner" };
+    const build = { from: "build", name: "build", machine: "hetzner" };
+    const agents = [docs, build];
+    const replyDocs = m.replyTargetFromMessage({
+      id: "m1", from: "docs", name: "docs", fromAgent: true, text: "hello", replyTarget: "docs",
+    });
+    const replyOwn = m.replyTargetFromMessage({
+      id: "m2", from: "owner", name: "owner", fromAgent: false, text: "self",
+    });
+
+    // Plain composer, no reply -> Shared queue.
+    const plain = m.effectiveDestination(draftAddress("hello", agents, null), null, null);
+    expect(plain).toEqual({ kind: "queue", explicitTo: null, effectiveTo: null });
+    expect(m.isDestinationSelected(plain, null)).toBe(true);
+    expect(m.isDestinationSelected(plain, docs)).toBe(false);
+
+    // Implicit reply to docs -> docs selected, NOT Shared queue.
+    const implicit = m.effectiveDestination(draftAddress("hello", agents, null), replyDocs, null);
+    expect(implicit).toEqual({ kind: "reply", explicitTo: null, effectiveTo: "docs" });
+    expect(m.isDestinationSelected(implicit, docs)).toBe(true);
+    expect(m.isDestinationSelected(implicit, build)).toBe(false);
+    expect(m.isDestinationSelected(implicit, null)).toBe(false);
+
+    // Retained explicit recipient on reply -> build selected, NOT docs or Shared queue.
+    const retained = m.effectiveDestination(draftAddress("follow-up", agents, null), replyDocs, "build");
+    expect(retained).toEqual({ kind: "agent", explicitTo: "build", effectiveTo: "build" });
+    expect(m.isDestinationSelected(retained, build)).toBe(true);
+    expect(m.isDestinationSelected(retained, docs)).toBe(false);
+    expect(m.isDestinationSelected(retained, null)).toBe(false);
+
+    // Explicit @docs in draft overrides retained build.
+    const explicit = m.effectiveDestination(draftAddress("@docs ok", agents, null), replyDocs, "build");
+    expect(explicit).toEqual({ kind: "agent", explicitTo: "docs", effectiveTo: "docs" });
+    expect(m.isDestinationSelected(explicit, docs)).toBe(true);
+    expect(m.isDestinationSelected(explicit, build)).toBe(false);
+
+    // Unknown @mention -> invalid destination (nothing selected).
+    const unknown = m.effectiveDestination(draftAddress("@nobody hi", agents, null), replyDocs, "build");
+    expect(unknown).toEqual({ kind: "invalid", explicitTo: null, effectiveTo: null });
+    expect(m.isDestinationSelected(unknown, null)).toBe(false);
+    expect(m.isDestinationSelected(unknown, build)).toBe(false);
+
+    // Reply to own message without explicit recipient -> reply with null effectiveTo (not plain queue).
+    const own = m.effectiveDestination(draftAddress("note", agents, null), replyOwn, null);
+    expect(own).toEqual({ kind: "reply", explicitTo: null, effectiveTo: null });
+    expect(m.isDestinationSelected(own, null)).toBe(false);
+  });
 });

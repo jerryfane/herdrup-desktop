@@ -242,6 +242,18 @@ func (d *Desk) GramRetryAttachment(path string) error {
 	return nil
 }
 
+// GramDetachReply detaches staged attachments from any prior reply batch's
+// notification history when the user cancels a reply, switches reply targets,
+// or chooses the shared queue.
+func (d *Desk) GramDetachReply() error {
+	_, c, err := d.gramComposer()
+	if err != nil {
+		return err
+	}
+	c.DetachReply()
+	return nil
+}
+
 // GramPost sends a Gram: text alone, or each attached file of attachments
 // as its own Gram with text on the first. to is the agent's routing name,
 // or empty for the shared queue. replyTo, when non-empty on an owner daemon

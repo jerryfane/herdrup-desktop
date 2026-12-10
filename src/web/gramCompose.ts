@@ -399,6 +399,7 @@ export class Composer {
  #failedPath = "";
  #draftPosted = 0;
  #notifiedByPath = new Map<string, Set<string>>();
+ #replyEpoch = 0;
  readonly up: Uploader;
  constructor(upload: UploadFunc, discard: (uploadID: string) => void, private readonly changed: (path: string) => void) {
   this.up = new Uploader(upload, discard, changed);
@@ -433,7 +434,12 @@ export class Composer {
  retry(path: string) { this.up.retry(path); }
  pause() { this.up.pause(); }
  resume() { this.up.resume(); }
- close() { this.#closed = true; this.#files = []; this.#notifiedByPath.clear(); this.up.close(); }
+ /** Explicitly detaches staged files from any prior reply batch's notification history. */
+ detachReply() {
+  this.#replyEpoch++;
+  this.#notifiedByPath.clear();
+ }
+ close() { this.#closed = true; this.#files = []; this.#replyEpoch++; this.#notifiedByPath.clear(); this.up.close(); }
 
  snapshot(): ComposerState {
   const chips = this.#files.map(a => gramAttachment(a, chipStateFor(a, this.up.phase(a.path), this.#sending, this.#sendingPath, this.#failedPath)));
@@ -452,7 +458,8 @@ export class Composer {
   return this.#send("", paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), finish, signal);
  }
 
- #updateBatch(paths: string[], route: BatchRoute, routeKey: string, postedAny: boolean) {
+ #updateBatch(paths: string[], route: BatchRoute, routeKey: string, postedAny: boolean, startEpoch: number) {
+  if (this.#replyEpoch !== startEpoch) return;
   if (route.replyTo === "") {
    for (const p of paths) this.#notifiedByPath.delete(p);
   } else if (postedAny) {
@@ -474,6 +481,7 @@ export class Composer {
   if (this.#sending) throw new Error(ERR_SENDING);
   const batch = paths.map(p => this.#files.find(a => a.path === p)).filter((a): a is Attachment => !!a);
   if (text === "" && batch.length === 0) return;
+  const startEpoch = this.#replyEpoch;
   const routeKey = batchRouteKey(route);
   let routeNotified = batch.length > 0 && route.replyTo !== "" && batch.some(a => this.#notifiedByPath.get(a.path)?.has(routeKey) === true);
   this.#sending = true; this.#failedPath = "";
@@ -514,7 +522,7 @@ export class Composer {
     return true;
    });
    if (failure) this.#failedPath = failure.attachment.path;
-   if (consume) this.#updateBatch(paths, route, routeKey, postedAny);
+   if (consume) this.#updateBatch(paths, route, routeKey, postedAny, startEpoch);
    this.up.forget(left);
    if (!failure) { if (finishError) throw finishError; return; }
    const reason = isUploadInProgress(failure.error) ? "Still finishing the last upload. Tap Send again." : apiMessage(failure.error) ?? "Couldn't send. Try again.";

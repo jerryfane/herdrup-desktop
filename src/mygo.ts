@@ -2331,6 +2331,14 @@ export const Desk = {
     return call("Desk.GramDelete", id);
   },
   /**
+   * GramDetachReply detaches staged attachments from any prior reply batch's
+   * notification history when the user cancels a reply, switches reply targets,
+   * or chooses the shared queue.
+   */
+  gramDetachReply(): Promise<void> {
+    return call("Desk.GramDetachReply");
+  },
+  /**
    * GramImage returns a picture attachment as a data: URL for the feed's
    * card: only an image of at most 8 MiB, fetched at most two at a time.
    * The page decides when a card has shown long enough to ask.
