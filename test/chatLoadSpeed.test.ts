@@ -5,7 +5,7 @@ import { importPage } from "./importPage";
 import type { AgentTarget, BoardUpdate } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
-import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, chatPollDelay } from "../src/chatPoll";
+import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_ACTIVE_MS, CHAT_POLL_OWNER_IDLE_MS, CHAT_POLL_OWNER_MS, selectChatPollDelay } from "../src/chatPoll";
 import {
  CHAT_MEMORY_AGENTS,
  ChatMemory,
@@ -194,7 +194,7 @@ function setupOwnerAnswers(transcript: string | ((...args: unknown[]) => string 
 
 test("RED/GREEN #1: idle owner ChatView backs off to 20-30s and wakes immediately on board status change", async () => {
  // Pure model check: idle owner no longer polls at 1.5s.
- const idleDelay = chatPollDelay({ guest: false, working: false, sendPending: false, followUntil: 0, now: 0 });
+ const idleDelay = selectChatPollDelay({ guest: false, working: false, sendPending: false, followUntil: 0, now: 0 }).delayMs;
  expect(idleDelay).toBeGreaterThanOrEqual(20_000);
  expect(idleDelay).toBeLessThanOrEqual(CHAT_POLL_IDLE_MS);
 
