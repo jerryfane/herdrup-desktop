@@ -2708,7 +2708,7 @@ function applySnapshot(s: GramSnapshot) {
   renderAll(arrivedUnread);
 }
 
-let visibilityBound = false;
+let visibilityDoc: Document | null = null;
 function onDocumentVisibilityChange() {
   if (document.visibilityState === "visible" && canAutoRead()) {
     markReadScheduler.clearBackoff();
@@ -2732,8 +2732,9 @@ export async function initGram(d: GramDeps, detail: HTMLElement, sidebar: HTMLEl
   sidebar.insertBefore(buildSidebar(), before);
   page.hidden = true;
   side.hidden = true;
-  if (!visibilityBound) {
-    visibilityBound = true;
+  if (visibilityDoc !== document) {
+    visibilityDoc?.removeEventListener("visibilitychange", onDocumentVisibilityChange);
+    visibilityDoc = document;
     document.addEventListener("visibilitychange", onDocumentVisibilityChange);
   }
   events.gramChanged.on(onSnapshot);
