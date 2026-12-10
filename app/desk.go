@@ -460,10 +460,10 @@ type link struct {
 	// transcriptAgy is capabilities.transcript_agy from the same ping
 	// (read outside the pinned herdr schema until the pin carries it).
 	transcriptAgy bool
-	// backgroundWork maps pane_id to running background work count from
+	// backgroundWork maps pane_id to running background work counts from
 	// agent.list / agent.background_work_changed when the server advertises
 	// capabilities.agent_background_work.
-	backgroundWork map[string]int
+	backgroundWork map[string]herdrapi.AgentBackgroundWork
 	// gram is the Gram state of a shared agent in the combined guest Gram
 	// (guestGramHub); nil for the connection Desk.gram follows. cancelGram
 	// ends that shared agent's reads.

@@ -253,7 +253,11 @@ func TestIdleBackgroundCountFollowsSectionMembership(t *testing.T) {
 		folder("f-mixed", "Mixed", 0, "busy", "mixed-idle"),
 		folder("f-docs", "Docs", 1, "docs-bg", "docs-plain"),
 	}}
-	bg := map[string]int{"p-mixed-idle": 3, "p-loose-bg": 2, "p-docs-bg": 1}
+	bg := map[string]herdrapi.AgentBackgroundWork{
+		"p-mixed-idle": {Subagents: 1, Reviews: 1, CIChecks: 1},
+		"p-loose-bg":   {Reviews: 2},
+		"p-docs-bg":    {CIChecks: 1},
+	}
 	for _, open := range []map[string]bool{nil, {"f-mixed": true, "f-docs": true}} {
 		b := BuildBoard(infos, View{Groups: g, Open: open, BackgroundWork: bg})
 		counts := map[string][2]int{}
@@ -263,6 +267,74 @@ func TestIdleBackgroundCountFollowsSectionMembership(t *testing.T) {
 		// Idle: quiet, loose-bg and the closed-or-open Docs folder's two; background: loose-bg, docs-bg.
 		if got, want := counts["idle"], [2]int{4, 2}; got != want {
 			t.Errorf("open=%v idle (agents, background) = %v, want %v", open, got, want)
+		}
+	}
+}
+
+func TestFolderBackgroundWorkSummation(t *testing.T) {
+	a := func(name, status string) herdrapi.AgentInfo {
+		return agent(t, `{"pane_id":"p-`+name+`","name":"`+name+`","agent_status":"`+status+`"}`)
+	}
+	archived := agent(t, `{"pane_id":"p-arch","name":"agy-arch","agent_status":"idle","archived":{"at":"2026-12-10T10:00:00Z","by":"owner"}}`)
+	infos := []herdrapi.AgentInfo{
+		a("agy-a", "idle"),
+		a("agy-b", "blocked"),
+		a("agy-working", "working"),
+		archived,
+		a("other-a", "idle"),
+		a("loose-a", "idle"),
+		a("quiet-1", "idle"),
+	}
+	g := &Groups{Folders: []herdrapi.AgentGroupFolder{
+		folder("f-agy", "agy", 0, "agy-a", "agy-b", "agy-working", "agy-arch"),
+		folder("f-other", "other", 1, "other-a"),
+		folder("f-quiet", "quiet", 2, "quiet-1"),
+		folder("f-empty", "empty", 3, "nobody"),
+	}}
+	bg := map[string]herdrapi.AgentBackgroundWork{
+		"p-agy-a":       {Subagents: 2, Reviews: 1, CIChecks: 0},
+		"p-agy-b":       {Subagents: 0, Reviews: 0, CIChecks: 2},
+		"p-agy-working": {Subagents: 4, Reviews: 0, CIChecks: 0}, // working: excluded
+		"p-arch":        {Subagents: 5, Reviews: 0, CIChecks: 0}, // archived: excluded
+		"p-other-a":     {Subagents: 3, Reviews: 0, CIChecks: 0}, // other folder
+		"p-loose-a":     {Reviews: 2},                            // loose agent
+	}
+	findFolder := func(b Board, id string) *Folder {
+		for _, s := range b.Sections {
+			for _, it := range s.Items {
+				if it.Kind == "folder" && it.Folder != nil && it.Folder.ID == id {
+					return it.Folder
+				}
+			}
+		}
+		for i := range b.EmptyFolders {
+			if b.EmptyFolders[i].ID == id {
+				return &b.EmptyFolders[i]
+			}
+		}
+		return nil
+	}
+	for _, open := range []map[string]bool{nil, {"f-agy": true, "f-other": true, "f-quiet": true}} {
+		b := BuildBoard(infos, View{Groups: g, Open: open, BackgroundWork: bg})
+		agy := findFolder(b, "f-agy")
+		if agy == nil {
+			t.Fatalf("open=%v missing f-agy", open)
+		}
+		wantBreakdown := herdrapi.AgentBackgroundWork{Subagents: 2, Reviews: 1, CIChecks: 2}
+		if agy.BackgroundWork != 5 || agy.BackgroundWorkBreakdown == nil || *agy.BackgroundWorkBreakdown != wantBreakdown {
+			t.Errorf("open=%v f-agy = (%d, %+v), want (5, %+v)", open, agy.BackgroundWork, agy.BackgroundWorkBreakdown, wantBreakdown)
+		}
+		other := findFolder(b, "f-other")
+		if other == nil || other.BackgroundWork != 3 || other.BackgroundWorkBreakdown == nil || other.BackgroundWorkBreakdown.Subagents != 3 {
+			t.Errorf("open=%v f-other = %+v, want total 3 / 3 subagents", open, other)
+		}
+		quiet := findFolder(b, "f-quiet")
+		if quiet == nil || quiet.BackgroundWork != 0 || quiet.BackgroundWorkBreakdown != nil {
+			t.Errorf("open=%v f-quiet = (%d, %+v), want (0, nil)", open, quiet.BackgroundWork, quiet.BackgroundWorkBreakdown)
+		}
+		empty := findFolder(b, "f-empty")
+		if empty == nil || empty.BackgroundWork != 0 || empty.BackgroundWorkBreakdown != nil {
+			t.Errorf("open=%v f-empty = (%d, %+v), want (0, nil)", open, empty.BackgroundWork, empty.BackgroundWorkBreakdown)
 		}
 	}
 }

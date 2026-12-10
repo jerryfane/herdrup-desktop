@@ -4,13 +4,14 @@ import { initGlisseGlass } from "./glisseGlass";
 import { errorDetail, startWithFallback } from "./startup";
 import { markFirstRender } from "./shellRendered";
 import { symbol, symbolNow } from "./symbol";
-import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Row, type Section } from "./mygo";
+import { Desk, events, type AgentTarget, type Board, type BoardUpdate, type ConnState, type Folder, type Row, type Section } from "./mygo";
 import { paintShape } from "./continuous";
 import { searchField as wireSearch } from "./searchField";
 import { wireFindShortcut } from "./findShortcut";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
-import { agentMenu, folderRow, initFolders, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
+import { agentMenu, buildFolderRow, initFolders, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
+import { backgroundWorkLabel, renderBackgroundMark } from "./backgroundWork";
 import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
@@ -419,21 +420,14 @@ function refreshRowSelection() {
   }
 }
 
-function backgroundMark(count: number, label: string, textClass: string): HTMLElement {
-  const m = el("span", `bg-mark ${textClass}`);
-  m.setAttribute("aria-label", label);
-  const spinner = el("span", "activity-spinner");
-  spinner.setAttribute("aria-hidden", "true");
-  const num = el("span", "", String(count));
-  num.setAttribute("aria-hidden", "true");
-  m.append(spinner, num);
-  return m;
+function backgroundMark(count: number, label: string, textClass: string, existing?: HTMLElement | null): HTMLElement {
+  return renderBackgroundMark(el, count, label, textClass, existing);
 }
 
-function rowBackgroundMark(r: Row): HTMLElement | null {
+function rowBackgroundMark(r: Row, existing?: HTMLElement | null): HTMLElement | null {
   const n = r.backgroundWork ?? 0;
   if (n <= 0 || r.badge === "working") return null;
-  return backgroundMark(n, `${n} running in background`, "t-row-age");
+  return backgroundMark(n, backgroundWorkLabel(n, r.backgroundWorkBreakdown), "t-row-age", existing);
 }
 
 function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existing?: HTMLElement): HTMLElement {
@@ -442,7 +436,6 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
   row.classList.toggle("no-sep", !separator);
   row.classList.toggle("indented", !!r.folderID);
   const age = rowAge(r, Date.now());
-  const bg = rowBackgroundMark(r);
   if (existing) {
     const avatar = existing.querySelector<HTMLElement>(":scope > .avatar");
     if (avatar) {
@@ -458,6 +451,7 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
     if (line1) {
       const name = line1.querySelector<HTMLElement>(":scope > .name") ?? el("span", "name t-row-name");
       if (name.textContent !== r.title) name.textContent = r.title;
+      const bg = rowBackgroundMark(r, line1.querySelector<HTMLElement>(":scope > .bg-mark"));
       const spacer = line1.querySelector<HTMLElement>(":scope > .spacer") ?? el("span", "spacer");
       const chev = line1.querySelector<HTMLElement>(":scope > .chev") ?? (() => {
         const c = el("span", "chev");
@@ -500,6 +494,7 @@ function agentRow(r: Row, separator: boolean, starEl: HTMLElement | null, existi
   chev.append(symbolNow("chevron.right", 12, "semibold"));
   line1.append(el("span", "name t-row-name", r.title));
   if (starEl) line1.append(starEl);
+  const bg = rowBackgroundMark(r);
   line1.append(...rowMarkers(r), ...(bg ? [bg] : []), el("span", "spacer"), ...(age ? [age] : []), chev);
   agentMenu(row, r);
   text.append(line1, el("div", "preview t-row-preview", r.preview));
@@ -557,13 +552,17 @@ function collectDisclosureRows(key: "idle" | "archived"): HTMLElement[] {
  *  up to the next disclosure or the next folder's rows. */
 function linkControls(nodes: HTMLElement[]) {
   nodes.forEach((node, i) => {
-    if (node.getAttribute("aria-expanded") !== "true") return;
+    if (node.getAttribute("aria-expanded") !== "true") {
+      node.removeAttribute("aria-controls");
+      return;
+    }
     const folder = node.dataset.folder, ids: string[] = [];
     for (const next of nodes.slice(i + 1)) {
       if (!next.id || (folder ? next.dataset.folderId !== folder : next.classList.contains("disclosure"))) break;
       ids.push(next.id);
     }
     if (ids.length) node.setAttribute("aria-controls", ids.join(" "));
+    else node.removeAttribute("aria-controls");
   });
 }
 
@@ -607,6 +606,7 @@ async function renderRows() {
   const generation = ++rowsGeneration;
   type PreparedItem =
     | { kind: "node"; node: HTMLElement }
+    | { kind: "folder"; folder: Folder; chevIcon: HTMLElement }
     | { kind: "agent"; row: Row; section: string; starEl: HTMLElement | null };
   const prepared: PreparedItem[] = [];
   if (!board) {
@@ -637,10 +637,12 @@ async function renderRows() {
             prepared.push({ kind: "agent", row: e.row, section: e.section, starEl });
             break;
           }
-          case "folder":
-            prepared.push({ kind: "node", node: await folderRow(e.folder, folderDeps) });
+          case "folder": {
+            const chevIcon = await symbol("chevron.right", 12, "semibold");
             if (generation !== rowsGeneration) return;
+            prepared.push({ kind: "folder", folder: e.folder, chevIcon });
             break;
+          }
           case "disclosure":
             prepared.push({ kind: "node", node: await disclosure(e.key, e.title, e.count, e.backgroundCount) });
             if (generation !== rowsGeneration) return;
@@ -663,17 +665,27 @@ async function renderRows() {
   // All async work is resolved; capture live rows/positions and patch + reconcile in one
   // synchronous commit so a superseded render can never overwrite attached roster DOM.
   const existingRows = new Map<string, HTMLElement>();
+  const existingFolders = new Map<string, HTMLElement>();
   const beforeTops = new Map<string, number>();
   const fromSkeleton = [...rowsEl.children].some((n) => n.classList.contains("sk-region"));
   const captureFlip = motionMode() === "full" && !fromSkeleton && !folderMotion && !disclosureMotion;
   for (const child of rowsEl.children) {
-    if (child instanceof HTMLElement && child.classList.contains("row") && !child.classList.contains("folder") && child.dataset.id) {
+    if (!(child instanceof HTMLElement) || !child.classList.contains("row")) continue;
+    if (child.classList.contains("folder")) {
+      if (child.dataset.folder) existingFolders.set(child.dataset.folder, child);
+    } else if (child.dataset.id) {
       existingRows.set(child.dataset.id, child);
       if (captureFlip) beforeTops.set(child.dataset.id, child.getBoundingClientRect().top);
     }
   }
   const nodes: HTMLElement[] = prepared.map((item) => {
     if (item.kind === "node") return item.node;
+    if (item.kind === "folder") {
+      const existing = existingFolders.get(item.folder.id);
+      return existing
+        ? patchFolderRow(existing, item.folder, folderDeps, item.chevIcon)
+        : buildFolderRow(item.folder, folderDeps, item.chevIcon);
+    }
     const row = agentRow(item.row, true, item.starEl, existingRows.get(item.row.id));
     // The needs-you pill watches the waiting rows (sessions.ts).
     row.dataset.section = item.section;

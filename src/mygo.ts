@@ -209,6 +209,17 @@ export interface AgentActionTarget {
 /** AgentAnswerStatus values a newer herdr adds decode as they are; see Known. */
 export type AgentAnswerStatus = "answered" | "sent_unconfirmed";
 
+/**
+ * AgentBackgroundWork is the count of background work still running for an
+ * agent (herdr agent.list / agent.background_work_changed, read from raw JSON
+ * until the pinned herdr schema carries it).
+ */
+export interface AgentBackgroundWork {
+  subagents: number;
+  reviews: number;
+  ci_checks: number;
+}
+
 export interface AgentCreationResult {
   phase: string;
   paneID: string;
@@ -573,6 +584,16 @@ export interface Folder {
   summary: string;
   /** Picture is its first four agents, for the folder's picture. */
   picture: Row[];
+  /**
+   * BackgroundWork is the summed running background work across the
+   * folder's non-working members; 0/omitted when none or unsupported.
+   */
+  backgroundWork?: number;
+  /**
+   * BackgroundWorkBreakdown sums subagents, reviews and CI checks across
+   * the folder's non-working members; nil/omitted when none or unknown.
+   */
+  backgroundWorkBreakdown?: AgentBackgroundWork;
 }
 
 /**
@@ -1505,6 +1526,11 @@ export interface Row {
    * agent_background_work; 0/omitted when none or unsupported.
    */
   backgroundWork?: number;
+  /**
+   * BackgroundWorkBreakdown breaks BackgroundWork into subagents,
+   * reviews and CI checks when known; nil/omitted when none or unsupported.
+   */
+  backgroundWorkBreakdown?: AgentBackgroundWork;
 }
 
 /** SavedFile is a saved copy's attachment metadata; the bytes are never kept. */

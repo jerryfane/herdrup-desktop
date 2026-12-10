@@ -26,3 +26,7 @@ test("rows and Idle disclosure render background work indicator per option D con
 test("in-place row updates and zero-busy disclosure clear or update background work indicator", () => {
   runScenario("in-place-update");
 });
+
+test("folder rows render summed background work with breakdown tooltip across collapsed/expanded and live updates", () => {
+  runScenario("folder-background-work");
+});

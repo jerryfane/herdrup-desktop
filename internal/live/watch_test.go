@@ -499,8 +499,12 @@ func TestBackgroundWorkEventKeepsTheCapabilities(t *testing.T) {
 	for {
 		select {
 		case u := <-updates:
-			if u.BackgroundWork["w1:p1"] != 2 {
+			bw := u.BackgroundWork["w1:p1"]
+			if bw.Total() != 2 {
 				continue
+			}
+			if bw.Subagents != 2 || bw.Reviews != 0 || bw.CIChecks != 0 {
+				t.Fatalf("background-work breakdown = %+v, want {Subagents:2}", bw)
 			}
 			if !u.GramReply || !u.Live {
 				t.Fatalf("background-work update dropped capabilities: gram_reply=%v live=%v", u.GramReply, u.Live)
@@ -530,7 +534,8 @@ func TestFirstSubscriptionRelistsWhenFollowingBackgroundWork(t *testing.T) {
 	for {
 		select {
 		case u := <-updates:
-			if u.BackgroundWork["w1:p1"] == 3 {
+			bw := u.BackgroundWork["w1:p1"]
+			if bw.Total() == 3 {
 				return
 			}
 		case <-deadline:

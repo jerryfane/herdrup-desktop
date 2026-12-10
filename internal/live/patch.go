@@ -34,8 +34,8 @@ type Change struct {
 	TurnOrigin *herdrapi.TurnOrigin
 	// BackgroundWorkChanged is true for agent.background_work_changed.
 	BackgroundWorkChanged bool
-	// BackgroundWorkTotal is the running background work total (0 when null or all zeros).
-	BackgroundWorkTotal int
+	// BackgroundWork holds the running background work counts (zero when null or all zeros).
+	BackgroundWork herdrapi.AgentBackgroundWork
 }
 
 // Effect is what one stream line does to the listed agents.
@@ -87,10 +87,14 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 		if json.Unmarshal(e.Data, &p) != nil || p.PaneID == "" {
 			return nil, false
 		}
+		var bw herdrapi.AgentBackgroundWork
+		if p.BackgroundWork != nil {
+			bw = *p.BackgroundWork
+		}
 		return &Change{
 			BackgroundWorkChanged: true,
 			PaneID:                p.PaneID,
-			BackgroundWorkTotal:   p.BackgroundWork.Total(),
+			BackgroundWork:        bw,
 		}, false
 	case "pane_created", "pane_closed", "pane_exited", "pane_agent_detected":
 		return nil, true
@@ -246,7 +250,7 @@ func (l *ledger) replay(agents []herdrapi.AgentInfo, mark uint64) (_ []herdrapi.
 
 // replayBackgroundWork applies any agent.background_work_changed events
 // recorded after mark onto bg for panes present in agents.
-func (l *ledger) replayBackgroundWork(bg map[string]int, agents []herdrapi.AgentInfo, mark uint64) map[string]int {
+func (l *ledger) replayBackgroundWork(bg map[string]herdrapi.AgentBackgroundWork, agents []herdrapi.AgentInfo, mark uint64) map[string]herdrapi.AgentBackgroundWork {
 	for _, e := range l.entries {
 		if e.index <= mark || !e.c.BackgroundWorkChanged {
 			continue
@@ -254,13 +258,13 @@ func (l *ledger) replayBackgroundWork(bg map[string]int, agents []herdrapi.Agent
 		if !slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == e.c.PaneID }) {
 			continue
 		}
-		bg = setBackgroundWork(bg, e.c.PaneID, e.c.BackgroundWorkTotal)
+		bg = setBackgroundWork(bg, e.c.PaneID, e.c.BackgroundWork)
 	}
 	return bg
 }
 
-func setBackgroundWork(bg map[string]int, paneID string, total int) map[string]int {
-	if total <= 0 {
+func setBackgroundWork(bg map[string]herdrapi.AgentBackgroundWork, paneID string, bw herdrapi.AgentBackgroundWork) map[string]herdrapi.AgentBackgroundWork {
+	if bw.Total() <= 0 {
 		if bg != nil {
 			delete(bg, paneID)
 			if len(bg) == 0 {
@@ -270,9 +274,9 @@ func setBackgroundWork(bg map[string]int, paneID string, total int) map[string]i
 		return bg
 	}
 	if bg == nil {
-		bg = make(map[string]int)
+		bg = make(map[string]herdrapi.AgentBackgroundWork)
 	}
-	bg[paneID] = total
+	bg[paneID] = bw
 	return bg
 }
 

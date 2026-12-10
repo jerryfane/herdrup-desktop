@@ -192,7 +192,71 @@ function makeBoard(opts: { p1Bg?: number; p2Bg?: number; p5Bg?: number; p3Bg?: n
   };
 }
 
-let currentBoard = makeBoard({ p1Bg: 3, p2Bg: 1, p5Bg: 0, p3Bg: 2 });
+const setFolderOpenCalls: Array<{ id: string; open: boolean }> = [];
+const mkFolder = (
+  id: string,
+  name: string,
+  open: boolean,
+  count: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  id,
+  name,
+  open,
+  waiting: 0,
+  stopped: 0,
+  count,
+  summary: "idle",
+  picture: [],
+  ...extra,
+});
+
+function makeFolderBoard(opts: {
+  agyOpen: boolean;
+  agyBg?: number;
+  agyBreakdown?: { subagents: number; reviews: number; ci_checks: number };
+  quietOpen?: boolean;
+}) {
+  const memberA = mkRow("p-agy-a", "agy", "none", {
+    folderID: "f-agy",
+    ...(opts.agyBg ? { backgroundWork: opts.agyBg, ...(opts.agyBreakdown ? { backgroundWorkBreakdown: opts.agyBreakdown } : {}) } : {}),
+  });
+  const memberB = mkRow("p-agy-b", "agy-helper", "none", { folderID: "f-agy" });
+  const quietMember = mkRow("p-q1", "quiet-agent", "none", { folderID: "f-quiet" });
+  const agyFolder = mkFolder("f-agy", "agy", opts.agyOpen, "2 agents", {
+    picture: [memberA, memberB],
+    ...(opts.agyBg !== undefined && opts.agyBg > 0 ? { backgroundWork: opts.agyBg } : {}),
+    ...(opts.agyBreakdown ? { backgroundWorkBreakdown: opts.agyBreakdown } : {}),
+  });
+  const quietFolder = mkFolder("f-quiet", "quiet", opts.quietOpen ?? false, "1 agent", {
+    picture: [quietMember],
+  });
+  const items: Array<Record<string, unknown>> = [
+    { kind: "folder", folder: agyFolder },
+    ...(opts.agyOpen ? [{ kind: "agent", row: memberA }, { kind: "agent", row: memberB }] : []),
+    { kind: "folder", folder: quietFolder },
+    ...(opts.quietOpen ? [{ kind: "agent", row: quietMember }] : []),
+  ];
+  const rows = [memberA, memberB, quietMember];
+  return {
+    machineID: "m1",
+    session: "default",
+    listedAt: new Date().toISOString(),
+    board: {
+      needsYou: 0,
+      total: rows.length,
+      sections: [
+        { key: "needsYou", label: "needs you", collapsed: false, agentCount: rows.length, rows, items },
+      ],
+      archived: [],
+      emptyFolders: [],
+    },
+  };
+}
+
+let currentBoard: Record<string, unknown> = scenario === "folder-background-work"
+  ? makeFolderBoard({ agyOpen: false })
+  : makeBoard({ p1Bg: 3, p2Bg: 1, p5Bg: 0, p3Bg: 2 });
 
 async function settle(ticks = 60) {
   for (let i = 0; i < ticks; i++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -249,7 +313,11 @@ Object.assign(globalThis, {
       return () => listeners.get(name)!.delete(l);
     },
     once: () => () => {},
-    call: (method: string) => {
+    call: (method: string, ...args: unknown[]) => {
+      if (method === "Desk.SetFolderOpen") {
+        setFolderOpenCalls.push({ id: String(args[0]), open: Boolean(args[1]) });
+        return Promise.resolve(null);
+      }
       const answers: Record<string, () => unknown> = {
         "Desk.Machine": () => null,
         "Desk.State": () => ({ phase: "connected", message: "", machine: "dev", herdr: "1.0", live: true }),
@@ -289,7 +357,7 @@ Object.assign(globalThis, {
 await import("../src/main");
 await settle(80);
 
-function emitBoard(next: ReturnType<typeof makeBoard>) {
+function emitBoard(next: Record<string, unknown>) {
   currentBoard = next;
   for (const fn of listeners.get("board:changed") ?? []) fn(next);
 }
@@ -380,6 +448,76 @@ if (scenario === "rows-and-disclosure") {
   await settle(60);
 
   assert.equal(doc.getElementById("roster-disclosure-idle")!.querySelector(".bg-mark"), null, "disclosure .bg-mark must vanish when 0 idle agents have background work");
+} else if (scenario === "folder-background-work") {
+  // Starts at 0 -> neither folder shows .bg-mark.
+  const agyRow0 = doc.getElementById("roster-folder-f-agy");
+  const quietRow0 = doc.getElementById("roster-folder-f-quiet");
+  assert.ok(agyRow0, "expected agy folder row");
+  assert.ok(quietRow0, "expected quiet folder row");
+  assert.equal(agyRow0.querySelector(".bg-mark"), null, "folder with 0 background work must not show .bg-mark");
+  assert.equal(quietRow0.querySelector(".bg-mark"), null, "quiet folder must not show .bg-mark");
+
+  // Focus the folder row before live updates to prove focus and DOM node identity are preserved.
+  agyRow0.focus();
+  assert.equal(doc.activeElement, agyRow0);
+
+  // Transition 0 -> 5 (2 subagents, 1 review, 2 CI checks) while collapsed.
+  emitBoard(makeFolderBoard({
+    agyOpen: false,
+    agyBg: 5,
+    agyBreakdown: { subagents: 2, reviews: 1, ci_checks: 2 },
+  }));
+  await settle(60);
+
+  const agyRow5 = doc.getElementById("roster-folder-f-agy")!;
+  assert.equal(agyRow5, agyRow0, "folder row must patch in place on live background-work update");
+  assert.equal(doc.activeElement, agyRow5, "focus on folder row must be preserved across live updates");
+  const line1Collapsed = agyRow5.querySelector(".line1")!;
+  const wantLabel5 = "5 running: 2 subagents, 1 review, 2 CI checks";
+  const mark5 = assertBgMark(line1Collapsed, "5", wantLabel5, "t-row-age");
+  assert.equal(mark5.title, wantLabel5, "folder .bg-mark must carry breakdown tooltip in title");
+  const countIdx = line1Collapsed.children.findIndex(c => c.classList.contains("count"));
+  const spacerIdx = line1Collapsed.children.findIndex(c => c.classList.contains("spacer"));
+  const markIdx = line1Collapsed.children.indexOf(mark5);
+  assert.ok(markIdx > countIdx && markIdx < spacerIdx, "folder .bg-mark must sit right after .count and before .spacer");
+  assert.equal(doc.getElementById("roster-folder-f-quiet")!.querySelector(".bg-mark"), null, "quiet folder must remain without .bg-mark");
+
+  // Clicking toggles collapsed -> open.
+  agyRow5.dispatchEvent(new Event("click", { bubbles: true }));
+  assert.deepEqual(setFolderOpenCalls.at(-1), { id: "f-agy", open: true });
+
+  // Expand folder with 5 -> 3 (1 subagent, 2 CI checks) and verify both folder and member row.
+  const spinnerBefore = mark5.children[0]!;
+  emitBoard(makeFolderBoard({
+    agyOpen: true,
+    agyBg: 3,
+    agyBreakdown: { subagents: 1, reviews: 0, ci_checks: 2 },
+  }));
+  await settle(60);
+
+  const agyRowExpanded = doc.getElementById("roster-folder-f-agy")!;
+  assert.equal(agyRowExpanded, agyRow0, "expanded folder row must remain patched in place");
+  assert.equal(agyRowExpanded.getAttribute("aria-expanded"), "true");
+  const wantLabel3 = "3 running: 1 subagent, 2 CI checks";
+  const mark3 = assertBgMark(agyRowExpanded.querySelector(".line1")!, "3", wantLabel3, "t-row-age");
+  assert.equal(mark3.title, wantLabel3);
+  assert.equal(mark3.children[0], spinnerBefore, "spinner element must be reused in place without restarting animation");
+  // Member row inside expanded folder also renders matching breakdown tooltip.
+  const memberMark = assertBgMark(doc.getElementById("roster-row-p-agy-a")!.querySelector(".line1")!, "3", wantLabel3, "t-row-age");
+  assert.equal(memberMark.title, wantLabel3);
+
+  // Clicking expanded folder toggles open -> closed using live aria-expanded state.
+  agyRowExpanded.dispatchEvent(new Event("click", { bubbles: true }));
+  assert.deepEqual(setFolderOpenCalls.at(-1), { id: "f-agy", open: false });
+
+  // Transition 3 -> 0 removes .bg-mark cleanly.
+  emitBoard(makeFolderBoard({ agyOpen: false, agyBg: 0 }));
+  await settle(60);
+
+  const agyRowDone = doc.getElementById("roster-folder-f-agy")!;
+  assert.equal(agyRowDone.getAttribute("aria-expanded"), "false");
+  assert.equal(agyRowDone.getAttribute("aria-controls"), null, "closed folder must clear stale aria-controls");
+  assert.equal(agyRowDone.querySelector(".bg-mark"), null, "folder .bg-mark must vanish when total drops to 0");
 } else {
   throw new Error(`unknown scenario: ${scenario}`);
 }

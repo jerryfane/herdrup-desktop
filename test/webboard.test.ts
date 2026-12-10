@@ -105,3 +105,62 @@ test("background_work tallies idle folder members (open and closed) and omits ze
  expect(quietOnly.sections[0]!.backgroundWorkCount).toBeUndefined();
  expect("backgroundWorkCount" in quietOnly.sections[0]!).toBe(false);
 });
+
+test("folder sums subagents, reviews and ci_checks across its visible non-archived members (open and closed)", () => {
+ const agents: AgentInfo[] = [
+  // Folder "agy": agent A (2 subagents + 1 review) + agent B (2 CI checks) => 5 total.
+  { pane_id: "p-a", name: "agy-a", agent_status: "idle", background_work: { subagents: 2, reviews: 1, ci_checks: 0 } },
+  { pane_id: "p-b", name: "agy-b", agent_status: "blocked", background_work: { subagents: 0, reviews: 0, ci_checks: 2 } },
+  // Archived agent claiming same folder name must NOT be summed.
+  { pane_id: "p-arch", name: "agy-archived", agent_status: "idle", archived: { at: "2026-12-10T10:00:00Z", by: "owner" }, background_work: { subagents: 4, reviews: 0, ci_checks: 0 } },
+  // Other folder and loose agents must NOT leak into "agy".
+  { pane_id: "p-other", name: "other-a", agent_status: "idle", background_work: { subagents: 3, reviews: 0, ci_checks: 0 } },
+  { pane_id: "p-loose", name: "loose-a", agent_status: "idle", background_work: { subagents: 0, reviews: 2, ci_checks: 0 } },
+  // Quiet folder: all members null / 0 -> omitted.
+  { pane_id: "p-q1", name: "quiet-1", agent_status: "idle", background_work: null },
+  { pane_id: "p-q2", name: "quiet-2", agent_status: "idle", background_work: { subagents: 0, reviews: 0, ci_checks: 0 } },
+ ];
+ const groups = {
+  revision: 1,
+  stars: [],
+  folders: [
+   { id: "f-agy", name: "agy", order: 0, members: ["agy-a", "agy-b", "agy-archived"] },
+   { id: "f-other", name: "other", order: 1, members: ["other-a"] },
+   { id: "f-quiet", name: "quiet", order: 2, members: ["quiet-1", "quiet-2"] },
+  ],
+ };
+
+ type FolderWithBg = {
+  id: string;
+  open: boolean;
+  backgroundWork?: number;
+  backgroundWorkBreakdown?: { subagents: number; reviews: number; ci_checks: number };
+ };
+ const findFolder = (board: ReturnType<typeof buildBoard>, id: string): FolderWithBg | undefined => {
+  for (const s of board.sections) {
+   for (const it of s.items) {
+    if (it.kind === "folder" && it.folder?.id === id) return it.folder as FolderWithBg;
+   }
+  }
+  return undefined;
+ };
+
+ for (const open of [undefined, { "f-agy": true, "f-other": true, "f-quiet": true }]) {
+  const board = buildBoard(agents, { groups, open });
+  const agy = findFolder(board, "f-agy")!;
+  expect(agy).toBeDefined();
+  expect(agy.open).toBe(Boolean(open?.["f-agy"]));
+  expect(agy.backgroundWork).toBe(5);
+  expect(agy.backgroundWorkBreakdown).toEqual({ subagents: 2, reviews: 1, ci_checks: 2 });
+
+  const other = findFolder(board, "f-other")!;
+  expect(other.backgroundWork).toBe(3);
+  expect(other.backgroundWorkBreakdown).toEqual({ subagents: 3, reviews: 0, ci_checks: 0 });
+
+  const quiet = findFolder(board, "f-quiet")!;
+  expect(quiet.backgroundWork).toBeUndefined();
+  expect("backgroundWork" in quiet).toBe(false);
+  expect(quiet.backgroundWorkBreakdown).toBeUndefined();
+  expect("backgroundWorkBreakdown" in quiet).toBe(false);
+ }
+});

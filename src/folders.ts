@@ -7,6 +7,7 @@ import { deskOffers } from "./shellModel";
 import { bindContextMenu } from "./menu";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
+import { backgroundWorkLabel, renderBackgroundMark } from "./backgroundWork";
 
 /** One line of the roster as drawn. */
 export type Entry =
@@ -97,11 +98,73 @@ export function agentMenu(row: HTMLElement, r: Row) {
   bindContextMenu(row, () => void Desk.agentMenu(r.id));
 }
 
-/** A folder row (herdrup AgentFolderRow): its picture, the name, "N
- * agents", the waiting and stopped counts and a chevron that turns when
- * open, over the line that says who needs you. A click opens or closes it
- * on this device; right-click renames, moves or deletes it. */
-export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> {
+function folderPicKey(picture: readonly Row[]): string {
+  return picture.map((m) => `${m.id}:${m.initial}:${m.tint}:${JSON.stringify(m.avatar)}`).join("|");
+}
+
+function populateFolderPic(pic: HTMLElement, picture: readonly Row[], d: FolderDeps) {
+  const key = folderPicKey(picture);
+  if (pic.dataset.picKey === key) return;
+  pic.dataset.picKey = key;
+  const lines: HTMLElement[] = [];
+  for (let i = 0; i < picture.length; i += 2) {
+    const line = d.el("div", "line");
+    for (const m of picture.slice(i, i + 2)) line.append(d.picture(m));
+    lines.push(line);
+  }
+  pic.replaceChildren(...lines);
+}
+
+function folderBackgroundMark(f: Folder, d: FolderDeps, existing?: HTMLElement | null): HTMLElement | null {
+  const n = f.backgroundWork ?? 0;
+  if (n <= 0) return null;
+  return renderBackgroundMark(d.el, n, backgroundWorkLabel(n, f.backgroundWorkBreakdown), "t-row-age", existing);
+}
+
+/** Updates a mounted folder row in place so live updates (e.g. summed
+ *  background work changing) preserve DOM identity, focus and spinner motion. */
+export function patchFolderRow(row: HTMLElement, f: Folder, d: FolderDeps, chevIcon?: HTMLElement): HTMLElement {
+  row.classList.toggle("waiting", f.waiting > 0);
+  row.dataset.folder = f.id;
+  row.id = `roster-folder-${f.id}`;
+  row.setAttribute("aria-expanded", String(f.open));
+
+  const pic = row.querySelector<HTMLElement>(":scope > .folder-pic") ?? (() => {
+    const p = d.el("div", "folder-pic");
+    row.prepend(p);
+    return p;
+  })();
+  populateFolderPic(pic, f.picture, d);
+
+  const text = row.querySelector<HTMLElement>(":scope > .text");
+  const line1 = text?.querySelector<HTMLElement>(":scope > .line1");
+  if (line1) {
+    const name = line1.querySelector<HTMLElement>(":scope > .name") ?? d.el("span", "name t-row-name");
+    if (name.textContent !== f.name) name.textContent = f.name;
+    const count = line1.querySelector<HTMLElement>(":scope > .count") ?? d.el("span", "count t-row-age");
+    if (count.textContent !== f.count) count.textContent = f.count;
+    const prevBg = line1.querySelector<HTMLElement>(":scope > .bg-mark");
+    const bg = folderBackgroundMark(f, d, prevBg);
+    const spacer = line1.querySelector<HTMLElement>(":scope > .spacer") ?? d.el("span", "spacer");
+    const pills: HTMLElement[] = [];
+    if (f.waiting > 0) pills.push(d.el("span", "count-pill waiting t-count-pill", String(f.waiting)));
+    if (f.stopped > 0) pills.push(d.el("span", "count-pill stopped t-count-pill", String(f.stopped)));
+    const chev = line1.querySelector<HTMLElement>(":scope > .chev") ?? (() => {
+      const c = d.el("span", "chev");
+      c.setAttribute("aria-hidden", "true");
+      if (chevIcon) c.append(chevIcon);
+      return c;
+    })();
+    chev.classList.toggle("open", f.open);
+    line1.replaceChildren(name, count, ...(bg ? [bg] : []), spacer, ...pills, chev);
+  }
+  const preview = text?.querySelector<HTMLElement>(":scope > .preview");
+  if (preview && preview.textContent !== f.summary) preview.textContent = f.summary;
+  return row;
+}
+
+/** Builds a new folder row synchronously once its chevron icon is ready. */
+export function buildFolderRow(f: Folder, d: FolderDeps, chevIcon: HTMLElement): HTMLElement {
   const row = d.el("div", "row folder" + (f.waiting > 0 ? " waiting" : ""));
   row.dataset.folder = f.id;
   // A disclosure (Radix Collapsible): a button that says whether its members show; the roster
@@ -111,25 +174,28 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   row.setAttribute("role", "button");
   row.setAttribute("aria-expanded", String(f.open));
   const pic = d.el("div", "folder-pic");
-  for (let i = 0; i < f.picture.length; i += 2) {
-    const line = d.el("div", "line");
-    for (const m of f.picture.slice(i, i + 2)) line.append(d.picture(m));
-    pic.append(line);
-  }
+  populateFolderPic(pic, f.picture, d);
   const text = d.el("div", "text");
   const line1 = d.el("div", "line1");
+  const bg = folderBackgroundMark(f, d);
   const chev = d.el("span", "chev" + (f.open ? " open" : ""));
   chev.setAttribute("aria-hidden", "true");
-  chev.append(await d.symbol("chevron.right", 12, "semibold"));
-  line1.append(d.el("span", "name t-row-name", f.name), d.el("span", "count t-row-age", f.count), d.el("span", "spacer"));
+  chev.append(chevIcon);
+  line1.append(
+    d.el("span", "name t-row-name", f.name),
+    d.el("span", "count t-row-age", f.count),
+    ...(bg ? [bg] : []),
+    d.el("span", "spacer"),
+  );
   if (f.waiting > 0) line1.append(d.el("span", "count-pill waiting t-count-pill", String(f.waiting)));
   if (f.stopped > 0) line1.append(d.el("span", "count-pill stopped t-count-pill", String(f.stopped)));
   line1.append(chev);
   text.append(line1, d.el("div", "preview t-row-preview", f.summary));
   row.append(pic, text);
   const toggle = () => {
-    d.toggled(f.id, !f.open);
-    void Desk.setFolderOpen(f.id, !f.open);
+    const nextOpen = row.getAttribute("aria-expanded") !== "true";
+    d.toggled(f.id, nextOpen);
+    void Desk.setFolderOpen(f.id, nextOpen);
   };
   row.addEventListener("click", toggle);
   row.addEventListener("keydown", (e) => {
@@ -137,6 +203,16 @@ export async function folderRow(f: Folder, d: FolderDeps): Promise<HTMLElement> 
   });
   if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(f.id));
   return row;
+}
+
+/** A folder row (herdrup AgentFolderRow): its picture, the name, "N
+ * agents", optional summed background-work mark, the waiting and stopped
+ * counts and a chevron that turns when open, over the line that says who
+ * needs you. A click opens or closes it on this device; right-click renames,
+ * moves or deletes it. */
+export async function folderRow(f: Folder, d: FolderDeps, existing?: HTMLElement): Promise<HTMLElement> {
+  if (existing) return patchFolderRow(existing, f, d);
+  return buildFolderRow(f, d, await d.symbol("chevron.right", 12, "semibold"));
 }
 
 /** herdrup's "New folder" / "Rename folder" alert as a dialog (overlay.ts): a labelled "Folder

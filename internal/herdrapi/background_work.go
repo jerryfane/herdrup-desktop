@@ -16,3 +16,12 @@ func (b *AgentBackgroundWork) Total() int {
 	}
 	return int(b.Subagents) + int(b.Reviews) + int(b.CIChecks)
 }
+
+// Add returns the component-wise sum of b and other.
+func (b AgentBackgroundWork) Add(other AgentBackgroundWork) AgentBackgroundWork {
+	return AgentBackgroundWork{
+		Subagents: b.Subagents + other.Subagents,
+		Reviews:   b.Reviews + other.Reviews,
+		CIChecks:  b.CIChecks + other.CIChecks,
+	}
+}

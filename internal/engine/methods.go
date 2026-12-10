@@ -63,10 +63,10 @@ func (c *Client) AgentList(ctx context.Context, p herdrapi.AgentListParams) (her
 }
 
 // AgentListWithBackgroundWork is agent.list plus each agent's running
-// background_work total (read from raw JSON until the pinned herdr schema
+// background_work counts (read from raw JSON until the pinned herdr schema
 // carries it). The returned map contains only panes with a non-zero total
 // (nil when none).
-func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.AgentListParams) (list herdrapi.ResponseResultAgentList, bgWork map[string]int, err error) {
+func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.AgentListParams) (list herdrapi.ResponseResultAgentList, bgWork map[string]herdrapi.AgentBackgroundWork, err error) {
 	v, raw, err := c.doRaw(ctx, "agent.list", p)
 	if err != nil {
 		return list, nil, err
@@ -85,11 +85,11 @@ func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.Age
 		return list, nil, err
 	}
 	for _, a := range extra.Agents {
-		if total := a.BackgroundWork.Total(); total > 0 && a.PaneID != "" {
+		if a.BackgroundWork.Total() > 0 && a.PaneID != "" {
 			if bgWork == nil {
-				bgWork = make(map[string]int)
+				bgWork = make(map[string]herdrapi.AgentBackgroundWork)
 			}
-			bgWork[a.PaneID] = total
+			bgWork[a.PaneID] = *a.BackgroundWork
 		}
 	}
 	return list, bgWork, nil

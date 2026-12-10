@@ -431,7 +431,7 @@ html, body {
   position: relative;
 }
 .row .line1 { display: flex; align-items: center; gap: var(--space-stack-small); }
-.row .name { color: var(--color-text); overflow: hidden; text-overflow: ellipsis; }
+.row .name { min-width: 0; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; }
 .row .spacer { flex: 1; min-width: var(--space-stack-small); }
 .row .age { color: var(--color-text-dim); }
 .row .bg-mark { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--color-text-dim); }
@@ -844,7 +844,7 @@ code { font-family: var(--font-machine); font-size: 12px; }
 .row .star { display: flex; color: var(--status-waiting); }
 /* A folder row is an agent row with the folder's picture (AgentFolderRow). */
 .row.folder { cursor: default; }
-.row.folder .count { color: var(--color-text-dim); }
+.row.folder .count { flex: none; color: var(--color-text-dim); }
 .row.folder .chev { display: flex; }
 .row.folder .chev.open { transform: rotate(90deg); }
 /* A folder's rows while they open or close (main.ts applyFolderMotion): the box clips them while
