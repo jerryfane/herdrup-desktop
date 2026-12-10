@@ -102,9 +102,11 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 		t.Fatal("server never received \\r")
 	}
 	// Give the background ACK reader a moment to observe EOF and tear down the broken stream.
+	// A keystroke that races that teardown is written into the dead stream and is reported as
+	// uncertain, never resent (#1062); the next one falls back to pane.send_text.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if err := input.Send(context.Background(), "next"); err != nil {
+		if err := input.Send(context.Background(), "next"); err != nil && !strings.Contains(err.Error(), "input delivery uncertain; not resent") {
 			t.Fatalf("recovered PaneInput rejected subsequent keystroke: %v", err)
 		}
 		mu.Lock()
