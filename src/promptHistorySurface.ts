@@ -62,7 +62,6 @@ export interface OpenPromptHistoryDialogOptions {
   keyboard?: boolean;
   extraClass?: string;
   ariaLabel?: string;
-  scope?: string;
   paint: (dialog: HTMLDialogElement) => void;
   onClose: (dialog: HTMLDialogElement) => void;
 }
@@ -74,7 +73,6 @@ export function openPromptHistoryDialog(options: OpenPromptHistoryDialogOptions)
   const baseClass = popover ? "prompt-log prompt-log-popover" : "subagent-sheet prompt-log prompt-log-sheet";
   const d = el("dialog", options.extraClass ? `${baseClass} ${options.extraClass}` : baseClass);
   d.setAttribute("aria-label", options.ariaLabel ?? "Prompt history");
-  if (options.scope) d.dataset.scope = options.scope;
   // The sheet's showModal focuses the dialog, not its first button (no phantom ring on open).
   // Pointer-opened popovers also focus the container; keyboard open focuses the first control.
   d.autofocus = !popover;

@@ -63,6 +63,11 @@ beforeAll(async () => {
    },
    contains: (name: string) => classes().has(name),
   };
+  const origRemove = node.remove.bind(node);
+  node.remove = () => {
+   origRemove();
+   if (doc.activeElement && !doc.activeElement.connected()) doc.activeElement = doc.body;
+  };
   if (tag === "dialog") {
    node.show = () => { node.open = true; };
    const origQS = node.querySelector.bind(node);
@@ -1183,6 +1188,237 @@ test("P1-3 (#1083): failed cursor recovery in Terminal prompt history shows Retr
   expect(calls.at(-1)).toEqual({ after: "", before: "b-fresh" });
   expect(reopened.text()).toContain("Terminal prompt 1");
   reopened.close();
+ } finally {
+  Terminal.prototype.open = realOpen;
+ }
+});
+
+test("P1 (#1085 review [0]): prepending older work entries that rekey the top Worked group keeps it anchored and drawn on the next live redraw", async () => {
+ const win = G.window as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+ const realSet = win.setTimeout, realClear = win.clearTimeout;
+ const pollTimers: { id: number; run: () => void; cleared: boolean }[] = [];
+ let nextTimerId = 1;
+ win.setTimeout = ((cb: () => void, ms?: number) => {
+  if ((ms ?? 0) >= 1_000) {
+   const t = { id: nextTimerId++, run: cb, cleared: false };
+   pollTimers.push(t);
+   return t.id as unknown as ReturnType<typeof setTimeout>;
+  }
+  return realSet(cb, ms);
+ }) as typeof setTimeout;
+ win.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+  const found = pollTimers.find(t => t.id === (id as unknown as number));
+  if (found) found.cleared = true;
+  else realClear(id);
+ }) as typeof clearTimeout;
+
+ const origCreate = doc.createElement.bind(doc);
+ doc.createElement = (tag: string) => {
+  const node = origCreate(tag);
+  const origDesc = Object.getOwnPropertyDescriptor(node, "className");
+  let cls = node.className;
+  Object.defineProperty(node, "className", {
+   configurable: true,
+   get: () => cls,
+   set: (v: string) => {
+    cls = v;
+    if (origDesc?.set) origDesc.set.call(node, v);
+    if (v === "chat-scroll") {
+     node.clientHeight = 600;
+     Object.defineProperty(node, "scrollHeight", {
+      configurable: true,
+      get: () => {
+       const tr = node.all().find(n => n.classList.contains("chat-transcript"));
+       return (tr?.children.length ?? 0) * 100;
+      },
+      set: () => {},
+     });
+    }
+   },
+  });
+  return node;
+ };
+
+ const now = Date.now();
+ const initialEntries: Record<string, unknown>[] = [
+  { kind: "step", id: "st-2", ts_ms: now - 50_000, title: "Run tests", detail: "bun test", status: "done" },
+  { kind: "thinking", id: "th-2", ts_ms: now - 49_000, text: "Checking test output" },
+  { kind: "reply", id: "r-1", ts_ms: now - 48_000, text: "Initial reply after work", final: true },
+ ];
+ for (let i = 2; i <= 6; i++) {
+  initialEntries.push({ kind: "user", id: `u-${i}`, ts_ms: now - (40 - i * 4) * 1_000, text: `Prompt ${i}`, author: "owner" });
+  initialEntries.push({ kind: "reply", id: `r-${i}`, ts_ms: now - (39 - i * 4) * 1_000, text: `Reply ${i}`, final: true });
+ }
+
+ const olderEntries: Record<string, unknown>[] = [
+  { kind: "user", id: "u-1", ts_ms: now - 70_000, text: "Earliest prompt before work", author: "owner" },
+  { kind: "step", id: "st-1", ts_ms: now - 60_000, title: "Read source", detail: "src/interaction.ts", status: "done" },
+ ];
+
+ let livePollCount = 0;
+ try {
+  const { detail, scroll } = await mountAgentChat("alpha", (_token, after, before) => {
+   if (before === "b-work") {
+    return JSON.stringify({ after: "a1", session_id: "s-work-anchor", entries: olderEntries });
+   }
+   if (after) {
+    livePollCount++;
+    return JSON.stringify({
+     after: `a${livePollCount + 1}`,
+     session_id: "s-work-anchor",
+     entries: [{ kind: "reply", id: `r-live-${livePollCount}`, ts_ms: now + livePollCount * 1_000, text: "Live tail update", final: true }],
+    });
+   }
+   return JSON.stringify({ after: "a1", before: "b-work", session_id: "s-work-anchor", entries: initialEntries });
+  }, {}, "p-work-anchor");
+
+  const layout = installLinearLayout(scroll, 100);
+  try {
+   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+   // Initial Chat window starts at the Worked group keyed by `st-2`.
+   expect(scroll.querySelector('[data-id="st-2"]')).not.toBeNull();
+   expect(scroll.querySelector('[data-id="u-1"]')).toBeNull();
+
+   // Open Prompt history and load the older page whose tail work entry (`st-1`) merges into the
+   // front of that same Worked group, rekeying it from `st-2` to `st-1`.
+   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+   loadBtn.click();
+   await settle();
+   expect(dialog.text()).toContain("Earliest prompt before work");
+   dialog.close();
+
+   // A subsequent live redraw MUST keep the merged Worked group (`st-1`) drawn in Chat
+   // instead of dropping it and skipping to `r-1`.
+   pollTimers.filter(t => !t.cleared).at(-1)!.run();
+   await settle();
+   expect(livePollCount).toBe(1);
+   expect(scroll.querySelector('[data-id="r-live-1"]')).not.toBeNull();
+   const mergedWorkRow = scroll.querySelector('[data-id="st-1"]');
+   expect(mergedWorkRow).not.toBeNull();
+   expect(mergedWorkRow!.text()).toContain("2 steps");
+   expect(mergedWorkRow!.text()).toContain("src/interaction.ts");
+   expect(mergedWorkRow!.text()).toContain("bun test");
+
+   // And scrolling Chat to the top still reveals `u-1` above the merged Worked group.
+   scroll.scrollTop = 0;
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+   await settle();
+   expect(scroll.querySelector('[data-id="u-1"]')).not.toBeNull();
+  } finally {
+   layout.restore();
+  }
+ } finally {
+  pageMod.closeInteraction();
+  doc.createElement = origCreate;
+  win.setTimeout = realSet;
+  win.clearTimeout = realClear;
+ }
+});
+
+test("P2 (#1085 review [1] / #1087): Terminal recovery Retry keeps keyboard focus across repeated timeout and fires another newest-page request", async () => {
+ const now = Date.now();
+ stored.set("chat.ompOpensIn", "terminal");
+ const makeRange = (from: number, to: number) => {
+  const list: Record<string, unknown>[] = [];
+  for (let i = from; i <= to; i++) {
+   list.push({ kind: "user", id: `u${i}`, ts_ms: now - (120 - i * 2) * 1_000, text: `Recovery prompt ${i}`, author: "owner" });
+   list.push({ kind: "reply", id: `r${i}`, ts_ms: now - (119 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+  }
+  return list;
+ };
+
+ const calls: { after: string; before: string }[] = [];
+ let newestCallCount = 0;
+ let pendingRetry: { reject: (e: Error) => void } | null = null;
+ const realOpen = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+
+ try {
+  const { detail } = await mountAgentChat("alpha", (_token, after, before) => {
+   const a = String(after ?? ""), b = String(before ?? "");
+   calls.push({ after: a, before: b });
+   if (b === "b-expired") {
+    return Promise.reject(Object.assign(new Error("cursor expired"), { code: "cursor_expired" }));
+   }
+   newestCallCount++;
+   if (newestCallCount === 1) {
+    return JSON.stringify({ after: "a1", before: "b-expired", session_id: "s-focus-rec", entries: makeRange(11, 20) });
+   }
+   if (newestCallCount === 2) {
+    return Promise.reject(new Error("recovery timed out 1"));
+   }
+   if (newestCallCount === 3) {
+    return new Promise<string>((_resolve, reject) => { pendingRetry = { reject }; });
+   }
+   return JSON.stringify({ after: "a2", before: "b-fresh", session_id: "s-focus-rec", entries: makeRange(11, 21) });
+  }, {
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.ResizeTerminal": () => undefined,
+   "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),
+  }, "p-focus-rec");
+
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  loadBtn.click();
+  await settle();
+
+  const retryBtn1 = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn1.text()).toContain("Retry");
+  retryBtn1.focus();
+  expect(doc.activeElement).toBe(retryBtn1);
+  expect(retryBtn1.getAttribute("data-prompt-focus-key")).toBe("older");
+
+  // Activate the focused Retry button: while the newest-page read is in flight, focus must stay
+  // on the control (`aria-disabled="true"`, not HTML `disabled`) and extra clicks must be ignored.
+  (doc.activeElement as FakeElement).click();
+  await Promise.resolve();
+  expect(newestCallCount).toBe(3);
+  const loadingBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(loadingBtn.disabled).toBe(false);
+  expect(loadingBtn.getAttribute("aria-disabled")).toBe("true");
+  expect(loadingBtn.getAttribute("data-prompt-focus-key")).toBe("older");
+  expect(doc.activeElement).toBe(loadingBtn);
+
+  // Clicking while in flight must NOT fire a duplicate request.
+  (doc.activeElement as FakeElement).click();
+  await Promise.resolve();
+  expect(newestCallCount).toBe(3);
+
+  // Let the recovery read time out again: focus MUST remain on the settled Retry button!
+  pendingRetry!.reject(new Error("recovery timed out 2"));
+  pendingRetry = null;
+  await settle();
+
+  const retryBtn2 = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn2.text()).toContain("Retry");
+  expect(retryBtn2.disabled).toBe(false);
+  expect(retryBtn2.getAttribute("aria-disabled")).toBeNull();
+  expect(retryBtn2.getAttribute("data-prompt-focus-key")).toBe("older");
+  expect(doc.activeElement).toBe(retryBtn2);
+
+  // Activating the still-focused Retry button fires another newest-page request and recovers!
+  (doc.activeElement as FakeElement).click();
+  await settle();
+  expect(newestCallCount).toBe(4);
+  expect(calls.at(-1)).toEqual({ after: "", before: "" });
+  expect(dialog.text()).toContain("Recovery prompt 21");
+  dialog.close();
  } finally {
   Terminal.prototype.open = realOpen;
  }

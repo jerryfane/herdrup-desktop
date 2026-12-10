@@ -243,7 +243,7 @@ function showOlder() {
 function paintDialog(d: HTMLDialogElement | null = dialog) {
   if (!d) return;
   const shown = view.board;
-  const headerActions = shown.newReplies.length ? [focusable(button("Mark all read", "prompt-log-mark-all", () => void markRead("all")), "mark-all")] : [];
+  const headerActions = shown.newReplies.length ? [setPromptHistoryFocusKey(button("Mark all read", "prompt-log-mark-all", () => void markRead("all")), "mark-all")] : [];
   const agents = boardAgents();
   const now = Date.now(), nodes: HTMLElement[] = [];
   for (const [title, items] of [["Needs you", shown.needsYou], ["Working", shown.working], ["New replies", shown.newReplies]] as const) {
@@ -256,14 +256,14 @@ function paintDialog(d: HTMLDialogElement | null = dialog) {
   }
   if (shown.earlier.length) {
     const section = el("section", "prompt-log-section");
-    const earlier = focusable(button("", "prompt-log-earlier", () => { earlierOpen = !earlierOpen; paintDialog(); }), "earlier");
+    const earlier = setPromptHistoryFocusKey(button("", "prompt-log-earlier", () => { earlierOpen = !earlierOpen; paintDialog(); }), "earlier");
     earlier.setAttribute("aria-expanded", String(earlierOpen));
     earlier.append(el("span", "prompt-log-section-title", "Earlier"), el("span", "prompt-log-spacer"), el("span", "prompt-log-section-count", String(shown.earlier.length)), symbolNow(earlierOpen ? "chevron.down" : "chevron.right", 12, "semibold", "prompt-log-chev"));
     section.append(earlier, ...(earlierOpen ? shown.earlier.map(item => itemRow(item, agents, now)) : []));
     nodes.push(section);
   }
   if (!nodes.length) nodes.push(el("p", "prompt-log-empty", reading && !batches.size ? "Loading…" : "No recent prompts"));
-  if (view.older) nodes.push(focusable(button("Show older", "prompt-log-older", showOlder), "older"));
+  if (view.older) nodes.push(setPromptHistoryFocusKey(button("Show older", "prompt-log-older", showOlder), "older"));
   for (const failure of failures) nodes.push(el("p", "prompt-log-note", `${failure.label}: ${failure.error || "could not be read"}`));
   if (markFailure) nodes.push(el("p", "prompt-log-note", markFailure));
   renderPromptHistoryFrame(d, {
@@ -272,10 +272,6 @@ function paintDialog(d: HTMLDialogElement | null = dialog) {
     nodes,
   });
   if (d.isConnected) void placeInitials(d);
-}
-
-function focusable<T extends HTMLElement>(node: T, key: string): T {
-  return setPromptHistoryFocusKey(node, key);
 }
 
 /** The connected board's agents, to find each prompt's by its terminal or pane. */
@@ -291,7 +287,7 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   // The prompt opens its agent: a button, so Tab and Enter reach it as a click does. A prompt
   // whose agent is no longer on the board has nothing to open; one that moved to another
   // workspace opens at its pane now. Its page shows Chat at the prompt where the agent has Chat.
-  const main = agent ? focusable(button("", "prompt-log-open", () => {
+  const main = agent ? setPromptHistoryFocusKey(button("", "prompt-log-open", () => {
     dialog?.close();
     if (!board || !scope) return;
     const target = { machineID: board.machineID, session: board.session === "default" ? "" : board.session, paneID: agent.id };
@@ -334,7 +330,7 @@ function itemRow(item: PromptLogItem, agents: PromptLogAgents<Row>, now: number)
   main.append(face, lines);
   row.append(main);
   if (markable) {
-    const action = focusable(button("", "prompt-log-action", () => void markRead([item])), `read:${item.key}`);
+    const action = setPromptHistoryFocusKey(button("", "prompt-log-action", () => void markRead([item])), `read:${item.key}`);
     action.setAttribute("aria-label", "Mark read");
     action.title = "Mark read";
     action.append(symbolNow("checkmark", 12, "semibold", "prompt-log-check"));
