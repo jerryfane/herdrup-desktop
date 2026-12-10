@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { draftAddress, type GramAgent } from "../src/gramMention";
 import * as m from "../src/gramModel";
+import type { GramMessage } from "../src/mygo";
 
 const H = 3_600_000;
 const t0 = Date.UTC(2026, 9, 29, 9, 0);
@@ -729,28 +730,55 @@ describe("gram reply & notification model", () => {
     expect(m.replyBannerMeta(ownMessage, "vetrina").targetBadge).toBe("vetrina");
   });
 
-  test("resolveReplyPreview uses wire replyPreview, falls back to feed array or Map lookup, or Original message", () => {
-    const feed = [
-      { id: "m1", from: "vetrina", name: "vetrina", fromAgent: true, text: "deploy?", attachmentPreview: undefined },
-      { id: "m2", from: "owner", name: "owner", fromAgent: false, text: "yes", attachmentPreview: undefined },
-    ];
-    const feedMap = new Map(feed.map((x) => [x.id, x]));
-    expect(m.resolveReplyPreview({ replyPreview: { id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false } }, [])).toEqual({
+  test("resolveReplyPreview uses wire replyPreview, falls back to feed Map lookup, or Original message", () => {
+    const emptyMap = new Map<string, GramMessage>();
+    const feedMap = new Map<string, GramMessage>([
+      [
+        "m1",
+        {
+          id: "m1",
+          from: "vetrina",
+          name: "vetrina",
+          senderName: "vetrina",
+          machine: "hetzner",
+          fromAgent: true,
+          text: "deploy?",
+          createdUnixMs: 1000,
+          unread: false,
+          saved: false,
+          pending: false,
+        },
+      ],
+      [
+        "m2",
+        {
+          id: "m2",
+          from: "owner",
+          name: "owner",
+          senderName: "owner",
+          machine: "",
+          fromAgent: false,
+          text: "yes",
+          createdUnixMs: 2000,
+          unread: false,
+          saved: false,
+          pending: false,
+        },
+      ],
+    ]);
+    expect(m.resolveReplyPreview({ replyPreview: { id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false } }, emptyMap)).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
-    expect(m.resolveReplyPreview({ replyPreview: { id: "m2", from: "owner", textExcerpt: "yes", hasFile: false } }, [])).toEqual({
+    expect(m.resolveReplyPreview({ replyPreview: { id: "m2", from: "owner", textExcerpt: "yes", hasFile: false } }, emptyMap)).toEqual({
       id: "m2", from: "You", textExcerpt: "yes", hasFile: false,
-    });
-    expect(m.resolveReplyPreview({ replyTo: "m1" }, feed)).toEqual({
-      id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
     expect(m.resolveReplyPreview({ replyTo: "m1" }, feedMap)).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
-    expect(m.resolveReplyPreview({ replyTo: "m-old" }, feed)).toEqual({
+    expect(m.resolveReplyPreview({ replyTo: "m-old" }, feedMap)).toEqual({
       id: "m-old", from: "", textExcerpt: "Original message", hasFile: false,
     });
-    expect(m.resolveReplyPreview({}, feed)).toBeNull();
+    expect(m.resolveReplyPreview({}, feedMap)).toBeNull();
   });
 
   test("formatNotificationStatus formats all 7 notification states, preserves grabbedBy claims, and falls back when absent", () => {
@@ -767,7 +795,7 @@ describe("gram reply & notification model", () => {
       const got = m.formatNotificationStatus({ status, target, updatedUnixMs: 1000 }, "Delivered", "to vetrina");
       expect(got).toEqual({ text: wantText, tone: wantTone, fromNotification: true });
     }
-    // Queue claim (`grabbedBy`) stays visible alongside historical notification status.
+    // Queue claim (`grabbedBy`) stays separate from historical notification detail.
     expect(
       m.formatNotificationStatus(
         { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1000 },
@@ -777,8 +805,8 @@ describe("gram reply & notification model", () => {
       ),
     ).toEqual({
       text: "Grabbed by vetrina · Notified vetrina via inbox",
-      verb: "Grabbed",
-      rest: "by vetrina",
+      claim: { verb: "Grabbed", rest: "by vetrina" },
+      detail: "Notified vetrina via inbox",
       tone: "grabbed",
       fromNotification: true,
     });
@@ -791,8 +819,21 @@ describe("gram reply & notification model", () => {
       ),
     ).toEqual({
       text: "Grabbed by docs · not from a live agent",
-      verb: "Grabbed",
-      rest: "by docs",
+      claim: { verb: "Grabbed", rest: "by docs" },
+      detail: "not from a live agent",
+      tone: "grabbed",
+      fromNotification: true,
+    });
+    expect(
+      m.formatNotificationStatus(
+        { status: "unknown_future_status", updatedUnixMs: 1000 },
+        "Grabbed",
+        "by docs",
+        "docs",
+      ),
+    ).toEqual({
+      text: "Grabbed by docs",
+      claim: { verb: "Grabbed", rest: "by docs" },
       tone: "grabbed",
       fromNotification: true,
     });

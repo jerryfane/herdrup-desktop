@@ -521,7 +521,7 @@ test("quoted reply jump clears active search to reveal loaded parent, and render
   expect(revealedParent.querySelector(".grow")?.className).toContain("grow-jump-highlight");
 });
 
-test("notification status preserves queue grabbedBy claim in the DOM", async () => {
+test("notification status renders grabbedBy claim separately from historical notification detail", async () => {
   const claimed = makeMsg("c1", {
     fromAgent: false,
     from: "owner",
@@ -535,7 +535,100 @@ test("notification status preserves queue grabbedBy claim in the DOM", async () 
   emit("gram:changed", makeSnap([claimed], { gramReplySupported: true }));
 
   const st = detail.querySelector(".gstatus")!;
-  expect(st.className).toContain("grabbed");
+  expect(st.className).not.toContain("grabbed");
   expect(st.querySelector(".gstatus-dot")?.className).toContain("grabbed");
+  expect(textOf(st.querySelector(".gstatus-claim"))).toBe("Grabbed by vetrina");
+  expect(textOf(st.querySelector(".gstatus-detail"))).toBe(" · Notified vetrina via inbox");
   expect(textOf(st)).toBe("Grabbed by vetrina · Notified vetrina via inbox");
+});
+
+test("retrying a partially failed multi-attachment reply keeps replyTo after caption draftPosted clears", async () => {
+  const target = makeMsg("m-docs", { from: "docs", name: "docs", text: "send both files", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/one.txt", name: "one.txt", mime: "text/plain", isImage: false, size: 12,
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/two.txt", name: "two.txt", mime: "text/plain", isImage: false, size: 18,
+    state: "uploaded", label: "18 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f1Sent = { ...f1, state: "sent", label: "Sent · 12 B" };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 10, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs", item: "Reply" });
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  expect(banner.hidden).toBe(false);
+
+  input.value = "here are both";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  let attempt = 0;
+  answers["Desk.GramPost"] = async () => {
+    attempt++;
+    if (attempt === 1) {
+      // File 1 succeeds and increments draftPosted (clearing caption), while file 2 fails and remains staged.
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 11, sending: true, attachments: [f1Sent, f2] }));
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 11, sending: false, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2. Couldn't send. Try again.");
+    }
+    // Retry succeeds and clears remaining staged attachment.
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 12, sending: false, attachments: [] }));
+  };
+
+  // First send: caption posts on file 1, file 2 fails.
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  const postCalls1 = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls1).toHaveLength(1);
+  expect(postCalls1[0]?.args).toEqual(["here are both", [], ["/tmp/one.txt", "/tmp/two.txt"], "m-docs"]);
+  // Caption cleared, but reply banner MUST stay active for remaining failed attachment f2.
+  expect(input.value).toBe("");
+  expect(banner.hidden).toBe(false);
+
+  // User taps Send again for the remaining failed file: replyTo MUST still be "m-docs".
+  const sendBtn = detail.querySelector(".composer-action.primary")!;
+  sendBtn.dispatchEvent(ev("click"));
+  await flush();
+  const postCalls2 = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls2).toHaveLength(2);
+  expect(postCalls2[1]?.args).toEqual(["", [], ["/tmp/two.txt"], "m-docs"]);
+  // Once all staged attachments succeed, the reply banner clears.
+  expect(banner.hidden).toBe(true);
+});
+
+test("removing the last failed attachment of a partially sent reply clears the retained reply banner", async () => {
+  const target = makeMsg("m-docs2", { from: "docs", name: "docs", text: "send logs", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/a.txt", name: "a.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/b.txt", name: "b.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 20, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs2", item: "Reply" });
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  input.value = "logs";
+  input.selectionStart = 4;
+  input.dispatchEvent(ev("input"));
+
+  answers["Desk.GramPost"] = async () => {
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 21, sending: false, attachments: [f2Failed] }));
+    throw new Error("Sent 1 of 2. Couldn't send. Try again.");
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(banner.hidden).toBe(false);
+
+  // User discards f2 -> snapshot reports attachments: [] -> retained reply banner clears.
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, draftPosted: 21, sending: false, attachments: [] }));
+  expect(banner.hidden).toBe(true);
 });

@@ -89,6 +89,8 @@ export function setGuestGram(on: boolean) {
   replyRevision++;
   submittedReplyID = null;
   submittedReplyRevision = null;
+  pendingReplyBatchRevision = null;
+  clearedDraftRevision = null;
   if (!on) {
     guest = null;
     guestPicked = null;
@@ -228,6 +230,9 @@ let replyTargetMessage: model.ReplyTargetMessage | null = null;
 let replyRevision = 0;
 let submittedReplyID: string | null = null;
 let submittedReplyRevision: number | null = null;
+/** Reply revision kept alive after `draftPosted` cleared a caption while staged attachments remain. */
+let pendingReplyBatchRevision: number | null = null;
+let clearedDraftRevision: number | null = null;
 let prevLocalMachine = "";
 let jumpHighlightTimer: number | undefined;
 let jumpHighlightNode: HTMLElement | null = null;
@@ -1607,6 +1612,7 @@ function replyArrowIcon(): HTMLElement {
 function startReply(m: GramMessage) {
   replyTargetMessage = model.replyTargetFromMessage(m);
   replyRevision++;
+  pendingReplyBatchRevision = null;
   renderComposer();
   input?.focus();
 }
@@ -1615,6 +1621,7 @@ function clearReply() {
   if (replyTargetMessage === null) return;
   replyTargetMessage = null;
   replyRevision++;
+  pendingReplyBatchRevision = null;
   renderComposer();
 }
 
@@ -1740,12 +1747,27 @@ function messageRow(
   if (mine) {
     const status = model.formatNotificationStatus(m.notification, m.statusVerb, m.statusRest, m.grabbedBy);
     if (status) {
-      const st = el("div", "gstatus" + (status.tone === "grabbed" ? " grabbed" : ""));
+      const st = el("div", "gstatus");
       if (status.fromNotification) {
         if (status.tone === "pending" || status.tone === "delivered" || status.tone === "warning" || status.tone === "grabbed") {
           st.append(el("span", "gstatus-dot " + status.tone));
         }
-        st.append(el("span", "", status.text));
+        if (status.claim) {
+          const textWrap = el("span", "gstatus-text");
+          const claim = el("span", "gstatus-claim");
+          claim.append(el("strong", "", status.claim.verb), document.createTextNode(` ${status.claim.rest}`));
+          textWrap.append(claim);
+          if (status.detail) {
+            textWrap.append(el("span", "gstatus-detail", ` · ${status.detail}`));
+          }
+          st.append(textWrap);
+        } else {
+          st.append(el("span", "", status.text));
+        }
+      } else if (status.tone === "grabbed") {
+        const claim = el("span", "gstatus-claim");
+        claim.append(el("strong", "", status.verb ?? ""), document.createTextNode(` ${status.rest ?? ""}`));
+        st.append(claim);
       } else {
         st.append(el("strong", "", status.verb ?? ""), document.createTextNode(` ${status.rest ?? ""}`));
       }
@@ -2546,15 +2568,17 @@ async function send() {
   submittedDraftRevision = revision;
   submittedReplyID = replyID || null;
   submittedReplyRevision = replyID ? replyRev : null;
+  clearedDraftRevision = null;
   posting = true;
   try {
     await fixRecipient();
     await Desk.gramPost(a.body, to ? [to] : [], attachments.map((x) => x.path), replyID);
     if (
       replyID !== "" &&
-      draftRevision === revision &&
+      (draftRevision === revision || draftRevision === clearedDraftRevision) &&
       replyRevision === replyRev &&
-      replyTargetMessage?.id === replyID
+      replyTargetMessage?.id === replyID &&
+      (snap?.attachments.length ?? 0) === 0
     ) {
       clearReply();
     }
@@ -2562,9 +2586,10 @@ async function send() {
     // The backend's banner reports failure; leave unsent text intact.
   } finally {
     posting = false;
-    if (submittedDraftRevision === revision) {
+    if (submittedDraftRevision === revision || draftRevision === clearedDraftRevision) {
       submittedReplyID = null;
       submittedReplyRevision = null;
+      clearedDraftRevision = null;
     }
   }
 }
@@ -2699,15 +2724,23 @@ function applySnapshot(s: GramSnapshot) {
   if (posted) {
     if (submittedDraftRevision === draftRevision) {
       pickedAgent = null;
-      if (
-        submittedReplyID &&
+      const ownsReply =
+        submittedReplyID !== null &&
         submittedReplyRevision === replyRevision &&
-        replyTargetMessage?.id === submittedReplyID
-      ) {
-        replyTargetMessage = null;
-        replyRevision++;
+        replyTargetMessage?.id === submittedReplyID;
+      if (ownsReply) {
+        if (s.attachments.length === 0) {
+          replyTargetMessage = null;
+          replyRevision++;
+          pendingReplyBatchRevision = null;
+        } else {
+          // Caption posted on the first file, but staged attachments remain (in flight or
+          // failed): keep replyTargetMessage alive so retrying them stays on the reply route.
+          pendingReplyBatchRevision = replyRevision;
+        }
       }
       setDraft("", 0);
+      clearedDraftRevision = draftRevision;
     }
     submittedDraftRevision = null;
     submittedReplyID = null;
@@ -2717,6 +2750,17 @@ function applySnapshot(s: GramSnapshot) {
     submittedDraftRevision = null;
     submittedReplyID = null;
     submittedReplyRevision = null;
+    pendingReplyBatchRevision = null;
+    clearedDraftRevision = null;
+  }
+  if (
+    pendingReplyBatchRevision !== null &&
+    s.attachments.length === 0 &&
+    pendingReplyBatchRevision === replyRevision
+  ) {
+    replyTargetMessage = null;
+    replyRevision++;
+    pendingReplyBatchRevision = null;
   }
   if (
     s.phase === "idle" ||
@@ -2727,6 +2771,8 @@ function applySnapshot(s: GramSnapshot) {
       replyTargetMessage = null;
       replyRevision++;
     }
+    pendingReplyBatchRevision = null;
+    clearedDraftRevision = null;
   }
   if (s.localMachine !== "") prevLocalMachine = s.localMachine;
   else if (s.phase === "idle") prevLocalMachine = "";
@@ -2753,6 +2799,8 @@ function applySnapshot(s: GramSnapshot) {
     renderLimit = model.RENDER_WINDOW;
     replyTargetMessage = null;
     submittedReplyID = null;
+    pendingReplyBatchRevision = null;
+    clearedDraftRevision = null;
     images.clear();
     faces.clear();
     facesKnown.clear();

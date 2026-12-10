@@ -1073,3 +1073,107 @@ func TestGramPendingNotificationWakeClearedOnLinkSwap(t *testing.T) {
 	default:
 	}
 }
+
+func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *testing.T) {
+	ctx := context.Background()
+	g := fakeherdr.NewGram("store-partial-reply")
+	g.Add(agentMsg("a1", "send both logs", false), nil)
+
+	failSecond := true
+	g.Fail = func(method string, params json.RawMessage) *fakeherdr.APIError {
+		if method != "gram.post" || !failSecond {
+			return nil
+		}
+		var obj struct {
+			File *struct {
+				Name string `json:"name"`
+			} `json:"file"`
+		}
+		if err := json.Unmarshal(params, &obj); err == nil && obj.File != nil && obj.File.Name == "two.txt" {
+			failSecond = false
+			return &fakeherdr.APIError{Code: "internal", Message: "temporary failure"}
+		}
+		return nil
+	}
+
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.txt")
+	f2 := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(f1, []byte("first file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("second file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// First send: file 1 succeeds (clearing caption via DraftPosted), file 2 fails and stays staged.
+	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1"); err == nil {
+		t.Fatal("expected partial send error on second file")
+	}
+	st := d.GramState()
+	if st.DraftPosted != 1 {
+		t.Fatalf("expected DraftPosted=1 after first file succeeded, got %d", st.DraftPosted)
+	}
+	if len(st.Attachments) != 1 || st.Attachments[0].Path != f2 {
+		t.Fatalf("expected only second file remaining staged, got %+v", st.Attachments)
+	}
+
+	// Retry remaining file with replyTo="a1" (UI kept reply target): must send reply_to="a1" and notify=false.
+	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1"); err != nil {
+		t.Fatalf("retry send failed: %v", err)
+	}
+
+	readPosts := func() []map[string]any {
+		var posts []map[string]any
+		for _, c := range g.Calls() {
+			if c.Method == "gram.post" {
+				var obj map[string]any
+				if err := json.Unmarshal(c.Params, &obj); err != nil {
+					t.Fatal(err)
+				}
+				posts = append(posts, obj)
+			}
+		}
+		return posts
+	}
+
+	posts := readPosts()
+	if len(posts) != 3 {
+		t.Fatalf("expected 3 gram.post calls (f1 ok, f2 fail, f2 retry ok), got %d: %+v", len(posts), posts)
+	}
+	if posts[0]["reply_to"] != "a1" {
+		t.Fatalf("first post missing reply_to=a1: %+v", posts[0])
+	}
+	if _, hasNotify := posts[0]["notify"]; hasNotify {
+		t.Fatalf("first post should omit notify, got %+v", posts[0])
+	}
+	if posts[2]["reply_to"] != "a1" {
+		t.Fatalf("retried second file lost reply_to=a1: %+v", posts[2])
+	}
+	if notify, ok := posts[2]["notify"].(bool); !ok || notify {
+		t.Fatalf("retried second file must set notify=false, got %+v", posts[2])
+	}
+
+	// Also verify retrying with empty replyTo="" (caller cleared reply state after caption posted)
+	// still keeps the remaining attachment on reply_to="a1" with notify=false.
+	failSecond = true
+	f3 := filepath.Join(dir, "one.txt")
+	f4 := filepath.Join(dir, "two.txt")
+	if err := d.GramPost(ctx, "second batch", nil, []string{f3, f4}, "a1"); err == nil {
+		t.Fatal("expected partial send error on second batch")
+	}
+	if err := d.GramPost(ctx, "", nil, []string{f4}, ""); err != nil {
+		t.Fatalf("retry with empty replyTo failed: %v", err)
+	}
+	posts = readPosts()
+	last := posts[len(posts)-1]
+	if last["reply_to"] != "a1" {
+		t.Fatalf("retry with empty replyTo leaked off reply route: %+v", last)
+	}
+	if notify, ok := last["notify"].(bool); !ok || notify {
+		t.Fatalf("retry with empty replyTo must set notify=false: %+v", last)
+	}
+}

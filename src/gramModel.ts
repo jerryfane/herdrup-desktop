@@ -5,6 +5,7 @@
 // Sources/HerdrKit/ConversationColumnWidth.swift (the column Gram shares with Chat).
 import { canSendDraft, type DraftAddress, type GramAgent } from "./gramMention";
 import { agentName } from "./gramText";
+import type { GramMessage } from "./mygo";
 
 // MARK: - Feed
 
@@ -767,21 +768,10 @@ export type ResolvedReplyPreview = {
   hasFile: boolean;
 };
 
-export type ReplyPreviewFeedItem = {
-  id: string;
-  from: string;
-  name: string;
-  fromAgent: boolean;
-  text: string;
-  attachmentPreview?: string;
-  file?: { name: string };
-  expiredFile?: { name: string };
-};
-
 /** Resolves a message's quoted reply preview from wire `replyPreview` or a matching message in `feed`. */
 export function resolveReplyPreview(
   m: { replyTo?: string; replyPreview?: GramReplyPreviewModel },
-  feed: readonly ReplyPreviewFeedItem[] | ReadonlyMap<string, ReplyPreviewFeedItem>,
+  feed: ReadonlyMap<string, GramMessage>,
 ): ResolvedReplyPreview | null {
   if (m.replyPreview) {
     const from = m.replyPreview.from === "owner" ? "You" : m.replyPreview.from;
@@ -793,7 +783,7 @@ export function resolveReplyPreview(
     };
   }
   if (!m.replyTo) return null;
-  const ref = feed instanceof Map ? feed.get(m.replyTo) : (feed as readonly ReplyPreviewFeedItem[]).find((x) => x.id === m.replyTo);
+  const ref = feed.get(m.replyTo);
   if (ref) {
     const hasFile = !!ref.file || !!ref.expiredFile;
     return {
@@ -808,31 +798,49 @@ export function resolveReplyPreview(
 
 export type NotificationStatusDisplay = {
   text: string;
+  claim?: { verb: string; rest: string };
+  detail?: string;
   verb?: string;
   rest?: string;
   tone: "pending" | "delivered" | "warning" | "muted" | "grabbed";
   fromNotification: boolean;
 };
 
-function describeNotification(notification: GramNotificationModel): { text: string; tone: "pending" | "delivered" | "warning" | "muted" } {
+function describeNotification(
+  notification: GramNotificationModel,
+): { text: string; detail: string | null; tone: "pending" | "delivered" | "warning" | "muted" } {
   const target = notification.target?.trim() ?? "";
   switch (notification.status) {
-    case "pending":
-      return { text: target ? `Notifying ${target}…` : "Notifying…", tone: "pending" };
-    case "delivered_inbox":
-      return { text: target ? `Notified ${target} via inbox` : "Notified via inbox", tone: "delivered" };
-    case "delivered_prompt":
-      return { text: target ? `Notified ${target} in terminal` : "Notified in terminal", tone: "delivered" };
-    case "agent_blocked":
-      return { text: target ? `Saved · ${target} blocked on dialog` : "Saved · agent blocked on dialog", tone: "warning" };
-    case "agent_offline":
-      return { text: target ? `Saved · ${target} offline` : "Saved · agent offline", tone: "muted" };
-    case "no_target":
-      return { text: "Saved · not from a live agent", tone: "muted" };
-    case "failed":
-      return { text: "Saved · notification failed", tone: "warning" };
+    case "pending": {
+      const text = target ? `Notifying ${target}…` : "Notifying…";
+      return { text, detail: text, tone: "pending" };
+    }
+    case "delivered_inbox": {
+      const text = target ? `Notified ${target} via inbox` : "Notified via inbox";
+      return { text, detail: text, tone: "delivered" };
+    }
+    case "delivered_prompt": {
+      const text = target ? `Notified ${target} in terminal` : "Notified in terminal";
+      return { text, detail: text, tone: "delivered" };
+    }
+    case "agent_blocked": {
+      const detail = target ? `${target} blocked on dialog` : "agent blocked on dialog";
+      return { text: `Saved · ${detail}`, detail, tone: "warning" };
+    }
+    case "agent_offline": {
+      const detail = target ? `${target} offline` : "agent offline";
+      return { text: `Saved · ${detail}`, detail, tone: "muted" };
+    }
+    case "no_target": {
+      const detail = "not from a live agent";
+      return { text: `Saved · ${detail}`, detail, tone: "muted" };
+    }
+    case "failed": {
+      const detail = "notification failed";
+      return { text: `Saved · ${detail}`, detail, tone: "warning" };
+    }
     default:
-      return { text: "Saved", tone: "muted" };
+      return { text: "Saved", detail: null, tone: "muted" };
   }
 }
 
@@ -852,15 +860,10 @@ export function formatNotificationStatus(
       const claimVerb = fallbackVerb || "Grabbed";
       const claimRest = fallbackRest || `by ${agentName(claimed)}`;
       const claimText = `${claimVerb} ${claimRest}`;
-      const suffix = described.text === "Saved"
-        ? ""
-        : described.text.startsWith("Saved · ")
-          ? described.text.slice("Saved · ".length)
-          : described.text;
       return {
-        text: suffix ? `${claimText} · ${suffix}` : claimText,
-        verb: claimVerb,
-        rest: claimRest,
+        text: described.detail ? `${claimText} · ${described.detail}` : claimText,
+        claim: { verb: claimVerb, rest: claimRest },
+        ...(described.detail ? { detail: described.detail } : {}),
         tone: "grabbed",
         fromNotification: true,
       };

@@ -279,7 +279,10 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		d.publishGramLocked(g)
 	}
 	g.mu.Unlock()
-	replySent := false
+	if replySupported && len(staged) > 0 && replyTo != "" {
+		c.BindReply(staged, replyTo)
+	}
+	notifiedReplies := map[string]bool{}
 	post := func(ctx context.Context, body string, a *gramstore.Attachment) (string, error) {
 		ec, err := d.gramEngine(l)
 		if err != nil {
@@ -325,12 +328,26 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		if a != nil {
 			p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
 		}
-		if replyTo != "" && replySupported {
+		effectiveReply := ""
+		replyAlreadyNotified := false
+		if replySupported {
+			if replyTo != "" {
+				effectiveReply = replyTo
+				replyAlreadyNotified = notifiedReplies[effectiveReply] || (a != nil && a.ReplyTo == effectiveReply && a.ReplyNotified)
+			} else if a != nil && a.ReplyTo != "" && recipient == nil {
+				// Retry after a partial reply failure where the caption was cleared:
+				// keep remaining staged attachments on their original reply route
+				// instead of falling into the shared queue.
+				effectiveReply = a.ReplyTo
+				replyAlreadyNotified = notifiedReplies[effectiveReply] || a.ReplyNotified
+			}
+		}
+		if effectiveReply != "" {
 			// Carry reply_to on every attachment in the batch so subsequent
 			// attachments stay on the reply route instead of falling into the
 			// shared queue; suppress duplicate notifications after the first.
-			p.ReplyTo = &replyTo
-			if replySent {
+			p.ReplyTo = &effectiveReply
+			if replyAlreadyNotified {
 				noNotify := false
 				p.Notify = &noNotify
 			}
@@ -340,7 +357,10 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			return "", err
 		}
 		if p.ReplyTo != nil {
-			replySent = true
+			notifiedReplies[*p.ReplyTo] = true
+			if len(staged) > 0 {
+				c.MarkReplyNotified(staged, *p.ReplyTo)
+			}
 		}
 		var rearm chan struct{}
 		g.mu.Lock()
