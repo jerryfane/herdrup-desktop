@@ -50,8 +50,14 @@ function lane(state: GuestGramState, label: string): GuestGramLane<Row> & { info
  return { grant: g.id, info: { id: g.id, agent: g.agent, owner: g.owner, machine: g.machine, terminal: g.terminal, label }, messages, hasMore: state.gram.hasMore, loaded };
 }
 
-/** The view of `s` for the selected grant (null: All agents) and an explicit recipient pick. */
-export function guestGramView(s: GuestGramSnapshot, selected: string | null, picked: string | null = null): GuestGramView {
+/** The view of `s` for the selected grant (null: All agents), an explicit recipient pick, and
+ *  the previously established All-agents recipient (kept across transient inbox refresh failures). */
+export function guestGramView(
+ s: GuestGramSnapshot,
+ selected: string | null,
+ picked: string | null = null,
+ established: string | null = null,
+): GuestGramView {
  // A shared agent whose first agent list hasn't come back may yet share Gram: it holds the feed
  // back (pending) until it is known; one without Gram, or failing, does not.
  const shared = s.grants.filter(g => g.grant.gram || (!g.grant.ready && !g.grant.error));
@@ -70,22 +76,34 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
  const listed = guestGramGroups(gram);
  const groups = listed.groups.map(group => ({ ...group, rows: group.rows.map(row => ({ ...row, unread: unread.get(row.grant.id) ?? 0 })) }));
  const labelled = listed.labelled;
- // The "to" (#697): while files are attached, the agent they uploaded to (Go's routing pin, which
- // holds then); else the user's explicit pick, the selected agent, or an eligible loaded default
- // (the newest incoming message's grant, else the current loaded recipient, else the first loaded
- // Gram-sharing grant; null when no Gram-sharing inbox has loaded yet).
+ // The "to" (#697), in one ordered policy:
+ // 1. Attached files hold on the grant they uploaded to (Go's routing pin).
+ // 2. Explicit user pick or single-agent selection.
+ // 3. Newest visible incoming message's grant (follows incoming feed).
+ // 4. Already-established All-agents recipient while its grant still shares Gram and is ready
+ //    (survives transient gram.list refresh timeouts without jumping to another agent).
+ // 5. Otherwise require a loaded Gram-sharing inbox when first establishing an automatic recipient
+ //    (current backend recipient if loaded, else first loaded Gram-sharing grant, else null).
+ const readyGram = new Set(
+  s.grants
+   .filter(g => g.grant.gram && g.grant.ready)
+   .map(g => g.grant.id),
+ );
  const loadedGram = new Set(
   s.grants
    .filter(g => g.grant.gram && g.grant.ready && g.gram.phase === "loaded")
    .map(g => g.grant.id),
  );
  const attachedTo = s.grants.find(g => g.grant.id === s.recipient && g.grant.gram && g.gram.attachments.length > 0)?.grant.id ?? null;
- const fallbackEligible = (s.recipient && loadedGram.has(s.recipient) ? s.recipient : null) ?? gram.find(l => loadedGram.has(l.grant))?.grant ?? null;
  const want =
   attachedTo ??
   (picked && grants.has(picked) ? picked : null) ??
   (selected !== null && grants.has(selected) ? selected : null) ??
-  (merge.defaultTarget && loadedGram.has(merge.defaultTarget) ? merge.defaultTarget : fallbackEligible);
+  (merge.newestIncomingGrant && loadedGram.has(merge.newestIncomingGrant) ? merge.newestIncomingGrant : null) ??
+  (established && readyGram.has(established) ? established : null) ??
+  (s.recipient && loadedGram.has(s.recipient) ? s.recipient : null) ??
+  gram.find(l => loadedGram.has(l.grant))?.grant ??
+  null;
  const recipientID = want && grants.has(want) ? want : null;
  const recipient = recipientID ? grants.get(recipientID) ?? null : null;
  const posting = shared.find(g => g.grant.id === recipientID)?.gram;

@@ -1629,3 +1629,67 @@ test("P3 #1 (1065 redesign): cancel reply and immediate re-reply advances synchr
   expect(batch2).toMatch(/^r\d+$/);
   expect(batch2).not.toBe(batch1);
 });
+
+test("P1 (1067 follow-up): guest All agents keeps established ops recipient across transient gram.list timeout on refresh", async () => {
+  const makeGrant = (id: string, phase: "loaded" | "unavailable" | "loading", draftPosted = 0) => ({
+    grant: { id, agent: id, owner: id === "ops" ? "Alex" : "Jerry", machine: "lab-box", terminal: "w1", gram: true, ready: true },
+    gram: makeSnap([], {
+      phase,
+      draftPosted,
+      ...(phase === "unavailable" ? { unavailable: "gram.list timed out" } : {}),
+    }),
+  });
+
+  const initialGuest = {
+    active: true,
+    recipient: "",
+    saved: [],
+    grants: [makeGrant("ops", "loaded", 0), makeGrant("docs", "loaded", 0)],
+  };
+  answers["Desk.GuestGramState"] = () => initialGuest;
+  gram.setGuestGram(true);
+  gram.selectGuestGram(null);
+  await flush();
+  emit("guest-gram:changed", initialGuest);
+  await flush();
+
+  const chip = detail.querySelector(".gto-chip")!;
+  expect(textOf(chip)).toContain("ops");
+
+  // Type a draft while composer names ops.
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  input.value = "Please update the ops release notes";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  // Refresh hits a transient gram.list timeout on ops while docs still answers.
+  emit("guest-gram:changed", {
+    active: true,
+    recipient: "",
+    saved: [],
+    grants: [makeGrant("ops", "unavailable", 0), makeGrant("docs", "loaded", 0)],
+  });
+  await flush();
+  expect(textOf(chip)).toContain("ops");
+
+  // Send MUST still route to ops (never silently jump to docs!).
+  calls = [];
+  answers["Desk.GuestGramSetRecipient"] = async () => {};
+  answers["Desk.GramPost"] = async () => {
+    emit("guest-gram:changed", {
+      active: true,
+      recipient: "ops",
+      saved: [],
+      grants: [makeGrant("ops", "unavailable", 1), makeGrant("docs", "loaded", 0)],
+    });
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+
+  const recipientCalls = calls.filter((c) => c.method === "Desk.GuestGramSetRecipient");
+  expect(recipientCalls.map((c) => c.args[0])).toEqual(["ops"]);
+  const postCalls = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls).toHaveLength(1);
+  expect(postCalls[0]?.args[0]).toBe("Please update the ops release notes");
+  expect(input.value).toBe("");
+});

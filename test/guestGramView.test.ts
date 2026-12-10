@@ -187,3 +187,27 @@ test("All agents leaves recipient null while Gram-sharing grants have not loaded
  const loadedOps: GuestGramState = { ...loadingOps, gram: snap([], { phase: "loaded" }) };
  expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, loadedOps] }, null).recipient?.id).toBe("g2");
 });
+
+test("All agents keeps an established recipient across a transient refresh timeout instead of jumping to another grant", () => {
+ const opsLoaded = grant("ops", "Alex", []);
+ const docsLoaded = grant("docs", "Jerry", []);
+ // Both empty inboxes load -> ops is established as the automatic recipient.
+ const initial = guestGramView({ active: true, recipient: "", saved: [], grants: [opsLoaded, docsLoaded] }, null);
+ expect(initial.recipient?.id).toBe("ops");
+
+ // Transient gram.list timeout flips ops to unavailable (or loading) while docs stays loaded.
+ const opsTimeout: GuestGramState = { ...opsLoaded, gram: snap([], { phase: "unavailable", unavailable: "Timed out" }) };
+ const afterTimeout = guestGramView({ active: true, recipient: "", saved: [], grants: [opsTimeout, docsLoaded] }, null, null, initial.recipient?.id ?? null);
+ expect(afterTimeout.recipient?.id).toBe("ops");
+
+ const opsRefreshing: GuestGramState = { ...opsLoaded, gram: snap([], { phase: "loading" }) };
+ const afterLoading = guestGramView({ active: true, recipient: "", saved: [], grants: [opsRefreshing, docsLoaded] }, null, null, initial.recipient?.id ?? null);
+ expect(afterLoading.recipient?.id).toBe("ops");
+
+ // A newer incoming message from docs still takes precedence, and withdrawing ops falls back to docs.
+ const docsIncoming = grant("docs", "Jerry", [msg("docs", "d1", 500, { unread: true })]);
+ expect(guestGramView({ active: true, recipient: "", saved: [], grants: [opsTimeout, docsIncoming] }, null, null, "ops").recipient?.id).toBe("docs");
+
+ const opsWithdrawn = grant("ops", "Alex", [], { gram: false });
+ expect(guestGramView({ active: true, recipient: "", saved: [], grants: [opsWithdrawn, docsLoaded] }, null, null, "ops").recipient?.id).toBe("docs");
+});
