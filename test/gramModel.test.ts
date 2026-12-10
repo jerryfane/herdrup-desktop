@@ -839,44 +839,45 @@ describe("gram reply & notification model", () => {
 
     // Plain composer, no reply -> Shared queue (even if pickedAgent were stale, never invisible outside reply).
     const plain = m.effectiveDestination(draftAddress("hello", agents, null), null, null);
-    expect(plain).toEqual({ kind: "queue", explicitTo: null, effectiveTo: null });
+    expect(plain).toEqual({ kind: "queue", explicitTo: null, explicitAgent: null, effectiveTo: null });
     expect(m.isDestinationSelected(plain, null)).toBe(true);
     expect(m.isDestinationSelected(plain, docs)).toBe(false);
     expect(m.effectiveDestination(draftAddress("hello", agents, null), build, null)).toEqual({
       kind: "queue",
       explicitTo: null,
+      explicitAgent: null,
       effectiveTo: null,
     });
 
     // Implicit reply to docs -> docs selected, NOT Shared queue.
     const implicit = m.effectiveDestination(draftAddress("hello", agents, null), null, replyDocs);
-    expect(implicit).toEqual({ kind: "reply", explicitTo: null, effectiveTo: "docs" });
+    expect(implicit).toEqual({ kind: "reply", explicitTo: null, explicitAgent: null, effectiveTo: "docs" });
     expect(m.isDestinationSelected(implicit, docs)).toBe(true);
     expect(m.isDestinationSelected(implicit, build)).toBe(false);
     expect(m.isDestinationSelected(implicit, null)).toBe(false);
 
     // Carried pickedAgent on reply -> build selected, NOT docs or Shared queue.
     const carried = m.effectiveDestination(draftAddress("follow-up", agents, null), build, replyDocs);
-    expect(carried).toEqual({ kind: "agent", explicitTo: "build", effectiveTo: "build" });
+    expect(carried).toEqual({ kind: "agent", explicitTo: "build", explicitAgent: build, effectiveTo: "build" });
     expect(m.isDestinationSelected(carried, build)).toBe(true);
     expect(m.isDestinationSelected(carried, docs)).toBe(false);
     expect(m.isDestinationSelected(carried, null)).toBe(false);
 
     // Explicit @docs in draft overrides pickedAgent build.
     const explicit = m.effectiveDestination(draftAddress("@docs ok", agents, null), build, replyDocs);
-    expect(explicit).toEqual({ kind: "agent", explicitTo: "docs", effectiveTo: "docs" });
+    expect(explicit).toEqual({ kind: "agent", explicitTo: "docs", explicitAgent: docs, effectiveTo: "docs" });
     expect(m.isDestinationSelected(explicit, docs)).toBe(true);
     expect(m.isDestinationSelected(explicit, build)).toBe(false);
 
     // Unknown @mention -> invalid destination (nothing selected).
     const unknown = m.effectiveDestination(draftAddress("@nobody hi", agents, null), build, replyDocs);
-    expect(unknown).toEqual({ kind: "invalid", explicitTo: null, effectiveTo: null });
+    expect(unknown).toEqual({ kind: "invalid", explicitTo: null, explicitAgent: null, effectiveTo: null });
     expect(m.isDestinationSelected(unknown, null)).toBe(false);
     expect(m.isDestinationSelected(unknown, build)).toBe(false);
 
     // Reply to own message without explicit recipient -> reply with null effectiveTo (not plain queue).
     const own = m.effectiveDestination(draftAddress("note", agents, null), null, replyOwn);
-    expect(own).toEqual({ kind: "reply", explicitTo: null, effectiveTo: null });
+    expect(own).toEqual({ kind: "reply", explicitTo: null, explicitAgent: null, effectiveTo: null });
     expect(m.isDestinationSelected(own, null)).toBe(false);
   });
 });
