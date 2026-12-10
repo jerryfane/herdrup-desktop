@@ -29,10 +29,12 @@ import { confirmGuestList } from "./guestList";
 /** The owner's Saved list's storage key (one list, every machine); a guest's is per grant. */
 const OWNER_SAVED_KEY = "herdrup.gram.saved";
 
-/** desk_gram.go:31-39: every 6 s while Gram shows, 30 s after a failure, the badge every 15 s. */
+/** desk_gram.go:31-39: every 6 s while Gram shows, 1.5 s while an owner notification is pending, 30 s after a failure, the badge every 15 s. */
 export const GRAM_POLL_VISIBLE_MS = 6_000;
+export const GRAM_POLL_PENDING_NOTIFICATION_MS = 1_500;
 export const GRAM_POLL_FAILING_MS = 30_000;
 export const GRAM_POLL_BADGE_MS = 15_000;
+let pendingPollMs = GRAM_POLL_PENDING_NOTIFICATION_MS;
 /** Multi-grant guest hub polling & rediscovery cadence (app/desk_guest_gram_hub.go). */
 export const GUEST_GRAM_POLL_BADGE_MS = 30_000;
 export const GUEST_GRAM_REQUEST_SLOT_MS = 5_000;
@@ -95,6 +97,9 @@ interface State {
   *  cut short (has_more true) covers only its newest rows, so it never supersedes the walk. */
  counted: number;
  visible: boolean;
+ /** Owner link only: whether the connected herdr advertises capabilities.gram_reply. */
+ replySupported: boolean;
+ replyProbed: boolean;
  wake: (() => void) | null;
  badgeAbort: AbortController | null;
  nextRequestAt: number;
@@ -111,7 +116,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: owner?.client.cachedCapability("gram_reply") === true, replyProbed: false, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -521,6 +526,10 @@ export function gramRow(m: GramInfo, local: string, saved: boolean, pending: boo
  else if (m.expiredFile) { r.expiredFile = gramFile(m.expiredFile); r.attachmentPreview = m.expiredFile.name + " (expired)"; }
  if (m.to) r.to = m.to;
  if (m.grabbedBy) r.grabbedBy = m.grabbedBy;
+ if (m.replyTo) r.replyTo = m.replyTo;
+ if (m.replyPreview) r.replyPreview = { ...m.replyPreview };
+ if (m.notification) r.notification = { ...m.notification };
+ if (m.replyTarget) r.replyTarget = m.replyTarget;
  if (fromAgent) {
   r.machine = senderMachine(m) || local;
   return r;
@@ -537,7 +546,36 @@ function visible(state: State = g): GramInfo[] {
  return [...state.pending, ...state.inbox.messages.filter(m => !ids.has(m.id))];
 }
 
+function syncReplyCapability(state: State): boolean {
+ const next = state.owner !== null && state.owner.client.cachedCapability("gram_reply") === true;
+ if (next === state.replySupported) return false;
+ state.replySupported = next;
+ return true;
+}
+
+function probeReplyCapability(state: State): void {
+ if (!state.owner || state.replyProbed || !isLive(state)) return;
+ if (state.owner.client.cachedCapability("gram_reply") !== undefined) {
+  if (syncReplyCapability(state)) publish();
+  return;
+ }
+ state.replyProbed = true;
+ void state.owner.client.supports("gram_reply", state.life.signal).then(supported => {
+  if (!isLive(state) || !state.owner) return;
+  if (state.replySupported !== supported) {
+   state.replySupported = supported;
+   publish();
+  }
+ }, () => undefined);
+}
+
+function hasPendingNotification(state: State): boolean {
+ if (!state.owner) return false;
+ return visible(state).some(m => m.direction !== AGENT_TO_OWNER && m.notification?.status === "pending");
+}
+
 function snapshot(state: State = g): GramSnapshot {
+ syncReplyCapability(state);
  const saved = savedView(state);
  const pendingIDs = new Set(state.pending.map(m => m.id));
  const local = state.link?.access.machineLabel ?? "";
@@ -545,6 +583,7 @@ function snapshot(state: State = g): GramSnapshot {
   phase: state.phase || "idle", messages: [], unreadCount: state.badge, headSeq: state.headSeq, hasMore: state.inbox.hasMore, loadingOlder: state.loadingOlder,
   refreshing: state.refreshing, markingAllRead: state.markingAll, agents: [], saved: saved.shown, localMachine: local,
   attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: state.visible,
+  gramReplySupported: !!state.owner && state.replySupported,
  };
  if (state.unavailable) s.unavailable = state.unavailable;
  if (state.olderError) s.olderError = state.olderError;
@@ -598,6 +637,7 @@ function failedLaneSnapshot(state: State, local: string): GramSnapshot {
   phase: "unavailable", unavailable: NOT_DEPLOYED_OR_LOST, messages: [], unreadCount: 0, headSeq: state.headSeq, hasMore: false,
   loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [], localMachine: local,
   attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: state.visible,
+  gramReplySupported: false,
  };
 }
 
@@ -922,7 +962,7 @@ async function watch(state: State, link: WebLink) {
   if (shares(state, link)) {
    if (state.visible) {
     await load(state, link);
-    wait = state.failures > 0 ? GRAM_POLL_FAILING_MS : GRAM_POLL_VISIBLE_MS;
+    wait = state.failures > 0 ? GRAM_POLL_FAILING_MS : hasPendingNotification(state) ? Math.min(GRAM_POLL_VISIBLE_MS, pendingPollMs) : GRAM_POLL_VISIBLE_MS;
    } else {
     const badgeLife = new AbortController();
     const onLifeAbort = () => badgeLife.abort(state.life.signal.reason);
@@ -1351,13 +1391,21 @@ function reset(link: WebLink | null, owner: OwnerLink | null = null) {
  g = fresh(link, g.visible, owner);
  if (link) {
   g.composer = newComposer(g);
+  if (owner && g.visible) probeReplyCapability(g);
   void watch(g, link);
   if (!owner) void syncGuestHub();
  }
  publish();
 }
 onLinkChanged(reset);
-onLinkUpdated(() => { if (g.link && !g.owner) publish(); });
+onLinkUpdated(() => {
+ if (!g.link) return;
+ if (g.owner) {
+  if (syncReplyCapability(g)) publish();
+ } else {
+  publish();
+ }
+});
 // Another document of this browser changed Saved (or cleared storage): this one's copy goes, and
 // the next snapshot reads the stored list again. A document's own writes don't fire the event.
 if (typeof addEventListener === "function") {
@@ -1378,6 +1426,7 @@ async function setVisibleOn(state: State, shown: boolean) {
  if (shown) {
   state.composer?.resume();
   state.badgeAbort?.abort();
+  if (state.owner) probeReplyCapability(state);
  } else {
   state.composer?.pause();
  }
@@ -1540,14 +1589,18 @@ export const gramDesk: Partial<DeskFns> = {
  /** GramPost: each attached file its own Gram, the text on the first. The owner's goes to `to` (or
   *  the shared queue) and shows at once until a list has it; a guest's goes to the shared agent and
   *  the list is refreshed after it instead. */
- async gramPost(text: string, to: string[], attachments: string[]) {
+ async gramPost(text: string, to: string[], attachments: string[], replyTo = "") {
   if (to.length > 1) throw new Error("a Gram goes to one agent or to the shared queue");
   const state = recipientState();
   const c = gramComposer(state);
   const body = text.trim();
+  const reply = replyTo.trim();
   const { staged, note: skipped } = stage(c, attachments);
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
+  syncReplyCapability(state);
+  const replyAllowed = state.owner !== null && state.replySupported;
+  let replySent = false;
   setNote(state, "send", "");
   publish();
   try {
@@ -1558,15 +1611,22 @@ export const gramDesk: Partial<DeskFns> = {
     const params: Record<string, unknown> = { text: caption };
     if (recipient) params.to = recipient;
     if (a) params.file = { upload_id: a.uploadID, name: a.name, mime: a.mime };
+    if (replyAllowed && reply !== "" && !replySent) params.reply_to = reply;
     let listed: Promise<void> | null = null;
-    const reply = await writing(state, async () => {
+    const replyRes = await writing(state, async () => {
      const r = await link.call<{ message?: OwnerGramMessage }>("gram.post", params, signal);
+     if (params.reply_to !== undefined) replySent = true;
      // The post's own acknowledgement shows it (pending) until an accepted head list, which is
      // sent after the post settled (gramInbox.ts acceptAnswer), so after this acknowledgement.
      const posted = r?.message;
      if (state.owner && posted?.id && isLive(state) && !state.inbox.messages.some(m => m.id === posted.id)) {
-      state.pending = [ownerInfo(posted), ...state.pending.filter(m => m.id !== posted.id)];
+      const info = ownerInfo(posted);
+      state.pending = [info, ...state.pending.filter(m => m.id !== posted.id)];
       publish();
+      if (state.visible && info.notification?.status === "pending") {
+       const timer = setTimeout(() => { if (isLive(state) && state.visible) state.wake?.(); }, pendingPollMs);
+       state.life.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+      }
      }
      // A guest's post is listed after it, as at base, by one head list: owed here while the post
      // is still in flight, so the first head list sent after it settles (recovery's) is that one
@@ -1579,7 +1639,7 @@ export const gramDesk: Partial<DeskFns> = {
      }
      return r;
     });
-    const id = reply?.message?.id;
+    const id = replyRes?.message?.id;
     if (!id) throw new Error("The shared agent did not confirm the posted Gram");
     if (a) forgetFile(a.path);
     if (listed) await listed;
@@ -1765,5 +1825,5 @@ export const gramDesk: Partial<DeskFns> = {
  async paneRetryAttachment(token: string, path: string) { paneComposer(agentView(token)).retry(path); },
 };
 
-/** For tests: the save path with another in-memory cap. */
-export const testing = { saveFile, stage, snapshot, reset };
+/** For tests: the save path with another in-memory cap, and the pending-notification poll cadence. */
+export const testing = { saveFile, stage, snapshot, reset, setPendingPollMs: (ms: number) => { pendingPollMs = ms; } };

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import type { AgentInfo } from "../src/web/board";
 import { GuestClient } from "../src/web/engine";
 import { events } from "../src/web/events";
-import { deleteNote, gramDesk, gramRow, guestGramDesk } from "../src/web/gram";
+import { deleteNote, gramDesk, gramRow, guestGramDesk, testing as gramTesting } from "../src/web/gram";
 import { acceptAnswer, Inbox, owe, ownerAnswer, ownerInfo, type OwnerGramMessage, type Recovery, type WriteMark } from "../src/web/gramInbox";
 import type { GramSnapshot } from "../src/mygo";
 import { expireSaved, ownerAgents, ownerSavedCopies, withSaved } from "../src/web/gramOwner";
@@ -1607,4 +1607,105 @@ test("owner web Gram increments headSeq on changed, unchanged, and failed head l
  const afterFailedHead = await gramDesk.gramState!();
  expect(afterFailedHead.headSeq).toBe(3);
  expect(afterFailedHead.phase).toBe("loaded");
+});
+
+test("owner web Gram gates reply_to on capabilities.gram_reply (from ping or origin_capabilities) and maps reply/notification fields", async () => {
+ const calls: [string, Record<string, unknown>][] = [];
+ ownerLink((method, params) => {
+  calls.push([method, params]);
+  if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  if (method === "gram.list") {
+   return list([
+    row("m1", { reply_target: "docs" }),
+   ], { digest: "d1", store_id: "s1" });
+  }
+  if (method === "gram.post") {
+   return {
+    type: "gram_sent",
+    message: row("p1", {
+     direction: "owner_to_agent",
+     from: "owner",
+     text: params.text as string,
+     reply_to: params.reply_to as string | undefined,
+     reply_preview: { id: "m1", from: "docs", text_excerpt: "hi m1", has_file: false },
+     notification: { status: "pending", target: "docs", updated_unix_ms: 2000 },
+    }),
+   };
+  }
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.gramReplySupported && s.messages.length === 1);
+ expect((await gramDesk.gramState!()).messages[0]?.replyTarget).toBe("docs");
+
+ await gramDesk.gramPost!("on it", [], [], "m1");
+ expect(calls.find(c => c[0] === "gram.post")?.[1]).toEqual({ text: "on it", reply_to: "m1" });
+ const posted = (await gramDesk.gramState!()).messages[0]!;
+ expect(posted.replyTo).toBe("m1");
+ expect(posted.replyPreview).toEqual({ id: "m1", from: "docs", textExcerpt: "hi m1", hasFile: false });
+ expect(posted.notification).toEqual({ status: "pending", target: "docs", updatedUnixMs: 2000 });
+
+ // Older daemon without capabilities.gram_reply reports gramReplySupported=false and omits reply_to.
+ const legacyCalls: [string, Record<string, unknown>][] = [];
+ ownerLink((method, params) => {
+  legacyCalls.push([method, params]);
+  if (method === "ping") return { type: "pong", version: "0.9.5", protocol: 22, capabilities: {} };
+  if (method === "gram.list") return list([row("m1")], { digest: "d-old", store_id: "s-old" });
+  if (method === "gram.post") return { type: "gram_sent", message: row("p-old", { direction: "owner_to_agent", from: "owner", text: params.text as string }) };
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramRefresh!();
+ expect((await gramDesk.gramState!()).gramReplySupported).toBe(false);
+ await gramDesk.gramPost!("plain", [], [], "m1");
+ expect(legacyCalls.find(c => c[0] === "gram.post")?.[1]).toEqual({ text: "plain" });
+});
+
+test("owner web Gram polls rapidly while a notification is pending until it settles", async () => {
+ gramTesting.setPendingPollMs(20);
+ try {
+  let listCount = 0;
+  let delivered = false;
+  ownerLink((method, params) => {
+   if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+   if (method === "gram.list") {
+    listCount++;
+    const status = delivered ? "delivered_inbox" : "pending";
+    const digest = delivered ? "d-done" : "d-pending";
+    if (params.if_unchanged_digest === digest) return { type: "gram_list_unchanged", digest, store_id: "s-fast" };
+    return list([
+     row("p1", {
+      direction: "owner_to_agent",
+      from: "owner",
+      text: "ping back",
+      reply_to: "m1",
+      notification: { status, target: "docs", via: delivered ? "inbox" : undefined, updated_unix_ms: delivered ? 3000 : 2000 },
+     }),
+     row("m1"),
+    ], { digest, store_id: "s-fast" });
+   }
+   if (method === "gram.post") {
+    return {
+     type: "gram_sent",
+     message: row("p1", {
+      direction: "owner_to_agent",
+      from: "owner",
+      text: params.text as string,
+      reply_to: "m1",
+      notification: { status: "pending", target: "docs", updated_unix_ms: 2000 },
+     }),
+    };
+   }
+   throw new Error("unexpected " + method);
+  });
+  await gramDesk.gramSetVisible!(true);
+  await until(s => s.gramReplySupported && s.messages.length >= 1);
+  await gramDesk.gramPost!("ping back", [], [], "m1");
+  setTimeout(() => { delivered = true; }, 35);
+  await until(s => s.messages.some(m => m.id === "p1" && m.notification?.status === "delivered_inbox"));
+  expect(listCount).toBeGreaterThanOrEqual(2);
+  const done = (await gramDesk.gramState!()).messages.find(m => m.id === "p1");
+  expect(done?.notification).toEqual({ status: "delivered_inbox", target: "docs", via: "inbox", updatedUnixMs: 3000 });
+ } finally {
+  gramTesting.setPendingPollMs(1_500);
+ }
 });

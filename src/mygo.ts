@@ -705,6 +705,35 @@ export interface GramMessage {
    */
   statusVerb?: string;
   statusRest?: string;
+  /** ReplyTo is the parent message id when this message is a reply. */
+  replyTo?: string;
+  replyPreview?: GramReplyPreview;
+  notification?: GramNotification;
+  /**
+   * ReplyTarget is the server-computed live agent target hint for replying
+   * to this message; empty when the sender has no live agent target.
+   */
+  replyTarget?: string;
+}
+
+/**
+ * GramNotification is the daemon-reported delivery/notification state for an
+ * owner-sent Gram (herdr#808).
+ */
+export interface GramNotification {
+  status: string;
+  target?: string;
+  via?: string;
+  detail?: string;
+  updatedUnixMs: number;
+}
+
+/** GramReplyPreview is the quoted parent message preview attached to a reply. */
+export interface GramReplyPreview {
+  id: string;
+  from: string;
+  textExcerpt: string;
+  hasFile: boolean;
 }
 
 /** GramSnapshot is Gram as the page draws it. */
@@ -761,6 +790,11 @@ export interface GramSnapshot {
    */
   draftPosted: number;
   visible: boolean;
+  /**
+   * GramReplySupported reports whether the connected owner daemon advertises
+   * capabilities.gram_reply (always false in guest mode or on older daemons).
+   */
+  gramReplySupported: boolean;
 }
 
 /** GramUploadProgress is a staged file's upload moving. */
@@ -2360,12 +2394,14 @@ export const Desk = {
   /**
    * GramPost sends a Gram: text alone, or each attached file of attachments
    * as its own Gram with text on the first. to is the agent's routing name,
-   * or empty for the shared queue. A file not attached yet is attached
-   * first. The post shows at once and stays until a list has it; on failure
-   * the banner says why and the files not sent stay attached for a retry.
+   * or empty for the shared queue. replyTo, when non-empty on an owner daemon
+   * that advertises capabilities.gram_reply, marks the first post as a reply to
+   * that message id. A file not attached yet is attached first. The post shows
+   * at once and stays until a list has it; on failure the banner says why and
+   * the files not sent stay attached for a retry.
    */
-  gramPost(text: string, to: string[], attachments: string[]): Promise<void> {
-    return call("Desk.GramPost", text, to, attachments);
+  gramPost(text: string, to: string[], attachments: string[], replyTo: string): Promise<void> {
+    return call("Desk.GramPost", text, to, attachments, replyTo);
   },
   /**
    * GramRefresh loads the inbox now, as Refresh does: never dropped (a tap

@@ -7,6 +7,12 @@
 export interface WireFile { name: string; mime: string; size: number; sha256: string }
 type GuestWireFile = Omit<WireFile, "mime"> & { mime?: string | null };
 
+export interface WireReplyPreview { id: string; from: string; text_excerpt: string; has_file: boolean }
+export interface WireNotification { status: string; target?: string | null; via?: string | null; detail?: string | null; updated_unix_ms: number }
+
+export interface GramReplyPreviewInfo { id: string; from: string; textExcerpt: string; hasFile: boolean }
+export interface GramNotificationInfo { status: string; target?: string; via?: string; detail?: string; updatedUnixMs: number }
+
 /** internal/guest/gram.go GramMessage: the host's guest projection. */
 export interface GuestGramMessage {
  id: string;
@@ -34,6 +40,11 @@ export interface GramInfo {
  /** The owner's list only: who grabbed an unaddressed post, and a federated sender's machine. */
  grabbedBy?: string;
  machineLabel?: string;
+ /** herdr#808 reply & notification fields (owner only). */
+ replyTo?: string;
+ replyPreview?: GramReplyPreviewInfo;
+ notification?: GramNotificationInfo;
+ replyTarget?: string;
 }
 
 export const AGENT_TO_OWNER = "agent_to_owner";
@@ -61,6 +72,10 @@ export interface OwnerGramMessage {
  expired_file?: WireFile | null;
  grabbed_by?: string | null;
  machine_label?: string | null;
+ reply_to?: string | null;
+ reply_preview?: WireReplyPreview | null;
+ notification?: WireNotification | null;
+ reply_target?: string | null;
 }
 /** herdrapi.ResponseResultGramList, or ResponseResultGramListUnchanged (type gram_list_unchanged). */
 export interface OwnerGramList { type?: string; messages?: OwnerGramMessage[] | null; has_more?: boolean; unread_count?: number; digest?: string; store_id?: string }
@@ -73,6 +88,25 @@ export function ownerInfo(m: OwnerGramMessage): GramInfo {
  if (m.expired_file) item.expiredFile = m.expired_file;
  if (m.grabbed_by) item.grabbedBy = m.grabbed_by;
  if (m.machine_label) item.machineLabel = m.machine_label;
+ if (m.reply_to) item.replyTo = m.reply_to;
+ if (m.reply_preview) {
+  item.replyPreview = {
+   id: m.reply_preview.id,
+   from: m.reply_preview.from,
+   textExcerpt: m.reply_preview.text_excerpt,
+   hasFile: !!m.reply_preview.has_file,
+  };
+ }
+ if (m.notification) {
+  item.notification = {
+   status: m.notification.status,
+   ...(m.notification.target ? { target: m.notification.target } : {}),
+   ...(m.notification.via ? { via: m.notification.via } : {}),
+   ...(m.notification.detail ? { detail: m.notification.detail } : {}),
+   updatedUnixMs: m.notification.updated_unix_ms,
+  };
+ }
+ if (m.reply_target) item.replyTarget = m.reply_target;
  return item;
 }
 
@@ -191,6 +225,9 @@ export function projectGuestPage(page: GuestGramPage, agent: string, unreadOnly:
 function same(a: GramInfo, b: GramInfo): boolean {
  return a.id === b.id && a.direction === b.direction && a.from === b.from && a.to === b.to && a.text === b.text &&
   a.createdUnixMs === b.createdUnixMs && a.readByOwner === b.readByOwner && a.grabbedBy === b.grabbedBy && a.machineLabel === b.machineLabel &&
+  a.replyTo === b.replyTo && a.replyTarget === b.replyTarget &&
+  JSON.stringify(a.replyPreview ?? null) === JSON.stringify(b.replyPreview ?? null) &&
+  JSON.stringify(a.notification ?? null) === JSON.stringify(b.notification ?? null) &&
   JSON.stringify(a.file ?? null) === JSON.stringify(b.file ?? null) && JSON.stringify(a.expiredFile ?? null) === JSON.stringify(b.expiredFile ?? null);
 }
 

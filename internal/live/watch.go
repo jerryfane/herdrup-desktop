@@ -41,7 +41,9 @@ type Update struct {
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
-	Live          bool // true when events_v2 drives updates, false when polling
+	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
+	GramReply bool
+	Live      bool // true when events_v2 drives updates, false when polling
 	Listed        time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
 	// disappearing from a filtered list or an unavailable federation peer.
@@ -64,6 +66,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		return err
 	}
 	transcriptAgy := c.CachedTranscriptAgy()
+	gramReply := c.CachedGramReply()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
 
 	type listed struct {
@@ -112,7 +115,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		}
 		agents = replayed
 		unlisted.published(r.start)
-		update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, Live: live, Listed: time.Now()})
+		update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: time.Now()})
 		if queued {
 			queued = false
 			load()
@@ -151,7 +154,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			reload()
 		case m := <-stream:
 			if m.exitedPaneID != "" {
-				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, Live: live, Listed: m.at, ExitedPaneID: m.exitedPaneID})
+				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, ExitedPaneID: m.exitedPaneID})
 			}
 			if m.change == nil {
 				if m.reload {
@@ -176,7 +179,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 					}
 				}
 				agents = patched
-				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, Live: live, Listed: m.at, FinishedPaneID: finished})
+				update(Update{Agents: agents, Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, FinishedPaneID: finished})
 			case ReloadUnlisted:
 				if unlisted.request(m.change.PaneID, m.at) {
 					reload()

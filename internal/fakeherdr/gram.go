@@ -36,10 +36,13 @@ type Gram struct {
 	mu      sync.Mutex
 	storeID string
 	msgs    []herdrapi.GramMessageInfo // oldest first, as herdr stores them
-	files   map[string][]byte          // by message id
+	extras  map[string]herdrapi.GramMessageExtras
+	files   map[string][]byte // by message id
 	uploads map[string][]byte
 	seq     int
 	calls   []GramCall
+	// OnPostExtra, when set, computes the initial herdr#808 extras for a posted message.
+	OnPostExtra func(m herdrapi.GramMessageInfo, replyTo *string) herdrapi.GramMessageExtras
 }
 
 // GramCall is one gram.* request the fake answered.
@@ -50,7 +53,12 @@ type GramCall struct {
 
 // NewGram returns an empty store with the given store id.
 func NewGram(storeID string) *Gram {
-	return &Gram{storeID: storeID, files: map[string][]byte{}, uploads: map[string][]byte{}}
+	return &Gram{
+		storeID: storeID,
+		extras:  map[string]herdrapi.GramMessageExtras{},
+		files:   map[string][]byte{},
+		uploads: map[string][]byte{},
+	}
 }
 
 // SetStoreID changes the store id, as a client pointed at another machine
@@ -77,6 +85,20 @@ func (g *Gram) Add(m herdrapi.GramMessageInfo, data []byte) {
 		g.files[m.ID] = data
 	}
 	g.msgs = append(g.msgs, m)
+}
+
+// SetExtras sets or replaces the herdr#808 extras for message id.
+func (g *Gram) SetExtras(id string, ex herdrapi.GramMessageExtras) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.extras == nil {
+		g.extras = map[string]herdrapi.GramMessageExtras{}
+	}
+	if ex.HasAny() {
+		g.extras[id] = ex
+	} else {
+		delete(g.extras, id)
+	}
 }
 
 // Update changes the stored message id, as another client or an agent
@@ -160,10 +182,12 @@ func (g *Gram) Handle(method string, params json.RawMessage) (res any, apiErr *A
 		return res, e, true
 	case "gram.post", "gram.send":
 		var p struct {
-			Text string                   `json:"text"`
-			To   *string                  `json:"to"`
-			From *string                  `json:"from"`
-			File *herdrapi.GramFileUpload `json:"file"`
+			Text    string                   `json:"text"`
+			To      *string                  `json:"to"`
+			From    *string                  `json:"from"`
+			File    *herdrapi.GramFileUpload `json:"file"`
+			ReplyTo *string                  `json:"reply_to"`
+			Notify  *bool                    `json:"notify"`
 		}
 		if e := decode(&p); e != nil {
 			return nil, e, true
@@ -196,6 +220,32 @@ func (g *Gram) Handle(method string, params json.RawMessage) (res any, apiErr *A
 			return nil, gramErr("invalid_params", "text is empty"), true
 		}
 		g.msgs = append(g.msgs, m)
+		var extra herdrapi.GramMessageExtras
+		if g.OnPostExtra != nil {
+			extra = g.OnPostExtra(m, p.ReplyTo)
+		} else if p.ReplyTo != nil && *p.ReplyTo != "" {
+			extra.ReplyTo = *p.ReplyTo
+			if pi := g.index(*p.ReplyTo); pi >= 0 {
+				parent := g.msgs[pi]
+				extra.ReplyPreview = &herdrapi.GramReplyPreview{
+					ID:          parent.ID,
+					From:        parent.From,
+					TextExcerpt: parent.Text,
+					HasFile:     parent.File != nil || parent.ExpiredFile != nil,
+				}
+			}
+		}
+		if extra.HasAny() {
+			if g.extras == nil {
+				g.extras = map[string]herdrapi.GramMessageExtras{}
+			}
+			g.extras[m.ID] = extra
+			return map[string]any{
+				"type":     "gram_sent",
+				"message":  gramMessageWithExtras(m, extra),
+				"store_id": g.storeID,
+			}, nil, true
+		}
 		return gramResult(herdrapi.ResponseResultGramSent{Message: m, StoreID: g.storeID}), nil, true
 	case "gram.mark_read":
 		var p herdrapi.GramMarkReadParams
@@ -231,6 +281,7 @@ func (g *Gram) Handle(method string, params json.RawMessage) (res any, apiErr *A
 			return nil, gramErr("not_found", "no gram message with that id"), true
 		}
 		g.msgs = slices.Delete(g.msgs, i, i+1)
+		delete(g.extras, p.ID)
 		delete(g.files, p.ID)
 		return gramResult(herdrapi.ResponseResultOk{}), nil, true
 	case "gram.upload_chunk":
@@ -298,7 +349,7 @@ func (g *Gram) list(p herdrapi.GramListParams) (any, *APIError) {
 	if filtered == nil {
 		filtered = []herdrapi.GramMessageInfo{}
 	}
-	digest := gramDigest(g.storeID, filtered)
+	digest := gramDigestWithExtras(g.storeID, filtered, g.extras)
 	if p.BeforeID == nil && p.IfUnchangedDigest != nil && *p.IfUnchangedDigest == digest {
 		return gramResult(herdrapi.ResponseResultGramListUnchanged{StoreID: g.storeID, Digest: digest}), nil
 	}
@@ -319,8 +370,60 @@ func (g *Gram) list(p herdrapi.GramListParams) (any, *APIError) {
 		hasMore = len(msgs) > limit
 		msgs = msgs[:min(limit, len(msgs))]
 	}
+	if len(g.extras) > 0 {
+		wireMsgs := make([]any, len(msgs))
+		for i, m := range msgs {
+			wireMsgs[i] = gramMessageWithExtras(m, g.extras[m.ID])
+		}
+		return map[string]any{
+			"type":         "gram_list",
+			"messages":     wireMsgs,
+			"store_id":     g.storeID,
+			"digest":       digest,
+			"has_more":     hasMore,
+			"unread_count": unread,
+		}, nil
+	}
 	return gramResult(herdrapi.ResponseResultGramList{Messages: slices.Clone(msgs), StoreID: g.storeID, Digest: digest,
 		HasMore: hasMore, UnreadCount: unread}), nil
+}
+
+func gramMessageWithExtras(m herdrapi.GramMessageInfo, ex herdrapi.GramMessageExtras) any {
+	if !ex.HasAny() {
+		return m
+	}
+	b, _ := json.Marshal(m)
+	var obj map[string]any
+	_ = json.Unmarshal(b, &obj)
+	if ex.ReplyTo != "" {
+		obj["reply_to"] = ex.ReplyTo
+	}
+	if ex.ReplyPreview != nil {
+		obj["reply_preview"] = ex.ReplyPreview
+	}
+	if ex.Notification != nil {
+		obj["notification"] = ex.Notification
+	}
+	if ex.ReplyTarget != "" {
+		obj["reply_target"] = ex.ReplyTarget
+	}
+	return obj
+}
+
+func gramDigestWithExtras(storeID string, msgs []herdrapi.GramMessageInfo, extras map[string]herdrapi.GramMessageExtras) string {
+	if len(extras) == 0 {
+		return gramDigest(storeID, msgs)
+	}
+	h := sha256.New()
+	h.Write([]byte(storeID))
+	h.Write([]byte{0})
+	wire := make([]any, len(msgs))
+	for i, m := range msgs {
+		wire[i] = gramMessageWithExtras(m, extras[m.ID])
+	}
+	b, _ := json.Marshal(wire)
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // gramDigest is herdr's list_digest: sha256 over the store id, a NUL and

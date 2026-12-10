@@ -89,10 +89,12 @@ export function rateLimitedMessage(waitMs: number): string {
 }
 
 /** engine.GuestAgentList's running flags (methods.go:58-80): guest_running, true when absent. */
-export interface GuestList { agents: AgentInfo[]; running: boolean[] }
+export interface GuestList { agents: AgentInfo[]; running: boolean[]; originCapabilities?: Record<string, unknown> }
 export function guestList(result: unknown): GuestList {
  const agents = typeof result === "object" && result !== null && "agents" in result && Array.isArray(result.agents) ? result.agents as (AgentInfo & { guest_running?: boolean | null })[] : [];
- return { agents, running: agents.map((a) => a.guest_running == null || a.guest_running) };
+ const rawCaps = typeof result === "object" && result !== null && "origin_capabilities" in result ? (result as { origin_capabilities?: unknown }).origin_capabilities : null;
+ const originCapabilities = rawCaps && typeof rawCaps === "object" && !Array.isArray(rawCaps) ? rawCaps as Record<string, unknown> : undefined;
+ return originCapabilities ? { agents, running: agents.map((a) => a.guest_running == null || a.guest_running), originCapabilities } : { agents, running: agents.map((a) => a.guest_running == null || a.guest_running) };
 }
 
 /** runGuest's listing: the shared agent, by terminal id or pane id, and whether it runs
@@ -107,7 +109,9 @@ export function sharedListing(list: GuestList, target: string): { agents: AgentI
  *  agent_list tag (anything else, e.g. a pong, is a protocol failure, never an empty list). The
  *  Desk's lists and the machine probe (ownerProbe.ts) both read agents this way. */
 export async function listAgents(client: GuestClient, signal?: AbortSignal, onAgentRev?: (rev: number) => void, freshSession?: boolean): Promise<GuestList> {
- return guestList(await client.call("agent.list", {}, "agent_list", "", signal, undefined, onAgentRev, freshSession));
+ const list = guestList(await client.call("agent.list", {}, "agent_list", "", signal, undefined, onAgentRev, freshSession));
+ if (list.originCapabilities) client.observeOriginCapabilities(list.originCapabilities);
+ return list;
 }
 
 /** An owner link's availability for its open agent (herdr owner_gate.rs owner_paused): "paused"
@@ -822,6 +826,7 @@ export function createGuestDesk(env: DeskEnv) {
     setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), 0);
     l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
     publishBoard(l);
+    if (ownerList!.originCapabilities) notifyLinkUpdated();
     // desk_groups.go: a list reads the folder document again, at most once a minute.
     void l.groups?.refresh();
    } else if (guestConfirmed?.status === "ok") {

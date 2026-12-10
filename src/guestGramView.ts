@@ -34,6 +34,7 @@ export interface GuestGramView {
 const empty = (): GramSnapshot => ({
  phase: "idle", messages: [], unreadCount: 0, headSeq: 0, hasMore: false, loadingOlder: false, refreshing: false, markingAllRead: false,
  agents: [], saved: [], localMachine: "", attachments: [], sending: false, sendProgress: 0, sendProgressShown: false, draftPosted: 0, visible: false,
+ gramReplySupported: false,
 });
 
 const rawID = (id: string) => id.slice(id.indexOf(GRANT_SEP) + 1);

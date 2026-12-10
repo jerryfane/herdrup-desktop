@@ -30,10 +30,11 @@ import (
 // 30 s after a failed load (pollLoop), the badge every 15 s while it does
 // not (HerdrApp), and a refresh acknowledgement for 3 s.
 var (
-	gramPollVisible = 6 * time.Second
-	gramPollFailing = 30 * time.Second
-	gramPollBadge   = 15 * time.Second
-	gramAckFor      = 3 * time.Second
+	gramPollVisible             = 6 * time.Second
+	gramPollPendingNotification = 1500 * time.Millisecond
+	gramPollFailing             = 30 * time.Second
+	gramPollBadge               = 15 * time.Second
+	gramAckFor                  = 3 * time.Second
 	// gramWaitStep and gramWaitSteps bound how long an older-page fetch
 	// waits for a head load to finish (herdrup waitWhile: 2 s).
 	gramWaitStep  = 100 * time.Millisecond
@@ -66,6 +67,24 @@ type GramFile struct {
 	// Preview is an image the feed fetches on its own (GramImage): at most
 	// 8 MiB.
 	Preview bool `json:"preview"`
+}
+
+// GramReplyPreview is the quoted parent message preview attached to a reply.
+type GramReplyPreview struct {
+	ID          string `json:"id"`
+	From        string `json:"from"`
+	TextExcerpt string `json:"textExcerpt"`
+	HasFile     bool   `json:"hasFile"`
+}
+
+// GramNotification is the daemon-reported delivery/notification state for an
+// owner-sent Gram (herdr#808).
+type GramNotification struct {
+	Status        string `json:"status"`
+	Target        string `json:"target,omitempty"`
+	Via           string `json:"via,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	UpdatedUnixMs uint64 `json:"updatedUnixMs"`
 }
 
 // GramMessage is one row of the feed.
@@ -105,6 +124,13 @@ type GramMessage struct {
 	// the shared queue".
 	StatusVerb string `json:"statusVerb,omitempty"`
 	StatusRest string `json:"statusRest,omitempty"`
+	// ReplyTo is the parent message id when this message is a reply.
+	ReplyTo      string            `json:"replyTo,omitempty"`
+	ReplyPreview *GramReplyPreview `json:"replyPreview,omitempty"`
+	Notification *GramNotification `json:"notification,omitempty"`
+	// ReplyTarget is the server-computed live agent target hint for replying
+	// to this message; empty when the sender has no live agent target.
+	ReplyTarget string `json:"replyTarget,omitempty"`
 }
 
 // GramAgent is an agent that has written in Gram, for the @ list and the
@@ -177,6 +203,9 @@ type GramSnapshot struct {
 	// clears its draft when it moves.
 	DraftPosted int  `json:"draftPosted"`
 	Visible     bool `json:"visible"`
+	// GramReplySupported reports whether the connected owner daemon advertises
+	// capabilities.gram_reply (always false in guest mode or on older daemons).
+	GramReplySupported bool `json:"gramReplySupported"`
 }
 
 // GramUploadProgress is a staged file's upload moving.
@@ -237,12 +266,16 @@ type gramDesk struct {
 	// rosterMarksGram: the roster's herdr marks each federated agent's
 	// gram_reachable (capabilities.gram_reachable).
 	rosterMarksGram bool
+	// replySupported: the connected owner herdr advertises capabilities.gram_reply.
+	replySupported bool
 
 	inbox gramstore.Inbox
-	// pending are your posts not yet in a list; deleted are tombstones of
+	// pending are your posts not yet in a list; pendingExtras carries their
+	// herdr#808 fields until the list holds them; deleted are tombstones of
 	// confirmed deletes until a list also omits them.
-	pending []herdrapi.GramMessageInfo
-	deleted map[string]bool
+	pending       []herdrapi.GramMessageInfo
+	pendingExtras map[string]herdrapi.GramMessageExtras
+	deleted       map[string]bool
 
 	phase       string
 	unavailable string
@@ -322,11 +355,11 @@ func (d *Desk) gramSwap(l *link, machine string) *gramstore.Composer {
 		g.cancel()
 	}
 	old := g.composer
-	g.link, g.machine, g.roster, g.rosterMarksGram = l, machine, nil, false
+	g.link, g.machine, g.roster, g.rosterMarksGram, g.replySupported = l, machine, nil, false, false
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	g.epoch++
 	g.inbox = gramstore.Inbox{}
-	g.pending, g.deleted, g.markingRead = nil, map[string]bool{}, map[string]bool{}
+	g.pending, g.pendingExtras, g.deleted, g.markingRead = nil, map[string]herdrapi.GramMessageExtras{}, map[string]bool{}, map[string]bool{}
 	g.notificationBaseline, g.notificationNewest, g.notificationIDs = false, 0, nil
 	g.phase, g.unavailable = "loading", ""
 	g.sendError, g.markAllNote, g.refreshAck, g.refreshNote = "", "", "", ""
@@ -350,6 +383,10 @@ func (d *Desk) gramSwap(l *link, machine string) *gramstore.Composer {
 // for the agents a message can go to. It republishes only when that list
 // changed. d.mu must not be held.
 func (d *Desk) gramRoster(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.ServerCapabilities) {
+	d.gramRosterWithReply(l, agents, caps, false)
+}
+
+func (d *Desk) gramRosterWithReply(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.ServerCapabilities, replySupported bool) {
 	g := d.gramFor(l)
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -357,11 +394,13 @@ func (d *Desk) gramRoster(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.S
 		return
 	}
 	marks := caps != nil && caps.GramReachable
+	reply := l != nil && l.guest == nil && replySupported
 	before := g.agentsLocked()
-	g.roster, g.rosterMarksGram = agents, marks
+	replyChanged := g.replySupported != reply
+	g.roster, g.rosterMarksGram, g.replySupported = agents, marks, reply
 	// The whole list, past senders included: a sender's eligibility can
 	// change while the roster's own recipients don't.
-	if !slices.Equal(before, g.agentsLocked()) {
+	if replyChanged || !slices.Equal(before, g.agentsLocked()) {
 		d.publishGramLocked(g)
 	}
 }
@@ -385,7 +424,7 @@ func (g *gramDesk) agentsLocked() []GramAgent {
 		if ok && gramRelayDenied(a, g.rosterMarksGram) {
 			continue
 		}
-		row := gramRow(m, g.machine, false, false)
+		row := gramRow(m, g.machine, false, false, herdrapi.GramMessageExtras{})
 		agents = append(agents, GramAgent{From: m.From, Name: row.Name, Machine: row.Machine})
 	}
 	for _, a := range gramRecipients(g.roster, g.machine, g.rosterMarksGram) {
@@ -525,12 +564,53 @@ func gramFile(f *herdrapi.GramFileInfo) *GramFile {
 		IsImage: image, Preview: image && f.Size <= gramPreviewMaxBytes}
 }
 
-func gramRow(m herdrapi.GramMessageInfo, local string, saved, pending bool) GramMessage {
+func (g *gramDesk) extraLocked(id string) herdrapi.GramMessageExtras {
+	if ex, ok := g.pendingExtras[id]; ok {
+		return ex
+	}
+	ex, _ := g.inbox.Extra(id)
+	return ex
+}
+
+func (g *gramDesk) hasPendingNotificationLocked() bool {
+	if g.link == nil || g.link.guest != nil {
+		return false
+	}
+	for _, m := range g.visibleLocked() {
+		if m.Direction == herdrapi.GramDirectionAgentToOwner {
+			continue
+		}
+		if ex := g.extraLocked(m.ID); ex.Notification != nil && ex.Notification.Status == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+func gramRow(m herdrapi.GramMessageInfo, local string, saved, pending bool, extra herdrapi.GramMessageExtras) GramMessage {
 	r := GramMessage{
 		ID: m.ID, FromAgent: m.Direction == herdrapi.GramDirectionAgentToOwner, From: m.From,
 		Name: gramstore.AgentName(m.From), SenderName: gramstore.SenderName(m), Text: m.Text,
 		CreatedUnixMs: m.CreatedUnixMs, Unread: gramstore.IsUnread(m), File: gramFile(m.File),
 		AttachmentPreview: gramstore.AttachmentPreview(m), Saved: saved, Pending: pending,
+		ReplyTo: extra.ReplyTo, ReplyTarget: extra.ReplyTarget,
+	}
+	if extra.ReplyPreview != nil {
+		r.ReplyPreview = &GramReplyPreview{
+			ID:          extra.ReplyPreview.ID,
+			From:        extra.ReplyPreview.From,
+			TextExcerpt: extra.ReplyPreview.TextExcerpt,
+			HasFile:     extra.ReplyPreview.HasFile,
+		}
+	}
+	if extra.Notification != nil {
+		r.Notification = &GramNotification{
+			Status:        extra.Notification.Status,
+			Target:        extra.Notification.Target,
+			Via:           extra.Notification.Via,
+			Detail:        extra.Notification.Detail,
+			UpdatedUnixMs: extra.Notification.UpdatedUnixMs,
+		}
 	}
 	if m.File == nil {
 		r.ExpiredFile = gramFile(m.ExpiredFile)
@@ -567,6 +647,7 @@ func (d *Desk) snapshotLocked(g *gramDesk) GramSnapshot {
 		Phase: g.phase, Unavailable: g.unavailable, UnreadCount: g.badge, HeadSeq: g.headSeq, HasMore: g.inbox.HasMore(),
 		LoadingOlder: g.loadingOlder, OlderError: g.olderError, Refreshing: g.refreshing,
 		MarkingAllRead: g.markingAll, Saved: saved.List(), LocalMachine: g.machine, Visible: g.visible,
+		GramReplySupported: g.link != nil && g.link.guest == nil && g.replySupported,
 		Messages: []GramMessage{}, Agents: []GramAgent{}, Attachments: []GramAttachment{},
 	}
 	if s.Phase == "" {
@@ -583,7 +664,7 @@ func (d *Desk) snapshotLocked(g *gramDesk) GramSnapshot {
 		pendingIDs[m.ID] = true
 	}
 	for _, m := range g.visibleLocked() {
-		row := gramRow(m, g.machine, ids[g.prefix+m.ID], pendingIDs[m.ID])
+		row := gramRow(m, g.machine, ids[g.prefix+m.ID], pendingIDs[m.ID], g.extraLocked(m.ID))
 		row.ID = g.prefix + row.ID
 		s.Messages = append(s.Messages, row)
 	}
@@ -697,6 +778,8 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 			wait = pollVisible
 			if g.failures > 0 {
 				wait = max(pollVisible, gramPollFailing)
+			} else if g.hasPendingNotificationLocked() {
+				wait = min(pollVisible, gramPollPendingNotification)
 			}
 			g.mu.Unlock()
 		} else {
@@ -868,7 +951,13 @@ func (d *Desk) gramLoadLocked(ctx context.Context, l *link) (outcome gramOutcome
 	for _, m := range g.inbox.Messages() {
 		server[m.ID] = true
 	}
-	g.pending = slices.DeleteFunc(g.pending, func(m herdrapi.GramMessageInfo) bool { return server[m.ID] })
+	g.pending = slices.DeleteFunc(g.pending, func(m herdrapi.GramMessageInfo) bool {
+		if server[m.ID] {
+			delete(g.pendingExtras, m.ID)
+			return true
+		}
+		return false
+	})
 	for id := range g.deleted {
 		if !server[id] {
 			delete(g.deleted, id)
@@ -1193,6 +1282,7 @@ func (d *Desk) GramDelete(ctx context.Context, id string) error {
 	g.deleted[id] = true
 	g.inbox.Remove(id)
 	g.pending = slices.DeleteFunc(g.pending, func(m herdrapi.GramMessageInfo) bool { return m.ID == id })
+	delete(g.pendingExtras, id)
 	d.gramCache().Remove(g.prefix + id)
 	d.publishGramLocked(g)
 	return nil

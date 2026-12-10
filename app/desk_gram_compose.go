@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
@@ -243,10 +244,12 @@ func (d *Desk) GramRetryAttachment(path string) error {
 
 // GramPost sends a Gram: text alone, or each attached file of attachments
 // as its own Gram with text on the first. to is the agent's routing name,
-// or empty for the shared queue. A file not attached yet is attached
-// first. The post shows at once and stays until a list has it; on failure
-// the banner says why and the files not sent stay attached for a retry.
-func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachments []string) error {
+// or empty for the shared queue. replyTo, when non-empty on an owner daemon
+// that advertises capabilities.gram_reply, marks the first post as a reply to
+// that message id. A file not attached yet is attached first. The post shows
+// at once and stays until a list has it; on failure the banner says why and
+// the files not sent stay attached for a retry.
+func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachments []string, replyTo string) error {
 	if len(to) > 1 {
 		return errors.New("a Gram goes to one agent or to the shared queue")
 	}
@@ -254,6 +257,7 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	if len(to) == 1 && to[0] != "" {
 		recipient = &to[0]
 	}
+	replyTo = strings.TrimSpace(replyTo)
 	l, c, err := d.gramComposer()
 	if err != nil {
 		return err
@@ -269,11 +273,13 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	}
 	g := d.gramFor(l)
 	g.mu.Lock()
+	replySupported := l.guest == nil && g.link == l && g.replySupported
 	if g.link == l {
 		g.sendError = ""
 		d.publishGramLocked(g)
 	}
 	g.mu.Unlock()
+	replySent := false
 	post := func(ctx context.Context, body string, a *gramstore.Attachment) (string, error) {
 		ec, err := d.gramEngine(l)
 		if err != nil {
@@ -302,28 +308,59 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			}
 		}
 		d.mu.Unlock()
-		p := herdrapi.GramPostParams{Text: body, To: recipient}
-		if a != nil {
-			p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
-		}
 		if l.guest != nil {
+			p := herdrapi.GramPostParams{Text: body, To: recipient}
+			if a != nil {
+				p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
+			}
 			id, err := l.guest.GramPost(ctx, p)
 			if err == nil {
 				d.gramRefresh(ctx, l)
 			}
 			return id, err
 		}
-		res, err := ec.GramPost(ctx, p)
+		p := herdrapi.GramPostReplyParams{Text: body, To: recipient}
+		if a != nil {
+			p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
+		}
+		if replyTo != "" && !replySent && replySupported {
+			p.ReplyTo = &replyTo
+		}
+		res, extra, err := ec.GramPostReply(ctx, p)
 		if err != nil {
 			return "", err
 		}
+		if p.ReplyTo != nil {
+			replySent = true
+		}
+		var wakeAfter time.Duration
 		g.mu.Lock()
 		if g.link == l {
 			id := res.Message.ID
 			g.pending = append([]herdrapi.GramMessageInfo{res.Message}, deleteByID(g.pending, id)...)
+			if extra.HasAny() {
+				if g.pendingExtras == nil {
+					g.pendingExtras = map[string]herdrapi.GramMessageExtras{}
+				}
+				g.pendingExtras[id] = extra
+			} else {
+				delete(g.pendingExtras, id)
+			}
+			if g.visible && extra.Notification != nil && extra.Notification.Status == "pending" {
+				wakeAfter = gramPollPendingNotification
+			}
 			d.publishGramLocked(g)
 		}
 		g.mu.Unlock()
+		if wakeAfter > 0 {
+			wake := g.wake
+			time.AfterFunc(wakeAfter, func() {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			})
+		}
 		return res.Message.ID, nil
 	}
 	err = c.Send(ctx, text, staged, post)

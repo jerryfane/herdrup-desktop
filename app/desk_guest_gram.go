@@ -103,7 +103,9 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 	}
 	if l.guest == nil {
 		listing, err := ec.GramList(ctx, params)
-		return gramstore.FromList(listing.List, listing.Unchanged), err
+		ans := gramstore.FromList(listing.List, listing.Unchanged)
+		ans.Extras = listing.Extras
+		return ans, err
 	}
 	limit := uint64(gramPageSize)
 	if params.Limit != nil {
