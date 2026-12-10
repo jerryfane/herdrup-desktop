@@ -8,6 +8,32 @@ import { agentName } from "./gramText";
 
 // MARK: - Feed
 
+export type GramReplyPreviewModel = {
+  id: string;
+  from: string;
+  textExcerpt: string;
+  hasFile: boolean;
+};
+
+export type GramNotificationModel = {
+  status: string;
+  target?: string;
+  via?: string;
+  detail?: string;
+  updatedUnixMs: number;
+};
+
+export type ReplyTargetMessage = {
+  id: string;
+  from: string;
+  name: string;
+  fromAgent: boolean;
+  textExcerpt: string;
+  hasFile: boolean;
+  fileName?: string;
+  replyTarget?: string;
+};
+
 /** What the feed reads of a message (GramMessage in mygo.ts has all of it). */
 export type FeedMessage = {
   id: string;
@@ -18,6 +44,10 @@ export type FeedMessage = {
   /** The feed the message came from: in the guest's one Gram, its shared agent (guestGramView);
    *  two sources are two senders even with the same name (#697). Absent: the owner's one feed. */
   source?: string;
+  replyTo?: string;
+  replyPreview?: GramReplyPreviewModel;
+  notification?: GramNotificationModel;
+  replyTarget?: string;
 };
 
 /** One feed row and what draws above it (herdrup `GramFeedEntry`). */
@@ -650,13 +680,167 @@ export function showsTail(s: { endsGroup: boolean; hasText: boolean; hasCard: bo
   return s.endsGroup && s.hasText && !s.hasCard && !s.hasImage;
 }
 
-/** The message's context menu, in herdrup's order. Saved copies have no Save or Delete. */
-export function menuItems(s: { hasFile: boolean; hasText: boolean; saved: boolean; savedCopy: boolean }): string[] {
+/** The message's context menu, in herdrup's order. Saved copies have no Reply, Save or Delete. */
+export function menuItems(s: {
+  hasFile: boolean;
+  hasText: boolean;
+  saved: boolean;
+  savedCopy: boolean;
+  canReply?: boolean;
+  pending?: boolean;
+}): string[] {
   const items: string[] = [];
+  if (s.canReply && !s.savedCopy && !s.pending) items.push("Reply");
   if (s.hasFile) items.push("Save to Files");
   if (s.hasText) items.push("Copy");
   if (!s.savedCopy) items.push(s.saved ? "Unsave" : "Save", "Delete");
   return items;
+}
+
+const REPLY_EXCERPT_LIMIT = 120;
+
+/** Collapses text to a single-line truncated snippet for reply banners and quote previews. */
+export function replySnippet(text: string, attachmentPreview?: string, hasFile?: boolean): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed !== "") {
+    const chars = [...collapsed];
+    return chars.length > REPLY_EXCERPT_LIMIT ? chars.slice(0, REPLY_EXCERPT_LIMIT - 1).join("") + "…" : collapsed;
+  }
+  const att = attachmentPreview?.trim() ?? "";
+  if (att !== "") return att;
+  return hasFile ? "Attachment" : "";
+}
+
+/** Builds composer reply state from a feed message. */
+export function replyTargetFromMessage(m: {
+  id: string;
+  from: string;
+  name: string;
+  fromAgent: boolean;
+  text: string;
+  attachmentPreview?: string;
+  file?: { name: string };
+  expiredFile?: { name: string };
+  replyTarget?: string;
+}): ReplyTargetMessage {
+  const hasFile = !!m.file || !!m.expiredFile;
+  const fileName = m.file?.name ?? m.expiredFile?.name;
+  return {
+    id: m.id,
+    from: m.from,
+    name: m.fromAgent ? m.name : "You",
+    fromAgent: m.fromAgent,
+    textExcerpt: replySnippet(m.text, m.attachmentPreview ?? fileName, hasFile),
+    hasFile,
+    ...(fileName ? { fileName } : {}),
+    ...(m.replyTarget ? { replyTarget: m.replyTarget } : {}),
+  };
+}
+
+export type ReplyBannerMeta = {
+  heading: string;
+  targetBadge: string | null;
+  offlineHint: string | null;
+  snippet: string;
+};
+
+/** Display metadata for the composer reply banner above the input. */
+export function replyBannerMeta(target: ReplyTargetMessage): ReplyBannerMeta {
+  const fromLabel = target.fromAgent ? (target.from || target.name) : "You";
+  const targetBadge = target.fromAgent && target.replyTarget && target.replyTarget !== target.from ? target.replyTarget : null;
+  const offlineHint = target.fromAgent && !target.replyTarget ? "offline / won't notify" : null;
+  const snippet = target.textExcerpt || target.fileName || (target.hasFile ? "Attachment" : "");
+  return { heading: `Replying to ${fromLabel}`, targetBadge, offlineHint, snippet };
+}
+
+export type ResolvedReplyPreview = {
+  id: string;
+  from: string;
+  textExcerpt: string;
+  hasFile: boolean;
+};
+
+/** Resolves a message's quoted reply preview from wire `replyPreview` or a matching message in `feed`. */
+export function resolveReplyPreview(
+  m: { replyTo?: string; replyPreview?: GramReplyPreviewModel },
+  feed: readonly {
+    id: string;
+    from: string;
+    name: string;
+    fromAgent: boolean;
+    text: string;
+    attachmentPreview?: string;
+    file?: { name: string };
+    expiredFile?: { name: string };
+  }[],
+): ResolvedReplyPreview | null {
+  if (m.replyPreview) {
+    const from = m.replyPreview.from === "owner" ? "You" : m.replyPreview.from;
+    return {
+      id: m.replyPreview.id,
+      from,
+      textExcerpt: replySnippet(m.replyPreview.textExcerpt, undefined, m.replyPreview.hasFile),
+      hasFile: m.replyPreview.hasFile,
+    };
+  }
+  if (!m.replyTo) return null;
+  const ref = feed.find((x) => x.id === m.replyTo);
+  if (ref) {
+    const hasFile = !!ref.file || !!ref.expiredFile;
+    return {
+      id: ref.id,
+      from: ref.fromAgent ? (ref.from || ref.name) : "You",
+      textExcerpt: replySnippet(ref.text, ref.attachmentPreview ?? ref.file?.name ?? ref.expiredFile?.name, hasFile),
+      hasFile,
+    };
+  }
+  return { id: m.replyTo, from: "", textExcerpt: "Original message", hasFile: false };
+}
+
+export type NotificationStatusDisplay = {
+  text: string;
+  verb?: string;
+  rest?: string;
+  tone: "pending" | "delivered" | "warning" | "muted" | "grabbed";
+  fromNotification: boolean;
+};
+
+/** Human-readable delivery / notification status line for owner-sent messages. */
+export function formatNotificationStatus(
+  notification: GramNotificationModel | undefined,
+  fallbackVerb?: string,
+  fallbackRest?: string,
+  grabbedBy?: string,
+): NotificationStatusDisplay | null {
+  if (notification) {
+    const target = notification.target?.trim() ?? "";
+    switch (notification.status) {
+      case "pending":
+        return { text: target ? `Notifying ${target}…` : "Notifying…", tone: "pending", fromNotification: true };
+      case "delivered_inbox":
+        return { text: target ? `Notified ${target} via inbox` : "Notified via inbox", tone: "delivered", fromNotification: true };
+      case "delivered_prompt":
+        return { text: target ? `Notified ${target} in terminal` : "Notified in terminal", tone: "delivered", fromNotification: true };
+      case "agent_blocked":
+        return { text: target ? `Saved · ${target} blocked on dialog` : "Saved · agent blocked on dialog", tone: "warning", fromNotification: true };
+      case "agent_offline":
+        return { text: target ? `Saved · ${target} offline` : "Saved · agent offline", tone: "muted", fromNotification: true };
+      case "no_target":
+        return { text: "Saved · not from a live agent", tone: "muted", fromNotification: true };
+      case "failed":
+        return { text: "Saved · notification failed", tone: "warning", fromNotification: true };
+      default:
+        return { text: "Saved", tone: "muted", fromNotification: true };
+    }
+  }
+  if (!fallbackVerb) return null;
+  return {
+    text: fallbackRest ? `${fallbackVerb} ${fallbackRest}` : fallbackVerb,
+    verb: fallbackVerb,
+    rest: fallbackRest,
+    tone: grabbedBy ? "grabbed" : "muted",
+    fromNotification: false,
+  };
 }
 
 // MARK: - Avatars and the sidebar

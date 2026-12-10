@@ -93,7 +93,7 @@ func TestGramLoadsPostsMarksAndDeletes(t *testing.T) {
 	}
 
 	// A post shows at once, before any list has it.
-	if err := d.GramPost(ctx, "  ship it  ", []string{"vetrina"}, nil); err != nil {
+	if err := d.GramPost(ctx, "  ship it  ", []string{"vetrina"}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	s = d.GramState()
@@ -144,10 +144,10 @@ func TestGramAttachmentUploadsPostsAndOpensFromTheCache(t *testing.T) {
 	if err := os.Truncate(big, 100<<20+1); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(ctx, "", nil, []string{big}); err == nil || d.GramState().Status != "Skipped: too large or unreadable: big.bin." {
+	if err := d.GramPost(ctx, "", nil, []string{big}, ""); err == nil || d.GramState().Status != "Skipped: too large or unreadable: big.bin." {
 		t.Fatalf("over-limit file: %v, status %q", err, d.GramState().Status)
 	}
-	if err := d.GramPost(ctx, "the notes", nil, []string{path}); err != nil {
+	if err := d.GramPost(ctx, "the notes", nil, []string{path}, ""); err != nil {
 		t.Fatal(err)
 	}
 	msgs := g.Messages()
@@ -575,7 +575,7 @@ func TestGramOffersEveryAgentHerdrDeliversTo(t *testing.T) {
 	// An agent that never wrote is reached by its routing name. Gram's own
 	// polls run alongside, so the post is looked for among the calls.
 	for _, to := range []string{"docs", "studio/docs"} {
-		if err := d.GramPost(ctx, "hello", []string{to}, nil); err != nil {
+		if err := d.GramPost(ctx, "hello", []string{to}, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		var p herdrapi.GramPostParams
@@ -709,7 +709,7 @@ func TestGramOpenShowsThePostedBytesNotTheFilesLaterContents(t *testing.T) {
 	if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(ctx, "", nil, []string{path}); err != nil {
+	if err := d.GramPost(ctx, "", nil, []string{path}, ""); err != nil {
 		t.Fatal(err)
 	}
 	msgs := g.Messages()
@@ -840,4 +840,147 @@ func TestGramHeadSeqIncrementsOnHeadLoadsOnly(t *testing.T) {
 	if s := d.GramState(); s.HeadSeq != afterUnchanged+1 {
 		t.Fatalf("after failed head load: headSeq=%d, want %d", s.HeadSeq, afterUnchanged+1)
 	}
+}
+
+func gramReplyDesk(t *testing.T, g *fakeherdr.Gram, gramReply bool) *Desk {
+	t.Helper()
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if res, err, ok := g.Handle(method, params); ok {
+				return res, err
+			}
+			if method == "ping" {
+				res, err := inner(method, params)
+				if pong, ok := res.(map[string]any); ok && gramReply {
+					pong["capabilities"].(map[string]bool)["gram_reply"] = true
+				}
+				return res, err
+			}
+			return inner(method, params)
+		}
+		s.Duplex = g.Duplex
+	})
+	d.cacheDir = t.TempDir()
+	t.Cleanup(d.Disconnect)
+	if err := d.GramRefresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestGramReplyCapabilityGatingAndWireFields(t *testing.T) {
+	ctx := context.Background()
+
+	// Newer daemon advertising capabilities.gram_reply sends reply_to and surfaces
+	// replyPreview, replyTarget, and notification on GramSnapshot.
+	g := fakeherdr.NewGram("store-reply")
+	g.Add(agentMsg("a1", "ready to deploy?", true), nil)
+	g.SetExtras("a1", herdrapi.GramMessageExtras{ReplyTarget: "vetrina"})
+	g.OnPostExtra = func(m herdrapi.GramMessageInfo, replyTo *string) herdrapi.GramMessageExtras {
+		ex := herdrapi.GramMessageExtras{
+			Notification: &herdrapi.GramNotification{Status: "pending", Target: "vetrina", UpdatedUnixMs: 2001},
+		}
+		if replyTo != nil && *replyTo != "" {
+			ex.ReplyTo = *replyTo
+			ex.ReplyPreview = &herdrapi.GramReplyPreview{ID: *replyTo, From: "vetrina", TextExcerpt: "ready to deploy?", HasFile: false}
+		}
+		return ex
+	}
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+	if s := d.GramState(); len(s.Messages) != 1 || s.Messages[0].ReplyTarget != "vetrina" {
+		t.Fatalf("expected replyTarget vetrina, got %+v", s.Messages)
+	}
+	if err := d.GramPost(ctx, "go ahead", nil, nil, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := g.Calls()
+	var postObj map[string]any
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Method == "gram.post" {
+			_ = json.Unmarshal(calls[i].Params, &postObj)
+			break
+		}
+	}
+	if postObj["reply_to"] != "a1" {
+		t.Fatalf("expected reply_to=a1 on wire, got %+v", postObj)
+	}
+	s := d.GramState()
+	if len(s.Messages) != 2 || s.Messages[0].ReplyTo != "a1" || s.Messages[0].ReplyPreview == nil ||
+		s.Messages[0].ReplyPreview.From != "vetrina" || s.Messages[0].Notification == nil ||
+		s.Messages[0].Notification.Status != "pending" {
+		t.Fatalf("unexpected pending reply row: %+v", s.Messages[0])
+	}
+
+	// Older daemon without capabilities.gram_reply reports GramReplySupported=false
+	// and never sends reply_to on the wire.
+	legacy := fakeherdr.NewGram("store-legacy")
+	legacy.Add(agentMsg("a1", "hello", true), nil)
+	dOld := gramReplyDesk(t, legacy, false)
+	if dOld.GramState().GramReplySupported {
+		t.Fatal("legacy daemon should report GramReplySupported=false")
+	}
+	if err := dOld.GramPost(ctx, "hi", nil, nil, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	var oldPost map[string]any
+	for _, c := range legacy.Calls() {
+		if c.Method == "gram.post" {
+			_ = json.Unmarshal(c.Params, &oldPost)
+		}
+	}
+	if _, hasReply := oldPost["reply_to"]; hasReply {
+		t.Fatalf("legacy daemon must not receive reply_to, got %+v", oldPost)
+	}
+}
+
+func TestGramPendingNotificationPollsQuicklyToCompletion(t *testing.T) {
+	origVisible, origPending := gramPollVisible, gramPollPendingNotification
+	gramPollVisible = 10 * time.Second
+	gramPollPendingNotification = 25 * time.Millisecond
+	t.Cleanup(func() {
+		gramPollVisible = origVisible
+		gramPollPendingNotification = origPending
+	})
+
+	g := fakeherdr.NewGram("store-pending")
+	g.Add(agentMsg("a1", "ping?", false), nil)
+	g.OnPostExtra = func(m herdrapi.GramMessageInfo, replyTo *string) herdrapi.GramMessageExtras {
+		return herdrapi.GramMessageExtras{
+			ReplyTo:      *replyTo,
+			Notification: &herdrapi.GramNotification{Status: "pending", Target: "vetrina", UpdatedUnixMs: 1000},
+		}
+	}
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+	d.GramSetVisible(true)
+	t.Cleanup(func() { d.GramSetVisible(false) })
+
+	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	postedID := d.GramState().Messages[0].ID
+	// Flip daemon notification state from pending -> delivered_inbox asynchronously.
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		g.SetExtras(postedID, herdrapi.GramMessageExtras{
+			ReplyTo: "a1",
+			Notification: &herdrapi.GramNotification{
+				Status:        "delivered_inbox",
+				Target:        "vetrina",
+				Via:           "inbox",
+				UpdatedUnixMs: 2000,
+			},
+		})
+	}()
+
+	waitFor(t, "notification delivered_inbox", func() bool {
+		for _, m := range d.GramState().Messages {
+			if m.ID == postedID && m.Notification != nil && m.Notification.Status == "delivered_inbox" {
+				return true
+			}
+		}
+		return false
+	})
 }

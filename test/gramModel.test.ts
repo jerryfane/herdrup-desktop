@@ -670,3 +670,96 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     }
   });
 });
+
+describe("gram reply & notification model", () => {
+  test("menuItems gates Reply on canReply, non-savedCopy, and non-pending", () => {
+    expect(m.menuItems({ hasFile: false, hasText: true, saved: false, savedCopy: false, canReply: true, pending: false })).toEqual([
+      "Reply", "Copy", "Save", "Delete",
+    ]);
+    expect(m.menuItems({ hasFile: false, hasText: true, saved: false, savedCopy: false, canReply: false, pending: false })).toEqual([
+      "Copy", "Save", "Delete",
+    ]);
+    expect(m.menuItems({ hasFile: false, hasText: true, saved: false, savedCopy: false, canReply: true, pending: true })).toEqual([
+      "Copy", "Save", "Delete",
+    ]);
+    expect(m.menuItems({ hasFile: true, hasText: true, saved: true, savedCopy: true, canReply: true, pending: false })).toEqual([
+      "Save to Files", "Copy",
+    ]);
+  });
+
+  test("replyTargetFromMessage & replyBannerMeta handle live target, differing target badge, offline hint, and truncation", () => {
+    const sameTarget = m.replyTargetFromMessage({
+      id: "m1", from: "vetrina", name: "vetrina", fromAgent: true, text: "line 1\n  line 2", replyTarget: "vetrina",
+    });
+    expect(m.replyBannerMeta(sameTarget)).toEqual({
+      heading: "Replying to vetrina", targetBadge: null, offlineHint: null, snippet: "line 1 line 2",
+    });
+
+    const diffTarget = m.replyTargetFromMessage({
+      id: "m2", from: "studio/docs", name: "docs", fromAgent: true, text: "check build", replyTarget: "mac-studio/docs",
+    });
+    expect(m.replyBannerMeta(diffTarget)).toEqual({
+      heading: "Replying to studio/docs", targetBadge: "mac-studio/docs", offlineHint: null, snippet: "check build",
+    });
+
+    const offlineAgent = m.replyTargetFromMessage({
+      id: "m3", from: "cron-script", name: "cron-script", fromAgent: true, text: "", file: { name: "report.pdf" },
+    });
+    expect(m.replyBannerMeta(offlineAgent)).toEqual({
+      heading: "Replying to cron-script", targetBadge: null, offlineHint: "offline / won't notify", snippet: "report.pdf",
+    });
+
+    const ownMessage = m.replyTargetFromMessage({
+      id: "m4", from: "owner", name: "owner", fromAgent: false, text: "a".repeat(200),
+    });
+    const ownMeta = m.replyBannerMeta(ownMessage);
+    expect(ownMeta.heading).toBe("Replying to You");
+    expect(ownMeta.targetBadge).toBeNull();
+    expect(ownMeta.offlineHint).toBeNull();
+    expect(ownMeta.snippet.length).toBe(120);
+    expect(ownMeta.snippet.endsWith("…")).toBe(true);
+  });
+
+  test("resolveReplyPreview uses wire replyPreview, falls back to feed lookup, or Original message", () => {
+    const feed = [
+      { id: "m1", from: "vetrina", name: "vetrina", fromAgent: true, text: "deploy?", attachmentPreview: undefined },
+      { id: "m2", from: "owner", name: "owner", fromAgent: false, text: "yes", attachmentPreview: undefined },
+    ];
+    expect(m.resolveReplyPreview({ replyPreview: { id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false } }, [])).toEqual({
+      id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
+    });
+    expect(m.resolveReplyPreview({ replyPreview: { id: "m2", from: "owner", textExcerpt: "yes", hasFile: false } }, [])).toEqual({
+      id: "m2", from: "You", textExcerpt: "yes", hasFile: false,
+    });
+    expect(m.resolveReplyPreview({ replyTo: "m1" }, feed)).toEqual({
+      id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
+    });
+    expect(m.resolveReplyPreview({ replyTo: "m-old" }, feed)).toEqual({
+      id: "m-old", from: "", textExcerpt: "Original message", hasFile: false,
+    });
+    expect(m.resolveReplyPreview({}, feed)).toBeNull();
+  });
+
+  test("formatNotificationStatus formats all 7 notification states and falls back when absent", () => {
+    const cases: [string, string | undefined, string, string][] = [
+      ["pending", "vetrina", "Notifying vetrina…", "pending"],
+      ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered"],
+      ["delivered_prompt", "vetrina", "Notified vetrina in terminal", "delivered"],
+      ["agent_blocked", "vetrina", "Saved · vetrina blocked on dialog", "warning"],
+      ["agent_offline", "vetrina", "Saved · vetrina offline", "muted"],
+      ["no_target", undefined, "Saved · not from a live agent", "muted"],
+      ["failed", "vetrina", "Saved · notification failed", "warning"],
+    ];
+    for (const [status, target, wantText, wantTone] of cases) {
+      const got = m.formatNotificationStatus({ status, target, updatedUnixMs: 1000 }, "Delivered", "to vetrina");
+      expect(got).toEqual({ text: wantText, tone: wantTone, fromNotification: true });
+    }
+    expect(m.formatNotificationStatus(undefined, "Delivered", "to vetrina")).toEqual({
+      text: "Delivered to vetrina", verb: "Delivered", rest: "to vetrina", tone: "muted", fromNotification: false,
+    });
+    expect(m.formatNotificationStatus(undefined, "Grabbed", "by vetrina", "vetrina")).toEqual({
+      text: "Grabbed by vetrina", verb: "Grabbed", rest: "by vetrina", tone: "grabbed", fromNotification: false,
+    });
+    expect(m.formatNotificationStatus(undefined)).toBeNull();
+  });
+});

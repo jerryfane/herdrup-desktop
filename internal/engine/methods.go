@@ -21,11 +21,12 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	var extra struct {
 		Capabilities struct {
 			TranscriptAgy bool `json:"transcript_agy"`
+			GramReply     bool `json:"gram_reply"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
 	c.mu.Lock()
-	c.probed, c.pong, c.transcriptAgy = true, pong, extra.Capabilities.TranscriptAgy
+	c.probed, c.pong, c.transcriptAgy, c.gramReply = true, pong, extra.Capabilities.TranscriptAgy, extra.Capabilities.GramReply
 	c.mu.Unlock()
 	return pong, nil
 }
@@ -278,22 +279,34 @@ func (c *Client) GramPost(ctx context.Context, p herdrapi.GramPostParams) (herdr
 	return call[herdrapi.ResponseResultGramSent](ctx, c, "gram.post", p)
 }
 
+// GramPostReply is gram.post carrying additive herdr#808 fields (reply_to,
+// notify) and returning decoded herdr#808 message extras from the reply.
+func (c *Client) GramPostReply(ctx context.Context, p herdrapi.GramPostReplyParams) (herdrapi.ResponseResultGramSent, herdrapi.GramMessageExtras, error) {
+	res, raw, err := callRaw[herdrapi.ResponseResultGramSent](ctx, c, "gram.post", p)
+	if err != nil {
+		return res, herdrapi.GramMessageExtras{}, err
+	}
+	return res, herdrapi.DecodeGramSentExtras(raw), nil
+}
+
 // GramListing is gram.list's answer: List, or Unchanged when
-// IfUnchangedDigest still matched.
+// IfUnchangedDigest still matched. Extras carries additive herdr#808 fields
+// (reply_to, reply_preview, notification, reply_target) keyed by message ID.
 type GramListing struct {
 	List      *herdrapi.ResponseResultGramList          `json:"list,omitempty"`
 	Unchanged *herdrapi.ResponseResultGramListUnchanged `json:"unchanged,omitempty"`
+	Extras    map[string]herdrapi.GramMessageExtras     `json:"extras,omitempty"`
 }
 
 // GramList is gram.list.
 func (c *Client) GramList(ctx context.Context, p herdrapi.GramListParams) (GramListing, error) {
-	v, err := c.do(ctx, "gram.list", p)
+	v, raw, err := c.doRaw(ctx, "gram.list", p)
 	if err != nil {
 		return GramListing{}, err
 	}
 	switch r := v.(type) {
 	case herdrapi.ResponseResultGramList:
-		return GramListing{List: &r}, nil
+		return GramListing{List: &r, Extras: herdrapi.DecodeGramListExtras(raw)}, nil
 	case herdrapi.ResponseResultGramListUnchanged:
 		return GramListing{Unchanged: &r}, nil
 	}

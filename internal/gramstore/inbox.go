@@ -29,6 +29,9 @@ type Answer struct {
 	// UnreadCount is the unread count over the whole store; nil when the
 	// daemon sent none (the window is then the whole list).
 	UnreadCount *int
+	// Extras holds additive herdr#808 fields (reply_to, reply_preview,
+	// notification, reply_target) keyed by message ID.
+	Extras map[string]herdrapi.GramMessageExtras
 }
 
 // FromList is the Answer of a gram.list result: r.List or r.Unchanged.
@@ -70,6 +73,7 @@ func IsUnread(m herdrapi.GramMessageInfo) bool {
 // each rule). The zero value is an inbox nothing has loaded into.
 type Inbox struct {
 	messages  []herdrapi.GramMessageInfo
+	extras    map[string]herdrapi.GramMessageExtras
 	digest    string
 	storeID   string
 	hasLoaded bool
@@ -93,6 +97,15 @@ type Inbox struct {
 
 // Messages is the held list, newest first. It must not be modified.
 func (b *Inbox) Messages() []herdrapi.GramMessageInfo { return b.messages }
+
+// Extra returns the herdr#808 extras for message id, if any.
+func (b *Inbox) Extra(id string) (herdrapi.GramMessageExtras, bool) {
+	if b.extras == nil {
+		return herdrapi.GramMessageExtras{}, false
+	}
+	e, ok := b.extras[id]
+	return e, ok
+}
 
 // HasLoaded reports whether a full list has ever landed; an empty inbox
 // that loaded counts.
@@ -188,8 +201,13 @@ func (b *Inbox) Apply(a Answer, asked int) bool {
 		heldRead = true
 	}
 	maps.DeleteFunc(b.localReads, func(_ string, stamp int) bool { return stamp <= asked })
-	changed := !sameMessages(fresh, b.messages)
+	changed := !sameMessages(fresh, b.messages) || !sameExtras(fresh, a.Extras, b.extras)
 	b.messages = fresh
+	if len(a.Extras) > 0 {
+		b.extras = maps.Clone(a.Extras)
+	} else {
+		b.extras = nil
+	}
 	if heldRead {
 		b.digest = ""
 	} else {
@@ -221,6 +239,20 @@ func sameMessages(a, b []herdrapi.GramMessageInfo) bool {
 	}
 	for i := range a {
 		if !reflect.DeepEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameExtras(msgs []herdrapi.GramMessageInfo, a, b map[string]herdrapi.GramMessageExtras) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	for _, m := range msgs {
+		ea := a[m.ID]
+		eb := b[m.ID]
+		if !reflect.DeepEqual(ea, eb) {
 			return false
 		}
 	}
@@ -278,6 +310,12 @@ func (b *Inbox) AppendPage(a Answer, generation, asked int) bool {
 		if !known[m.ID] {
 			b.messages = append(b.messages, m)
 			known[m.ID] = true
+			if ex, ok := a.Extras[m.ID]; ok {
+				if b.extras == nil {
+					b.extras = map[string]herdrapi.GramMessageExtras{}
+				}
+				b.extras[m.ID] = ex
+			}
 		}
 	}
 	b.hasMore = a.HasMore
@@ -305,6 +343,7 @@ func (b *Inbox) Remove(id string) {
 		*b.serverUnread = max(0, *b.serverUnread-1)
 	}
 	b.messages = append(b.messages[:i:i], b.messages[i+1:]...)
+	delete(b.extras, id)
 	b.digest = ""
 }
 

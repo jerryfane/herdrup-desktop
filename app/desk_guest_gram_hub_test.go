@@ -166,7 +166,7 @@ func TestGuestGramRoutesReadsAndPostsByGrant(t *testing.T) {
 	if err := d.GuestGramSetRecipient(legal.Grant.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(context.Background(), "for legal", nil, nil); err != nil {
+	if err := d.GramPost(context.Background(), "for legal", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	posted := func(g *fakeherdr.GuestGrant) bool {
@@ -523,7 +523,7 @@ func TestGuestGramPostedFileIsKeptUnderItsGrantKey(t *testing.T) {
 	if _, err := d.GramAttachFiles([]string{file}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.GramPost(context.Background(), "", nil, []string{file}); err != nil {
+	if err := d.GramPost(context.Background(), "", nil, []string{file}, ""); err != nil {
 		t.Fatal(err)
 	}
 	var id string

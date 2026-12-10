@@ -95,6 +95,7 @@ type Client struct {
 	probed        bool // a ping has answered; pong is its result
 	pong          herdrapi.ResponseResultPong
 	transcriptAgy bool // capabilities.transcript_agy, until the herdr schema pin carries it
+	gramReply     bool // capabilities.gram_reply, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -253,6 +254,14 @@ func (c *Client) CachedTranscriptAgy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.transcriptAgy
+}
+
+// CachedGramReply reports whether the last successful Ping advertised
+// capabilities.gram_reply (not yet in the pinned herdr schema).
+func (c *Client) CachedGramReply() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.gramReply
 }
 
 // gate refuses m when its capability is known to be missing.
