@@ -5,21 +5,16 @@
 // Desk.PromptLog (Go routes a saved machine by its alias), page by page until the entries hold
 // what herdr counts or the owner's Show older is met; the whole list is read again on
 // prompt_log.changed, every 30 s while connected, and when the popover opens.
-import "./promptLog.css";
-import clockIcon from "../third_party/phosphor/web/clock.svg?url";
 import { Desk, events, type AgentTarget, type BoardUpdate, type ConnState, type PeerSummary, type Row, type SavedMachineStatus } from "./mygo";
-import { showAnchoredDialog } from "./anchoredDialog";
 import { avatarFace } from "./avatars";
 import { errorText } from "./errors";
 import { initialTile, placeInitials } from "./faces";
-import { appleSymbols } from "./platform";
+import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame } from "./promptHistorySurface";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
-import { symbol, symbolNow } from "./symbol";
-import { tooltip } from "./tooltip";
+import { symbolNow } from "./symbol";
 import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, twinnedReading, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { OpenedPrompt } from "./chatJumpMine";
-import { placeFloating, tokenPx } from "./menu";
 
 const POLL_MS = 30_000;
 
@@ -197,14 +192,10 @@ export function promptLogChatChanged() {
 /** The clock for the sidebar's bar or the agent toolbar: an icon button (buttons.css), hidden
  *  until the connected herdr answers; its badge follows every read. */
 export async function promptLogButton(): Promise<HTMLElement> {
-  const b = el("button", "icon-button prompt-log-button");
-  b.setAttribute("type", "button");
-  tooltip(b, "Prompt history");
-  b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-expanded", "false");
-  b.addEventListener("click", (event) => openDialog(b, event.detail === 0));
-  if (appleSymbols()) b.append(await symbol("clock", 15, "medium"));
-  else { const mask = el("span", "prompt-log-glyph"); mask.style.setProperty("--prompt-log-icon", `url("${clockIcon}")`); b.append(mask); }
-  b.append(el("span", "prompt-log-badge"));
+  const b = await createPromptHistoryClockButton({
+    onOpen: (anchor, keyboard) => openDialog(anchor, keyboard),
+    withBadge: true,
+  });
   clocks.add(b); paintClock(b);
   return b;
 }
@@ -230,21 +221,13 @@ function paint() {
 function openDialog(anchor: HTMLElement, keyboard = false) {
   dialog?.close();
   if (!scope || !supported) return;
-  const popover = !matchMedia("(max-width: 700px)").matches;
-  const d = el("dialog", popover ? "prompt-log prompt-log-popover" : "subagent-sheet prompt-log prompt-log-sheet");
-  dialog = d;
-  d.setAttribute("aria-label", "Prompt history");
-  // The sheet's showModal focuses the dialog, not its first button: a ring on Mark all read at
-  // every open. A pointer-opened popover focuses the dialog container too (no phantom focus ring
-  // on row 1), while keyboard open focuses its first control (anchoredDialog.ts).
-  d.autofocus = !popover;
-  paintDialog();
-  showAnchoredDialog(d, anchor, popover, () => { if (dialog === d) dialog = null; }, { focusFirst: keyboard });
-  if (popover) {
-    const a = anchor.getBoundingClientRect(), gap = tokenPx("--space-stack-medium", 8);
-    d.style.maxHeight = `${Math.max(200, innerHeight - a.bottom - 3 * gap)}px`;
-    placeFloating(d, a, "bottom", "end", gap);
-  }
+  const d = openPromptHistoryDialog({
+    anchor,
+    keyboard,
+    onBeforeShow: elDialog => { dialog = elDialog; },
+    paint: () => paintDialog(),
+    onClose: () => { if (dialog === d) dialog = null; },
+  });
   void placeInitials(d);
   void refresh();
 }
@@ -261,16 +244,8 @@ function showOlder() {
 function paintDialog() {
   const d = dialog;
   if (!d) return;
-  const focused = (document.activeElement as HTMLElement | null)?.dataset.promptLogFocus;
   const shown = view.board;
-  const header = el("header");
-  header.append(el("strong", "", "Waiting on agents"));
-  const actions = el("span", "prompt-log-header-actions");
-  if (shown.newReplies.length) actions.append(focusable(button("Mark all read", "prompt-log-mark-all", () => void markRead("all")), "mark-all"));
-  if (d.classList.contains("prompt-log-sheet")) actions.append(button("Done", "prompt-log-done", () => d.close()));
-  header.append(actions);
-  const body = d.querySelector<HTMLElement>(".prompt-log-body") ?? el("div", "prompt-log-body");
-  const scroll = body.scrollTop;
+  const headerActions = shown.newReplies.length ? [focusable(button("Mark all read", "prompt-log-mark-all", () => void markRead("all")), "mark-all")] : [];
   const agents = boardAgents();
   const now = Date.now(), nodes: HTMLElement[] = [];
   for (const [title, items] of [["Needs you", shown.needsYou], ["Working", shown.working], ["New replies", shown.newReplies]] as const) {
@@ -293,10 +268,13 @@ function paintDialog() {
   if (view.older) nodes.push(focusable(button("Show older", "prompt-log-older", showOlder), "older"));
   for (const failure of failures) nodes.push(el("p", "prompt-log-note", `${failure.label}: ${failure.error || "could not be read"}`));
   if (markFailure) nodes.push(el("p", "prompt-log-note", markFailure));
-  body.replaceChildren(...nodes);
-  d.replaceChildren(header, body);
-  body.scrollTop = scroll;
-  if (focused) d.querySelector<HTMLElement>(`[data-prompt-log-focus="${CSS.escape(focused)}"]`)?.focus();
+  renderPromptHistoryFrame(d, {
+    title: "Waiting on agents",
+    headerActions,
+    nodes,
+    focusDatasetKey: "promptLogFocus",
+    focusAttrName: "prompt-log-focus",
+  });
   if (d.isConnected) void placeInitials(d);
 }
 

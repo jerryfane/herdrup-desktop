@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { agentPromptAge, agentPromptSubtitle, buildAgentPromptHistory } from "../src/agentPromptHistoryModel";
-import { nextPreviousMine } from "../src/chatJumpMine";
+import { hasPreviousMine, nextPreviousMine } from "../src/chatJumpMine";
 import type { Entry } from "../src/interactionModel";
 
 const now = 1_700_000_000_000;
@@ -36,15 +36,28 @@ test("buildAgentPromptHistory extracts user prompts newest-first with reply exce
  expect(agentPromptSubtitle(items[3]!)).toBe("Done with first.");
 });
 
-test("nextPreviousMine jumps straight to unrendered loaded prompts and steps past clamped headers without sticking", () => {
+test("nextPreviousMine and hasPreviousMine jump straight to unrendered prompts, step past clamped headers, and measure minimally", () => {
  // Unrendered loaded prompt above drawn window -> returned directly in one step.
- expect(nextPreviousMine(["u1", "u2", "u3"], [{ id: "u3", top: 500 }], 400)).toEqual({ id: "u2", drawn: false });
+ expect(nextPreviousMine(["u1", "u2", "u3"], id => (id === "u3" ? 500 : null), 400)).toBe("u2");
  // No drawn prompts at all -> jumps directly to newest loaded prompt.
- expect(nextPreviousMine(["u1", "u2"], [], 500)).toEqual({ id: "u2", drawn: false });
- // Clamped under floating header (viewTop = 56): excludeId steps strictly earlier and never jumps backward to u2.
- const clamped = [{ id: "u1", top: 10 }, { id: "u2", top: 40 }, { id: "u3", top: 900 }];
- expect(nextPreviousMine(["u1", "u2", "u3"], clamped, 56, "u2")).toEqual({ id: "u1", drawn: true });
- expect(nextPreviousMine(["u1", "u2", "u3"], clamped, 56, "u1")).toBeNull();
+ expect(nextPreviousMine(["u1", "u2"], () => null, 500)).toBe("u2");
+ // Clamped under floating header (viewTop = 56): excludeId steps strictly earlier and never sticks on u2.
+ const clamped: Record<string, number> = { u1: 10, u2: 40, u3: 900 };
+ const topOf = (id: string) => (id in clamped ? clamped[id]! : null);
+ expect(nextPreviousMine(["u1", "u2", "u3"], topOf, 56, "u2")).toBe("u1");
+ expect(nextPreviousMine(["u1", "u2", "u3"], topOf, 56, "u1")).toBeNull();
  // Older loaded prompt u0 above clamped u1 -> returned immediately.
- expect(nextPreviousMine(["u0", "u1", "u2", "u3"], clamped, 56, "u1")).toEqual({ id: "u0", drawn: false });
+ expect(nextPreviousMine(["u0", "u1", "u2", "u3"], topOf, 56, "u1")).toBe("u0");
+
+ // hasPreviousMine measures at most 1 row regardless of transcript length.
+ const many = Array.from({ length: 100 }, (_, i) => `u${i}`);
+ let reads = 0;
+ expect(hasPreviousMine(many, id => { reads++; return id === "u0" ? 50 : 1000; }, 500)).toBe(true);
+ expect(reads).toBe(1);
+ reads = 0;
+ expect(hasPreviousMine(many, () => { reads++; return null; }, 500)).toBe(true);
+ expect(reads).toBe(1);
+ reads = 0;
+ expect(hasPreviousMine(many, () => { reads++; return 100; }, 500, "u0")).toBe(false);
+ expect(reads).toBe(0);
 });

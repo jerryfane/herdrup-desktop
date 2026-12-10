@@ -27,41 +27,48 @@ function strictOwnerOrigin(prompt: Pick<LoggedPrompt, "via">, hostMarksOwner: bo
   return hostMarksOwner && prompt.via === "chat";
 }
 
-/** The owner's prompt closest above the view's top edge: the last of `rows` (in transcript
- *  order, each with its top in scroll coordinates) that starts above `viewTop`. A prompt the
- *  previous tap left at the top of the view, or below it, is not above it. */
-export function previousMine(rows: { id: string; top: number }[], viewTop: number): string | null {
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.top < viewTop - 1) return rows[i]!.id;
+/** Picks the owner's previous prompt above the current view across ALL loaded owner prompts
+ *  (drawn or unrendered above the drawn window), returning its entry id or null when no earlier
+ *  loaded owner prompt exists.
+ *  - `allMineIds`: loaded owner prompt ids in transcript order (oldest first).
+ *  - `topOf(id)`: returns the drawn row's top in scroll coordinates, or `null` when the row is not
+ *    currently drawn (sits above the drawn window). Only the candidate row(s) needed to find the
+ *    answer are measured.
+ *  - When `excludeId` is set (the prompt just jumped to, before any manual reader scroll), only
+ *    prompts strictly earlier than `excludeId` are considered so floating-header clamping at
+ *    `scrollTop === 0` or subpixel drift never traps repeated taps on the same prompt. */
+export function nextPreviousMine(
+  allMineIds: readonly string[],
+  topOf: (id: string) => number | null,
+  viewTop: number,
+  excludeId?: string | null,
+): string | null {
+  if (!allMineIds.length) return null;
+  const excludeIdx = excludeId ? allMineIds.indexOf(excludeId) : -1;
+  const lastIdx = excludeIdx >= 0 ? excludeIdx - 1 : allMineIds.length - 1;
+  if (lastIdx < 0) return null;
+  for (let i = lastIdx; i >= 0; i--) {
+    const id = allMineIds[i]!;
+    const top = topOf(id);
+    if (top === null || top < viewTop - 1) return id;
+  }
   return null;
 }
 
-/** Picks the owner's previous prompt above the current view across ALL loaded rows (drawn or
- *  unrendered above the drawn window):
- *  - First checks drawn owner prompts (`drawnMine`, transcript order) strictly above `viewTop`.
- *    When `excludeId` is set (the prompt just jumped to, before any manual reader scroll), only
- *    prompts strictly earlier than `excludeId` are considered so floating-header clamping at
- *    `scrollTop === 0` or subpixel drift never traps repeated taps on the same prompt.
- *  - If none is strictly above `viewTop` among drawn rows, jumps directly to the closest earlier
- *    loaded owner prompt in `allMineIds` (above the drawn window) in ONE step, avoiding slow
- *    chunk-by-chunk window reveals.
- *  - Returns null only when no earlier loaded owner prompt exists. */
-export function nextPreviousMine(
+/** Whether any loaded owner prompt lies before the current view (for Up-arrow visibility on
+ *  scroll). Because transcript rows stack top-to-bottom and the drawn window is a contiguous
+ *  suffix, checks at most the single earliest eligible prompt (0–1 layout reads). */
+export function hasPreviousMine(
   allMineIds: readonly string[],
-  drawnMine: readonly { id: string; top: number }[],
+  topOf: (id: string) => number | null,
   viewTop: number,
   excludeId?: string | null,
-): { id: string; drawn: boolean } | null {
-  const drawnExcludeIdx = excludeId ? drawnMine.findIndex(row => row.id === excludeId) : -1;
-  const startIdx = drawnExcludeIdx >= 0 ? drawnExcludeIdx - 1 : drawnMine.length - 1;
-  for (let i = startIdx; i >= 0; i--) {
-    const row = drawnMine[i]!;
-    if (row.top < viewTop - 1) return { id: row.id, drawn: true };
-  }
-  if (!allMineIds.length) return null;
-  const boundaryId = drawnExcludeIdx >= 0 ? excludeId! : drawnMine[0]?.id;
-  const boundary = boundaryId ? allMineIds.indexOf(boundaryId) : allMineIds.length;
-  if (boundary <= 0) return null;
-  return { id: allMineIds[boundary - 1]!, drawn: false };
+): boolean {
+  if (!allMineIds.length) return false;
+  const excludeIdx = excludeId ? allMineIds.indexOf(excludeId) : -1;
+  if (excludeIdx === 0) return false;
+  const firstTop = topOf(allMineIds[0]!);
+  return firstTop === null || firstTop < viewTop - 1;
 }
 
 /** How far a transcript prompt's stamp may lie before its log entry's creation when herdr logged

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(20_000);
+import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as Interaction from "../src/interaction";
@@ -21,6 +22,7 @@ mock.module("../src/chatMarkdown", () => ({
 const doc = new FakeDocument();
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
+const stored = new Map<string, string>();
 let answers: Record<string, (...args: unknown[]) => unknown> = {};
 let pageMod: typeof Interaction;
 let promptLogMod: typeof PromptLog;
@@ -93,7 +95,11 @@ beforeAll(async () => {
   innerWidth: 1200,
   innerHeight: 800,
   devicePixelRatio: 1,
-  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  localStorage: {
+   getItem: (k: string) => stored.get(k) ?? null,
+   setItem: (k: string, v: string) => { stored.set(k, String(v)); },
+   removeItem: (k: string) => { stored.delete(k); },
+  },
   getComputedStyle: () => ({
    getPropertyValue: (name: string) => {
     if (name === "--motion-glide-duration") return glideDurationCSS;
@@ -138,6 +144,7 @@ afterAll(() => {
 beforeEach(() => {
  pageMod.closeInteraction();
  forgetChats();
+ stored.clear();
  promptLogMod.updatePromptLog({ phase: "idle" } as never, null);
  for (const dialog of doc.body.all().filter(n => n.tagName === "dialog")) dialog.close();
  for (const child of [...doc.body.children]) {
@@ -503,6 +510,395 @@ test("up-arrow prompt jump does not get stuck when clamped at scrollTop 0 under 
   expect(scroll.scrollTop).toBe(0);
   expect(u1.classList.contains("found")).toBe(true);
   expect(u2.classList.contains("found")).toBe(false);
+ } finally {
+  layout.restore();
+ }
+});
+
+test("P1-1: opening the latest answered prompt preserves live tail-follow while older prompts turn it off and show down arrow", async () => {
+ const win = G.window as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+ const realSet = win.setTimeout, realClear = win.clearTimeout;
+ const pollTimers: { id: number; run: () => void; cleared: boolean }[] = [];
+ let nextTimerId = 1;
+ win.setTimeout = ((cb: () => void, ms?: number) => {
+  if ((ms ?? 0) >= 1_000) {
+   const t = { id: nextTimerId++, run: cb, cleared: false };
+   pollTimers.push(t);
+   return t.id as unknown as ReturnType<typeof setTimeout>;
+  }
+  return realSet(cb, ms);
+ }) as typeof setTimeout;
+ win.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+  const found = pollTimers.find(t => t.id === (id as unknown as number));
+  if (found) found.cleared = true;
+  else realClear(id);
+ }) as typeof clearTimeout;
+
+ const now = Date.now();
+ const entries: Record<string, unknown>[] = [];
+ for (let i = 1; i <= 10; i++) {
+  entries.push({ kind: "user", id: `u${i}`, ts_ms: now - (30 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+  entries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (29 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+ }
+ let pollCount = 0;
+ try {
+  const { detail, scroll } = await mountAgentChat("alpha", (_token, after) => {
+   pollCount++;
+   if (after) {
+    return JSON.stringify({
+     after: `a${pollCount}`,
+     session_id: "s-tail",
+     entries: [
+      { kind: "reply", id: `r-live-${pollCount}a`, ts_ms: now + pollCount * 1_000, text: "New live output A", final: false },
+      { kind: "reply", id: `r-live-${pollCount}b`, ts_ms: now + pollCount * 1_000 + 500, text: "New live output B", final: true },
+     ],
+    });
+   }
+   return JSON.stringify({ after: "a1", session_id: "s-tail", entries });
+  });
+
+  const layout = installLinearLayout(scroll, 100);
+  try {
+   layout.syncHeight();
+   const initialBottom = scroll.scrollHeight - scroll.clientHeight;
+   scroll.scrollTop = initialBottom;
+   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+   const downArrow = detail.all().find(n => n.classList.contains("chat-jump-latest"))!;
+
+   // Pick the latest answered prompt (u10): its scroll target clamps at the bottom!
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const dialog1 = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   dialog1.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u10")!.click();
+   await settle();
+
+   expect(scroll.querySelector('[data-id="u10"]')?.classList.contains("found")).toBe(true);
+   expect(scroll.scrollTop).toBe(initialBottom);
+   expect(downArrow.hidden).toBe(true);
+
+   // Live output arrives: tail-follow MUST still be active and scroll to the new bottom!
+   const prevHeight = scroll.scrollHeight;
+   pollTimers.filter(t => !t.cleared).at(-1)!.run();
+   await settle();
+   layout.syncHeight();
+   expect(scroll.scrollHeight).toBeGreaterThan(prevHeight);
+   expect(scroll.scrollTop).toBeGreaterThan(initialBottom);
+
+   // Now pick an older prompt (u1): must turn off follow and immediately show the down arrow.
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const dialog2 = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   dialog2.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u1")!.click();
+   await settle();
+   expect(downArrow.hidden).toBe(false);
+  } finally {
+   layout.restore();
+  }
+ } finally {
+  pageMod.closeInteraction();
+  win.setTimeout = realSet;
+  win.clearTimeout = realClear;
+ }
+});
+
+test("P1-2: explicit history selection updates lastJumpedMineId so Up lands on u15 instead of skipping to u7", async () => {
+ const now = Date.now();
+ const entries: Record<string, unknown>[] = [];
+ for (let i = 1; i <= 20; i++) {
+  entries.push({ kind: "user", id: `u${i}`, ts_ms: now - (50 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+  entries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (49 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+ }
+ const { detail, scroll } = await mountAgentChat("alpha", () => JSON.stringify({
+  after: "a1",
+  session_id: "s-seq",
+  entries,
+ }));
+
+ const layout = installLinearLayout(scroll, 100);
+ try {
+  layout.syncHeight();
+  scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
+  const pick = async (id: string) => {
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const d = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   d.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === id)!.click();
+   await settle();
+  };
+
+  // Exact trigger sequence: pick(u10) -> Up (u9) -> Up (u8) -> pick(u16) -> Up (must land on u15!)
+  await pick("u10");
+  expect(scroll.querySelector('[data-id="u10"]')?.classList.contains("found")).toBe(true);
+
+  upArrow.click();
+  await settle();
+  expect(scroll.querySelector('[data-id="u9"]')?.classList.contains("found")).toBe(true);
+
+  upArrow.click();
+  await settle();
+  expect(scroll.querySelector('[data-id="u8"]')?.classList.contains("found")).toBe(true);
+
+  await pick("u16");
+  expect(scroll.querySelector('[data-id="u16"]')?.classList.contains("found")).toBe(true);
+
+  scroll.querySelector('[data-id="u15"]')?.classList.remove("found");
+  scroll.querySelector('[data-id="u7"]')?.classList.remove("found");
+  upArrow.click();
+  await settle();
+
+  const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+  const u15 = scroll.querySelector('[data-id="u15"]')!;
+  expect(u15.classList.contains("found")).toBe(true);
+  expect(scroll.querySelector('[data-id="u7"]')?.classList.contains("found")).toBe(false);
+  expect(scroll.scrollTop).toBe(Math.max(0, transcript.children.indexOf(u15) * 100 - 12));
+ } finally {
+  layout.restore();
+ }
+});
+
+test("P1-3: a pending Up search does not override a later history selection or Jump to latest", async () => {
+ const now = Date.now();
+ const makeRange = (from: number, to: number) => {
+  const list: Record<string, unknown>[] = [];
+  for (let i = from; i <= to; i++) {
+   list.push({ kind: "user", id: `u${i}`, ts_ms: now - (100 - i * 2) * 1_000, text: `Prompt ${i}`, author: "owner" });
+   list.push({ kind: "reply", id: `r${i}`, ts_ms: now - (99 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+  }
+  return list;
+ };
+
+ const deferred: Record<string, { resolve: (v: string) => void }> = {};
+ const { detail, scroll } = await mountAgentChat("alpha", (_token, _after, before) => {
+  if (before === "b1") {
+   return new Promise<string>(resolve => { deferred.b1 = { resolve }; });
+  }
+  if (before === "b2") {
+   return new Promise<string>(resolve => { deferred.b2 = { resolve }; });
+  }
+  // 25 turns (50 entries > RENDER_WINDOW) so initial checkTop does not auto-fetch b1 before Up is clicked.
+  return JSON.stringify({ after: "a1", before: "b1", session_id: "s-race", entries: makeRange(20, 44) });
+ });
+
+ const layout = installLinearLayout(scroll, 100);
+ try {
+  glideDurationCSS = "0ms";
+  layout.syncHeight();
+  scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
+  const downArrow = detail.all().find(n => n.classList.contains("chat-jump-latest"))!;
+  const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+  const pick = async (id: string) => {
+   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+   await settle();
+   const d = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+   d.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === id)!.click();
+   await settle();
+  };
+
+  // Subcase A: Jump to oldest loaded prompt (u20), press Up (starts slow b1 RPC), then pick u40 before b1 resolves.
+  expect(deferred.b1).toBeUndefined();
+  await pick("u20");
+  expect(deferred.b1).toBeUndefined();
+  upArrow.click();
+  await settle();
+  expect(deferred.b1).toBeDefined();
+
+  await pick("u40");
+  const u40 = scroll.querySelector('[data-id="u40"]')!;
+  const u40Top = Math.max(0, transcript.children.indexOf(u40) * 100 - 12);
+  expect(scroll.scrollTop).toBe(u40Top);
+
+  // Resolve b1 with u18..u19 and another cursor b2. Must NOT override u40!
+  deferred.b1!.resolve(JSON.stringify({ after: "a1", before: "b2", session_id: "s-race", entries: makeRange(18, 19) }));
+  await settle();
+  expect(scroll.scrollTop).toBe(u40Top);
+  expect(scroll.querySelector('[data-id="u19"]')?.classList.contains("found") ?? false).toBe(false);
+
+  // Merged older entries MUST still appear in prompt history.
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+  const afterMergeDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  expect(afterMergeDialog.all().some(n => n.dataset.promptId === "u18")).toBe(true);
+  afterMergeDialog.close();
+
+  // Subcase B: Jump to u18, press Up (starts slow b2 RPC), then click Jump to latest before b2 resolves.
+  expect(deferred.b2).toBeUndefined();
+  await pick("u18");
+  upArrow.click();
+  await settle();
+  expect(deferred.b2).toBeDefined();
+
+  downArrow.click();
+  await settle();
+  layout.syncHeight();
+  const tailPos = scroll.scrollTop;
+  expect(tailPos).toBeGreaterThanOrEqual(scroll.scrollHeight - scroll.clientHeight - 8);
+
+  // Resolve b2 with u16..u17. Must NOT override Jump to latest!
+  deferred.b2!.resolve(JSON.stringify({ after: "a1", session_id: "s-race", entries: makeRange(16, 17) }));
+  await settle();
+  expect(scroll.scrollTop).toBe(tailPos);
+  expect(scroll.querySelector('[data-id="u17"]')?.classList.contains("found") ?? false).toBe(false);
+ } finally {
+  layout.restore();
+ }
+});
+
+test("P1-4: Terminal-first cold open fetches initial transcript with loading/retry states instead of false empty, and picking lands in Chat", async () => {
+ const now = Date.now();
+ stored.set("chat.ompOpensIn", "terminal");
+ const entries: Record<string, unknown>[] = [];
+ for (let i = 1; i <= 60; i++) {
+  entries.push({ kind: "user", id: `u${i}`, ts_ms: now - (130 - i * 2) * 1_000, text: `Terminal-first prompt ${i}`, author: "owner" });
+  entries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (129 - i * 2) * 1_000, text: `Reply ${i}`, final: true });
+ }
+
+ let transcriptCalls = 0;
+ let pendingTranscript: { resolve: (v: string) => void; reject: (e: Error) => void } | null = null;
+ const realOpen = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+
+ try {
+  const { detail, scroll } = await mountAgentChat("alpha", (_token, after) => {
+   transcriptCalls++;
+   if (after) {
+    return JSON.stringify({ after: "a2", session_id: "s-term", entries: [] });
+   }
+   return new Promise<string>((resolve, reject) => { pendingTranscript = { resolve, reject }; });
+  }, {
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.ResizeTerminal": () => undefined,
+   "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),
+  });
+
+  const body = detail.all().find(n => n.dataset.mode !== undefined)!;
+  expect(body.dataset.mode).toBe("terminal");
+  // Cold open in Terminal mode has NOT read Chat transcript yet.
+  expect(transcriptCalls).toBe(0);
+
+  // Clicking Prompt history clock while cold MUST trigger initial transcript fetch and show Loading, NOT empty!
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  expect(chatClock.hidden).toBe(false);
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+
+  expect(transcriptCalls).toBe(1);
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  expect(dialog.text()).toContain("Loading prompts…");
+  expect(dialog.text()).not.toContain("No prompts in this conversation");
+
+  // If initial load fails, popover shows Retry instead of false empty.
+  pendingTranscript!.reject(new Error("timed out"));
+  pendingTranscript = null;
+  await settle();
+  expect(dialog.text()).toContain("Retry");
+  expect(dialog.text()).not.toContain("No prompts in this conversation");
+
+  // Clicking Retry starts a new fetch and shows Loading again.
+  const retryBtn = dialog.all().find(n => n.tagName === "button" && n.text().includes("Retry"))!;
+  retryBtn.click();
+  await settle();
+  expect(transcriptCalls).toBe(2);
+  expect(dialog.text()).toContain("Loading prompts…");
+
+  // Resolve initial page: popover populates with all 60 prompts!
+  pendingTranscript!.resolve(JSON.stringify({ after: "a1", session_id: "s-term", entries }));
+  pendingTranscript = null;
+  await settle();
+  expect(dialog.text()).toContain("Terminal-first prompt 5");
+  expect(dialog.text()).toContain("Terminal-first prompt 60");
+
+  // Selecting an older prompt (u5) switches to Chat and lands cleanly on u5!
+  const layout = installLinearLayout(scroll, 100);
+  try {
+   dialog.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u5")!.click();
+   await settle();
+   expect(body.dataset.mode).toBe("chat");
+   const u5 = scroll.querySelector('[data-id="u5"]')!;
+   expect(u5).not.toBeNull();
+   expect(u5.classList.contains("found")).toBe(true);
+   const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
+   expect(scroll.scrollTop).toBe(Math.max(0, transcript.children.indexOf(u5) * 100 - 12));
+  } finally {
+   layout.restore();
+  }
+ } finally {
+  Terminal.prototype.open = realOpen;
+ }
+});
+
+test("P2: popover surfaces older-page load failure with a working Retry button", async () => {
+ const now = Date.now();
+ let failOlder = true;
+ const newerEntries: Record<string, unknown>[] = [];
+ // 25 turns (50 entries > RENDER_WINDOW) so initial checkTop does not auto-fetch b1 before opening the popover.
+ for (let i = 2; i <= 26; i++) {
+  newerEntries.push({ kind: "user", id: `u${i}`, ts_ms: now - (60 - i * 2) * 1_000, text: `Newer prompt ${i}`, author: "owner" });
+  newerEntries.push({ kind: "reply", id: `r${i}`, ts_ms: now - (59 - i * 2) * 1_000, text: `Newer reply ${i}`, final: true });
+ }
+ const { detail, scroll } = await mountAgentChat("alpha", (_token, _after, before) => {
+  if (before === "b1") {
+   if (failOlder) return Promise.reject(new Error("request timed out"));
+   return JSON.stringify({
+    after: "a1",
+    session_id: "s-p2",
+    entries: [
+     { kind: "user", id: "u1", ts_ms: now - 120_000, text: "Older recovered prompt", author: "owner" },
+     { kind: "reply", id: "r1", ts_ms: now - 110_000, text: "Older reply", final: true },
+    ],
+   });
+  }
+  return JSON.stringify({
+   after: "a1",
+   before: "b1",
+   session_id: "s-p2",
+   entries: newerEntries,
+  });
+ });
+
+ const layout = installLinearLayout(scroll, 100);
+ try {
+  layout.syncHeight();
+  scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+  (scroll as unknown as { onscroll?: () => void }).onscroll?.();
+
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(loadBtn.text()).toBe("Load earlier prompts");
+
+  // First attempt fails -> MUST surface error + Retry inside the open popover (not snap back to Load earlier prompts).
+  loadBtn.click();
+  await settle();
+  const retryBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn.text()).toContain("Couldn't load earlier prompts");
+  expect(retryBtn.text()).toContain("Retry");
+
+  // Second attempt succeeds -> Retry loads the older page and shows the recovered prompt.
+  failOlder = false;
+  retryBtn.click();
+  await settle();
+  expect(dialog.text()).toContain("Older recovered prompt");
+  expect(dialog.all().find(n => n.classList.contains("prompt-log-older"))).toBeUndefined();
+  dialog.close();
  } finally {
   layout.restore();
  }

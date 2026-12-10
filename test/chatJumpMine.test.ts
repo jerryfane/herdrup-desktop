@@ -1,5 +1,5 @@
 import { expect, test, vi } from "bun:test";
-import { drawnTurns, isMine, outlineTarget, previousMine, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type OpenedPrompt, type PromptChat } from "../src/chatJumpMine";
+import { drawnTurns, hasPreviousMine, isMine, nextPreviousMine, outlineTarget, PROMPT_STAMP_SLOP_MS, PromptSeeker, promptSpot, replyPreview, type LoggedPrompt, type OlderPage, type OpenedPrompt, type PromptChat } from "../src/chatJumpMine";
 import { groupTranscript, type Entry } from "../src/interactionModel";
 
 const user = (extra: Record<string, unknown> = {}) => ({ kind: "user", id: "u", ts_ms: 1, text: "hi", ...extra });
@@ -23,14 +23,19 @@ test("where the host marks the owner's turns only a turn marked mine is the owne
 });
 
 test("each tap goes to the next prompt above the view and stops at the first", () => {
-  const rows = [{ id: "a", top: 100 }, { id: "b", top: 900 }, { id: "c", top: 1800 }];
-  expect(previousMine(rows, 2000)).toBe("c");
+  const tops: Record<string, number> = { a: 100, b: 900, c: 1800 };
+  const ids = ["a", "b", "c"];
+  const topOf = (id: string) => (id in tops ? tops[id]! : null);
+  expect(nextPreviousMine(ids, topOf, 2000)).toBe("c");
   // The tap left c at the top of the view (12 px margin): the next tap goes to b.
-  expect(previousMine(rows, 1788)).toBe("b");
-  expect(previousMine(rows, 1800)).toBe("b");
-  expect(previousMine(rows, 888)).toBe("a");
-  expect(previousMine(rows, 100)).toBeNull();
-  expect(previousMine([], 5000)).toBeNull();
+  expect(nextPreviousMine(ids, topOf, 1788)).toBe("b");
+  expect(nextPreviousMine(ids, topOf, 1800)).toBe("b");
+  expect(nextPreviousMine(ids, topOf, 888)).toBe("a");
+  expect(nextPreviousMine(ids, topOf, 100)).toBeNull();
+  expect(nextPreviousMine([], topOf, 5000)).toBeNull();
+  expect(hasPreviousMine(ids, topOf, 2000)).toBe(true);
+  expect(hasPreviousMine(ids, topOf, 100)).toBe(false);
+  expect(hasPreviousMine([], topOf, 5000)).toBe(false);
 });
 
 // Prompt history's Open: the transcript user entry a logged prompt is.

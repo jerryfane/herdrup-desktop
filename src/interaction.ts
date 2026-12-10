@@ -49,11 +49,9 @@ import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
-import clockIcon from "../third_party/phosphor/web/clock.svg?url";
-import { drawnTurns, isMine, nextPreviousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
+import { drawnTurns, hasPreviousMine, isMine, nextPreviousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
 import { agentPromptAge, agentPromptSubtitle, buildAgentPromptHistory } from "./agentPromptHistoryModel";
-import { showAnchoredDialog } from "./anchoredDialog";
-import { placeFloating, tokenPx } from "./menu";
+import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame } from "./promptHistorySurface";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -698,18 +696,25 @@ class Detail {
  chatResize: ResizeObserver | null = null;
  private promptLayoutWidth = 0;
  private promptLayoutDirty = true;
- chatJump = jumpToLatestButton("chat-jump-latest", "Jump to latest message", () => this.glideChatToLatest());
+ chatJump = jumpToLatestButton("chat-jump-latest", "Jump to latest message", () => { this.promptSeek.cancel(); this.glideChatToLatest(); });
  // The up arrow stacked above it (turn-origin contract): the owner's previous prompt, loading
  // older pages until one is found; busy while it loads.
  chatJumpMine = jumpToLatestButton("chat-jump-previous-mine", "Jump to my previous message", () => { void this.jumpToPreviousMine(); }, "arrow.up", arrowUpIcon);
- private mineBusy = false;
+ private chatNavSeq = 0;
+ private readerScrollSeq = 0;
+ private mineBusyNav: number | null = null;
  private lastJumpedMineId: string | null = null;
  private jumpingToRow = false;
  private jumpSettling = false;
  private jumpSettleSeq = 0;
+ private cachedMineEntries: readonly Entry[] | null = null;
+ private cachedMineOwnerMarked = false;
+ private cachedMineIds: string[] = [];
+ private cachedMineIdSet: ReadonlySet<string> = new Set();
+ private drawnRowsById = new Map<string, HTMLElement>();
+ private chatTranscriptLoaded = false;
  private agentPromptHistoryButton: HTMLButtonElement | null = null;
  private agentPromptHistoryDialog: HTMLDialogElement | null = null;
- private agentPromptHistoryLoading = false;
  // requestAnimationFrame id while a tail glide runs (glideChatToLatest); 0 otherwise.
  chatGlide = 0;
  // The terminal's jump button (HerdrApp.swift:5856-5858 owner, GuestPaneView.swift:470-472 guest).
@@ -1482,34 +1487,24 @@ class Detail {
  async open() {
   this.attach.setAttribute("aria-label", "Attach file");
   const showPromptHistory = !this.plainTerminal;
-  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, clockEl] = await Promise.all([
+  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, promptHistoryBtn] = await Promise.all([
    symbol("paperclip", 18, "regular"),
    symbol("chevron.left", 16, "semibold"),
    symbol("arrow.clockwise", 15, "medium"),
    symbol("magnifyingglass", 15, "semibold"),
    symbol("chevron.up", 12, "semibold"),
    symbol("chevron.down", 12, "semibold"),
-   showPromptHistory && appleSymbols() ? symbol("clock", 15, "medium") : Promise.resolve(null),
+   showPromptHistory
+    ? createPromptHistoryClockButton({
+     className: "agent-prompt-history-button",
+     hidden: true,
+     ariaLabel: "Prompt history",
+     onOpen: (anchor, keyboard) => this.openAgentPromptHistory(anchor, keyboard),
+    })
+    : Promise.resolve(null),
   ]);
   if (this.disposed) return;
-  let promptHistoryBtn: HTMLButtonElement | null = null;
-  if (showPromptHistory) {
-   promptHistoryBtn = el("button", "icon-button prompt-log-button agent-prompt-history-button");
-   promptHistoryBtn.type = "button";
-   promptHistoryBtn.hidden = true;
-   tooltip(promptHistoryBtn, "Prompt history");
-   promptHistoryBtn.setAttribute("aria-label", "Prompt history");
-   promptHistoryBtn.setAttribute("aria-haspopup", "dialog");
-   promptHistoryBtn.setAttribute("aria-expanded", "false");
-   promptHistoryBtn.addEventListener("click", (event) => this.openAgentPromptHistory(promptHistoryBtn!, event.detail === 0));
-   if (clockEl) promptHistoryBtn.append(clockEl);
-   else {
-    const mask = el("span", "prompt-log-glyph");
-    mask.style.setProperty("--prompt-log-icon", `url("${clockIcon}")`);
-    promptHistoryBtn.append(mask);
-   }
-   this.agentPromptHistoryButton = promptHistoryBtn;
-  }
+  this.agentPromptHistoryButton = promptHistoryBtn;
   this.attach.append(attachIcon);
   const bar = this.toolbar = el("header", "interaction-toolbar");
   // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
@@ -1764,7 +1759,12 @@ class Detail {
  toggleFind(open = !this.findOpen) {
   if (open && this.topicOpen) return;
   // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2).
-  if (open !== this.findOpen) { this.findGeneration++; if (open) this.promptSeek.cancel(); }
+  if (open !== this.findOpen) {
+   this.findGeneration++;
+   this.lastJumpedMineId = null;
+   this.beginChatNav();
+   if (open) this.promptSeek.cancel();
+  }
   this.findOpen = open;
   this.findBar.hidden = !open; this.titleBlock.hidden = open;
   if (this.toolbar) this.toolbar.dataset.findOpen = String(open);
@@ -1838,43 +1838,35 @@ class Detail {
   }
  }
  /** Opens this agent's own prompt history popover/sheet (newest-first user prompts in this
-  *  conversation), separate from the Agents list's cross-agent prompt history. */
+  *  conversation), separate from the Agents list's cross-agent prompt history. On a cold open
+  *  (e.g. Terminal-first with no cached transcript), kicks off the initial transcript fetch so
+  *  the popover shows a loading state instead of a false empty conversation. */
  private openAgentPromptHistory(anchor: HTMLElement, keyboard = false) {
   this.agentPromptHistoryDialog?.close();
   if (this.disposed || !this.chatAvailable || !opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
-  const popover = !matchMedia("(max-width: 700px)").matches;
-  const d = el("dialog", popover ? "prompt-log prompt-log-popover agent-prompt-history" : "subagent-sheet prompt-log prompt-log-sheet agent-prompt-history");
-  d.dataset.scope = "agent";
-  d.setAttribute("aria-label", "Prompt history");
-  d.autofocus = !popover;
-  this.agentPromptHistoryDialog = d;
-  this.paintAgentPromptHistory();
-  showAnchoredDialog(d, anchor, popover, () => {
-   if (this.agentPromptHistoryDialog === d) this.agentPromptHistoryDialog = null;
-  }, { focusFirst: keyboard });
-  if (popover) {
-   const a = anchor.getBoundingClientRect(), gap = tokenPx("--space-stack-medium", 8);
-   d.style.maxHeight = `${Math.max(200, innerHeight - a.bottom - 3 * gap)}px`;
-   placeFloating(d, a, "bottom", "end", gap);
+  if (!this.chatTranscriptLoaded && this.chatReading === null) {
+   this.chatFailed = false;
+   void this.refreshChat(this.generation);
   }
+  const d = openPromptHistoryDialog({
+   anchor,
+   keyboard,
+   extraClass: "agent-prompt-history",
+   onBeforeShow: dialogEl => {
+    dialogEl.dataset.scope = "agent";
+    this.agentPromptHistoryDialog = dialogEl;
+   },
+   paint: () => this.paintAgentPromptHistory(),
+   onClose: () => {
+    if (this.agentPromptHistoryDialog === d) this.agentPromptHistoryDialog = null;
+   },
+  });
  }
  /** Repaints the open per-agent prompt history popover in place, keeping scroll and focus. */
  private paintAgentPromptHistory() {
   const d = this.agentPromptHistoryDialog;
   if (!d) return;
-  const focused = (document.activeElement as HTMLElement | null)?.dataset.promptHistoryFocus;
-  const header = el("header");
   const agentName = this.view?.name?.trim();
-  header.append(el("strong", "", agentName ? `Prompt history · ${agentName}` : "Prompt history"));
-  const actions = el("span", "prompt-log-header-actions");
-  if (d.classList.contains("prompt-log-sheet")) {
-   const done = button("Done", () => d.close());
-   done.className = "prompt-log-done";
-   actions.append(done);
-  }
-  header.append(actions);
-  const body = d.querySelector<HTMLElement>(".prompt-log-body") ?? el("div", "prompt-log-body");
-  const scroll = body.scrollTop;
   const items = buildAgentPromptHistory(this.entries);
   const now = Date.now();
   const nodes: HTMLElement[] = [];
@@ -1905,38 +1897,80 @@ class Detail {
     section.append(row);
    }
    nodes.push(section);
-  } else {
-   nodes.push(el("p", "prompt-log-empty", this.chatReading !== null && !this.chat ? "Loading…" : "No prompts in this conversation"));
-  }
-  if (this.paging) {
-   const olderBtn = button(this.agentPromptHistoryLoading ? "Loading earlier prompts…" : "Load earlier prompts", () => {
-    if (this.agentPromptHistoryLoading) return;
-    this.agentPromptHistoryLoading = true;
-    this.paintAgentPromptHistory();
-    void this.loadEarlier(this.generation).finally(() => {
-     this.agentPromptHistoryLoading = false;
+  } else if (!this.chatTranscriptLoaded) {
+   if (this.chatFailed && this.chatReading === null) {
+    const retryBtn = button("Couldn't load prompts · Retry", () => {
+     if (this.chatReading !== null) return;
+     this.chatFailed = false;
+     void this.refreshChat(this.generation);
      this.paintAgentPromptHistory();
     });
+    retryBtn.className = "prompt-log-older";
+    retryBtn.dataset.promptHistoryFocus = "retry-initial";
+    nodes.push(retryBtn);
+   } else {
+    nodes.push(el("p", "prompt-log-empty", "Loading prompts…"));
+   }
+  } else {
+   nodes.push(el("p", "prompt-log-empty", "No prompts in this conversation"));
+  }
+  if (this.paging) {
+   const loading = this.olderLoad === "loading";
+   const failed = this.olderLoad === "failed";
+   const label = loading
+    ? "Loading earlier prompts…"
+    : failed
+     ? "Couldn't load earlier prompts · Retry"
+     : "Load earlier prompts";
+   const olderBtn = button(label, () => {
+    if (this.olderLoad === "loading") return;
+    if (this.olderLoad === "failed") this.olderLoad = "idle";
+    void this.loadEarlier(this.generation);
    });
    olderBtn.className = "prompt-log-older";
-   olderBtn.disabled = this.agentPromptHistoryLoading;
+   olderBtn.disabled = loading;
+   olderBtn.dataset.state = this.olderLoad;
    olderBtn.dataset.promptHistoryFocus = "older";
    nodes.push(olderBtn);
   }
-  body.replaceChildren(...nodes);
-  d.replaceChildren(header, body);
-  body.scrollTop = scroll;
-  if (focused) d.querySelector<HTMLElement>(`[data-prompt-history-focus="${CSS.escape(focused)}"]`)?.focus();
+  renderPromptHistoryFrame(d, {
+   title: agentName ? `Prompt history · ${agentName}` : "Prompt history",
+   nodes,
+   focusDatasetKey: "promptHistoryFocus",
+   focusAttrName: "prompt-history-focus",
+  });
+ }
+ /** Advances the shared monotonic chat navigation token, superseding any in-flight Up search. */
+ private beginChatNav(): number {
+  const next = ++this.chatNavSeq;
+  if (this.mineBusyNav !== null) {
+   this.mineBusyNav = null;
+   if (!this.disposed) this.updateChatJump();
+  }
+  return next;
+ }
+ /** Marks a manual reader scroll so an in-flight Up search yields without cancelling scroll-to-top paging. */
+ private noteReaderScroll() {
+  this.readerScrollSeq++;
+  if (this.mineBusyNav !== null) {
+   this.mineBusyNav = null;
+   if (!this.disposed) this.updateChatJump();
+  }
+ }
+ private get mineBusy(): boolean {
+  return this.mineBusyNav !== null && this.mineBusyNav === this.chatNavSeq;
  }
  /** Jumps straight to a prompt clicked inside this agent's prompt history popover. */
  private async jumpToPromptFromHistory(id: string) {
   if (this.disposed || !this.chatAvailable) return;
+  const nav = this.beginChatNav();
   this.promptSeek.cancel();
   this.stopChatGlide();
   if (this.mode !== "chat") await this.chooseMode("chat");
-  if (this.disposed) return;
+  if (this.disposed || nav !== this.chatNavSeq) return;
   this.topics?.showInbox();
   if (this.findOpen) this.toggleFind(false);
+  if (nav !== this.chatNavSeq) return;
   this.jumpToPrompt(id);
  }
  chatAtBottom() { return this.chatScroll.scrollHeight - this.chatScroll.scrollTop - this.chatScroll.clientHeight <= 8; }
@@ -1945,31 +1979,36 @@ class Detail {
   const away = !!this.chat && !(this.chatGlide && this.chatFollowing) && !this.chatAtBottom();
   this.chatSurface.classList.toggle("away-from-tail", away);
   setPillVisible(this.chatJump, away && !this.findOpen);
-  const drawnMine = this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) }));
-  const hasPrev = nextPreviousMine(this.allMineIds(), drawnMine, this.chatVisibleTop(), this.lastJumpedMineId) !== null;
-  setPillVisible(this.chatJumpMine, !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine && (hasPrev || this.paging || this.mineBusy));
-  this.chatJumpMine.disabled = this.mineBusy;
-  this.chatJumpMine.classList.toggle("busy", this.mineBusy);
-  this.chatJumpMine.setAttribute("aria-busy", String(this.mineBusy));
+  const busy = this.mineBusy;
+  const canJumpMine = !!this.chat && this.mode === "chat" && !this.findOpen && this.jumpMine;
+  const showJumpMine = canJumpMine && (this.paging || busy || hasPreviousMine(this.mineIds(), id => this.drawnRowTop(id), this.chatVisibleTop(), this.lastJumpedMineId));
+  setPillVisible(this.chatJumpMine, showJumpMine);
+  this.chatJumpMine.disabled = busy;
+  this.chatJumpMine.classList.toggle("busy", busy);
+  this.chatJumpMine.setAttribute("aria-busy", String(busy));
  }
- /** Every loaded owner prompt ID in transcript order (drawn or unrendered above the window). */
- private allMineIds(): string[] {
-  const ids: string[] = [];
-  for (const entry of this.entries) {
-   if (isMine(entry, this.ownerOriginMarked)) ids.push(entry.id);
+ /** Cached loaded owner prompt IDs in transcript order, recomputed only when entries or origin marking changes. */
+ private mineIds(): readonly string[] {
+  if (this.cachedMineEntries !== this.entries || this.cachedMineOwnerMarked !== this.ownerOriginMarked) {
+   const ids: string[] = [];
+   for (const entry of this.entries) {
+    if (isMine(entry, this.ownerOriginMarked)) ids.push(entry.id);
+   }
+   this.cachedMineEntries = this.entries;
+   this.cachedMineOwnerMarked = this.ownerOriginMarked;
+   this.cachedMineIds = ids;
+   this.cachedMineIdSet = new Set(ids);
   }
-  return ids;
+  return this.cachedMineIds;
  }
- /** The owner's own prompts on screen, in transcript order (the first `limit` of them). */
- private mineNodes(limit = Infinity): HTMLElement[] {
-  const nodes: HTMLElement[] = [];
-  for (const entry of this.entries) {
-   if (nodes.length >= limit) break;
-   if (!isMine(entry, this.ownerOriginMarked)) continue;
-   const node = this.chatRow(entry.id);
-   if (node) nodes.push(node);
-  }
-  return nodes;
+ private isMineId(id: string): boolean {
+  this.mineIds();
+  return this.cachedMineIdSet.has(id);
+ }
+ /** Drawn row `id`'s top in scroll coordinates, or null if not currently drawn. */
+ private drawnRowTop(id: string): number | null {
+  const node = this.chatRow(id);
+  return node ? this.chatTop(node) : null;
  }
  /** A row's top in the chat scroller's content coordinates. */
  private chatTop(node: HTMLElement) {
@@ -1981,37 +2020,39 @@ class Detail {
  }
  /** The drawn row `id`, if it is drawn. */
  private chatRow(id: string) {
+  const cached = this.drawnRowsById.get(id);
+  if (cached && cached.parentElement === this.transcript) return cached;
   return this.transcript.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
  }
  /** The up arrow's tap: jumps immediately to the owner's previous prompt above the view. If the
   *  target prompt is already loaded above the drawn window, widens the window straight to it in
-  *  one step (never 40-row incremental reveals); otherwise fetches older server pages without
-  *  wasting intermediate redraws until a prompt is found or history ends. */
+  *  one step (never 40-row incremental reveals); otherwise fetches older server pages until a
+  *  prompt is found or history ends, discarding the jump if superseded by another navigation. */
  async jumpToPreviousMine() {
   if (this.mineBusy) return;
   const generation = this.generation, find = this.findGeneration;
-  const stale = () => this.disposed || generation !== this.generation || find !== this.findGeneration || this.findOpen || this.mode !== "chat";
-  let deferredDraw = false;
+  const nav = this.beginChatNav(), readerSeq = this.readerScrollSeq;
+  this.promptSeek.cancel();
+  const stale = () => this.disposed || generation !== this.generation || find !== this.findGeneration || nav !== this.chatNavSeq || readerSeq !== this.readerScrollSeq || this.findOpen || this.mode !== "chat";
   try {
    for (;;) {
     if (stale()) return;
-    const drawnMine = this.mineNodes().map(node => ({ id: node.dataset.id!, top: this.chatTop(node) }));
-    const next = nextPreviousMine(this.allMineIds(), drawnMine, this.chatVisibleTop(), this.lastJumpedMineId);
-    if (next !== null) {
-     deferredDraw = false;
-     this.lastJumpedMineId = next.id;
-     this.jumpToPrompt(next.id);
+    const nextId = nextPreviousMine(this.mineIds(), id => this.drawnRowTop(id), this.chatVisibleTop(), this.lastJumpedMineId);
+    if (nextId !== null) {
+     this.jumpToPrompt(nextId);
      return;
     }
     if (!this.paging) return;
-    this.mineBusy = true; this.updateChatJump();
-    const res = await this.loadEarlier(generation, { deferDraw: true });
+    this.mineBusyNav = nav;
+    this.updateChatJump();
+    const res = await this.loadEarlier(generation);
     if (res !== "loaded") return;
-    deferredDraw = true;
    }
   } finally {
-   if (deferredDraw && !stale()) this.drawChat(false);
-   this.mineBusy = false; this.updateChatJump();
+   if (this.mineBusyNav === nav) {
+    this.mineBusyNav = null;
+    if (!this.disposed) this.updateChatJump();
+   }
   }
  }
  /** Prompt history's Open: its search for the logged prompt in this page's chat. */
@@ -2030,6 +2071,7 @@ class Detail {
  revealPrompt(prompt: OpenedPrompt, pressed: number): Promise<void> {
   if (this.disposed || !this.chatAvailable) return Promise.resolve();
   let generation = this.generation;
+  const nav = this.beginChatNav();
   return this.promptSeek.seek({
    prepare: async () => {
     if (this.mode !== "chat") await this.chooseMode("chat");
@@ -2039,16 +2081,16 @@ class Detail {
    },
    entries: () => this.chat ? this.entries : null,
    hasOlder: () => !!this.oldestCursor,
-   // loadEarlier tells whether the chat starts over from its newest page ("restarting") or a
-   // Refresh's history superseded the page ("superseded").
-   loadOlder: () => this.loadEarlier(generation),
-   stale: () => this.disposed || generation !== this.generation || this.mode !== "chat" || this.findOpen,
+   // loadEarlierAndReveal tells whether the chat starts over from its newest page ("restarting") or a
+   // Refresh's history superseded the page ("superseded"), keeping the reader's row anchored as it pages.
+   loadOlder: () => this.loadEarlierAndReveal(generation, false),
+   stale: () => this.disposed || generation !== this.generation || nav !== this.chatNavSeq || this.mode !== "chat" || this.findOpen,
    hostMarksOwner: () => this.ownerOriginMarked,
    reading: () => this.chatReading !== null,
    readStarted: () => this.chatPoll,
    readLanded: () => this.chatLandedPoll,
    read: () => { void this.refreshChat(generation); },
-   showTail: () => this.glideChatToLatest(),
+   showTail: () => this.glideChatToLatest(undefined, { keepNav: true }),
    show: id => this.jumpToPrompt(id),
   }, prompt, pressed);
  }
@@ -2218,14 +2260,15 @@ class Detail {
   this.jumpChatToRow(id, () => this.pulseFoundRow(id));
  }
  /** Jumps the chat instantaneously (`behavior: "auto"` via direct scrollTop) to row `id`'s top
-  *  less the 12 px margin and floating header height, suppressing competing `followReader` /
-  *  `checkTop` / `keepChatPlace` effects while the jump settles. */
+  *  less the 12 px margin and floating header height, preserving live tail-follow when clamped at
+  *  the tail and suppressing competing `followReader` / `checkTop` / `keepChatPlace` effects
+  *  while the jump settles. */
  jumpChatToRow(id: string, onLand?: () => void) {
   const scroll = this.chatScroll;
   const node = this.chatRow(id);
   if (!node) return;
   this.stopChatGlide();
-  this.chatFollowing = false;
+  this.lastJumpedMineId = this.isMineId(id) ? id : null;
   const maxScroll = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
   const to = Math.max(0, Math.min(this.chatTop(node) - 12 - this.floatingHeaderHeight(), maxScroll));
   const settleSeq = ++this.jumpSettleSeq;
@@ -2234,12 +2277,17 @@ class Detail {
   this.topReached = to <= TOP_SLOP;
   try {
    this.scrollChat(to, node);
-   this.chatFollowing = false;
+   this.chatFollowing = this.chatAtBottom();
   } finally {
    this.jumpingToRow = false;
   }
   requestAnimationFrame(() => {
-   if (this.jumpSettleSeq === settleSeq) this.jumpSettling = false;
+   if (this.jumpSettleSeq !== settleSeq || !this.jumpSettling) return;
+   this.jumpSettling = false;
+   if (!this.disposed && this.mode === "chat" && !this.chatGlide) {
+    this.chatFollowing = this.chatAtBottom();
+    this.updateChatJump();
+   }
   });
   this.updateChatJump();
   onLand?.();
@@ -2255,9 +2303,10 @@ class Detail {
   *  screen above the tail, then glides the last screen in 0.3 s ease-out. The tail counts as
   *  reached at once, so the button and the composer fade go now and following resumes.
   *  Reduce Motion (a 0 s glide) jumps. */
- glideChatToLatest(motion?: { seconds: number; curve: (x: number) => number }) {
+ glideChatToLatest(motion?: { seconds: number; curve: (x: number) => number }, options?: { keepNav?: boolean }) {
   const scroll = this.chatScroll, seconds = motion ? motion.seconds : motionSeconds("glide"), curve = motion?.curve ?? easeOut;
   const bottom = () => scroll.scrollHeight - scroll.clientHeight;
+  if (!options?.keepNav) this.beginChatNav();
   this.stopChatGlide(); this.chatFollowing = true; this.lastJumpedMineId = null; this.jumpSettling = false;
   if (!seconds || Math.abs(bottom() - scroll.scrollTop) <= 0.5) { this.followChat(); return; }
   if (bottom() - scroll.scrollTop > 2 * scroll.clientHeight) this.scrollChat(bottom() - scroll.clientHeight);
@@ -2299,7 +2348,7 @@ class Detail {
   this.messageMenu = null;
  }
  stopSurface() {
-  closeWriter(); this.generation++; this.promptSeek.cancel();
+  closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
   this.dismissChatSheets();
   this.askRecovery.clear();
@@ -2516,7 +2565,7 @@ async switchMode(choice: PageChoice) {
   const wasMounted = this.mounted;
   const prevMode = this.mode;
   this.prediction?.reset();
-  if (mode !== "chat") this.promptSeek.cancel();
+  if (mode !== "chat") { this.promptSeek.cancel(); this.beginChatNav(); }
  this.mode = mode; this.sidebar = sidebar;
  if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
   this.placeComposer();
@@ -3019,7 +3068,7 @@ async switchMode(choice: PageChoice) {
   finally { this.picking = false; this.attach.disabled = this.sending || !!this.guestPaused; }
  }
  openChat(generation: number) {
-  this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.setPaging(undefined, false);
+  this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatTranscriptLoaded = false; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
   this.coldCiBudget.reset();
   this.chatPlace = null;
   this.chatLandedPoll = 0;
@@ -3117,6 +3166,7 @@ async switchMode(choice: PageChoice) {
    if (moved) {
     this.jumpSettling = false;
     this.lastJumpedMineId = null;
+    this.noteReaderScroll();
     this.promptSeek.readerMoved();
    }
    if (!this.jumpSettling) this.noteChatPlace();
@@ -3140,7 +3190,7 @@ async switchMode(choice: PageChoice) {
   this.chatScroll.onwheel = (e: WheelEvent) => {
    if (this.chatGlide) { this.stopChatGlide(); this.followReader(); this.updateChatJump(); }
    if (e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX ?? 0)) return;
-   if (this.chatCanScroll(e.deltaY < 0)) { this.jumpSettling = false; this.lastJumpedMineId = null; this.promptSeek.readerMoved(); }
+   if (this.chatCanScroll(e.deltaY < 0)) { this.jumpSettling = false; this.lastJumpedMineId = null; this.noteReaderScroll(); this.promptSeek.readerMoved(); }
    if (e.deltaY < 0) { this.jumpSettling = false; this.lastJumpedMineId = null; this.checkTop(true); }
   };
   this.chatScroll.addEventListener("touchstart", (e: TouchEvent) => { const t = e.touches[0]; this.chatTouch = t ? { x: t.clientX, y: t.clientY } : null; }, { passive: true });
@@ -3150,7 +3200,7 @@ async switchMode(choice: PageChoice) {
    const dy = t.clientY - from.y;
    if (Math.abs(dy) < TOUCH_SCROLL_PX || Math.abs(dy) <= Math.abs(t.clientX - from.x)) return;
    // A finger moving down moves the chat toward its top.
-   if (this.chatCanScroll(dy > 0)) this.promptSeek.readerMoved();
+   if (this.chatCanScroll(dy > 0)) { this.jumpSettling = false; this.lastJumpedMineId = null; this.noteReaderScroll(); this.promptSeek.readerMoved(); }
   }, { passive: true });
   const lift = () => { this.chatTouch = null; };
   this.chatScroll.addEventListener("touchend", lift, { passive: true }); this.chatScroll.addEventListener("touchcancel", lift, { passive: true });
@@ -3163,7 +3213,7 @@ async switchMode(choice: PageChoice) {
   const scope = this.chatMemoryScope();
   const remembered = recallChat(scope, this.target, this.chatWriteTokens[scope]);
   if (remembered) {
-   this.chat = remembered.page; this.entries = remembered.entries; this.setPaging(remembered.oldestCursor, false);
+   this.chat = remembered.page; this.entries = remembered.entries; this.chatTranscriptLoaded = true; this.setPaging(remembered.oldestCursor, false);
    if (this.mode === "chat") this.drawChat();
   }
   if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
@@ -3303,7 +3353,7 @@ async switchMode(choice: PageChoice) {
    }
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
-   this.entries = live.entries; this.chat = page; this.chatFailed = false;
+   this.entries = live.entries; this.chat = page; this.chatFailed = false; this.chatTranscriptLoaded = true;
    this.coldCiBudget.sync(this.coldCiIds());
    this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
@@ -3340,9 +3390,13 @@ async switchMode(choice: PageChoice) {
    this.connectionStatus = "";
    this.chatError = "";
    this.renderStatus();
-   this.drawChat(true, false);
-   // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
-   requestAnimationFrame(() => this.checkTop());
+   if (this.mode === "chat") {
+    this.drawChat(true, false);
+    // A chat whose rows do not fill the view never scrolls: its top is in view as it lands.
+    requestAnimationFrame(() => this.checkTop());
+   } else if (this.agentPromptHistoryDialog) {
+    this.paintAgentPromptHistory();
+   }
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat, entries: this.entries, oldestCursor: this.oldestCursor });
    this.chatLanded = true;
@@ -3354,7 +3408,7 @@ async switchMode(choice: PageChoice) {
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
     this.renderStatus();
-    if (!this.chatFailed) { this.chatFailed = true; if (this.chat) this.drawChat(false); }
+    if (!this.chatFailed) { this.chatFailed = true; if (this.chat && this.mode === "chat") this.drawChat(false); }
     this.chatLanded = false;
     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
    }
@@ -3362,6 +3416,9 @@ async switchMode(choice: PageChoice) {
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
    if (this.chatReading === poll) this.chatReading = null;
+   if (this.agentPromptHistoryDialog && !this.disposed && generation === this.generation && poll === this.chatPoll) {
+    this.paintAgentPromptHistory();
+   }
    // The chat's current read settled: what it carried is done (landed) or kept shown (failed).
    if (poll === this.chatPoll) this.readRefusal = null;
    // Only a read still the chat's current one ends Open's wait (a superseded one leaves it).
@@ -3491,7 +3548,7 @@ async switchMode(choice: PageChoice) {
   this.earlierOffered = action === "offer";
   if (this.renderEarlier()) this.showEarlierWhole();
   if (action === "reveal") this.revealEarlier();
-  else if (action === "fetch") void this.loadEarlier(this.generation);
+  else if (action === "fetch") void this.loadEarlierAndReveal(this.generation, false);
  }
  private topReached = false;
  private earlierOffered = false;
@@ -3504,58 +3561,67 @@ async switchMode(choice: PageChoice) {
   this.drawFrom = revealedFrom(rows, start);
   this.drawChat(false);
  }
- /** The next window of rows already loaded, else the page before the oldest loaded one (the up
-  *  arrow's walk); either way the row on top stays where it was. True when rows were added. */
- async showEarlier(generation: number): Promise<boolean> {
-  const rows = this.chatRows();
-  // Find draws every loaded row: only the older page adds any.
-  const start = this.findOpen ? 0 : drawnStart(rows, this.drawFrom);
-  if (start === 0) return (await this.loadEarlier(generation)) === "loaded";
-  this.revealEarlier();
-  return true;
- }
  /** The older page being read and the generation it was asked for. */
  private olderRead: { generation: number; read: Promise<OlderPage> } | null = null;
- /** Loads the page before the oldest one shown and draws a window more of it (OlderPage, told by
-  *  the branch that settles it): "loaded" when it did, "restarting" when the chat starts over
-  *  from its newest page instead (olderPageInvalid starts or joins that read, or one is owed),
-  *  "superseded" when the chat started its history over (or left) while the page was read, else
-  *  "none". The top shows "Loading earlier messages" meanwhile, and a Retry when it failed.
-  *  A page that lands after the chat started its history over (historyEpoch) belongs to history
-  *  it no longer holds, and is dropped (#241). Asked again for the same generation while that
-  *  page is read, it answers with that read: a second Open waits for the page the first asked for. */
- loadEarlier(generation: number, options?: { deferDraw?: boolean }): Promise<OlderPage> {
+ /** Loads an older page and, once merged, reveals one window above what was drawn before the
+  *  fetch (used by scroll-to-top, Earlier messages, and Chat's Retry button). Does not override
+  *  a newer navigation command that started while the fetch was in flight. */
+ private async loadEarlierAndReveal(generation: number, explicit = false): Promise<OlderPage> {
+  const epoch = this.chatEpoch, history = this.historyEpoch;
+  const nav = explicit ? this.beginChatNav() : this.chatNavSeq;
+  const before = this.chatRows();
+  const drawn = before.slice(drawnStart(before, this.drawFrom));
+  const res = await this.loadEarlier(generation);
+  if (res !== "loaded") return res;
+  if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch || history !== this.historyEpoch || this.mode !== "chat") return res;
+  if (nav !== this.chatNavSeq) return res;
+  this.chatFollowing = false;
+  this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
+  this.drawChat(false);
+  // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
+  requestAnimationFrame(() => this.checkTop());
+  return res;
+ }
+ /** Loads the page before the oldest one loaded and merges it into `this.entries` without
+  *  imposing a caller rendering or scroll policy (OlderPage): "loaded" when merged, "restarting"
+  *  when the chat starts over from its newest page instead, "superseded" when the chat started
+  *  its history over while the page was read, else "none". Concurrent callers on the same
+  *  generation share one fetch+merge promise and decide explicitly after awaiting whether to
+  *  reveal a window, jump, or update the popover. */
+ loadEarlier(generation: number): Promise<OlderPage> {
   if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
   if (!this.chat) return Promise.resolve("none");
   if (!this.paging) return Promise.resolve(this.noPage);
-  const held = { generation, read: this.readEarlier(generation, this.chat.session_id, !!options?.deferDraw) };
+  const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
   return held.read;
  }
- private async readEarlier(generation: number, session: string, deferDraw = false): Promise<OlderPage> {
+ private async readEarlier(generation: number, session: string): Promise<OlderPage> {
   const epoch = this.chatEpoch, history = this.historyEpoch;
   const current = () => !this.disposed && generation === this.generation && epoch === this.chatEpoch && history === this.historyEpoch && this.chat?.session_id === session;
-  this.olderLoad = "loading"; if (this.renderEarlier()) this.showEarlierWhole();
+  this.olderLoad = "loading";
+  if (this.renderEarlier()) this.showEarlierWhole();
+  if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
   try {
    const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
-   if (!current() || page.session_id !== session) { if (epoch === this.chatEpoch) { this.olderLoad = "idle"; this.renderEarlier(); } return current() ? this.noPage : "superseded"; }
+   if (!current() || page.session_id !== session) {
+    if (epoch === this.chatEpoch) {
+     this.olderLoad = "idle";
+     this.renderEarlier();
+     if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
+    }
+    return current() ? this.noPage : "superseded";
+   }
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
    if (!merged) return this.olderPageInvalid(generation);
-   this.chatFollowing = false;
-   const before = this.chatRows();
-   const drawn = before.slice(drawnStart(before, this.drawFrom));
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
-   if (!deferDraw) {
-    this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
-    this.drawChat(false);
-    // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
-    requestAnimationFrame(() => this.checkTop());
-   }
+   if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
+   this.updateChatJump();
    return "loaded";
   } catch (error) {
    if (epoch !== this.chatEpoch) return "superseded";
@@ -3563,7 +3629,9 @@ async switchMode(choice: PageChoice) {
    // newest page.
    if (cursorExpired(error) && current()) return this.olderPageInvalid(generation);
    const now = current();
-   this.olderLoad = now ? "failed" : "idle"; if (this.renderEarlier()) this.showEarlierWhole();
+   this.olderLoad = now ? "failed" : "idle";
+   if (this.renderEarlier()) this.showEarlierWhole();
+   if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
    return now ? this.noPage : "superseded";
   }
  }
@@ -3597,7 +3665,7 @@ async switchMode(choice: PageChoice) {
    this.newestPoll = takeOverPoll;
    return true;
   }
-  if (!owed && !this.guestPaused && this.mode === "chat") void this.refreshChat(generation);
+  if (!owed && !this.guestPaused && (this.mode === "chat" || !!this.agentPromptHistoryDialog)) void this.refreshChat(generation);
   return false;
  }
  /** An older page showed the history can't be paged on (its cursor expired, or it shows
@@ -3609,6 +3677,7 @@ async switchMode(choice: PageChoice) {
  private olderPageInvalid(generation: number): "restarting" {
   this.olderLoad = "idle";
   this.restartFromNewestPage(generation);
+  if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
   return "restarting";
  }
  /** The top of the chat as olderLoad says: nothing while idle, the loading line, or the Retry;
@@ -3625,10 +3694,10 @@ async switchMode(choice: PageChoice) {
    e.replaceChildren(el("span", "chat-earlier-spinner"), el("span", "", "Loading earlier messages"));
    e.setAttribute("role", "status");
   } else if (state === "failed") {
-   e.replaceChildren(Object.assign(button("Couldn't load earlier messages · Retry", () => { this.olderLoad = "idle"; void this.loadEarlier(this.generation); }), { className: "button-plain button-compact" }));
+   e.replaceChildren(Object.assign(button("Couldn't load earlier messages · Retry", () => { this.olderLoad = "idle"; void this.loadEarlierAndReveal(this.generation, true); }), { className: "button-plain button-compact" }));
    e.removeAttribute("role");
   } else if (state === "offer") {
-   e.replaceChildren(Object.assign(button("Earlier messages", () => { void this.loadEarlier(this.generation); }), { className: "button-plain button-compact" }));
+   e.replaceChildren(Object.assign(button("Earlier messages", () => { void this.loadEarlierAndReveal(this.generation, true); }), { className: "button-plain button-compact" }));
    e.removeAttribute("role");
   } else e.replaceChildren();
   return true;
@@ -3853,6 +3922,10 @@ async switchMode(choice: PageChoice) {
   const fromSkeleton = [...this.transcript.children].some(n => n.classList.contains("sk-region"));
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
+  this.drawnRowsById.clear();
+  for (const node of nodes) {
+   if (node.dataset.id) this.drawnRowsById.set(node.dataset.id, node);
+  }
   for (const restore of askRestores) {
    restoreAskCardFocus(restore.node, restore.captured, {
     askID: restore.askID,
