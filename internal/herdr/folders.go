@@ -201,6 +201,40 @@ type Folder struct {
 	Summary string `json:"summary"`
 	// Picture is its first four agents, for the folder's picture.
 	Picture []Row `json:"picture"`
+	// BackgroundWork is the summed running background work across the
+	// folder's non-working members; 0/omitted when none or unsupported.
+	BackgroundWork int `json:"backgroundWork,omitempty"`
+	// BackgroundWorkBreakdown sums subagents, reviews and CI checks across
+	// the folder's non-working members; nil/omitted when none or unknown.
+	BackgroundWorkBreakdown *herdrapi.AgentBackgroundWork `json:"backgroundWorkBreakdown,omitempty"`
+}
+
+// sumFolderBackgroundWork sums running background work across a folder's
+// non-working members (matching rowBackgroundMark and Section.BackgroundWorkCount).
+// Returns (0, nil) when no member has running background work; omits breakdown
+// if any contributing member lacks a matching breakdown.
+func sumFolderBackgroundWork(members []member) (int, *herdrapi.AgentBackgroundWork) {
+	total := 0
+	var breakdown herdrapi.AgentBackgroundWork
+	hasAllBreakdowns := true
+	for _, m := range members {
+		if m.row.Badge == "working" || m.row.BackgroundWork <= 0 {
+			continue
+		}
+		total += m.row.BackgroundWork
+		if m.row.BackgroundWorkBreakdown != nil && m.row.BackgroundWorkBreakdown.Total() == m.row.BackgroundWork {
+			breakdown = breakdown.Add(*m.row.BackgroundWorkBreakdown)
+		} else {
+			hasAllBreakdowns = false
+		}
+	}
+	if total == 0 {
+		return 0, nil
+	}
+	if !hasAllBreakdowns {
+		return total, nil
+	}
+	return total, &breakdown
 }
 
 // member is a row with its group, as the layout needs it.
@@ -230,6 +264,7 @@ func summarise(f herdrapi.AgentGroupFolder, members []member, open bool) Folder 
 		}
 	}
 	s.Waiting, s.Stopped = len(waiting), len(stopped)
+	s.BackgroundWork, s.BackgroundWorkBreakdown = sumFolderBackgroundWork(members)
 	if len(members) == 1 {
 		s.Count = "1 agent"
 	} else {

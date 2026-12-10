@@ -220,3 +220,138 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func boardFolderBackgroundWork(t *testing.T, b *BoardUpdate, folderID string) (int, map[string]int, bool) {
+	t.Helper()
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Board struct {
+			Sections []struct {
+				Items []struct {
+					Kind   string         `json:"kind"`
+					Folder map[string]any `json:"folder"`
+				} `json:"items"`
+			} `json:"sections"`
+		} `json:"board"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range decoded.Board.Sections {
+		for _, it := range s.Items {
+			if it.Kind == "folder" && it.Folder != nil && it.Folder["id"] == folderID {
+				v, ok := it.Folder["backgroundWork"]
+				if !ok {
+					return 0, nil, false
+				}
+				var bd map[string]int
+				if rawBd, hasBd := it.Folder["backgroundWorkBreakdown"].(map[string]any); hasBd {
+					bd = make(map[string]int, len(rawBd))
+					for k, val := range rawBd {
+						bd[k] = int(val.(float64))
+					}
+				}
+				return int(v.(float64)), bd, true
+			}
+		}
+	}
+	return 0, nil, false
+}
+
+func TestDeskFolderBackgroundWorkSumAndLiveUpdate(t *testing.T) {
+	eventsCh := make(chan string, 4)
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type":     "pong",
+					"version":  "0.9.6",
+					"protocol": 22,
+					"capabilities": map[string]bool{
+						"api_bridge_multi":      true,
+						"events_v2":             true,
+						"agent_background_work": true,
+						"agent_groups":          true,
+					},
+				}, nil
+			case "agent.groups.get":
+				return map[string]any{
+					"type":     "agent_groups",
+					"revision": 1,
+					"stars":    []string{},
+					"folders": []map[string]any{
+						{"id": "f-agy", "name": "agy", "order": 0, "members": []string{"agy-a", "agy-b"}},
+						{"id": "f-quiet", "name": "quiet", "order": 1, "members": []string{"quiet-a"}},
+					},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{
+						{
+							"pane_id": "w1:p1", "terminal_id": "t1", "name": "agy-a",
+							"agent": "agy", "agent_status": "idle",
+							"background_work": map[string]int{"subagents": 2, "reviews": 1, "ci_checks": 0},
+						},
+						{
+							"pane_id": "w1:p2", "terminal_id": "t2", "name": "agy-b",
+							"agent": "omp", "agent_status": "blocked",
+							"background_work": map[string]int{"subagents": 0, "reviews": 0, "ci_checks": 2},
+						},
+						{
+							"pane_id": "w1:p3", "terminal_id": "t3", "name": "quiet-a",
+							"agent": "omp", "agent_status": "idle",
+						},
+					},
+				}, nil
+			}
+			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+		}
+		s.Streams = map[string]fakeherdr.StreamFunc{
+			"events.subscribe": func(ctx context.Context, id string, params json.RawMessage, emit func([]byte) error) {
+				_ = emit([]byte(`{"id":` + mustJSON(id) + `,"ok":true,"result":{"type":"subscription_started","subscription_id":"sub1","seq":0}}`))
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case line := <-eventsCh:
+						if emit([]byte(line)) != nil {
+							return
+						}
+					}
+				}
+			},
+		}
+	})
+
+	waitFor(t, "folder f-agy sums to 5", func() bool {
+		b := d.Board()
+		if b == nil {
+			return false
+		}
+		total, bd, ok := boardFolderBackgroundWork(t, b, "f-agy")
+		return ok && total == 5 && bd["subagents"] == 2 && bd["reviews"] == 1 && bd["ci_checks"] == 2
+	})
+	if total, _, ok := boardFolderBackgroundWork(t, d.Board(), "f-quiet"); ok {
+		t.Fatalf("f-quiet backgroundWork = (%d, %v), want omitted", total, ok)
+	}
+
+	// Live update: agy-a drops from 3 to 1 (1 subagent) -> folder sum drops 5 -> 3.
+	eventsCh <- `{"seq":1,"event":"agent.background_work_changed","data":{"pane_id":"w1:p1","background_work":{"subagents":1,"reviews":0,"ci_checks":0}}}`
+	waitFor(t, "folder f-agy updates to 3", func() bool {
+		total, bd, ok := boardFolderBackgroundWork(t, d.Board(), "f-agy")
+		return ok && total == 3 && bd["subagents"] == 1 && bd["reviews"] == 0 && bd["ci_checks"] == 2
+	})
+
+	// Clear both members -> folder backgroundWork omitted.
+	eventsCh <- `{"seq":2,"event":"agent.background_work_changed","data":{"pane_id":"w1:p1","background_work":null}}`
+	eventsCh <- `{"seq":3,"event":"agent.background_work_changed","data":{"pane_id":"w1:p2","background_work":{"subagents":0,"reviews":0,"ci_checks":0}}}`
+	waitFor(t, "folder f-agy backgroundWork cleared", func() bool {
+		_, _, ok := boardFolderBackgroundWork(t, d.Board(), "f-agy")
+		return !ok
+	})
+}

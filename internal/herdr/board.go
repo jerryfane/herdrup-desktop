@@ -126,6 +126,9 @@ type Row struct {
 	// (subagents, reviews, CI checks) when the server advertises
 	// agent_background_work; 0/omitted when none or unsupported.
 	BackgroundWork int `json:"backgroundWork,omitempty"`
+	// BackgroundWorkBreakdown breaks BackgroundWork into subagents,
+	// reviews and CI checks when known; nil/omitted when none or unsupported.
+	BackgroundWorkBreakdown *herdrapi.AgentBackgroundWork `json:"backgroundWorkBreakdown,omitempty"`
 }
 
 // Section is one group of rows.
@@ -170,9 +173,9 @@ type View struct {
 	// Query keeps the agents it matches (Matches); every folder counts as
 	// open and empty folders are left out (herdrup rosterLayout).
 	Query string
-	// BackgroundWork maps pane id to running background work count when the
+	// BackgroundWork maps pane id to running background work counts when the
 	// server advertises agent_background_work. Nil when unsupported or none.
-	BackgroundWork map[string]int
+	BackgroundWork map[string]herdrapi.AgentBackgroundWork
 }
 
 // Matches is the sidebar search's test (herdrup visibleSections): the
@@ -240,8 +243,10 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 		}
 		r := rowOf(e.info, e.group)
 		if v.BackgroundWork != nil {
-			if n := v.BackgroundWork[e.info.PaneID]; n > 0 {
-				r.BackgroundWork = n
+			if bw, ok := v.BackgroundWork[e.info.PaneID]; ok && bw.Total() > 0 {
+				r.BackgroundWork = bw.Total()
+				cp := bw
+				r.BackgroundWorkBreakdown = &cp
 			}
 		}
 		if !Matches(r.Match, v.Query) {

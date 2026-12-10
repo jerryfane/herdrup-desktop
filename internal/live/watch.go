@@ -39,9 +39,9 @@ var DefaultTiming = Timing{
 type Update struct {
 	// Agents is the latest agent.list with every live change since applied.
 	Agents []herdrapi.AgentInfo
-	// BackgroundWork maps pane_id to total running background work when the
+	// BackgroundWork maps pane_id to running background work counts when the
 	// server advertises capabilities.agent_background_work. Nil otherwise.
-	BackgroundWork map[string]int
+	BackgroundWork map[string]herdrapi.AgentBackgroundWork
 	Pong           herdrapi.ResponseResultPong
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
@@ -77,14 +77,14 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 
 	type listed struct {
 		res    herdrapi.ResponseResultAgentList
-		bgWork map[string]int
+		bgWork map[string]herdrapi.AgentBackgroundWork
 		err    error
 		mark   uint64
 		start  time.Time
 	}
 	var (
 		agents   []herdrapi.AgentInfo
-		bgWork   map[string]int
+		bgWork   map[string]herdrapi.AgentBackgroundWork
 		changes  ledger
 		unlisted = unlistedReloads{}
 		loading  bool
@@ -194,7 +194,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 				}
 				changes.record(*m.change, m.at)
 				if slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == m.change.PaneID }) {
-					bgWork = setBackgroundWork(bgWork, m.change.PaneID, m.change.BackgroundWorkTotal)
+					bgWork = setBackgroundWork(bgWork, m.change.PaneID, m.change.BackgroundWork)
 					update(snapshot(m.at))
 				}
 				continue

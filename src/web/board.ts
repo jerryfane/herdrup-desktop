@@ -6,6 +6,7 @@
 
 import type { Avatar, AvatarFace, Board, Folder, Item, Row, Section } from "../mygo";
 import { nameFace, shownName, trimLeadingSpace } from "../agentPresentation";
+import { backgroundWorkTotal, normalizeBackgroundWork, sumBackgroundWork } from "../backgroundWork";
 
 /** herdrapi.AgentGroupFolder: one folder of the owner's document (herdr's JSON names). */
 export interface AgentGroupFolder { id: string; name: string; order: number; members?: string[] | null }
@@ -58,12 +59,6 @@ const str = (s: string | null | undefined) => s ?? "";
 function archivedOf(a: AgentInfo): ArchivedInfo | null {
  const v = a.archived;
  return typeof v === "object" && v !== null && !Array.isArray(v) ? v as ArchivedInfo : null;
-}
-
-// herdrapi/background_work.go Total.
-function backgroundWorkTotal(bw: AgentInfo["background_work"]): number {
- if (bw == null) return 0;
- return (bw.subagents ?? 0) + (bw.reviews ?? 0) + (bw.ci_checks ?? 0);
 }
 
 /** Whether a listed agent is archived (compat.go:20). */
@@ -132,8 +127,11 @@ export function buildBoard(agents: AgentInfo[], view: BoardView = {}): Board {
  for (const { info, group } of live) {
   if (group === Group.NeedsYou) board.needsYou++;
   const row = rowOf(info, group);
-  const bg = backgroundWorkTotal(info.background_work);
-  if (bg > 0 && group !== Group.Working) row.backgroundWork = bg;
+  const bg = normalizeBackgroundWork(info.background_work);
+  if (bg !== null && group !== Group.Working) {
+   row.backgroundWork = backgroundWorkTotal(bg);
+   row.backgroundWorkBreakdown = bg;
+  }
   if (!matches(row.match, query)) continue;
   if (section === undefined || section.key !== groupKeys[group]) {
    section = { key: groupKeys[group]!, label: groupLabels[group]!, collapsed: group === Group.Idle, rows: [], items: [], agentCount: 0 };
@@ -177,6 +175,9 @@ function summarise(f: AgentGroupFolder, members: readonly Member[], open: boolea
   else if (m.group === Group.Working) working++;
  });
  s.waiting = waiting.length; s.stopped = stopped.length;
+ const bgSummary = sumBackgroundWork(members.map((m) => m.row));
+ if (bgSummary.total > 0) s.backgroundWork = bgSummary.total;
+ if (bgSummary.breakdown !== null) s.backgroundWorkBreakdown = bgSummary.breakdown;
  s.count = members.length === 1 ? "1 agent" : `${members.length} agents`;
  const parts: string[] = [];
  if (waiting.length > 0) parts.push(phrase(waiting, "needs you", "need you"));
