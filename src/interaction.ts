@@ -1768,14 +1768,19 @@ class Detail {
   // polls, failed ones included: each redraws when whether it shows no longer matches the page.
   if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || !!this.renderWorking() !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
  }
- toggleFind(open = !this.findOpen, options?: { keepNav?: boolean }) {
+ /** User-triggered Find toggle (Search button, ⌘F, Escape, topic covering): supersedes any
+  *  in-flight chat navigation when Find opens or closes (herdrup #637, review F2). */
+ toggleFind(open = !this.findOpen) {
   if (open && this.topicOpen) return;
-  // A pending up-arrow jump stops when Find opens or closes (herdrup #637, review F2), unless
-  // Find is being closed as part of starting a prompt-history navigation (`keepNav`).
+  if (open !== this.findOpen) this.beginChatNav();
+  this.setFindOpen(open);
+ }
+ /** Updates Find bar visibility and highlight state without advancing `chatNavSeq`. */
+ private setFindOpen(open: boolean) {
+  if (open && this.topicOpen) return;
   if (open !== this.findOpen) {
    this.findGeneration++;
    this.lastJumpedMineId = null;
-   if (!options?.keepNav) this.beginChatNav();
    if (open) this.promptSeek.cancel();
   }
   this.findOpen = open;
@@ -1787,6 +1792,10 @@ class Detail {
   else { this.findInput.value = ""; this.pinWindowToView(); this.updateFind(true); if (this.mode === "terminal") this.focusTerminal(); this.positionModeThumb(true); }
   this.syncToolbarInset();
   this.updateChatJump();
+ }
+ /** Closes Find as part of a navigation command that already claimed `beginChatNav()`. */
+ private closeFind() {
+  if (this.findOpen) this.setFindOpen(false);
  }
  /** `reveal`: bring the current match into view. Only the owner's own Find actions do; a redraw
   *  re-marks the matches where the reader left them (owner 2026-11-10: each poll snapped the
@@ -1865,7 +1874,6 @@ class Detail {
    anchor,
    keyboard,
    extraClass: "agent-prompt-history",
-   scope: "agent",
    paint: dialogEl => this.paintAgentPromptHistory(dialogEl),
    onClose: dialogEl => {
     if (this.agentPromptHistoryDialog === dialogEl) this.agentPromptHistoryDialog = null;
@@ -1931,7 +1939,10 @@ class Detail {
     this.paintAgentPromptHistory();
    }), "older");
    recoveryBtn.className = "prompt-log-older";
-   recoveryBtn.disabled = loading;
+   if (loading) {
+    recoveryBtn.setAttribute("aria-disabled", "true");
+    recoveryBtn.setAttribute("aria-busy", "true");
+   }
    recoveryBtn.dataset.state = loading ? "loading" : "failed";
    nodes.push(recoveryBtn);
   } else if (this.paging) {
@@ -1948,7 +1959,10 @@ class Detail {
     void this.loadEarlier(this.generation);
    }), "older");
    olderBtn.className = "prompt-log-older";
-   olderBtn.disabled = loading;
+   if (loading) {
+    olderBtn.setAttribute("aria-disabled", "true");
+    olderBtn.setAttribute("aria-busy", "true");
+   }
    olderBtn.dataset.state = this.olderLoad;
    nodes.push(olderBtn);
   }
@@ -1986,7 +2000,7 @@ class Detail {
   if (this.mode !== "chat") await this.chooseMode("chat");
   if (this.disposed || nav !== this.chatNavSeq) return;
   this.topics?.showInbox();
-  if (this.findOpen) this.toggleFind(false, { keepNav: true });
+  this.closeFind();
   if (nav !== this.chatNavSeq) return;
   this.jumpToPrompt(id);
  }
@@ -2094,7 +2108,7 @@ class Detail {
     if (this.mode !== "chat") await this.chooseMode("chat");
     if (this.disposed || nav !== this.chatNavSeq) return;
     this.topics?.showInbox();
-    if (this.findOpen) this.toggleFind(false, { keepNav: true });
+    this.closeFind();
     generation = this.generation;
    },
    entries: () => this.chat ? this.entries : null,
@@ -3662,7 +3676,7 @@ async switchMode(choice: PageChoice) {
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
    if (!merged) return this.olderPageInvalid(generation);
-   const beforeRows = this.drawFrom !== null || this.mode === "chat" ? this.chatRows() : [];
+   const beforeRows = this.drawFrom !== null ? this.chatRows() : [];
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    this.syncDrawnAnchorAfterPrepend(beforeRows);
@@ -3687,20 +3701,25 @@ async switchMode(choice: PageChoice) {
   *  after `loadEarlier()` prepends older rows without immediately redrawing Chat, so scrolling
   *  Chat to the top can reveal the prepended rows even when the older cursor is now exhausted. */
  private syncDrawnAnchorAfterPrepend(beforeRows: readonly (ChatRow | SuggestionRow)[]) {
+  if (this.drawFrom === null) {
+   if (this.mode === "chat" && this.chat && this.entries.length) this.drawChat(false);
+   return;
+  }
   const afterRows = this.chatRows();
   if (!afterRows.length) {
    this.drawFrom = null;
    this.drawnIndex = 0;
    return;
   }
-  if (this.drawFrom === null) {
-   if (this.mode === "chat" && this.chat && !beforeRows.length) this.drawChat(false);
-   return;
-  }
   if (!afterRows.some(row => row.id === this.drawFrom)) {
-   const prevDrawn = beforeRows.slice(drawnStart(beforeRows, this.drawFrom));
-   const at = firstDrawnIndex(afterRows, prevDrawn);
-   this.drawFrom = at >= 0 ? windowStarting(afterRows, at) : windowStarting(afterRows, afterRows.length - 1);
+   const rekeyedWork = workGroupHolding(this.entries, this.drawFrom);
+   if (rekeyedWork !== null && afterRows.some(row => row.kind === "work" && row.id === rekeyedWork)) {
+    this.drawFrom = rekeyedWork;
+   } else {
+    const prevDrawn = beforeRows.slice(drawnStart(beforeRows, this.drawFrom));
+    const at = firstDrawnIndex(afterRows, prevDrawn);
+    this.drawFrom = at >= 0 ? windowStarting(afterRows, at) : windowStarting(afterRows, afterRows.length - 1);
+   }
   }
   this.drawnIndex = drawnStart(afterRows, this.drawFrom);
  }
