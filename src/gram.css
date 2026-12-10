@@ -171,7 +171,7 @@
 .grow.mine .gparts { align-items: flex-end; }
 /* Subtle hover Reply button on message rows (neutral surface, no decorative colour). */
 .gram .greply-btn {
-  flex: none; align-self: center; width: calc(var(--size-control) - var(--space-stack-medium)); height: calc(var(--size-control) - var(--space-stack-medium)); border-radius: 50%;
+  flex: none; align-self: center; width: var(--size-control); height: var(--size-control); border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   border: var(--size-hairline) solid transparent; background: transparent; color: var(--color-text-dim);
   opacity: 0; cursor: pointer;
@@ -309,7 +309,7 @@
 .gquote.out .gquote-text { color: color-mix(in srgb, var(--color-on-accent) 82%, transparent); }
 .gstatus { display: inline-flex; align-items: center; gap: var(--space-stack-small); padding: var(--space-stack-tight) var(--space-stack-tight) 0 0; font-size: var(--text-marker-pill-size); font-weight: 500; color: var(--color-text-faint); }
 .gstatus strong { font-weight: 600; }
-.gstatus-claim { color: var(--status-done); }
+.gstatus-claim { color: var(--color-text-dim); }
 .gstatus-detail { color: var(--color-text-faint); }
 .gstatus-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
 .gstatus-dot.delivered, .gstatus-dot.grabbed { background: var(--status-done); }

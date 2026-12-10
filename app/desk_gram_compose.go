@@ -253,9 +253,9 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	if len(to) > 1 {
 		return errors.New("a Gram goes to one agent or to the shared queue")
 	}
-	var recipient *string
+	var recipientName string
 	if len(to) == 1 && to[0] != "" {
-		recipient = &to[0]
+		recipientName = to[0]
 	}
 	replyTo = strings.TrimSpace(replyTo)
 	l, c, err := d.gramComposer()
@@ -279,20 +279,20 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		d.publishGramLocked(g)
 	}
 	g.mu.Unlock()
-	if replySupported && len(staged) > 0 && replyTo != "" {
-		c.BindReply(staged, replyTo)
+	route := gramstore.BatchRoute{To: recipientName}
+	if replySupported {
+		route.ReplyTo = replyTo
 	}
-	notifiedReplies := map[string]bool{}
-	post := func(ctx context.Context, body string, a *gramstore.Attachment) (string, error) {
+	post := func(ctx context.Context, body string, a *gramstore.Attachment, batchRoute gramstore.BatchRoute, alreadyNotified bool) (string, error) {
 		ec, err := d.gramEngine(l)
 		if err != nil {
 			return "", err
 		}
-		d.mu.Lock()
+		var recipient *string
 		if l.guest != nil {
+			d.mu.Lock()
 			// The guest gate posts to the shared agent whatever to says;
 			// a combined guest Gram's link has no agent list of its own.
-			recipient = nil
 			agents := l.agents
 			if l.gram != nil {
 				name := l.access.AgentName
@@ -305,13 +305,10 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 					break
 				}
 			}
+			d.mu.Unlock()
 			if recipient == nil {
-				d.mu.Unlock()
 				return "", errors.New("The shared agent is not available for Gram")
 			}
-		}
-		d.mu.Unlock()
-		if l.guest != nil {
 			p := herdrapi.GramPostParams{Text: body, To: recipient}
 			if a != nil {
 				p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
@@ -322,32 +319,24 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			}
 			return id, err
 		}
+		if batchRoute.To != "" {
+			t := batchRoute.To
+			recipient = &t
+		}
 		p := herdrapi.GramPostReplyParams{
 			GramPostParams: herdrapi.GramPostParams{Text: body, To: recipient},
 		}
 		if a != nil {
 			p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
 		}
-		effectiveReply := ""
-		replyAlreadyNotified := false
-		if replySupported {
-			if replyTo != "" {
-				effectiveReply = replyTo
-				replyAlreadyNotified = notifiedReplies[effectiveReply] || (a != nil && a.ReplyTo == effectiveReply && a.ReplyNotified)
-			} else if a != nil && a.ReplyTo != "" && recipient == nil {
-				// Retry after a partial reply failure where the caption was cleared:
-				// keep remaining staged attachments on their original reply route
-				// instead of falling into the shared queue.
-				effectiveReply = a.ReplyTo
-				replyAlreadyNotified = notifiedReplies[effectiveReply] || a.ReplyNotified
-			}
-		}
-		if effectiveReply != "" {
+		if batchRoute.ReplyTo != "" {
 			// Carry reply_to on every attachment in the batch so subsequent
-			// attachments stay on the reply route instead of falling into the
-			// shared queue; suppress duplicate notifications after the first.
-			p.ReplyTo = &effectiveReply
-			if replyAlreadyNotified {
+			// attachments stay on the reply route; suppress duplicate
+			// notifications only when this exact (to, reply_to) route was
+			// already notified earlier in the batch.
+			rt := batchRoute.ReplyTo
+			p.ReplyTo = &rt
+			if alreadyNotified {
 				noNotify := false
 				p.Notify = &noNotify
 			}
@@ -355,12 +344,6 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		res, extra, err := ec.GramPostReply(ctx, p)
 		if err != nil {
 			return "", err
-		}
-		if p.ReplyTo != nil {
-			notifiedReplies[*p.ReplyTo] = true
-			if len(staged) > 0 {
-				c.MarkReplyNotified(staged, *p.ReplyTo)
-			}
 		}
 		var rearm chan struct{}
 		g.mu.Lock()
@@ -393,7 +376,7 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		}
 		return res.Message.ID, nil
 	}
-	err = c.Send(ctx, text, staged, post)
+	err = c.SendBatch(ctx, text, staged, route, post)
 	var se *gramstore.SendError
 	if errors.As(err, &se) {
 		d.gramNote(l, se.Note)

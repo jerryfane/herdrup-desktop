@@ -5,7 +5,6 @@
 // Sources/HerdrKit/ConversationColumnWidth.swift (the column Gram shares with Chat).
 import { canSendDraft, type DraftAddress, type GramAgent } from "./gramMention";
 import { agentName } from "./gramText";
-import type { GramMessage } from "./mygo";
 
 // MARK: - Feed
 
@@ -768,10 +767,21 @@ export type ResolvedReplyPreview = {
   hasFile: boolean;
 };
 
+export type ReplyPreviewSource = {
+  id: string;
+  from: string;
+  name?: string;
+  fromAgent: boolean;
+  text: string;
+  attachmentPreview?: string;
+  file?: { name: string };
+  expiredFile?: { name: string };
+};
+
 /** Resolves a message's quoted reply preview from wire `replyPreview` or a matching message in `feed`. */
 export function resolveReplyPreview(
   m: { replyTo?: string; replyPreview?: GramReplyPreviewModel },
-  feed: ReadonlyMap<string, GramMessage>,
+  feed: ReadonlyMap<string, ReplyPreviewSource>,
 ): ResolvedReplyPreview | null {
   if (m.replyPreview) {
     const from = m.replyPreview.from === "owner" ? "You" : m.replyPreview.from;
@@ -788,7 +798,7 @@ export function resolveReplyPreview(
     const hasFile = !!ref.file || !!ref.expiredFile;
     return {
       id: ref.id,
-      from: ref.fromAgent ? (ref.from || ref.name) : "You",
+      from: ref.fromAgent ? (ref.from || ref.name || "") : "You",
       textExcerpt: replySnippet(ref.text, ref.attachmentPreview ?? ref.file?.name ?? ref.expiredFile?.name, hasFile),
       hasFile,
     };
@@ -797,13 +807,10 @@ export function resolveReplyPreview(
 }
 
 export type NotificationStatusDisplay = {
-  text: string;
-  claim?: { verb: string; rest: string };
-  detail?: string;
-  verb?: string;
-  rest?: string;
+  claim?: { verb: string; rest?: string };
+  notification?: string;
   tone: "pending" | "delivered" | "warning" | "muted" | "grabbed";
-  fromNotification: boolean;
+  showDot: boolean;
 };
 
 function describeNotification(
@@ -845,8 +852,8 @@ function describeNotification(
 }
 
 /** Human-readable delivery / notification status line for owner-sent messages.
- *  Preserves queue `grabbedBy` claims alongside historical notification status because
- *  `gram.grab` updates `grabbed_by` without clearing `notification`. */
+ *  Returns one structured claim prefix and/or notification label so the view renders
+ *  each piece once with status colour reserved for the indicator dot. */
 export function formatNotificationStatus(
   notification: GramNotificationModel | undefined,
   fallbackVerb?: string,
@@ -854,29 +861,29 @@ export function formatNotificationStatus(
   grabbedBy?: string,
 ): NotificationStatusDisplay | null {
   const claimed = grabbedBy?.trim() ?? "";
-  if (notification) {
-    const described = describeNotification(notification);
-    if (claimed !== "") {
-      const claimVerb = fallbackVerb || "Grabbed";
-      const claimRest = fallbackRest || `by ${agentName(claimed)}`;
-      const claimText = `${claimVerb} ${claimRest}`;
-      return {
-        text: described.detail ? `${claimText} · ${described.detail}` : claimText,
-        claim: { verb: claimVerb, rest: claimRest },
-        ...(described.detail ? { detail: described.detail } : {}),
-        tone: "grabbed",
-        fromNotification: true,
-      };
-    }
-    return { text: described.text, tone: described.tone, fromNotification: true };
+  const described = notification ? describeNotification(notification) : null;
+  if (claimed !== "") {
+    const claimVerb = fallbackVerb || "Grabbed";
+    const claimRest = fallbackRest || `by ${agentName(claimed)}`;
+    return {
+      claim: { verb: claimVerb, rest: claimRest },
+      ...(described?.detail ? { notification: described.detail } : {}),
+      tone: "grabbed",
+      showDot: true,
+    };
+  }
+  if (described) {
+    return {
+      notification: described.text,
+      tone: described.tone,
+      showDot: described.tone !== "muted",
+    };
   }
   if (!fallbackVerb) return null;
   return {
-    text: fallbackRest ? `${fallbackVerb} ${fallbackRest}` : fallbackVerb,
-    verb: fallbackVerb,
-    rest: fallbackRest,
-    tone: claimed !== "" ? "grabbed" : "muted",
-    fromNotification: false,
+    claim: { verb: fallbackVerb, ...(fallbackRest ? { rest: fallbackRest } : {}) },
+    tone: "muted",
+    showDot: false,
   };
 }
 

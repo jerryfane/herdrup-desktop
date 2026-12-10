@@ -1157,23 +1157,203 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 		t.Fatalf("retried second file must set notify=false, got %+v", posts[2])
 	}
 
-	// Also verify retrying with empty replyTo="" (caller cleared reply state after caption posted)
-	// still keeps the remaining attachment on reply_to="a1" with notify=false.
+	// Also verify explicit @recipient + replyTo partial retry preserves BOTH to and reply_to
+	// with notify=false, instead of dropping to and routing to the quoted sender (P1 #1).
 	failSecond = true
 	f3 := filepath.Join(dir, "one.txt")
 	f4 := filepath.Join(dir, "two.txt")
-	if err := d.GramPost(ctx, "second batch", nil, []string{f3, f4}, "a1"); err == nil {
-		t.Fatal("expected partial send error on second batch")
+	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f3, f4}, "a1"); err == nil {
+		t.Fatal("expected partial send error on explicit-recipient batch")
 	}
-	if err := d.GramPost(ctx, "", nil, []string{f4}, ""); err != nil {
-		t.Fatalf("retry with empty replyTo failed: %v", err)
+	if err := d.GramPost(ctx, "", []string{"build"}, []string{f4}, "a1"); err != nil {
+		t.Fatalf("retry with explicit recipient failed: %v", err)
 	}
 	posts = readPosts()
-	last := posts[len(posts)-1]
-	if last["reply_to"] != "a1" {
-		t.Fatalf("retry with empty replyTo leaked off reply route: %+v", last)
+	explicitFirst := posts[len(posts)-3]
+	explicitRetry := posts[len(posts)-1]
+	if explicitFirst["to"] != "build" || explicitFirst["reply_to"] != "a1" {
+		t.Fatalf("explicit-recipient first post mismatch: %+v", explicitFirst)
 	}
-	if notify, ok := last["notify"].(bool); !ok || notify {
-		t.Fatalf("retry with empty replyTo must set notify=false: %+v", last)
+	if _, hasNotify := explicitFirst["notify"]; hasNotify {
+		t.Fatalf("explicit-recipient first post should omit notify: %+v", explicitFirst)
+	}
+	if explicitRetry["to"] != "build" || explicitRetry["reply_to"] != "a1" {
+		t.Fatalf("explicit-recipient retry dropped to or reply_to: %+v", explicitRetry)
+	}
+	if notify, ok := explicitRetry["notify"].(bool); !ok || notify {
+		t.Fatalf("explicit-recipient retry must set notify=false: %+v", explicitRetry)
+	}
+}
+
+func TestGramCancelReplyAfterFailedFileDoesNotResurrectReplyRoute(t *testing.T) {
+	ctx := context.Background()
+	g := fakeherdr.NewGram("store-cancel-reply")
+	g.Add(agentMsg("a1", "send file", false), nil)
+
+	failNext := true
+	g.Fail = func(method string, params json.RawMessage) *fakeherdr.APIError {
+		if method != "gram.post" || !failNext {
+			return nil
+		}
+		failNext = false
+		return &fakeherdr.APIError{Code: "internal", Message: "rejected before posting"}
+	}
+
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "only.txt")
+	if err := os.WriteFile(f1, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// P1 #2: 1-file reply fails before any file posts -> user cancels reply -> sends without replyTo.
+	if err := d.GramPost(ctx, "", nil, []string{f1}, "a1"); err == nil {
+		t.Fatal("expected initial post rejection")
+	}
+	if err := d.GramPost(ctx, "", nil, []string{f1}, ""); err != nil {
+		t.Fatalf("send after cancel reply failed: %v", err)
+	}
+
+	// Also verify 2-file partial failure followed by Cancel reply does NOT resurrect reply_to.
+	f2 := filepath.Join(dir, "first.txt")
+	f3 := filepath.Join(dir, "second.txt")
+	if err := os.WriteFile(f2, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f3, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failSecond := true
+	g.Fail = func(method string, params json.RawMessage) *fakeherdr.APIError {
+		if method != "gram.post" || !failSecond {
+			return nil
+		}
+		var obj struct {
+			File *struct {
+				Name string `json:"name"`
+			} `json:"file"`
+		}
+		if err := json.Unmarshal(params, &obj); err == nil && obj.File != nil && obj.File.Name == "second.txt" {
+			failSecond = false
+			return &fakeherdr.APIError{Code: "internal", Message: "second failed"}
+		}
+		return nil
+	}
+	if err := d.GramPost(ctx, "hi", nil, []string{f2, f3}, "a1"); err == nil {
+		t.Fatal("expected partial failure on second.txt")
+	}
+	if err := d.GramPost(ctx, "", nil, []string{f3}, ""); err != nil {
+		t.Fatalf("send after cancelling partial reply failed: %v", err)
+	}
+
+	var posts []map[string]any
+	for _, c := range g.Calls() {
+		if c.Method == "gram.post" {
+			var obj map[string]any
+			if err := json.Unmarshal(c.Params, &obj); err != nil {
+				t.Fatal(err)
+			}
+			posts = append(posts, obj)
+		}
+	}
+	// posts: [0]=f1 fail, [1]=f1 after cancel, [2]=f2 ok, [3]=f3 fail, [4]=f3 after cancel.
+	if len(posts) != 5 {
+		t.Fatalf("expected 5 gram.post calls, got %d: %+v", len(posts), posts)
+	}
+	for _, idx := range []int{1, 4} {
+		if _, hasReply := posts[idx]["reply_to"]; hasReply {
+			t.Fatalf("post[%d] after Cancel reply resurrected reply_to: %+v", idx, posts[idx])
+		}
+		if _, hasTo := posts[idx]["to"]; hasTo {
+			t.Fatalf("post[%d] after Cancel reply had unexpected to: %+v", idx, posts[idx])
+		}
+		if _, hasNotify := posts[idx]["notify"]; hasNotify {
+			t.Fatalf("post[%d] after Cancel reply had unexpected notify: %+v", idx, posts[idx])
+		}
+	}
+}
+
+func TestGramRetryChangingRecipientNotifiesNewRecipient(t *testing.T) {
+	ctx := context.Background()
+	g := fakeherdr.NewGram("store-change-recipient")
+	g.Add(agentMsg("a1", "send both logs", false), nil)
+
+	failSecond := true
+	g.Fail = func(method string, params json.RawMessage) *fakeherdr.APIError {
+		if method != "gram.post" || !failSecond {
+			return nil
+		}
+		var obj struct {
+			File *struct {
+				Name string `json:"name"`
+			} `json:"file"`
+		}
+		if err := json.Unmarshal(params, &obj); err == nil && obj.File != nil && obj.File.Name == "two.txt" {
+			failSecond = false
+			return &fakeherdr.APIError{Code: "internal", Message: "temporary failure"}
+		}
+		return nil
+	}
+
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.txt")
+	f2 := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(f1, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// P1 #3: File 1 notifies implicit reply target (docs), file 2 fails; user retargets
+	// file 2 on the same parent a1 to explicit @build -> build MUST get its first notification.
+	if err := d.GramPost(ctx, "for docs", nil, []string{f1, f2}, "a1"); err == nil {
+		t.Fatal("expected partial failure on two.txt")
+	}
+	if err := d.GramPost(ctx, "", []string{"build"}, []string{f2}, "a1"); err != nil {
+		t.Fatalf("retargeted retry failed: %v", err)
+	}
+
+	// Reverse case: File 1 notifies explicit @build on a1, file 2 fails; user drops @build
+	// to reply implicitly to docs on a1 -> docs MUST get its first notification.
+	failSecond = true
+	if err := d.GramPost(ctx, "for build", []string{"build"}, []string{f1, f2}, "a1"); err == nil {
+		t.Fatal("expected partial failure on reverse batch")
+	}
+	if err := d.GramPost(ctx, "", nil, []string{f2}, "a1"); err != nil {
+		t.Fatalf("reverse retargeted retry failed: %v", err)
+	}
+
+	var posts []map[string]any
+	for _, c := range g.Calls() {
+		if c.Method == "gram.post" {
+			var obj map[string]any
+			if err := json.Unmarshal(c.Params, &obj); err != nil {
+				t.Fatal(err)
+			}
+			posts = append(posts, obj)
+		}
+	}
+	if len(posts) != 6 {
+		t.Fatalf("expected 6 gram.post calls, got %d: %+v", len(posts), posts)
+	}
+	// posts[2]: retargeted to build on a1 -> must include to="build", reply_to="a1", omit notify.
+	if posts[2]["to"] != "build" || posts[2]["reply_to"] != "a1" {
+		t.Fatalf("retargeted retry mismatch: %+v", posts[2])
+	}
+	if _, hasNotify := posts[2]["notify"]; hasNotify {
+		t.Fatalf("retargeted retry to @build must not suppress first notification: %+v", posts[2])
+	}
+	// posts[5]: reverse retargeted to implicit docs on a1 -> no to, reply_to="a1", omit notify.
+	if _, hasTo := posts[5]["to"]; hasTo || posts[5]["reply_to"] != "a1" {
+		t.Fatalf("reverse retargeted retry mismatch: %+v", posts[5])
+	}
+	if _, hasNotify := posts[5]["notify"]; hasNotify {
+		t.Fatalf("reverse retargeted retry to docs must not suppress first notification: %+v", posts[5])
 	}
 }

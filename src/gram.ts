@@ -87,10 +87,8 @@ export function setGuestGram(on: boolean) {
   renderLimit = model.RENDER_WINDOW;
   replyTargetMessage = null;
   replyRevision++;
-  submittedReplyID = null;
-  submittedReplyRevision = null;
-  pendingReplyBatchRevision = null;
-  clearedDraftRevision = null;
+  submittedSend = null;
+  retainedReplyBatch = null;
   if (!on) {
     guest = null;
     guestPicked = null;
@@ -226,13 +224,27 @@ let setupCopied = false;
 let draft = "";
 let caret = 0;
 let pickedAgent: GramAgent | null = null;
+type SubmittedSend = {
+  draftRevision: number;
+  replyRevision: number;
+  replyID: string | null;
+  to: string | null;
+};
+
+type RetainedReplyBatch = {
+  replyID: string;
+  replyRevision: number;
+  /** Explicit @recipient (`to`) carried by the batch before the caption cleared; null for implicit reply. */
+  to: string | null;
+  /** Draft revision immediately after `draftPosted` cleared the caption. */
+  clearedDraftRevision: number;
+};
+
 let replyTargetMessage: model.ReplyTargetMessage | null = null;
 let replyRevision = 0;
-let submittedReplyID: string | null = null;
-let submittedReplyRevision: number | null = null;
-/** Reply revision kept alive after `draftPosted` cleared a caption while staged attachments remain. */
-let pendingReplyBatchRevision: number | null = null;
-let clearedDraftRevision: number | null = null;
+let submittedSend: SubmittedSend | null = null;
+/** Reply route kept alive after `draftPosted` cleared a caption while staged attachments remain. */
+let retainedReplyBatch: RetainedReplyBatch | null = null;
 let prevLocalMachine = "";
 let jumpHighlightTimer: number | undefined;
 let jumpHighlightNode: HTMLElement | null = null;
@@ -241,7 +253,6 @@ let jumpHighlightNode: HTMLElement | null = null;
  *  to clears the draft even if the "to" shown has moved on since (a newer incoming message). */
 const draftPosted = new Map<string, number>();
 let draftRevision = 0;
-let submittedDraftRevision: number | null = null;
 let posting = false;
 let picking = false;
 let wrapped = false;
@@ -1612,7 +1623,7 @@ function replyArrowIcon(): HTMLElement {
 function startReply(m: GramMessage) {
   replyTargetMessage = model.replyTargetFromMessage(m);
   replyRevision++;
-  pendingReplyBatchRevision = null;
+  retainedReplyBatch = null;
   renderComposer();
   input?.focus();
 }
@@ -1621,8 +1632,23 @@ function clearReply() {
   if (replyTargetMessage === null) return;
   replyTargetMessage = null;
   replyRevision++;
-  pendingReplyBatchRevision = null;
+  retainedReplyBatch = null;
   renderComposer();
+}
+
+function activeRetainedTo(): string | null {
+  if (
+    !retainedReplyBatch ||
+    replyTargetMessage === null ||
+    replyTargetMessage.id !== retainedReplyBatch.replyID ||
+    replyRevision !== retainedReplyBatch.replyRevision ||
+    draftRevision !== retainedReplyBatch.clearedDraftRevision ||
+    draft !== "" ||
+    (snap?.attachments.length ?? 0) === 0
+  ) {
+    return null;
+  }
+  return retainedReplyBatch.to;
 }
 
 function jumpToMessage(targetID: string) {
@@ -1748,28 +1774,26 @@ function messageRow(
     const status = model.formatNotificationStatus(m.notification, m.statusVerb, m.statusRest, m.grabbedBy);
     if (status) {
       const st = el("div", "gstatus");
-      if (status.fromNotification) {
-        if (status.tone === "pending" || status.tone === "delivered" || status.tone === "warning" || status.tone === "grabbed") {
-          st.append(el("span", "gstatus-dot " + status.tone));
-        }
-        if (status.claim) {
-          const textWrap = el("span", "gstatus-text");
-          const claim = el("span", "gstatus-claim");
-          claim.append(el("strong", "", status.claim.verb), document.createTextNode(` ${status.claim.rest}`));
-          textWrap.append(claim);
-          if (status.detail) {
-            textWrap.append(el("span", "gstatus-detail", ` · ${status.detail}`));
-          }
-          st.append(textWrap);
-        } else {
-          st.append(el("span", "", status.text));
-        }
-      } else if (status.tone === "grabbed") {
+      if (status.showDot) {
+        st.append(el("span", "gstatus-dot " + status.tone));
+      }
+      const statusParts: HTMLElement[] = [];
+      if (status.claim) {
         const claim = el("span", "gstatus-claim");
-        claim.append(el("strong", "", status.verb ?? ""), document.createTextNode(` ${status.rest ?? ""}`));
-        st.append(claim);
-      } else {
-        st.append(el("strong", "", status.verb ?? ""), document.createTextNode(` ${status.rest ?? ""}`));
+        claim.append(el("strong", "", status.claim.verb));
+        if (status.claim.rest) claim.append(document.createTextNode(` ${status.claim.rest}`));
+        statusParts.push(claim);
+      }
+      if (status.notification) {
+        const label = status.claim ? ` · ${status.notification}` : status.notification;
+        statusParts.push(el("span", "gstatus-detail", label));
+      }
+      if (statusParts.length > 1) {
+        const textWrap = el("span", "gstatus-text");
+        textWrap.append(...statusParts);
+        st.append(textWrap);
+      } else if (statusParts.length === 1) {
+        st.append(statusParts[0]!);
       }
       row.append(st);
     }
@@ -2362,7 +2386,7 @@ function renderComposer() {
   }
   renderMirror(a);
   renderMentions(listOpen ? list : null, matches);
-  renderReplyBanner(guest ? null : draftRecipient(a));
+  renderReplyBanner(guest ? null : (draftRecipient(a) ?? activeRetainedTo()));
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -2561,35 +2585,40 @@ async function send() {
   if (!model.canSend(a, attachments.length, (snap?.sending ?? false) || posting, picking)) return;
   // Capture both route and revisions. An acknowledgement belongs to this
   // submission, never to text or a reply banner started while its upload or post was pending.
-  const to = draftRecipient(a);
+  const to = guest ? null : (draftRecipient(a) ?? activeRetainedTo());
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
-  const revision = draftRevision;
-  const replyRev = replyRevision;
-  submittedDraftRevision = revision;
-  submittedReplyID = replyID || null;
-  submittedReplyRevision = replyID ? replyRev : null;
-  clearedDraftRevision = null;
+  const current: SubmittedSend = {
+    draftRevision,
+    replyRevision,
+    replyID: replyID || null,
+    to,
+  };
+  submittedSend = current;
   posting = true;
   try {
     await fixRecipient();
     await Desk.gramPost(a.body, to ? [to] : [], attachments.map((x) => x.path), replyID);
+    const unchangedDraft =
+      draftRevision === current.draftRevision ||
+      (retainedReplyBatch !== null &&
+        retainedReplyBatch.replyRevision === current.replyRevision &&
+        draftRevision === retainedReplyBatch.clearedDraftRevision &&
+        draft.trim().length === 0);
     if (
       replyID !== "" &&
-      (draftRevision === revision || draftRevision === clearedDraftRevision) &&
-      replyRevision === replyRev &&
+      unchangedDraft &&
+      replyRevision === current.replyRevision &&
       replyTargetMessage?.id === replyID &&
       (snap?.attachments.length ?? 0) === 0
     ) {
       clearReply();
     }
   } catch {
-    // The backend's banner reports failure; leave unsent text intact.
+    // The backend's banner reports failure; leave unsent text and retained batch route intact.
   } finally {
     posting = false;
-    if (submittedDraftRevision === revision || draftRevision === clearedDraftRevision) {
-      submittedReplyID = null;
-      submittedReplyRevision = null;
-      clearedDraftRevision = null;
+    if (submittedSend === current) {
+      submittedSend = null;
     }
   }
 }
@@ -2722,45 +2751,53 @@ function applySnapshot(s: GramSnapshot) {
     draftPosted.set(composer, n);
   }
   if (posted) {
-    if (submittedDraftRevision === draftRevision) {
+    const sub = submittedSend;
+    if (sub && sub.draftRevision === draftRevision) {
       pickedAgent = null;
       const ownsReply =
-        submittedReplyID !== null &&
-        submittedReplyRevision === replyRevision &&
-        replyTargetMessage?.id === submittedReplyID;
-      if (ownsReply) {
-        if (s.attachments.length === 0) {
-          replyTargetMessage = null;
-          replyRevision++;
-          pendingReplyBatchRevision = null;
-        } else {
-          // Caption posted on the first file, but staged attachments remain (in flight or
-          // failed): keep replyTargetMessage alive so retrying them stays on the reply route.
-          pendingReplyBatchRevision = replyRevision;
-        }
+        sub.replyID !== null &&
+        sub.replyRevision === replyRevision &&
+        replyTargetMessage?.id === sub.replyID;
+      if (ownsReply && s.attachments.length === 0) {
+        replyTargetMessage = null;
+        replyRevision++;
+        retainedReplyBatch = null;
       }
       setDraft("", 0);
-      clearedDraftRevision = draftRevision;
+      if (ownsReply && s.attachments.length > 0) {
+        // Caption posted on the first file, while remaining attachments of this batch are
+        // still in flight or failed: retain both reply target and explicit recipient until
+        // the batch drains, is cancelled, or the user starts editing a newer draft.
+        retainedReplyBatch = {
+          replyID: sub.replyID!,
+          replyRevision,
+          to: sub.to,
+          clearedDraftRevision: draftRevision,
+        };
+      } else if (!ownsReply) {
+        retainedReplyBatch = null;
+      }
     }
-    submittedDraftRevision = null;
-    submittedReplyID = null;
-    submittedReplyRevision = null;
+    submittedSend = null;
   } else if (reset) {
     // Reconnecting replaces the backend composer and resets its counter.
-    submittedDraftRevision = null;
-    submittedReplyID = null;
-    submittedReplyRevision = null;
-    pendingReplyBatchRevision = null;
-    clearedDraftRevision = null;
+    submittedSend = null;
+    retainedReplyBatch = null;
   }
-  if (
-    pendingReplyBatchRevision !== null &&
-    s.attachments.length === 0 &&
-    pendingReplyBatchRevision === replyRevision
-  ) {
-    replyTargetMessage = null;
-    replyRevision++;
-    pendingReplyBatchRevision = null;
+  if (retainedReplyBatch !== null && s.attachments.length === 0) {
+    const batch = retainedReplyBatch;
+    retainedReplyBatch = null;
+    // Never strip replyTargetMessage when attachments drain if the user has already
+    // started typing a newer draft or changed/re-selected the reply target.
+    if (
+      replyTargetMessage?.id === batch.replyID &&
+      replyRevision === batch.replyRevision &&
+      draftRevision === batch.clearedDraftRevision &&
+      draft.trim().length === 0
+    ) {
+      replyTargetMessage = null;
+      replyRevision++;
+    }
   }
   if (
     s.phase === "idle" ||
@@ -2771,8 +2808,8 @@ function applySnapshot(s: GramSnapshot) {
       replyTargetMessage = null;
       replyRevision++;
     }
-    pendingReplyBatchRevision = null;
-    clearedDraftRevision = null;
+    submittedSend = null;
+    retainedReplyBatch = null;
   }
   if (s.localMachine !== "") prevLocalMachine = s.localMachine;
   else if (s.phase === "idle") prevLocalMachine = "";
@@ -2798,9 +2835,9 @@ function applySnapshot(s: GramSnapshot) {
     unreadRule = null;
     renderLimit = model.RENDER_WINDOW;
     replyTargetMessage = null;
-    submittedReplyID = null;
-    pendingReplyBatchRevision = null;
-    clearedDraftRevision = null;
+    replyRevision++;
+    submittedSend = null;
+    retainedReplyBatch = null;
     images.clear();
     faces.clear();
     facesKnown.clear();

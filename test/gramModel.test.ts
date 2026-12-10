@@ -3,7 +3,6 @@
 import { describe, expect, test } from "bun:test";
 import { draftAddress, type GramAgent } from "../src/gramMention";
 import * as m from "../src/gramModel";
-import type { GramMessage } from "../src/mygo";
 
 const H = 3_600_000;
 const t0 = Date.UTC(2026, 9, 29, 9, 0);
@@ -730,41 +729,13 @@ describe("gram reply & notification model", () => {
     expect(m.replyBannerMeta(ownMessage, "vetrina").targetBadge).toBe("vetrina");
   });
 
-  test("resolveReplyPreview uses wire replyPreview, falls back to feed Map lookup, or Original message", () => {
-    const emptyMap = new Map<string, GramMessage>();
-    const feedMap = new Map<string, GramMessage>([
-      [
-        "m1",
-        {
-          id: "m1",
-          from: "vetrina",
-          name: "vetrina",
-          senderName: "vetrina",
-          machine: "hetzner",
-          fromAgent: true,
-          text: "deploy?",
-          createdUnixMs: 1000,
-          unread: false,
-          saved: false,
-          pending: false,
-        },
-      ],
-      [
-        "m2",
-        {
-          id: "m2",
-          from: "owner",
-          name: "owner",
-          senderName: "owner",
-          machine: "",
-          fromAgent: false,
-          text: "yes",
-          createdUnixMs: 2000,
-          unread: false,
-          saved: false,
-          pending: false,
-        },
-      ],
+  test("resolveReplyPreview uses wire replyPreview, falls back to ReplyPreviewSource Map lookup, or Original message", () => {
+    const emptyMap = new Map<string, m.ReplyPreviewSource>();
+    const feedMap = new Map<string, m.ReplyPreviewSource>([
+      ["m1", { id: "m1", from: "vetrina", fromAgent: true, text: "deploy?" }],
+      ["m2", { id: "m2", from: "owner", fromAgent: false, text: "yes" }],
+      ["m3", { id: "m3", from: "docs", fromAgent: true, text: "", file: { name: "logs.txt" } }],
+      ["m4", { id: "m4", from: "docs", fromAgent: true, text: "", expiredFile: { name: "old.bin" } }],
     ]);
     expect(m.resolveReplyPreview({ replyPreview: { id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false } }, emptyMap)).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
@@ -775,27 +746,36 @@ describe("gram reply & notification model", () => {
     expect(m.resolveReplyPreview({ replyTo: "m1" }, feedMap)).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
+    expect(m.resolveReplyPreview({ replyTo: "m2" }, feedMap)).toEqual({
+      id: "m2", from: "You", textExcerpt: "yes", hasFile: false,
+    });
+    expect(m.resolveReplyPreview({ replyTo: "m3" }, feedMap)).toEqual({
+      id: "m3", from: "docs", textExcerpt: "logs.txt", hasFile: true,
+    });
+    expect(m.resolveReplyPreview({ replyTo: "m4" }, feedMap)).toEqual({
+      id: "m4", from: "docs", textExcerpt: "old.bin", hasFile: true,
+    });
     expect(m.resolveReplyPreview({ replyTo: "m-old" }, feedMap)).toEqual({
       id: "m-old", from: "", textExcerpt: "Original message", hasFile: false,
     });
     expect(m.resolveReplyPreview({}, feedMap)).toBeNull();
   });
 
-  test("formatNotificationStatus formats all 7 notification states, preserves grabbedBy claims, and falls back when absent", () => {
-    const cases: [string, string | undefined, string, string][] = [
-      ["pending", "vetrina", "Notifying vetrina…", "pending"],
-      ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered"],
-      ["delivered_prompt", "vetrina", "Notified vetrina in terminal", "delivered"],
-      ["agent_blocked", "vetrina", "Saved · vetrina blocked on dialog", "warning"],
-      ["agent_offline", "vetrina", "Saved · vetrina offline", "muted"],
-      ["no_target", undefined, "Saved · not from a live agent", "muted"],
-      ["failed", "vetrina", "Saved · notification failed", "warning"],
+  test("formatNotificationStatus returns unified structured claim and notification labels", () => {
+    const cases: [string, string | undefined, string, m.NotificationStatusDisplay["tone"], boolean][] = [
+      ["pending", "vetrina", "Notifying vetrina…", "pending", true],
+      ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered", true],
+      ["delivered_prompt", "vetrina", "Notified vetrina in terminal", "delivered", true],
+      ["agent_blocked", "vetrina", "Saved · vetrina blocked on dialog", "warning", true],
+      ["agent_offline", "vetrina", "Saved · vetrina offline", "muted", false],
+      ["no_target", undefined, "Saved · not from a live agent", "muted", false],
+      ["failed", "vetrina", "Saved · notification failed", "warning", true],
     ];
-    for (const [status, target, wantText, wantTone] of cases) {
+    for (const [status, target, wantLabel, wantTone, wantDot] of cases) {
       const got = m.formatNotificationStatus({ status, target, updatedUnixMs: 1000 }, "Delivered", "to vetrina");
-      expect(got).toEqual({ text: wantText, tone: wantTone, fromNotification: true });
+      expect(got).toEqual({ notification: wantLabel, tone: wantTone, showDot: wantDot });
     }
-    // Queue claim (`grabbedBy`) stays separate from historical notification detail.
+    // Queue claim (`grabbedBy`) returns one structured claim and optional notification label.
     expect(
       m.formatNotificationStatus(
         { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1000 },
@@ -804,11 +784,10 @@ describe("gram reply & notification model", () => {
         "vetrina",
       ),
     ).toEqual({
-      text: "Grabbed by vetrina · Notified vetrina via inbox",
       claim: { verb: "Grabbed", rest: "by vetrina" },
-      detail: "Notified vetrina via inbox",
+      notification: "Notified vetrina via inbox",
       tone: "grabbed",
-      fromNotification: true,
+      showDot: true,
     });
     expect(
       m.formatNotificationStatus(
@@ -818,11 +797,10 @@ describe("gram reply & notification model", () => {
         "docs",
       ),
     ).toEqual({
-      text: "Grabbed by docs · not from a live agent",
       claim: { verb: "Grabbed", rest: "by docs" },
-      detail: "not from a live agent",
+      notification: "not from a live agent",
       tone: "grabbed",
-      fromNotification: true,
+      showDot: true,
     });
     expect(
       m.formatNotificationStatus(
@@ -832,16 +810,19 @@ describe("gram reply & notification model", () => {
         "docs",
       ),
     ).toEqual({
-      text: "Grabbed by docs",
       claim: { verb: "Grabbed", rest: "by docs" },
       tone: "grabbed",
-      fromNotification: true,
+      showDot: true,
     });
     expect(m.formatNotificationStatus(undefined, "Delivered", "to vetrina")).toEqual({
-      text: "Delivered to vetrina", verb: "Delivered", rest: "to vetrina", tone: "muted", fromNotification: false,
+      claim: { verb: "Delivered", rest: "to vetrina" },
+      tone: "muted",
+      showDot: false,
     });
     expect(m.formatNotificationStatus(undefined, "Grabbed", "by vetrina", "vetrina")).toEqual({
-      text: "Grabbed by vetrina", verb: "Grabbed", rest: "by vetrina", tone: "grabbed", fromNotification: false,
+      claim: { verb: "Grabbed", rest: "by vetrina" },
+      tone: "grabbed",
+      showDot: true,
     });
     expect(m.formatNotificationStatus(undefined)).toBeNull();
   });
