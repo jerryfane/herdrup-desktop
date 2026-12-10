@@ -381,6 +381,15 @@ func layout(sections []Section, groups []member, g *Groups, open func(id string)
 			}
 		}
 		count := len(loose)
+		background := 0
+		countBackground := func(ms []member) {
+			for _, m := range ms {
+				if m.row.BackgroundWork > 0 && m.row.Badge != "working" {
+					background++
+				}
+			}
+		}
+		countBackground(loose)
 		if len(bySection[i]) > 0 {
 			// Both lists are newest first (the board sorts agents by recency;
 			// folders stably here), so one merge interleaves them.
@@ -394,6 +403,7 @@ func layout(sections []Section, groups []member, g *Groups, open func(id string)
 				f := fs.folder
 				items = append(items, Item{Kind: "folder", Folder: &f})
 				count += len(fs.members)
+				countBackground(fs.members)
 				if f.Open {
 					for _, m := range fs.members {
 						items = append(items, agent(m.row, starred(m.row), f.ID))
@@ -407,7 +417,7 @@ func layout(sections []Section, groups []member, g *Groups, open func(id string)
 		if len(items) == 0 {
 			continue
 		}
-		s.Items, s.AgentCount = items, count
+		s.Items, s.AgentCount, s.BackgroundWorkCount = items, count, background
 		out = append(out, s)
 	}
 	return out, empty

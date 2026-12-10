@@ -183,7 +183,8 @@ function makeBoard(opts: { p1Bg?: number; p2Bg?: number; p5Bg?: number; p3Bg?: n
       total: working.length + idle.length,
       sections: [
         { key: "working", label: "working", collapsed: false, agentCount: working.length, rows: working, items: working.map(r => ({ kind: "row", row: r })) },
-        { key: "idle", label: "idle", collapsed: true, agentCount: idle.length, rows: idle, items: idle.map(r => ({ kind: "row", row: r })) },
+        // backgroundWorkCount is Go's post-layout count (internal/herdr/folders.go); no folders here.
+        { key: "idle", label: "idle", collapsed: true, agentCount: idle.length, backgroundWorkCount: idle.filter(r => (r.backgroundWork ?? 0) > 0).length, rows: idle, items: idle.map(r => ({ kind: "row", row: r })) },
       ],
       archived: [],
       emptyFolders: [],

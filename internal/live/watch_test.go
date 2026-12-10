@@ -39,10 +39,24 @@ type fake struct {
 	// hold, while set, keeps each agent.list waiting for release.
 	hold    atomic.Bool
 	release chan struct{}
+	// bg, when above zero, is the one agent's running subagents in agent.list;
+	// bgLate leaves it out of the first list.
+	bg     atomic.Int32
+	bgLate atomic.Bool
 }
 
 func newFake(t *testing.T, eventsV2 bool) (*fake, *bridge.Client) {
 	t.Helper()
+	return newFakeWith(t, eventsV2, nil)
+}
+
+// newFakeWith is newFake whose ping also advertises the capabilities in extra.
+func newFakeWith(t *testing.T, eventsV2 bool, extra map[string]bool) (*fake, *bridge.Client) {
+	t.Helper()
+	caps := map[string]bool{"api_bridge_multi": true, "events_v2": eventsV2}
+	for k, v := range extra {
+		caps[k] = v
+	}
 	f := &fake{events: make(chan string, 16), release: make(chan struct{})}
 	f.status.Store("working")
 	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -55,17 +69,18 @@ func newFake(t *testing.T, eventsV2 bool) (*fake, *bridge.Client) {
 		Handle: func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
 			switch method {
 			case "ping":
-				return map[string]any{"type": "pong", "version": "t", "protocol": 22,
-					"capabilities": map[string]bool{"api_bridge_multi": true, "events_v2": eventsV2}}, nil
+				return map[string]any{"type": "pong", "version": "t", "protocol": 22, "capabilities": caps}, nil
 			case "agent.list":
-				f.lists.Add(1)
+				first := f.lists.Add(1) == 1
 				status := f.status.Load() // the snapshot is taken when the list starts
 				if f.hold.Load() {
 					<-f.release
 				}
-				return map[string]any{"type": "agent_list", "agents": []any{
-					map[string]any{"pane_id": "w1:p1", "agent_status": status},
-				}}, nil
+				a := map[string]any{"pane_id": "w1:p1", "agent_status": status}
+				if n := f.bg.Load(); n > 0 && !(first && f.bgLate.Load()) {
+					a["background_work"] = map[string]any{"subagents": n, "reviews": 0, "ci_checks": 0}
+				}
+				return map[string]any{"type": "agent_list", "agents": []any{a}}, nil
 			}
 			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
 		},
@@ -111,12 +126,18 @@ func newFake(t *testing.T, eventsV2 bool) (*fake, *bridge.Client) {
 // watch runs Watch in the background and returns its updates.
 func watch(t *testing.T, c *bridge.Client) (<-chan live.Update, <-chan error) {
 	t.Helper()
+	return watchWith(t, c, fast)
+}
+
+// watchWith is watch with the given timing.
+func watchWith(t *testing.T, c *bridge.Client, timing live.Timing) (<-chan live.Update, <-chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	updates := make(chan live.Update, 64)
 	done := make(chan error, 1)
 	go func() {
-		done <- live.Watch(ctx, engine.New(engine.Bridge(c)), fast, func(u live.Update) { updates <- u })
+		done <- live.Watch(ctx, engine.New(engine.Bridge(c)), timing, func(u live.Update) { updates <- u })
 	}()
 	return updates, done
 }
@@ -461,5 +482,71 @@ func TestLifecycleAlertsIgnoreBaselineAndReplay(t *testing.T) {
 	f.events <- `{"seq":6,"event":"pane.exited","data":{"pane_id":"w1:p1","workspace_id":"w1"}}`
 	if got := nextAlerts().ExitedPaneID; got != "w1:p1" {
 		t.Fatalf("actual process exit notified %q", got)
+	}
+}
+
+// Every update carries the ping's capabilities: Desk takes an update's GramReply as authoritative,
+// so a background-work update that dropped it would turn Gram replies off (#1052 review P1).
+func TestBackgroundWorkEventKeepsTheCapabilities(t *testing.T) {
+	f, c := newFakeWith(t, true, map[string]bool{"agent_background_work": true, "gram_reply": true})
+	updates, _ := watch(t, c)
+	if u := next(t, updates); !u.GramReply {
+		t.Fatal("first board lost gram_reply")
+	}
+	waitStreams(t, f, 1)
+	f.events <- `{"seq":1,"event":"agent.background_work_changed","data":{"pane_id":"w1:p1","background_work":{"subagents":2,"reviews":0,"ci_checks":0}}}`
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case u := <-updates:
+			if u.BackgroundWork["w1:p1"] != 2 {
+				continue
+			}
+			if !u.GramReply || !u.Live {
+				t.Fatalf("background-work update dropped capabilities: gram_reply=%v live=%v", u.GramReply, u.Live)
+			}
+			return
+		case <-deadline:
+			t.Fatal("background-work event never reached the board")
+		}
+	}
+}
+
+// herdr sends a background-work count only when it changes, and it may count between the first
+// list and the subscription: the first acknowledged subscription relists (#1052 review P1).
+func TestFirstSubscriptionRelistsWhenFollowingBackgroundWork(t *testing.T) {
+	f, c := newFakeWith(t, true, map[string]bool{"agent_background_work": true})
+	// herdr counted after answering the first list: only later lists carry it.
+	f.bgLate.Store(true)
+	f.bg.Store(3)
+	slow := fast
+	slow.Silence = time.Hour // no silence reconnect relists for us
+	updates, _ := watchWith(t, c, slow)
+	if u := next(t, updates); len(u.BackgroundWork) != 0 {
+		t.Fatalf("first board counts %v, want none", u.BackgroundWork)
+	}
+	waitStreams(t, f, 1)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case u := <-updates:
+			if u.BackgroundWork["w1:p1"] == 3 {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("count missed until the backstop: %d lists", f.lists.Load())
+		}
+	}
+}
+
+// Without agent_background_work the first subscription still does not relist.
+func TestFirstSubscriptionDoesNotRelistWithoutBackgroundWork(t *testing.T) {
+	f, c := newFake(t, true)
+	updates, _ := watch(t, c)
+	next(t, updates)
+	waitStreams(t, f, 1)
+	time.Sleep(quiet)
+	if got := f.lists.Load(); got != 1 {
+		t.Fatalf("first subscription made %d lists, want 1", got)
 	}
 }

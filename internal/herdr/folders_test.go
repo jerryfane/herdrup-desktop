@@ -239,3 +239,30 @@ func TestFolderNameAndID(t *testing.T) {
 		t.Errorf("id %q", id)
 	}
 }
+
+// The Idle disclosure's background count follows the same membership as its agent count: an idle
+// agent in a folder that sits under Working is not Idle's (#1052 review P1); a closed folder's
+// idle members still are.
+func TestIdleBackgroundCountFollowsSectionMembership(t *testing.T) {
+	a := func(name, status string) herdrapi.AgentInfo {
+		return agent(t, `{"pane_id":"p-`+name+`","name":"`+name+`","agent_status":"`+status+`"}`)
+	}
+	infos := []herdrapi.AgentInfo{a("busy", "working"), a("mixed-idle", "idle"), a("quiet", "idle"),
+		a("loose-bg", "idle"), a("docs-bg", "idle"), a("docs-plain", "idle")}
+	g := &Groups{Folders: []herdrapi.AgentGroupFolder{
+		folder("f-mixed", "Mixed", 0, "busy", "mixed-idle"),
+		folder("f-docs", "Docs", 1, "docs-bg", "docs-plain"),
+	}}
+	bg := map[string]int{"p-mixed-idle": 3, "p-loose-bg": 2, "p-docs-bg": 1}
+	for _, open := range []map[string]bool{nil, {"f-mixed": true, "f-docs": true}} {
+		b := BuildBoard(infos, View{Groups: g, Open: open, BackgroundWork: bg})
+		counts := map[string][2]int{}
+		for _, s := range b.Sections {
+			counts[s.Key] = [2]int{s.AgentCount, s.BackgroundWorkCount}
+		}
+		// Idle: quiet, loose-bg and the closed-or-open Docs folder's two; background: loose-bg, docs-bg.
+		if got, want := counts["idle"], [2]int{4, 2}; got != want {
+			t.Errorf("open=%v idle (agents, background) = %v, want %v", open, got, want)
+		}
+	}
+}

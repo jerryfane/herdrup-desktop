@@ -31,8 +31,7 @@ export function rosterEntries(board: Board, open: { idle: boolean; archived: boo
   };
   for (const s of board.sections) {
     if (s.key === "idle" && !searching) {
-      const backgroundCount = s.rows.filter((r) => (r.backgroundWork ?? 0) > 0 && r.badge !== "working").length;
-      out.push({ kind: "disclosure", key: "idle", title: "Idle", count: s.agentCount, backgroundCount });
+      out.push({ kind: "disclosure", key: "idle", title: "Idle", count: s.agentCount, backgroundCount: s.backgroundWorkCount ?? 0 });
       if (open.idle) items(s);
     } else {
       items(s);

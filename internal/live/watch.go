@@ -91,6 +91,12 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		queued   bool
 		results  = make(chan listed, 1)
 	)
+	// snapshot is every Update's common part: the agents and their counts as
+	// they stand, and the ping's capabilities, which every update carries
+	// (Desk treats each update's capability fields as authoritative).
+	snapshot := func(at time.Time) Update {
+		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: at}
+	}
 	load := func() {
 		loading = true
 		mark, start := changes.mark(), time.Now()
@@ -133,7 +139,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			bgWork = nil
 		}
 		unlisted.published(r.start)
-		update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: time.Now()})
+		update(snapshot(time.Now()))
 		if queued {
 			queued = false
 			load()
@@ -172,7 +178,9 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			reload()
 		case m := <-stream:
 			if m.exitedPaneID != "" {
-				update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, ExitedPaneID: m.exitedPaneID})
+				u := snapshot(m.at)
+				u.ExitedPaneID = m.exitedPaneID
+				update(u)
 			}
 			if m.change == nil {
 				if m.reload {
@@ -187,7 +195,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 				changes.record(*m.change, m.at)
 				if slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == m.change.PaneID }) {
 					bgWork = setBackgroundWork(bgWork, m.change.PaneID, m.change.BackgroundWorkTotal)
-					update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, Live: live, Listed: m.at})
+					update(snapshot(m.at))
 				}
 				continue
 			}
@@ -208,7 +216,9 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 					}
 				}
 				agents = patched
-				update(Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: m.at, FinishedPaneID: finished})
+				u := snapshot(m.at)
+				u.FinishedPaneID = finished
+				update(u)
 			case ReloadUnlisted:
 				if unlisted.request(m.change.PaneID, m.at) {
 					reload()
@@ -248,7 +258,11 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork bool, o
 	return c.Subscribe(ctx, opts, func(e engine.Event) {
 		switch e.Kind {
 		case engine.EventStarted:
-			if !first {
+			// A reopened stream may have missed events. The first one too when
+			// background work is followed: herdr sends a count only when it
+			// changes, and it may have counted between the first list and this
+			// subscription.
+			if !first || agentBgWork {
 				send(streamMsg{reload: true})
 			}
 			first = false
