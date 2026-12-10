@@ -8,8 +8,8 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
-import { CHAT_SEND_FOLLOW_MS, chatPollDelay, isDocumentHidden, reconcileOutgoing, type Outgoing } from "./chatPoll";
-import { ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { CHAT_POLL_CI_COLD_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, type Outgoing } from "./chatPoll";
+import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -1107,6 +1107,7 @@ class TopicChat {
  private setPaging(before: string | undefined, restart: boolean) { this.before = before; this.restart = restart; this.earlier.hidden = !this.paging; }
  private active = false;
  private readFailed = false;
+ private coldCiBudget = new ColdCiPollBudget();
  private liveNotice = "";
  private disposed = false;
  private timer: number | undefined;
@@ -1312,8 +1313,9 @@ class TopicChat {
     });
     if (!live) return;
     measure();
-    if (live.reset) this.setPaging(live.page.before, false);
+    if (live.reset) { this.setPaging(live.page.before, false); this.coldCiBudget.reset(); }
     this.entries = live.entries; this.page = live.page;
+    this.coldCiBudget.sync((this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id));
     const working = !!this.page?.working;
     this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
     if (working && this.outgoing.length) this.followUntil = Math.max(this.followUntil, Date.now() + CHAT_SEND_FOLLOW_MS);
@@ -1356,21 +1358,25 @@ class TopicChat {
    if (!this.disposed && this.active && !this.transcriptUnsupported) {
     if (this.again) { this.again = false; void this.load(false); }
     else {
+     const coldIds = !this.readFailed ? (this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id) : [];
      const activeWatch = !this.readFailed && !!this.page && (
       !!this.page.reviews?.some(r => !reviewIsFinished(r))
       || !!this.page.ci_checks?.some(c => !ciCheckIsFinished(c))
       || !!this.page.subagents?.some(a => a.status === "running")
      );
-     this.timer = window.setTimeout(() => { void this.load(false); }, chatPollDelay({
+     const delay = chatPollDelay({
       guest: this.host.guest,
       working: topicWorking(this.topic, this.page),
       sendPending: this.outgoing.length > 0,
       followUntil: this.followUntil,
       now: Date.now(),
       activeWatch,
+      coldCiWatch: this.coldCiBudget.hasBudget(coldIds),
       hidden: isDocumentHidden(),
       failed: this.readFailed,
-     }));
+     });
+     if (delay === CHAT_POLL_CI_COLD_MS) this.coldCiBudget.record(coldIds);
+     this.timer = window.setTimeout(() => { void this.load(false); }, delay);
     }
    }
   }
