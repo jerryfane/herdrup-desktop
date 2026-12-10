@@ -52,20 +52,41 @@ export function isDocumentHidden(): boolean {
  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-/** The wait before the next transcript read (ChatModel.waitForPoll, ChatView.swift:207-213). */
-export function chatPollDelay(s: ChatPollState): number {
+export type ChatPollReason =
+ | "hidden"
+ | "failed"
+ | "send_follow"
+ | "working"
+ | "cold_ci"
+ | "active_watch"
+ | "idle";
+
+export interface ChatPollDecision {
+ delayMs: number;
+ reason: ChatPollReason;
+}
+
+/** Selects the next transcript poll delay along with the explicit reason it was chosen. */
+export function selectChatPollDelay(s: ChatPollState): ChatPollDecision {
  const followingSend = s.sendPending && s.now < s.followUntil;
  if (s.guest) {
-  if (s.hidden) return CHAT_POLL_IDLE_MS;
-  if (followingSend || s.working) return CHAT_POLL_FAST_MS;
-  return CHAT_POLL_IDLE_MS;
+  if (s.hidden) return { delayMs: CHAT_POLL_IDLE_MS, reason: "hidden" };
+  if (followingSend) return { delayMs: CHAT_POLL_FAST_MS, reason: "send_follow" };
+  if (s.working) return { delayMs: CHAT_POLL_FAST_MS, reason: "working" };
+  return { delayMs: CHAT_POLL_IDLE_MS, reason: "idle" };
  }
- if (s.hidden) return CHAT_POLL_OWNER_IDLE_MS;
- if (s.failed && !followingSend) return CHAT_POLL_OWNER_IDLE_MS;
- if (followingSend || s.working) return CHAT_POLL_OWNER_MS;
- if (s.coldCiWatch) return CHAT_POLL_CI_COLD_MS;
- if (s.activeWatch) return CHAT_POLL_OWNER_ACTIVE_MS;
- return CHAT_POLL_OWNER_IDLE_MS;
+ if (s.hidden) return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "hidden" };
+ if (s.failed && !followingSend) return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "failed" };
+ if (followingSend) return { delayMs: CHAT_POLL_OWNER_MS, reason: "send_follow" };
+ if (s.working) return { delayMs: CHAT_POLL_OWNER_MS, reason: "working" };
+ if (s.coldCiWatch) return { delayMs: CHAT_POLL_CI_COLD_MS, reason: "cold_ci" };
+ if (s.activeWatch) return { delayMs: CHAT_POLL_OWNER_ACTIVE_MS, reason: "active_watch" };
+ return { delayMs: CHAT_POLL_OWNER_IDLE_MS, reason: "idle" };
+}
+
+/** The wait before the next transcript read (ChatModel.waitForPoll, ChatView.swift:207-213). */
+export function chatPollDelay(s: ChatPollState): number {
+ return selectChatPollDelay(s).delayMs;
 }
 
 /** Tracks bounded fast follow-up polls for cold CI checks (ones with `fetched_ms == null`) so a
@@ -85,15 +106,29 @@ export class ColdCiPollBudget {
   }
  }
 
- /** Pure check: whether any currently cold check still has fast-poll budget remaining. */
- hasBudget(coldIds: readonly string[]): boolean {
-  return coldIds.some(id => (this.attempts.get(id) ?? 0) < CHAT_POLL_CI_COLD_MAX_ATTEMPTS);
+ /** Pure check: whether a specific cold check ID still has fast-poll budget remaining. */
+ hasBudgetFor(id: string): boolean {
+  return (this.attempts.get(id) ?? 0) < CHAT_POLL_CI_COLD_MAX_ATTEMPTS;
  }
 
- /** Consumes one fast-poll attempt for all currently cold checks when a fast poll is scheduled. */
+ /** Pure check: whether any currently cold check still has fast-poll budget remaining. */
+ hasBudget(coldIds: readonly string[]): boolean {
+  return coldIds.some(id => this.hasBudgetFor(id));
+ }
+
+ /** Returns the subset of `coldIds` that still have fast-poll budget remaining. */
+ checkingIds(coldIds: readonly string[]): string[] {
+  return coldIds.filter(id => this.hasBudgetFor(id));
+ }
+
+ /** Consumes one fast-poll attempt for cold checks that still have budget when a scheduled
+  *  cold-CI poll timer actually fires. */
  record(coldIds: readonly string[]) {
   for (const id of coldIds) {
-   this.attempts.set(id, (this.attempts.get(id) ?? 0) + 1);
+   const count = this.attempts.get(id) ?? 0;
+   if (count < CHAT_POLL_CI_COLD_MAX_ATTEMPTS) {
+    this.attempts.set(id, count + 1);
+   }
   }
  }
 

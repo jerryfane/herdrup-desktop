@@ -8,7 +8,7 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
-import { CHAT_POLL_CI_COLD_MS, CHAT_SEND_FOLLOW_MS, chatPollDelay, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, type Outgoing } from "./chatPoll";
+import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type Outgoing } from "./chatPoll";
 import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
@@ -78,7 +78,7 @@ export interface TopicsHost {
  renderPlan(items: PlanItem[], container: HTMLElement, session: string | undefined): HTMLElement;
  renderSubagents(agents: TranscriptSubagent[], container: HTMLElement): HTMLElement;
  renderReviews?(reviews: TranscriptReview[], container: HTMLElement, topic: string): HTMLElement;
- renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string): HTMLElement | null;
+ renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string, checkingIds?: readonly string[]): HTMLElement | null;
  /** The chat's bubble for a send from its composer (its files folded under it), until the
   *  transcript shows it. */
  renderOutgoing(message: Outgoing): HTMLElement;
@@ -1273,6 +1273,15 @@ class TopicChat {
   if (!this.disposed && this.page) this.draw(false);
  }
 
+ private coldCiIds(): string[] {
+  return (this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id);
+ }
+
+ private checkingCiIds(): string[] {
+  if (this.host.guest || this.readFailed || this.host.paused?.()) return [];
+  return this.coldCiBudget.checkingIds(this.coldCiIds());
+ }
+
  private async load(older: boolean) {
   if (this.disposed || !this.active || (older && !this.paging)) return;
   if (this.transcriptUnsupported || this.host.topicTranscriptUnsupported?.()) {
@@ -1313,9 +1322,12 @@ class TopicChat {
     });
     if (!live) return;
     measure();
-    if (live.reset) { this.setPaging(live.page.before, false); this.coldCiBudget.reset(); }
+    if (live.reset) {
+     this.setPaging(live.page.before, false);
+     if (this.page && this.page.session_id !== live.page.session_id) this.coldCiBudget.reset();
+    }
     this.entries = live.entries; this.page = live.page;
-    this.coldCiBudget.sync((this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id));
+    this.coldCiBudget.sync(this.coldCiIds());
     const working = !!this.page?.working;
     this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
     if (working && this.outgoing.length) this.followUntil = Math.max(this.followUntil, Date.now() + CHAT_SEND_FOLLOW_MS);
@@ -1358,25 +1370,28 @@ class TopicChat {
    if (!this.disposed && this.active && !this.transcriptUnsupported) {
     if (this.again) { this.again = false; void this.load(false); }
     else {
-     const coldIds = !this.readFailed ? (this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id) : [];
+     const coldIds = !this.readFailed && !this.host.paused?.() ? this.coldCiIds() : [];
      const activeWatch = !this.readFailed && !!this.page && (
       !!this.page.reviews?.some(r => !reviewIsFinished(r))
       || !!this.page.ci_checks?.some(c => !ciCheckIsFinished(c))
       || !!this.page.subagents?.some(a => a.status === "running")
      );
-     const delay = chatPollDelay({
+     const decision = selectChatPollDelay({
       guest: this.host.guest,
       working: topicWorking(this.topic, this.page),
       sendPending: this.outgoing.length > 0,
       followUntil: this.followUntil,
       now: Date.now(),
       activeWatch,
-      coldCiWatch: this.coldCiBudget.hasBudget(coldIds),
+      coldCiWatch: !this.host.guest && this.coldCiBudget.hasBudget(coldIds),
       hidden: isDocumentHidden(),
       failed: this.readFailed,
      });
-     if (delay === CHAT_POLL_CI_COLD_MS) this.coldCiBudget.record(coldIds);
-     this.timer = window.setTimeout(() => { void this.load(false); }, delay);
+     this.timer = window.setTimeout(() => {
+      this.timer = undefined;
+      if (decision.reason === "cold_ci") this.coldCiBudget.record(coldIds);
+      void this.load(false);
+     }, decision.delayMs);
     }
    }
   }
@@ -1414,7 +1429,7 @@ class TopicChat {
   const reviews = page?.reviews ?? [];
   if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages, this.topic.topic_id));
   const ciChecks = page?.ci_checks ?? [];
-  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id) ?? null;
+  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, this.checkingCiIds()) ?? null;
   if (ciCard) nodes.push(ciCard);
   const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
