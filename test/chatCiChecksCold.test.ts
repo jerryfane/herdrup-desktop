@@ -1693,3 +1693,285 @@ test("P1 regression (#1086 review) in TopicChat: transcript reply crossing 8s bo
   Date.now = realDateNow;
  }
 });
+
+test("P1 regression (herdrup#1220) in Inbox: approved browser owners show Checking… with 2.5s cold-CI polling and 8s deadline while shared guests stay Status unknown with unchanged polling", async () => {
+ const realDateNow = Date.now;
+ let clock = now;
+ Date.now = () => clock;
+ const timers = captureLongTimers();
+ const coldCheck: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#1220",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 1220,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ try {
+  // 1) Approved browser owner (guest: true, ownerScope: "chat") gets Checking…, 2.5s follow-ups, and settles after 2 polls.
+  let polls = 0;
+  const { root } = await mountChatWithCiChecks(
+   () => {
+    polls++;
+    return JSON.stringify({ after: `bo-${polls}`, session_id: "s-bo-1", entries: [], ci_checks: [coldCheck] });
+   },
+   {
+    target: { paneID: "p-bo-1" },
+    view: { guest: true },
+    answers: { "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "chat" } }) },
+   },
+  );
+  expect(polls).toBe(1);
+  const card = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const heading = card.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const rowBtn = card.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(rowBtn.tagName).toBe("button");
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  expect(heading.text()).toContain("CI CHECKS · 1 CHECKING");
+  const poll1 = timers.active().find(t => t.ms === 2_500);
+  const deadline1 = timers.active().find(t => t.ms === 8_000);
+  expect(poll1).toBeDefined();
+  expect(deadline1).toBeDefined();
+
+  // Follow-up 1 still checks and schedules follow-up 2.
+  clock += 2_500;
+  poll1!.run();
+  await settle();
+  expect(polls).toBe(2);
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  const poll2 = timers.active().find(t => t.ms === 2_500);
+  expect(poll2).toBeDefined();
+
+  // Follow-up 2 settles to Status unknown and returns to 30s idle polling.
+  clock += 2_500;
+  poll2!.run();
+  await settle();
+  expect(polls).toBe(3);
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(heading.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
+  expect(timers.active().some(t => t.ms === 30_000)).toBe(true);
+
+  // 2) Approved browser owner (guest: true, ownerScope: "terminal"): 8s deadline settles focused row while a read is held in flight.
+  pageMod.closeInteraction();
+  timers.scheduled.length = 0;
+  clock = now;
+  let polls2 = 0;
+  let heldRead: ((v: string) => void) | null = null;
+  const { root: root2 } = await mountChatWithCiChecks(
+   () => {
+    polls2++;
+    if (polls2 === 2) return new Promise<string>(resolve => { heldRead = resolve; });
+    return JSON.stringify({ after: `bo2-${polls2}`, session_id: "s-bo-2", entries: [], ci_checks: [coldCheck] });
+   },
+   {
+    target: { paneID: "p-bo-2" },
+    view: { guest: true },
+    answers: { "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "terminal" } }) },
+   },
+  );
+  const row2 = root2.all().find(n => n.classList.contains("chat-ci-row"))!;
+  const heading2 = root2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  row2.focus();
+  const insertedBefore = row2.inserted;
+  expect(doc.activeElement).toBe(row2);
+
+  // Kick off follow-up read and hold it in flight across the 8s deadline.
+  clock += 2_500;
+  timers.active().find(t => t.ms === 2_500)!.run();
+  await Promise.resolve();
+  expect(polls2).toBe(2);
+  expect(heldRead).not.toBeNull();
+
+  const deadline2 = timers.active().find(t => t.ms === 8_000)!;
+  expect(deadline2).toBeDefined();
+  clock = now + 8_000;
+  deadline2.run();
+  await settle();
+  expect(polls2).toBe(2);
+  expect(doc.activeElement).toBe(row2);
+  expect(row2.isConnected).toBe(true);
+  expect(row2.inserted).toBe(insertedBefore);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(heading2.text()).toContain("CI CHECKS · 1 UNKNOWN");
+
+  // 3) Shared guest (guest: true, ownerScope: undefined): immediately Status unknown, NO 2.5s poll, NO 8s deadline.
+  pageMod.closeInteraction();
+  timers.scheduled.length = 0;
+  clock = now;
+  const { root: guestRoot } = await mountChatWithCiChecks(
+   () => JSON.stringify({ after: "sg-1", session_id: "s-sg-1", entries: [], ci_checks: [coldCheck] }),
+   {
+    target: { paneID: "p-sg-1" },
+    view: { guest: true },
+    answers: { "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false } } }) },
+   },
+  );
+  const guestCard = guestRoot.all().find(n => n.classList.contains("chat-ci"))!;
+  expect(guestCard.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(guestCard.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
+  expect(timers.active().some(t => t.ms === 8_000)).toBe(false);
+  expect(timers.active().some(t => t.ms === 30_000)).toBe(true);
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+  Date.now = realDateNow;
+ }
+});
+
+test("P1 regression (herdrup#1220) in TopicChat: approved browser owners get Checking…, 2.5s cold-CI polling, and 8s deadline while shared guests stay Status unknown with unchanged polling", async () => {
+ const realDateNow = Date.now;
+ let clock = now;
+ Date.now = () => clock;
+ const timers = captureLongTimers();
+ const topicCheckA: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#1221",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 1221,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ const topicCheckB: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#1222",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 1222,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ try {
+  // 1) Approved browser owner (guest: true, ownerScope: "chat") in TopicChat: 2.5s cold-CI follow-ups + 8s deadline while in flight.
+  const topicPolls: Record<string, number> = { "t-bo-1": 0, "t-bo-2": 0 };
+  let heldTopicRead: ((v: string) => void) | null = null;
+  const { root } = await mountChatWithCiChecks(
+   () => JSON.stringify({ after: "i-bo", session_id: "s-i-bo", entries: [] }),
+   {
+    target: { paneID: "p-t-bo" },
+    view: {
+     guest: true,
+     topicSessions: [
+      { topicID: "t-bo-1", title: "Browser Owner Polls", createdMs: now - 60_000 },
+      { topicID: "t-bo-2", title: "Browser Owner Deadline", createdMs: now - 50_000 },
+     ],
+    },
+    answers: {
+     "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false }, ownerScope: "chat" } }),
+     "Desk.TopicsAvailable": () => true,
+     "Desk.TopicsFollowInbox": () => undefined,
+     "Desk.TopicsRefresh": () => undefined,
+     "Desk.TopicTranscript": (_token: unknown, topicId: unknown) => {
+      const id = String(topicId);
+      topicPolls[id] = (topicPolls[id] ?? 0) + 1;
+      if (id === "t-bo-2" && topicPolls[id] === 2) {
+       return new Promise<string>(resolve => { heldTopicRead = resolve; });
+      }
+      const check = id === "t-bo-1" ? topicCheckA : topicCheckB;
+      return JSON.stringify({ after: `${id}-${topicPolls[id]}`, session_id: `ts-${id}`, entries: [], ci_checks: [check] });
+     },
+    },
+   },
+  );
+  root.all().find(n => n.tagName === "button" && n.text().includes("Topics"))!.click();
+  await settle();
+  root.all().find(n => n.tagName === "button" && n.text().includes("Browser Owner Polls"))!.click();
+  await settle();
+  expect(topicPolls["t-bo-1"]).toBe(1);
+  const topicChat1 = root.all().find(n => n.className === "topic-chat")!;
+  const heading1 = topicChat1.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const row1 = topicChat1.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(row1.tagName).toBe("button");
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  expect(heading1.text()).toContain("CI CHECKS · 1 CHECKING");
+  const tPoll1 = timers.active().find(t => t.ms === 2_500);
+  expect(tPoll1).toBeDefined();
+  expect(timers.active().find(t => t.ms === 8_000)).toBeDefined();
+
+  // Two follow-ups settle to Status unknown and back off to 30s.
+  clock += 2_500;
+  tPoll1!.run();
+  await settle();
+  expect(topicPolls["t-bo-1"]).toBe(2);
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  const tPoll2 = timers.active().find(t => t.ms === 2_500)!;
+  clock += 2_500;
+  tPoll2.run();
+  await settle();
+  expect(topicPolls["t-bo-1"]).toBe(3);
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(heading1.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
+
+  // Switch to second topic: hold read in flight across 8s deadline, preserving focus on row2.
+  clock = now;
+  timers.scheduled.length = 0;
+  root.all().find(n => n.tagName === "button" && n.text().includes("Browser Owner Deadline"))!.click();
+  await settle();
+  expect(topicPolls["t-bo-2"]).toBe(1);
+  const topicChat2 = root.all().find(n => n.className === "topic-chat")!;
+  const row2 = topicChat2.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  row2.focus();
+  const insertedBefore = row2.inserted;
+  expect(doc.activeElement).toBe(row2);
+
+  clock += 2_500;
+  timers.active().find(t => t.ms === 2_500)!.run();
+  await Promise.resolve();
+  expect(topicPolls["t-bo-2"]).toBe(2);
+  expect(heldTopicRead).not.toBeNull();
+
+  const tDeadline2 = timers.active().find(t => t.ms === 8_000)!;
+  clock = now + 8_000;
+  tDeadline2.run();
+  await settle();
+  expect(topicPolls["t-bo-2"]).toBe(2);
+  expect(doc.activeElement).toBe(row2);
+  expect(row2.isConnected).toBe(true);
+  expect(row2.inserted).toBe(insertedBefore);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+
+  // 2) Shared guest (guest: true, ownerScope: undefined) in TopicChat: Status unknown immediately, no 2.5s/8s timers.
+  pageMod.closeInteraction();
+  timers.scheduled.length = 0;
+  clock = now;
+  const { root: guestRoot } = await mountChatWithCiChecks(
+   () => JSON.stringify({ after: "i-sg", session_id: "s-i-sg", entries: [] }),
+   {
+    target: { paneID: "p-t-sg" },
+    view: {
+     guest: true,
+     topicSessions: [{ topicID: "t-sg-1", title: "Shared Guest Topic", createdMs: now - 60_000 }],
+    },
+    answers: {
+     "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false } } }),
+     "Desk.TopicsAvailable": () => true,
+     "Desk.TopicsFollowInbox": () => undefined,
+     "Desk.TopicsRefresh": () => undefined,
+     "Desk.TopicTranscript": () => JSON.stringify({ after: "t-sg-1", session_id: "ts-sg", entries: [], ci_checks: [topicCheckA] }),
+    },
+   },
+  );
+  guestRoot.all().find(n => n.tagName === "button" && n.text().includes("Topics"))!.click();
+  await settle();
+  guestRoot.all().find(n => n.tagName === "button" && n.text().includes("Shared Guest Topic"))!.click();
+  await settle();
+  const guestTopicChat = guestRoot.all().find(n => n.className === "topic-chat")!;
+  expect(guestTopicChat.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
+  expect(timers.active().some(t => t.ms === 8_000)).toBe(false);
+  expect(timers.active().some(t => t.ms === 30_000)).toBe(true);
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+  Date.now = realDateNow;
+ }
+});

@@ -562,6 +562,9 @@ class Detail {
  private readonly tail = new ChatTail();
  /** The last transcript load failed (ChatModel.failure): the working row waits for the next. */
  private chatFailed = false;
+ /** True while an initial cold prompt-history Retry is in flight so the keyed control stays
+  *  mounted as a focusable busy button instead of swapping to an unkeyed loading paragraph. */
+ private chatInitialRetrying = false;
  /** A live read of this chat has landed and been drawn since the last failure: the transcript
   *  on screen is current (a chat remembered from an earlier visit is not, until one lands). */
  private chatLanded = false;
@@ -1602,13 +1605,26 @@ class Detail {
  ownerScope: string | undefined;
  /** Advances with each change of ownerScope: a resize answer from an earlier one is stale. */
  scopeGeneration = 0;
+ /** Whether this view has owner detail scope (desktop owner OR approved browser owner link). */
+ private hasOwnerDetails(): boolean {
+  return opensOwnerDetails(!!this.view?.guest, this.ownerScope);
+ }
  /** A renewal admitted the owner under another scope: what the earlier grant refused (the
   *  terminal size, resizeRefused) is asked again under this one, at once. */
  applyOwnerScope(scope: string | undefined) {
   if (scope === this.ownerScope) return;
+  const wasOwner = this.hasOwnerDetails();
   this.ownerScope = scope;
   this.scopeGeneration++;
   this.syncAgentPromptHistoryButton();
+  if (wasOwner !== this.hasOwnerDetails()) {
+   if (!this.hasOwnerDetails()) {
+    this.coldCiBudget.reset();
+    this.clearColdCiDeadlineTimer();
+   }
+   if (this.chat && this.mode === "chat") this.drawChat(false);
+   this.topics?.refreshLiveness();
+  }
   this.lastSentTerminalSize = null;
   if (!this.resizeRefused) return;
   this.resizeRefused = false;
@@ -1638,7 +1654,7 @@ class Detail {
   // The terminal is unmounted while paused and remounted fresh on resume (:441-445, streamGen).
   void this.reconnectTerminal();
   // The chat reads no more while paused (live: false, :133) and polls again on resume.
-  if (next) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; }
+  if (next) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; this.clearColdCiDeadlineTimer(); }
   else if (this.mode === "chat") void this.refreshChat(this.generation);
  }
  /** Pill, note line and composer for the share's availability: paused, the composer is off and
@@ -1868,6 +1884,7 @@ class Detail {
   if (this.disposed || !this.chatAvailable || !opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
   if ((this.chat === null || this.chatRestart) && this.chatReading === null) {
    this.chatFailed = false;
+   this.chatInitialRetrying = false;
    void this.refreshChat(this.generation);
   }
   this.agentPromptHistoryDialog = openPromptHistoryDialog({
@@ -1887,6 +1904,19 @@ class Detail {
   const items = buildAgentPromptHistory(this.entries);
   const now = Date.now();
   const nodes: HTMLElement[] = [];
+  const makeBusyAction = (label: string, focusKey: string, loading: boolean, state: string, onActivate: () => void) => {
+   const control = setPromptHistoryFocusKey(button(label, () => {
+    if (loading) return;
+    onActivate();
+   }), focusKey);
+   control.className = "prompt-log-older";
+   if (loading) {
+    control.setAttribute("aria-disabled", "true");
+    control.setAttribute("aria-busy", "true");
+   }
+   control.dataset.state = state;
+   return control;
+  };
   if (items.length) {
    const section = el("section", "prompt-log-section");
    const head = el("div", "prompt-log-section-head");
@@ -1914,15 +1944,21 @@ class Detail {
    }
    nodes.push(section);
   } else if (this.chat === null) {
-   if (this.chatFailed && this.chatReading === null) {
-    const retryBtn = setPromptHistoryFocusKey(button("Couldn't load prompts · Retry", () => {
-     if (this.chatReading !== null) return;
-     this.chatFailed = false;
-     void this.refreshChat(this.generation);
-     this.paintAgentPromptHistory();
-    }), "retry-initial");
-    retryBtn.className = "prompt-log-older";
-    nodes.push(retryBtn);
+   if (this.chatFailed || this.chatInitialRetrying) {
+    const loading = this.chatReading !== null;
+    nodes.push(makeBusyAction(
+     loading ? "Loading prompts…" : "Couldn't load prompts · Retry",
+     "retry-initial",
+     loading,
+     loading ? "loading" : "failed",
+     () => {
+      if (this.chatReading !== null) return;
+      this.chatFailed = false;
+      this.chatInitialRetrying = true;
+      void this.refreshChat(this.generation);
+      this.paintAgentPromptHistory();
+     },
+    ));
    } else {
     nodes.push(el("p", "prompt-log-empty", "Loading prompts…"));
    }
@@ -1931,20 +1967,18 @@ class Detail {
   }
   if (this.chat !== null && this.chatRestart) {
    const loading = this.chatReading !== null;
-   const label = loading ? "Loading earlier prompts…" : "Couldn't refresh earlier prompts · Retry";
-   const recoveryBtn = setPromptHistoryFocusKey(button(label, () => {
-    if (this.chatReading !== null) return;
-    this.chatFailed = false;
-    void this.refreshChat(this.generation);
-    this.paintAgentPromptHistory();
-   }), "older");
-   recoveryBtn.className = "prompt-log-older";
-   if (loading) {
-    recoveryBtn.setAttribute("aria-disabled", "true");
-    recoveryBtn.setAttribute("aria-busy", "true");
-   }
-   recoveryBtn.dataset.state = loading ? "loading" : "failed";
-   nodes.push(recoveryBtn);
+   nodes.push(makeBusyAction(
+    loading ? "Loading earlier prompts…" : "Couldn't refresh earlier prompts · Retry",
+    "older",
+    loading,
+    loading ? "loading" : "failed",
+    () => {
+     if (this.chatReading !== null) return;
+     this.chatFailed = false;
+     void this.refreshChat(this.generation);
+     this.paintAgentPromptHistory();
+    },
+   ));
   } else if (this.paging) {
    const loading = this.olderLoad === "loading";
    const failed = this.olderLoad === "failed";
@@ -1953,18 +1987,11 @@ class Detail {
     : failed
      ? "Couldn't load earlier prompts · Retry"
      : "Load earlier prompts";
-   const olderBtn = setPromptHistoryFocusKey(button(label, () => {
+   nodes.push(makeBusyAction(label, "older", loading, this.olderLoad, () => {
     if (this.olderLoad === "loading") return;
     if (this.olderLoad === "failed") this.olderLoad = "idle";
     void this.loadEarlier(this.generation);
-   }), "older");
-   olderBtn.className = "prompt-log-older";
-   if (loading) {
-    olderBtn.setAttribute("aria-disabled", "true");
-    olderBtn.setAttribute("aria-busy", "true");
-   }
-   olderBtn.dataset.state = this.olderLoad;
-   nodes.push(olderBtn);
+   }));
   }
   renderPromptHistoryFrame(d, {
    title: agentName ? `Prompt history · ${agentName}` : "Prompt history",
@@ -2426,6 +2453,7 @@ class Detail {
    token: this.token, guest: view.guest, guestSelf: view.guestSelf ?? "", agentName: view.name,
    harness: view.harness,
    paused: () => !!this.guestPaused,
+   ownerDetails: () => this.hasOwnerDetails(),
    topicTranscriptUnsupported: () => this.topicTranscriptUnsupported,
    topicSessions: view.topicSessions,
    renderRow: (row, unfolded, live) => this.renderRow(row, unfolded, live),
@@ -3105,6 +3133,7 @@ async switchMode(choice: PageChoice) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
   this.coldCiBudget.reset();
   this.clearColdCiDeadlineTimer();
+  this.chatInitialRetrying = false;
   this.chatPlace = null;
   this.chatLandedPoll = 0;
   this.chatResetLanded = null;
@@ -3389,8 +3418,8 @@ async switchMode(choice: PageChoice) {
    }
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
-   this.entries = live.entries; this.chat = page; this.chatFailed = false;
-   this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
+   this.entries = live.entries; this.chat = page; this.chatFailed = false; this.chatInitialRetrying = false;
+   if (this.hasOwnerDetails()) this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
    this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
    // Only a guest of a host older than guest answers is ever withheld an answerable question
@@ -3450,6 +3479,7 @@ async switchMode(choice: PageChoice) {
   finally {
    if (this.newestPoll === poll) this.newestPoll = null;
    if (this.chatReading === poll) this.chatReading = null;
+   if (poll === this.chatPoll) this.chatInitialRetrying = false;
    if (this.agentPromptHistoryDialog && !this.disposed && generation === this.generation && poll === this.chatPoll) {
     this.paintAgentPromptHistory();
    }
@@ -3492,13 +3522,13 @@ async switchMode(choice: PageChoice) {
  }
  /** Atomically snapshots provisional cold CI check IDs and their earliest deadline for this live owner session. */
  private coldCiSnapshot(): ColdCiSnapshot {
-  if (this.view?.guest || !this.chatLive()) return { checkingIds: [], nextDeadlineAtMs: null };
+  if (!this.hasOwnerDetails() || !this.chatLive()) return { checkingIds: [], nextDeadlineAtMs: null };
   return this.coldCiBudget.snapshot(this.coldCiIds());
  }
  /** Whether the idle chat still has cold CI checks awaiting their initial GitHub fetch within the
   *  bounded fast-poll budget. */
  private hasColdCiWatch(coldIds = this.coldCiIds()): boolean {
-  if (this.view?.guest || !this.chatLive()) return false;
+  if (!this.hasOwnerDetails() || !this.chatLive()) return false;
   return this.coldCiBudget.needsFastPoll(coldIds);
  }
  private clearColdCiDeadlineTimer() {
@@ -3513,7 +3543,7 @@ async switchMode(choice: PageChoice) {
   *  without triggering any transcript RPC. */
  private syncColdCiDeadlineTimer(nextDeadlineAtMs: number | null) {
   this.clearColdCiDeadlineTimer();
-  if (nextDeadlineAtMs === null || this.disposed || this.mode !== "chat" || this.view?.guest || !this.chatLive()) return;
+  if (nextDeadlineAtMs === null || this.disposed || this.mode !== "chat" || !this.hasOwnerDetails() || !this.chatLive()) return;
   const delay = Math.max(0, nextDeadlineAtMs - this.coldCiBudget.nowMs());
   const generation = this.generation, epoch = this.chatEpoch;
   this.coldCiDeadlineTimer = window.setTimeout(() => {
@@ -3533,6 +3563,7 @@ async switchMode(choice: PageChoice) {
   const followUntil = Math.max(this.sendFollow?.until ?? 0, ...pendingOutgoing.map(o => o.until));
   return selectChatPollDelay({
    guest: !!this.view?.guest,
+   ownerScope: !!this.view?.guest && this.hasOwnerDetails(),
    working: this.agentWorking(),
    sendPending,
    followUntil,

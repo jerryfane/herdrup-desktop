@@ -79,9 +79,21 @@ test("selectChatPollDelay prioritizes send-follow and working over cold-CI, acti
 
  const guestBase = { guest: true, working: false, sendPending: false, followUntil: 0, now: 0 };
  expect(selectChatPollDelay({ ...guestBase, coldCiWatch: true })).toBe(CHAT_POLL_IDLE_MS);
+ expect(selectChatPollDelay({ ...guestBase, ownerScope: false, coldCiWatch: true })).toBe(CHAT_POLL_IDLE_MS);
  expect(selectChatPollDelay({ ...guestBase, working: true })).toBe(CHAT_POLL_FAST_MS);
  expect(selectChatPollDelay({ ...guestBase, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS })).toBe(CHAT_POLL_FAST_MS);
  expect(selectChatPollDelay({ ...guestBase, working: true, hidden: true })).toBe(CHAT_POLL_IDLE_MS);
+
+ // Approved browser owner (guest transport + ownerScope: true): bounded 2.5 s cold-CI follow-up
+ // while idle, keeping relay-safe 3 s working/send and 30 s idle/hidden/failed cadences.
+ const browserOwnerBase = { ...guestBase, ownerScope: true };
+ expect(selectChatPollDelay(browserOwnerBase)).toBe(CHAT_POLL_IDLE_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, activeWatch: true })).toBe(CHAT_POLL_IDLE_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, coldCiWatch: true })).toBe(CHAT_POLL_CI_COLD_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, working: true, coldCiWatch: true })).toBe(CHAT_POLL_FAST_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, sendPending: true, followUntil: CHAT_SEND_FOLLOW_MS, coldCiWatch: true })).toBe(CHAT_POLL_FAST_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, coldCiWatch: true, failed: true })).toBe(CHAT_POLL_IDLE_MS);
+ expect(selectChatPollDelay({ ...browserOwnerBase, coldCiWatch: true, hidden: true })).toBe(CHAT_POLL_IDLE_MS);
 });
 
 test("ColdCiPollBudget bounds provisional state by follow-up reads and wall-clock age, failing closed on unobserved IDs", () => {

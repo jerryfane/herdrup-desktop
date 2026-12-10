@@ -64,6 +64,8 @@ export interface TopicsHost {
  harness?: string;
  /** Whether the shared pane is currently paused (unavailable to the guest). */
  paused?: () => boolean;
+ /** Whether the viewer has owner detail scope (desktop owner OR approved browser owner link). */
+ ownerDetails?: () => boolean;
  /** True when the server's capabilities are known and omit agent_transcript_topic. */
  topicTranscriptUnsupported?: () => boolean;
  guest: boolean;
@@ -1284,12 +1286,16 @@ class TopicChat {
   if (!this.disposed && this.page) this.draw(false);
  }
 
+ private hasOwnerDetails(): boolean {
+  return this.host.ownerDetails ? this.host.ownerDetails() : !this.host.guest;
+ }
+
  private coldCiIds(): string[] {
   return (this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id);
  }
 
  private coldCiSnapshot(): ColdCiSnapshot {
-  if (this.host.guest || this.readFailed || this.host.paused?.()) return { checkingIds: [], nextDeadlineAtMs: null };
+  if (!this.hasOwnerDetails() || this.readFailed || this.host.paused?.()) return { checkingIds: [], nextDeadlineAtMs: null };
   return this.coldCiBudget.snapshot(this.coldCiIds());
  }
 
@@ -1306,7 +1312,7 @@ class TopicChat {
   *  without triggering any transcript RPC. */
  private syncColdCiDeadlineTimer(nextDeadlineAtMs: number | null) {
   this.clearColdCiDeadlineTimer();
-  if (nextDeadlineAtMs === null || this.disposed || !this.active || this.host.guest || this.readFailed || this.host.paused?.()) return;
+  if (nextDeadlineAtMs === null || this.disposed || !this.active || !this.hasOwnerDetails() || this.readFailed || this.host.paused?.()) return;
   const delay = Math.max(0, nextDeadlineAtMs - this.coldCiBudget.nowMs());
   this.coldCiDeadlineTimer = window.setTimeout(() => {
    this.coldCiDeadlineTimer = undefined;
@@ -1366,7 +1372,7 @@ class TopicChat {
      }
     }
     this.entries = live.entries; this.page = live.page;
-    this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
+    if (this.hasOwnerDetails()) this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
     const working = !!this.page?.working;
     this.outgoing = reconcileOutgoing(this.outgoing, held, this.entries, Date.now(), { working });
     if (working && this.outgoing.length) this.followUntil = Math.max(this.followUntil, Date.now() + CHAT_SEND_FOLLOW_MS);
@@ -1409,7 +1415,8 @@ class TopicChat {
    if (!this.disposed && this.active && !this.transcriptUnsupported) {
     if (this.again) { this.again = false; void this.load(false); }
     else {
-     const coldIds = !this.readFailed && !this.host.paused?.() ? this.coldCiIds() : [];
+     const ownerDetails = this.hasOwnerDetails();
+     const coldIds = ownerDetails && !this.readFailed && !this.host.paused?.() ? this.coldCiIds() : [];
      const activeWatch = !this.readFailed && !!this.page && (
       !!this.page.reviews?.some(r => !reviewIsFinished(r))
       || !!this.page.ci_checks?.some(c => !ciCheckIsFinished(c))
@@ -1417,12 +1424,13 @@ class TopicChat {
      );
      const delay = selectChatPollDelay({
       guest: this.host.guest,
+      ownerScope: this.host.guest && ownerDetails,
       working: topicWorking(this.topic, this.page),
       sendPending: this.outgoing.length > 0,
       followUntil: this.followUntil,
       now: Date.now(),
       activeWatch,
-      coldCiWatch: !this.host.guest && this.coldCiBudget.needsFastPoll(coldIds),
+      coldCiWatch: ownerDetails && this.coldCiBudget.needsFastPoll(coldIds),
       hidden: isDocumentHidden(),
       failed: this.readFailed,
      });
