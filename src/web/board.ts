@@ -38,6 +38,7 @@ export interface AgentInfo {
  machine_id?: string | null;
  machine_label?: string | null;
  topic_sessions?: { topic_id?: string; title?: string | null; created_unix_ms?: number | null }[] | null;
+ background_work?: { subagents?: number; reviews?: number; ci_checks?: number } | null;
 }
 
 interface ArchivedInfo { at?: string; by?: string; reason?: string | null }
@@ -57,6 +58,12 @@ const str = (s: string | null | undefined) => s ?? "";
 function archivedOf(a: AgentInfo): ArchivedInfo | null {
  const v = a.archived;
  return typeof v === "object" && v !== null && !Array.isArray(v) ? v as ArchivedInfo : null;
+}
+
+// herdrapi/background_work.go Total.
+function backgroundWorkTotal(bw: AgentInfo["background_work"]): number {
+ if (bw == null) return 0;
+ return (bw.subagents ?? 0) + (bw.reviews ?? 0) + (bw.ci_checks ?? 0);
 }
 
 /** Whether a listed agent is archived (compat.go:20). */
@@ -125,6 +132,8 @@ export function buildBoard(agents: AgentInfo[], view: BoardView = {}): Board {
  for (const { info, group } of live) {
   if (group === Group.NeedsYou) board.needsYou++;
   const row = rowOf(info, group);
+  const bg = backgroundWorkTotal(info.background_work);
+  if (bg > 0 && group !== Group.Working) row.backgroundWork = bg;
   if (!matches(row.match, query)) continue;
   if (section === undefined || section.key !== groupKeys[group]) {
    section = { key: groupKeys[group]!, label: groupLabels[group]!, collapsed: group === Group.Idle, rows: [], items: [], agentCount: 0 };
@@ -244,6 +253,13 @@ function layout(sections: Section[], members: readonly Member[], g: Groups | nul
   const others = loose.filter((m) => !starred(m.row));
   let next = 0;
   let count = loose.length;
+  let background = 0;
+  const countBackground = (ms: readonly Member[]) => {
+   for (const m of ms) {
+    if ((m.row.backgroundWork ?? 0) > 0 && m.row.badge !== "working") background++;
+   }
+  };
+  countBackground(loose);
   // The section's folders: layout owns the array, so it sorts in place; a group without folders
   // has none to merge.
   const folders = rows.length > 0 ? summaries.get(rows[0]!.group) : undefined;
@@ -255,12 +271,15 @@ function layout(sections: Section[], members: readonly Member[], g: Groups | nul
     for (; next < others.length && others[next]!.completed > fs.recency; next++) items.push(agent(others[next]!.row, false, ""));
     items.push({ kind: "folder", folder: fs.folder });
     count += fs.members.length;
+    countBackground(fs.members);
     if (fs.folder.open) for (const m of fs.members) items.push(agent(m.row, starred(m.row), fs.folder.id));
    }
   }
   for (; next < others.length; next++) items.push(agent(others[next]!.row, false, ""));
   if (items.length === 0) return;
-  out.push({ ...s, items, agentCount: count });
+  const nextSection: Section = { ...s, items, agentCount: count };
+  if (background > 0) nextSection.backgroundWorkCount = background;
+  out.push(nextSection);
  });
  return [out, empty];
 }

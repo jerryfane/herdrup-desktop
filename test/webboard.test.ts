@@ -32,3 +32,76 @@ test("a Gram sender naming a roster agent takes its row's initial and tint (desk
  expect(senderFace("8195/scout", [agent])).toEqual({ avatar: { kind: "initial" }, ...nameFace("Studio/scout") });
  expect(senderFace("nova", [agent])).toEqual({ avatar: { kind: "initial" }, ...nameFace("nova") });
 });
+
+test("background_work populates non-working row.backgroundWork and section.backgroundWorkCount", () => {
+ const idleBusy: AgentInfo = {
+  pane_id: "p-idle-bg",
+  name: "idle-bg",
+  agent_status: "idle",
+  background_work: { subagents: 0, reviews: 1, ci_checks: 2 },
+ };
+ const idleNull: AgentInfo = {
+  pane_id: "p-idle-null",
+  name: "idle-null",
+  agent_status: "idle",
+  background_work: null,
+ };
+ const workingBusy: AgentInfo = {
+  pane_id: "p-working-bg",
+  name: "working-bg",
+  agent_status: "working",
+  background_work: { subagents: 2, reviews: 1, ci_checks: 1 },
+ };
+
+ const board = buildBoard([idleBusy, idleNull, workingBusy]);
+ const byKey = Object.fromEntries(board.sections.map((s) => [s.key, s]));
+
+ expect(byKey.idle!.agentCount).toBe(2);
+ expect(byKey.idle!.backgroundWorkCount).toBe(1);
+ const idleBgRow = byKey.idle!.items.find((it) => it.kind === "agent" && it.row?.id === "p-idle-bg")?.row;
+ const idleNullRow = byKey.idle!.items.find((it) => it.kind === "agent" && it.row?.id === "p-idle-null")?.row;
+ expect(idleBgRow?.backgroundWork).toBe(3);
+ expect(idleNullRow?.backgroundWork).toBeUndefined();
+ expect("backgroundWork" in idleNullRow!).toBe(false);
+
+ expect(byKey.working!.agentCount).toBe(1);
+ expect(byKey.working!.backgroundWorkCount).toBeUndefined();
+ expect("backgroundWorkCount" in byKey.working!).toBe(false);
+ const workingRow = byKey.working!.items[0]?.row;
+ expect(workingRow?.backgroundWork).toBeUndefined();
+ expect("backgroundWork" in workingRow!).toBe(false);
+});
+
+test("background_work tallies idle folder members (open and closed) and omits zero counts", () => {
+ const agents: AgentInfo[] = [
+  { pane_id: "p-busy", name: "busy", agent_status: "working", background_work: { subagents: 1, reviews: 0, ci_checks: 0 } },
+  { pane_id: "p-mixed-idle", name: "mixed-idle", agent_status: "idle", background_work: { subagents: 1, reviews: 1, ci_checks: 1 } },
+  { pane_id: "p-quiet", name: "quiet", agent_status: "idle", background_work: null },
+  { pane_id: "p-loose-bg", name: "loose-bg", agent_status: "idle", background_work: { subagents: 0, reviews: 2, ci_checks: 0 } },
+  { pane_id: "p-docs-bg", name: "docs-bg", agent_status: "idle", background_work: { subagents: 0, reviews: 0, ci_checks: 1 } },
+  { pane_id: "p-docs-plain", name: "docs-plain", agent_status: "idle", background_work: { subagents: 0, reviews: 0, ci_checks: 0 } },
+ ];
+ const groups = {
+  revision: 1,
+  stars: [],
+  folders: [
+   { id: "f-mixed", name: "Mixed", order: 0, members: ["busy", "mixed-idle"] },
+   { id: "f-docs", name: "Docs", order: 1, members: ["docs-bg", "docs-plain"] },
+  ],
+ };
+
+ for (const open of [undefined, { "f-mixed": true, "f-docs": true }]) {
+  const board = buildBoard(agents, { groups, open });
+  const byKey = Object.fromEntries(board.sections.map((s) => [s.key, s]));
+  // Idle: quiet, loose-bg and the closed-or-open Docs folder's two; background: loose-bg, docs-bg.
+  expect(byKey.idle!.agentCount).toBe(4);
+  expect(byKey.idle!.backgroundWorkCount).toBe(2);
+  // Working holds the Mixed folder (busy + mixed-idle): busy is working (excluded), mixed-idle is idle with 3 (counted).
+  expect(byKey.working!.agentCount).toBe(2);
+  expect(byKey.working!.backgroundWorkCount).toBe(1);
+ }
+
+ const quietOnly = buildBoard([{ pane_id: "p-null", name: "null", agent_status: "idle", background_work: null }]);
+ expect(quietOnly.sections[0]!.backgroundWorkCount).toBeUndefined();
+ expect("backgroundWorkCount" in quietOnly.sections[0]!).toBe(false);
+});
