@@ -307,7 +307,7 @@ const CI_STATUS_WORD: Record<TranscriptCiCheckStatus, string> = {
  passed: "passed",
  failed: "failed",
  cancelled: "cancelled",
- unknown: "checking",
+ unknown: "unknown",
 };
 const CI_STATUS_DOT: Record<TranscriptCiCheckStatus, CiDot> = {
  queued: "idle",
@@ -326,6 +326,12 @@ export function ciCheckIsFinished(check: TranscriptCiCheck): boolean {
  const status = ciCheckStatus(check.status);
  if (nonNegInt(check.running) > 0) return false;
  return status === "passed" || status === "failed" || status === "cancelled";
+}
+/** Whether a CI check is still awaiting its initial GitHub fetch (`fetched_ms == null`). */
+export function ciCheckIsCold(check: TranscriptCiCheck): boolean {
+ return ciCheckStatus(check.status) === "unknown"
+  && !check.rate_limited
+  && positiveMs(check.fetched_ms) === 0;
 }
 const GITHUB_ORIGIN = "https://github.com";
 /** Validates an external GitHub check/PR URL: strictly `https://github.com/<path>` with no
@@ -440,6 +446,7 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  spoken: string;
 } {
  const status = ciCheckStatus(check.status);
+ const cold = ciCheckIsCold(check);
  const pending = !ciCheckIsFinished(check);
  const title = ciCheckTitle(check);
  const passed = nonNegInt(check.passed);
@@ -467,8 +474,10 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
   parts.push(status === "unknown" ? `last known: ${counters.join(" · ")}` : counters.join(" · "));
  } else if (check.rate_limited) {
   parts.push("rate limited");
+ } else if (status === "unknown") {
+  parts.push(cold ? "Waiting for GitHub" : "GitHub status unavailable");
  } else {
-  parts.push(status === "unknown" ? "waiting for GitHub" : CI_STATUS_WORD[status]);
+  parts.push(CI_STATUS_WORD[status]);
  }
  if (check.rate_limited && !parts.includes("rate limited")) parts.push("rate limited");
  const subtitle = parts.join(" · ");
@@ -480,7 +489,7 @@ export function ciCheckRow(check: TranscriptCiCheck, nowMs: number): {
  if (active) {
   outcome = hasElapsed ? chatDuration(nowMs - startedMs) : CI_STATUS_WORD[status];
  } else if (status === "unknown") {
-  outcome = check.rate_limited ? "paused" : "checking";
+  outcome = check.rate_limited ? "paused" : (cold ? "Checking…" : "Status unknown");
  } else {
   outcome = doneDuration ? `${CI_STATUS_WORD[status]} · ${chatDuration(doneDuration)}` : CI_STATUS_WORD[status];
  }

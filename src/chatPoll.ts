@@ -15,6 +15,10 @@ export const CHAT_POLL_FAST_MS = 3_000;
 export const CHAT_POLL_IDLE_MS = 30_000;
 /** The owner's fast poll over SSH while working or awaiting a sent prompt. */
 export const CHAT_POLL_OWNER_MS = 1_500;
+/** Quick bounded follow-up poll while a newly opened chat has cold (unfetched) CI checks. */
+export const CHAT_POLL_CI_COLD_MS = 2_500;
+/** Max consecutive fast follow-up polls per cold CI check before backing off to normal cadence. */
+export const CHAT_POLL_CI_COLD_MAX_ATTEMPTS = 2;
 /** The owner's moderate poll over SSH while idle with active CI/reviews/subagents/needs-you. */
 export const CHAT_POLL_OWNER_ACTIVE_MS = 7_500;
 /** The owner's slow backstop poll over SSH while completely idle (events wake immediately). */
@@ -34,6 +38,9 @@ export interface ChatPollState {
  now: number;
  /** Idle agent still has active CI checks, pending gitmoot reviews, running subagents, or needs-you. */
  activeWatch?: boolean;
+ /** At least one CI check is still awaiting its initial GitHub fetch (`fetched_ms == null`)
+  *  within the bounded cold-open fast-poll budget. */
+ coldCiWatch?: boolean;
  /** Document/window is hidden (minimized or occluded). */
  hidden?: boolean;
  /** Last transcript read failed; back off unless a send is actively waiting. */
@@ -56,8 +63,43 @@ export function chatPollDelay(s: ChatPollState): number {
  if (s.hidden) return CHAT_POLL_OWNER_IDLE_MS;
  if (s.failed && !followingSend) return CHAT_POLL_OWNER_IDLE_MS;
  if (followingSend || s.working) return CHAT_POLL_OWNER_MS;
+ if (s.coldCiWatch) return CHAT_POLL_CI_COLD_MS;
  if (s.activeWatch) return CHAT_POLL_OWNER_ACTIVE_MS;
  return CHAT_POLL_OWNER_IDLE_MS;
+}
+
+/** Tracks bounded fast follow-up polls for cold CI checks (ones with `fetched_ms == null`) so a
+ *  newly opened chat refreshes promptly without hammering GitHub. */
+export class ColdCiPollBudget {
+ private attempts = new Map<string, number>();
+
+ /** Drops entries for checks that are no longer cold (fetched_ms arrived, resolved, or gone). */
+ sync(coldIds: readonly string[]) {
+  if (!coldIds.length) {
+   this.attempts.clear();
+   return;
+  }
+  const active = new Set(coldIds);
+  for (const id of this.attempts.keys()) {
+   if (!active.has(id)) this.attempts.delete(id);
+  }
+ }
+
+ /** Pure check: whether any currently cold check still has fast-poll budget remaining. */
+ hasBudget(coldIds: readonly string[]): boolean {
+  return coldIds.some(id => (this.attempts.get(id) ?? 0) < CHAT_POLL_CI_COLD_MAX_ATTEMPTS);
+ }
+
+ /** Consumes one fast-poll attempt for all currently cold checks when a fast poll is scheduled. */
+ record(coldIds: readonly string[]) {
+  for (const id of coldIds) {
+   this.attempts.set(id, (this.attempts.get(id) ?? 0) + 1);
+  }
+ }
+
+ reset() {
+  this.attempts.clear();
+ }
 }
 
 /** What a guest's page says while the relay refuses its connects with 429 rate_limited: Go backs
