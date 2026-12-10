@@ -71,9 +71,15 @@ export function guestGramView(s: GuestGramSnapshot, selected: string | null, pic
  const groups = listed.groups.map(group => ({ ...group, rows: group.rows.map(row => ({ ...row, unread: unread.get(row.grant.id) ?? 0 })) }));
  const labelled = listed.labelled;
  // The "to" (#697): while files are attached, the agent they uploaded to (Go's routing pin, which
- // holds then); else the user's explicit pick, the selected agent, or the newest incoming one.
- const attachedTo = s.grants.find(g => g.grant.id === s.recipient && g.gram.attachments.length > 0)?.grant.id ?? null;
- const want = attachedTo ?? (picked && grants.has(picked) ? picked : null) ?? (selected !== null && grants.has(selected) ? selected : merge.defaultTarget);
+ // holds then); else the user's explicit pick, the selected agent, or an eligible default (the
+ // newest incoming message's grant, else the current eligible recipient, else the first Gram-sharing grant).
+ const attachedTo = s.grants.find(g => g.grant.id === s.recipient && g.grant.gram && g.gram.attachments.length > 0)?.grant.id ?? null;
+ const fallbackEligible = (s.recipient && grants.has(s.recipient) ? s.recipient : null) ?? gram[0]?.grant ?? null;
+ const want =
+  attachedTo ??
+  (picked && grants.has(picked) ? picked : null) ??
+  (selected !== null && grants.has(selected) ? selected : null) ??
+  (merge.defaultTarget && grants.has(merge.defaultTarget) ? merge.defaultTarget : fallbackEligible);
  const recipientID = want && grants.has(want) ? want : null;
  const recipient = recipientID ? grants.get(recipientID) ?? null : null;
  const posting = shared.find(g => g.grant.id === recipientID)?.gram;

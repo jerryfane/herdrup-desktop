@@ -315,11 +315,6 @@ export function canSendDraft(address: DraftAddress, hasAttachments: boolean): bo
   return hasAttachments || address.body.trim() !== "";
 }
 
-/** The `gram.post` `to`: the agent's full routing name, or null for the shared queue. */
-export function draftRecipient(address: DraftAddress): string | null {
-  return address.route.kind === "agent" ? address.route.agent.from : null;
-}
-
 /** A pick holds only while the draft's addressing mention still names that agent. */
 export function pickStillHolds(draft: string, agents: readonly GramAgent[], picked: GramAgent): boolean {
   const named = resolve(draft, mentionNames(agents)).recipient;

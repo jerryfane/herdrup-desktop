@@ -1594,17 +1594,16 @@ export const gramDesk: Partial<DeskFns> = {
 
  async gramRetryAttachment(path: string) { gramComposer(recipientState()).retry(path); },
 
- async gramDetachReply() { gramComposer(recipientState()).detachReply(); },
-
  /** GramPost: each attached file its own Gram, the text on the first. The owner's goes to `to` (or
   *  the shared queue) and shows at once until a list has it; a guest's goes to the shared agent and
   *  the list is refreshed after it instead. */
- async gramPost(text: string, to: string[], attachments: string[], replyTo = "") {
+ async gramPost(text: string, to: string[], attachments: string[], replyTo = "", replyBatchId = "") {
   if (to.length > 1) throw new Error("a Gram goes to one agent or to the shared queue");
   const state = recipientState();
   const c = gramComposer(state);
   const body = text.trim();
   const reply = replyTo.trim();
+  const batchId = replyBatchId.trim();
   const { staged, note: skipped } = stage(c, attachments);
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
@@ -1612,6 +1611,7 @@ export const gramDesk: Partial<DeskFns> = {
   const route: BatchRoute = {
    to: state.owner ? (to[0] ?? "") : "",
    replyTo: replyAllowed ? reply : "",
+   replyBatchId: replyAllowed && reply !== "" ? batchId : "",
   };
   setNote(state, "send", "");
   publish();

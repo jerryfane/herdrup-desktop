@@ -132,3 +132,25 @@ test("openingLanes carries real per-grant headSeq from scope while merged snapsh
   { id: "ledger", phase: "loaded", headSeq: 3, unreadIDs: [`ledger${GRANT_SEP}l1`] },
  ]);
 });
+
+test("All agents picks an eligible ready grant when the first listed share is still loading, and null when none are ready", () => {
+ const loadingFirst: GuestGramState = {
+  grant: { id: "g1", agent: "docs", owner: "Jerry", machine: "Mac Studio", terminal: "w1", gram: false, ready: false },
+  gram: snap([], { phase: "loading" }),
+ };
+ const readySecond = grant("g2", "Alex", [msg("g2", "m1", 200)]);
+ const mixed: GuestGramSnapshot = { active: true, recipient: "g2", saved: [], grants: [loadingFirst, readySecond] };
+ const vMixed = guestGramView(mixed, null);
+ expect(vMixed.recipient?.id).toBe("g2");
+
+ const allLoading: GuestGramSnapshot = {
+  active: true,
+  recipient: "g2",
+  saved: [],
+  grants: [
+   loadingFirst,
+   { grant: { id: "g2", agent: "ops", owner: "Alex", machine: "lab-box", terminal: "w2", gram: false, ready: false }, gram: snap([], { phase: "loading" }) },
+  ],
+ };
+ expect(guestGramView(allLoading, null).recipient).toBeNull();
+});

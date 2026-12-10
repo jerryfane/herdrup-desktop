@@ -84,7 +84,7 @@ export function setGuestGram(on: boolean) {
   ruleCaptured = false;
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
-  clearReplyState(false);
+  clearReplyState();
   submittedSend = null;
   if (!on) {
     guest = null;
@@ -222,40 +222,21 @@ let draft = "";
 let caret = 0;
 let pickedAgent: GramAgent | null = null;
 type SubmittedSend = {
-  batchId: number;
   draftRevision: number;
   /** Posting composer identity: "" for owner, or the shared agent's grant id for guest. */
   composerKey: string;
+  /** Active reply batch id when submitted; "" when not replying. */
+  replyBatchId: string;
+  /** Explicit @recipient agent active when submitted (if replying), carried into pickedAgent
+   *  only when draftPosted actually clears this draft while attachments remain unfinished. */
+  explicitAgent: GramAgent | null;
 };
 
-type PendingReplyBatch = {
-  batchId: number;
-  replyID: string;
-  replyRevision: number;
-  /** Explicit @recipient (`to`) carried by the batch; null for implicit reply. */
-  to: string | null;
-  /** Exact unfinished staged attachment paths belonging to this batch. */
-  paths: Set<string>;
-  /** Draft revision when the send was submitted. */
-  submittedDraftRevision: number;
-  /** Draft revision immediately after `draftPosted` cleared the caption; null until cleared. */
-  clearedDraftRevision: number | null;
-  /** True once `Desk.gramPost` resolved without error. */
-  postResolved: boolean;
-  /** True once `Desk.gramPost` rejected. */
-  postFailed: boolean;
-  /** True once `draftPosted` acknowledged this batch's caption (or a prior attempt of the same reply). */
-  captionPosted: boolean;
-};
-
-let nextBatchId = 1;
 let replyTargetMessage: model.ReplyTargetMessage | null = null;
-let replyRevision = 0;
-/** Explicit recipient (`to`) preserved for a reply draft composed while a batch's `→ to` badge was shown. */
-let replyExplicitTo: string | null = null;
+let replyBatchSeq = 0;
+let activeReplyBatchId = "";
+let replyDrainingBatchId = "";
 let submittedSend: SubmittedSend | null = null;
-/** Active unfinished reply batch settled through the single `settleReplyBatch` path. */
-let activeReplyBatch: PendingReplyBatch | null = null;
 let prevLocalMachine = "";
 let jumpHighlightTimer: number | undefined;
 let jumpHighlightNode: HTMLElement | null = null;
@@ -1635,106 +1616,37 @@ function unfinishedAttachmentsOf(s: GramSnapshot | null): GramAttachment[] {
   return (s?.attachments ?? []).filter((a) => a.state !== "sent");
 }
 
-function clearReplyState(detachBackend: boolean) {
-  if (replyTargetMessage === null && replyExplicitTo === null && activeReplyBatch === null) return;
+function clearReplyState() {
+  if (replyTargetMessage === null && activeReplyBatchId === "" && replyDrainingBatchId === "") return;
   replyTargetMessage = null;
-  replyExplicitTo = null;
-  activeReplyBatch = null;
-  replyRevision++;
-  if (detachBackend && !guest) {
-    void Desk.gramDetachReply().catch(() => undefined);
+  activeReplyBatchId = "";
+  replyDrainingBatchId = "";
+  if (pickedAgent && !pickStillHolds(draft, agents(), pickedAgent)) {
+    pickedAgent = null;
   }
 }
 
 function startReply(m: GramMessage) {
-  const switching = replyTargetMessage !== null && replyTargetMessage.id !== m.id;
-  const hadBatch = activeReplyBatch !== null;
   replyTargetMessage = model.replyTargetFromMessage(m);
-  replyRevision++;
-  replyExplicitTo = null;
-  activeReplyBatch = null;
-  if ((switching || hadBatch) && !guest) {
-    void Desk.gramDetachReply().catch(() => undefined);
+  activeReplyBatchId = `r${++replyBatchSeq}`;
+  replyDrainingBatchId = "";
+  if (pickedAgent && !pickStillHolds(draft, agents(), pickedAgent)) {
+    pickedAgent = null;
   }
   renderComposer();
   input?.focus();
 }
 
 function clearReply() {
-  if (replyTargetMessage === null && replyExplicitTo === null && activeReplyBatch === null) return;
-  clearReplyState(true);
+  if (replyTargetMessage === null && activeReplyBatchId === "" && replyDrainingBatchId === "") return;
+  clearReplyState();
   renderComposer();
-}
-
-function activeBatchExplicitTo(): string | null {
-  const batch = activeReplyBatch;
-  if (
-    !batch ||
-    batch.to === null ||
-    replyTargetMessage === null ||
-    replyTargetMessage.id !== batch.replyID ||
-    replyRevision !== batch.replyRevision
-  ) {
-    return null;
-  }
-  const hasBatchAttachment = unfinishedAttachmentsOf(snap).some((a) => batch.paths.has(a.path));
-  return hasBatchAttachment ? batch.to : null;
-}
-
-function activeExplicitReplyTo(): string | null {
-  if (guest || !snap?.gramReplySupported || replyTargetMessage === null) return null;
-  return replyExplicitTo ?? activeBatchExplicitTo();
 }
 
 function composerDestination(a: DraftAddress = address()): model.EffectiveDestination {
   const reply = !guest && snap?.gramReplySupported ? replyTargetMessage : null;
-  return model.effectiveDestination(a, reply, activeExplicitReplyTo());
-}
-
-/** Single settlement path for `activeReplyBatch`, independent of whether `draftPosted`,
- *  attachment drainage, or `Desk.gramPost` resolution arrives first. Returns true if composer
- *  reply state changed and requires re-rendering when called outside `applySnapshot`. */
-function settleReplyBatch(unfinishedAttachments: readonly GramAttachment[]): boolean {
-  const batch = activeReplyBatch;
-  if (!batch) return false;
-  if (replyTargetMessage?.id !== batch.replyID || replyRevision !== batch.replyRevision) {
-    activeReplyBatch = null;
-    return false;
-  }
-  const unfinishedPaths = new Set(unfinishedAttachments.map((a) => a.path));
-  for (const p of [...batch.paths]) {
-    if (!unfinishedPaths.has(p)) batch.paths.delete(p);
-  }
-  if (batch.paths.size > 0) return false;
-  if (!batch.postResolved && !batch.captionPosted) {
-    if (batch.postFailed) {
-      activeReplyBatch = null;
-    }
-    return false;
-  }
-  activeReplyBatch = null;
-
-  const draftUntouched =
-    (draftRevision === batch.submittedDraftRevision ||
-      (batch.clearedDraftRevision !== null && draftRevision === batch.clearedDraftRevision)) &&
-    draft.trim().length === 0;
-  const resolvedWithoutDraftEdit =
-    batch.postResolved && !batch.captionPosted && draftRevision === batch.submittedDraftRevision;
-
-  if (unfinishedAttachments.length === 0 && (draftUntouched || resolvedWithoutDraftEdit)) {
-    clearReplyState(false);
-    return true;
-  }
-
-  // The user already started a newer draft while this batch's `→ to` badge was displayed:
-  // preserve that explicit recipient on the draft so the displayed destination never switches
-  // silently underneath typed text when the last attachment finishes.
-  const a = address();
-  if (batch.to !== null && draft.trim().length > 0 && a.route.kind === "queue") {
-    replyExplicitTo = batch.to;
-    return true;
-  }
-  return false;
+  const explicit = reply !== null ? pickedAgent : null;
+  return model.effectiveDestination(a, explicit, reply);
 }
 
 function jumpToMessage(targetID: string) {
@@ -2284,6 +2196,7 @@ function buildComposer(): HTMLElement {
   stopClipboardPaste?.();
   stopClipboardPaste = composerClipboardPaste(input, () => {
     if (picking || posting || snap?.sending || !shown) return Promise.reject(new Error("Wait for the current attachment operation to finish."));
+    if (guest && !guestRecipient()) return Promise.reject(new Error("Choose who the message goes to"));
     return fixRecipient().then(() => Desk.gramPasteClipboard());
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
   mentionHost = el("div", "gmentions");
@@ -2297,7 +2210,7 @@ function buildComposer(): HTMLElement {
   // GramView's composer (9845ecf GramView.swift 1415-1421): with nothing to send, the
   // saved prompts menu; a picked prompt becomes the draft and is sent.
   prompts = new SavedPromptsMenu(text => {
-    if (posting || picking || snap?.sending || dictation?.busy) return;
+    if (posting || picking || snap?.sending || dictation?.busy || (guest && !guestRecipient())) return;
     setDraft(text, text.length);
     void send();
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
@@ -2309,12 +2222,20 @@ function buildComposer(): HTMLElement {
     renderComposer();
   };
   input.addEventListener("input", () => {
+    const currentAgents = agents();
+    const prevPickedHeld = pickedAgent !== null && pickStillHolds(draft, currentAgents, pickedAgent);
     draft = input.value;
     draftRevision++;
     caret = input.selectionStart ?? draft.length;
-    if (pickedAgent && !pickStillHolds(draft, agents(), pickedAgent)) pickedAgent = null;
-    if (replyExplicitTo !== null && !guest && address().route.kind === "agent") {
-      replyExplicitTo = null;
+    if (pickedAgent) {
+      const stillHolds = pickStillHolds(draft, currentAgents, pickedAgent);
+      if (replyTargetMessage === null) {
+        if (!stillHolds) pickedAgent = null;
+      } else if (prevPickedHeld && !stillHolds) {
+        pickedAgent = null;
+      } else if (!stillHolds && !guest && address().route.kind === "agent") {
+        pickedAgent = null;
+      }
     }
     renderComposer();
   });
@@ -2364,12 +2285,16 @@ function buildComposer(): HTMLElement {
   return c;
 }
 
-function setDraft(text: string, newCaret: number) {
+function setDraftSilent(text: string, newCaret: number) {
   draft = text;
   draftRevision++;
   input.value = text;
   caret = newCaret;
   input.setSelectionRange(newCaret, newCaret);
+}
+
+function setDraft(text: string, newCaret: number) {
+  setDraftSilent(text, newCaret);
   renderComposer();
 }
 
@@ -2499,9 +2424,10 @@ function renderComposer() {
   strip.replaceChildren(...chipNodes);
 
   const sending = snap?.sending ?? false;
+  const guestNoTarget = guest !== null && guestRecipient() === null;
   const attach = actionIcon("attach", "Attach file", () => void pickFiles());
   attach.append(icon("paperclip", 18, "regular", "dim"));
-  attach.disabled = sending || picking;
+  attach.disabled = sending || picking || guestNoTarget;
   if (dictation) dictation.button.disabled = sending || posting;
   // The field takes no typing while dictation writes it.
   input.disabled = !!dictation?.busy;
@@ -2515,11 +2441,11 @@ function renderComposer() {
     else if (sending) s.append(glyph("sending", 18));
     else s.append(glyph("send", 18));
     s.classList.toggle("busy", sending);
-    s.disabled = !!dictation?.busy || !model.canSend(a, attachments.length, sending, picking);
+    s.disabled = !!dictation?.busy || guestNoTarget || !model.canSend(a, attachments.length, sending, picking);
     nodes.push(s);
     swappedAction = s;
   } else if (prompts) {
-    prompts.button.disabled = sending || picking || !!dictation?.busy;
+    prompts.button.disabled = sending || picking || !!dictation?.busy || guestNoTarget;
     nodes.push(prompts.button);
     swappedAction = prompts.button;
   }
@@ -2640,8 +2566,6 @@ function pick(agent: GramAgent) {
   if (!active) return;
   const next = complete(draft, active, agent.name);
   pickedAgent = agent;
-  replyExplicitTo = null;
-  if (activeReplyBatch) activeReplyBatch.to = null;
   setDraft(next, model.caretAfter(draft, caret, next));
   input.focus();
 }
@@ -2649,17 +2573,22 @@ function pick(agent: GramAgent) {
 /** The guest's composer posts and uploads through one shared agent's host: before a file or a post
  *  leaves, Go routes it to the "to" the page shows. A route, not a choice: the default keeps
  *  following the feed. */
-async function fixRecipient() {
-  const to = guestRecipient();
-  if (guest && to && guest.raw.recipient !== to.id) await Desk.guestGramSetRecipient(to.id);
+async function fixRecipient(grantId?: string): Promise<boolean> {
+  if (!guest) return true;
+  const id = grantId ?? guestRecipient()?.id ?? null;
+  if (!id) return false;
+  if (guest.raw.recipient !== id) await Desk.guestGramSetRecipient(id);
+  return true;
 }
 
 async function pickFiles(paths?: string[]) {
   if (picking || posting || snap?.sending || !shown) return;
+  const guestTarget = guest ? guestRecipient() : null;
+  if (guest && !guestTarget) return;
   picking = true;
   renderComposer();
   try {
-    await fixRecipient();
+    if (!(await fixRecipient(guestTarget?.id))) return;
     if (paths) await Desk.gramAttachFiles(paths); else await Desk.gramPickFiles();
   } catch {
     // The banner names what was skipped.
@@ -2673,58 +2602,45 @@ async function send() {
   if (dictation?.busy) return;
   const a = address();
   const attachments = snap?.attachments ?? [];
+  const guestTarget = guest ? guestRecipient() : null;
+  if (guest && !guestTarget) return;
   if (!model.canSend(a, attachments.length, (snap?.sending ?? false) || posting, picking)) return;
   // Capture route, composer identity, and revisions. An acknowledgement belongs to this
   // submission, never to text or a reply banner started while its upload or post was pending.
   const dest = composerDestination(a);
   const to = guest ? null : dest.explicitTo;
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
+  const replyBatchId = replyID !== "" ? activeReplyBatchId : "";
+  const explicitAgent =
+    replyID === ""
+      ? null
+      : a.route.kind === "agent"
+        ? a.route.agent
+        : pickedAgent;
   const paths = attachments.map((x) => x.path);
-  const batchId = nextBatchId++;
-  const composerKey = guest ? (guestRecipient()?.id ?? "") : "";
-  const priorCaptionPosted =
-    replyID !== "" &&
-    activeReplyBatch !== null &&
-    activeReplyBatch.replyID === replyID &&
-    activeReplyBatch.replyRevision === replyRevision &&
-    activeReplyBatch.captionPosted;
-  submittedSend = {
-    batchId,
+  const composerKey = guestTarget ? guestTarget.id : "";
+  const sub: SubmittedSend = {
     draftRevision,
     composerKey,
+    replyBatchId,
+    explicitAgent,
   };
-  if (replyID !== "") {
-    activeReplyBatch = {
-      batchId,
-      replyID,
-      replyRevision,
-      to,
-      paths: new Set(paths),
-      submittedDraftRevision: draftRevision,
-      clearedDraftRevision: null,
-      postResolved: false,
-      postFailed: false,
-      captionPosted: priorCaptionPosted,
-    };
-  }
+  submittedSend = sub;
   posting = true;
   try {
-    await fixRecipient();
-    await Desk.gramPost(a.body, to ? [to] : [], paths, replyID);
-    if (activeReplyBatch?.batchId === batchId) {
-      activeReplyBatch.postResolved = true;
-      if (settleReplyBatch(unfinishedAttachmentsOf(snap))) {
-        renderComposer();
-      }
+    if (guestTarget) await fixRecipient(guestTarget.id);
+    await Desk.gramPost(a.body, to ? [to] : [], paths, replyID, replyBatchId);
+    if (
+      replyID !== "" &&
+      replyBatchId === activeReplyBatchId &&
+      unfinishedAttachmentsOf(snap).length === 0 &&
+      draftRevision === sub.draftRevision
+    ) {
+      clearReplyState();
+      renderComposer();
     }
   } catch {
-    // The backend's banner reports failure; leave unsent text and active batch route intact.
-    if (activeReplyBatch?.batchId === batchId) {
-      activeReplyBatch.postFailed = true;
-      if (settleReplyBatch(unfinishedAttachmentsOf(snap))) {
-        renderComposer();
-      }
-    }
+    // The backend's banner reports failure; leave unsent text and reply destination intact.
   } finally {
     posting = false;
   }
@@ -2786,8 +2702,6 @@ function openAgentsSheet() {
         const t = model.agentTitle(agent, shared);
         const row = sheetRow(null, t.title, t.machineLine, () => {
           pickedAgent = agent;
-          replyExplicitTo = null;
-          if (activeReplyBatch) activeReplyBatch.to = null;
           const next = addressing(draft, agent.name, mentionNames(agents()));
           setDraft(next, next.length);
           d.close();
@@ -2798,7 +2712,7 @@ function openAgentsSheet() {
       }
       const queue = sheetRow("tray.and.arrow.down", "Shared queue", "Any agent can grab it", () => {
         pickedAgent = null;
-        clearReplyState(true);
+        clearReplyState();
         const next = unaddressed(draft, mentionNames(agents()));
         setDraft(next, next.length);
         d.close();
@@ -2868,21 +2782,38 @@ function applySnapshot(s: GramSnapshot) {
   if (posted) {
     const sub = submittedSend;
     if (sub && sub.draftRevision === draftRevision) {
-      pickedAgent = null;
-      replyExplicitTo = null;
-      setDraft("", 0);
-      if (activeReplyBatch && activeReplyBatch.batchId === sub.batchId) {
-        activeReplyBatch.captionPosted = true;
-        activeReplyBatch.clearedDraftRevision = draftRevision;
+      setDraftSilent("", 0);
+      if (unfinishedAttachments.length > 0) {
+        if (!guest && replyTargetMessage !== null && sub.replyBatchId !== "" && sub.replyBatchId === activeReplyBatchId) {
+          pickedAgent = sub.explicitAgent;
+          replyDrainingBatchId = activeReplyBatchId;
+        } else {
+          pickedAgent = null;
+        }
+      } else {
+        pickedAgent = null;
+        if (!guest && replyTargetMessage !== null && sub.replyBatchId !== "" && sub.replyBatchId === activeReplyBatchId) {
+          clearReplyState();
+        }
       }
     }
     submittedSend = null;
   } else if (reset) {
     // Reconnecting replaces the posting backend composer and resets its counter.
     submittedSend = null;
-    activeReplyBatch = null;
+    replyDrainingBatchId = "";
   }
-  settleReplyBatch(unfinishedAttachments);
+  if (
+    !guest &&
+    unfinishedAttachments.length === 0 &&
+    replyDrainingBatchId !== "" &&
+    replyDrainingBatchId === activeReplyBatchId
+  ) {
+    replyDrainingBatchId = "";
+    if (draft.trim().length === 0) {
+      clearReplyState();
+    }
+  }
   const ownerLinkReset =
     !guest &&
     (s.phase === "idle" ||
@@ -2894,7 +2825,7 @@ function applySnapshot(s: GramSnapshot) {
       (g) => g.grant.id === submittedSend!.composerKey && g.grant.gram && g.gram.phase !== "idle",
     );
   if (ownerLinkReset || !s.gramReplySupported) {
-    clearReplyState(false);
+    clearReplyState();
   }
   if (ownerLinkReset || guestPostingReset) {
     submittedSend = null;
@@ -2921,7 +2852,7 @@ function applySnapshot(s: GramSnapshot) {
     // Only reset visitBaseline on a real owner connection reset, not a temporary guest merge.pending.
     if (!guest) {
       visitBaseline = shown ? new Map() : null;
-      clearReplyState(false);
+      clearReplyState();
     }
     armOpening();
     ruleCaptured = false;

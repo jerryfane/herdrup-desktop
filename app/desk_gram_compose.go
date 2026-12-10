@@ -242,26 +242,17 @@ func (d *Desk) GramRetryAttachment(path string) error {
 	return nil
 }
 
-// GramDetachReply detaches staged attachments from any prior reply batch's
-// notification history when the user cancels a reply, switches reply targets,
-// or chooses the shared queue.
-func (d *Desk) GramDetachReply() error {
-	_, c, err := d.gramComposer()
-	if err != nil {
-		return err
-	}
-	c.DetachReply()
-	return nil
-}
-
 // GramPost sends a Gram: text alone, or each attached file of attachments
 // as its own Gram with text on the first. to is the agent's routing name,
 // or empty for the shared queue. replyTo, when non-empty on an owner daemon
-// that advertises capabilities.gram_reply, marks the first post as a reply to
-// that message id. A file not attached yet is attached first. The post shows
-// at once and stays until a list has it; on failure the banner says why and
-// the files not sent stay attached for a retry.
-func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachments []string, replyTo string) error {
+// that advertises capabilities.gram_reply, marks the posts as a reply to
+// that message id. replyBatchID identifies the active reply session so
+// starting a new reply synchronously resets prior notification history on
+// staged attachments without a separate detach RPC. A file not attached yet
+// is attached first. The post shows at once and stays until a list has it;
+// on failure the banner says why and the files not sent stay attached for a
+// retry.
+func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachments []string, replyTo string, replyBatchID string) error {
 	if len(to) > 1 {
 		return errors.New("a Gram goes to one agent or to the shared queue")
 	}
@@ -270,6 +261,7 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		recipientName = to[0]
 	}
 	replyTo = strings.TrimSpace(replyTo)
+	replyBatchID = strings.TrimSpace(replyBatchID)
 	l, c, err := d.gramComposer()
 	if err != nil {
 		return err
@@ -292,8 +284,9 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	}
 	g.mu.Unlock()
 	route := gramstore.BatchRoute{To: recipientName}
-	if replySupported {
+	if replySupported && replyTo != "" {
 		route.ReplyTo = replyTo
+		route.ReplyBatchID = replyBatchID
 	}
 	post := func(ctx context.Context, body string, a *gramstore.Attachment, batchRoute gramstore.BatchRoute, alreadyNotified bool) (string, error) {
 		ec, err := d.gramEngine(l)

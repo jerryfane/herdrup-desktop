@@ -371,11 +371,13 @@ export const ERR_SENDING = "a send is running";
 /** One post: text alone (a null attachment) or one uploaded file; returns the message id. */
 export type PostFunc = (text: string, a: Attachment | null, signal?: AbortSignal) => Promise<string>;
 
-/** Explicit destination of a Gram send batch. Notification deduplication is keyed on the full
- *  (to, replyTo) destination so changing recipient on retry still delivers its first notification. */
+/** Explicit destination of a Gram send batch. Notification deduplication is keyed on
+ *  (to, replyTo, replyBatchId) so changing recipient on retry or starting a new reply batch
+ *  still delivers its first notification synchronously without a separate detach RPC. */
 export interface BatchRoute {
  to: string;
  replyTo: string;
+ replyBatchId?: string;
 }
 
 /** One post in a routed batch; alreadyNotified is true iff an earlier posted file in the same
@@ -383,10 +385,10 @@ export interface BatchRoute {
 export type BatchPostFunc = (text: string, a: Attachment | null, route: BatchRoute, alreadyNotified: boolean, signal?: AbortSignal) => Promise<string>;
 
 function batchRouteKey(route: BatchRoute): string {
- return `${route.to}\0${route.replyTo}`;
+ return `${route.to}\0${route.replyTo}\0${route.replyBatchId ?? ""}`;
 }
 
-const EMPTY_ROUTE: BatchRoute = { to: "", replyTo: "" };
+const EMPTY_ROUTE: BatchRoute = { to: "", replyTo: "", replyBatchId: "" };
 
 export interface ComposerState { chips: GramAttachment[]; sending: boolean; draftPosted: number; progress: number | null }
 
@@ -398,8 +400,7 @@ export class Composer {
  #sendingPath = "";
  #failedPath = "";
  #draftPosted = 0;
- #notifiedByPath = new Map<string, Set<string>>();
- #replyEpoch = 0;
+ #notifiedByPath = new Map<string, Map<string, string>>();
  readonly up: Uploader;
  constructor(upload: UploadFunc, discard: (uploadID: string) => void, private readonly changed: (path: string) => void) {
   this.up = new Uploader(upload, discard, changed);
@@ -434,12 +435,7 @@ export class Composer {
  retry(path: string) { this.up.retry(path); }
  pause() { this.up.pause(); }
  resume() { this.up.resume(); }
- /** Explicitly detaches staged files from any prior reply batch's notification history. */
- detachReply() {
-  this.#replyEpoch++;
-  this.#notifiedByPath.clear();
- }
- close() { this.#closed = true; this.#files = []; this.#replyEpoch++; this.#notifiedByPath.clear(); this.up.close(); }
+ close() { this.#closed = true; this.#files = []; this.#notifiedByPath.clear(); this.up.close(); }
 
  snapshot(): ComposerState {
   const chips = this.#files.map(a => gramAttachment(a, chipStateFor(a, this.up.phase(a.path), this.#sending, this.#sendingPath, this.#failedPath)));
@@ -458,16 +454,34 @@ export class Composer {
   return this.#send("", paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), finish, signal);
  }
 
- #updateBatch(paths: string[], route: BatchRoute, routeKey: string, postedAny: boolean, startEpoch: number) {
-  if (this.#replyEpoch !== startEpoch) return;
+ #resetStaleBatchHistory(batch: readonly Attachment[], route: BatchRoute) {
+  if (this.#notifiedByPath.size === 0) return;
+  const batchId = route.replyBatchId ?? "";
+  for (const a of batch) {
+   if (route.replyTo === "") {
+    this.#notifiedByPath.delete(a.path);
+    continue;
+   }
+   if (batchId === "") continue;
+   const routes = this.#notifiedByPath.get(a.path);
+   if (!routes) continue;
+   for (const [key, prevBatchId] of routes) {
+    if (prevBatchId !== batchId) routes.delete(key);
+   }
+   if (routes.size === 0) this.#notifiedByPath.delete(a.path);
+  }
+ }
+
+ #updateBatch(paths: string[], route: BatchRoute, routeKey: string, postedAny: boolean) {
+  const batchId = route.replyBatchId ?? "";
   if (route.replyTo === "") {
    for (const p of paths) this.#notifiedByPath.delete(p);
   } else if (postedAny) {
    for (const p of paths) {
     if (this.#files.some(f => f.path === p)) {
      let routes = this.#notifiedByPath.get(p);
-     if (!routes) { routes = new Set<string>(); this.#notifiedByPath.set(p, routes); }
-     routes.add(routeKey);
+     if (!routes) { routes = new Map<string, string>(); this.#notifiedByPath.set(p, routes); }
+     routes.set(routeKey, batchId);
     }
    }
   }
@@ -481,7 +495,7 @@ export class Composer {
   if (this.#sending) throw new Error(ERR_SENDING);
   const batch = paths.map(p => this.#files.find(a => a.path === p)).filter((a): a is Attachment => !!a);
   if (text === "" && batch.length === 0) return;
-  const startEpoch = this.#replyEpoch;
+  this.#resetStaleBatchHistory(batch, route);
   const routeKey = batchRouteKey(route);
   let routeNotified = batch.length > 0 && route.replyTo !== "" && batch.some(a => this.#notifiedByPath.get(a.path)?.has(routeKey) === true);
   this.#sending = true; this.#failedPath = "";
@@ -522,7 +536,7 @@ export class Composer {
     return true;
    });
    if (failure) this.#failedPath = failure.attachment.path;
-   if (consume) this.#updateBatch(paths, route, routeKey, postedAny, startEpoch);
+   if (consume) this.#updateBatch(paths, route, routeKey, postedAny);
    this.up.forget(left);
    if (!failure) { if (finishError) throw finishError; return; }
    const reason = isUploadInProgress(failure.error) ? "Still finishing the last upload. Tap Send again." : apiMessage(failure.error) ?? "Couldn't send. Try again.";
