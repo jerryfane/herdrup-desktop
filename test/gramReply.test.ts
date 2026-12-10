@@ -882,3 +882,214 @@ test("P1 #4: last attachment acknowledgement does not strip reply banner from a 
   expect(postCalls[1]?.args).toEqual(["follow-up note", [], [], "m-docs-p4"]);
   expect(banner.hidden).toBe(true);
 });
+
+test("P1 #1 (1059 follow-up): guest and legacy-owner sends clear draft even when a sending snapshot with gramReplySupported=false arrives before draftPosted", async () => {
+  // 1. Legacy owner (daemon without gram_reply): sending snapshot arrives before draftPosted.
+  const legacyMsg = makeMsg("m-legacy", { from: "docs", name: "docs", text: "hello" });
+  emit("gram:changed", makeSnap([legacyMsg], { gramReplySupported: false, draftPosted: 60 }));
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  input.value = "Publish the deploy note";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  const heldLegacy = Promise.withResolvers<void>();
+  answers["Desk.GramPost"] = () => heldLegacy.promise;
+
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  // Ordinary sending snapshot with gramReplySupported=false arrives before draftPosted advances.
+  emit("gram:changed", makeSnap([legacyMsg], { gramReplySupported: false, sending: true, draftPosted: 60 }));
+  expect(input.value).toBe("Publish the deploy note");
+  // Resolve GramPost BEFORE draftPosted settles (testing late event arrival too).
+  heldLegacy.resolve();
+  await flush();
+  emit("gram:changed", makeSnap([legacyMsg], { gramReplySupported: false, sending: false, draftPosted: 61 }));
+  expect(input.value).toBe("");
+
+  // Pressing Send again must NOT repost a duplicate.
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost")).toHaveLength(1);
+
+  // 2. Guest mode: gramReplySupported is always false; ordinary sending snapshot before draftPosted must not strand draft.
+  calls = [];
+  const makeGuestSnap = (draftPosted: number, sending: boolean): GuestGramSnapshot => ({
+    active: true,
+    recipient: "g1",
+    saved: [],
+    grants: [
+      {
+        grant: { id: "g1", agent: "docs", owner: "owner", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: makeSnap([makeMsg("g1\u001fm1")], { gramReplySupported: false, draftPosted, sending }),
+      },
+    ],
+  });
+  const initialGuest = makeGuestSnap(70, false);
+  answers["Desk.GuestGramState"] = () => initialGuest;
+  gram.setGuestGram(true);
+  emit("guest-gram:changed", initialGuest);
+  await flush();
+
+  input.value = "Publish the deploy note";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  const heldGuest = Promise.withResolvers<void>();
+  answers["Desk.GramPost"] = () => heldGuest.promise;
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+
+  emit("guest-gram:changed", makeGuestSnap(70, true));
+  expect(input.value).toBe("Publish the deploy note");
+  emit("guest-gram:changed", makeGuestSnap(71, false));
+  heldGuest.resolve();
+  await flush();
+  expect(input.value).toBe("");
+
+  // Pressing Send again must NOT repost a duplicate.
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost")).toHaveLength(1);
+});
+
+test("P1 #2 (1059 follow-up): editing retry caption or typing space+backspace preserves retained @build recipient on failed attachment", async () => {
+  const target = makeMsg("m-docs-cap", { from: "docs", name: "docs", text: "send logs to build", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/cap-one.txt", name: "cap-one.txt", mime: "text/plain", isImage: false, size: 12,
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/cap-two.txt", name: "cap-two.txt", mime: "text/plain", isImage: false, size: 18,
+    state: "uploaded", label: "18 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f1Sent = { ...f1, state: "sent", label: "Sent · 12 B" };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+  const agents = [
+    { from: "docs", name: "docs", machine: "hetzner" },
+    { from: "build", name: "build", machine: "hetzner" },
+  ];
+
+  // Case A: Type a new caption ("Please check the second log too") after file 1 posts and file 2 fails.
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 80, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-cap", item: "Reply" });
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  input.value = "@build first log";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  let attempt = 0;
+  answers["Desk.GramPost"] = async () => {
+    attempt++;
+    if (attempt === 1) {
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 81, sending: true, attachments: [f1Sent, f2] }));
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 81, sending: false, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2. Couldn't send. Try again.");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 82, sending: false, attachments: [] }));
+  };
+
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(input.value).toBe("");
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  // User types a new caption without choosing a different @recipient.
+  input.value = "Please check the second log too";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  // Retry sends to=["build"] + replyTo="m-docs-cap" with the edited caption.
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost").map((c) => c.args)).toEqual([
+    ["first log", ["build"], ["/tmp/cap-one.txt", "/tmp/cap-two.txt"], "m-docs-cap"],
+    ["Please check the second log too", ["build"], ["/tmp/cap-two.txt"], "m-docs-cap"],
+  ]);
+  expect(input.value).toBe("");
+  expect(banner.hidden).toBe(true);
+
+  // Case B: Typing a space and deleting it (backspace) also keeps → build and sends to=["build"].
+  calls = [];
+  attempt = 0;
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 82, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-cap", item: "Reply" });
+  input.value = "@build batch 2";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  answers["Desk.GramPost"] = async () => {
+    attempt++;
+    if (attempt === 1) {
+      emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 83, sending: false, attachments: [f2Failed] }));
+      throw new Error("Sent 1 of 2. Couldn't send. Try again.");
+    }
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 84, sending: false, attachments: [] }));
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+
+  input.value = " ";
+  input.selectionStart = 1;
+  input.dispatchEvent(ev("input"));
+  input.value = "";
+  input.selectionStart = 0;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  detail.querySelector(".composer-action.primary")!.dispatchEvent(ev("click"));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost").map((c) => c.args)).toEqual([
+    ["batch 2", ["build"], ["/tmp/cap-one.txt", "/tmp/cap-two.txt"], "m-docs-cap"],
+    ["", ["build"], ["/tmp/cap-two.txt"], "m-docs-cap"],
+  ]);
+  expect(banner.hidden).toBe(true);
+});
+
+test("P3 #4 (1059 follow-up): removing the retained failed attachment drops retained @build without stripping reply banner for a newly staged file", async () => {
+  const target = makeMsg("m-docs-paths", { from: "docs", name: "docs", text: "need logs", replyTarget: "docs" });
+  const f1 = {
+    path: "/tmp/id-one.txt", name: "id-one.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2 = {
+    path: "/tmp/id-two.txt", name: "id-two.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f3 = {
+    path: "/tmp/id-three.txt", name: "id-three.txt", mime: "text/plain", isImage: false, size: 10,
+    state: "uploaded", label: "10 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const f2Failed = { ...f2, state: "failed", label: "Failed · tap send to retry", failed: true };
+  const agents = [
+    { from: "docs", name: "docs", machine: "hetzner" },
+    { from: "build", name: "build", machine: "hetzner" },
+  ];
+
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 90, attachments: [f1, f2] }));
+  emit("gram:menu", { id: "m-docs-paths", item: "Reply" });
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+  input.value = "@build first";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  answers["Desk.GramPost"] = async () => {
+    emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 91, sending: false, attachments: [f2Failed] }));
+    throw new Error("Sent 1 of 2.");
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ build");
+
+  // User attaches a brand-new file f3 and removes the failed f2: retained batch clears (→ build disappears),
+  // while the reply banner stays open for f3.
+  emit("gram:changed", makeSnap([target], { gramReplySupported: true, agents, draftPosted: 91, sending: false, attachments: [f3] }));
+  expect(banner.hidden).toBe(false);
+  expect(banner.querySelector(".greply-banner-title")?.textContent).toBe("Replying to docs");
+  expect(banner.querySelector(".greply-banner-badge")).toBeNull();
+});

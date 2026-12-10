@@ -398,7 +398,7 @@ export class Composer {
  #sendingPath = "";
  #failedPath = "";
  #draftPosted = 0;
- #batch: { paths: Set<string>; notified: Set<string> } | null = null;
+ #notifiedByPath = new Map<string, Set<string>>();
  readonly up: Uploader;
  constructor(upload: UploadFunc, discard: (uploadID: string) => void, private readonly changed: (path: string) => void) {
   this.up = new Uploader(upload, discard, changed);
@@ -425,10 +425,7 @@ export class Composer {
   if (i < 0) return;
   const [a] = this.#files.splice(i, 1);
   if (this.#failedPath === path) this.#failedPath = "";
-  if (this.#batch) {
-   this.#batch.paths.delete(path);
-   if (this.#batch.paths.size === 0) this.#batch = null;
-  }
+  this.#notifiedByPath.delete(path);
   if (a) this.up.remove(a);
   this.changed("");
  }
@@ -436,7 +433,7 @@ export class Composer {
  retry(path: string) { this.up.retry(path); }
  pause() { this.up.pause(); }
  resume() { this.up.resume(); }
- close() { this.#closed = true; this.#files = []; this.#batch = null; this.up.close(); }
+ close() { this.#closed = true; this.#files = []; this.#notifiedByPath.clear(); this.up.close(); }
 
  snapshot(): ComposerState {
   const chips = this.#files.map(a => gramAttachment(a, chipStateFor(a, this.up.phase(a.path), this.#sending, this.#sendingPath, this.#failedPath)));
@@ -445,12 +442,8 @@ export class Composer {
  chip(path: string): GramAttachment | undefined { return this.snapshot().chips.find(c => c.path === path); }
  paths(): string[] { return this.#files.map(a => a.path); }
 
- /** Composer.Send: text and the staged files of paths; each file its own Gram, the text on the first. */
- send(text: string, paths: string[], post: PostFunc, signal?: AbortSignal): Promise<void> {
-  return this.#send(text, paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), null, signal);
- }
- /** Composer.SendBatch: posts text and staged files along route, atomically tracking notified
-  *  (to, replyTo) destinations across files in this batch and retries of remaining unposted files. */
+ /** Composer.SendBatch: posts text and staged files along route, atomically tracking per-path
+  *  notified (to, replyTo) destinations across files in this batch and retries of remaining unposted files. */
  sendBatch(text: string, paths: string[], route: BatchRoute, post: BatchPostFunc, signal?: AbortSignal): Promise<void> {
   return this.#send(text, paths, route, post, null, signal);
  }
@@ -459,22 +452,21 @@ export class Composer {
   return this.#send("", paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), finish, signal);
  }
 
- #updateBatch(paths: string[], route: BatchRoute, notified: Set<string>) {
-  if (route.replyTo !== "" && notified.size > 0) {
-   const remaining = new Set(paths.filter(p => this.#files.some(f => f.path === p)));
-   if (remaining.size > 0) {
-    this.#batch = { paths: remaining, notified };
-    return;
+ #updateBatch(paths: string[], route: BatchRoute, routeKey: string, postedAny: boolean) {
+  if (route.replyTo === "") {
+   for (const p of paths) this.#notifiedByPath.delete(p);
+  } else if (postedAny) {
+   for (const p of paths) {
+    if (this.#files.some(f => f.path === p)) {
+     let routes = this.#notifiedByPath.get(p);
+     if (!routes) { routes = new Set<string>(); this.#notifiedByPath.set(p, routes); }
+     routes.add(routeKey);
+    }
    }
   }
-  if (!this.#batch) return;
-  if (route.replyTo === "") {
-   for (const p of paths) this.#batch.paths.delete(p);
+  for (const p of [...this.#notifiedByPath.keys()]) {
+   if (!this.#files.some(f => f.path === p)) this.#notifiedByPath.delete(p);
   }
-  for (const p of [...this.#batch.paths]) {
-   if (!this.#files.some(f => f.path === p)) this.#batch.paths.delete(p);
-  }
-  if (this.#batch.paths.size === 0) this.#batch = null;
  }
 
  async #send(text: string, paths: string[], route: BatchRoute, post: BatchPostFunc, finish: ((files: Attachment[]) => Promise<boolean>) | null, signal?: AbortSignal) {
@@ -482,11 +474,8 @@ export class Composer {
   if (this.#sending) throw new Error(ERR_SENDING);
   const batch = paths.map(p => this.#files.find(a => a.path === p)).filter((a): a is Attachment => !!a);
   if (text === "" && batch.length === 0) return;
-  const notified = new Set<string>();
-  if (batch.length > 0 && route.replyTo !== "" && this.#batch && batch.some(a => this.#batch!.paths.has(a.path))) {
-   for (const key of this.#batch.notified) notified.add(key);
-  }
   const routeKey = batchRouteKey(route);
+  let routeNotified = batch.length > 0 && route.replyTo !== "" && batch.some(a => this.#notifiedByPath.get(a.path)?.has(routeKey) === true);
   this.#sending = true; this.#failedPath = "";
   this.changed("");
   try {
@@ -497,6 +486,7 @@ export class Composer {
     return;
    }
    const caption = batch[0]?.path;
+   let postedAny = false;
    const update = (a: Attachment) => {
     const held = this.#files.find(f => f.path === a.path);
     if (held) { held.uploadID = a.uploadID; held.messageID = a.messageID; }
@@ -506,9 +496,10 @@ export class Composer {
    // send: draftPosted++ for the caption's file), so the page clears it and a retry of the rest
    // never sends it again.
    const failure = await this.#deliverAll(batch, async a => {
-    const alreadyNotified = route.replyTo !== "" && notified.has(routeKey);
+    const alreadyNotified = route.replyTo !== "" && routeNotified;
     const id = await post(a.path === caption ? text : "", a, route, alreadyNotified, signal);
-    if (route.replyTo !== "") notified.add(routeKey);
+    postedAny = true;
+    if (route.replyTo !== "") routeNotified = true;
     if (a.path === caption) this.#draftPosted++;
     return id;
    }, update, signal);
@@ -523,7 +514,7 @@ export class Composer {
     return true;
    });
    if (failure) this.#failedPath = failure.attachment.path;
-   if (consume) this.#updateBatch(paths, route, notified);
+   if (consume) this.#updateBatch(paths, route, routeKey, postedAny);
    this.up.forget(left);
    if (!failure) { if (finishError) throw finishError; return; }
    const reason = isUploadInProgress(failure.error) ? "Still finishing the last upload. Tap Send again." : apiMessage(failure.error) ?? "Couldn't send. Try again.";

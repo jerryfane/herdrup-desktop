@@ -1889,6 +1889,35 @@ test("owner web Gram reply batch retries preserve explicit recipient, respect Ca
  expect(posts[2]?.to).toBe("build");
  expect(posts[2]?.reply_to).toBe("m1");
  expect(posts[2]?.notify).toBeUndefined();
+
+ // 5. P2 #3 (1059 follow-up): A second partial send of disjoint staged files (d/e) must not
+ // overwrite notification history for untouched failed staged files (b/c).
+ posts.length = 0;
+ failTarget = "";
+ const disjointPaths = registerFiles([
+  new File(["a"], "dis-a.txt", { type: "text/plain" }),
+  new File(["b"], "dis-b.txt", { type: "text/plain" }),
+  new File(["c"], "dis-c.txt", { type: "text/plain" }),
+  new File(["d"], "dis-d.txt", { type: "text/plain" }),
+  new File(["e"], "dis-e.txt", { type: "text/plain" }),
+ ]);
+ failTarget = "dis-b.txt";
+ await expect(gramDesk.gramPost!("batch 1", ["build"], disjointPaths.slice(0, 3), "m1")).rejects.toThrow(/Sent 1 of 3/);
+ failTarget = "dis-e.txt";
+ await expect(gramDesk.gramPost!("batch 2", ["ops"], disjointPaths.slice(3, 5), "m2")).rejects.toThrow(/Sent 1 of 2/);
+ // Retry untouched b/c on (build, m1) -> notify:false MUST be preserved for both!
+ await gramDesk.gramPost!("", ["build"], disjointPaths.slice(1, 3), "m1");
+ // Retry e on (ops, m2) -> notify:false MUST also be preserved!
+ await gramDesk.gramPost!("", ["ops"], [disjointPaths[4]!], "m2");
+ expect(posts.map(p => ({ file: (p.file as { name?: string })?.name, to: p.to, reply_to: p.reply_to, notify: p.notify }))).toEqual([
+  { file: "dis-a.txt", to: "build", reply_to: "m1", notify: undefined },
+  { file: "dis-b.txt", to: "build", reply_to: "m1", notify: false },
+  { file: "dis-d.txt", to: "ops", reply_to: "m2", notify: undefined },
+  { file: "dis-e.txt", to: "ops", reply_to: "m2", notify: false },
+  { file: "dis-b.txt", to: "build", reply_to: "m1", notify: false },
+  { file: "dis-c.txt", to: "build", reply_to: "m1", notify: false },
+  { file: "dis-e.txt", to: "ops", reply_to: "m2", notify: false },
+ ]);
 });
 
 test("owner web Gram recovers reply capability on the same link after an initial ping failure", async () => {
