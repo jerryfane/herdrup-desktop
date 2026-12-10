@@ -1670,7 +1670,8 @@ test("P1 (1067 follow-up): guest All agents keeps established ops recipient acro
     grants: [makeGrant("ops", "unavailable", 0), makeGrant("docs", "loaded", 0)],
   });
   await flush();
-  expect(textOf(chip)).toContain("ops");
+  // Query the live rendered chip (not a pre-refresh detached node).
+  expect(textOf(detail.querySelector(".gto-chip")!)).toContain("ops");
 
   // Send MUST still route to ops (never silently jump to docs!).
   calls = [];
@@ -1692,4 +1693,50 @@ test("P1 (1067 follow-up): guest All agents keeps established ops recipient acro
   expect(postCalls).toHaveLength(1);
   expect(postCalls[0]?.args[0]).toBe("Please update the ops release notes");
   expect(input.value).toBe("");
+});
+
+test("P1 (1071 follow-up): removing the last attachment on an unloaded grant does not establish an All agents recipient", async () => {
+  const file = {
+    path: "/tmp/release-notes.txt", name: "release-notes.txt", mime: "text/plain", isImage: false, size: 12,
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const opsGrant = (phase: "loading" | "unavailable", attachments: typeof file[]) => ({
+    grant: { id: "ops", agent: "ops", owner: "Alex", machine: "lab-box", terminal: "w1", gram: true, ready: true },
+    gram: makeSnap([], {
+      phase,
+      attachments,
+      ...(phase === "unavailable" ? { unavailable: "gram.list timed out" } : {}),
+    }),
+  });
+
+  // Attach file while viewing Ops's individual Gram before its first inbox has ever loaded.
+  const attachedOnOps = { active: true, recipient: "ops", saved: [], grants: [opsGrant("loading", [file])] };
+  answers["Desk.GuestGramState"] = () => attachedOnOps;
+  gram.setGuestGram(true);
+  gram.selectGuestGram("ops");
+  await flush();
+  emit("guest-gram:changed", attachedOnOps);
+  await flush();
+
+  // Switch to All agents while the file pin holds, then Ops's first list times out and the file is removed.
+  gram.selectGuestGram(null);
+  emit("guest-gram:changed", { active: true, recipient: "ops", saved: [], grants: [opsGrant("unavailable", [file])] });
+  await flush();
+  expect(textOf(detail.querySelector(".gto-chip")!)).toContain("ops");
+
+  emit("guest-gram:changed", { active: true, recipient: "ops", saved: [], grants: [opsGrant("unavailable", [])] });
+  await flush();
+
+  // Removing the last attachment MUST leave All agents with no recipient and Send disabled.
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  input.value = "Publish the deploy note.";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  const sendBtn = detail.querySelector(".composer-action.primary") as ReplyFakeElement;
+  expect(sendBtn.disabled).toBe(true);
+
+  calls = [];
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+  expect(calls.filter((c) => c.method === "Desk.GramPost")).toHaveLength(0);
 });

@@ -133,7 +133,7 @@ function onGuestSnapshot(s: GuestGramSnapshot) {
     guestSelected = null;
     resetGuestScope();
   }
-  const established = guest.selected === null && guestSelected === null ? guest.view.recipient?.id ?? null : null;
+  const established = guest.selected === null && guestSelected === null ? guest.view.establishedRecipient : null;
   guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked, established) };
   applySnapshot(guest.view.snapshot);
   deps.guestGramChanged();
@@ -166,7 +166,7 @@ async function loadOlder(): Promise<boolean> {
   const grew = await Desk.guestGramLoadOlder(guest.view.merge.grantsToPage).catch(() => false);
   const raw = await Desk.guestGramState();
   if (guest) {
-    const established = guest.selected === null && guestSelected === null ? guest.view.recipient?.id ?? null : null;
+    const established = guest.selected === null && guestSelected === null ? guest.view.establishedRecipient : null;
     guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked, established) };
     installSnapshot(guest.view.snapshot, true);
   }

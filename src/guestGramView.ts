@@ -23,6 +23,8 @@ export interface GuestGramView {
  grants: Map<string, GuestGramGrantInfo>;
  /** Who the composer posts to. */
  recipient: GuestGramGrantInfo | null;
+ /** Established All-agents automatic recipient (only from a loaded inbox, never a temporary pin). */
+ establishedRecipient: string | null;
  /** Every shared agent's unread: the Gram tab's badge. */
  badge: number;
  /** Some shared agent shares Gram: the guest's Gram tab shows. */
@@ -95,16 +97,19 @@ export function guestGramView(
    .map(g => g.grant.id),
  );
  const attachedTo = s.grants.find(g => g.grant.id === s.recipient && g.grant.gram && g.gram.attachments.length > 0)?.grant.id ?? null;
- const want =
-  attachedTo ??
-  (picked && grants.has(picked) ? picked : null) ??
-  (selected !== null && grants.has(selected) ? selected : null) ??
+ const automaticRecipient =
   (merge.newestIncomingGrant && loadedGram.has(merge.newestIncomingGrant) ? merge.newestIncomingGrant : null) ??
   (established && readyGram.has(established) ? established : null) ??
   (s.recipient && loadedGram.has(s.recipient) ? s.recipient : null) ??
   gram.find(l => loadedGram.has(l.grant))?.grant ??
   null;
+ const want =
+  attachedTo ??
+  (picked && grants.has(picked) ? picked : null) ??
+  (selected !== null && grants.has(selected) ? selected : null) ??
+  automaticRecipient;
  const recipientID = want && grants.has(want) ? want : null;
+ const establishedRecipient = selected === null && automaticRecipient && grants.has(automaticRecipient) ? automaticRecipient : null;
  const recipient = recipientID ? grants.get(recipientID) ?? null : null;
  const posting = shared.find(g => g.grant.id === recipientID)?.gram;
  const snaps = scope.filter(g => g.grant.gram).map(g => g.gram);
@@ -143,7 +148,7 @@ export function guestGramView(
  }));
  return {
   snapshot, merge, all: { newest: whole.items.at(-1)?.message.row ?? null, agents, unread: sum(unread.keys()) }, groups, labelled,
-  grants, recipient, badge: sum(unread.keys()), offered: gram.length > 0, openingLanes,
+  grants, recipient, establishedRecipient, badge: sum(unread.keys()), offered: gram.length > 0, openingLanes,
  };
 }
 

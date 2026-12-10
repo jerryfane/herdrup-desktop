@@ -140,13 +140,13 @@ test("unread sums across grants and reading marks only shown unread, per grant",
  expect(hidden.unreadCount).toBe(3);
 });
 
-test("a reply goes to its message's grant; a new message to the newest incoming one's, else the first", () => {
+test("a reply goes to its message's grant; newestIncomingGrant reports only the newest visible incoming grant", () => {
  const merge = mergeGuestGram([lane("a", [gram("x", 100)], false), lane("b", [gram("x", 200), gram("mine", 300, { incoming: false })], false)]);
  expect(replyTarget(merge, "a/x")).toBe("a");
  expect(replyTarget(merge, "b/x")).toBe("b");
  expect(replyTarget(merge, "c/x")).toBeNull();
- expect(merge.defaultTarget).toBe("b");
- expect(mergeGuestGram([lane("q", [], false), lane("r", [], false)]).defaultTarget).toBe("q");
+ expect(merge.newestIncomingGrant).toBe("b");
+ expect(mergeGuestGram([lane("q", [], false), lane("r", [], false)]).newestIncomingGrant).toBeNull();
 });
 
 // Review 1 (#702): a page can end inside a group sharing one millisecond, which the host orders by
