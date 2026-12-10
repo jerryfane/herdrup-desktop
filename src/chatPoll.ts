@@ -32,6 +32,9 @@ export const CHAT_SEND_FOLLOW_MS = 60_000 + CHAT_POLL_FAST_MS;
 
 export interface ChatPollState {
  guest: boolean;
+ /** True when a browser-transport (`guest: true`) session is an approved owner link
+  *  (`GuestConnection.ownerScope !== undefined`), not a shared guest. */
+ ownerScope?: boolean;
  /** The agent or transcript is actively working on a turn. */
  working: boolean;
  /** A send has not shown up in the transcript yet. */
@@ -62,6 +65,7 @@ export function selectChatPollDelay(s: ChatPollState): number {
   if (s.hidden) return CHAT_POLL_IDLE_MS;
   if (followingSend) return CHAT_POLL_FAST_MS;
   if (s.working) return CHAT_POLL_FAST_MS;
+  if (s.ownerScope && !s.failed && s.coldCiWatch) return CHAT_POLL_CI_COLD_MS;
   return CHAT_POLL_IDLE_MS;
  }
  if (s.hidden) return CHAT_POLL_OWNER_IDLE_MS;

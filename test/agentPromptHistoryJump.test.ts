@@ -1423,3 +1423,101 @@ test("P2 (#1085 review [1] / #1087): Terminal recovery Retry keeps keyboard focu
   Terminal.prototype.open = realOpen;
  }
 });
+
+test("P2 (herdrup#1220): cold Terminal-first initial prompt-history Retry keeps keyboard focus across repeated failure and fires a third newest-page request", async () => {
+ const now = Date.now();
+ stored.set("chat.ompOpensIn", "terminal");
+ const calls: { after: string; before: string }[] = [];
+ let attempt = 0;
+ let pendingAttempt: { resolve: (v: string) => void; reject: (e: Error) => void } | null = null;
+ const realOpen = Terminal.prototype.open;
+ Terminal.prototype.open = function (parent: HTMLElement) {
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  (parent as unknown as FakeElement).append(screen);
+  Object.defineProperty(this, "element", { value: parent, configurable: true });
+ };
+
+ try {
+  const { detail } = await mountAgentChat("alpha", (_token, after, before) => {
+   const a = String(after ?? ""), b = String(before ?? "");
+   calls.push({ after: a, before: b });
+   attempt++;
+   if (attempt <= 2) {
+    return new Promise<string>((resolve, reject) => { pendingAttempt = { resolve, reject }; });
+   }
+   return JSON.stringify({
+    after: "a-initial-ok",
+    session_id: "s-initial-focus",
+    entries: [
+     { kind: "user", id: "u-init-1", ts_ms: now - 5_000, text: "Initial recovered prompt", author: "owner" },
+     { kind: "reply", id: "r-init-1", ts_ms: now - 4_000, text: "Reply", final: true },
+    ],
+   });
+  }, {
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.ResizeTerminal": () => undefined,
+   "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),
+  }, "p-initial-retry-focus");
+
+  // Cold Terminal-first open starts with zero transcript reads and renders plain loading text before any failure.
+  expect(attempt).toBe(0);
+  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
+  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+  await settle();
+  expect(attempt).toBe(1);
+  const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+  expect(dialog.all().find(n => n.classList.contains("prompt-log-empty"))?.text()).toBe("Loading prompts…");
+
+  // First load fails -> Retry button appears with focus key "retry-initial".
+  pendingAttempt!.reject(new Error("initial timed out 1"));
+  pendingAttempt = null;
+  await settle();
+  const retryBtn1 = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn1.text()).toContain("Retry");
+  retryBtn1.focus();
+  expect(doc.activeElement).toBe(retryBtn1);
+  expect(retryBtn1.getAttribute("data-prompt-focus-key")).toBe("retry-initial");
+
+  // Clicking Retry keeps focus on the same keyed busy control (aria-disabled + aria-busy, never an unkeyed <p>).
+  (doc.activeElement as FakeElement).click();
+  await Promise.resolve();
+  expect(attempt).toBe(2);
+  const loadingBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(loadingBtn).toBeDefined();
+  expect(loadingBtn.text()).toBe("Loading prompts…");
+  expect(loadingBtn.disabled).toBe(false);
+  expect(loadingBtn.getAttribute("aria-disabled")).toBe("true");
+  expect(loadingBtn.getAttribute("aria-busy")).toBe("true");
+  expect(loadingBtn.getAttribute("data-prompt-focus-key")).toBe("retry-initial");
+  expect(doc.activeElement).toBe(loadingBtn);
+
+  // Clicking again while in flight must NOT fire a duplicate request.
+  (doc.activeElement as FakeElement).click();
+  await Promise.resolve();
+  expect(attempt).toBe(2);
+
+  // Second load fails -> focus MUST stay on the Retry button (same focus key), not drop to document.body!
+  pendingAttempt!.reject(new Error("initial timed out 2"));
+  pendingAttempt = null;
+  await settle();
+  const retryBtn2 = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
+  expect(retryBtn2.text()).toContain("Retry");
+  expect(retryBtn2.disabled).toBe(false);
+  expect(retryBtn2.getAttribute("aria-disabled")).toBeNull();
+  expect(retryBtn2.getAttribute("aria-busy")).toBeNull();
+  expect(retryBtn2.getAttribute("data-prompt-focus-key")).toBe("retry-initial");
+  expect(doc.activeElement).toBe(retryBtn2);
+
+  // Activating the still-focused Retry button fires a third newest-page request and populates prompts!
+  (doc.activeElement as FakeElement).click();
+  await settle();
+  expect(attempt).toBe(3);
+  expect(calls.at(-1)).toEqual({ after: "", before: "" });
+  expect(dialog.text()).toContain("Initial recovered prompt");
+  dialog.close();
+ } finally {
+  Terminal.prototype.open = realOpen;
+ }
+});
