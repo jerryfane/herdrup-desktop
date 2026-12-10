@@ -319,12 +319,21 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			}
 			return id, err
 		}
-		p := herdrapi.GramPostReplyParams{Text: body, To: recipient}
+		p := herdrapi.GramPostReplyParams{
+			GramPostParams: herdrapi.GramPostParams{Text: body, To: recipient},
+		}
 		if a != nil {
 			p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
 		}
-		if replyTo != "" && !replySent && replySupported {
+		if replyTo != "" && replySupported {
+			// Carry reply_to on every attachment in the batch so subsequent
+			// attachments stay on the reply route instead of falling into the
+			// shared queue; suppress duplicate notifications after the first.
 			p.ReplyTo = &replyTo
+			if replySent {
+				noNotify := false
+				p.Notify = &noNotify
+			}
 		}
 		res, extra, err := ec.GramPostReply(ctx, p)
 		if err != nil {
@@ -333,7 +342,7 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		if p.ReplyTo != nil {
 			replySent = true
 		}
-		var wakeAfter time.Duration
+		var rearm chan struct{}
 		g.mu.Lock()
 		if g.link == l {
 			id := res.Message.ID
@@ -347,19 +356,20 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 				delete(g.pendingExtras, id)
 			}
 			if g.visible && extra.Notification != nil && extra.Notification.Status == "pending" {
-				wakeAfter = gramPollPendingNotification
+				want := time.Now().Add(gramPollPendingNotification)
+				if g.pendingWakeAt.IsZero() || want.Before(g.pendingWakeAt) {
+					g.pendingWakeAt = want
+				}
+				rearm = g.rearm
 			}
 			d.publishGramLocked(g)
 		}
 		g.mu.Unlock()
-		if wakeAfter > 0 {
-			wake := g.wake
-			time.AfterFunc(wakeAfter, func() {
-				select {
-				case wake <- struct{}{}:
-				default:
-				}
-			})
+		if rearm != nil {
+			select {
+			case rearm <- struct{}{}:
+			default:
+			}
 		}
 		return res.Message.ID, nil
 	}

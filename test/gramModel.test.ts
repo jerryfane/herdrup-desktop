@@ -687,26 +687,35 @@ describe("gram reply & notification model", () => {
     ]);
   });
 
-  test("replyTargetFromMessage & replyBannerMeta handle live target, differing target badge, offline hint, and truncation", () => {
+  test("replyTargetFromMessage & replyBannerMeta handle live target, differing target badge, explicit @recipient override, neutral absent target, and truncation", () => {
     const sameTarget = m.replyTargetFromMessage({
       id: "m1", from: "vetrina", name: "vetrina", fromAgent: true, text: "line 1\n  line 2", replyTarget: "vetrina",
     });
     expect(m.replyBannerMeta(sameTarget)).toEqual({
-      heading: "Replying to vetrina", targetBadge: null, offlineHint: null, snippet: "line 1 line 2",
+      heading: "Replying to vetrina", targetBadge: null, snippet: "line 1 line 2",
     });
 
     const diffTarget = m.replyTargetFromMessage({
       id: "m2", from: "studio/docs", name: "docs", fromAgent: true, text: "check build", replyTarget: "mac-studio/docs",
     });
     expect(m.replyBannerMeta(diffTarget)).toEqual({
-      heading: "Replying to studio/docs", targetBadge: "mac-studio/docs", offlineHint: null, snippet: "check build",
+      heading: "Replying to studio/docs", targetBadge: "mac-studio/docs", snippet: "check build",
     });
 
-    const offlineAgent = m.replyTargetFromMessage({
+    // Explicit @recipient in draft overrides the parent-derived target.
+    expect(m.replyBannerMeta(diffTarget, "jarvis")).toEqual({
+      heading: "Replying to studio/docs", targetBadge: "jarvis", snippet: "check build",
+    });
+
+    // Absent replyTarget uses neutral banner wording (never claims "offline / won't notify").
+    const noPaneTarget = m.replyTargetFromMessage({
       id: "m3", from: "cron-script", name: "cron-script", fromAgent: true, text: "", file: { name: "report.pdf" },
     });
-    expect(m.replyBannerMeta(offlineAgent)).toEqual({
-      heading: "Replying to cron-script", targetBadge: null, offlineHint: "offline / won't notify", snippet: "report.pdf",
+    expect(m.replyBannerMeta(noPaneTarget)).toEqual({
+      heading: "Replying to cron-script", targetBadge: null, snippet: "report.pdf",
+    });
+    expect(m.replyBannerMeta(noPaneTarget, "vetrina")).toEqual({
+      heading: "Replying to cron-script", targetBadge: "vetrina", snippet: "report.pdf",
     });
 
     const ownMessage = m.replyTargetFromMessage({
@@ -715,16 +724,17 @@ describe("gram reply & notification model", () => {
     const ownMeta = m.replyBannerMeta(ownMessage);
     expect(ownMeta.heading).toBe("Replying to You");
     expect(ownMeta.targetBadge).toBeNull();
-    expect(ownMeta.offlineHint).toBeNull();
     expect(ownMeta.snippet.length).toBe(120);
     expect(ownMeta.snippet.endsWith("…")).toBe(true);
+    expect(m.replyBannerMeta(ownMessage, "vetrina").targetBadge).toBe("vetrina");
   });
 
-  test("resolveReplyPreview uses wire replyPreview, falls back to feed lookup, or Original message", () => {
+  test("resolveReplyPreview uses wire replyPreview, falls back to feed array or Map lookup, or Original message", () => {
     const feed = [
       { id: "m1", from: "vetrina", name: "vetrina", fromAgent: true, text: "deploy?", attachmentPreview: undefined },
       { id: "m2", from: "owner", name: "owner", fromAgent: false, text: "yes", attachmentPreview: undefined },
     ];
+    const feedMap = new Map(feed.map((x) => [x.id, x]));
     expect(m.resolveReplyPreview({ replyPreview: { id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false } }, [])).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
@@ -734,13 +744,16 @@ describe("gram reply & notification model", () => {
     expect(m.resolveReplyPreview({ replyTo: "m1" }, feed)).toEqual({
       id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
     });
+    expect(m.resolveReplyPreview({ replyTo: "m1" }, feedMap)).toEqual({
+      id: "m1", from: "vetrina", textExcerpt: "deploy?", hasFile: false,
+    });
     expect(m.resolveReplyPreview({ replyTo: "m-old" }, feed)).toEqual({
       id: "m-old", from: "", textExcerpt: "Original message", hasFile: false,
     });
     expect(m.resolveReplyPreview({}, feed)).toBeNull();
   });
 
-  test("formatNotificationStatus formats all 7 notification states and falls back when absent", () => {
+  test("formatNotificationStatus formats all 7 notification states, preserves grabbedBy claims, and falls back when absent", () => {
     const cases: [string, string | undefined, string, string][] = [
       ["pending", "vetrina", "Notifying vetrina…", "pending"],
       ["delivered_inbox", "vetrina", "Notified vetrina via inbox", "delivered"],
@@ -754,6 +767,35 @@ describe("gram reply & notification model", () => {
       const got = m.formatNotificationStatus({ status, target, updatedUnixMs: 1000 }, "Delivered", "to vetrina");
       expect(got).toEqual({ text: wantText, tone: wantTone, fromNotification: true });
     }
+    // Queue claim (`grabbedBy`) stays visible alongside historical notification status.
+    expect(
+      m.formatNotificationStatus(
+        { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1000 },
+        "Grabbed",
+        "by vetrina",
+        "vetrina",
+      ),
+    ).toEqual({
+      text: "Grabbed by vetrina · Notified vetrina via inbox",
+      verb: "Grabbed",
+      rest: "by vetrina",
+      tone: "grabbed",
+      fromNotification: true,
+    });
+    expect(
+      m.formatNotificationStatus(
+        { status: "no_target", updatedUnixMs: 1000 },
+        "Grabbed",
+        "by docs",
+        "docs",
+      ),
+    ).toEqual({
+      text: "Grabbed by docs · not from a live agent",
+      verb: "Grabbed",
+      rest: "by docs",
+      tone: "grabbed",
+      fromNotification: true,
+    });
     expect(m.formatNotificationStatus(undefined, "Delivered", "to vetrina")).toEqual({
       text: "Delivered to vetrina", verb: "Delivered", rest: "to vetrina", tone: "muted", fromNotification: false,
     });

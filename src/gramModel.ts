@@ -740,17 +740,24 @@ export function replyTargetFromMessage(m: {
 export type ReplyBannerMeta = {
   heading: string;
   targetBadge: string | null;
-  offlineHint: string | null;
   snippet: string;
 };
 
-/** Display metadata for the composer reply banner above the input. */
-export function replyBannerMeta(target: ReplyTargetMessage): ReplyBannerMeta {
+/** Display metadata for the composer reply banner above the input.
+ *  An explicit `@recipient` in the draft takes precedence over the parent-derived route.
+ *  Absent `replyTarget` means no known live pane (not that delivery is disabled: herdr can
+ *  still deliver via Gitmoot inbox for a fleet role), so we never claim "offline / won't notify". */
+export function replyBannerMeta(target: ReplyTargetMessage, explicitRecipient?: string | null): ReplyBannerMeta {
   const fromLabel = target.fromAgent ? (target.from || target.name) : "You";
-  const targetBadge = target.fromAgent && target.replyTarget && target.replyTarget !== target.from ? target.replyTarget : null;
-  const offlineHint = target.fromAgent && !target.replyTarget ? "offline / won't notify" : null;
+  const explicit = explicitRecipient?.trim() ?? "";
+  let targetBadge: string | null = null;
+  if (explicit !== "") {
+    targetBadge = explicit;
+  } else if (target.fromAgent && target.replyTarget && target.replyTarget !== target.from) {
+    targetBadge = target.replyTarget;
+  }
   const snippet = target.textExcerpt || target.fileName || (target.hasFile ? "Attachment" : "");
-  return { heading: `Replying to ${fromLabel}`, targetBadge, offlineHint, snippet };
+  return { heading: `Replying to ${fromLabel}`, targetBadge, snippet };
 }
 
 export type ResolvedReplyPreview = {
@@ -760,19 +767,21 @@ export type ResolvedReplyPreview = {
   hasFile: boolean;
 };
 
+export type ReplyPreviewFeedItem = {
+  id: string;
+  from: string;
+  name: string;
+  fromAgent: boolean;
+  text: string;
+  attachmentPreview?: string;
+  file?: { name: string };
+  expiredFile?: { name: string };
+};
+
 /** Resolves a message's quoted reply preview from wire `replyPreview` or a matching message in `feed`. */
 export function resolveReplyPreview(
   m: { replyTo?: string; replyPreview?: GramReplyPreviewModel },
-  feed: readonly {
-    id: string;
-    from: string;
-    name: string;
-    fromAgent: boolean;
-    text: string;
-    attachmentPreview?: string;
-    file?: { name: string };
-    expiredFile?: { name: string };
-  }[],
+  feed: readonly ReplyPreviewFeedItem[] | ReadonlyMap<string, ReplyPreviewFeedItem>,
 ): ResolvedReplyPreview | null {
   if (m.replyPreview) {
     const from = m.replyPreview.from === "owner" ? "You" : m.replyPreview.from;
@@ -784,7 +793,7 @@ export function resolveReplyPreview(
     };
   }
   if (!m.replyTo) return null;
-  const ref = feed.find((x) => x.id === m.replyTo);
+  const ref = feed instanceof Map ? feed.get(m.replyTo) : (feed as readonly ReplyPreviewFeedItem[]).find((x) => x.id === m.replyTo);
   if (ref) {
     const hasFile = !!ref.file || !!ref.expiredFile;
     return {
@@ -805,40 +814,65 @@ export type NotificationStatusDisplay = {
   fromNotification: boolean;
 };
 
-/** Human-readable delivery / notification status line for owner-sent messages. */
+function describeNotification(notification: GramNotificationModel): { text: string; tone: "pending" | "delivered" | "warning" | "muted" } {
+  const target = notification.target?.trim() ?? "";
+  switch (notification.status) {
+    case "pending":
+      return { text: target ? `Notifying ${target}…` : "Notifying…", tone: "pending" };
+    case "delivered_inbox":
+      return { text: target ? `Notified ${target} via inbox` : "Notified via inbox", tone: "delivered" };
+    case "delivered_prompt":
+      return { text: target ? `Notified ${target} in terminal` : "Notified in terminal", tone: "delivered" };
+    case "agent_blocked":
+      return { text: target ? `Saved · ${target} blocked on dialog` : "Saved · agent blocked on dialog", tone: "warning" };
+    case "agent_offline":
+      return { text: target ? `Saved · ${target} offline` : "Saved · agent offline", tone: "muted" };
+    case "no_target":
+      return { text: "Saved · not from a live agent", tone: "muted" };
+    case "failed":
+      return { text: "Saved · notification failed", tone: "warning" };
+    default:
+      return { text: "Saved", tone: "muted" };
+  }
+}
+
+/** Human-readable delivery / notification status line for owner-sent messages.
+ *  Preserves queue `grabbedBy` claims alongside historical notification status because
+ *  `gram.grab` updates `grabbed_by` without clearing `notification`. */
 export function formatNotificationStatus(
   notification: GramNotificationModel | undefined,
   fallbackVerb?: string,
   fallbackRest?: string,
   grabbedBy?: string,
 ): NotificationStatusDisplay | null {
+  const claimed = grabbedBy?.trim() ?? "";
   if (notification) {
-    const target = notification.target?.trim() ?? "";
-    switch (notification.status) {
-      case "pending":
-        return { text: target ? `Notifying ${target}…` : "Notifying…", tone: "pending", fromNotification: true };
-      case "delivered_inbox":
-        return { text: target ? `Notified ${target} via inbox` : "Notified via inbox", tone: "delivered", fromNotification: true };
-      case "delivered_prompt":
-        return { text: target ? `Notified ${target} in terminal` : "Notified in terminal", tone: "delivered", fromNotification: true };
-      case "agent_blocked":
-        return { text: target ? `Saved · ${target} blocked on dialog` : "Saved · agent blocked on dialog", tone: "warning", fromNotification: true };
-      case "agent_offline":
-        return { text: target ? `Saved · ${target} offline` : "Saved · agent offline", tone: "muted", fromNotification: true };
-      case "no_target":
-        return { text: "Saved · not from a live agent", tone: "muted", fromNotification: true };
-      case "failed":
-        return { text: "Saved · notification failed", tone: "warning", fromNotification: true };
-      default:
-        return { text: "Saved", tone: "muted", fromNotification: true };
+    const described = describeNotification(notification);
+    if (claimed !== "") {
+      const claimVerb = fallbackVerb || "Grabbed";
+      const claimRest = fallbackRest || `by ${agentName(claimed)}`;
+      const claimText = `${claimVerb} ${claimRest}`;
+      const suffix = described.text === "Saved"
+        ? ""
+        : described.text.startsWith("Saved · ")
+          ? described.text.slice("Saved · ".length)
+          : described.text;
+      return {
+        text: suffix ? `${claimText} · ${suffix}` : claimText,
+        verb: claimVerb,
+        rest: claimRest,
+        tone: "grabbed",
+        fromNotification: true,
+      };
     }
+    return { text: described.text, tone: described.tone, fromNotification: true };
   }
   if (!fallbackVerb) return null;
   return {
     text: fallbackRest ? `${fallbackVerb} ${fallbackRest}` : fallbackVerb,
     verb: fallbackVerb,
     rest: fallbackRest,
-    tone: grabbedBy ? "grabbed" : "muted",
+    tone: claimed !== "" ? "grabbed" : "muted",
     fromNotification: false,
   };
 }

@@ -781,7 +781,7 @@ func TestGramRepublishesWhenOnlyASendersEligibilityChanges(t *testing.T) {
 	if err := json.Unmarshal(raw, &roster); err != nil {
 		t.Fatal(err)
 	}
-	d.gramRoster(l, roster, &herdrapi.ServerCapabilities{GramReachable: true})
+	d.gramRoster(l, roster, &herdrapi.ServerCapabilities{GramReachable: true}, false)
 	d.gram.mu.Lock()
 	got := published
 	d.gram.onPublish = nil
@@ -983,4 +983,93 @@ func TestGramPendingNotificationPollsQuicklyToCompletion(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestGramMultiAttachmentReplyStaysOnReplyRouteWithoutDuplicateNotify(t *testing.T) {
+	ctx := context.Background()
+	g := fakeherdr.NewGram("store-multi-reply")
+	g.Add(agentMsg("a1", "send both logs", false), nil)
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.txt")
+	f2 := filepath.Join(dir, "two.txt")
+	if err := os.WriteFile(f1, []byte("first file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("second file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.GramPost(ctx, "here they are", nil, []string{f1, f2}, "a1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var posts []map[string]any
+	for _, c := range g.Calls() {
+		if c.Method == "gram.post" {
+			var obj map[string]any
+			if err := json.Unmarshal(c.Params, &obj); err != nil {
+				t.Fatal(err)
+			}
+			posts = append(posts, obj)
+		}
+	}
+	if len(posts) != 2 {
+		t.Fatalf("expected 2 gram.post calls, got %d: %+v", len(posts), posts)
+	}
+	if posts[0]["reply_to"] != "a1" {
+		t.Fatalf("first attachment post missing reply_to=a1: %+v", posts[0])
+	}
+	if _, hasNotify := posts[0]["notify"]; hasNotify {
+		t.Fatalf("first attachment post should omit notify (default true), got %+v", posts[0])
+	}
+	if posts[1]["reply_to"] != "a1" {
+		t.Fatalf("second attachment post leaked off reply route (missing reply_to=a1): %+v", posts[1])
+	}
+	if notify, ok := posts[1]["notify"].(bool); !ok || notify {
+		t.Fatalf("second attachment post should set notify=false to avoid duplicate notify, got %+v", posts[1])
+	}
+}
+
+func TestGramPendingNotificationWakeClearedOnLinkSwap(t *testing.T) {
+	origVisible, origPending := gramPollVisible, gramPollPendingNotification
+	gramPollVisible = 10 * time.Second
+	gramPollPendingNotification = 40 * time.Millisecond
+	t.Cleanup(func() {
+		gramPollVisible = origVisible
+		gramPollPendingNotification = origPending
+	})
+
+	g := fakeherdr.NewGram("store-swap")
+	g.Add(agentMsg("a1", "ping?", false), nil)
+	g.OnPostExtra = func(m herdrapi.GramMessageInfo, replyTo *string) herdrapi.GramMessageExtras {
+		return herdrapi.GramMessageExtras{
+			ReplyTo:      *replyTo,
+			Notification: &herdrapi.GramNotification{Status: "pending", Target: "vetrina", UpdatedUnixMs: 1000},
+		}
+	}
+	d := gramReplyDesk(t, g, true)
+	waitFor(t, "gramReplySupported", func() bool { return d.GramState().GramReplySupported })
+	d.GramSetVisible(true)
+	t.Cleanup(func() { d.GramSetVisible(false) })
+
+	if err := d.GramPost(context.Background(), "pong", nil, nil, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	// Swap the link (disconnect) immediately before the pending wakeup deadline fires.
+	d.gramReset(nil, "")
+	d.gram.mu.Lock()
+	wakeAt := d.gram.pendingWakeAt
+	d.gram.mu.Unlock()
+	if !wakeAt.IsZero() {
+		t.Fatalf("expected pendingWakeAt cleared on gramSwap, got %v", wakeAt)
+	}
+	// Wait past the old deadline; no stale wake should fire into g.wake.
+	time.Sleep(80 * time.Millisecond)
+	select {
+	case <-d.gram.wake:
+		t.Fatal("unexpected stale wakeup received after link swap")
+	default:
+	}
 }

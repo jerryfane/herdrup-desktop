@@ -460,8 +460,6 @@ type link struct {
 	// transcriptAgy is capabilities.transcript_agy from the same ping
 	// (read outside the pinned herdr schema until the pin carries it).
 	transcriptAgy bool
-	// gramReply is capabilities.gram_reply from the same ping (herdr#808).
-	gramReply bool
 	// gram is the Gram state of a shared agent in the combined guest Gram
 	// (guestGramHub); nil for the connection Desk.gram follows. cancelGram
 	// ends that shared agent's reads.
@@ -1574,7 +1572,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		l.agentActionID = agentLinkIDs.Add(1)
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.gramReply = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false
+		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
@@ -1625,7 +1623,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Unlock()
 				return
 			}
-			l.agents, l.caps, l.transcriptAgy, l.gramReply, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.GramReply, peers
+			l.agents, l.caps, l.transcriptAgy, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, peers
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)
@@ -1641,7 +1639,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, groups.view()), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
 			d.publishLocked(b)
 			d.boards.store(b)
-			d.gramRosterWithReply(l, u.Agents, u.Pong.Capabilities, u.GramReply)
+			d.gramRoster(l, u.Agents, u.Pong.Capabilities, u.GramReply)
 		})
 		switched := ctx.Err() == nil && wctx.Err() != nil
 		restart()

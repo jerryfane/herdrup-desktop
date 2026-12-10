@@ -53,24 +53,7 @@ function presendCheck(unsent?: AbortSignal): void {
 
 export class GuestClient {
  #probed: Pong | null = null;
- #originCapabilities: Record<string, unknown> | null = null;
  constructor(private readonly link: WebLink) {}
-
- /** Records origin_capabilities carried on an owner agent.list answer so capability checks
-  *  (e.g. gram_reply) do not require an extra ping round trip when already reported. */
- observeOriginCapabilities(capabilities: Record<string, unknown> | null | undefined): void {
-  if (capabilities && typeof capabilities === "object") this.#originCapabilities = capabilities;
- }
-
- /** Returns a cached capability flag from ping or origin_capabilities, or undefined if neither
-  *  has reported capabilities yet. */
- cachedCapability(capability: string): boolean | undefined {
-  if (this.#probed !== null) return this.#probed.capabilities?.[capability] === true;
-  if (this.#originCapabilities !== null && capability in this.#originCapabilities) {
-   return this.#originCapabilities[capability] === true;
-  }
-  return undefined;
- }
 
  /** engine.go mapError. */
  mapError(method: string, error: unknown): unknown {
@@ -102,9 +85,6 @@ export class GuestClient {
  /** engine.go Supports: whether the host's pong advertises capability, from the cached pong (one
   *  ping when none answered yet); false when that ping fails. For an optional param, not a gate. */
  async supports(capability: string, unsent?: AbortSignal): Promise<boolean> {
-  if (this.#probed === null && this.#originCapabilities !== null && capability in this.#originCapabilities) {
-   return this.#originCapabilities[capability] === true;
-  }
   let pong = this.#probed;
   if (pong === null) {
    try { pong = await this.ping(unsent); } catch { presendCheck(unsent); return false; }

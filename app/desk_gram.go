@@ -293,6 +293,8 @@ type gramDesk struct {
 	headSeq                                         int
 	visible                                         bool
 	wake                                            chan struct{}
+	rearm                                           chan struct{}
+	pendingWakeAt                                   time.Time
 	notificationBaseline                            bool
 	notificationNewest                              uint64
 	notificationIDs                                 map[string]bool
@@ -329,6 +331,7 @@ type gramDesk struct {
 func (g *gramDesk) init() {
 	if g.wake == nil {
 		g.wake = make(chan struct{}, 1)
+		g.rearm = make(chan struct{}, 1)
 		g.pageSlot = make(chan struct{}, 1)
 		g.slots = make(chan struct{}, 2)
 	}
@@ -360,6 +363,7 @@ func (d *Desk) gramSwap(l *link, machine string) *gramstore.Composer {
 	g.epoch++
 	g.inbox = gramstore.Inbox{}
 	g.pending, g.pendingExtras, g.deleted, g.markingRead = nil, map[string]herdrapi.GramMessageExtras{}, map[string]bool{}, map[string]bool{}
+	g.pendingWakeAt = time.Time{}
 	g.notificationBaseline, g.notificationNewest, g.notificationIDs = false, 0, nil
 	g.phase, g.unavailable = "loading", ""
 	g.sendError, g.markAllNote, g.refreshAck, g.refreshNote = "", "", "", ""
@@ -380,13 +384,9 @@ func (d *Desk) gramSwap(l *link, machine string) *gramstore.Composer {
 }
 
 // gramRoster gives Gram l's latest agent list and its herdr's capabilities,
-// for the agents a message can go to. It republishes only when that list
-// changed. d.mu must not be held.
-func (d *Desk) gramRoster(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.ServerCapabilities) {
-	d.gramRosterWithReply(l, agents, caps, false)
-}
-
-func (d *Desk) gramRosterWithReply(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.ServerCapabilities, replySupported bool) {
+// for the agents a message can go to. It republishes only when that list or
+// reply capability changed. d.mu must not be held.
+func (d *Desk) gramRoster(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.ServerCapabilities, replySupported bool) {
 	g := d.gramFor(l)
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -768,8 +768,9 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 			g.mu.Unlock()
 			return
 		}
-		visible, wake := g.visible, g.wake
+		visible, wake, rearm := g.visible, g.wake, g.rearm
 		pollVisible, pollBadge := cmp.Or(g.pollVisible, gramPollVisible), cmp.Or(g.pollBadge, gramPollBadge)
+		g.pendingWakeAt = time.Time{}
 		g.mu.Unlock()
 		var wait time.Duration
 		if visible {
@@ -799,12 +800,38 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 		// relay request turn (pacedLister); a wake (the guest acting) goes at once.
 		g.mu.Lock()
 		wait = max(wait, time.Until(g.nextRequest))
+		deadline := time.Now().Add(wait)
+		if !g.pendingWakeAt.IsZero() && g.pendingWakeAt.Before(deadline) {
+			deadline = g.pendingWakeAt
+		}
 		g.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
-		case <-time.After(wait):
+		timer := time.NewTimer(max(0, time.Until(deadline)))
+	waitLoop:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-wake:
+				timer.Stop()
+				break waitLoop
+			case <-rearm:
+				g.mu.Lock()
+				want := g.pendingWakeAt
+				g.mu.Unlock()
+				if !want.IsZero() && want.Before(deadline) {
+					deadline = want
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(max(0, time.Until(deadline)))
+				}
+			case <-timer.C:
+				break waitLoop
+			}
 		}
 	}
 }
