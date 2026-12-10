@@ -133,8 +133,7 @@ function onGuestSnapshot(s: GuestGramSnapshot) {
     guestSelected = null;
     resetGuestScope();
   }
-  const established = guest.selected === null && guestSelected === null ? guest.view.establishedRecipient : null;
-  guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked, established) };
+  guest = { raw: s, selected: guestSelected, view: guestGramView(s, guestSelected, guestPicked, guest.view.establishedRecipient) };
   applySnapshot(guest.view.snapshot);
   deps.guestGramChanged();
   // Nothing showable above the safe floor, but older pages remain: load them (#702 @1a8e0bbb),
@@ -166,8 +165,7 @@ async function loadOlder(): Promise<boolean> {
   const grew = await Desk.guestGramLoadOlder(guest.view.merge.grantsToPage).catch(() => false);
   const raw = await Desk.guestGramState();
   if (guest) {
-    const established = guest.selected === null && guestSelected === null ? guest.view.establishedRecipient : null;
-    guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked, established) };
+    guest = { raw, selected: guestSelected, view: guestGramView(raw, guestSelected, guestPicked, guest.view.establishedRecipient) };
     installSnapshot(guest.view.snapshot, true);
   }
   return grew;

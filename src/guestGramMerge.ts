@@ -13,8 +13,8 @@
 //     marked read, or paged) until every grant's first answer or failure is in.
 //  5. Unread: the sum of the per-grant counts; reading the feed marks, per grant, only that
 //     grant's shown messages.
-//  6. A reply goes to its message's grant; a new message defaults to the grant of the newest
-//     incoming message, else the first grant.
+//  6. A reply goes to its message's grant; the merge reports the newest visible incoming grant
+//     (`newestIncomingGrant`) and leaves automatic recipient fallback policy to guestGramView.
 
 /** What the merge reads of a message: its id on its own host, time, read state and direction. */
 export interface GuestGramMessage { id: string; createdUnixMs: number; unread: boolean; fromAgent: boolean }
@@ -71,8 +71,6 @@ export interface GuestGramMerge<M extends GuestGramMessage = GuestGramMessage> {
  hasMore: boolean;
  /** Held messages hidden below the floor. */
  hiddenCount: number;
- /** The grants in the caller's order, for the default target. */
- grants: string[];
  /** The All agents count: the sum of every grant's unread count. */
  unreadCount: number;
  unreadByGrant: Map<string, number>;
@@ -104,11 +102,10 @@ export function mergeGuestGram<M extends GuestGramMessage>(lanes: readonly Guest
  for (const lane of lanes) unreadByGrant.set(lane.grant, (unreadByGrant.get(lane.grant) ?? 0) + laneUnread(lane));
  const shownUnreadByGrant = new Map<string, string[]>();
  for (const item of items) if (item.message.unread) shownUnreadByGrant.set(item.grant, [...shownUnreadByGrant.get(item.grant) ?? [], item.message.id]);
- const grants = lanes.map(lane => lane.grant);
  let newestIncomingGrant: string | null = null;
  for (let i = items.length - 1; i >= 0; i--) if (items[i]!.message.fromAgent) { newestIncomingGrant = items[i]!.grant; break; }
  return {
-  items, floorUnixMs: floor, pending, grantsToPage, hasMore: grantsToPage.length > 0, hiddenCount: all.length - items.length, grants,
+  items, floorUnixMs: floor, pending, grantsToPage, hasMore: grantsToPage.length > 0, hiddenCount: all.length - items.length,
   unreadCount: [...unreadByGrant.values()].reduce((sum, n) => sum + n, 0), unreadByGrant, shownUnreadByGrant, newestIncomingGrant,
  };
 }

@@ -1740,3 +1740,79 @@ test("P1 (1071 follow-up): removing the last attachment on an unloaded grant doe
   await flush();
   expect(calls.filter((c) => c.method === "Desk.GramPost")).toHaveLength(0);
 });
+
+test("P1 (1073 follow-up): removing an Ops attachment does not redirect its draft to an unshown Docs fallback", async () => {
+  const file = {
+    path: "/tmp/release-notes.txt", name: "release-notes.txt", mime: "text/plain", isImage: false, size: 12,
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  const makeGrant = (id: string, phase: "loading" | "loaded" | "unavailable", attachments: typeof file[] = [], draftPosted = 0) => ({
+    grant: { id, agent: id, owner: id === "ops" ? "Alex" : "Jerry", machine: "lab-box", terminal: "w1", gram: true, ready: true },
+    gram: makeSnap([], {
+      phase,
+      attachments,
+      draftPosted,
+      ...(phase === "unavailable" ? { unavailable: "gram.list timed out" } : {}),
+    }),
+  });
+
+  // 1. Attach file from Ops's individual inbox while Ops is still loading and Docs is loaded empty.
+  const step1 = { active: true, recipient: "ops", saved: [], grants: [makeGrant("docs", "loaded"), makeGrant("ops", "loading", [file])] };
+  answers["Desk.GuestGramState"] = () => step1;
+  gram.setGuestGram(true);
+  gram.selectGuestGram("ops");
+  await flush();
+  emit("guest-gram:changed", step1);
+  await flush();
+
+  // 2. Open All agents while Docs is loaded empty and Ops is pinned by the attachment.
+  gram.selectGuestGram(null);
+  emit("guest-gram:changed", step1);
+  await flush();
+  expect(textOf(detail.querySelector(".gto-chip")!)).toContain("ops");
+
+  // 3. Ops finishes loading and Docs times out while the file remains attached.
+  emit("guest-gram:changed", {
+    active: true,
+    recipient: "ops",
+    saved: [],
+    grants: [makeGrant("docs", "unavailable"), makeGrant("ops", "loaded", [file])],
+  });
+  await flush();
+  expect(textOf(detail.querySelector(".gto-chip")!)).toContain("ops");
+
+  // 4. Type draft with chip showing Ops, then remove the file.
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  input.value = "Please publish the Ops deployment note";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+
+  emit("guest-gram:changed", {
+    active: true,
+    recipient: "ops",
+    saved: [],
+    grants: [makeGrant("docs", "unavailable"), makeGrant("ops", "loaded", [])],
+  });
+  await flush();
+  expect(textOf(detail.querySelector(".gto-chip")!)).toContain("ops");
+
+  // 5. Send MUST route to Ops, never to the hidden Docs fallback.
+  calls = [];
+  answers["Desk.GuestGramSetRecipient"] = async () => {};
+  answers["Desk.GramPost"] = async () => {
+    emit("guest-gram:changed", {
+      active: true,
+      recipient: "ops",
+      saved: [],
+      grants: [makeGrant("docs", "unavailable"), makeGrant("ops", "loaded", [], 1)],
+    });
+  };
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+
+  expect(calls.filter((c) => c.method === "Desk.GuestGramSetRecipient")).toEqual([]);
+  const postCalls = calls.filter((c) => c.method === "Desk.GramPost");
+  expect(postCalls).toHaveLength(1);
+  expect(postCalls[0]?.args[0]).toBe("Please publish the Ops deployment note");
+  expect(input.value).toBe("");
+});
