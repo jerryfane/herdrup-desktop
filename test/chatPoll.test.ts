@@ -89,64 +89,72 @@ test("ColdCiPollBudget bounds provisional state by follow-up reads and wall-cloc
  const budget = new ColdCiPollBudget(() => clock);
 
  // Unobserved ID fails closed.
- expect(budget.isChecking("pr:1")).toBe(false);
  expect(budget.needsFastPoll(["pr:1"])).toBe(false);
- expect(budget.checkingIds(["pr:1"])).toEqual([]);
- expect(budget.nextDeadlineMs(["pr:1"])).toBeNull();
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: [], nextDeadlineAtMs: null });
 
  // Initial live read marks pr:1 provisional (0 follow-ups used).
  budget.observe(["pr:1"], { countFollowUp: false });
- expect(budget.isChecking("pr:1")).toBe(true);
  expect(budget.needsFastPoll(["pr:1"])).toBe(true);
- expect(budget.checkingIds(["pr:1"])).toEqual(["pr:1"]);
- expect(budget.nextDeadlineMs(["pr:1"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS);
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: ["pr:1"], nextDeadlineAtMs: 1_000 + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
  // Manual refresh / wake (countFollowUp: false) does not consume follow-ups.
  clock += 500;
  budget.observe(["pr:1"], { countFollowUp: false });
- expect(budget.isChecking("pr:1")).toBe(true);
- expect(budget.nextDeadlineMs(["pr:1"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS - 500);
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: ["pr:1"], nextDeadlineAtMs: 1_000 + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
  // Follow-up poll 1 (e.g. working 1.5s or cold_ci 2.5s): still provisional.
  clock += 1_500;
  budget.observe(["pr:1"], { countFollowUp: true });
- expect(budget.isChecking("pr:1")).toBe(true);
- expect(budget.nextDeadlineMs(["pr:1"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS - 2_000);
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: ["pr:1"], nextDeadlineAtMs: 1_000 + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
  // Follow-up poll 2: exhausted -> no longer checking and no longer needs fast poll or deadline timer.
  clock += 1_500;
  budget.observe(["pr:1"], { countFollowUp: true });
- expect(budget.isChecking("pr:1")).toBe(false);
  expect(budget.needsFastPoll(["pr:1"])).toBe(false);
- expect(budget.checkingIds(["pr:1"])).toEqual([]);
- expect(budget.nextDeadlineMs(["pr:1"])).toBeNull();
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: [], nextDeadlineAtMs: null });
 
  // Same-session refresh never replenishes an exhausted ID, while a brand-new cold ID gets fresh budget.
+ const pr2FirstSeen = clock;
  budget.observe(["pr:1", "pr:2"], { countFollowUp: false });
- expect(budget.checkingIds(["pr:1", "pr:2"])).toEqual(["pr:2"]);
  expect(budget.needsFastPoll(["pr:1", "pr:2"])).toBe(true);
- expect(budget.nextDeadlineMs(["pr:1", "pr:2"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS);
+ expect(budget.snapshot(["pr:1", "pr:2"])).toEqual({ checkingIds: ["pr:2"], nextDeadlineAtMs: pr2FirstSeen + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
  // A later-arriving cold check pr:3 leaves earliest active deadline at pr:2 until pr:2 expires.
  clock += 3_000;
+ const pr3FirstSeen = clock;
  budget.observe(["pr:1", "pr:2", "pr:3"], { countFollowUp: false });
- expect(budget.nextDeadlineMs(["pr:1", "pr:2", "pr:3"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS - 3_000);
+ expect(budget.snapshot(["pr:1", "pr:2", "pr:3"])).toEqual({ checkingIds: ["pr:2", "pr:3"], nextDeadlineAtMs: pr2FirstSeen + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
- // Wall-clock cap expires pr:2 even without follow-up poll reads; nextDeadlineMs advances to pr:3.
+ // Wall-clock cap expires pr:2 even without follow-up poll reads; nextDeadlineAtMs advances to pr:3.
  clock += CHAT_POLL_CI_COLD_MAX_AGE_MS - 3_000;
- expect(budget.isChecking("pr:2")).toBe(false);
- expect(budget.isChecking("pr:3")).toBe(true);
- expect(budget.nextDeadlineMs(["pr:1", "pr:2", "pr:3"])).toBe(3_000);
+ expect(budget.snapshot(["pr:1", "pr:2", "pr:3"])).toEqual({ checkingIds: ["pr:3"], nextDeadlineAtMs: pr3FirstSeen + CHAT_POLL_CI_COLD_MAX_AGE_MS });
 
- // Once pr:3 also expires, nextDeadlineMs returns null.
+ // Once pr:3 also expires, snapshot returns empty checkingIds and null deadline.
  clock += 3_000;
- expect(budget.isChecking("pr:3")).toBe(false);
  expect(budget.needsFastPoll(["pr:1", "pr:2", "pr:3"])).toBe(false);
- expect(budget.nextDeadlineMs(["pr:1", "pr:2", "pr:3"])).toBeNull();
+ expect(budget.snapshot(["pr:1", "pr:2", "pr:3"])).toEqual({ checkingIds: [], nextDeadlineAtMs: null });
 
  // Reset (session rollover / agent switch) gives a fresh budget on the next observe.
  budget.reset();
+ const resetSeen = clock;
  budget.observe(["pr:1"], { countFollowUp: false });
- expect(budget.isChecking("pr:1")).toBe(true);
- expect(budget.nextDeadlineMs(["pr:1"])).toBe(CHAT_POLL_CI_COLD_MAX_AGE_MS);
+ expect(budget.snapshot(["pr:1"])).toEqual({ checkingIds: ["pr:1"], nextDeadlineAtMs: resetSeen + CHAT_POLL_CI_COLD_MAX_AGE_MS });
+});
+
+test("ColdCiPollBudget.snapshot samples now() once so checkingIds and nextDeadlineAtMs stay atomic at the cutoff", () => {
+ let nowCalls = 0;
+ let current = 1_000;
+ const budget = new ColdCiPollBudget(() => {
+  nowCalls++;
+  return current;
+ });
+ budget.observe(["pr:1"], { countFollowUp: false });
+ expect(nowCalls).toBe(1);
+
+ current = 1_000 + CHAT_POLL_CI_COLD_MAX_AGE_MS - 1;
+ nowCalls = 0;
+ const snap = budget.snapshot(["pr:1"]);
+ expect(nowCalls).toBe(1);
+ expect(snap).toEqual({ checkingIds: ["pr:1"], nextDeadlineAtMs: 1_000 + CHAT_POLL_CI_COLD_MAX_AGE_MS });
+ expect(budget.nowMs()).toBe(current);
 });

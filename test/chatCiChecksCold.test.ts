@@ -112,14 +112,15 @@ async function mountChatWithCiChecks(
  return { root: doc.body };
 }
 
-function captureLongTimers() {
+function captureLongTimers(options?: { includeZero?: boolean }) {
  const win = G.window as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
  const realWinSet = win.setTimeout, realWinClear = win.clearTimeout, realGlobalClear = G.clearTimeout;
  const scheduled: { id: number; ms: number; run: () => void; cleared: boolean; fired: boolean }[] = [];
  let nextId = 1;
+ const includeZero = !!options?.includeZero;
  win.setTimeout = ((cb: () => void, ms?: number) => {
   const delay = ms ?? 0;
-  if (delay >= 1_000) {
+  if (delay >= 1_000 || (includeZero && delay === 0)) {
    const entry = {
     id: nextId++,
     ms: delay,
@@ -1456,6 +1457,236 @@ test("P1 regression (#1084 review) in TopicChat: 8s deadline timer expires Check
 
   pageMod.closeInteraction();
   expect(deadline3Resumed.cleared).toBe(true);
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+  Date.now = realDateNow;
+ }
+});
+
+test("P1 regression (#1086 review) in Inbox: transcript reply crossing 8s boundary (7999ms snapshot -> 8000ms timer arm) schedules 0ms timer that settles focused row and open sheet with zero extra RPCs", async () => {
+ const realDateNow = Date.now;
+ let clockFn = () => now;
+ Date.now = () => clockFn();
+ const timers = captureLongTimers({ includeZero: true });
+ const checkA: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#970",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 970,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ let polls = 0;
+ const armBoundaryClock = () => {
+  // Poll 2 calls Date.now() in observe(), reconcileOutgoing(), and snapshot()/checkingIds() (calls 1-3 -> 7999ms),
+  // then crosses the 8000ms cutoff right before syncColdCiDeadlineTimer() arms the timer (call 4+ -> 8000ms).
+  let reads = 0;
+  clockFn = () => (++reads <= 3 ? now + 7_999 : now + 8_000);
+ };
+ try {
+  // 1) Focused CI row button in Inbox: boundary crossing must arm a 0ms presentation timer that settles in place without dropping focus.
+  const { root } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `race-i-${polls}`, session_id: "s-race-i-1", entries: [], ci_checks: [checkA] });
+  }, { target: { paneID: "p-race-i-1" } });
+  expect(polls).toBe(1);
+  const card = root.all().find(n => n.classList.contains("chat-ci"))!;
+  const heading = card.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const rowBtn = card.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+
+  rowBtn.focus();
+  const insertedBefore = rowBtn.inserted;
+  expect(doc.activeElement).toBe(rowBtn);
+
+  const pollTimer1 = timers.active().find(t => t.ms === 2_500)!;
+  armBoundaryClock();
+  pollTimer1.run();
+  await settle();
+
+  expect(polls).toBe(2);
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  const zeroTimer1 = timers.active().find(t => t.ms === 0);
+  expect(zeroTimer1).toBeDefined();
+
+  zeroTimer1!.run();
+  await settle();
+  expect(polls).toBe(2);
+  expect(doc.activeElement).toBe(rowBtn);
+  expect(rowBtn.isConnected).toBe(true);
+  expect(rowBtn.inserted).toBe(insertedBefore);
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(rowBtn.all().find(n => n.classList.contains("chat-ci-summary"))?.textContent).toBe("GitHub status unavailable");
+  expect(heading.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(timers.active().some(t => t.ms === 0)).toBe(false);
+
+  // 2) Open CI detail sheet in Inbox: boundary crossing must settle both row and open sheet via the 0ms timer with zero extra RPCs.
+  pageMod.closeInteraction();
+  timers.scheduled.length = 0;
+  polls = 0;
+  clockFn = () => now;
+  const { root: root2 } = await mountChatWithCiChecks(() => {
+   polls++;
+   return JSON.stringify({ after: `race-is-${polls}`, session_id: "s-race-i-2", entries: [], ci_checks: [checkA] });
+  }, { target: { paneID: "p-race-i-2" } });
+  const row2 = root2.all().find(n => n.classList.contains("chat-ci-row"))!;
+  row2.click();
+  await settle();
+  const sheet = ciSheet()!;
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+
+  const pollTimer2 = timers.active().find(t => t.ms === 2_500)!;
+  armBoundaryClock();
+  pollTimer2.run();
+  await settle();
+
+  expect(polls).toBe(2);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+  const zeroTimer2 = timers.active().find(t => t.ms === 0);
+  expect(zeroTimer2).toBeDefined();
+
+  zeroTimer2!.run();
+  await settle();
+  expect(polls).toBe(2);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
+  expect(sheet.text()).toContain("Check status is currently unavailable.");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.getAttribute("aria-label")).toBe("LAST-KNOWN CHECKS");
+  expect(timers.active().some(t => t.ms === 0)).toBe(false);
+  sheet.close();
+ } finally {
+  pageMod.closeInteraction();
+  timers.restore();
+  Date.now = realDateNow;
+ }
+});
+
+test("P1 regression (#1086 review) in TopicChat: transcript reply crossing 8s boundary (7999ms snapshot -> 8000ms timer arm) schedules 0ms timer that settles focused row and open sheet with zero extra RPCs", async () => {
+ const realDateNow = Date.now;
+ let clockFn = () => now;
+ Date.now = () => clockFn();
+ const timers = captureLongTimers({ includeZero: true });
+ const topicCheckA: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#971",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 971,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ const topicCheckB: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#972",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 972,
+  status: "unknown",
+  fetched_ms: null,
+  rate_limited: false,
+  updated_ms: now - 500,
+ };
+ const topicPolls: Record<string, number> = { "t-race-1": 0, "t-race-2": 0 };
+ const armBoundaryClock = () => {
+  let reads = 0;
+  clockFn = () => (++reads <= 3 ? now + 7_999 : now + 8_000);
+ };
+ try {
+  const { root } = await mountChatWithCiChecks(
+   () => JSON.stringify({ after: "i-race", session_id: "s-i-race", entries: [] }),
+   {
+    view: {
+     topicSessions: [
+      { topicID: "t-race-1", title: "Boundary Focus", createdMs: now - 60_000 },
+      { topicID: "t-race-2", title: "Boundary Sheet", createdMs: now - 50_000 },
+     ],
+    },
+    answers: {
+     "Desk.TopicsAvailable": () => true,
+     "Desk.TopicsFollowInbox": () => undefined,
+     "Desk.TopicsRefresh": () => undefined,
+     "Desk.TopicTranscript": (_token: unknown, topicId: unknown) => {
+      const id = String(topicId);
+      topicPolls[id] = (topicPolls[id] ?? 0) + 1;
+      const check = id === "t-race-1" ? topicCheckA : topicCheckB;
+      return JSON.stringify({ after: `${id}-${topicPolls[id]}`, session_id: `ts-${id}`, entries: [], ci_checks: [check] });
+     },
+    },
+   },
+  );
+
+  // 1) Focused CI row button in TopicChat: boundary crossing arms a 0ms timer and settles in place without dropping focus.
+  root.all().find(n => n.tagName === "button" && n.text().includes("Topics"))!.click();
+  await settle();
+  root.all().find(n => n.tagName === "button" && n.text().includes("Boundary Focus"))!.click();
+  await settle();
+  expect(topicPolls["t-race-1"]).toBe(1);
+  const topicChat1 = root.all().find(n => n.className === "topic-chat")!;
+  const heading1 = topicChat1.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
+  const row1 = topicChat1.all().find(n => n.classList.contains("chat-ci-row"))!;
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+
+  row1.focus();
+  const insertedBefore = row1.inserted;
+  expect(doc.activeElement).toBe(row1);
+
+  const pollTimer1 = timers.active().find(t => t.ms === 2_500)!;
+  armBoundaryClock();
+  pollTimer1.run();
+  await settle();
+
+  expect(topicPolls["t-race-1"]).toBe(2);
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  const zeroTimer1 = timers.active().find(t => t.ms === 0);
+  expect(zeroTimer1).toBeDefined();
+
+  zeroTimer1!.run();
+  await settle();
+  expect(topicPolls["t-race-1"]).toBe(2);
+  expect(doc.activeElement).toBe(row1);
+  expect(row1.isConnected).toBe(true);
+  expect(row1.inserted).toBe(insertedBefore);
+  expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(heading1.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(timers.active().some(t => t.ms === 0)).toBe(false);
+
+  // 2) Open CI detail sheet in TopicChat: boundary crossing arms a 0ms timer and settles both row and open sheet with zero extra RPCs.
+  clockFn = () => now;
+  root.all().find(n => n.tagName === "button" && n.text().includes("Boundary Sheet"))!.click();
+  await settle();
+  expect(topicPolls["t-race-2"]).toBe(1);
+  const topicChat2 = root.all().find(n => n.className === "topic-chat")!;
+  const row2 = topicChat2.all().find(n => n.classList.contains("chat-ci-row"))!;
+  row2.click();
+  await settle();
+  const sheet = ciSheet()!;
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+
+  const pollTimer2 = timers.active().find(t => t.ms === 2_500)!;
+  armBoundaryClock();
+  pollTimer2.run();
+  await settle();
+
+  expect(topicPolls["t-race-2"]).toBe(2);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Checking…");
+  const zeroTimer2 = timers.active().find(t => t.ms === 0);
+  expect(zeroTimer2).toBeDefined();
+
+  zeroTimer2!.run();
+  await settle();
+  expect(topicPolls["t-race-2"]).toBe(2);
+  expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
+  expect(topicChat2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CI CHECKS · 1 UNKNOWN");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
+  expect(sheet.text()).toContain("Check status is currently unavailable.");
+  expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.getAttribute("aria-label")).toBe("LAST-KNOWN CHECKS");
+  expect(timers.active().some(t => t.ms === 0)).toBe(false);
+  sheet.close();
  } finally {
   pageMod.closeInteraction();
   timers.restore();

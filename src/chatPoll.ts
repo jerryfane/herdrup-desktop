@@ -78,6 +78,11 @@ interface ColdCiEntry {
  followUps: number;
 }
 
+export interface ColdCiSnapshot {
+ checkingIds: string[];
+ nextDeadlineAtMs: number | null;
+}
+
 /** Tracks bounded provisional "Checking…" state and fast-poll eligibility for cold CI checks
  *  (`fetched_ms == null && !rate_limited`), decoupled from poll timer reason so working chats
  *  (1.5 s cadence) and idle chats (2.5 s cold cadence) both settle cleanly. */
@@ -87,6 +92,11 @@ export class ColdCiPollBudget {
 
  constructor(now: () => number = () => Date.now()) {
   this.now = now;
+ }
+
+ /** Returns the current clock reading (ms) from the budget's clock source. */
+ nowMs(): number {
+  return this.now();
  }
 
  /** Reconciles tracked cold CI check IDs against a landed live transcript read.
@@ -120,14 +130,6 @@ export class ColdCiPollBudget {
   return entry.followUps < CHAT_POLL_CI_COLD_MAX_ATTEMPTS && (now - entry.firstSeenMs) < CHAT_POLL_CI_COLD_MAX_AGE_MS;
  }
 
- /** Pure check: whether a cold check ID is still within its provisional "Checking…" window.
-  *  Fails closed (`false`) for unobserved IDs, exhausted follow-ups, or expired wall-clock age. */
- isChecking(id: string): boolean {
-  const entry = this.entries.get(id);
-  if (!entry) return false;
-  return this.isEntryChecking(entry, this.now());
- }
-
  /** Pure check: whether any currently cold check still warrants cold-CI fast polling. */
  needsFastPoll(coldIds: readonly string[]): boolean {
   const now = this.now();
@@ -137,28 +139,21 @@ export class ColdCiPollBudget {
   });
  }
 
- /** Returns the subset of `coldIds` that are still provisionally checking. */
- checkingIds(coldIds: readonly string[]): string[] {
+ /** Atomically samples `now()` once to return both the provisional `checkingIds` and the earliest
+  *  absolute deadline (`firstSeenMs + CHAT_POLL_CI_COLD_MAX_AGE_MS`) across those exact IDs, or
+  *  `null` when none are provisionally checking. */
+ snapshot(coldIds: readonly string[]): ColdCiSnapshot {
   const now = this.now();
-  return coldIds.filter(id => {
-   const entry = this.entries.get(id);
-   return !!entry && this.isEntryChecking(entry, now);
-  });
- }
-
- /** Remaining milliseconds until the earliest active provisional check expires, or `null` if no
-  *  provisional check is active. */
- nextDeadlineMs(coldIds: readonly string[]): number | null {
-  const now = this.now();
-  let earliestExpiry: number | null = null;
+  const checkingIds: string[] = [];
+  let nextDeadlineAtMs: number | null = null;
   for (const id of coldIds) {
    const entry = this.entries.get(id);
    if (!entry || !this.isEntryChecking(entry, now)) continue;
+   checkingIds.push(id);
    const expiry = entry.firstSeenMs + CHAT_POLL_CI_COLD_MAX_AGE_MS;
-   if (earliestExpiry === null || expiry < earliestExpiry) earliestExpiry = expiry;
+   if (nextDeadlineAtMs === null || expiry < nextDeadlineAtMs) nextDeadlineAtMs = expiry;
   }
-  if (earliestExpiry === null) return null;
-  return Math.max(0, earliestExpiry - now);
+  return { checkingIds, nextDeadlineAtMs };
  }
 
  reset() {

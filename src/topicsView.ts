@@ -8,7 +8,7 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
-import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type Outgoing } from "./chatPoll";
+import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
@@ -79,6 +79,7 @@ export interface TopicsHost {
  renderSubagents(agents: TranscriptSubagent[], container: HTMLElement): HTMLElement;
  renderReviews?(reviews: TranscriptReview[], container: HTMLElement, topic: string): HTMLElement;
  renderCiChecks?(checks: TranscriptCiCheck[], container: HTMLElement, topic: string, checkingIds: readonly string[]): HTMLElement | null;
+ patchMountedCiChecks?(checks: readonly TranscriptCiCheck[], container: HTMLElement, topic: string, checkingIds: readonly string[]): void;
  /** The chat's bubble for a send from its composer (its files folded under it), until the
   *  transcript shows it. */
  renderOutgoing(message: Outgoing): HTMLElement;
@@ -1221,8 +1222,9 @@ class TopicChat {
   this.host.composer(active ? this.composer : null);
   if (active) {
    if (this.page) {
-    this.host.renderCiChecks?.(this.page.ci_checks ?? [], this.messages, this.topic.topic_id, this.checkingCiIds());
-    this.syncColdCiDeadlineTimer();
+    const snap = this.coldCiSnapshot();
+    this.host.patchMountedCiChecks?.(this.page.ci_checks ?? [], this.messages, this.topic.topic_id, snap.checkingIds);
+    this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
    }
    void this.load(false);
   }
@@ -1286,9 +1288,9 @@ class TopicChat {
   return (this.page?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id);
  }
 
- private checkingCiIds(): string[] {
-  if (this.host.guest || this.readFailed || this.host.paused?.()) return [];
-  return this.coldCiBudget.checkingIds(this.coldCiIds());
+ private coldCiSnapshot(): ColdCiSnapshot {
+  if (this.host.guest || this.readFailed || this.host.paused?.()) return { checkingIds: [], nextDeadlineAtMs: null };
+  return this.coldCiBudget.snapshot(this.coldCiIds());
  }
 
  private clearColdCiDeadlineTimer() {
@@ -1298,20 +1300,21 @@ class TopicChat {
   }
  }
 
- /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline so mounted
-  *  CI cards and open sheets settle to "Status unknown" at the 8 s cutoff even while a topic read
-  *  is held in flight, without triggering any transcript RPC. */
- private syncColdCiDeadlineTimer() {
+ /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline captured by
+  *  the same atomic snapshot used to paint, so mounted CI cards and open sheets always settle to
+  *  "Status unknown" at the 8 s cutoff even when a reply lands across the boundary or a read hangs,
+  *  without triggering any transcript RPC. */
+ private syncColdCiDeadlineTimer(nextDeadlineAtMs: number | null) {
   this.clearColdCiDeadlineTimer();
-  if (this.disposed || !this.active || this.host.guest || this.readFailed || this.host.paused?.()) return;
-  const delay = this.coldCiBudget.nextDeadlineMs(this.coldCiIds());
-  if (delay === null) return;
+  if (nextDeadlineAtMs === null || this.disposed || !this.active || this.host.guest || this.readFailed || this.host.paused?.()) return;
+  const delay = Math.max(0, nextDeadlineAtMs - this.coldCiBudget.nowMs());
   this.coldCiDeadlineTimer = window.setTimeout(() => {
    this.coldCiDeadlineTimer = undefined;
    if (this.disposed || !this.active) return;
    const checks = this.page?.ci_checks ?? [];
-   this.host.renderCiChecks?.(checks, this.messages, this.topic.topic_id, this.checkingCiIds());
-   this.syncColdCiDeadlineTimer();
+   const snap = this.coldCiSnapshot();
+   this.host.patchMountedCiChecks?.(checks, this.messages, this.topic.topic_id, snap.checkingIds);
+   this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
   }, delay);
  }
 
@@ -1464,9 +1467,10 @@ class TopicChat {
   const reviews = page?.reviews ?? [];
   if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages, this.topic.topic_id));
   const ciChecks = page?.ci_checks ?? [];
-  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, this.checkingCiIds()) ?? null;
+  const ciSnap = this.coldCiSnapshot();
+  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, ciSnap.checkingIds) ?? null;
   if (ciCard) nodes.push(ciCard);
-  this.syncColdCiDeadlineTimer();
+  this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.

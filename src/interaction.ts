@@ -24,7 +24,7 @@ import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
-import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type Outgoing } from "./chatPoll";
+import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
@@ -2420,6 +2420,7 @@ class Detail {
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
    renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic),
    renderCiChecks: (checks, container, topic, checkingIds) => this.renderCiChecks(checks, container, opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic, checkingIds),
+   patchMountedCiChecks: (checks, container, topic, checkingIds) => this.patchMountedCiChecks(checks, container, topic, checkingIds),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
    setSidebar: open => { if (open !== this.sidebar) void this.setSidebar(open); },
@@ -3475,10 +3476,10 @@ async switchMode(choice: PageChoice) {
  private coldCiIds(): string[] {
   return (this.chat?.ci_checks ?? []).filter(ciCheckIsCold).map(c => c.id);
  }
- /** Cold CI check IDs that still have active fast-poll budget in this live owner session. */
- private checkingCiIds(): string[] {
-  if (this.view?.guest || !this.chatLive()) return [];
-  return this.coldCiBudget.checkingIds(this.coldCiIds());
+ /** Atomically snapshots provisional cold CI check IDs and their earliest deadline for this live owner session. */
+ private coldCiSnapshot(): ColdCiSnapshot {
+  if (this.view?.guest || !this.chatLive()) return { checkingIds: [], nextDeadlineAtMs: null };
+  return this.coldCiBudget.snapshot(this.coldCiIds());
  }
  /** Whether the idle chat still has cold CI checks awaiting their initial GitHub fetch within the
   *  bounded fast-poll budget. */
@@ -3492,26 +3493,22 @@ async switchMode(choice: PageChoice) {
    this.coldCiDeadlineTimer = undefined;
   }
  }
- /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline so mounted
-  *  CI cards and open sheets settle to "Status unknown" at the 8 s cutoff even while a transcript
-  *  read is held in flight, without triggering any transcript RPC. */
- private syncColdCiDeadlineTimer() {
+ /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline captured by
+  *  the same atomic snapshot used to paint, so mounted CI cards and open sheets always settle to
+  *  "Status unknown" at the 8 s cutoff even when a reply lands across the boundary or a read hangs,
+  *  without triggering any transcript RPC. */
+ private syncColdCiDeadlineTimer(nextDeadlineAtMs: number | null) {
   this.clearColdCiDeadlineTimer();
-  if (this.disposed || this.mode !== "chat" || this.view?.guest || !this.chatLive()) return;
-  const delay = this.coldCiBudget.nextDeadlineMs(this.coldCiIds());
-  if (delay === null) return;
+  if (nextDeadlineAtMs === null || this.disposed || this.mode !== "chat" || this.view?.guest || !this.chatLive()) return;
+  const delay = Math.max(0, nextDeadlineAtMs - this.coldCiBudget.nowMs());
   const generation = this.generation, epoch = this.chatEpoch;
   this.coldCiDeadlineTimer = window.setTimeout(() => {
    this.coldCiDeadlineTimer = undefined;
    if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch || this.mode !== "chat") return;
    const checks = this.chat?.ci_checks ?? [];
-   const checkingIds = this.checkingCiIds();
-   if (this.transcript.querySelector(".chat-ci")) {
-    this.renderCiChecks(checks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", checkingIds);
-   } else {
-    this.syncCiSheet("", checks, new Set(checkingIds));
-   }
-   this.syncColdCiDeadlineTimer();
+   const snap = this.coldCiSnapshot();
+   this.patchMountedCiChecks(checks, this.transcript, "", snap.checkingIds);
+   this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
   }, delay);
  }
  /** Computes the next transcript poll delay in milliseconds from live working, send-follow, active watchers, and visibility. */
@@ -3980,9 +3977,10 @@ async switchMode(choice: PageChoice) {
   const reviews = this.chat?.reviews ?? [];
   if (reviews.length) nodes.push(this.renderReviews(reviews));
   const ciChecks = this.chat?.ci_checks ?? [];
-  const ciCard = this.renderCiChecks(ciChecks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", this.checkingCiIds());
+  const ciSnap = this.coldCiSnapshot();
+  const ciCard = this.renderCiChecks(ciChecks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", ciSnap.checkingIds);
   if (ciCard) nodes.push(ciCard);
-  this.syncColdCiDeadlineTimer();
+  this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   const working = this.renderWorking();
   if (working) nodes.push(working);
   const recap = this.renderRecap();
@@ -4386,36 +4384,19 @@ async switchMode(choice: PageChoice) {
    this.ciCheckTick = undefined;
   }
  }
- /** ChatView.ciChecksCard: GitHub PR checks and workflow runs referenced by the agent's tool calls
-  *  (herdr #748). Neutral card matching .chat-reviews: active runs on top, completed runs folded
-  *  into a disclosure row below; clicking an owner row opens the CI checks detail sheet. Patches
-  *  the mounted card and row buttons in place across status and provisional-checking transitions so
-  *  keyboard focus on a CI row is never dropped. */
- renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
-  const checking = new Set(checkingIds);
-  this.syncCiSheet(topic, checks, checking);
-  if (!checks.length) {
-   this.ciCheckLiveCards.delete(topic);
-   this.syncCiCheckTick();
-   return null;
+ private syncCiCardTick(targetCard: HTMLElement, topic: string) {
+  let hasLive = false;
+  for (const outcome of targetCard.querySelectorAll<HTMLElement>(".chat-ci-outcome[data-started]")) {
+   if (Number(outcome.dataset.started) > 0) { hasLive = true; break; }
   }
-  const syncCardTick = (targetCard: HTMLElement) => {
-   let hasLive = false;
-   for (const outcome of targetCard.querySelectorAll<HTMLElement>(".chat-ci-outcome[data-started]")) {
-    if (Number(outcome.dataset.started) > 0) { hasLive = true; break; }
-   }
-   if (hasLive) this.ciCheckLiveCards.add(topic);
-   else this.ciCheckLiveCards.delete(topic);
-   this.syncCiCheckTick();
-  };
-  const signature = JSON.stringify([checks, opens, topic, checks.map(c => checking.has(c.id))]);
-  const previous = container.querySelector<HTMLElement>(".chat-ci");
-  const existing = previous ? this.ciCards.get(previous) : undefined;
-  if (existing && existing.opens === opens && existing.topic === topic && existing.lastSig === signature) {
-   syncCardTick(previous!);
-   return previous!;
-  }
-  const summary = ciChecksSummary(checks, checking);
+  if (hasLive) this.ciCheckLiveCards.add(topic);
+  else this.ciCheckLiveCards.delete(topic);
+  this.syncCiCheckTick();
+ }
+ private ciCardSignature(checks: readonly TranscriptCiCheck[], opens: boolean, topic: string, checking: ReadonlySet<string>): string {
+  return JSON.stringify([checks, opens, topic, checks.map(c => checking.has(c.id))]);
+ }
+ private buildCiCardEntries(checks: readonly TranscriptCiCheck[], checking: ReadonlySet<string>) {
   const seenKeys = new Map<string, number>();
   const entries = new Map<string, { check: TranscriptCiCheck; isChecking: boolean }>();
   for (const check of checks) {
@@ -4424,16 +4405,56 @@ async switchMode(choice: PageChoice) {
    const rowKey = occ === 0 ? check.id : `${check.id}\0${occ}`;
    entries.set(rowKey, { check, isChecking: checking.has(check.id) });
   }
-  if (existing && existing.opens === opens && existing.topic === topic) {
-   existing.lastSig = signature;
-   existing.summary = summary;
-   existing.entries = entries;
-   for (const key of existing.rows.keys()) {
-    if (!entries.has(key)) existing.rows.delete(key);
-   }
-   existing.draw();
+  return entries;
+ }
+ /** Presentation-only patch for an already-mounted CI checks card and any open CI detail sheet.
+  *  Never constructs or returns a new card; callers use `renderCiChecks` when mounting/drawing. */
+ patchMountedCiChecks(checks: readonly TranscriptCiCheck[], container: HTMLElement = this.transcript, topic = "", checkingIds: readonly string[] = []): void {
+  const checking = new Set(checkingIds);
+  this.syncCiSheet(topic, checks, checking);
+  if (!checks.length) {
+   this.ciCheckLiveCards.delete(topic);
+   this.syncCiCheckTick();
+   return;
+  }
+  const previous = container.querySelector<HTMLElement>(".chat-ci");
+  const existing = previous ? this.ciCards.get(previous) : undefined;
+  if (!existing || existing.topic !== topic) return;
+  const signature = this.ciCardSignature(checks, existing.opens, topic, checking);
+  if (existing.lastSig === signature) {
+   this.syncCiCardTick(existing.card, topic);
+   return;
+  }
+  existing.lastSig = signature;
+  existing.summary = ciChecksSummary(checks, checking);
+  existing.entries = this.buildCiCardEntries(checks, checking);
+  for (const key of existing.rows.keys()) {
+   if (!existing.entries.has(key)) existing.rows.delete(key);
+  }
+  existing.draw();
+ }
+ /** ChatView.ciChecksCard: GitHub PR checks and workflow runs referenced by the agent's tool calls
+  *  (herdr #748). Neutral card matching .chat-reviews: active runs on top, completed runs folded
+  *  into a disclosure row below; clicking an owner row opens the CI checks detail sheet. Patches
+  *  the mounted card and row buttons in place across status and provisional-checking transitions so
+  *  keyboard focus on a CI row is never dropped. */
+ renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
+  const previous = container.querySelector<HTMLElement>(".chat-ci");
+  const existing = previous ? this.ciCards.get(previous) : undefined;
+  if (checks.length && existing && existing.opens === opens && existing.topic === topic) {
+   this.patchMountedCiChecks(checks, container, topic, checkingIds);
    return existing.card;
   }
+  const checking = new Set(checkingIds);
+  this.syncCiSheet(topic, checks, checking);
+  if (!checks.length) {
+   this.ciCheckLiveCards.delete(topic);
+   this.syncCiCheckTick();
+   return null;
+  }
+  const signature = this.ciCardSignature(checks, opens, topic, checking);
+  const summary = ciChecksSummary(checks, checking);
+  const entries = this.buildCiCardEntries(checks, checking);
   const card = el("section", "chat-ci chat-message");
   type HeadingCtrl = { btn: HTMLButtonElement; chevron: HTMLElement; label: HTMLElement; open: boolean | null; chevronGen: number };
   type RowCtrl = { el: HTMLElement; dot: HTMLElement; title: HTMLElement; sub: HTMLElement; outcome: HTMLElement };
@@ -4559,7 +4580,7 @@ async switchMode(choice: PageChoice) {
      if (ctrl.finishedHeading && children.includes(ctrl.finishedHeading.btn)) ctrl.finishedHeading.btn.focus({ preventScroll: true });
      else ctrl.mainHeading.btn.focus({ preventScroll: true });
     }
-    syncCardTick(card);
+    this.syncCiCardTick(card, topic);
    },
   };
   this.ciCards.set(card, ctrl);
