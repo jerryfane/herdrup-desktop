@@ -24,7 +24,7 @@ import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
-import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ChatPollDecision, type Outgoing } from "./chatPoll";
+import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
@@ -741,15 +741,14 @@ class Detail {
   topic: string;
   lastSig: string;
   summary: string;
-  latestChecks: Map<string, { check: TranscriptCiCheck; isChecking: boolean }>;
-  activeEntries: { rowKey: string; check: TranscriptCiCheck; isChecking: boolean }[];
-  finishedEntries: { rowKey: string; check: TranscriptCiCheck; isChecking: boolean }[];
+  entries: Map<string, { check: TranscriptCiCheck; isChecking: boolean }>;
   mainHeading: { btn: HTMLButtonElement; chevron: HTMLElement; label: HTMLElement; open: boolean | null; chevronGen: number };
   finishedHeading: { btn: HTMLButtonElement; chevron: HTMLElement; label: HTMLElement; open: boolean | null; chevronGen: number } | null;
   rows: Map<string, { el: HTMLElement; dot: HTMLElement; title: HTMLElement; sub: HTMLElement; outcome: HTMLElement }>;
   draw: () => void;
  }>();
  private coldCiBudget = new ColdCiPollBudget();
+ private coldCiDeadlineTimer: number | undefined;
  ciSheet: { dialog: HTMLDialogElement; checkId: string; topic: string; hasLiveJob: boolean; update: (checks: readonly TranscriptCiCheck[], checkingIds: ReadonlySet<string>) => void } | null = null;
  questionSheet: HTMLDialogElement | null = null;
  noteSheet: HTMLDialogElement | null = null;
@@ -2376,6 +2375,7 @@ class Detail {
   this.modeResize?.disconnect(); this.modeResize = null;
   this.column.dispose();
   clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
+  this.clearColdCiDeadlineTimer();
   clearInterval(this.subagentTick); this.subagentTick = undefined;
   clearInterval(this.reviewTick); this.reviewTick = undefined;
   this.ciCheckLiveCards.clear();
@@ -2611,7 +2611,7 @@ async switchMode(choice: PageChoice) {
   }
   // The Inbox poll runs on while Chat stays selected: only a real mode change stops it (the sidebar
   // opening or closing is not one).
-  if (prevMode !== mode) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; }
+  if (prevMode !== mode) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; this.clearColdCiDeadlineTimer(); }
   if (!this.mounted) {
    this.mounted = true;
    this.body.append(this.terminalSurface, this.chatSurface, ...this.column.handles, this.column.readout);
@@ -3084,6 +3084,7 @@ async switchMode(choice: PageChoice) {
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatTranscriptLoaded = false; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
   this.coldCiBudget.reset();
+  this.clearColdCiDeadlineTimer();
   this.chatPlace = null;
   this.chatLandedPoll = 0;
   this.chatResetLanded = null;
@@ -3329,6 +3330,7 @@ async switchMode(choice: PageChoice) {
     if (this.chat && this.chat.session_id !== page.session_id) {
      // A session rollover starts a fresh cold-CI fast-poll budget for the new session.
      this.coldCiBudget.reset();
+     this.clearColdCiDeadlineTimer();
      // A session rollover detaches old-session outbox tracking without marking any send matched in
      // transcript or erasing its footer receipt: `renderStatus()` downgrades any live Press Enter
      // button in place according to `enterState` and preserves detached `submitted` receipts even
@@ -3422,7 +3424,7 @@ async switchMode(choice: PageChoice) {
     const message = errorText(e);
     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
     this.renderStatus();
-    if (!this.chatFailed) { this.chatFailed = true; if (this.chat && this.mode === "chat") this.drawChat(false); }
+    if (!this.chatFailed) { this.chatFailed = true; this.clearColdCiDeadlineTimer(); if (this.chat && this.mode === "chat") this.drawChat(false); }
     this.chatLanded = false;
     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
    }
@@ -3444,13 +3446,13 @@ async switchMode(choice: PageChoice) {
     } else {
      this.chatWakePending = false;
      const coldIds = this.coldCiIds();
-     const decision = this.nextChatPollDecision(coldIds);
-     this.refreshTimerDelay = decision.delayMs;
+     const delay = this.nextChatPollDelay(coldIds);
+     this.refreshTimerDelay = delay;
      this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = undefined;
       this.refreshTimerDelay = 0;
       void this.refreshChat(generation, null, true);
-     }, decision.delayMs);
+     }, delay);
     }
    }
   }
@@ -3481,8 +3483,36 @@ async switchMode(choice: PageChoice) {
   if (this.view?.guest || !this.chatLive()) return false;
   return this.coldCiBudget.needsFastPoll(coldIds);
  }
- /** Computes the next transcript poll delay and explicit reason from live working, send-follow, active watchers, and visibility. */
- private nextChatPollDecision(coldIds = this.coldCiIds()): ChatPollDecision {
+ private clearColdCiDeadlineTimer() {
+  if (this.coldCiDeadlineTimer !== undefined) {
+   clearTimeout(this.coldCiDeadlineTimer);
+   this.coldCiDeadlineTimer = undefined;
+  }
+ }
+ /** Schedules a presentation-only timer for the earliest provisional cold-CI deadline so mounted
+  *  CI cards and open sheets settle to "Status unknown" at the 8 s cutoff even while a transcript
+  *  read is held in flight, without triggering any transcript RPC. */
+ private syncColdCiDeadlineTimer() {
+  this.clearColdCiDeadlineTimer();
+  if (this.disposed || this.mode !== "chat" || this.view?.guest || !this.chatLive()) return;
+  const delay = this.coldCiBudget.nextDeadlineMs(this.coldCiIds());
+  if (delay === null) return;
+  const generation = this.generation, epoch = this.chatEpoch;
+  this.coldCiDeadlineTimer = window.setTimeout(() => {
+   this.coldCiDeadlineTimer = undefined;
+   if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch || this.mode !== "chat") return;
+   const checks = this.chat?.ci_checks ?? [];
+   const checkingIds = this.checkingCiIds();
+   if (this.transcript.querySelector(".chat-ci")) {
+    this.renderCiChecks(checks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", checkingIds);
+   } else {
+    this.syncCiSheet("", checks, new Set(checkingIds));
+   }
+   this.syncColdCiDeadlineTimer();
+  }, delay);
+ }
+ /** Computes the next transcript poll delay in milliseconds from live working, send-follow, active watchers, and visibility. */
+ private nextChatPollDelay(coldIds = this.coldCiIds()): number {
   const now = Date.now();
   const pendingOutgoing = this.outgoing.filter(o => o.state === "sending" || o.state === "submitted" || o.state === "unconfirmed");
   const sendPending = !!this.sendFollow || pendingOutgoing.length > 0;
@@ -3524,7 +3554,7 @@ async switchMode(choice: PageChoice) {
    if (this.refreshTimer !== undefined && this.refreshTimerDelay < CHAT_POLL_IDLE_MS) {
     const generation = this.generation;
     clearTimeout(this.refreshTimer);
-    const delay = this.nextChatPollDecision().delayMs;
+    const delay = this.nextChatPollDelay();
     this.refreshTimerDelay = delay;
     this.refreshTimer = window.setTimeout(() => { this.refreshTimer = undefined; this.refreshTimerDelay = 0; void this.refreshChat(generation, null, true); }, delay);
    }
@@ -3926,6 +3956,7 @@ async switchMode(choice: PageChoice) {
   const ciChecks = this.chat?.ci_checks ?? [];
   const ciCard = this.renderCiChecks(ciChecks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", this.checkingCiIds());
   if (ciCard) nodes.push(ciCard);
+  this.syncColdCiDeadlineTimer();
   const working = this.renderWorking();
   if (working) nodes.push(working);
   const recap = this.renderRecap();
@@ -4361,27 +4392,19 @@ async switchMode(choice: PageChoice) {
   }
   const summary = ciChecksSummary(checks, checking);
   const seenKeys = new Map<string, number>();
-  const latestChecks = new Map<string, { check: TranscriptCiCheck; isChecking: boolean }>();
-  const activeEntries: { rowKey: string; check: TranscriptCiCheck; isChecking: boolean }[] = [];
-  const finishedEntries: { rowKey: string; check: TranscriptCiCheck; isChecking: boolean }[] = [];
+  const entries = new Map<string, { check: TranscriptCiCheck; isChecking: boolean }>();
   for (const check of checks) {
    const occ = seenKeys.get(check.id) ?? 0;
    seenKeys.set(check.id, occ + 1);
    const rowKey = occ === 0 ? check.id : `${check.id}\0${occ}`;
-   const isChecking = checking.has(check.id);
-   latestChecks.set(rowKey, { check, isChecking });
-   const entry = { rowKey, check, isChecking };
-   if (ciCheckIsFinished(check)) finishedEntries.push(entry);
-   else activeEntries.push(entry);
+   entries.set(rowKey, { check, isChecking: checking.has(check.id) });
   }
   if (existing && existing.opens === opens && existing.topic === topic) {
    existing.lastSig = signature;
    existing.summary = summary;
-   existing.latestChecks = latestChecks;
-   existing.activeEntries = activeEntries;
-   existing.finishedEntries = finishedEntries;
+   existing.entries = entries;
    for (const key of existing.rows.keys()) {
-    if (!latestChecks.has(key)) existing.rows.delete(key);
+    if (!entries.has(key)) existing.rows.delete(key);
    }
    existing.draw();
    return existing.card;
@@ -4434,11 +4457,11 @@ async switchMode(choice: PageChoice) {
     delete rowCtrl.outcome.dataset.fallback;
    }
   };
-  const getOrCreateRow = (entry: { rowKey: string; check: TranscriptCiCheck; isChecking: boolean }): HTMLElement => {
-   let rowCtrl = ctrl.rows.get(entry.rowKey);
+  const getOrCreateRow = (rowKey: string, entry: { check: TranscriptCiCheck; isChecking: boolean }): HTMLElement => {
+   let rowCtrl = ctrl.rows.get(rowKey);
    if (!rowCtrl) {
     const item = opens ? button("", () => {
-     const latest = ctrl.latestChecks.get(entry.rowKey);
+     const latest = ctrl.entries.get(rowKey);
      if (latest) this.openCiCheck(latest.check, topic, item, latest.isChecking);
     }) : el("div");
     item.className = "chat-ci-row";
@@ -4457,7 +4480,7 @@ async switchMode(choice: PageChoice) {
      end.append(chevron);
     }
     rowCtrl = { el: item, dot, title, sub, outcome };
-    ctrl.rows.set(entry.rowKey, rowCtrl);
+    ctrl.rows.set(rowKey, rowCtrl);
    }
    patchRow(rowCtrl, entry.check, entry.isChecking);
    return rowCtrl.el;
@@ -4468,9 +4491,7 @@ async switchMode(choice: PageChoice) {
    topic,
    lastSig: signature,
    summary,
-   latestChecks,
-   activeEntries,
-   finishedEntries,
+   entries,
    mainHeading: makeHeading("chat-plan-heading", () => {
     if (this.ciChecksClosedTopics.has(topic)) this.ciChecksClosedTopics.delete(topic);
     else this.ciChecksClosedTopics.add(topic);
@@ -4483,17 +4504,21 @@ async switchMode(choice: PageChoice) {
      open ? "Hides the CI checks" : "Shows the CI checks");
     const children: HTMLElement[] = [ctrl.mainHeading.btn];
     if (open) {
-     for (const entry of ctrl.activeEntries) children.push(getOrCreateRow(entry));
-     if (ctrl.finishedEntries.length) {
+     const finished: [string, { check: TranscriptCiCheck; isChecking: boolean }][] = [];
+     for (const [rowKey, entry] of ctrl.entries) {
+      if (ciCheckIsFinished(entry.check)) finished.push([rowKey, entry]);
+      else children.push(getOrCreateRow(rowKey, entry));
+     }
+     if (finished.length) {
       ctrl.finishedHeading ??= makeHeading("chat-plan-heading chat-subagents-finished", () => {
        if (this.ciChecksFinishedShownTopics.has(topic)) this.ciChecksFinishedShownTopics.delete(topic);
        else this.ciChecksFinishedShownTopics.add(topic);
       });
-      patchHeading(ctrl.finishedHeading, `${ctrl.finishedEntries.length} completed`, showsFinished,
-       `${ctrl.finishedEntries.length} completed`, showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks");
+      patchHeading(ctrl.finishedHeading, `${finished.length} completed`, showsFinished,
+       `${finished.length} completed`, showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks");
       children.push(ctrl.finishedHeading.btn);
       if (showsFinished) {
-       for (const entry of ctrl.finishedEntries) children.push(getOrCreateRow(entry));
+       for (const [rowKey, entry] of finished) children.push(getOrCreateRow(rowKey, entry));
       }
      }
     }

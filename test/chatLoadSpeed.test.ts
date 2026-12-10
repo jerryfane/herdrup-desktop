@@ -194,7 +194,7 @@ function setupOwnerAnswers(transcript: string | ((...args: unknown[]) => string 
 
 test("RED/GREEN #1: idle owner ChatView backs off to 20-30s and wakes immediately on board status change", async () => {
  // Pure model check: idle owner no longer polls at 1.5s.
- const idleDelay = selectChatPollDelay({ guest: false, working: false, sendPending: false, followUntil: 0, now: 0 }).delayMs;
+ const idleDelay = selectChatPollDelay({ guest: false, working: false, sendPending: false, followUntil: 0, now: 0 });
  expect(idleDelay).toBeGreaterThanOrEqual(20_000);
  expect(idleDelay).toBeLessThanOrEqual(CHAT_POLL_IDLE_MS);
 
