@@ -13,12 +13,12 @@ test("normalizeBackgroundWork and backgroundWorkTotal handle null, zero, and mal
 
 test("sumBackgroundWork sums non-working member breakdowns and excludes working/null/zero rows", () => {
   expect(sumBackgroundWork([])).toEqual({ total: 0, breakdown: null });
-  expect(sumBackgroundWork([null, undefined, { badge: "none", backgroundWork: 0 }])).toEqual({ total: 0, breakdown: null });
+  expect(sumBackgroundWork([null, undefined, { badge: "none", backgroundWorkBreakdown: { subagents: 0, reviews: 0, ci_checks: 0 } }])).toEqual({ total: 0, breakdown: null });
 
   const sum = sumBackgroundWork([
-    { badge: "none", backgroundWork: 3, backgroundWorkBreakdown: { subagents: 2, reviews: 1, ci_checks: 0 } },
-    { badge: "waiting", backgroundWork: 2, backgroundWorkBreakdown: { subagents: 0, reviews: 0, ci_checks: 2 } },
-    { badge: "working", backgroundWork: 4, backgroundWorkBreakdown: { subagents: 4, reviews: 0, ci_checks: 0 } },
+    { badge: "none", backgroundWorkBreakdown: { subagents: 2, reviews: 1, ci_checks: 0 } },
+    { badge: "waiting", backgroundWorkBreakdown: { subagents: 0, reviews: 0, ci_checks: 2 } },
+    { badge: "working", backgroundWorkBreakdown: { subagents: 4, reviews: 0, ci_checks: 0 } },
     { badge: "none" },
   ]);
   expect(sum).toEqual({
@@ -27,12 +27,16 @@ test("sumBackgroundWork sums non-working member breakdowns and excludes working/
   });
 });
 
-test("sumBackgroundWork omits partial breakdown when any contributing member lacks breakdown", () => {
-  const mixed = sumBackgroundWork([
-    { badge: "none", backgroundWork: 3, backgroundWorkBreakdown: { subagents: 2, reviews: 1, ci_checks: 0 } },
-    { badge: "none", backgroundWork: 2 },
+test("sumBackgroundWork derives total solely from normalized component breakdowns", () => {
+  const sum = sumBackgroundWork([
+    { badge: "none", backgroundWorkBreakdown: { subagents: 2.9, reviews: -1, ci_checks: 1 } },
+    { badge: "none", backgroundWorkBreakdown: null },
+    { badge: "none" },
   ]);
-  expect(mixed).toEqual({ total: 5, breakdown: null });
+  expect(sum).toEqual({
+    total: 3,
+    breakdown: { subagents: 2, reviews: 0, ci_checks: 1 },
+  });
 });
 
 test("backgroundWorkLabel formats singular/plural breakdowns and falls back cleanly", () => {

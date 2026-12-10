@@ -30,3 +30,11 @@ test("in-place row updates and zero-busy disclosure clear or update background w
 test("folder rows render summed background work with breakdown tooltip across collapsed/expanded and live updates", () => {
   runScenario("folder-background-work");
 });
+
+test("folder member photos retry after a transient fetch failure without remounting the folder", () => {
+  runScenario("folder-photo-retry");
+});
+
+test("folder chevron recovers after a failed first icon render while keeping container mounted", () => {
+  runScenario("folder-chevron-recovery");
+});

@@ -28,9 +28,24 @@ export function symbol(name: string, size: number, weight: string): Promise<HTML
       console.error(`symbol ${key}:`, err);
       const empty = document.createElement("span");
       empty.className = "sym";
+      empty.dataset.symbolMissing = "true";
       return empty;
     },
   );
+}
+
+/** Whether `el` is a rendered symbol icon (present and not the empty fallback
+ *  returned by `symbol()` after a failed icon render). */
+export function isRenderedSymbol(el: Element | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.dataset.symbolMissing === "true") return false;
+  if (el.classList.contains("sym")) {
+    const sym = typeof el.style.getPropertyValue === "function"
+      ? el.style.getPropertyValue("--sym")
+      : (el.style as unknown as Record<string, string>)["--sym"];
+    return Boolean(sym || el.style.width);
+  }
+  return true;
 }
 
 /** A symbol that fills in once drawn; `display: contents`, so it lays out as

@@ -147,6 +147,14 @@ export class FakeElement extends Listened {
  get firstElementChild(): FakeElement | null { return this.children.find(c => c.tagName !== "#text") ?? null; }
  get childElementCount(): number { return this.children.filter(c => c.tagName !== "#text").length; }
  get nextSibling(): FakeElement | null { const siblings = this.parent?.children; return siblings?.[siblings.indexOf(this) + 1] ?? null; }
+ get nextElementSibling(): FakeElement | null {
+  const siblings = this.parent?.children;
+  if (!siblings) return null;
+  for (let i = siblings.indexOf(this) + 1; i < siblings.length; i++) {
+   if (siblings[i]!.tagName !== "#text") return siblings[i]!;
+  }
+  return null;
+ }
  get parentElement(): FakeElement | null { return this.parent; }
  get parentNode(): FakeElement | null { return this.parent; }
  removeChild(n: FakeElement) { if (n.parent === this) n.remove(); return n; }

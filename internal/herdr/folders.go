@@ -209,30 +209,21 @@ type Folder struct {
 	BackgroundWorkBreakdown *herdrapi.AgentBackgroundWork `json:"backgroundWorkBreakdown,omitempty"`
 }
 
-// sumFolderBackgroundWork sums running background work across a folder's
-// non-working members (matching rowBackgroundMark and Section.BackgroundWorkCount).
-// Returns (0, nil) when no member has running background work; omits breakdown
-// if any contributing member lacks a matching breakdown.
+// sumFolderBackgroundWork sums running background work components across a
+// folder's non-working members (matching rowBackgroundMark and
+// Section.BackgroundWorkCount), deriving the folder total from the summed
+// breakdown. Returns (0, nil) when no member has running background work.
 func sumFolderBackgroundWork(members []member) (int, *herdrapi.AgentBackgroundWork) {
-	total := 0
 	var breakdown herdrapi.AgentBackgroundWork
-	hasAllBreakdowns := true
 	for _, m := range members {
-		if m.row.Badge == "working" || m.row.BackgroundWork <= 0 {
+		if m.row.Badge == "working" || m.row.BackgroundWorkBreakdown == nil {
 			continue
 		}
-		total += m.row.BackgroundWork
-		if m.row.BackgroundWorkBreakdown != nil && m.row.BackgroundWorkBreakdown.Total() == m.row.BackgroundWork {
-			breakdown = breakdown.Add(*m.row.BackgroundWorkBreakdown)
-		} else {
-			hasAllBreakdowns = false
-		}
+		breakdown = breakdown.Add(*m.row.BackgroundWorkBreakdown)
 	}
+	total := breakdown.Total()
 	if total == 0 {
 		return 0, nil
-	}
-	if !hasAllBreakdowns {
-		return total, nil
 	}
 	return total, &breakdown
 }
@@ -419,7 +410,7 @@ func layout(sections []Section, groups []member, g *Groups, open func(id string)
 		background := 0
 		countBackground := func(ms []member) {
 			for _, m := range ms {
-				if m.row.BackgroundWork > 0 && m.row.Badge != "working" {
+				if m.row.BackgroundWorkBreakdown.Total() > 0 && m.row.Badge != "working" {
 					background++
 				}
 			}

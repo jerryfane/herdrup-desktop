@@ -176,8 +176,10 @@ function summarise(f: AgentGroupFolder, members: readonly Member[], open: boolea
  });
  s.waiting = waiting.length; s.stopped = stopped.length;
  const bgSummary = sumBackgroundWork(members.map((m) => m.row));
- if (bgSummary.total > 0) s.backgroundWork = bgSummary.total;
- if (bgSummary.breakdown !== null) s.backgroundWorkBreakdown = bgSummary.breakdown;
+ if (bgSummary.breakdown !== null) {
+  s.backgroundWork = bgSummary.total;
+  s.backgroundWorkBreakdown = bgSummary.breakdown;
+ }
  s.count = members.length === 1 ? "1 agent" : `${members.length} agents`;
  const parts: string[] = [];
  if (waiting.length > 0) parts.push(phrase(waiting, "needs you", "need you"));
@@ -257,7 +259,7 @@ function layout(sections: Section[], members: readonly Member[], g: Groups | nul
   let background = 0;
   const countBackground = (ms: readonly Member[]) => {
    for (const m of ms) {
-    if ((m.row.backgroundWork ?? 0) > 0 && m.row.badge !== "working") background++;
+    if (backgroundWorkTotal(m.row.backgroundWorkBreakdown) > 0 && m.row.badge !== "working") background++;
    }
   };
   countBackground(loose);
