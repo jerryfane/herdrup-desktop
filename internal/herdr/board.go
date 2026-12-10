@@ -143,6 +143,10 @@ type Section struct {
 	// AgentCount counts the section's agents, those in its folders
 	// included; the Idle disclosure shows it.
 	AgentCount int `json:"agentCount"`
+	// BackgroundWorkCount counts the agents AgentCount counts that are not
+	// working and still run background work (Row.BackgroundWork > 0); the
+	// Idle disclosure shows it beside AgentCount.
+	BackgroundWorkCount int `json:"backgroundWorkCount,omitempty"`
 }
 
 // Board is the status board for one machine.

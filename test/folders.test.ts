@@ -43,6 +43,20 @@ test("a search shows every item with no disclosure, empty folder or archived age
   expect(names(rosterEntries(board, { idle: false, archived: true }, true))).toEqual(["a", "[f]", "b"]);
 });
 
+// #1052 review P1: Idle's rows include an idle agent whose folder sits under Working; the
+// disclosure's background count is Go's post-layout one, not a count of the section's rows.
+test("the idle disclosure's background count is the section's laid-out count", () => {
+  const idle = board.sections[1];
+  const withBg = (n: number, count?: number): Board => ({
+    ...board,
+    sections: [board.sections[0], { ...idle, rows: [{ ...row("b"), backgroundWork: n }, row("m")], backgroundWorkCount: count }],
+  });
+  const bg = (b: Board) => rosterEntries(b, { idle: false, archived: false }, false).find((e) => e.kind === "disclosure" && e.key === "idle");
+  expect(bg(withBg(3, 0))).toMatchObject({ backgroundCount: 0 });
+  expect(bg(withBg(3))).toMatchObject({ backgroundCount: 0 });
+  expect(bg(withBg(0, 2))).toMatchObject({ backgroundCount: 2 });
+});
+
 // #34: every agent gone but a saved folder left: the folder is drawn, so it
 // can still be opened, renamed or deleted, instead of "no agents".
 test("an empty roster with a saved empty folder draws the folder", () => {

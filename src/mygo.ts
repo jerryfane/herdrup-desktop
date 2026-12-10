@@ -1659,6 +1659,12 @@ export interface Section {
    * included; the Idle disclosure shows it.
    */
   agentCount: number;
+  /**
+   * BackgroundWorkCount counts the agents AgentCount counts that are not
+   * working and still run background work (Row.BackgroundWork > 0); the
+   * Idle disclosure shows it beside AgentCount.
+   */
+  backgroundWorkCount?: number;
 }
 
 /**
