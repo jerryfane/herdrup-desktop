@@ -11,11 +11,13 @@ func TestGramPostReplyParamsRoundTrip(t *testing.T) {
 	replyTo := "gram-parent-1"
 	notify := true
 	in := GramPostReplyParams{
-		Text:    "looks good",
-		To:      &to,
+		GramPostParams: GramPostParams{
+			Text: "looks good",
+			To:   &to,
+			File: &GramFileUpload{UploadID: "up-1", Name: "diff.txt", Mime: "text/plain"},
+		},
 		ReplyTo: &replyTo,
 		Notify:  &notify,
-		File:    &GramFileUpload{UploadID: "up-1", Name: "diff.txt", Mime: "text/plain"},
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -30,7 +32,7 @@ func TestGramPostReplyParamsRoundTrip(t *testing.T) {
 	}
 
 	// Omitted reply_to and notify do not appear on the wire.
-	plainRaw, err := json.Marshal(GramPostReplyParams{Text: "plain"})
+	plainRaw, err := json.Marshal(GramPostReplyParams{GramPostParams: GramPostParams{Text: "plain"}})
 	if err != nil {
 		t.Fatal(err)
 	}

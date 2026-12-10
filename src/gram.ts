@@ -86,7 +86,9 @@ export function setGuestGram(on: boolean) {
   unreadRule = null;
   renderLimit = model.RENDER_WINDOW;
   replyTargetMessage = null;
+  replyRevision++;
   submittedReplyID = null;
+  submittedReplyRevision = null;
   if (!on) {
     guest = null;
     guestPicked = null;
@@ -223,7 +225,9 @@ let draft = "";
 let caret = 0;
 let pickedAgent: GramAgent | null = null;
 let replyTargetMessage: model.ReplyTargetMessage | null = null;
+let replyRevision = 0;
 let submittedReplyID: string | null = null;
+let submittedReplyRevision: number | null = null;
 let prevLocalMachine = "";
 let jumpHighlightTimer: number | undefined;
 let jumpHighlightNode: HTMLElement | null = null;
@@ -1264,6 +1268,8 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
   const seen = new Set<string>();
   const currentSnap = snap;
   const replySupported = !guest && !showingSaved && !!currentSnap.gramReplySupported;
+  const loadedByID = new Map<string, GramMessage>();
+  for (const msg of currentSnap.messages) loadedByID.set(msg.id, msg);
   entries.forEach((entry, index) => {
     const m = entry.message;
     seen.add(m.id);
@@ -1271,7 +1277,9 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
     const gaps = model.rowGaps(index, entry);
     const dl = downloads.get(m.id);
     const cached = rowNodes.get(m.id);
-    const resolvedPreview = model.resolveReplyPreview(m, currentSnap.messages);
+    const canReply = replySupported && !m.pending;
+    const resolvedPreview = model.resolveReplyPreview(m, loadedByID);
+    const canJumpPreview = resolvedPreview !== null && !showingSaved && loadedByID.has(resolvedPreview.id);
     const sigOf = (hasCode: boolean) =>
       JSON.stringify([
         m,
@@ -1280,8 +1288,9 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
         entry.unreadCount,
         sep,
         gaps,
-        replySupported,
+        canReply,
         resolvedPreview,
+        canJumpPreview,
         [...(expanded.get(m.id) ?? [])],
         dl ? [dl.done, dl.size, dl.state] : null,
         hasCode ? copied : null,
@@ -1305,7 +1314,11 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
       slot.append(r);
     }
     const parsed = parseRowMessage(m.text);
-    const row = messageRow(m, parsed, entry.startsGroup, entry.endsGroup);
+    const row = messageRow(m, parsed, entry.startsGroup, entry.endsGroup, {
+      canReply,
+      preview: resolvedPreview,
+      canJumpPreview,
+    });
     row.dataset.readId = m.id;
     row.style.marginTop = `${gaps.row}px`;
     slot.append(row);
@@ -1593,6 +1606,7 @@ function replyArrowIcon(): HTMLElement {
 
 function startReply(m: GramMessage) {
   replyTargetMessage = model.replyTargetFromMessage(m);
+  replyRevision++;
   renderComposer();
   input?.focus();
 }
@@ -1600,13 +1614,20 @@ function startReply(m: GramMessage) {
 function clearReply() {
   if (replyTargetMessage === null) return;
   replyTargetMessage = null;
+  replyRevision++;
   renderComposer();
 }
 
 function jumpToMessage(targetID: string) {
   if (!snap || showingSaved) return;
+  if (!snap.messages.some((m) => m.id === targetID)) return;
   if (!rowNodes.has(targetID)) {
-    const visible = visibleMessages();
+    let visible = visibleMessages();
+    if (search !== "" && !visible.some((m) => m.id === targetID)) {
+      if (sideSearch) sideSearch.value = "";
+      setSearch("");
+      visible = visibleMessages();
+    }
     const nextLimit = model.renderLimitForTarget(visible, renderLimit, targetID);
     if (nextLimit !== renderLimit) {
       renderLimit = nextLimit;
@@ -1616,6 +1637,7 @@ function jumpToMessage(targetID: string) {
   const entry = rowNodes.get(targetID);
   if (!entry || !entry.node.isConnected) return;
   cancelUserOpening();
+  landed = true;
   if (typeof entry.node.scrollIntoView === "function") {
     entry.node.scrollIntoView({ behavior: "smooth", block: "center" });
   } else if (scroller) {
@@ -1644,10 +1666,13 @@ function jumpToMessage(targetID: string) {
   }, 1600);
 }
 
-function quotedReplyBlock(preview: model.ResolvedReplyPreview, mine: boolean, cls = ""): HTMLElement {
-  const q = button("gquote" + (mine ? " out" : " in") + (cls ? " " + cls : ""), preview.from ? `Jump to message from ${preview.from}` : "Jump to original message", () => {
-    jumpToMessage(preview.id);
-  });
+function quotedReplyBlock(preview: model.ResolvedReplyPreview, mine: boolean, canJump: boolean, cls = ""): HTMLElement {
+  const baseClass = "gquote" + (mine ? " out" : " in") + (canJump ? "" : " static") + (cls ? " " + cls : "");
+  const q = canJump
+    ? button(baseClass, preview.from ? `Jump to message from ${preview.from}` : "Jump to original message", () => {
+        jumpToMessage(preview.id);
+      })
+    : el("div", baseClass);
   q.dataset.replyTo = preview.id;
   if (preview.from) q.append(el("span", "gquote-from", preview.from));
   const snippet = preview.textExcerpt || (preview.hasFile ? "Attachment" : "");
@@ -1655,7 +1680,19 @@ function quotedReplyBlock(preview: model.ResolvedReplyPreview, mine: boolean, cl
   return q;
 }
 
-function messageRow(m: GramMessage, parsed: ParsedRowMessage, startsGroup: boolean, endsGroup: boolean): HTMLElement {
+type MessageRowReplyOpts = {
+  canReply: boolean;
+  preview: model.ResolvedReplyPreview | null;
+  canJumpPreview: boolean;
+};
+
+function messageRow(
+  m: GramMessage,
+  parsed: ParsedRowMessage,
+  startsGroup: boolean,
+  endsGroup: boolean,
+  replyOpts: MessageRowReplyOpts,
+): HTMLElement {
   const { blocks } = parsed;
   const mine = !m.fromAgent;
   const row = el("div", "grow " + (mine ? "mine" : "theirs") + (m.saved ? " saved" : ""));
@@ -1666,8 +1703,7 @@ function messageRow(m: GramMessage, parsed: ParsedRowMessage, startsGroup: boole
   const imageFile = m.file?.isImage ? m.file : undefined;
   const hasCard = (!!m.file && !m.file.isImage) || !!m.expiredFile;
   const hasText = blocks.length > 0 || hasCard;
-  const canReply = !guest && !showingSaved && !!snap?.gramReplySupported && !m.pending;
-  const preview = model.resolveReplyPreview(m, snap?.messages ?? []);
+  const { canReply, preview, canJumpPreview } = replyOpts;
   const items = model.menuItems({ hasFile: !!m.file, hasText: m.text !== "", saved: m.saved, savedCopy: false, canReply, pending: m.pending }).filter(item => !guest || item !== "Delete");
   const menu = (part: HTMLElement) =>
     part.addEventListener("contextmenu", (e) => {
@@ -1675,7 +1711,7 @@ function messageRow(m: GramMessage, parsed: ParsedRowMessage, startsGroup: boole
       void Desk.gramMenu(m.id, items);
     });
   if (hasText) {
-    const part = textPart(m.id, parsed, mine, hasCard, (embedded) => fileCardFor(m, embedded), preview);
+    const part = textPart(m.id, parsed, mine, hasCard, (embedded) => fileCardFor(m, embedded), preview, canJumpPreview);
     if (model.showsTail({ endsGroup, hasText: blocks.length > 0, hasCard, hasImage: !!imageFile })) part.append(tail(mine));
     if (m.saved) part.append(savedBadge());
     menu(part);
@@ -1683,7 +1719,7 @@ function messageRow(m: GramMessage, parsed: ParsedRowMessage, startsGroup: boole
   }
   if (imageFile) {
     const part = el("div", "gpart");
-    if (!hasText && preview) part.append(quotedReplyBlock(preview, mine, "solo"));
+    if (!hasText && preview) part.append(quotedReplyBlock(preview, mine, canJumpPreview, "solo"));
     part.append(imageCard(m.id, imageFile.name, imageFile.sizeLabel, imageFile.preview));
     if (m.saved && !hasText) part.append(savedBadge());
     menu(part);
@@ -1706,7 +1742,7 @@ function messageRow(m: GramMessage, parsed: ParsedRowMessage, startsGroup: boole
     if (status) {
       const st = el("div", "gstatus" + (status.tone === "grabbed" ? " grabbed" : ""));
       if (status.fromNotification) {
-        if (status.tone === "pending" || status.tone === "delivered" || status.tone === "warning") {
+        if (status.tone === "pending" || status.tone === "delivered" || status.tone === "warning" || status.tone === "grabbed") {
           st.append(el("span", "gstatus-dot " + status.tone));
         }
         st.append(el("span", "", status.text));
@@ -1789,6 +1825,7 @@ function textPart(
   hasCard: boolean,
   cardOf: (embedded: boolean) => HTMLElement | null,
   preview: model.ResolvedReplyPreview | null = null,
+  canJumpPreview = false,
 ): HTMLElement {
   const { blocks, hasCode } = parsed;
   const part = el("div", "gpart");
@@ -1804,7 +1841,7 @@ function textPart(
   if (hasCode || hasCard) {
     part.classList.add("wide");
     bubble.classList.add("card");
-    if (preview) bubble.append(quotedReplyBlock(preview, mine, "in-card"));
+    if (preview) bubble.append(quotedReplyBlock(preview, mine, canJumpPreview, "in-card"));
     blocks.forEach((b, i) => {
       if (b.kind === "markdown") {
         const p = prose(id, b, i, mine);
@@ -1819,7 +1856,7 @@ function textPart(
   } else {
     if (hasTable) part.classList.add("wide");
     bubble.classList.add("plain");
-    if (preview) bubble.append(quotedReplyBlock(preview, mine));
+    if (preview) bubble.append(quotedReplyBlock(preview, mine, canJumpPreview));
     blocks.forEach((b, i) => {
       if (b.kind === "markdown") bubble.append(prose(id, b, i, mine));
     });
@@ -2303,7 +2340,7 @@ function renderComposer() {
   }
   renderMirror(a);
   renderMentions(listOpen ? list : null, matches);
-  renderReplyBanner();
+  renderReplyBanner(guest ? null : draftRecipient(a));
 
   const attachments = snap?.attachments ?? [];
   strip.hidden = attachments.length === 0;
@@ -2365,21 +2402,19 @@ function renderComposer() {
   layoutComposer();
 }
 
-function renderReplyBanner() {
+function renderReplyBanner(explicitRecipient: string | null) {
   if (!replyBannerEl) return;
   if (guest || !snap?.gramReplySupported || replyTargetMessage === null) {
     replyBannerEl.hidden = true;
     replyBannerEl.replaceChildren();
     return;
   }
-  const meta = model.replyBannerMeta(replyTargetMessage);
+  const meta = model.replyBannerMeta(replyTargetMessage, explicitRecipient);
   const body = el("div", "greply-banner-body");
   const head = el("div", "greply-banner-head");
   head.append(el("span", "greply-banner-title", meta.heading));
   if (meta.targetBadge) {
     head.append(el("span", "greply-banner-badge", `→ ${meta.targetBadge}`));
-  } else if (meta.offlineHint) {
-    head.append(el("span", "greply-banner-hint", meta.offlineHint));
   }
   body.append(head);
   if (meta.snippet) body.append(el("div", "greply-banner-snippet", meta.snippet));
@@ -2502,26 +2537,35 @@ async function send() {
   const a = address();
   const attachments = snap?.attachments ?? [];
   if (!model.canSend(a, attachments.length, (snap?.sending ?? false) || posting, picking)) return;
-  // Capture both route and revision. An acknowledgement belongs to this
-  // submission, never to text typed while its upload or post was pending.
+  // Capture both route and revisions. An acknowledgement belongs to this
+  // submission, never to text or a reply banner started while its upload or post was pending.
   const to = draftRecipient(a);
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
   const revision = draftRevision;
+  const replyRev = replyRevision;
   submittedDraftRevision = revision;
   submittedReplyID = replyID || null;
+  submittedReplyRevision = replyID ? replyRev : null;
   posting = true;
   try {
     await fixRecipient();
     await Desk.gramPost(a.body, to ? [to] : [], attachments.map((x) => x.path), replyID);
-    if (replyID !== "" && replyTargetMessage?.id === replyID) {
-      replyTargetMessage = null;
-      renderComposer();
+    if (
+      replyID !== "" &&
+      draftRevision === revision &&
+      replyRevision === replyRev &&
+      replyTargetMessage?.id === replyID
+    ) {
+      clearReply();
     }
   } catch {
     // The backend's banner reports failure; leave unsent text intact.
   } finally {
     posting = false;
-    submittedReplyID = null;
+    if (submittedDraftRevision === revision) {
+      submittedReplyID = null;
+      submittedReplyRevision = null;
+    }
   }
 }
 
@@ -2655,22 +2699,34 @@ function applySnapshot(s: GramSnapshot) {
   if (posted) {
     if (submittedDraftRevision === draftRevision) {
       pickedAgent = null;
-      if (submittedReplyID && replyTargetMessage?.id === submittedReplyID) replyTargetMessage = null;
+      if (
+        submittedReplyID &&
+        submittedReplyRevision === replyRevision &&
+        replyTargetMessage?.id === submittedReplyID
+      ) {
+        replyTargetMessage = null;
+        replyRevision++;
+      }
       setDraft("", 0);
     }
     submittedDraftRevision = null;
     submittedReplyID = null;
+    submittedReplyRevision = null;
   } else if (reset) {
     // Reconnecting replaces the backend composer and resets its counter.
     submittedDraftRevision = null;
     submittedReplyID = null;
+    submittedReplyRevision = null;
   }
   if (
     s.phase === "idle" ||
     !s.gramReplySupported ||
     (prevLocalMachine !== "" && s.localMachine !== "" && s.localMachine !== prevLocalMachine)
   ) {
-    replyTargetMessage = null;
+    if (replyTargetMessage !== null) {
+      replyTargetMessage = null;
+      replyRevision++;
+    }
   }
   if (s.localMachine !== "") prevLocalMachine = s.localMachine;
   else if (s.phase === "idle") prevLocalMachine = "";

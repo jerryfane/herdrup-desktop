@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import type { AgentInfo } from "../src/web/board";
 import { GuestClient } from "../src/web/engine";
 import { events } from "../src/web/events";
+import { registerFiles } from "../src/web/files";
 import { deleteNote, gramDesk, gramRow, guestGramDesk, testing as gramTesting } from "../src/web/gram";
 import { acceptAnswer, Inbox, owe, ownerAnswer, ownerInfo, type OwnerGramMessage, type Recovery, type WriteMark } from "../src/web/gramInbox";
 import type { GramSnapshot } from "../src/mygo";
@@ -1609,7 +1610,7 @@ test("owner web Gram increments headSeq on changed, unchanged, and failed head l
  expect(afterFailedHead.phase).toBe("loaded");
 });
 
-test("owner web Gram gates reply_to on capabilities.gram_reply (from ping or origin_capabilities) and maps reply/notification fields", async () => {
+test("owner web Gram gates reply_to on capabilities.gram_reply and maps reply/notification fields", async () => {
  const calls: [string, Record<string, unknown>][] = [];
  ownerLink((method, params) => {
   calls.push([method, params]);
@@ -1705,6 +1706,79 @@ test("owner web Gram polls rapidly while a notification is pending until it sett
   expect(listCount).toBeGreaterThanOrEqual(2);
   const done = (await gramDesk.gramState!()).messages.find(m => m.id === "p1");
   expect(done?.notification).toEqual({ status: "delivered_inbox", target: "docs", via: "inbox", updatedUnixMs: 3000 });
+ } finally {
+  gramTesting.setPendingPollMs(1_500);
+ }
+});
+
+test("owner web Gram multi-attachment reply keeps reply_to on every attachment and sets notify:false after first", async () => {
+ const posts: Record<string, unknown>[] = [];
+ ownerLink((method, params) => {
+  if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-multi", store_id: "s-multi" });
+  if (method === "gram.upload_chunk") return { type: "ok" };
+  if (method === "gram.post") {
+   posts.push(params);
+   return {
+    type: "gram_sent",
+    message: row(`p${posts.length}`, {
+     direction: "owner_to_agent",
+     from: "owner",
+     text: params.text as string,
+     reply_to: params.reply_to as string | undefined,
+    }),
+   };
+  }
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.gramReplySupported && s.messages.length === 1);
+
+ const paths = registerFiles([
+  new File(["first"], "one.txt", { type: "text/plain" }),
+  new File(["second"], "two.txt", { type: "text/plain" }),
+ ]);
+ await gramDesk.gramPost!("both files", [], paths, "m1");
+ expect(posts).toHaveLength(2);
+ expect(posts[0]?.reply_to).toBe("m1");
+ expect(posts[0]?.notify).toBeUndefined();
+ expect(posts[1]?.reply_to).toBe("m1");
+ expect(posts[1]?.notify).toBe(false);
+});
+
+test("owner web Gram cancels pending-notification poll wakeup on link swap without leaking callbacks", async () => {
+ gramTesting.setPendingPollMs(35);
+ try {
+  let oldLinkLists = 0;
+  ownerLink((method, params) => {
+   if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+   if (method === "gram.list") {
+    oldLinkLists++;
+    return list([row("m1")], { digest: "d-old", store_id: "s-old" });
+   }
+   if (method === "gram.post") {
+    return {
+     type: "gram_sent",
+     message: row("p-pending", {
+      direction: "owner_to_agent",
+      from: "owner",
+      text: params.text as string,
+      reply_to: "m1",
+      notification: { status: "pending", target: "docs", updated_unix_ms: 2000 },
+     }),
+    };
+   }
+   throw new Error("unexpected " + method);
+  });
+  await gramDesk.gramSetVisible!(true);
+  await until(s => s.gramReplySupported && s.messages.length === 1);
+  await gramDesk.gramPost!("msg 1", [], [], "m1");
+  await gramDesk.gramPost!("msg 2", [], [], "m1");
+  const countBeforeSwap = oldLinkLists;
+  // Swap away before pendingPollMs fires: old link must never be polled again.
+  setLink(null);
+  await new Promise(resolve => setTimeout(resolve, 70));
+  expect(oldLinkLists).toBe(countBeforeSwap);
  } finally {
   gramTesting.setPendingPollMs(1_500);
  }

@@ -39,28 +39,14 @@ func (e GramMessageExtras) HasAny() bool {
 // and notify fields (herdr#808). ReplyTo must only be set when the server
 // advertises capabilities.gram_reply.
 type GramPostReplyParams struct {
-	File    *GramFileUpload `json:"file,omitempty"`
-	Text    string          `json:"text"`
-	To      *string         `json:"to,omitempty"`
-	ReplyTo *string         `json:"reply_to,omitempty"`
-	Notify  *bool           `json:"notify,omitempty"`
+	GramPostParams
+	ReplyTo *string `json:"reply_to,omitempty"`
+	Notify  *bool   `json:"notify,omitempty"`
 }
 
 type gramMessageExtrasWire struct {
-	ID           string            `json:"id"`
-	ReplyTo      string            `json:"reply_to,omitempty"`
-	ReplyPreview *GramReplyPreview `json:"reply_preview,omitempty"`
-	Notification *GramNotification `json:"notification,omitempty"`
-	ReplyTarget  string            `json:"reply_target,omitempty"`
-}
-
-func (w gramMessageExtrasWire) toExtras() GramMessageExtras {
-	return GramMessageExtras{
-		ReplyTo:      w.ReplyTo,
-		ReplyPreview: w.ReplyPreview,
-		Notification: w.Notification,
-		ReplyTarget:  w.ReplyTarget,
-	}
+	ID string `json:"id"`
+	GramMessageExtras
 }
 
 // DecodeGramListExtras extracts per-message herdr#808 fields from a raw
@@ -78,14 +64,13 @@ func DecodeGramListExtras(raw json.RawMessage) map[string]GramMessageExtras {
 	}
 	var out map[string]GramMessageExtras
 	for _, m := range body.Messages {
-		ex := m.toExtras()
-		if m.ID == "" || !ex.HasAny() {
+		if m.ID == "" || !m.GramMessageExtras.HasAny() {
 			continue
 		}
 		if out == nil {
 			out = make(map[string]GramMessageExtras)
 		}
-		out[m.ID] = ex
+		out[m.ID] = m.GramMessageExtras
 	}
 	return out
 }
@@ -102,5 +87,5 @@ func DecodeGramSentExtras(raw json.RawMessage) GramMessageExtras {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return GramMessageExtras{}
 	}
-	return body.Message.toExtras()
+	return body.Message.GramMessageExtras
 }

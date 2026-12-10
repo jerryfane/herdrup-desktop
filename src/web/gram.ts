@@ -101,6 +101,7 @@ interface State {
  replySupported: boolean;
  replyProbed: boolean;
  wake: (() => void) | null;
+ shortenWait: ((ms: number) => void) | null;
  badgeAbort: AbortController | null;
  nextRequestAt: number;
  composer: Composer | null;
@@ -116,7 +117,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: owner?.client.cachedCapability("gram_reply") === true, replyProbed: false, wake: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -228,12 +229,25 @@ function recordSingleRequestTurn(state: State, link: WebLink): void {
  state.nextRequestAt = next + cost;
 }
 
-async function waitWithWake(ms: number, signal: AbortSignal, setWake: (w: () => void) => void, clearWake: () => void): Promise<void> {
+async function waitWithWake(
+ ms: number,
+ signal: AbortSignal,
+ setWake: (w: () => void, shorten: (nextMs: number) => void) => void,
+ clearWake: () => void,
+): Promise<void> {
  if (signal.aborted) return;
  const { promise, resolve } = Promise.withResolvers<void>();
+ let deadline = Date.now() + Math.max(0, ms);
  const done = () => resolve();
- setWake(done);
- const timer = setTimeout(done, Math.max(0, ms));
+ let timer = setTimeout(done, Math.max(0, ms));
+ const shorten = (nextMs: number) => {
+  const nextDeadline = Date.now() + Math.max(0, nextMs);
+  if (nextDeadline >= deadline) return;
+  deadline = nextDeadline;
+  clearTimeout(timer);
+  timer = setTimeout(done, Math.max(0, nextDeadline - Date.now()));
+ };
+ setWake(done, shorten);
  signal.addEventListener("abort", done, { once: true });
  await promise;
  clearTimeout(timer);
@@ -546,19 +560,8 @@ function visible(state: State = g): GramInfo[] {
  return [...state.pending, ...state.inbox.messages.filter(m => !ids.has(m.id))];
 }
 
-function syncReplyCapability(state: State): boolean {
- const next = state.owner !== null && state.owner.client.cachedCapability("gram_reply") === true;
- if (next === state.replySupported) return false;
- state.replySupported = next;
- return true;
-}
-
 function probeReplyCapability(state: State): void {
  if (!state.owner || state.replyProbed || !isLive(state)) return;
- if (state.owner.client.cachedCapability("gram_reply") !== undefined) {
-  if (syncReplyCapability(state)) publish();
-  return;
- }
  state.replyProbed = true;
  void state.owner.client.supports("gram_reply", state.life.signal).then(supported => {
   if (!isLive(state) || !state.owner) return;
@@ -575,7 +578,6 @@ function hasPendingNotification(state: State): boolean {
 }
 
 function snapshot(state: State = g): GramSnapshot {
- syncReplyCapability(state);
  const saved = savedView(state);
  const pendingIDs = new Set(state.pending.map(m => m.id));
  const local = state.link?.access.machineLabel ?? "";
@@ -990,7 +992,12 @@ async function watch(state: State, link: WebLink) {
    sharing = shares(state, link);
    publish();
   }
-  await waitWithWake(wait, state.life.signal, wake => { state.wake = wake; }, () => { state.wake = null; });
+  await waitWithWake(
+   wait,
+   state.life.signal,
+   (wake, shorten) => { state.wake = wake; state.shortenWait = shorten; },
+   () => { state.wake = null; state.shortenWait = null; },
+  );
  }
 }
 
@@ -1398,14 +1405,7 @@ function reset(link: WebLink | null, owner: OwnerLink | null = null) {
  publish();
 }
 onLinkChanged(reset);
-onLinkUpdated(() => {
- if (!g.link) return;
- if (g.owner) {
-  if (syncReplyCapability(g)) publish();
- } else {
-  publish();
- }
-});
+onLinkUpdated(() => { if (g.link && !g.owner) publish(); });
 // Another document of this browser changed Saved (or cleared storage): this one's copy goes, and
 // the next snapshot reads the stored list again. A document's own writes don't fire the event.
 if (typeof addEventListener === "function") {
@@ -1598,7 +1598,6 @@ export const gramDesk: Partial<DeskFns> = {
   const { staged, note: skipped } = stage(c, attachments);
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
-  syncReplyCapability(state);
   const replyAllowed = state.owner !== null && state.replySupported;
   let replySent = false;
   setNote(state, "send", "");
@@ -1611,7 +1610,13 @@ export const gramDesk: Partial<DeskFns> = {
     const params: Record<string, unknown> = { text: caption };
     if (recipient) params.to = recipient;
     if (a) params.file = { upload_id: a.uploadID, name: a.name, mime: a.mime };
-    if (replyAllowed && reply !== "" && !replySent) params.reply_to = reply;
+    if (replyAllowed && reply !== "") {
+     // Carry reply_to on every attachment in the batch so subsequent attachments stay
+     // on the reply route instead of falling into the shared queue; suppress duplicate
+     // notifications after the first post.
+     params.reply_to = reply;
+     if (replySent) params.notify = false;
+    }
     let listed: Promise<void> | null = null;
     const replyRes = await writing(state, async () => {
      const r = await link.call<{ message?: OwnerGramMessage }>("gram.post", params, signal);
@@ -1624,8 +1629,7 @@ export const gramDesk: Partial<DeskFns> = {
       state.pending = [info, ...state.pending.filter(m => m.id !== posted.id)];
       publish();
       if (state.visible && info.notification?.status === "pending") {
-       const timer = setTimeout(() => { if (isLive(state) && state.visible) state.wake?.(); }, pendingPollMs);
-       state.life.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+       state.shortenWait?.(pendingPollMs);
       }
      }
      // A guest's post is listed after it, as at base, by one head list: owed here while the post

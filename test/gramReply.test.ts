@@ -261,6 +261,11 @@ beforeEach(() => {
     "Symbols.Image": () => ({ width: 15, height: 15, dataURL: "data:image/png;base64," }),
   };
   gram.setGuestGram(false);
+  const searchInput = sidebar.querySelector(".t-search") as ReplyFakeElement | null;
+  if (searchInput && searchInput.value !== "") {
+    searchInput.value = "";
+    searchInput.dispatchEvent(ev("input"));
+  }
   emit("gram:changed", makeSnap([]));
 });
 
@@ -303,10 +308,19 @@ test("Reply hover button and context menu are gated on gramReplySupported and no
   expect(detail.querySelectorAll(".greply-btn").length).toBe(0);
 });
 
-test("clicking Reply shows banner (with target badge / offline hint), focuses input, sends replyTo, and clears on send or cancel", async () => {
+test("clicking Reply shows banner (with target badge, explicit @recipient override, and neutral absent target), focuses input, sends replyTo, and clears on send or cancel", async () => {
   const mDiff = makeMsg("m1", { from: "studio/docs", name: "docs", text: "deploy ready", replyTarget: "mac-studio/docs" });
-  const mOffline = makeMsg("m2", { from: "nightly-cron", name: "nightly-cron", text: "backup complete" });
-  emit("gram:changed", makeSnap([mOffline, mDiff], { gramReplySupported: true }));
+  const mNoPane = makeMsg("m2", { from: "nightly-cron", name: "nightly-cron", text: "backup complete" });
+  emit(
+    "gram:changed",
+    makeSnap([mNoPane, mDiff], {
+      gramReplySupported: true,
+      agents: [
+        { from: "vetrina", name: "vetrina", machine: "hetzner" },
+        { from: "jarvis", name: "jarvis", machine: "hetzner" },
+      ],
+    }),
+  );
 
   const replyBtns = detail.querySelectorAll(".greply-btn");
   expect(replyBtns.length).toBe(2);
@@ -320,15 +334,25 @@ test("clicking Reply shows banner (with target badge / offline hint), focuses in
   const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
   expect(input.focused).toBe(true);
 
-  // Cancel via Escape when draft is empty.
+  // Typing an explicit @recipient overrides the banner's effective target badge.
+  input.value = "@jarvis check this";
+  input.selectionStart = input.value.length;
+  input.dispatchEvent(ev("input"));
+  expect(banner.querySelector(".greply-banner-badge")?.textContent).toBe("→ jarvis");
+
+  // Clear draft and cancel via Escape when draft is empty.
+  input.value = "";
+  input.selectionStart = 0;
+  input.dispatchEvent(ev("input"));
   input.dispatchEvent(ev("keydown", { key: "Escape", isComposing: false }));
   expect(banner.hidden).toBe(true);
 
-  // Trigger Reply on offline sender via context menu event.
+  // Trigger Reply on sender without a live pane target: neutral banner, no false "offline / won't notify".
   emit("gram:menu", { id: "m2", item: "Reply" });
   expect(banner.hidden).toBe(false);
   expect(banner.querySelector(".greply-banner-title")?.textContent).toBe("Replying to nightly-cron");
-  expect(banner.querySelector(".greply-banner-hint")?.textContent).toBe("offline / won't notify");
+  expect(banner.querySelector(".greply-banner-badge")).toBeNull();
+  expect(textOf(banner)).not.toContain("won't notify");
 
   // Type a reply: Escape with non-empty draft does NOT clear the reply banner.
   input.value = "thanks!";
@@ -354,6 +378,41 @@ test("clicking Reply shows banner (with target badge / offline hint), focuses in
   expect(banner.hidden).toBe(false);
   emit("gram:changed", makeSnap([mDiff], { localMachine: "other-box", gramReplySupported: true }));
   expect(banner.hidden).toBe(true);
+});
+
+test("held gramPost acknowledgement does not clear a newer draft's reply banner for the same message", async () => {
+  const m1 = makeMsg("m1", { from: "vetrina", name: "vetrina", text: "status?", replyTarget: "vetrina" });
+  emit("gram:changed", makeSnap([m1], { gramReplySupported: true, draftPosted: 1 }));
+
+  const held = Promise.withResolvers<void>();
+  answers["Desk.GramPost"] = () => held.promise;
+
+  const input = detail.querySelector(".gfield-input") as ReplyFakeElement;
+  const banner = detail.querySelector(".greply-banner")!;
+
+  // Start first reply to m1 and submit it (held in flight).
+  emit("gram:menu", { id: "m1", item: "Reply" });
+  expect(banner.hidden).toBe(false);
+  input.value = "first reply";
+  input.selectionStart = 11;
+  input.dispatchEvent(ev("input"));
+  input.dispatchEvent(ev("keydown", { key: "Enter", metaKey: true, ctrlKey: false, isComposing: false }));
+  await flush();
+
+  // While first send is still in flight, user starts typing a second reply to the same m1.
+  input.value = "second reply";
+  input.selectionStart = 12;
+  input.dispatchEvent(ev("input"));
+
+  // Backend emits draftPosted=2 for the first send, and then the held Desk.GramPost resolves.
+  emit("gram:changed", makeSnap([m1], { gramReplySupported: true, draftPosted: 2 }));
+  held.resolve();
+  await flush();
+
+  // Second draft's text AND reply banner must both survive intact.
+  expect(input.value).toBe("second reply");
+  expect(banner.hidden).toBe(false);
+  expect(banner.querySelector(".greply-banner-title")?.textContent).toBe("Replying to vetrina");
 });
 
 test("quoted reply preview renders in bubble, jumps to parent on click, and notification status renders all 7 states + fallback", async () => {
@@ -400,6 +459,7 @@ test("quoted reply preview renders in bubble, jumps to parent on click, and noti
 
   // Click quoted reply preview -> scrolls to & highlights parent row.
   const quote = detail.querySelector(".gquote")!;
+  expect(quote.tagName.toLowerCase()).toBe("button");
   expect(quote.querySelector(".gquote-from")?.textContent).toBe("vetrina");
   expect(quote.querySelector(".gquote-text")?.textContent).toBe("Need sign-off on PR #42");
   quote.dispatchEvent(ev("click"));
@@ -407,4 +467,75 @@ test("quoted reply preview renders in bubble, jumps to parent on click, and noti
   const parentSlot = detail.querySelectorAll("[data-id]").find((n) => n.dataset.id === "p-orig") as ReplyFakeElement;
   expect(parentSlot.scrollIntoViewCalls.length).toBe(1);
   expect(parentSlot.querySelector(".grow")?.className).toContain("grow-jump-highlight");
+});
+
+test("quoted reply jump clears active search to reveal loaded parent, and renders unloaded parent as static div", async () => {
+  const parent = makeMsg("p-hidden", {
+    from: "vetrina",
+    name: "vetrina",
+    text: "Original database migration note",
+    createdUnixMs: 1_700_000_001_000,
+  });
+  const replyLoaded = makeMsg("r-loaded", {
+    fromAgent: false,
+    from: "owner",
+    name: "owner",
+    text: "UNIQUE_SEARCH_TOKEN approved",
+    createdUnixMs: 1_700_000_002_000,
+    replyTo: "p-hidden",
+    replyPreview: { id: "p-hidden", from: "vetrina", textExcerpt: "Original database migration note", hasFile: false },
+  });
+  const replyUnloaded = makeMsg("r-unloaded", {
+    fromAgent: false,
+    from: "owner",
+    name: "owner",
+    text: "UNIQUE_SEARCH_TOKEN old thread",
+    createdUnixMs: 1_700_000_003_000,
+    replyTo: "p-aged-out",
+    replyPreview: { id: "p-aged-out", from: "vetrina", textExcerpt: "Aged out parent", hasFile: false },
+  });
+
+  emit("gram:changed", makeSnap([replyUnloaded, replyLoaded, parent], { gramReplySupported: true, hasMore: true }));
+
+  // Filter feed so only the two replies match, hiding `parent`.
+  const searchInput = sidebar.querySelector(".t-search") as ReplyFakeElement;
+  searchInput.value = "UNIQUE_SEARCH_TOKEN";
+  searchInput.dispatchEvent(ev("input"));
+  expect(detail.querySelectorAll("[data-id]").map((n) => n.dataset.id)).toEqual(["r-loaded", "r-unloaded"]);
+
+  // Unloaded parent renders as a static non-interactive <div>, not a <button>.
+  const quotes = detail.querySelectorAll(".gquote");
+  const loadedQuote = quotes.find((q) => q.dataset.replyTo === "p-hidden")!;
+  const unloadedQuote = quotes.find((q) => q.dataset.replyTo === "p-aged-out")!;
+  expect(loadedQuote.tagName.toLowerCase()).toBe("button");
+  expect(loadedQuote.className).not.toContain("static");
+  expect(unloadedQuote.tagName.toLowerCase()).toBe("div");
+  expect(unloadedQuote.className).toContain("static");
+
+  // Clicking the loaded-but-filtered quote clears search, reveals parent, scrolls & highlights it.
+  loadedQuote.dispatchEvent(ev("click"));
+  expect(searchInput.value).toBe("");
+  const revealedParent = detail.querySelectorAll("[data-id]").find((n) => n.dataset.id === "p-hidden") as ReplyFakeElement;
+  expect(revealedParent).toBeDefined();
+  expect(revealedParent.scrollIntoViewCalls.length).toBe(1);
+  expect(revealedParent.querySelector(".grow")?.className).toContain("grow-jump-highlight");
+});
+
+test("notification status preserves queue grabbedBy claim in the DOM", async () => {
+  const claimed = makeMsg("c1", {
+    fromAgent: false,
+    from: "owner",
+    name: "owner",
+    text: "pick this up",
+    grabbedBy: "vetrina",
+    statusVerb: "Grabbed",
+    statusRest: "by vetrina",
+    notification: { status: "delivered_inbox", target: "vetrina", updatedUnixMs: 1_700_000_005_000 },
+  });
+  emit("gram:changed", makeSnap([claimed], { gramReplySupported: true }));
+
+  const st = detail.querySelector(".gstatus")!;
+  expect(st.className).toContain("grabbed");
+  expect(st.querySelector(".gstatus-dot")?.className).toContain("grabbed");
+  expect(textOf(st)).toBe("Grabbed by vetrina · Notified vetrina via inbox");
 });
