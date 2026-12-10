@@ -97,17 +97,22 @@ export function guestGramView(
    .map(g => g.grant.id),
  );
  const attachedTo = s.grants.find(g => g.grant.id === s.recipient && g.grant.gram && g.gram.attachments.length > 0)?.grant.id ?? null;
- const automaticRecipient =
-  (merge.newestIncomingGrant && loadedGram.has(merge.newestIncomingGrant) ? merge.newestIncomingGrant : null) ??
-  (established && readyGram.has(established) ? established : null) ??
-  (s.recipient && loadedGram.has(s.recipient) ? s.recipient : null) ??
-  gram.find(l => loadedGram.has(l.grant))?.grant ??
-  null;
- const want =
+ const retainedEstablished = selected === null && established && readyGram.has(established) ? established : null;
+ const override =
   attachedTo ??
   (picked && grants.has(picked) ? picked : null) ??
-  (selected !== null && grants.has(selected) ? selected : null) ??
-  automaticRecipient;
+  (selected !== null && grants.has(selected) ? selected : null);
+ // While an attachment pin, explicit pick, or single-agent scope overrides the composer,
+ // keep only an already-established automatic recipient; never secretly establish an unshown fallback.
+ const automaticRecipient =
+  override !== null
+   ? retainedEstablished
+   : (merge.newestIncomingGrant && loadedGram.has(merge.newestIncomingGrant) ? merge.newestIncomingGrant : null) ??
+     retainedEstablished ??
+     (s.recipient && loadedGram.has(s.recipient) ? s.recipient : null) ??
+     gram.find(l => loadedGram.has(l.grant))?.grant ??
+     null;
+ const want = override ?? automaticRecipient;
  const recipientID = want && grants.has(want) ? want : null;
  const establishedRecipient = selected === null && automaticRecipient && grants.has(automaticRecipient) ? automaticRecipient : null;
  const recipient = recipientID ? grants.get(recipientID) ?? null : null;
