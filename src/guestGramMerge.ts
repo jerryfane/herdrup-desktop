@@ -78,8 +78,6 @@ export interface GuestGramMerge<M extends GuestGramMessage = GuestGramMessage> {
  unreadByGrant: Map<string, number>;
  /** What reading the merged feed marks: per grant, the unread ids actually shown. */
  shownUnreadByGrant: Map<string, string[]>;
- /** A new message's default target: the grant of the newest incoming message, else the first. */
- defaultTarget: string | null;
  /** The grant of the newest visible incoming message, or null when none is visible. */
  newestIncomingGrant: string | null;
 }
@@ -109,10 +107,9 @@ export function mergeGuestGram<M extends GuestGramMessage>(lanes: readonly Guest
  const grants = lanes.map(lane => lane.grant);
  let newestIncomingGrant: string | null = null;
  for (let i = items.length - 1; i >= 0; i--) if (items[i]!.message.fromAgent) { newestIncomingGrant = items[i]!.grant; break; }
- const defaultTarget: string | null = newestIncomingGrant ?? lanes.find(lane => lane.loaded)?.grant ?? null;
  return {
   items, floorUnixMs: floor, pending, grantsToPage, hasMore: grantsToPage.length > 0, hiddenCount: all.length - items.length, grants,
-  unreadCount: [...unreadByGrant.values()].reduce((sum, n) => sum + n, 0), unreadByGrant, shownUnreadByGrant, defaultTarget, newestIncomingGrant,
+  unreadCount: [...unreadByGrant.values()].reduce((sum, n) => sum + n, 0), unreadByGrant, shownUnreadByGrant, newestIncomingGrant,
  };
 }
 

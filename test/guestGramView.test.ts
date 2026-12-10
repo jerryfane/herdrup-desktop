@@ -173,7 +173,7 @@ test("All agents leaves recipient null while Gram-sharing grants have not loaded
  expect(guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, loadingOps] }, null).recipient).toBeNull();
  expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, idleOps] }, null).recipient).toBeNull();
 
- // An existing attachment pin still holds on its uploading grant.
+ // An existing attachment pin still holds on its uploading grant, without establishing it as the automatic recipient.
  const pinnedOps: GuestGramState = {
   ...loadingOps,
   gram: snap([], {
@@ -181,7 +181,11 @@ test("All agents leaves recipient null while Gram-sharing grants have not loaded
    attachments: [{ path: "/a.pdf", name: "a.pdf", mime: "application/pdf", isImage: false, size: 1, state: "uploaded", label: "", fraction: 1, determinate: true, indeterminate: false, failed: false }],
   }),
  };
- expect(guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, pinnedOps] }, null).recipient?.id).toBe("g2");
+ const pinnedView = guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, pinnedOps] }, null);
+ expect(pinnedView.recipient?.id).toBe("g2");
+ expect(pinnedView.establishedRecipient).toBeNull();
+ // Once the attachment is removed before ops's first inbox loads, All agents has no recipient.
+ expect(guestGramView({ active: true, recipient: "g2", saved: [], grants: [discoveringDocs, loadingOps] }, null, null, pinnedView.establishedRecipient).recipient).toBeNull();
 
  // Once ops finishes its first load, All agents selects it automatically.
  const loadedOps: GuestGramState = { ...loadingOps, gram: snap([], { phase: "loaded" }) };
