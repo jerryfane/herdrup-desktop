@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { typesetTeX } from "../src/chatMathTypeset";
+import { MATH_MAX_SIZE, typesetTeX } from "../src/chatMathTypeset";
 
 const renders = (tex: string, display = false) => { try { typesetTeX(tex, display); return true; } catch { return false; } };
 
@@ -28,7 +28,8 @@ describe("typesetTeX", () => {
  test("sizes written in TeX are capped, since a box grown upwards cannot be clipped", () => {
   for (const tex of ["\\rule{1em}{40em}", "\\raisebox{45em}{x}"]) {
    const heights = [...typesetTeX(tex, false).matchAll(/height:\s*([\d.]+)em/g)].map(m => Number(m[1]));
-   expect({ tex, tallest: Math.max(...heights) <= 11 }).toEqual({ tex, tallest: true });
+   // The capped size, plus the height of what a raise lifts (here one glyph, under 1em).
+   expect({ tex, tallest: Math.max(...heights) <= MATH_MAX_SIZE + 1 }).toEqual({ tex, tallest: true });
   }
  });
 

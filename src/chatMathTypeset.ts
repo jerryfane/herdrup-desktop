@@ -11,7 +11,7 @@ import katex from "katex";
 
 /** The largest length, in em, a size written in TeX may have (`\rule`, `\raisebox`, `\kern`,
  *  `\\[…]`): KaTeX's maxSize, which caps positive sizes. */
-const MATH_MAX_SIZE = 10;
+export const MATH_MAX_SIZE = 10;
 
 // Math keeps the reply's ink: colour commands keep their content and drop the colour.
 const macros = {
