@@ -62,6 +62,7 @@ func (c *Client) PaneSize(ctx context.Context, p herdrapi.PaneSetPtySizeParams) 
 type PaneInput struct {
 	c            *Client
 	pane         string
+	parentCtx    context.Context
 	lifeCtx      context.Context
 	lifeCancel   context.CancelFunc
 	ackTimeout   time.Duration
@@ -92,6 +93,7 @@ func newPaneInput(ctx context.Context, c *Client, pane string, onError func(erro
 	return &PaneInput{
 		c:            c,
 		pane:         pane,
+		parentCtx:    ctx,
 		lifeCtx:      lifeCtx,
 		lifeCancel:   lifeCancel,
 		ackTimeout:   paneInputAckTimeout,
@@ -351,7 +353,10 @@ func (p *PaneInput) onSessionBroken(s *paneInputSession, err error) {
 	}
 	p.stateMu.Lock()
 	closed := p.closed
-	canceled := p.lifeCtx.Err() != nil
+	// A stream torn down by the caller's cancellation can report EOF before
+	// that cancellation has propagated to lifeCtx: a parent closes its Done
+	// channel before it cancels its children (#1075).
+	canceled := p.lifeCtx.Err() != nil || p.parentCtx.Err() != nil
 	if p.session == s {
 		p.session = nil
 		if latchErr != nil && p.brokenErr == nil {
