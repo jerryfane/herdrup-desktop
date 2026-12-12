@@ -427,7 +427,12 @@ type link struct {
 	client      *bridge.Client // nil until connected
 	guest       *guest.Transport
 	guestClient *engine.Client
-	access      *guest.Access
+	// access is a guest link's share (nil for owner links). The Access it
+	// points to never changes once stored: writers store a changed copy
+	// (setAccess), so any goroutine may Load it, with or without Desk.mu,
+	// and read one whole share; a rebind (guestRebound) can land while a
+	// Gram poll reads it.
+	access atomic.Pointer[guest.Access]
 	// grantID is the immutable guest grant ID (access.ID()); "" for owner links.
 	grantID string
 	// agentsRev is the guest HelloOrder AgentRev that produced agents.
@@ -476,6 +481,15 @@ type link struct {
 	cancelGram context.CancelFunc
 	// work is the link's background work, which Disconnect waits for.
 	work linkWork
+}
+
+// setAccess stores a copy of l's share changed by edit. The caller holds
+// Desk.mu, which orders the writers: the load, copy and store are not one
+// atomic step.
+func (l *link) setAccess(edit func(*guest.Access)) {
+	next := *l.access.Load()
+	edit(&next)
+	l.access.Store(&next)
 }
 
 // lifetime is the context the link's current work runs for: an owner

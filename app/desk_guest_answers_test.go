@@ -411,9 +411,9 @@ func TestFolderGuestWritesNameTheMemberTerminal(t *testing.T) {
 	ctx := context.Background()
 	// The share is a folder's: the view opened now is onto its member t2.
 	d.mu.Lock()
-	folder := *d.link.access
+	folder := *d.link.access.Load()
 	folder.FolderID, folder.FolderName = "f1", "Studio"
-	d.link.access = &folder
+	d.link.access.Store(&folder)
 	d.mu.Unlock()
 	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + folder.ID(), PaneID: "w1:p2"}, "folder-view")
 	if err != nil {
@@ -487,9 +487,9 @@ func TestFolderGuestViewReadsAndWritesOnlyByTerminal(t *testing.T) {
 	d, _ := openGuestAgent(t, relay, guest.SystemClock)
 	ctx := context.Background()
 	d.mu.Lock()
-	folder := *d.link.access
+	folder := *d.link.access.Load()
 	folder.FolderID, folder.FolderName = "f1", "Studio"
-	d.link.access = &folder
+	d.link.access.Store(&folder)
 	d.mu.Unlock()
 	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + folder.ID(), PaneID: "w1:p2"}, "folder-view")
 	if err != nil {

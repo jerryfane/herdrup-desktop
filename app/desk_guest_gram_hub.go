@@ -231,7 +231,8 @@ func (h *guestGramHub) sync() {
 		access := access
 		transport := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) }, d.guestOrder(id, access.AgentTarget, access.AgentName))
 		ctx, cancel := context.WithCancel(h.ctx)
-		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
+		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), guestCtx: ctx, cancelGram: cancel}
+		l.access.Store(&access)
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
 		h.links[id] = l
 		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget, Folder: access.IsFolder()}
@@ -325,8 +326,8 @@ func (h *guestGramHub) discoverGram(ctx context.Context, l *link, id string) boo
 		if ctx.Err() != nil {
 			return false
 		}
-		if err == nil && l.access.IsFolder() {
-			roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
+		if access := l.access.Load(); err == nil && access.IsFolder() {
+			roster.observe(folderGramMembers(access.FolderID, list.Agents, folder), folder)
 		}
 		wait := guestGramRediscover
 		if err != nil {
@@ -438,7 +439,10 @@ func (h *guestGramHub) setFolderMembers(roster folderRosterRequest, members []Fo
 // whatever the Gram read that follows answers; a failed list keeps the
 // members known. A single-agent share has nothing to read.
 func (h *guestGramHub) refreshFolderMembers(ctx context.Context, l *link) {
-	if h == nil || l.guestClient == nil || l.access == nil || !l.access.IsFolder() {
+	if h == nil || l.guestClient == nil {
+		return
+	}
+	if access := l.access.Load(); access == nil || !access.IsFolder() {
 		return
 	}
 	roster := h.beginFolderRoster(l.grantID)
@@ -446,7 +450,7 @@ func (h *guestGramHub) refreshFolderMembers(ctx context.Context, l *link) {
 	if err != nil || ctx.Err() != nil {
 		return
 	}
-	roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
+	roster.observe(folderGramMembers(l.access.Load().FolderID, list.Agents, folder), folder)
 }
 
 // rebindGrant updates a saved grant's terminal target (and agent name when

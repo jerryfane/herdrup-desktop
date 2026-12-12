@@ -437,7 +437,8 @@ func TestInactiveFolderGrantRefreshRetiresADepartedMember(t *testing.T) {
 	// list is the folder's.
 	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}},
 		rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
-	folder := &link{grantID: "g1", guestClient: engine.New(roster), access: &guest.Access{FolderID: "f1"}}
+	folder := &link{grantID: "g1", guestClient: engine.New(roster)}
+	folder.access.Store(&guest.Access{FolderID: "f1"})
 	h.refreshFolderMembers(ctx, folder)
 	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
 		t.Fatalf("the first members read dropped the rows: %v", ids)

@@ -221,6 +221,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	// the connected host serves the transcript itself: a federated peer's
 	// pane is served by that peer, which the host's ping does not describe.
 	share := linkShareRoute(l, agent, name)
+	access := l.access.Load()
 	v := &interaction{
 		AgentView: AgentView{
 			Token: token, PaneID: agent.PaneID, Name: name, Harness: harness,
@@ -239,7 +240,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 		at: at, ctx: ctx, cancel: cancel, client: client,
 		guestShare:     share,
 		pageBudget:     l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
-		folderMember:   l.guest != nil && l.access != nil && l.access.IsFolder(),
+		folderMember:   l.guest != nil && access != nil && access.IsFolder(),
 		memberTerminal: agent.TerminalID,
 	}
 	if agent.Name != nil {
@@ -968,7 +969,7 @@ func (d *Desk) sendAttachedWith(ctx context.Context, v *interaction, composer *g
 		}
 		if v.at.link.guest != nil {
 			return v.at.link.guest.GramPost(ctx, herdrapi.GramPostParams{
-				Text: "Attachment from " + v.at.link.access.GuestName + ".", To: &recipient,
+				Text: "Attachment from " + v.at.link.access.Load().GuestName + ".", To: &recipient,
 				File: &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime},
 			})
 		}

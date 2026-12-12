@@ -280,13 +280,12 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	if text == "" && len(staged) == 0 {
 		return nil
 	}
-	d.mu.Lock()
-	folderShare := l.guest != nil && l.access != nil && l.access.IsFolder()
+	access := l.access.Load()
+	folderShare := l.guest != nil && access != nil && access.IsFolder()
 	var folderID, folderTitle string
 	if folderShare {
-		folderID, folderTitle = l.access.FolderID, l.access.DisplayTitle()
+		folderID, folderTitle = access.FolderID, access.DisplayTitle()
 	}
-	d.mu.Unlock()
 	if folderShare {
 		// The member chosen is checked by terminal ID against the folder
 		// as it is listed now, not as the composer last saw it: one that
@@ -342,7 +341,7 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			// list of its own.
 			agents := l.agents
 			if l.gram != nil {
-				name := l.access.AgentName
+				name := l.access.Load().AgentName
 				agents = []herdrapi.AgentInfo{{Name: &name}}
 			}
 			for _, agent := range agents {

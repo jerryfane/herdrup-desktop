@@ -319,7 +319,8 @@ func (d *Desk) ConnectGuest(id string) error {
 	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) }, d.guestOrder(id, access.AgentTarget, access.AgentName))
 	transport.SetFolderHandler(func(info guest.FolderInfo) { d.guestFolderUpdated(id, info, false) })
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
+	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), guestPoll: make(chan struct{}, 1), guestCtx: ctx}
+	l.access.Store(access)
 	d.mu.Lock()
 	prev := d.link
 	if d.cancel != nil {
@@ -472,9 +473,11 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 		}
 		d.mu.Lock()
 		currentRev := l.guest.AgentRev()
-		target := l.access.AgentTarget
-		accessFolder := l.access.IsFolder()
+		// Under d.mu with the rev: a rebind stores the target under it.
+		access := l.access.Load()
 		d.mu.Unlock()
+		target := access.AgentTarget
+		accessFolder := access.IsFolder()
 		if folder != nil || accessFolder || l.guest.Features().Folder {
 			return guestAgentMatch{
 				isFolder:     true,
@@ -530,9 +533,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	stop := context.AfterFunc(ctx, func() { _ = l.guest.Close() })
 	defer stop()
 	publishState := func(phase, message, availability string) {
-		d.mu.Lock()
-		access := *l.access
-		d.mu.Unlock()
+		access := *l.access.Load()
 		d.setState(ctx, ConnState{Phase: phase, Machine: access.MachineLabel, Message: message, Guest: &GuestConnection{Access: access, Features: l.guest.Features(), Fingerprint: fingerprint, Availability: availability}})
 	}
 	publishState("connecting", "", "")
@@ -572,17 +573,15 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			}
 			// The guest Gram of this grant is authorized for the members
 			// this list gave: a changed set retires what it read before.
-			d.mu.Lock()
-			folderID := l.access.FolderID
-			d.mu.Unlock()
-			roster.observe(folderGramMembers(folderID, res.agents, res.folder), res.folder)
+			roster.observe(folderGramMembers(l.access.Load().FolderID, res.agents, res.folder), res.folder)
 			features := l.guest.Features()
 			d.mu.Lock()
 			if ctx.Err() != nil || d.link != l {
 				d.mu.Unlock()
 				return
 			}
-			agents, pausedPanes, deleted := folderShareAgents(res, l.access.FolderID, l.access.FolderDeleted)
+			access := *l.access.Load()
+			agents, pausedPanes, deleted := folderShareAgents(res, access.FolderID, access.FolderDeleted)
 			availability := ""
 			if deleted {
 				availability = "deleted"
@@ -590,7 +589,6 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			listed = true
 			l.agents = agents
 			l.agentsRev = res.rev
-			access := *l.access
 			d.state = ConnState{
 				Phase:   "connected",
 				Machine: access.MachineLabel,
@@ -635,9 +633,9 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				l.agents = agents
 				l.agentsRev = res.rev
 				if len(agents) > 0 {
-					l.access.AgentName = herdr.DisplayName(agents[0])
+					l.setAccess(func(a *guest.Access) { a.AgentName = herdr.DisplayName(agents[0]) })
 				}
-				access := *l.access
+				access := *l.access.Load()
 				d.state = ConnState{Phase: "connected", Machine: access.MachineLabel, Guest: &GuestConnection{Access: access, Features: features, Fingerprint: fingerprint, Availability: availability}}
 				StateChanged.Broadcast(d.state)
 				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
@@ -665,10 +663,11 @@ func (d *Desk) guestRelabeled(id, label string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.MachineLabel == label {
+	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.Load().MachineLabel == label {
 		return
 	}
-	l.access.MachineLabel, l.shareLabel = label, label
+	l.setAccess(func(a *guest.Access) { a.MachineLabel = label })
+	l.shareLabel = label
 	if s := d.state; s.Phase == "connected" && s.Guest != nil && s.Guest.Access.ID() == id {
 		g := *s.Guest
 		g.Access.MachineLabel, s.Machine, s.Guest = label, label, &g
@@ -695,27 +694,25 @@ func (d *Desk) guestRebound(id, target, name string) {
 		hubLink = h.link(id)
 	}
 	d.mu.Lock()
-	if hubLink != nil && hubLink.guestCtx.Err() == nil {
-		hubLink.access.AgentTarget = target
+	rebind := func(a *guest.Access) {
+		a.AgentTarget = target
 		if name != "" {
-			hubLink.access.AgentName = name
+			a.AgentName = name
 		}
+	}
+	if hubLink != nil && hubLink.guestCtx.Err() == nil {
+		hubLink.setAccess(rebind)
 	}
 	l := d.link
 	if l != nil && l.guest != nil && l.grantID == id && l.guestCtx.Err() == nil {
-		changed := l.access.AgentTarget != target
-		if changed {
-			l.access.AgentTarget = target
-		}
-		if name != "" && l.access.AgentName != name {
-			l.access.AgentName = name
-			changed = true
-		}
-		if changed {
+		prev := l.access.Load()
+		if prev.AgentTarget != target || (name != "" && prev.AgentName != name) {
+			l.setAccess(rebind)
+			access := l.access.Load()
 			if s := d.state; s.Phase == "connected" && s.Guest != nil && s.Guest.Access.ID() == id {
 				g := *s.Guest
-				g.Access.AgentTarget = l.access.AgentTarget
-				g.Access.AgentName = l.access.AgentName
+				g.Access.AgentTarget = access.AgentTarget
+				g.Access.AgentName = access.AgentName
 				s.Guest = &g
 				d.state = s
 				StateChanged.Broadcast(s)
@@ -747,35 +744,38 @@ func (d *Desk) guestFolderUpdated(id string, info guest.FolderInfo, listed bool)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.FolderID != info.ID || (!listed && l.folderListed) {
+	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.Load().FolderID != info.ID || (!listed && l.folderListed) {
 		return
 	}
 	if listed {
 		l.folderListed = true
 	}
+	prev := l.access.Load()
 	nextName := strings.TrimSpace(info.Name)
 	if nextName == "" {
-		nextName = l.access.DisplayTitle()
+		nextName = prev.DisplayTitle()
 	}
 	if nextName == "" {
 		nextName = info.ID
 	}
-	changed := l.access.FolderID != info.ID ||
-		l.access.FolderName != nextName ||
-		l.access.FolderDeleted != info.Deleted ||
-		l.access.AgentName != nextName ||
-		l.access.AgentTarget != ""
+	changed := prev.FolderID != info.ID ||
+		prev.FolderName != nextName ||
+		prev.FolderDeleted != info.Deleted ||
+		prev.AgentName != nextName ||
+		prev.AgentTarget != ""
 	if !changed {
 		return
 	}
-	l.access.FolderID = info.ID
-	l.access.FolderName = nextName
-	l.access.FolderDeleted = info.Deleted
-	l.access.AgentName = nextName
-	l.access.AgentTarget = ""
+	l.setAccess(func(a *guest.Access) {
+		a.FolderID = info.ID
+		a.FolderName = nextName
+		a.FolderDeleted = info.Deleted
+		a.AgentName = nextName
+		a.AgentTarget = ""
+	})
 	if s := d.state; s.Phase == "connected" && s.Guest != nil && s.Guest.Access.ID() == id {
 		g := *s.Guest
-		g.Access = *l.access
+		g.Access = *l.access.Load()
 		if info.Deleted {
 			g.Availability = "deleted"
 		} else if g.Availability == "deleted" {

@@ -26,7 +26,7 @@ import { showNewAgent, showNewTerminal } from "./create";
 import { terminalRows } from "./terminals";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
-import { animateDisclosures, applyFlip, applyMotions, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
+import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
 import { initStarAsk } from "./starAsk";
 import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
@@ -917,7 +917,7 @@ function render() {
     document.body.classList.remove("pushing", "popping");
     document.body.classList.add(showConnect ? "popping" : "pushing");
     clearTimeout(pushTimer);
-    pushTimer = window.setTimeout(() => document.body.classList.remove("pushing", "popping"), motionSeconds("home") * 1000 + 50);
+    pushTimer = window.setTimeout(() => document.body.classList.remove("pushing", "popping"), motionHoldMs("home"));
   }
   renderedOnce = true;
   document.body.classList.toggle("host-home-visible", showConnect);
