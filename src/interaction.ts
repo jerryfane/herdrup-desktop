@@ -2480,70 +2480,70 @@ class Detail {
    composer: target => { this.topicComposer = target; this.placeComposer(); },
    symbol: (name, size, weight) => symbol(name, size, weight),
   });
- this.topics = pane; this.body.append(pane.content);
- pane.setInboxPreview(boardActivity(lastBoard, this.target));
- const container = this.body.parentElement;
- container?.append(pane.sidebar);
- // The layout is the CSS's (topics.css sets --topics-overlay in its container query): a resize or
- // a container change that flips it tells prompt history what is on screen now.
- this.overlaid = this.sidebarOverlays();
- if (container && typeof ResizeObserver !== "undefined") {
-  const watch = new ResizeObserver(() => { if (this.disposed) watch.disconnect(); else this.syncOverlay(); });
-  watch.observe(container);
+  this.topics = pane; this.body.append(pane.content);
+  pane.setInboxPreview(boardActivity(lastBoard, this.target));
+  const container = this.body.parentElement;
+  container?.append(pane.sidebar);
+  // The layout is the CSS's (topics.css sets --topics-overlay in its container query): a resize or
+  // a container change that flips it tells prompt history what is on screen now.
+  this.overlaid = this.sidebarOverlays();
+  if (container && typeof ResizeObserver !== "undefined") {
+   const watch = new ResizeObserver(() => { if (this.disposed) watch.disconnect(); else this.syncOverlay(); });
+   watch.observe(container);
+  }
  }
-}
-/** Whether the sidebar, were it open, would cover the conversation (a phone) rather than sit beside
- *  it: topics.css's container query sets `--topics-overlay: 1` on the sidebar, the one source. */
-private sidebarOverlays(): boolean {
- const sidebar = this.topics?.sidebar;
- return !!sidebar && getComputedStyle(sidebar).getPropertyValue("--topics-overlay").trim() === "1";
-}
-private overlaid = false;
-private syncOverlay() {
- const overlays = this.sidebarOverlays();
- if (overlays === this.overlaid) return;
- this.overlaid = overlays;
- this.syncOverlayInert();
- this.shownChanged();
-}
-/** A phone's open sidebar lies over the conversation: what it covers (the Inbox or a topic's
- *  conversation, and the composer with its Send) takes no input until the list goes. Beside the
- *  conversation (wide) it covers nothing. The toolbar, outside the body, still puts it away.
- *  Covering ends what would act from under it, as hiding the page does (showInteraction): a
- *  running dictation, whose Stop is now out of reach (its words stay in the field), and the Saved
- *  Prompts menu, which sits outside the body (an open menu or a pending open could still send).
- *  A Save prompt form stays open with what was typed: it sends nothing to the conversation. */
-private syncOverlayInert() {
- const covered = this.mode === "chat" && this.sidebar && this.sidebarOverlays();
- if (covered && !this.body.inert) { this.dictation.stop(); this.prompts.closeMenu(); }
- this.body.inert = covered;
-}
-/** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
- *  no topic or draft over it, no sidebar covering it, the page not hidden. */
-inboxVisible(pageHidden: boolean): boolean {
- return inboxVisible({ chat: !this.disposed && !this.plainTerminal && this.mode === "chat", topicOpen: this.topicOpen, sidebar: this.sidebar, overlays: this.sidebarOverlays(), hidden: pageHidden });
-}
-/** Every input of inboxVisible (a topic covering, the sidebar opening or closing, the overlay layout
- *  changing) tells prompt history through here. */
-private shownChanged() { if (this === current) shownChatListener(); }
-/** A topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
-private topicCovers(covering: boolean) {
- if (this.topicOpen === covering) return;
- this.topicOpen = covering;
- if (covering) this.body.dataset.topic = "open"; else delete this.body.dataset.topic;
- if (covering && this.findOpen) this.toggleFind(false);
- if (this.findToggle) this.findToggle.hidden = covering;
- this.chatSurface.inert = covering;
- if (covering) this.chatSurface.setAttribute("aria-hidden", "true"); else this.chatSurface.removeAttribute("aria-hidden");
- this.placeComposer();
- this.syncInboxFollow();
- // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
- this.shownChanged();
- if (!covering && this.inboxWakeDirty && this.mode === "chat") this.wakeChatPoll();
-}
-/** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
-private syncInboxFollow() {
- if (this.topics) void Desk.topicsFollowInbox(this.token, this.mode === "chat" && !this.topicOpen).catch(() => undefined);
+ /** Whether the sidebar, were it open, would cover the conversation (a phone) rather than sit beside
+  *  it: topics.css's container query sets `--topics-overlay: 1` on the sidebar, the one source. */
+ private sidebarOverlays(): boolean {
+  const sidebar = this.topics?.sidebar;
+  return !!sidebar && getComputedStyle(sidebar).getPropertyValue("--topics-overlay").trim() === "1";
+ }
+ private overlaid = false;
+ private syncOverlay() {
+  const overlays = this.sidebarOverlays();
+  if (overlays === this.overlaid) return;
+  this.overlaid = overlays;
+  this.syncOverlayInert();
+  this.shownChanged();
+ }
+ /** A phone's open sidebar lies over the conversation: what it covers (the Inbox or a topic's
+  *  conversation, and the composer with its Send) takes no input until the list goes. Beside the
+  *  conversation (wide) it covers nothing. The toolbar, outside the body, still puts it away.
+  *  Covering ends what would act from under it, as hiding the page does (showInteraction): a
+  *  running dictation, whose Stop is now out of reach (its words stay in the field), and the Saved
+  *  Prompts menu, which sits outside the body (an open menu or a pending open could still send).
+  *  A Save prompt form stays open with what was typed: it sends nothing to the conversation. */
+ private syncOverlayInert() {
+  const covered = this.mode === "chat" && this.sidebar && this.sidebarOverlays();
+  if (covered && !this.body.inert) { this.dictation.stop(); this.prompts.closeMenu(); }
+  this.body.inert = covered;
+ }
+ /** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
+  *  no topic or draft over it, no sidebar covering it, the page not hidden. */
+ inboxVisible(pageHidden: boolean): boolean {
+  return inboxVisible({ chat: !this.disposed && !this.plainTerminal && this.mode === "chat", topicOpen: this.topicOpen, sidebar: this.sidebar, overlays: this.sidebarOverlays(), hidden: pageHidden });
+ }
+ /** Every input of inboxVisible (a topic covering, the sidebar opening or closing, the overlay layout
+  *  changing) tells prompt history through here. */
+ private shownChanged() { if (this === current) shownChatListener(); }
+ /** A topic's (or the draft's) conversation now covers the Inbox chat, or leaves it. */
+ private topicCovers(covering: boolean) {
+  if (this.topicOpen === covering) return;
+  this.topicOpen = covering;
+  if (covering) this.body.dataset.topic = "open"; else delete this.body.dataset.topic;
+  if (covering && this.findOpen) this.toggleFind(false);
+  if (this.findToggle) this.findToggle.hidden = covering;
+  this.chatSurface.inert = covering;
+  if (covering) this.chatSurface.setAttribute("aria-hidden", "true"); else this.chatSurface.removeAttribute("aria-hidden");
+  this.placeComposer();
+  this.syncInboxFollow();
+  // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
+  this.shownChanged();
+  if (!covering && this.inboxWakeDirty && this.mode === "chat") this.wakeChatPoll();
+ }
+ /** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
+ private syncInboxFollow() {
+  if (this.topics) void Desk.topicsFollowInbox(this.token, this.mode === "chat" && !this.topicOpen).catch(() => undefined);
  }
  /** The agent's topics changed (Go's TopicsChanged): the list, and whether the page offers them;
   *  an agent that stops offering them goes back to Chat (#745 onChange(of: showsTopics)). */
@@ -2563,14 +2563,14 @@ private syncInboxFollow() {
   if (!this.topicsAvailable()) this.topics.withdraw();
   this.syncToolbarInset();
   this.positionModeThumb(true);
- const resolved = this.resolvedChoice();
- if (offered !== this.topicsAvailable() && (resolved.mode !== this.mode || resolved.sidebar !== this.sidebar)) void this.switchMode(resolved);
+  const resolved = this.resolvedChoice();
+  if (offered !== this.topicsAvailable() && (resolved.mode !== this.mode || resolved.sidebar !== this.sidebar)) void this.switchMode(resolved);
  }
  /** Height of the floating glass header so chat jumps land below it (0 in headless fake-DOM tests). */
  private floatingHeaderHeight(): number {
   return this.toolbar?.offsetHeight ?? 0;
  }
-private syncToolbarInset() {
+ private syncToolbarInset() {
   const height = this.toolbar?.offsetHeight ?? 0;
   // On the toolbar's parent, which the sidebar and the topic's conversation share with it.
   if (height > 0) this.toolbar?.parentElement?.style.setProperty("--pane-header-inset", `${height}px`);
@@ -2591,7 +2591,7 @@ private syncToolbarInset() {
   const modes = this.modeSwitch;
   if (!modes || modes.hidden) return;
   if (this.modeThumb.parentElement !== modes) modes.prepend(this.modeThumb);
- const active = [this.chatButton, this.terminalButton].find(
+  const active = [this.chatButton, this.terminalButton].find(
    b => b.getAttribute("aria-pressed") === "true" && !b.hidden && b.parentElement === modes,
   );
   if (!active) { delete modes.dataset.thumb; return; }
@@ -2607,41 +2607,41 @@ private syncToolbarInset() {
   if (snap) { void this.modeThumb.offsetWidth; this.modeThumb.style.transition = ""; }
   modes.dataset.thumb = "ready";
  }
-async chooseMode(pick: "chat" | "terminal") {
- this.topics?.beginNav();
- await this.applyChoice(picked(this.asked, pick));
-}
-/** The Topics sidebar set to `open` (idempotent): the one route of the button, the shortcut and the
- *  sidebar's own hide and show. */
-async setSidebar(open: boolean) {
- await this.applyChoice(withSidebar(this.asked, open));
-}
-/** The Topics button and shortcut: out where it is in, in (over Chat) where it is out. */
-async toggleSidebar() {
- this.topics?.beginNav();
- await this.setSidebar(!(this.mode === "chat" && this.sidebar));
-}
-private async applyChoice(choice: PageChoice) {
- this.asked = choice;
- modeChoices.set(JSON.stringify(this.target), this.asked);
- await this.switchMode(this.resolvedChoice());
-}
-async switchMode(choice: PageChoice) {
- const { mode, sidebar } = choice;
+ async chooseMode(pick: "chat" | "terminal") {
+  this.topics?.beginNav();
+  await this.applyChoice(picked(this.asked, pick));
+ }
+ /** The Topics sidebar set to `open` (idempotent): the one route of the button, the shortcut and the
+  *  sidebar's own hide and show. */
+ async setSidebar(open: boolean) {
+  await this.applyChoice(withSidebar(this.asked, open));
+ }
+ /** The Topics button and shortcut: out where it is in, in (over Chat) where it is out. */
+ async toggleSidebar() {
+  this.topics?.beginNav();
+  await this.setSidebar(!(this.mode === "chat" && this.sidebar));
+ }
+ private async applyChoice(choice: PageChoice) {
+  this.asked = choice;
+  modeChoices.set(JSON.stringify(this.target), this.asked);
+  await this.switchMode(this.resolvedChoice());
+ }
+ async switchMode(choice: PageChoice) {
+  const { mode, sidebar } = choice;
   const generation = this.generation;
   const wasMounted = this.mounted;
   const prevMode = this.mode;
   this.prediction?.reset();
   if (mode !== "chat") { this.promptSeek.cancel(); this.beginChatNav(); }
- this.mode = mode; this.sidebar = sidebar;
- if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
+  this.mode = mode; this.sidebar = sidebar;
+  if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
- // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
- this.topicsButton.setAttribute("aria-pressed", String(sidebar));
- this.body.dataset.sidebar = sidebar ? "open" : "closed";
- this.topics?.place(mode === "chat", sidebar);
- this.syncInboxFollow();
+  // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
+  this.topicsButton.setAttribute("aria-pressed", String(sidebar));
+  this.body.dataset.sidebar = sidebar ? "open" : "closed";
+  this.topics?.place(mode === "chat", sidebar);
+  this.syncInboxFollow();
   this.body.dataset.mode = mode;
   this.updateGuestQuestion();
   this.setCtrl(false);
