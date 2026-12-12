@@ -136,6 +136,14 @@ export function motionSeconds(name: string): number {
   return value.endsWith("ms") ? parseFloat(value) / 1000 : parseFloat(value) || 0;
 }
 
+/** How long (ms) to keep the class that runs motion `name`: its duration, or under Reduce
+ *  Motion, where it is 0 s, the cross-fade that stands in for it (style.css), plus a frame's
+ *  slack so the class outlives the animation. */
+export function motionHoldMs(name: string): number {
+  const ms = motionSeconds(name) * 1000;
+  return Math.round(motionMode() === "reduced" ? Math.max(ms, SPEC.fade.duration) : ms) + 50;
+}
+
 /** CSS `ease-out`, UIKit's `.curveEaseOut`: cubic-bezier(0, 0, 0.58, 1), the progress at time
  *  fraction `x` (0 to 1). For motion drawn frame by frame, where no CSS curve applies. */
 export function easeOut(x: number): number {

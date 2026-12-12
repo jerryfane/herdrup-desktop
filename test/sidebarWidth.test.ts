@@ -46,7 +46,7 @@ test("floating sidebar collapse/expand uses Show-sidebar glass button and resize
   setTimeout: (_fn: () => void, ms: number) => { delays.push(ms); return 0; },
   clearTimeout() {},
  };
- // Reduce Motion's values (motion.ts applyMotions): the slide is 0 s, the fade that replaces it is not.
+ // Reduce Motion on, with its values (motion.ts applyMotions): the slide is 0 s, the fade that replaces it is not.
  G.getComputedStyle = () => ({
   getPropertyValue(name: string) {
    if (name === "--size-sidebar-min") return "320px";
@@ -57,7 +57,7 @@ test("floating sidebar collapse/expand uses Show-sidebar glass button and resize
    return "";
   },
  });
- G.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+ G.matchMedia = (query: string) => ({ matches: query.includes("reduce"), addEventListener() {}, removeEventListener() {} });
 
  const detail = doc.createElement("main"); detail.id = "detail";
  const sidebar = doc.createElement("aside"); sidebar.id = "sidebar";
