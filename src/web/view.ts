@@ -16,6 +16,20 @@ export interface GuestView {
   *  link's machine label: the share sheet shows it, and the view's invite sends it. null for a
   *  federated peer's agent, which this browser can't share (PEER_NOT_SHARED). */
  shareDetails: GuestShareDetails | null;
+ /** desk_interaction.go memberTerminal: a folder guest's member, the terminal id it opened on
+  *  ("" when its listing had none); undefined for the owner and a single-agent guest. Every write
+  *  to the agent names it (writeTarget), as herdr resolves a folder grant's target by it. */
+ memberTerminal?: string;
+}
+
+/** desk_interaction.go errNoMemberTerminal. */
+export const NO_MEMBER_TERMINAL = "this shared agent has no terminal id to write to; reopen it from the folder";
+
+/** desk_interaction.go writeTarget: the target a write to the view's agent names. */
+export function writeTarget(v: GuestView): string {
+ if (v.memberTerminal === undefined) return v.paneID;
+ if (v.memberTerminal === "") throw new Error(NO_MEMBER_TERMINAL);
+ return v.memberTerminal;
 }
 
 /** Why a browser offers no share of a federated peer's agent: herdr's owner gate refuses an

@@ -271,13 +271,17 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 	delivery, note := "submitted", ""
 	needsEnter := false
 	var writeErr error
+	target, err := v.writeTarget()
+	if err != nil {
+		return "", err
+	}
 	if err := v.withFencedPaneWrite(ctx, func() error {
 		if v.PlainTerminal {
 			writeErr = writeToTerminal(ctx, v, text)
 			delivery, note = "written", "Written to terminal; press Enter to run it."
 			return writeKept(writeErr)
 		}
-		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: v.PaneID, Text: text, Wait: &promptWait})
+		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: target, Text: text, Wait: &promptWait})
 		writeErr = err
 		if result.Delivery != nil {
 			delivery = string(*result.Delivery)

@@ -124,7 +124,30 @@ type interaction struct {
 	pageBudget bool
 	// topics is the agent's Topics watch (desk_topics.go).
 	topics topicsState
+	// folderMember: the view is a folder guest's, onto memberTerminal, the
+	// terminal id the member had when it opened (agent.terminal_id). A pane
+	// address can pass to another agent; herdr resolves a folder guest's
+	// target by terminal id too, under the live folder scope, so every write
+	// names the terminal (writeTarget).
+	folderMember   bool
+	memberTerminal string
 }
+
+// writeTarget is the target an agent write (prompt, answer, topics, menu
+// keys) names: the pane for the owner and a single-agent guest, the member's
+// terminal for a folder guest. A folder member without a terminal id is not
+// written to: its pane address may name another agent by then.
+func (v *interaction) writeTarget() (string, error) {
+	if !v.folderMember {
+		return v.PaneID, nil
+	}
+	if v.memberTerminal == "" {
+		return "", errNoMemberTerminal
+	}
+	return v.memberTerminal, nil
+}
+
+var errNoMemberTerminal = errors.New("this shared agent has no terminal id to write to; reopen it from the folder")
 
 type TerminalEvent struct {
 	Token      string                    `json:"token"`
@@ -213,6 +236,8 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 		at: at, ctx: ctx, cancel: cancel, client: client,
 		guestShare: share,
 		pageBudget: l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
+		folderMember:   l.guest != nil && l.access != nil && l.access.IsFolder(),
+		memberTerminal: agent.TerminalID,
 	}
 	if agent.Name != nil {
 		v.recipient = strings.TrimSpace(*agent.Name)
@@ -967,7 +992,11 @@ func (d *Desk) ChatAnswer(ctx context.Context, token, askID, option string) (Cha
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	params := herdrapi.AgentAnswerParams{Target: v.PaneID, AskID: askID, Option: option}
+	target, err := v.writeTarget()
+	if err != nil {
+		return ChatAnswerReply{}, err
+	}
+	params := herdrapi.AgentAnswerParams{Target: target, AskID: askID, Option: option}
 	var result herdrapi.ResponseResultAgentAnswer
 	if guestLink := v.at.link.guest; guestLink != nil {
 		result, err = guestLink.AgentAnswer(ctx, params)
@@ -1005,7 +1034,11 @@ func (d *Desk) ChatAnswerForm(ctx context.Context, token, askID string, values m
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	params := herdrapi.AgentAnswerFormParams{Target: v.PaneID, AskID: askID, Values: values}
+	target, err := v.writeTarget()
+	if err != nil {
+		return ChatAnswerFormReply{}, err
+	}
+	params := herdrapi.AgentAnswerFormParams{Target: target, AskID: askID, Values: values}
 	var result herdrapi.ResponseResultAskFormAnswered
 	if guestLink := v.at.link.guest; guestLink != nil {
 		result, err = guestLink.AgentAnswerForm(ctx, params)
@@ -1046,7 +1079,11 @@ func (d *Desk) ChatDismissAsk(ctx context.Context, token, askID string) (ChatDis
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	params := herdrapi.AgentDismissAskParams{Target: v.PaneID, AskID: askID}
+	target, err := v.writeTarget()
+	if err != nil {
+		return ChatDismissReply{}, err
+	}
+	params := herdrapi.AgentDismissAskParams{Target: target, AskID: askID}
 	var result herdrapi.ResponseResultAskDismissed
 	if guestLink := v.at.link.guest; guestLink != nil {
 		result, err = guestLink.AgentDismissAsk(ctx, params)

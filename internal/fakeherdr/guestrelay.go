@@ -56,6 +56,9 @@ type GuestRelay struct {
 	// OnRequest hears every guest request's method as it arrives, refused
 	// ones included.
 	OnRequest func(method string)
+	// OnParams hears every guest request's params as the guest sent them,
+	// before the gate puts the granted pane in place of its target.
+	OnParams func(method string, params json.RawMessage)
 	// Now is the relay's clock for LimitConnects and Connects; nil is the
 	// wall clock.
 	Now func() time.Time
@@ -670,6 +673,9 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 	}
 	if r.OnRequest != nil {
 		r.OnRequest(req.Method)
+	}
+	if r.OnParams != nil {
+		r.OnParams(req.Method, req.Params)
 	}
 	if len(req.Params) == 0 {
 		req.Params = json.RawMessage("{}")

@@ -500,28 +500,27 @@ func agentMenu(g *herdr.Groups, name string) []menuEntry {
 	return []menuEntry{star, {Label: "Move to folder", Icon: "folder", Sub: sub}}
 }
 
-// folderMenu is a folder row's menu (herdrup folderRow): Rename, Move up
-// unless first, Move down unless last, Delete folder.
-func folderMenu(g *herdr.Groups, id string) []menuEntry {
-	return folderMenuWithShare(g, id, "", false, nil)
-}
-
 // folderLiveMembers are the agents a guest of a folder with members would see
-// now (herdr guest_gate folder_live_agents): the listed agents, not archived,
-// whose name the folder names, in list order. The folder document names
-// members only by name, archived and gone agents included.
+// now: herdr's is_folder_agent_eligible (app/api/agents.rs) over the listed
+// agents, in list order. An agent counts only when it is this machine's own
+// (no machine_id: the owner's aggregate list also carries peers' agents, which
+// may share a member's name), not archived, not mid session transfer, and
+// named by the folder. The folder document names members only by name,
+// archived and gone agents included.
 func folderLiveMembers(members []string, agents []herdrapi.AgentInfo) []string {
 	live := []string{}
 	for _, a := range agents {
-		if a.Archived == nil && a.Name != nil && *a.Name != "" && slices.Contains(members, *a.Name) {
+		if a.MachineID == nil && a.Archived == nil && a.SessionTransfer == nil && a.Name != nil && *a.Name != "" && slices.Contains(members, *a.Name) {
 			live = append(live, *a.Name)
 		}
 	}
 	return live
 }
 
-// folderMenuWithShare is folderMenu with "Share folder…" first when canShare;
-// agents is the live list its dialog counts (folderLiveMembers).
+// folderMenuWithShare is a folder row's menu (herdrup folderRow): "Share
+// folder…" first when canShare, Rename, Move up unless first, Move down unless
+// last, Delete folder. agents is the live list its dialog counts
+// (folderLiveMembers).
 func folderMenuWithShare(g *herdr.Groups, id, machineLabel string, canShare bool, agents []herdrapi.AgentInfo) []menuEntry {
 	if g == nil {
 		return nil

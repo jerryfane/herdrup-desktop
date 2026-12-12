@@ -376,11 +376,11 @@ func TestAgentAndFolderMenus(t *testing.T) {
 		"y": {"Rename", "Move up", "Move down", "Delete folder"},
 		"z": {"Rename", "Move up", "Delete folder"},
 	} {
-		if got := labels(folderMenu(g, id)); !reflect.DeepEqual(got, want) {
+		if got := labels(folderMenuWithShare(g, id, "Studio Mac", false, nil)); !reflect.DeepEqual(got, want) {
 			t.Errorf("folder %s: %q", id, got)
 		}
 	}
-	if folderMenu(g, "gone") != nil {
+	if folderMenuWithShare(g, "gone", "Studio Mac", true, nil) != nil {
 		t.Error("menu for a folder that is gone")
 	}
 }

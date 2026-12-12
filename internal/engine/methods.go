@@ -97,8 +97,11 @@ func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.Age
 	return list, bgWork, nil
 }
 
-// GuestAgentListWithFolder is GuestAgentList plus the additive `folder`
-// metadata returned for dynamic folder shares (`herdr#870`).
+// GuestAgentListWithFolder is agent.list through herdr's guest gate, whose
+// agents also carry guest_running (GuestAgentView, guest_gate.rs:282-320),
+// which the schema leaves out, plus the additive `folder` metadata returned
+// for dynamic folder shares (`herdr#870`). running[i] is agents[i]'s; absent
+// (an older host) is running, as herdrup reads it (Wire.swift:360-361).
 func (c *Client) GuestAgentListWithFolder(ctx context.Context) (list herdrapi.ResponseResultAgentList, running []bool, folder *herdrapi.GuestFolderInfo, err error) {
 	v, raw, err := c.doRaw(ctx, "agent.list", herdrapi.AgentListParams{})
 	if err != nil {
@@ -121,15 +124,6 @@ func (c *Client) GuestAgentListWithFolder(ctx context.Context) (list herdrapi.Re
 		running[i] = i >= len(guest.Agents) || guest.Agents[i].GuestRunning == nil || *guest.Agents[i].GuestRunning
 	}
 	return list, running, herdrapi.DecodeAgentListFolder(raw), nil
-}
-
-// GuestAgentList is agent.list through herdr's guest gate, whose agents
-// also carry guest_running (GuestAgentView, guest_gate.rs:282-320), which
-// the schema leaves out. running[i] is agents[i]'s; absent (an older host)
-// is running, as herdrup reads it (Wire.swift:360-361).
-func (c *Client) GuestAgentList(ctx context.Context) (list herdrapi.ResponseResultAgentList, running []bool, err error) {
-	list, running, _, err = c.GuestAgentListWithFolder(ctx)
-	return list, running, err
 }
 
 // AgentRead returns the visible screen or retained output, as text or ANSI.
@@ -506,9 +500,18 @@ func (c *Client) GuestRemoveDevice(ctx context.Context, p herdrapi.GuestRemoveDe
 	return call[herdrapi.ResponseResultGuestDeviceRemoved](ctx, c, "guest.remove_device", p)
 }
 
-// GuestAudit is guest.audit.
-func (c *Client) GuestAudit(ctx context.Context, p herdrapi.GuestAuditParams) (herdrapi.ResponseResultGuestAudit, error) {
-	return call[herdrapi.ResponseResultGuestAudit](ctx, c, "guest.audit", p)
+// GuestAudit is guest.audit, its folder entries' folder_id and agent_name
+// kept (herdrapi.GuestAuditEntryWithFolder).
+func (c *Client) GuestAudit(ctx context.Context, p herdrapi.GuestAuditParams) (herdrapi.ResponseResultGuestAuditWithFolders, error) {
+	_, raw, err := c.doRaw(ctx, "guest.audit", p)
+	if err != nil {
+		return herdrapi.ResponseResultGuestAuditWithFolders{}, err
+	}
+	var out herdrapi.ResponseResultGuestAuditWithFolders
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return herdrapi.ResponseResultGuestAuditWithFolders{}, err
+	}
+	return out, nil
 }
 
 // PromptLogList is prompt_log.list: the owner's recent prompts, newest

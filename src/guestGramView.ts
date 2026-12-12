@@ -44,9 +44,12 @@ const rawID = (id: string) => id.slice(id.indexOf(GRANT_SEP) + 1);
 function lane(state: GuestGramState, label: string): GuestGramLane<Row> & { info: GuestGramGrantInfo } {
  const g = state.grant;
  // The sender line reads "agent · owner" (3B), not the host's machine; a label that already
- // names the owner (same-named agents) stands alone.
- const name = label, machine = label.includes(` · ${g.owner} · `) ? "" : g.owner;
- const messages = state.gram.messages.map(m => ({ id: rawID(m.id), createdUnixMs: m.createdUnixMs, unread: m.unread, fromAgent: m.fromAgent, row: m.fromAgent ? { ...m, name, machine, source: g.id } : { ...m, source: g.id } }));
+ // names the owner (same-named agents) stands alone. A folder lane carries many members: each row
+ // keeps its own sender (from's name) and the folder label leads the secondary part.
+ const owned = label.includes(` · ${g.owner} · `);
+ const name = label, machine = owned ? "" : g.owner;
+ const folderMachine = owned ? label : `${label} · ${g.owner}`;
+ const messages = state.gram.messages.map(m => ({ id: rawID(m.id), createdUnixMs: m.createdUnixMs, unread: m.unread, fromAgent: m.fromAgent, row: !m.fromAgent ? { ...m, source: g.id } : g.folder ? { ...m, machine: folderMachine, source: g.id } : { ...m, name, machine, source: g.id } }));
  // Its first answer or failure is in: herdr's list came back, or Gram reported unavailable.
  const loaded = g.ready && state.gram.phase !== "loading";
  return { grant: g.id, info: { id: g.id, agent: g.agent, owner: g.owner, machine: g.machine, terminal: g.terminal, label, ...(g.folder ? { folder: true, members: g.members ?? [] } : {}) }, messages, hasMore: state.gram.hasMore, loaded };

@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -378,6 +380,75 @@ func TestFolderScopeChangeRetiresRowsEvenWhenTheReloadFails(t *testing.T) {
 	}
 	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
 		t.Fatalf("the reload under the new members: %v", ids)
+	}
+}
+
+// folderRoster answers a folder share's guest agent.list with its members.
+type folderRoster struct {
+	mu      sync.Mutex
+	members []herdrapi.AgentInfo
+}
+
+func (r *folderRoster) set(members ...herdrapi.AgentInfo) {
+	r.mu.Lock()
+	r.members = members
+	r.mu.Unlock()
+}
+
+func (r *folderRoster) Call(_ context.Context, method string, _, result any) error {
+	if method != "agent.list" {
+		return errors.New("unexpected " + method)
+	}
+	r.mu.Lock()
+	b, _ := json.Marshal(map[string]any{"type": "agent_list", "agents": r.members, "folder": map[string]any{"id": "f1", "name": "Studio"}})
+	r.mu.Unlock()
+	return json.Unmarshal(b, result)
+}
+
+func (r *folderRoster) OpenStream(context.Context, string, any) (engine.Stream, error) {
+	return nil, errors.New("no streams")
+}
+
+func (r *folderRoster) Done() <-chan struct{} { return nil }
+
+// A saved folder share that is not the active connection has no roster poll:
+// its Gram's refresh reads the members anew, so one that left takes its rows
+// with it even when the Gram list then fails.
+func TestInactiveFolderGrantRefreshRetiresADepartedMember(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	g.Add(agentMsg("a1", "from beta", true), nil)
+	var failing atomic.Bool
+	g.Fail = func(method string, _ json.RawMessage) *fakeherdr.APIError {
+		if method == "gram.list" && failing.Load() {
+			return &fakeherdr.APIError{Code: "unavailable", Message: "relay down"}
+		}
+		return nil
+	}
+	d := gramDeskFor(t, g)
+	ctx := context.Background()
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alpha := herdrapi.AgentInfo{TerminalID: "t-alpha", Name: new("alpha")}
+	beta := herdrapi.AgentInfo{TerminalID: "t-beta", Name: new("beta")}
+	roster := &folderRoster{members: []herdrapi.AgentInfo{alpha, beta}}
+	// The grant's Gram is d's (gramRetireScope reads h.links); its agent
+	// list is the folder's.
+	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}}}
+	folder := &link{grantID: "g1", guestClient: engine.New(roster), access: &guest.Access{FolderID: "f1"}}
+	h.refreshFolderMembers(ctx, folder)
+	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
+		t.Fatalf("the first members read dropped the rows: %v", ids)
+	}
+	roster.set(alpha)
+	failing.Store(true)
+	h.refreshFolderMembers(ctx, folder)
+	_ = d.GramRefresh(ctx)
+	if ids := snapIDs(d.GramState()); len(ids) != 0 {
+		t.Fatalf("a departed member's rows still show after a refresh whose Gram list failed: %v", ids)
+	}
+	if got := h.grants["g1"].Members; !slices.Equal(got, []FolderGramMember{{Terminal: "t-alpha", Name: "alpha"}}) {
+		t.Fatalf("recipients after beta left: %v", got)
 	}
 }
 

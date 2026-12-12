@@ -6,6 +6,7 @@ import { errorText } from "./errors";
 import { formField } from "./formField";
 import { dialogShell, footerButton } from "./overlay";
 import { setBusy } from "./spinner";
+import { symbol } from "./symbol";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); if (cls) node.className = cls; if (text) node.textContent = text; return node;
@@ -14,10 +15,16 @@ const ICON = {
   check: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
   off: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>`,
   chevron: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`,
-  folder: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>`,
 };
 function icon(name: keyof typeof ICON, cls = "guest-share-icon"): HTMLSpanElement {
   const node = el("span", cls); node.innerHTML = ICON[name]; return node;
+}
+/** The registered "folder" symbol (app/symbols.go), the one folder glyph the guest home and Settings
+ *  draw too, in the row's icon box. */
+function folderIcon(): HTMLSpanElement {
+  const node = el("span", "guest-share-icon");
+  void symbol("folder", 16, "regular").then(s => node.replaceChildren(s));
+  return node;
 }
 function rowText(name: string, detail: string): HTMLSpanElement {
   const text = el("span", "guest-share-row-text");
@@ -179,7 +186,7 @@ export function folderShareSummary(members: readonly string[]): string {
 export function openGuestFolderShare(folder: FolderShare): HTMLDialogElement {
   const folderName = folder.folderName || folder.folderID;
   const summary = el("div", "guest-share-group");
-  const line = el("div", "guest-share-row"); line.append(icon("folder"), rowText(folderShareSummary(folder.members ?? []), ""));
+  const line = el("div", "guest-share-row"); line.append(folderIcon(), rowText(folderShareSummary(folder.members ?? []), ""));
   summary.append(line);
   const access = GUEST_ACCESS.map(a => a.verb === "watch" ? { ...a, label: "Watch live terminals in this folder", detail: `Follows agents added to or removed from ${folderName}` } : a);
   return shareDialog({

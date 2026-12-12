@@ -763,6 +763,8 @@ func (d *Desk) gramSetVisibleOn(g *gramDesk, visible bool) {
 // Gram (the hub then asks again: guestGramHub.run).
 func (d *Desk) watchGram(ctx context.Context, l *link) {
 	g := d.gramFor(l)
+	// A hub link's discovery (guestGramHub.discoverGram) has just read them.
+	membersAt := time.Now()
 	for {
 		if l.gram != nil && !l.guest.Features().Gram {
 			return
@@ -776,6 +778,14 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 		pollVisible, pollBadge := cmp.Or(g.pollVisible, gramPollVisible), cmp.Or(g.pollBadge, gramPollBadge)
 		g.pendingWakeAt = time.Time{}
 		g.mu.Unlock()
+		// A shared folder in the combined guest Gram has no roster poll of
+		// its own: its members are read here, at most every
+		// guestFolderMembersEvery, before its Gram, so one that left takes
+		// its rows and its place as recipient even when the Gram read fails.
+		if l.gram != nil && time.Since(membersAt) >= guestFolderMembersEvery {
+			membersAt = time.Now()
+			d.guestGram.Load().refreshFolderMembers(ctx, l)
+		}
 		var wait time.Duration
 		if visible {
 			d.gramLoad(ctx, l)

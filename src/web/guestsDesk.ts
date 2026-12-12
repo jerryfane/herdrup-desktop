@@ -104,13 +104,13 @@ export const guestsDesk = {
  /** CreateGuestFolderInvite: an invite to every live agent in folderID on the link's machine
   *  (herdr#870). A lost answer is not retried: herdr may already have made the invite. */
  async createGuestFolderInvite(folderID: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
-  const trimmedFolderID = folderID.trim();
-  if (trimmedFolderID === "") throw new Error("no folder to share");
+  // The folder id is herdr's exact key: it is checked, never rewritten.
+  if (folderID.trim() === "") throw new Error("no folder to share");
   const link = currentOwnerLink();
   if (link === null) throw new Error("not connected");
   const label = shareLabel(link.machine.label) || link.machine.hostID;
   const created = await ownerCall("guest.invite.create", {
-   folder_id: trimmedFolderID, machine_label: label, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
+   folder_id: folderID, machine_label: label, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
   }, "guest_invite_created", { capability: "guest_folder_share", link });
   return JSON.stringify(created);
  },

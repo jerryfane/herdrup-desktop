@@ -832,17 +832,18 @@ func (d *Desk) paneRecipient(v *interaction) (string, error) {
 			return "", errors.New("The owner has not shared this agent's Gram or attachments")
 		}
 		// A single-agent share's gate takes only its agent's name; a
-		// folder share's member is posted to by the terminal ID shown in
-		// v's pane, so a member that has or takes the name never gets it.
-		folder := v.at.link.access != nil && v.at.link.access.IsFolder()
+		// folder share's member is posted to by the terminal ID it was
+		// opened on (writeTarget), while it is still listed, so a member
+		// that has or takes the name, or a later agent in its pane, never
+		// gets it.
+		if v.folderMember {
+			if v.memberTerminal != "" && slices.ContainsFunc(v.at.link.agents, func(a herdrapi.AgentInfo) bool { return a.TerminalID == v.memberTerminal }) {
+				return v.memberTerminal, nil
+			}
+			return "", errors.New("The shared agent is not available for attachments")
+		}
 		for _, agent := range v.at.link.agents {
-			if agent.PaneID != v.PaneID {
-				continue
-			}
-			if folder && agent.TerminalID != "" {
-				return agent.TerminalID, nil
-			}
-			if !folder && agent.Name != nil && strings.TrimSpace(*agent.Name) != "" {
+			if agent.PaneID == v.PaneID && agent.Name != nil && strings.TrimSpace(*agent.Name) != "" {
 				return *agent.Name, nil
 			}
 		}

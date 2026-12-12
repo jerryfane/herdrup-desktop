@@ -81,13 +81,16 @@ export function folderItems(g: Groups | null, name: string): MenuItem[] {
  return [star, { label: "Move to folder", sub }];
 }
 
-/** desk_groups.go folderLiveMembers: the agents a guest of a folder with members would see now
- *  (herdr guest_gate folder_live_agents): the listed agents, not archived, whose name the folder
- *  names, in list order. The folder document names members only by name, archived and gone agents
- *  included. */
-export function folderLiveMembers(members: readonly string[], agents: readonly AgentInfo[]): string[] {
+/** desk_groups.go folderLiveMembers: the agents a guest of a folder with members would see now,
+ *  herdr's is_folder_agent_eligible (app/api/agents.rs) over the listed agents, in list order: this
+ *  machine's own (no machine_id: the aggregate list also carries peers' agents, which may share a
+ *  member's name), not archived, not mid session transfer, and named by the folder. The folder
+ *  document names members only by name, archived and gone agents included. */
+export function folderLiveMembers(members: readonly string[], agents: readonly ActionAgent[]): string[] {
  const live: string[] = [];
- for (const a of agents) if (!isArchived(a) && a.name && members.includes(a.name)) live.push(a.name);
+ for (const a of agents) {
+  if (a.machine_id == null && !isArchived(a) && a.session_transfer == null && a.name && members.includes(a.name)) live.push(a.name);
+ }
  return live;
 }
 
@@ -530,15 +533,17 @@ export const agentActionsDesk = {
   return popup(link, agentRowMenu({ info, caps: pong?.capabilities ?? null, groups: link.groups?.document() ?? null, accounts }, link.scope() === "terminal"));
  },
 
- /** desk_groups.go FolderMenu: a folder row's menu; every item writes. */
+ /** desk_groups.go FolderMenu: a folder row's menu; every item writes. Share folder… follows the
+  *  owner client's cached pong (one ping only before any answered); the share's submit gates on
+  *  guest_folder_share again. */
  async folderMenu(id: string): Promise<boolean> {
   const link = currentOwnerLink();
   if (!link?.groups || link.scope() !== "terminal") return false;
-  const pong = await link.client.ping(link.signal).catch(() => null);
+  const canShare = await link.client.supports("guest_folder_share", link.signal);
   if (currentOwnerLink() !== link || link.scope() !== "terminal" || !link.groups) return false;
   const doc = link.groups.document();
   let share: FolderShare | null = null;
-  if (doc !== null && supported(pong?.capabilities ?? null, "guest_folder_share")) {
+  if (doc !== null && canShare) {
    const f = orderedFolders(doc).find((entry) => entry.id === id);
    if (f) share = { folderID: id, folderName: f.name, members: folderLiveMembers(f.members ?? [], link.agents()), machineLabel: shareLabel(link.machine.label) || link.machine.hostID };
   }

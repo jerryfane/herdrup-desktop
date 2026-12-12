@@ -102,6 +102,11 @@ func guestGramPolls(multi bool, singles int) (visible, badge, cost time.Duration
 // connect each time).
 var guestGramRediscover = 2 * time.Minute
 
+// guestFolderMembersEvery is how often a shared folder's Gram watch reads
+// its members anew (guestGramHub.refreshFolderMembers): one agent.list per
+// badge period of a hidden Gram, whatever pace its visible Gram polls at.
+var guestFolderMembersEvery = 30 * time.Second
+
 // installGuestGram is the combined guest Gram, made now if none runs. d.mu
 // must be held: ConnectGuest installs it with its link, and syncs it with the
 // saved shared agents after; only a connection change detaches it.
@@ -366,6 +371,22 @@ func (h *guestGramHub) setFolderMembers(id string, members []FolderGramMember) {
 	h.publish()
 }
 
+// refreshFolderMembers reads folder share l's members anew for its Gram
+// (setFolderMembers). A hub link has no roster poll of its own, unlike the
+// active connection (runGuest), so each Gram poll and refresh asks first,
+// whatever the Gram read that follows answers; a failed list keeps the
+// members known. A single-agent share has nothing to read.
+func (h *guestGramHub) refreshFolderMembers(ctx context.Context, l *link) {
+	if h == nil || l.guestClient == nil || l.access == nil || !l.access.IsFolder() {
+		return
+	}
+	list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	h.setFolderMembers(l.grantID, folderGramMembers(l.access.FolderID, list.Agents, folder))
+}
+
 // rebindGrant updates a saved grant's terminal target (and agent name when
 // non-empty) in the hub's snapshot, publishing only when something changed.
 func (h *guestGramHub) rebindGrant(id, target, name string) {
@@ -548,8 +569,15 @@ func (d *Desk) GuestGramLoadOlder(ctx context.Context, grants []string) (bool, e
 
 // GuestGramRefresh refreshes the named shared agents (every one when none).
 func (d *Desk) GuestGramRefresh(ctx context.Context, grants []string) {
+	h := d.guestGram.Load()
 	for _, l := range d.guestGramLinks(grants) {
-		l.work.Go(func() { d.gramRefresh(context.WithoutCancel(ctx), l) })
+		l.work.Go(func() {
+			ctx := context.WithoutCancel(ctx)
+			// Membership first: a departed member's rows go even when the
+			// Gram list then fails.
+			h.refreshFolderMembers(ctx, l)
+			d.gramRefresh(ctx, l)
+		})
 	}
 }
 

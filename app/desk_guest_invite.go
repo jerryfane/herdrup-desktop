@@ -147,8 +147,8 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 // folderID on the currently connected owner machine (`herdr#870`). A lost
 // response is not retried: the daemon may already have created the invite.
 func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, name, ownerName string, shareGram bool) (string, error) {
-	folderID = strings.TrimSpace(folderID)
-	if folderID == "" {
+	// The folder id is herdr's exact key: it is checked, never rewritten.
+	if strings.TrimSpace(folderID) == "" {
 		return "", errors.New("choose a folder to share")
 	}
 	d.mu.Lock()

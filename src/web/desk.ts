@@ -38,7 +38,7 @@ import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { folderMembersListed, panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
-import { agentView, PEER_NOT_SHARED, setSharedAgents, setView, type GuestView } from "./view";
+import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, writeTarget, type GuestView } from "./view";
 
 type DeskFns = typeof GoDesk;
 
@@ -755,11 +755,11 @@ export function createGuestDesk(env: DeskEnv) {
  /** Mounts view as the one open view on l (desk_interaction.go mountInteractionLocked). An owner
   *  link's availability is its open view's, at once: an agent's from the last list, a plain
   *  terminal's "". */
- function mountView(l: Active, view: AgentView, shareDetails: GuestShareDetails | null, availability: string) {
+ function mountView(l: Active, view: AgentView, shareDetails: GuestShareDetails | null, availability: string, memberTerminal?: string) {
   unmount();
   const life = new AbortController();
   const token = view.token;
-  const v: MountedView = { token, paneID: view.paneID, signal: life.signal, active: l, view, shareDetails, life, sending: false, terminal: null,
+  const v: MountedView = { token, paneID: view.paneID, ...(memberTerminal !== undefined ? { memberTerminal } : {}), signal: life.signal, active: l, view, shareDetails, life, sending: false, terminal: null,
    topics: { last: { token, topics: [], offered: false, loaded: false, suggestions: [], suggestionsServed: false, requestedMs: 0 }, reading: null, again: false, shown: false, inbox: false, settled: false, retries: 0, next: null, nextAt: 0, asOf: 0 } };
   l.life.signal.addEventListener("abort", () => life.abort(), { once: true });
   mounted = v;
@@ -1216,7 +1216,8 @@ export function createGuestDesk(env: DeskEnv) {
     topicSessions: (agent.topic_sessions ?? []).filter(t => !!t.topic_id).map(t => ({ topicID: t.topic_id!, title: t.title ?? "", createdMs: t.created_unix_ms ?? 0 })),
     ...(l.access.guestName !== "" ? { guestSelf: l.access.guestName } : {}), plainTerminal: false,
    };
-   mountView(l, view, shareDetails(agent, name, linkShareLabel(l)), ownerAvailability([agent], view.paneID));
+   // A folder grant's member is written by the terminal id it opened on (desk_interaction.go OpenAgentView).
+   mountView(l, view, shareDetails(agent, name, linkShareLabel(l)), ownerAvailability([agent], view.paneID), l.access.folderID ? (agent.terminal_id ?? "") : undefined);
    return view;
   },
 
@@ -1313,7 +1314,7 @@ export function createGuestDesk(env: DeskEnv) {
    title = title.trim(); message = message.trim();
    if (title === "" || message === "") throw new Error("A topic needs a title and a first message.");
    if (messageTooLong(message)) throw new Error(TOPIC_TOO_LONG);
-   const created = await topicsCall<{ topic_id: string }>(v, "agent.topics.new", { target: v.paneID, title, message }, "agent_topic_created");
+   const created = await topicsCall<{ topic_id: string }>(v, "agent.topics.new", { target: writeTarget(v), title, message }, "agent_topic_created");
    readTopics(v);
    return created.topic_id;
   },
@@ -1326,8 +1327,9 @@ export function createGuestDesk(env: DeskEnv) {
    text = text.trim();
    const send = async (message: string): Promise<TopicSendReply> => {
     if (messageTooLong(message)) return { mode: "", delivery: "refused", problem: TOPIC_TOO_LONG };
+    if (v.memberTerminal === "") return { mode: "", delivery: "refused", problem: NO_MEMBER_TERMINAL };
     try {
-     const sent = untagged(await v.active.client.call("agent.topics.send", { target: v.paneID, topic_id: topicID, message }, "agent_topic_sent", "", within(v))) as { mode: string };
+     const sent = untagged(await v.active.client.call("agent.topics.send", { target: writeTarget(v), topic_id: topicID, message }, "agent_topic_sent", "", within(v))) as { mode: string };
      return { mode: sent.mode, delivery: "sent" };
     } catch (error) {
      if (v.life.signal.aborted) throw error;
@@ -1361,13 +1363,13 @@ export function createGuestDesk(env: DeskEnv) {
 
   async topicsClose(token: string, topicID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.close", { target: v.paneID, topic_id: topicID }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.close", { target: writeTarget(v), topic_id: topicID }, "agent_topic_updated");
    readTopics(v);
   },
 
   async topicsReopen(token: string, topicID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.reopen", { target: v.paneID, topic_id: topicID }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.reopen", { target: writeTarget(v), topic_id: topicID }, "agent_topic_updated");
    readTopics(v);
   },
 
@@ -1375,37 +1377,38 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    title = title.trim();
    if (title === "") throw new Error("A topic needs a title.");
-   await topicsCall(v, "agent.topics.rename", { target: v.paneID, topic_id: topicID, title }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.rename", { target: writeTarget(v), topic_id: topicID, title }, "agent_topic_updated");
    readTopics(v);
   },
 
   // Suggestions and Organise (desk_topics.go, herdr #490): a guest may Start, Not now and Organise.
   async topicsAcceptSuggestion(token: string, suggestionID: string): Promise<string> {
    const v = viewOf(token);
-   const accepted = await topicsCall<{ topic_id: string }>(v, "agent.topics.accept_suggestion", { target: v.paneID, suggestion_id: suggestionID }, "agent_topic_suggestion_accepted");
+   const accepted = await topicsCall<{ topic_id: string }>(v, "agent.topics.accept_suggestion", { target: writeTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_accepted");
    readTopics(v);
    return accepted.topic_id;
   },
 
   async topicsDismissSuggestion(token: string, suggestionID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.dismiss_suggestion", { target: v.paneID, suggestion_id: suggestionID }, "agent_topic_suggestion_dismissed");
+   await topicsCall(v, "agent.topics.dismiss_suggestion", { target: writeTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_dismissed");
    readTopics(v);
   },
 
   async topicsOrganise(token: string): Promise<boolean> {
    const v = viewOf(token);
-   const started = await topicsCall<{ queued: boolean }>(v, "agent.topics.organise", { target: v.paneID }, "agent_topics_organise_started");
+   const started = await topicsCall<{ queued: boolean }>(v, "agent.topics.organise", { target: writeTarget(v) }, "agent_topics_organise_started");
    readTopics(v);
    return started.queued;
   },
 
   async topicsSettleSuggestions(token: string, accept: string[], dismiss: string[]): Promise<string> {
    const v = viewOf(token);
+   const target = writeTarget(v);
    let problem = "";
    const settle = async (id: string, start: boolean) => {
     try {
-     await v.active.client.call(start ? "agent.topics.accept_suggestion" : "agent.topics.dismiss_suggestion", { target: v.paneID, suggestion_id: id },
+     await v.active.client.call(start ? "agent.topics.accept_suggestion" : "agent.topics.dismiss_suggestion", { target, suggestion_id: id },
       start ? "agent_topic_suggestion_accepted" : "agent_topic_suggestion_dismissed", "", within(v));
     } catch (error) {
      const code = error instanceof HerdrAPIError ? error.code : error instanceof ErrUnsupported ? "topics_unsupported" : "";
@@ -1450,7 +1453,9 @@ export function createGuestDesk(env: DeskEnv) {
       }
       return terminalWriteReceipt(failure);
      }
-     try { result = await v.active.client.call("agent.prompt", { target: v.paneID, text: prompt, wait: PROMPT_WAIT }, "agent_prompted", "", within(v)); } catch (error) { failure = error; }
+     // A folder member without its terminal id is never written by its pane address (writeTarget).
+     if (v.memberTerminal === "") throw notSent(new Error(NO_MEMBER_TERMINAL));
+     try { result = await v.active.client.call("agent.prompt", { target: writeTarget(v), text: prompt, wait: PROMPT_WAIT }, "agent_prompted", "", within(v)); } catch (error) { failure = error; }
      return promptReceipt(result, failure);
     };
     const withFiles = panePromptAttachments(token, text, submit, "");
@@ -1467,7 +1472,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentAnswer: straight to the relay, past the capability gate (answers.go).
-    const result = await v.active.link.call<{ status?: ChatAnswerReply["status"] } | null>("agent.answer", { target: v.paneID, ask_id: askID, option }, within(v));
+    const result = await v.active.link.call<{ status?: ChatAnswerReply["status"] } | null>("agent.answer", { target: writeTarget(v), ask_id: askID, option }, within(v));
     return result?.status ? { status: result.status } : {};
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1487,7 +1492,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentAnswerForm: straight to the relay, as agent.answer (answers.go).
-    const result = await v.active.link.call<Pick<ChatAnswerFormReply, "status" | "answers"> | null>("agent.answer_form", { target: v.paneID, ask_id: askID, values }, within(v));
+    const result = await v.active.link.call<Pick<ChatAnswerFormReply, "status" | "answers"> | null>("agent.answer_form", { target: writeTarget(v), ask_id: askID, values }, within(v));
     return { ...(result?.status ? { status: result.status } : {}), answers: result?.answers ?? [] };
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1507,7 +1512,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentDismissAsk: straight to the relay, as agent.answer_form (answers.go).
-    const result = await v.active.link.call<{ dismissed?: boolean } | null>("agent.dismiss_ask", { target: v.paneID, ask_id: askID }, within(v));
+    const result = await v.active.link.call<{ dismissed?: boolean } | null>("agent.dismiss_ask", { target: writeTarget(v), ask_id: askID }, within(v));
     return result?.dismissed ? { dismissed: true } : {};
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1528,8 +1533,9 @@ export function createGuestDesk(env: DeskEnv) {
   async guestMenuKey(token: string, key: string): Promise<GuestMenuKeyReply> {
    const v = viewOf(token);
    if (!GUEST_MENU_KEYS.includes(key)) throw new Error(`${JSON.stringify(key)} is not a menu key`);
+   const target = writeTarget(v);
    try {
-    await v.active.link.call("pane.send_keys", { pane_id: v.paneID, keys: [key] }, within(v));
+    await v.active.link.call("pane.send_keys", { pane_id: target, keys: [key] }, within(v));
     (v.active.keyTaken ??= new Set()).add(v.paneID);
     return {};
    } catch (error) {

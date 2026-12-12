@@ -45,13 +45,18 @@ func TestFolderMenuWithShareGatedOnCapability(t *testing.T) {
 	}
 }
 
-// The dialog counts the folder's live agents (herdr folder_live_agents), not
-// its configured members: an archived member, or one that is gone, is not
-// shared and must not be counted.
+// The dialog counts the folder's live agents (herdr is_folder_agent_eligible),
+// not its configured members: an archived member, one that is gone, one mid
+// session transfer, or a federation peer's agent with a member's name
+// (review-1101 P1-4) is not shared and must not be counted.
 func TestFolderShareCountsLiveMembersOnly(t *testing.T) {
-	g := &herdr.Groups{Folders: []herdrapi.AgentGroupFolder{{ID: "fld_1", Name: "lenscale", Members: []string{"enyo", "jarvis", "gone"}}}}
-	enyo, jarvis, agy := "enyo", "jarvis", "agy"
-	agents := []herdrapi.AgentInfo{{Name: &agy}, {Name: &jarvis, Archived: &herdrapi.AgentArchivedInfo{}}, {Name: &enyo}}
+	g := &herdr.Groups{Folders: []herdrapi.AgentGroupFolder{{ID: "fld_1", Name: "lenscale", Members: []string{"enyo", "jarvis", "gone", "nike", "atlas"}}}}
+	enyo, jarvis, agy, nike, atlas, peer := "enyo", "jarvis", "agy", "nike", "atlas", "peer-1"
+	agents := []herdrapi.AgentInfo{
+		{Name: &agy}, {Name: &jarvis, Archived: &herdrapi.AgentArchivedInfo{}}, {Name: &enyo},
+		{Name: &nike, SessionTransfer: &herdrapi.AgentSessionTransferInfo{Phase: herdrapi.AgentSessionTransferPhaseAwaitingTarget}},
+		{Name: &atlas, MachineID: &peer},
+	}
 	share := folderMenuWithShare(g, "fld_1", "Studio Mac", true, agents)[0].ShareFolder
 	if share == nil || !slices.Equal(share.Members, []string{"enyo"}) {
 		t.Fatalf("Members = %+v, want only the live listed member [enyo]", share)

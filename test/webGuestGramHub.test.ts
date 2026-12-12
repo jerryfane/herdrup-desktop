@@ -6,6 +6,7 @@ import { grantKey } from "../src/grantKey";
 import { guestGramView } from "../src/guestGramView";
 import {
  GRAM_POLL_VISIBLE_MS,
+ GUEST_FOLDER_MEMBERS_MS,
  gramDesk,
  guestGramDesk,
  setGuestGramSource,
@@ -749,5 +750,86 @@ test("property/fuzz: 200 seeded multi-grant state transitions preserve routing i
    expect(rec?.grant.gram).toBe(true);
   }
   expect(() => guestGramView(snap, null)).not.toThrow();
+ }
+});
+
+// review-1101 P1-2: a saved folder share in the combined Gram has no roster poll of its own. Its
+// members are read anew on Refresh and on its watch; a member that left takes its rows and its place
+// as recipient though the Gram list that follows fails.
+function folderSibling(onCall: (method: string) => void = () => {}) {
+ const active = makeAccess("g-one", "fleetup", "H1");
+ const folder: TransportAccess = { ...makeAccess("g-folder", "Work", "H2"), agentTarget: "", folderID: "fld_w", folderName: "Work" };
+ const ctl = { members: ["alpha", "beta"], gramFails: false };
+ const roster = () => ({
+  type: "agent_list",
+  agents: ctl.members.map(n => ({ terminal_id: "term-" + n, name: n, pane_id: "p-" + n })),
+  folder: { id: "fld_w", name: "Work", deleted: false },
+ });
+ const activeLink = makeMockLink(active, true, method => {
+  if (method === "gram.list") return { messages: [], has_more: false };
+  throw new Error("unexpected active " + method);
+ });
+ const source: GuestGrantSource = {
+  listGrants: async () => [active, folder],
+  openGrant: async grant => {
+   const link = makeMockLink(grant, true, method => {
+    onCall(method);
+    if (method === "agent.list") return roster();
+    if (method === "gram.list") {
+     if (ctl.gramFails) throw new Error("relay down");
+     return { messages: [{ id: "b1", direction: "agent_to_owner", from: "beta", text: "from beta", created_unix_ms: 2000, read: false }], has_more: false };
+    }
+    throw new Error("unexpected folder " + method);
+   });
+   return { link: { ...link, access: { ...link.access, folderID: "fld_w", folderName: "Work" } }, close: () => {} };
+  },
+  onChange: () => () => {},
+ };
+ return { ctl, folderID: grantKey(folder), activeLink, source };
+}
+
+async function folderLane(folderID: string) {
+ const item = (await guestGramDesk.guestGramState!()).grants.find(g => g.grant.id === folderID)!;
+ return { members: (item.grant.members ?? []).map(m => m.terminal), messages: item.gram.messages.map(m => m.id.split("\u001f").pop()) };
+}
+
+test("Refresh reads a sibling folder share's members first, so a departed member's rows go though gram.list fails", async () => {
+ const { ctl, folderID, activeLink, source } = folderSibling();
+ setGuestGramSource(source);
+ setLink(activeLink, null);
+ await guestGramDesk.guestGramSetVisible!(true);
+ await settle();
+ expect(await folderLane(folderID)).toEqual({ members: ["term-alpha", "term-beta"], messages: ["b1"] });
+
+ ctl.members = ["alpha"];
+ ctl.gramFails = true;
+ await guestGramDesk.guestGramRefresh!([folderID]).catch(() => {});
+ await settle();
+ expect(await folderLane(folderID)).toEqual({ members: ["term-alpha"], messages: [] });
+});
+
+test("a sibling folder share's watch reads its members every GUEST_FOLDER_MEMBERS_MS, so a departed member's rows go though gram.list fails", async () => {
+ jest.useFakeTimers();
+ try {
+  let agentLists = 0;
+  const { ctl, folderID, activeLink, source } = folderSibling(method => { if (method === "agent.list") agentLists++; });
+  setGuestGramSource(source);
+  setLink(activeLink, null);
+  await guestGramDesk.guestGramSetVisible!(true);
+  await flushMicrotasks();
+  expect(await folderLane(folderID)).toEqual({ members: ["term-alpha", "term-beta"], messages: ["b1"] });
+  const listsAfterDiscovery = agentLists;
+
+  ctl.members = ["alpha"];
+  ctl.gramFails = true;
+  for (let sec = 0; sec < 2 * GUEST_FOLDER_MEMBERS_MS / 1_000; sec++) {
+   jest.advanceTimersByTime(1_000);
+   await flushMicrotasks();
+  }
+  expect(await folderLane(folderID)).toEqual({ members: ["term-alpha"], messages: [] });
+  // One list per period, not one per Gram poll.
+  expect(agentLists - listsAfterDiscovery).toBe(1);
+ } finally {
+  jest.useRealTimers();
  }
 });

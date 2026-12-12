@@ -171,6 +171,50 @@ func TestSharedAccessKeepsSameIDsOnDifferentMachinesSeparate(t *testing.T) {
 	}
 }
 
+// #1101 review: a folder guest's activity names the member it acted on
+// (agent_name, herdr GuestAuditEntry); the generated entry type has no such
+// field, so Settings would show the pane instead of the agent.
+func TestSharedAccessKeepsTheFolderMemberOnActivity(t *testing.T) {
+	fixture := fakeherdr.NewGuests()
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		previous := s.Handle
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "guest.audit" {
+				return map[string]any{"type": "guest_audit", "entries": []map[string]any{{
+					"event": "prompt", "guest_id": "folder-1", "name": "Alex", "pane": "term-7", "ts_ms": 1, "fingerprint": "SHA256:fixture-alex",
+					"folder_id": "fld_1", "agent_name": "enyo", "text": "hello",
+				}}}, nil
+			}
+			if result, err, handled := fixture.Handle(method, raw); handled {
+				return result, err
+			}
+			return previous(method, raw)
+		}
+	})
+	board := d.Board()
+	if err := d.OpenSettings(board.MachineID, board.Session, "guests"); err != nil {
+		t.Fatal(err)
+	}
+	defer d.CloseSettings("guests")
+	raw, err := d.SettingsGuestMachine(context.Background(), "guests", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Entries []struct {
+			FolderID  string `json:"folder_id"`
+			AgentName string `json:"agent_name"`
+			Pane      string `json:"pane"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 || result.Entries[0].AgentName != "enyo" || result.Entries[0].FolderID != "fld_1" || result.Entries[0].Pane != "term-7" {
+		t.Fatalf("folder activity as Settings reads it: %s", raw)
+	}
+}
+
 // A device removal's confirmation checks the shares with guest.list alone: no
 // guest.audit waits on it, and a listing that can't be read is an error, not an
 // empty listing.

@@ -29,7 +29,7 @@ func (d *Desk) SettingsGuestMachine(ctx context.Context, token, machine string) 
 	defer cancel()
 	var result struct {
 		Listing        *herdrapi.ResponseResultGuestListWithFolders `json:"listing,omitempty"`
-		Entries        []herdrapi.GuestAuditEntry                   `json:"entries"`
+		Entries        []herdrapi.GuestAuditEntryWithFolder         `json:"entries"`
 		Error          string                                       `json:"error,omitempty"`
 		AuditError     string                                       `json:"auditError,omitempty"`
 		MissingFeature bool                                         `json:"missingFeature,omitempty"`

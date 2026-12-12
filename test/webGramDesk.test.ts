@@ -226,10 +226,11 @@ test("a folder share's changed members retire its Gram rows, though the reload f
  await gramDesk.gramSetVisible!(false);
 });
 
-// review-1258 A: a pane send's files and prompt go to the member the send started with; when the
-// pane's agent changes midway the send fails and keeps the files, and the retry posts them again to
-// the new one, whose prompt names only its own Grams.
-test("a folder pane's attachments go to the terminal the send started with", async () => {
+// review-1258 A, review-1101 P1-1: a pane send's files and prompt go to the member terminal the
+// view opened on. When the pane shows another member midway the send fails and keeps the files; the
+// retry never goes to the pane's new occupant, only to the opened terminal once it is listed again
+// (wherever its pane is now).
+test("a folder pane's attachments go to the terminal the view opened on, never the pane's new occupant", async () => {
  setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_a" }]);
  const posts: string[] = [];
  const link = fakeLink((method, params) => {
@@ -245,7 +246,7 @@ test("a folder pane's attachments go to the terminal the send started with", asy
  }, folderAccess);
  setLink(link);
  const life = new AbortController();
- setView({ token: "v1", paneID: "p1", signal: life.signal });
+ setView({ token: "v1", paneID: "p1", memberTerminal: "term_a", signal: life.signal });
  const files = registerFiles([new File(["a"], "a.txt", { type: "text/plain" }), new File(["b"], "b.txt", { type: "text/plain" })]);
  await gramDesk.paneAttachFiles!("v1", files);
  const prompts: string[] = [];
@@ -255,11 +256,33 @@ test("a folder pane's attachments go to the terminal the send started with", asy
  expect(posts).toEqual(["term_a"]);
  expect(prompts).toEqual([]);
  for (const f of files) expect(fileForPath(f)).toBeDefined();
+ // term_b now holds the pane address: nothing goes to it.
+ const retry = await panePromptAttachments("v1", "look", submit)!.then(() => "sent", (e: Error) => e.message);
+ expect(retry).toBe("The shared agent is not available for attachments");
+ expect(posts).toEqual(["term_a"]);
+ expect(prompts).toEqual([]);
+ // The opened member is listed again, on another pane: the retry goes to it.
+ setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_b" }, { pane_id: "p9", name: "enyo", terminal_id: "term_a" }]);
  expect(await panePromptAttachments("v1", "look", submit)).toBe("ok");
- expect(posts).toEqual(["term_a", "term_b", "term_b"]);
+ expect(posts.every(to => to === "term_a")).toBe(true);
  expect(prompts.length).toBe(1);
- expect(prompts[0]).toContain("posted-2");
- expect(prompts[0]).toContain("posted-3");
- expect(prompts[0]).not.toContain("posted-1");
+ life.abort();
+});
+
+// review-1101 P1-1: a folder view with no terminal id never falls back to its pane address.
+test("a folder pane without a member terminal refuses its attachments", async () => {
+ setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_a" }]);
+ const posts: string[] = [];
+ setLink(fakeLink((method, params) => {
+  if (method === "gram.upload_chunk") return { type: "ok" };
+  if (method === "gram.post") { posts.push(params.to as string); return { message: { id: "x" } }; }
+  throw new Error("unexpected " + method);
+ }, folderAccess));
+ const life = new AbortController();
+ setView({ token: "v1", paneID: "p1", memberTerminal: "", signal: life.signal });
+ const attached = await gramDesk.paneAttachFiles!("v1", registerFiles([new File(["a"], "a.txt", { type: "text/plain" })])).then(() => "attached", (e: Error) => e.message);
+ expect(attached).toBe("The shared agent is not available for attachments");
+ expect(panePromptAttachments("v1", "look", async () => "ok")).toBeNull();
+ expect(posts).toEqual([]);
  life.abort();
 });

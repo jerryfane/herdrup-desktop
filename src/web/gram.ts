@@ -41,6 +41,9 @@ export const GUEST_GRAM_POLL_BADGE_MS = 30_000;
 export const GUEST_GRAM_REQUEST_SLOT_MS = 5_000;
 export const GUEST_GRAM_DISCOVERY_RETRY_MS = 30_000;
 export const GUEST_GRAM_REDISCOVER_MS = 120_000;
+/** desk_guest_gram_hub.go guestFolderMembersEvery: how often a sibling folder share's Gram watch reads its
+ *  members anew (refreshFolderMembers), whatever pace its Gram polls at. */
+export const GUEST_FOLDER_MEMBERS_MS = 30_000;
 const GRAM_ACK_MS = 3_000;
 const WAIT_STEP_MS = 100, WAIT_STEPS = 20;
 
@@ -321,6 +324,20 @@ export function folderMembersListed(link: WebLink, reply: unknown): void {
  const folderID = link.access.folderID;
  if (!folderID || g.link !== link) return;
  setFolderMembers(g, folderGramMembers(folderID, reply));
+}
+
+/** desk_guest_gram_hub.go refreshFolderMembers: reads folder share state's members anew for its Gram
+ *  (setFolderMembers). A sibling grant has no roster poll of its own, unlike the connected share
+ *  (desk.ts), so its watch and each refresh ask first, whatever the Gram read that follows answers; a
+ *  failed list keeps the members known. A single-agent share has nothing to read. */
+async function refreshFolderMembers(state: State, link: WebLink): Promise<void> {
+ const folderID = link.access.folderID;
+ if (!folderID || state.owner || state.link !== link) return;
+ recordSingleRequestTurn(state, link);
+ let list: unknown;
+ try { list = await link.call("agent.list", {}, state.life.signal); } catch { return; }
+ if (state.link !== link || state.life.signal.aborted) return;
+ setFolderMembers(state, folderGramMembers(folderID, list));
 }
 
 /** Resets a sibling whose host stopped sharing Gram: attached files and recipient selection drop
@@ -802,7 +819,8 @@ export const guestGramDesk: Partial<DeskFns> = {
   const runs: Promise<unknown>[] = targets.map(state => {
    const link = state.link;
    if (!link || !stateSharesGram(state)) return Promise.resolve();
-   return refresh(state, link);
+   // Membership first: a departed member's rows go even when the Gram list then fails.
+   return refreshFolderMembers(state, link).then(() => refresh(state, link));
   });
   for (const entry of rediscover) {
    runs.push(discoverSiblingOnce(entry).then(() => {
@@ -1006,8 +1024,18 @@ const shares = (state: State, link: WebLink) => state.link === link && stateShar
  *  rediscovery run. Single-request hosts share a relay connection budget across grants. */
 async function watch(state: State, link: WebLink) {
  let sharing = false;
+ // A sibling's discovery (discoverSiblingOnce) has just read its members.
+ let membersAt = Date.now();
  while (isLive(state) && !state.life.signal.aborted) {
   if (state !== g && !shares(state, link)) return;
+  // A sibling folder share has no roster poll of its own: its members are read here, at most every
+  // GUEST_FOLDER_MEMBERS_MS, before its Gram, so one that left takes its rows and its place as
+  // recipient even when the Gram read fails.
+  if (state !== g && Date.now() - membersAt >= GUEST_FOLDER_MEMBERS_MS) {
+   membersAt = Date.now();
+   await refreshFolderMembers(state, link);
+   if (!isLive(state) || state.life.signal.aborted || !shares(state, link)) continue;
+  }
   const multiGrant = !state.owner && (guestHub.size > 0 || guestOrder.length > 1);
   const badgeInterval = multiGrant ? Math.max(GRAM_POLL_BADGE_MS, GUEST_GRAM_POLL_BADGE_MS) : GRAM_POLL_BADGE_MS;
   let wait = badgeInterval;
@@ -1138,15 +1166,21 @@ function sharedAgentName(expectedRev?: number): string {
  return sharedAgents().find(a => a.name && a.name.trim() !== "")?.name ?? "";
 }
 
-/** paneRecipient (desk_guest.go) for a guest: the listed agent of the view's pane, by its terminal
- *  for a folder share (a member's identity; names can repeat and change) and by name for a
- *  single-agent share (its gate takes only the agent's name). */
+/** paneRecipient (desk_guest.go) for a guest: a folder share's member by the terminal id its view
+ *  opened on (its identity; names can repeat and change, and its pane can be another agent's
+ *  later), while the listing still has it; a single-agent share's by name (its gate takes only
+ *  the agent's name). */
 function paneRecipient(v: GuestView): { link: WebLink; recipient: string } {
  const link = currentLink();
  if (!link || v.signal.aborted) throw new Error("agent view changed; request was not sent");
  if (!link.features().gram) throw new Error("The owner has not shared this agent's Gram or attachments");
- const agent = sharedAgents().find(a => a.pane_id === v.paneID && a.name && a.name.trim() !== "");
- const recipient = link.access.folderID ? agent?.terminal_id ?? "" : agent?.name ?? "";
+ let recipient = "";
+ if (link.access.folderID || v.memberTerminal !== undefined) {
+  const member = v.memberTerminal ?? "";
+  if (member !== "" && sharedAgents().some(a => a.terminal_id === member)) recipient = member;
+ } else {
+  recipient = sharedAgents().find(a => a.pane_id === v.paneID && a.name && a.name.trim() !== "")?.name ?? "";
+ }
  if (!recipient) throw new Error("The shared agent is not available for attachments");
  return { link, recipient };
 }

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -370,5 +372,86 @@ func TestGuestDisconnectDrainsRunGuestBeforeCleanup(t *testing.T) {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatalf("RemoveAll after Disconnect: %v", err)
+	}
+}
+
+// A folder guest's writes name the member's terminal id, never its pane
+// address (review-1101 P1-1): herdr resolves a folder grant's target by
+// terminal id under the live folder scope, and the pane can hold another
+// member by the time it reads the request. A member opened without a terminal
+// id is not written at all.
+func TestFolderGuestWritesNameTheMemberTerminal(t *testing.T) {
+	owner := &guestOwnerHost{status: "blocked", seq: 4}
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.Handle = owner.handle
+	var mu sync.Mutex
+	var targets []string
+	relay.OnParams = func(method string, raw json.RawMessage) {
+		var p struct {
+			Target string `json:"target"`
+			PaneID string `json:"pane_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		switch method {
+		case "agent.prompt", "agent.answer", "agent.dismiss_ask":
+			mu.Lock()
+			targets = append(targets, method+" "+p.Target)
+			mu.Unlock()
+		case "pane.send_keys":
+			mu.Lock()
+			targets = append(targets, method+" "+p.PaneID)
+			mu.Unlock()
+		}
+	}
+	d, _ := openGuestAgent(t, relay, guest.SystemClock)
+	ctx := context.Background()
+	// The share is a folder's: the view opened now is onto its member t2.
+	d.mu.Lock()
+	folder := *d.link.access
+	folder.FolderID, folder.FolderName = "f1", "Studio"
+	d.link.access = &folder
+	d.mu.Unlock()
+	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + folder.ID(), PaneID: "w1:p2"}, "folder-view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChatAnswer(ctx, view.Token, "q1", "Yes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChatDismissAsk(ctx, view.Token, "q1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GuestMenuKey(ctx, view.Token, "Down"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = d.ChatPrompt(ctx, view.Token, "hi")
+	mu.Lock()
+	got := slices.Clone(targets)
+	mu.Unlock()
+	if want := []string{"agent.answer t2", "agent.dismiss_ask t2", "pane.send_keys t2", "agent.prompt t2"}; !slices.Equal(got, want) {
+		t.Fatalf("folder guest writes named %v, want %v", got, want)
+	}
+
+	// A member listed without a terminal id: nothing is sent by its pane.
+	v, err := d.agentView(view.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	v.memberTerminal = ""
+	d.mu.Unlock()
+	if _, err := d.ChatPrompt(ctx, view.Token, "hi"); !errors.Is(err, errNoMemberTerminal) {
+		t.Fatalf("prompt without a member terminal: %v", err)
+	}
+	if _, err := d.ChatAnswer(ctx, view.Token, "q1", "Yes"); !errors.Is(err, errNoMemberTerminal) {
+		t.Fatalf("answer without a member terminal: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(targets) != len(got) {
+		t.Fatalf("writes reached the relay without a member terminal: %v", targets[len(got):])
 	}
 }

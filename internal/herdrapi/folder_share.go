@@ -121,3 +121,18 @@ func DecodeAgentListFolder(raw json.RawMessage) *GuestFolderInfo {
 	}
 	return body.Folder
 }
+
+// GuestAuditEntryWithFolder is one `guest.audit` line with a folder share's
+// additive fields kept: folder_id, and agent_name, the member a folder guest
+// acted on (`herdr#870`, until the pinned herdr schema carries them).
+type GuestAuditEntryWithFolder struct {
+	GuestAuditEntry
+	FolderID  *string `json:"folder_id,omitempty"`
+	AgentName *string `json:"agent_name,omitempty"`
+}
+
+// ResponseResultGuestAuditWithFolders is `guest.audit` decoded with folder
+// entries' metadata preserved.
+type ResponseResultGuestAuditWithFolders struct {
+	Entries []GuestAuditEntryWithFolder `json:"entries"`
+}

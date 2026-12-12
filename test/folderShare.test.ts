@@ -270,9 +270,15 @@ test("a folder named with emoji joiners decodes and is kept; only control charac
  expect((await store.get(`${hostID}/${guestID}`))?.folderName).toBe(zwj);
 });
 
+// review-1101 P1-4: herdr exposes only local, non-archived members not mid-transfer
+// (is_folder_agent_eligible); a peer's same-named agent on a federation coordinator counts for nothing.
 test("the share dialog counts the folder's live agents, not its configured members", () => {
- const agents = [{ name: "agy" }, { name: "jarvis", archived: { archived_unix_ms: 1 } }, { name: "enyo" }] as Parameters<typeof folderLiveMembers>[1];
- expect(folderLiveMembers(["enyo", "jarvis", "gone"], agents)).toEqual(["enyo"]);
+ const agents = [
+  { name: "agy" }, { name: "jarvis", archived: { archived_unix_ms: 1 } }, { name: "enyo" },
+  { name: "nike", session_transfer: { phase: "awaiting_target", source: "claude", target: "codex" } },
+  { name: "atlas", machine_id: "peer-1" },
+ ] as Parameters<typeof folderLiveMembers>[1];
+ expect(folderLiveMembers(["enyo", "jarvis", "gone", "nike", "atlas"], agents)).toEqual(["enyo"]);
 });
 
 test("a folder guest's Gram goes to the member terminal it named, never a picked or same-named one", () => {
@@ -346,7 +352,7 @@ test("in the browser, a folder hello after an agent list never takes back the li
    if (req.method === "agent.list") {
     // Later lists stay unanswered, so only the hello can change the name after the first.
     if (++lists > 1) { await session.readLine(); return; }
-    answer({ type: "agent_list", agents: [{ pane_id: "pane_1", name: "enyo", agent: "claude", guest_running: true }], folder: { id: "fld_1", name: "Experiments" } });
+    answer({ type: "agent_list", agents: [{ pane_id: "pane_1", terminal_id: "term_1", name: "enyo", agent: "claude", guest_running: true }], folder: { id: "fld_1", name: "Experiments" } });
    } else if (req.method === "agent.prompt") {
     helloAfterList.resolve();
     answer({ type: "agent_prompted", delivery: "submitted" });
@@ -381,4 +387,76 @@ test("in the browser, a folder hello after an agent list never takes back the li
  } finally {
   off();
  }
+});
+
+// review-1101 P1-1: a folder guest's writes name the member terminal its view opened on, never the
+// pane address (another member can hold it by the time herdr reads it); a member listed without a
+// terminal id is never written at all.
+async function folderWriteTargets(row: Record<string, unknown>, write: (desk: ReturnType<typeof createGuestDesk>) => Promise<unknown>) {
+ const writes: { method: string; target: unknown }[] = [];
+ const relay = startRelay({
+  admit: () => undefined,
+  async serve(_conn, handshake) {
+   const session: HostSession = (await handshake()).reply({
+    ok: true, guest_id: "grant-folder", machine_label: "Studio",
+    folder: { id: "fld_1", name: "Research" }, features: { folder: true, gram: false, multi_request: false },
+   });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as { id: string; method: string; params?: { target?: unknown } };
+    const answer = (result: unknown) => session.write(JSON.stringify({ id: req.id, result }) + "\n");
+    if (req.method === "agent.list") answer({ type: "agent_list", agents: [{ pane_id: "pane_1", name: "enyo", agent: "claude", guest_running: true, ...row }], folder: { id: "fld_1", name: "Research" } });
+    else {
+     writes.push({ method: req.method, target: req.params?.target });
+     if (req.method === "agent.prompt") answer({ type: "agent_prompted", delivery: "submitted" });
+     else if (req.method === "agent.answer") answer({ type: "agent_answer", status: "answered" });
+     else if (req.method === "agent.dismiss_ask") answer({ type: "agent_ask_dismissed", dismissed: true });
+     else answer({ type: "ok" });
+    }
+   }
+  },
+ });
+ relays.push(relay);
+ const grants = new MemoryGrantStore();
+ await grants.put({
+  guestID: "grant-folder", guestName: "nike", machineLabel: "Studio", ownerName: "Jerry", agentName: "Research", agentTarget: "",
+  folderID: "fld_1", folderName: "Research", endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic },
+  acceptedAt: new Date(1000), accountBound: false,
+ });
+ const identities = new MemoryIdentityStore();
+ await identities.add(await generateIdentity());
+ const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const id = `${relay.hostID}/grant-folder`;
+ const listed = Promise.withResolvers<void>();
+ const off = events.boardChanged.on(b => { if (b?.machineID === `guest:${id}`) listed.resolve(); });
+ try {
+  await desk.connectGuest(id);
+  await listed.promise;
+  await desk.openAgentView({ machineID: `guest:${id}`, session: "", paneID: "pane_1" }, "view-folder");
+  const outcome = await write(desk).then(() => "ok", (e: Error) => e.message);
+  return { outcome, writes: writes.filter(w => w.method !== "agent.get" && w.method !== "agent.transcript") };
+ } finally {
+  off();
+ }
+}
+
+test("in the browser, a folder guest's prompt and answers name the member's terminal id, not its pane", async () => {
+ const { outcome, writes } = await folderWriteTargets({ terminal_id: "term-stable-a" }, async desk => {
+  await desk.chatPrompt("view-folder", "hi");
+  await desk.chatAnswer("view-folder", "ask-1", "yes");
+  await desk.chatDismissAsk("view-folder", "ask-2");
+ });
+ expect(outcome).toBe("ok");
+ expect(writes).toEqual([
+  { method: "agent.prompt", target: "term-stable-a" },
+  { method: "agent.answer", target: "term-stable-a" },
+  { method: "agent.dismiss_ask", target: "term-stable-a" },
+ ]);
+});
+
+test("in the browser, a folder member listed without a terminal id is never written by its pane", async () => {
+ const { outcome, writes } = await folderWriteTargets({}, desk => desk.chatPrompt("view-folder", "hi"));
+ expect(outcome).toBe("this shared agent has no terminal id to write to; reopen it from the folder");
+ expect(writes).toEqual([]);
 });
