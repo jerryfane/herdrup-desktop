@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -370,5 +373,192 @@ func TestGuestDisconnectDrainsRunGuestBeforeCleanup(t *testing.T) {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatalf("RemoveAll after Disconnect: %v", err)
+	}
+}
+
+// A folder guest's writes name the member's terminal id, never its pane
+// address (review-1101 P1-1): herdr resolves a folder grant's target by
+// terminal id under the live folder scope, and the pane can hold another
+// member by the time it reads the request. A member opened without a terminal
+// id is not written at all.
+func TestFolderGuestWritesNameTheMemberTerminal(t *testing.T) {
+	owner := &guestOwnerHost{status: "blocked", seq: 4}
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.Handle = owner.handle
+	var mu sync.Mutex
+	var targets []string
+	relay.OnParams = func(method string, raw json.RawMessage) {
+		var p struct {
+			Target string `json:"target"`
+			PaneID string `json:"pane_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		switch method {
+		case "agent.prompt", "agent.answer", "agent.dismiss_ask":
+			mu.Lock()
+			targets = append(targets, method+" "+p.Target)
+			mu.Unlock()
+		case "pane.send_keys":
+			mu.Lock()
+			targets = append(targets, method+" "+p.PaneID)
+			mu.Unlock()
+		}
+	}
+	d, _ := openGuestAgent(t, relay, guest.SystemClock)
+	ctx := context.Background()
+	// The share is a folder's: the view opened now is onto its member t2.
+	d.mu.Lock()
+	folder := *d.link.access
+	folder.FolderID, folder.FolderName = "f1", "Studio"
+	d.link.access = &folder
+	d.mu.Unlock()
+	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + folder.ID(), PaneID: "w1:p2"}, "folder-view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChatAnswer(ctx, view.Token, "q1", "Yes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChatDismissAsk(ctx, view.Token, "q1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GuestMenuKey(ctx, view.Token, "Down"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = d.ChatPrompt(ctx, view.Token, "hi")
+	mu.Lock()
+	got := slices.Clone(targets)
+	mu.Unlock()
+	if want := []string{"agent.answer t2", "agent.dismiss_ask t2", "pane.send_keys t2", "agent.prompt t2"}; !slices.Equal(got, want) {
+		t.Fatalf("folder guest writes named %v, want %v", got, want)
+	}
+
+	// A member listed without a terminal id: nothing is sent by its pane.
+	v, err := d.agentView(view.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	v.memberTerminal = ""
+	d.mu.Unlock()
+	if _, err := d.ChatPrompt(ctx, view.Token, "hi"); !errors.Is(err, errNoMemberTerminal) {
+		t.Fatalf("prompt without a member terminal: %v", err)
+	}
+	if _, err := d.ChatAnswer(ctx, view.Token, "q1", "Yes"); !errors.Is(err, errNoMemberTerminal) {
+		t.Fatalf("answer without a member terminal: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(targets) != len(got) {
+		t.Fatalf("writes reached the relay without a member terminal: %v", targets[len(got):])
+	}
+}
+
+// A folder guest's view reads its member by terminal id as it writes it
+// (review-1101 r2 P1-1): after alpha (t2) leaves w1:p2 and beta takes it, a
+// transcript, screen read, topics list, terminal stream, history or resize
+// sent by the pane address would show beta's data under alpha's heading. Every
+// call the view makes names t2; with no terminal id the view refuses them all
+// and the relay hears none.
+func TestFolderGuestViewReadsAndWritesOnlyByTerminal(t *testing.T) {
+	owner := &guestOwnerHost{status: "blocked", seq: 4}
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.Handle = owner.handle
+	relay.Streams = map[string]fakeherdr.StreamFunc{"pane.stream": fakeherdr.NewInteraction().Stream}
+	var mu sync.Mutex
+	var named []string
+	relay.OnParams = func(method string, raw json.RawMessage) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		for _, k := range []string{"target", "pane_id"} {
+			if s, ok := p[k].(string); ok {
+				mu.Lock()
+				named = append(named, method+" "+s)
+				mu.Unlock()
+			}
+		}
+	}
+	d, _ := openGuestAgent(t, relay, guest.SystemClock)
+	ctx := context.Background()
+	d.mu.Lock()
+	folder := *d.link.access
+	folder.FolderID, folder.FolderName = "f1", "Studio"
+	d.link.access = &folder
+	d.mu.Unlock()
+	view, err := d.OpenAgentView(AgentTarget{MachineID: "guest:" + folder.ID(), PaneID: "w1:p2"}, "folder-view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.agentView(view.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	every := func() []error {
+		var errs []error
+		_, err := d.ChatTranscript(ctx, view.Token, "", "", "", "")
+		errs = append(errs, err)
+		_, err = d.ReadAgentText(ctx, view.Token, false)
+		errs = append(errs, err)
+		_, err = d.TerminalHistory(ctx, view.Token, "")
+		errs = append(errs, err)
+		errs = append(errs, d.StartTerminal(view.Token, "s1"))
+		errs = append(errs, d.TerminalSize(ctx, view.Token, "s1", 80, 24))
+		d.StopTerminal(view.Token, "s1")
+		_, err = d.ChatAnswer(ctx, view.Token, "q1", "Yes")
+		errs = append(errs, err)
+		_, err = d.ChatPrompt(ctx, view.Token, "hi")
+		errs = append(errs, err)
+		d.topicsReadOnce(v)
+		return errs
+	}
+	every()
+	mu.Lock()
+	got := slices.Clone(named)
+	mu.Unlock()
+	methods := map[string]bool{}
+	for _, call := range got {
+		method, target, _ := strings.Cut(call, " ")
+		methods[method] = true
+		if target != "t2" {
+			t.Errorf("folder view call %q names %q, want the member terminal t2", method, target)
+		}
+	}
+	// pane.history stays unsent: the gate's pong does not offer it, and the
+	// refusal below shows it is gated by the terminal too.
+	for _, m := range []string{"agent.transcript", "agent.read", "pane.stream", "pane.set_pty_size", "agent.answer", "agent.prompt", "agent.topics.list"} {
+		if !methods[m] {
+			t.Errorf("folder view never called %s (heard %v)", m, got)
+		}
+	}
+
+	d.mu.Lock()
+	v.memberTerminal = ""
+	d.mu.Unlock()
+	for i, err := range every() {
+		// Call 4, the resize, finds no terminal surface open: its stream
+		// was refused first.
+		if i == 4 && err != nil {
+			continue
+		}
+		if !errors.Is(err, errNoMemberTerminal) {
+			t.Errorf("call %d without a member terminal: %v, want errNoMemberTerminal", i, err)
+		}
+	}
+	v.topics.mu.Lock()
+	problem := v.topics.last.Problem
+	v.topics.mu.Unlock()
+	if problem != errNoMemberTerminal.Error() {
+		t.Errorf("topics without a member terminal shows %q", problem)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(named) != len(got) {
+		t.Fatalf("calls reached the relay without a member terminal: %v", named[len(got):])
 	}
 }

@@ -258,7 +258,11 @@ type gramDesk struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	// epoch counts resets, so a download finishing late is not kept.
-	epoch   int
+	epoch int
+	// scope counts a folder share's member-set changes (gramRetireScope): a
+	// list asked under an earlier scope was authorized for other terminals,
+	// so its answer is dropped.
+	scope   int
 	machine string // the connection's machine, for local senders
 	// roster is the connection's agent list (desk.go session, gramRoster),
 	// for the agents a message can go to beyond the ones that wrote.
@@ -648,7 +652,7 @@ func (d *Desk) snapshotLocked(g *gramDesk) GramSnapshot {
 		LoadingOlder: g.loadingOlder, OlderError: g.olderError, Refreshing: g.refreshing,
 		MarkingAllRead: g.markingAll, Saved: saved.List(), LocalMachine: g.machine, Visible: g.visible,
 		GramReplySupported: g.link != nil && g.link.guest == nil && g.replySupported,
-		Messages: []GramMessage{}, Agents: []GramAgent{}, Attachments: []GramAttachment{},
+		Messages:           []GramMessage{}, Agents: []GramAgent{}, Attachments: []GramAttachment{},
 	}
 	if s.Phase == "" {
 		s.Phase = "idle"
@@ -759,6 +763,8 @@ func (d *Desk) gramSetVisibleOn(g *gramDesk, visible bool) {
 // Gram (the hub then asks again: guestGramHub.run).
 func (d *Desk) watchGram(ctx context.Context, l *link) {
 	g := d.gramFor(l)
+	// A hub link's discovery (guestGramHub.discoverGram) has just read them.
+	membersAt := time.Now()
 	for {
 		if l.gram != nil && !l.guest.Features().Gram {
 			return
@@ -772,6 +778,14 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 		pollVisible, pollBadge := cmp.Or(g.pollVisible, gramPollVisible), cmp.Or(g.pollBadge, gramPollBadge)
 		g.pendingWakeAt = time.Time{}
 		g.mu.Unlock()
+		// A shared folder in the combined guest Gram has no roster poll of
+		// its own: its members are read here, at most every
+		// guestFolderMembersEvery, before its Gram, so one that left takes
+		// its rows and its place as recipient even when the Gram read fails.
+		if l.gram != nil && time.Since(membersAt) >= guestFolderMembersEvery {
+			membersAt = time.Now()
+			d.guestGram.Load().refreshFolderMembers(ctx, l)
+		}
 		var wait time.Duration
 		if visible {
 			d.gramLoad(ctx, l)
@@ -858,15 +872,18 @@ func (d *Desk) gramBadgeUntilWake(ctx context.Context, l *link, wake <-chan stru
 // gramBadge reads the unread count while Gram does not show: an
 // unconditional unread_only list, counted by the daemon's unread_count.
 func (d *Desk) gramBadge(ctx context.Context, l *link) {
+	g := d.gramFor(l)
+	g.mu.Lock()
+	scope := g.scope
+	g.mu.Unlock()
 	answer, err := d.gramAnswer(ctx, l, herdrapi.GramListParams{UnreadOnly: true})
 	if err != nil {
 		return
 	}
 	n, ok := answer.BadgeCount()
-	g := d.gramFor(l)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !ok || g.link != l {
+	if !ok || g.link != l || g.scope != scope {
 		return
 	}
 	d.gramNotificationsLocked(g, answer.Messages)
@@ -875,6 +892,34 @@ func (d *Desk) gramBadge(ctx context.Context, l *link) {
 	}
 	g.badge = n
 	d.publishGramLocked(g)
+}
+
+// gramRetireScope ends what l's Gram read under a folder share's previous
+// members (guestGramHub.setFolderMembers): its rows go at once, so a reload
+// that then fails never shows them again; an answer to a list asked before
+// is dropped (g.scope, and the inbox generation for older pages); and the
+// watch reads it again now. It reports whether it retired (and published)
+// anything: false when l's Gram belongs to no link of l's.
+func (d *Desk) gramRetireScope(l *link) bool {
+	g := d.gramFor(l)
+	g.mu.Lock()
+	if g.link != l {
+		g.mu.Unlock()
+		return false
+	}
+	g.scope++
+	g.inbox.Retire()
+	g.pending, g.pendingExtras, g.deleted = nil, map[string]herdrapi.GramMessageExtras{}, map[string]bool{}
+	g.badge, g.olderError, g.refreshNote = 0, "", ""
+	g.phase, g.unavailable = "loading", ""
+	d.publishGramLocked(g)
+	wake := g.wake
+	g.mu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 type gramOutcome int
@@ -908,7 +953,7 @@ func (d *Desk) gramLoadLocked(ctx context.Context, l *link) (outcome gramOutcome
 	if !g.inbox.HasLoaded() && len(g.visibleLocked()) == 0 {
 		g.phase = "loading"
 	}
-	asked := g.inbox.ReadStamp()
+	asked, scope := g.inbox.ReadStamp(), g.scope
 	params := herdrapi.GramListParams{Limit: new(uint64(min(max(gramPageSize, len(g.inbox.Messages())), gramMaxRefreshLimit)))}
 	if digest := g.inbox.ConditionalDigest(); digest != "" {
 		params.IfUnchangedDigest = new(digest)
@@ -940,6 +985,17 @@ func (d *Desk) gramLoadLocked(ctx context.Context, l *link) (outcome gramOutcome
 	}
 	g.loading = false
 	queued, g.refreshQueued = g.refreshQueued, false
+	if g.scope != scope {
+		// Asked under a folder share's previous members: dropped, and the
+		// watch reads it again now (a wake while this was out found it
+		// loading).
+		select {
+		case g.wake <- struct{}{}:
+		default:
+		}
+		d.publishGramLocked(g)
+		return gramFailed
+	}
 	if err != nil {
 		g.failures++
 		g.headSeq++

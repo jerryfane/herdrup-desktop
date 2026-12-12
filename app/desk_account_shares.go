@@ -821,7 +821,7 @@ func noteShareRefusals(prev map[string]string, writes []shareOp, acked []account
 
 // shareBodyOf is a bound grant's shares item.
 func shareBodyOf(a guest.Access) (account.ShareBody, error) {
-	b, ok := account.NewShareBody(a.Endpoint.Relay, a.Endpoint.AccountHost(), a.Endpoint.HostPublicKey, a.GuestID, a.AgentName, a.OwnerName, a.MachineLabel)
+	b, ok := account.NewShareBody(a.Endpoint.Relay, a.Endpoint.AccountHost(), a.Endpoint.HostPublicKey, a.GuestID, a.DisplayTitle(), a.OwnerName, a.MachineLabel)
 	if !ok {
 		return account.ShareBody{}, errors.New("this share's address can't be kept on a HerdrUp account")
 	}

@@ -9,6 +9,7 @@ import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
 import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "./backgroundWork";
 import { needsPhotoRetry } from "./avatars";
+import { openGuestFolderShare } from "./guestShare";
 import { reconcileChildren } from "./motion";
 import { isRenderedSymbol } from "./symbol";
 
@@ -258,10 +259,13 @@ export function askFolderName(n: FolderNaming, d: Pick<FolderDeps, "el">): Promi
   return promise;
 }
 
-/** Answers Go's requests for a folder name. */
+/** Answers Go's requests for a folder name or folder share dialog. */
 export function initFolders(d: Pick<FolderDeps, "el">) {
   events.folderNamingRequested.on(async (n) => {
     const text = await askFolderName(n, d);
     if (text !== null) await Desk.nameFolder(n, text);
+  });
+  events.folderShareRequested.on((folder) => {
+    openGuestFolderShare(folder);
   });
 }

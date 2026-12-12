@@ -311,6 +311,118 @@ func TestPaneAttachmentRetryKeepsReferencesWithoutReposting(t *testing.T) {
 	}
 }
 
+// A send with files goes to the agent its pane showed when it started: when
+// the pane shows another before the files or the text are sent, nothing more
+// goes to the new agent, and the draft and files stay. A retry posts every
+// file again to the agent it now goes to, so its text never names files that
+// agent never got.
+func TestPaneAttachmentRecipientIsFixedWhenTheSendStarts(t *testing.T) {
+	g := fakeherdr.NewGram("pane-files")
+	var mu sync.Mutex
+	var prompts []string
+	var switchOnPost func()
+	g.Fail = func(method string, _ json.RawMessage) *fakeherdr.APIError {
+		if method != "gram.post" {
+			return nil
+		}
+		mu.Lock()
+		f := switchOnPost
+		switchOnPost = nil
+		mu.Unlock()
+		if f != nil {
+			f()
+		}
+		return nil
+	}
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Duplex = g.Duplex
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if result, err, ok := g.Handle(method, raw); ok {
+				return result, err
+			}
+			if method == "agent.list" {
+				return map[string]any{"type": "agent_list", "agents": []any{map[string]any{"pane_id": "w1:p1", "name": "writer", "agent_status": "idle"}}}, nil
+			}
+			if method == "agent.prompt" {
+				var p struct {
+					Text   string `json:"text"`
+					Target string `json:"target"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, &fakeherdr.APIError{Code: "invalid_params", Message: err.Error()}
+				}
+				mu.Lock()
+				prompts = append(prompts, p.Text)
+				mu.Unlock()
+				return map[string]any{"type": "agent_prompted", "agent": map[string]any{"pane_id": p.Target}, "delivery": "submitted"}, nil
+			}
+			return inner(method, raw)
+		}
+	})
+	paths := []string{filepath.Join(t.TempDir(), "notes.txt"), filepath.Join(t.TempDir(), "photo.png")}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte("attachment bytes"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.openDialog = func(context.Context) ([]string, error) { return paths, nil }
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PanePickFiles(context.Background(), "view"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.agentView("view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pane shows another agent while the first file posts.
+	mu.Lock()
+	switchOnPost = func() {
+		d.mu.Lock()
+		v.recipient = "reader"
+		d.mu.Unlock()
+	}
+	mu.Unlock()
+	if _, err := d.ChatPrompt(context.Background(), "view", "inspect both"); err == nil {
+		t.Fatal("the send went on after its pane showed another agent")
+	}
+	if messages := g.Messages(); len(messages) != 1 || messages[0].To == nil || *messages[0].To != "writer" {
+		t.Fatalf("after the switch a file went on: %+v", messages)
+	}
+	if chips := v.composer.Snapshot().Chips; len(chips) != 2 {
+		t.Fatalf("the files were not kept: %+v", chips)
+	}
+	mu.Lock()
+	sent := len(prompts)
+	mu.Unlock()
+	if sent != 0 {
+		t.Fatal("the text went to the new agent")
+	}
+	if _, err := d.ChatPrompt(context.Background(), "view", "inspect both"); err != nil {
+		t.Fatal(err)
+	}
+	messages := g.Messages()
+	var toReader []string
+	for _, m := range messages {
+		if m.To != nil && *m.To == "reader" {
+			toReader = append(toReader, m.ID)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(toReader) != 2 || len(prompts) != 1 {
+		t.Fatalf("the retry: files to reader %v, prompts %q", toReader, prompts)
+	}
+	for _, m := range messages {
+		if refers := strings.Contains(prompts[0], "herdr gram get-file "+m.ID+" "); refers != (*m.To == "reader") {
+			t.Fatalf("the retry's text and file %s (to %s): refers %v\n%s", m.ID, *m.To, refers, prompts[0])
+		}
+	}
+}
+
 func TestTerminalHistorySeparatesExpiredCursorFromTransportFailure(t *testing.T) {
 	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
 		original := s.Handle

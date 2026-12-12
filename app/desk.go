@@ -432,6 +432,11 @@ type link struct {
 	grantID string
 	// agentsRev is the guest HelloOrder AgentRev that produced agents.
 	agentsRev uint64
+	// folderListed: an agent list has given this folder share's folder
+	// metadata (guestFolderUpdated). From then on only lists change it; a
+	// hello's, which can be older than the list (another session's), is
+	// only the seed before the first list. Guarded by Desk.mu.
+	folderListed bool
 	// guestPoll wakes a guest's status poll (runGuest) after a send, an
 	// answer or a menu key; nil for the owner.
 	guestPoll chan struct{}

@@ -141,3 +141,66 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 	raw, err := json.Marshal(created)
 	return string(raw), err
 }
+
+// errFolderMachineChanged refuses a folder invite whose dialog was opened on
+// another machine or herdr session than the one the board shows now.
+var errFolderMachineChanged = errors.New("this folder is on a machine or session that is no longer shown; open Share folder again from there")
+
+// CreateGuestFolderInvite creates a dynamic folder-share invitation for
+// folderID on machine, the one its dialog opened on (FolderShare.Machine), and
+// only while that machine is the one connected: a folder id is one machine's,
+// so a dialog that outlived its connection makes no invite elsewhere. A lost
+// response is not retried: the daemon may already have created the invite.
+func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, name, ownerName string, shareGram bool) (string, error) {
+	// The folder id is herdr's exact key: it is checked, never rewritten.
+	if strings.TrimSpace(folderID) == "" {
+		return "", errors.New("choose a folder to share")
+	}
+	d.mu.Lock()
+	l := d.link
+	if l == nil || l.guest != nil || l.client == nil {
+		d.mu.Unlock()
+		return "", errors.New("connect to a machine first to share a folder")
+	}
+	if machine == "" || folderBoardLocked(l) != machine {
+		d.mu.Unlock()
+		return "", errFolderMachineChanged
+	}
+	// The session the board shows (l.session), as single-agent invites use:
+	// l.client stays on the session it was dialed with.
+	client, err := l.engineLocked()
+	linkCtx := l.lifetime()
+	d.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	// A replacement link to the same board has its client before its watch:
+	// until the watch runs, the board is not ready to ask.
+	if linkCtx == nil {
+		return "", errors.New("still connecting to this machine; try again in a moment")
+	}
+
+	reqCtx, cancel := viewRequest(ctx, linkCtx)
+	defer cancel()
+
+	shown, err := d.publishLabel(reqCtx, l, publishCause{})
+	if err != nil {
+		return "", err
+	}
+	params := herdrapi.GuestInviteCreateFolderParams{
+		FolderID:     folderID,
+		MachineLabel: shown.label,
+		Name:         strings.TrimSpace(name),
+		OwnerName:    strings.TrimSpace(ownerName),
+		ShareGram:    shareGram,
+	}
+	if shown.rev > 0 {
+		params.MachineLabelRev = &shown.rev
+	}
+	created, err := client.GuestInviteCreateFolder(reqCtx, params)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(created)
+	return string(raw), err
+}

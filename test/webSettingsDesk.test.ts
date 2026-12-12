@@ -26,7 +26,7 @@ import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
 import type { AgentInfo } from "../src/web/board";
 import { ACCOUNTS_POLL_MS, accountCommand, accountLabels, accountMenuEntries, createSettingsAccountsDesk, loginRejected, loginURL, LOGOUT_TIMEOUT_MS, logoutStatus, startAccountLabels, type AccountInfo } from "../src/web/settingsAccountsDesk";
 import { CLOSING_WAIT_MS, ownerSplit } from "../src/web/ownerLink";
-import { guestsDesk } from "../src/web/guestsDesk";
+import { FOLDER_MACHINE_CHANGED, guestsDesk } from "../src/web/guestsDesk";
 import { decodeGuestList } from "../src/guestList";
 import { createServerUpdateDesk } from "../src/web/serverUpdateDesk";
 import { updateOffer, type UpdateAttempt, type UpdateState } from "../src/serverUpdatePolicy";
@@ -355,7 +355,7 @@ test("a device removal's check lists the shares alone: no activity log, and a li
  failing = true;
  await expect(guestsDesk.settingsGuestList("tok", "")).rejects.toThrow("guest_store_unavailable");
  await expect(guestsDesk.settingsGuestList("tok", "box2")).rejects.toThrow("other machines");
- expect(host.calls.filter((c) => c.method.startsWith("guest.")).map((c) => [c.method, c.params])).toEqual([["guest.list", {}], ["guest.list", {}]]);
+ expect(host.calls.filter((c) => c.method.startsWith("guest.")).map((c) => [c.method, c.params])).toEqual([["guest.list", { include_folders: true }], ["guest.list", { include_folders: true }]]);
 });
 
 test("a device removal's check forwards guest.list's reply as herdr sent it, as Go's does: the confirmation's one decoder takes it or refuses it", async () => {
@@ -419,6 +419,23 @@ test("an invite is for the open agent view's pane, on the link's machine", async
  expect(JSON.parse(await guestsDesk.createGuestInvite("view-1", " ana ", " Jerry ", true))).toEqual({ invite: { invite_id: "i1" }, url: "https://herdrup.app/web/#x" });
  expect(host.of("guest.invite.create")[0]!.params).toEqual({ target: "p7", machine_label: "dev2306", name: "ana", owner_name: "Jerry", share_gram: true });
  await expect(guestsDesk.createGuestInvite("view-2", "ana", "Jerry", false)).rejects.toThrow("agent view changed");
+});
+
+// review-1101-r2 P2: a folder id is one machine's. The Share folder dialog opened on host-1 makes
+// its invite there or nowhere: once another machine's link is the open one, its submit is refused
+// and nothing reaches that machine's herdr.
+test("a folder invite is made only on the machine its dialog opened on", async () => {
+ const created = { type: "guest_invite_created", invite: { invite_id: "i1" }, url: "https://herdrup.app/web/#x" };
+ const answer = (method: string) => {
+  if (method === "ping") return { ...pong, capabilities: { ...pong.capabilities, guest_folder_share: true } };
+  if (method === "guest.invite.create") return created;
+ };
+ const first = ownerLink(answer, { hostID: "host-1" });
+ const second = await switchFrom(first, () => ownerLink(answer, { hostID: "host-2" }));
+ await expect(guestsDesk.createGuestFolderInvite("fld_1", "host-1", "ana", "Jerry", false)).rejects.toThrow(FOLDER_MACHINE_CHANGED);
+ expect([...first.of("guest.invite.create"), ...second.of("guest.invite.create")]).toEqual([]);
+ await guestsDesk.createGuestFolderInvite("fld_1", "host-2", "ana", "Jerry", false);
+ expect(second.of("guest.invite.create").map((c) => c.params.folder_id)).toEqual(["fld_1"]);
 });
 
 // ---- herdr update ----

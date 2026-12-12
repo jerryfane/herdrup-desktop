@@ -10,7 +10,15 @@ import { openMenu } from "./menu";
 import { motionMode, motionSeconds, SPEC } from "./motion";
 
 type Machine = { alias: string; label: string };
-type Grant = { terminal_id?: string; agent_name?: string };
+type Grant = {
+  terminal_id?: string;
+  agent_name?: string | null;
+  agent_kind?: string | null;
+  folder_id?: string | null;
+  folder_name?: string | null;
+  folder_members?: string[] | null;
+  folder_deleted?: boolean | null;
+};
 /** guest.list's devices[] (herdr GuestDeviceInfo): a device the person added to an account-bound
  *  share after the one that accepted it, removed ones included. */
 type Device = { fingerprint: string; device?: string; added_ms?: number; last_seen_ms?: number | null; removed?: boolean };
@@ -21,7 +29,7 @@ export type Guest = {
   fingerprint?: string; device?: string; account_bound?: boolean; person?: string; devices?: Device[];
 };
 type Invite = { invite_id: string; name: string; grant?: Grant; share_gram?: boolean; created_ms?: number; expires_ms?: number; used_by?: string };
-type Entry = { event: string; guest_id?: string; name?: string; pane?: string; ts_ms: number; fingerprint?: string; text?: string; method?: string; file?: { name?: string; size?: number } };
+type Entry = { event: string; guest_id?: string; name?: string; pane?: string; folder_id?: string; agent_name?: string; ts_ms: number; fingerprint?: string; text?: string; method?: string; file?: { name?: string; size?: number } };
 type Listing = { guests?: Guest[]; invites?: Invite[]; link?: { state: string; last_error?: string } };
 type Result = { machine: Machine; listing?: Listing; entries?: Entry[]; error?: string; auditError?: string; missingFeature?: boolean };
 
@@ -123,7 +131,23 @@ function presence(ms: number | null, suffix = "", text?: string) {
   line.append(dot, document.createTextNode(text ?? (last?.text ?? "not connected yet") + suffix)); return line;
 }
 function initial(name: string) { const node = el("span", "settings-account-identity", Array.from(name)[0]?.toUpperCase() || "?"); node.setAttribute("aria-hidden", "true"); return node; }
-const agentName = (guest: Guest) => guest.grant?.agent_name || "An agent";
+const isFolderGrant = (grant?: Grant) => Boolean(grant?.folder_id);
+/** A grant's own name: the folder's (its id while herdr gave none) or the agent's. */
+const grantTitle = (grant?: Grant) => grant?.folder_id ? grant.folder_name || grant.folder_id : grant?.agent_name || "An agent";
+/** A grant inside a sentence or list (GuestPeopleText.grantLabel): "folder ops" or the agent's name. */
+const grantLabel = (grant?: Grant) => isFolderGrant(grant) ? `folder ${grantTitle(grant)}` : grantTitle(grant);
+/** What a folder grant holds now (GuestPersonPage.swift): deleted, empty, the first three members,
+ *  or just "Folder" when herdr didn't say (absent folder_members is unknown, never empty). */
+export const grantFolderDetail = (grant?: Grant): string | null => {
+  if (!isFolderGrant(grant)) return null;
+  if (grant!.folder_deleted) return "Folder deleted";
+  const members = grant!.folder_members;
+  if (!Array.isArray(members)) return "Folder";
+  if (members.length === 0) return "Empty folder";
+  const preview = members.slice(0, 3).join(", ") + (members.length > 3 ? ` +${members.length - 3}` : "");
+  return `${members.length} agent${members.length === 1 ? "" : "s"}: ${preview}`;
+};
+const agentName = (guest: Guest) => grantLabel(guest.grant);
 /** What a device removal holds busy: one person's device (another person on the same device is
  *  apart), with key's machine and scope. */
 const deviceID = (person: Person, device: PersonDevice) => "device:" + JSON.stringify([person.id, device.fingerprint]);
@@ -237,9 +261,14 @@ export class GuestSettings {
     const failures = this.results.filter(result => result.error && (!result.machine.alias || !result.missingFeature));
     const summary: string[] = [], count = people.length + ungrouped.length;
     if (count) {
-      const agents = new Set([...people.flatMap(({ machine, person }) => person.guests.map(guest => ({ machine, guest }))), ...ungrouped]
+      const allShares = [...people.flatMap(({ machine, person }) => person.guests.map(guest => ({ machine, guest }))), ...ungrouped];
+      const agents = new Set(allShares.filter(({ guest }) => !isFolderGrant(guest.grant))
         .map(({ machine, guest }) => JSON.stringify([machine.alias, guest.grant?.terminal_id ?? guest.grant?.agent_name ?? ""])));
-      summary.push(`${count} ${count === 1 ? "person" : "people"}`, `${agents.size} agent${agents.size === 1 ? "" : "s"}`);
+      const folders = new Set(allShares.filter(({ guest }) => isFolderGrant(guest.grant))
+        .map(({ machine, guest }) => JSON.stringify([machine.alias, guest.grant?.folder_id ?? ""])));
+      summary.push(`${count} ${count === 1 ? "person" : "people"}`);
+      if (folders.size) summary.push(`${folders.size} folder${folders.size === 1 ? "" : "s"}`);
+      if (agents.size || !folders.size) summary.push(`${agents.size} agent${agents.size === 1 ? "" : "s"}`);
     }
     if (invites.length) summary.push(`${invites.length} invite${invites.length === 1 ? "" : "s"}`);
     // The page header keeps the full summary; the index row names people first, then
@@ -296,7 +325,8 @@ export class GuestSettings {
     if (!devices.length) devices.push(note("No device can open these shares now."));
     const remove = el("button", "button-secondary button-large settings-guest-remove", `Remove ${person.name}`); remove.type = "button";
     remove.disabled = this.revoking.has(this.key(machine, "person:" + person.id)); remove.onclick = () => this.confirmRemovePerson(machine, person);
-    this.content.replaceChildren(head, group("AGENTS", agents), group("DEVICES", devices));
+    const folders = person.guests.some(guest => isFolderGrant(guest.grant)), plain = person.guests.some(guest => !isFolderGrant(guest.grant));
+    this.content.replaceChildren(head, group(folders && plain ? "AGENTS & FOLDERS" : folders ? "FOLDERS" : "AGENTS", agents), group("DEVICES", devices));
     if (person.accountBound) this.content.append(note(`A device is added when ${person.name} signs in to HerdrUp there and opens a share.`));
     this.content.append(remove, note(person.accountBound ? `Removes every agent ${person.name} has on ${machine.label}, on all ${person.devices.length === 1 ? "their device" : `${person.devices.length} devices`}.` : `Removes every agent ${person.name} has on ${machine.label}.`));
     this.playSlide();
@@ -304,10 +334,19 @@ export class GuestSettings {
   private agentRow(machine: Machine, person: Person, guest: Guest) {
     const key = this.key(machine, guest.guest_id), sharing = this.pending.get(key)?.value ?? guest.share_gram ?? false;
     const row = el("div", "settings-guest-person"), top = el("div", "settings-guest-top"), lines = el("div", "settings-row-lines");
-    lines.append(el("div", "settings-row-label", agentName(guest)), el("div", "settings-row-subtitle", [`on ${machine.label}`, ...(guest.created_ms ? [`since ${day(guest.created_ms)}`] : []), ...(sharing ? ["Gram shared"] : [])].join(" · ")));
+    const folderNote = grantFolderDetail(guest.grant), title = grantTitle(guest.grant);
+    lines.append(
+      el("div", "settings-row-label", title),
+      el("div", "settings-row-subtitle", [...(folderNote ? [folderNote] : []), `on ${machine.label}`, ...(guest.created_ms ? [`since ${day(guest.created_ms)}`] : []), ...(sharing ? ["Gram shared"] : [])].join(" · ")),
+    );
     const remove = button("Remove", () => this.confirmRevoke(machine, guest, person)); remove.disabled = this.revoking.has(key); remove.setAttribute("aria-label", `Remove ${agentName(guest)} from ${person.name}`);
-    top.append(initial(agentName(guest)), lines, remove);
+    top.append(isFolderGrant(guest.grant) ? this.folderBadge() : initial(title), lines, remove);
     row.append(top, this.gramToggle(machine, guest, key, sharing)); return row;
+  }
+  /** A folder grant's badge: the folder symbol in the identity disc, in neutral ink. */
+  private folderBadge() {
+    const node = el("span", "settings-account-identity settings-guest-folder"); node.setAttribute("aria-hidden", "true");
+    node.append(this.glyph("folder", 20)); return node;
   }
   private deviceRow(machine: Machine, person: Person, device: PersonDevice) {
     const row = el("div", "settings-guest-top settings-guest-device"), lines = el("div", "settings-row-lines");
@@ -433,7 +472,9 @@ export class GuestSettings {
     row.append(top, this.gramToggle(machine, guest, key, sharing)); return row;
   }
   private gramToggle(machine: Machine, guest: Guest, key: string, sharing: boolean) {
-    const toggle = el("label", "settings-guest-toggle"), caption = el("span", "settings-row-lines"); caption.append(el("span", "settings-row-label", "Share Gram"), el("span", "settings-row-subtitle", `${guest.name} sees what ${guest.grant?.agent_name || "the agent"} sends you, and is notified`));
+    const toggle = el("label", "settings-guest-toggle"), caption = el("span", "settings-row-lines");
+    const gramTarget = isFolderGrant(guest.grant) ? `agents in ${grantTitle(guest.grant)}` : guest.grant?.agent_name || "the agent";
+    caption.append(el("span", "settings-row-label", "Share Gram"), el("span", "settings-row-subtitle", `${guest.name} sees what ${gramTarget} sends you, and is notified`));
     const checkbox = el("input", "settings-switch"); checkbox.type = "checkbox"; checkbox.setAttribute("role", "switch"); checkbox.checked = sharing; checkbox.setAttribute("aria-label", `Share Gram with ${guest.name}`); checkbox.disabled = this.revoking.has(key);
     checkbox.onchange = () => { this.pending.set(key, { value: checkbox.checked }); if (!this.running.has(key)) void this.sendSharing(machine, guest, key); };
     toggle.append(caption, checkbox); return toggle;
@@ -457,7 +498,8 @@ export class GuestSettings {
   }
   private inviteRow(machine: Machine, invite: Invite) {
     const row = el("div", "settings-guest-top settings-guest-invite"), lines = el("div", "settings-row-lines");
-    let detail = `${invite.grant?.agent_name || "An agent"} on ${machine.label}${invite.share_gram ? " · Gram shared" : ""}`;
+    const folderNote = grantFolderDetail(invite.grant);
+    let detail = `${isFolderGrant(invite.grant) ? `Folder ${grantTitle(invite.grant)}` : grantTitle(invite.grant)} on ${machine.label}${folderNote ? ` · ${folderNote}` : ""}${invite.share_gram ? " · Gram shared" : ""}`;
     if (invite.expires_ms !== undefined) { const seconds = Math.max(0, Math.floor((invite.expires_ms - Date.now()) / 1000)); detail += seconds < 3600 ? ` · expires in ${Math.max(1, Math.floor(seconds / 60))} min` : ` · expires in ${Math.floor(seconds / 3600)} h`; }
     lines.append(el("div", "settings-row-label", invite.name), el("div", "settings-row-subtitle", detail));
     const cancel = button("Cancel", () => { void this.act(machine, invite.invite_id, token => Desk.revokeGuestAccess(token, machine.alias, invite.invite_id, true)); }); cancel.disabled = this.revoking.has(this.key(machine, invite.invite_id)); cancel.setAttribute("aria-label", `Cancel invite for ${invite.name}`);
@@ -467,7 +509,7 @@ export class GuestSettings {
   private confirmRevoke(machine: Machine, guest: Guest, person?: Person) {
     const agent = agentName(guest), run = () => { void this.act(machine, guest.guest_id, token => Desk.revokeGuestAccess(token, machine.alias, guest.guest_id, false)); };
     if (person) this.confirm(`Remove ${agent}?`, `${person.name} loses access to ${agent} on ${person.accountBound ? "every device" : "their device"} right away, and any open session closes.`, "Remove", [], run);
-    else this.confirm(`Revoke ${guest.name}?`, `${guest.name} loses access to ${guest.grant?.agent_name || "the agent"} right away, and any open session closes.`, "Revoke", [], run);
+    else this.confirm(`Revoke ${guest.name}?`, `${guest.name} loses access to ${agent} right away, and any open session closes.`, "Revoke", [], run);
   }
   /** One change on machine (id names what it changes, so its controls wait), then the lists again.
    *  work gets the Settings scope it began in, and sends only on it. */
@@ -478,7 +520,7 @@ export class GuestSettings {
     finally { this.revoking.delete(key); if (token === this.token) await this.refresh(); }
   }
   private logRow(entry: Entry, guest?: Guest) {
-    const row = el("div", "settings-guest-log"), header = el("div", "settings-guest-log-header"), who = entry.name || "A guest", agent = guest?.grant?.agent_name || entry.pane || "the agent";
+    const row = el("div", "settings-guest-log"), header = el("div", "settings-guest-log-header"), who = entry.name || "A guest", agent = entry.agent_name || (guest ? grantLabel(guest.grant) : undefined) || entry.pane || "the agent";
     const headlines: Record<string, string> = { prompt: `${who} → ${agent}`, upload: `${who} → ${agent}`, accepted: `${who} joined`, connected: `${who} connected`, denied: `${who} was refused`, paused: `${who} paused`, revoked: `${who} revoked`,
       device_added: `${who} added a device`, device_removed: `${who}'s device was removed` };
     header.append(el("span", "", headlines[entry.event] || `${who} ${entry.event}`), el("time", "", clock(entry.ts_ms))); row.append(header);

@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -256,6 +259,8 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	if len(to) > 1 {
 		return errors.New("a Gram goes to one agent or to the shared queue")
 	}
+	// The agent the post goes to: a roster name for the owner; for a folder
+	// share's guest the terminal ID of the member it chose (folderGramRecipient).
 	var recipientName string
 	if len(to) == 1 && to[0] != "" {
 		recipientName = to[0]
@@ -274,6 +279,37 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 	}
 	if text == "" && len(staged) == 0 {
 		return nil
+	}
+	d.mu.Lock()
+	folderShare := l.guest != nil && l.access != nil && l.access.IsFolder()
+	var folderID, folderTitle string
+	if folderShare {
+		folderID, folderTitle = l.access.FolderID, l.access.DisplayTitle()
+	}
+	d.mu.Unlock()
+	if folderShare {
+		// The member chosen is checked by terminal ID against the folder
+		// as it is listed now, not as the composer last saw it: one that
+		// left, or whose terminal is gone, is an error that keeps the
+		// draft and its files for a new choice. A name is never matched:
+		// a rename keeps the destination, and another terminal taking the
+		// name never receives the post.
+		var roster folderRosterRequest
+		if l.gram != nil {
+			roster = d.guestGram.Load().beginFolderRoster(l.grantID)
+		}
+		list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
+		if err == nil {
+			members := folderGramMembers(folderID, list.Agents, folder)
+			roster.observe(members, folder)
+			var member FolderGramMember
+			member, err = folderGramRecipient(folderTitle, recipientName, members)
+			recipientName = member.Terminal
+		}
+		if err != nil {
+			d.gramNote(l, err.Error())
+			return err
+		}
 	}
 	g := d.gramFor(l)
 	g.mu.Lock()
@@ -294,10 +330,16 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			return "", err
 		}
 		var recipient *string
-		if l.guest != nil {
+		if folderShare {
+			// The terminal ID folderGramRecipient checked before the batch,
+			// for every Gram of it: herdr resolves it to that terminal or
+			// refuses, never to whoever has the name now.
+			recipient = &recipientName
+		} else if l.guest != nil {
 			d.mu.Lock()
-			// The guest gate posts to the shared agent whatever to says;
-			// a combined guest Gram's link has no agent list of its own.
+			// A single agent's guest gate posts to the shared agent
+			// whatever to says; a combined guest Gram's link has no agent
+			// list of its own.
 			agents := l.agents
 			if l.gram != nil {
 				name := l.access.AgentName
@@ -314,6 +356,8 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			if recipient == nil {
 				return "", errors.New("The shared agent is not available for Gram")
 			}
+		}
+		if l.guest != nil {
 			p := herdrapi.GramPostParams{Text: body, To: recipient}
 			if a != nil {
 				p.File = &herdrapi.GramFileUpload{UploadID: a.UploadID, Name: a.Name, Mime: a.Mime}
@@ -387,6 +431,59 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		d.gramNote(l, se.Note)
 	}
 	return err
+}
+
+// FolderGramMember is one agent a folder share's guest can write to.
+// Terminal, its terminal ID, is who it is; Name only labels it, so a rename
+// keeps the destination and a reused name never takes it over.
+type FolderGramMember struct {
+	Terminal string `json:"terminal"`
+	Name     string `json:"name"`
+}
+
+// folderGramMembers are the agents a folder share's guest can write to, from
+// one agent list: its named agents with a terminal, none when the reply is
+// not the shared folder's or the folder is deleted.
+func folderGramMembers(folderID string, agents []herdrapi.AgentInfo, folder *herdrapi.GuestFolderInfo) []FolderGramMember {
+	members := []FolderGramMember{}
+	if folder == nil || folder.ID != folderID || folder.Deleted {
+		return members
+	}
+	for _, a := range agents {
+		if a.TerminalID != "" && a.Name != nil && strings.TrimSpace(*a.Name) != "" {
+			members = append(members, FolderGramMember{Terminal: a.TerminalID, Name: *a.Name})
+		}
+	}
+	return members
+}
+
+// sameFolderScope reports whether two member lists hold the same terminals,
+// in any order and whatever their names: a folder Gram's authorization.
+func sameFolderScope(a, b []FolderGramMember) bool {
+	terminals := func(ms []FolderGramMember) map[string]bool {
+		set := make(map[string]bool, len(ms))
+		for _, m := range ms {
+			set[m.Terminal] = true
+		}
+		return set
+	}
+	return maps.Equal(terminals(a), terminals(b))
+}
+
+// folderGramRecipient is the member a folder share's guest writes to: the
+// one whose terminal ID it chose, while that terminal is among members
+// (herdr takes a terminal ID as `to`). No member is ever picked for the
+// guest, and none is found by name: none chosen, or a terminal no longer in
+// the folder, is an error.
+func folderGramRecipient(folder, terminal string, members []FolderGramMember) (FolderGramMember, error) {
+	if terminal == "" {
+		return FolderGramMember{}, fmt.Errorf("Choose the agent in %s the message goes to.", folder)
+	}
+	i := slices.IndexFunc(members, func(m FolderGramMember) bool { return m.Terminal == terminal })
+	if i < 0 {
+		return FolderGramMember{}, fmt.Errorf("The agent you chose is no longer in %s. Choose who the message goes to.", folder)
+	}
+	return members[i], nil
 }
 
 func deleteByID(ms []herdrapi.GramMessageInfo, id string) []herdrapi.GramMessageInfo {

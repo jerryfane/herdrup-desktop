@@ -24,6 +24,8 @@ type GuestInvitation struct {
 	MachineLabel string    `json:"machineLabel"`
 	OwnerName    string    `json:"ownerName"`
 	AgentName    string    `json:"agentName"`
+	FolderID     string    `json:"folderID,omitempty"`
+	FolderName   string    `json:"folderName,omitempty"`
 	GuestName    string    `json:"guestName"`
 	Expires      time.Time `json:"expires"`
 	Fingerprint  string    `json:"fingerprint"`
@@ -45,6 +47,10 @@ type GuestConnection struct {
 	// with "connected": the owner's agent is not running or not listed
 	// (App/GuestPaneView.swift:737-753).
 	Availability string `json:"availability,omitempty"`
+	// PausedPanes lists pane_ids inside a dynamic folder share that herdr
+	// currently marks guest_running=false (so the guest sidebar dims only
+	// those rows without pausing the whole folder).
+	PausedPanes []string `json:"pausedPanes,omitempty"`
 	// OwnerScope is a web owner link's admitted grant scope, "chat" or
 	// "terminal" (herdr owner_gate.rs): only "terminal" types into the
 	// terminal. The browser Desk sets it; a guest's share never has one.
@@ -100,7 +106,17 @@ func (d *Desk) InspectGuestInvitation(ctx context.Context, text string) (GuestIn
 	if err != nil {
 		return GuestInvitation{}, err
 	}
-	return GuestInvitation{MachineLabel: invite.MachineLabel, OwnerName: invite.OwnerName, AgentName: invite.AgentName, GuestName: invite.GuestName, Expires: invite.Expires, Fingerprint: identity.Fingerprint(), Account: invite.Account}, nil
+	return GuestInvitation{
+		MachineLabel: invite.MachineLabel,
+		OwnerName:    invite.OwnerName,
+		AgentName:    invite.DisplayTitle(),
+		FolderID:     invite.FolderID,
+		FolderName:   invite.FolderName,
+		GuestName:    invite.GuestName,
+		Expires:      invite.Expires,
+		Fingerprint:  identity.Fingerprint(),
+		Account:      invite.Account,
+	}, nil
 }
 
 // guestStatements gives a bound share's statements, from the signed-in
@@ -230,6 +246,7 @@ func (d *Desk) AcceptGuestInvitation(ctx context.Context, text, keep string) (gu
 	}
 	return access, nil
 }
+
 // guestOrder returns the shared HelloOrder for grant id so foreground and
 // GuestGramHub transports serialize and order hello observations for the same
 // grant.
@@ -300,6 +317,7 @@ func (d *Desk) ConnectGuest(id string) error {
 		return err
 	}
 	transport := guest.NewTransport(*access, identity, d.guestClock, d.guestStatements(), func(label string) { d.guestRelabeled(id, label) }, func(target, name string) { d.guestRebound(id, target, name) }, d.guestOrder(id, access.AgentTarget, access.AgentName))
+	transport.SetFolderHandler(func(info guest.FolderInfo) { d.guestFolderUpdated(id, info, false) })
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: access, guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	d.mu.Lock()
@@ -419,18 +437,23 @@ func (l *link) pollGuestStatus() {
 }
 
 type guestAgentMatch struct {
-	agent     herdrapi.AgentInfo
-	running   bool
-	matched   bool
-	overtaken bool
-	rev       uint64
+	agent        herdrapi.AgentInfo
+	running      bool
+	matched      bool
+	isFolder     bool
+	folder       *herdrapi.GuestFolderInfo
+	agents       []herdrapi.AgentInfo
+	runningSlice []bool
+	overtaken    bool
+	rev          uint64
 }
 
 // listGuestAgent fetches the shared guest's agent list while guarding against
 // concurrent rebinds (bounded overtaken-revision retries) and performing one
 // bounded fresh-admission confirmation when a non-empty list misses the cached
-// target (e.g. a live rebind on a reused multi_request session). Callers own
-// publication and menu interpretation.
+// target (e.g. a live rebind on a reused multi_request session). For dynamic
+// folder shares (`herdr#870`), returns all live folder members and folder
+// metadata directly. Callers own publication and menu interpretation.
 func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, error) {
 	const maxOvertakenRetries = 3
 	overtakenRetries := 0
@@ -443,14 +466,24 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 			callCtx = guest.WithFreshSession(callCtx)
 			forceFresh = false
 		}
-		result, running, err := l.guestClient.GuestAgentList(callCtx)
+		result, running, folder, err := l.guestClient.GuestAgentListWithFolder(callCtx)
 		if err != nil {
 			return guestAgentMatch{}, err
 		}
 		d.mu.Lock()
 		currentRev := l.guest.AgentRev()
 		target := l.access.AgentTarget
+		accessFolder := l.access.IsFolder()
 		d.mu.Unlock()
+		if folder != nil || accessFolder || l.guest.Features().Folder {
+			return guestAgentMatch{
+				isFolder:     true,
+				folder:       folder,
+				agents:       result.Agents,
+				runningSlice: running,
+				rev:          callRev,
+			}, nil
+		}
 		if callRev == 0 || callRev != currentRev {
 			if overtakenRetries < maxOvertakenRetries {
 				overtakenRetries++
@@ -472,6 +505,26 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 	}
 }
 
+// folderShareAgents is what a dynamic folder share's guest may see from one listing (`herdr#870`): the
+// listed members and the pane_ids herdr reports paused, or nothing at all when the folder is deleted
+// (by the reply or the saved share) or the reply carries no metadata for the shared folder. A folder
+// listing is never read as a single-agent one, so an odd reply fails closed to an empty folder, not
+// stale or extra rows.
+func folderShareAgents(res guestAgentMatch, folderID string, savedDeleted bool) (agents []herdrapi.AgentInfo, paused []string, deleted bool) {
+	if res.folder == nil || res.folder.ID != folderID {
+		return nil, nil, savedDeleted
+	}
+	if res.folder.Deleted {
+		return nil, nil, true
+	}
+	for i, a := range res.agents {
+		if i < len(res.runningSlice) && !res.runningSlice[i] {
+			paused = append(paused, a.PaneID)
+		}
+	}
+	return res.agents, paused, false
+}
+
 func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	defer l.guest.Close()
 	stop := context.AfterFunc(ctx, func() { _ = l.guest.Close() })
@@ -487,6 +540,9 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	recheckRetries := 0
 	for ctx.Err() == nil {
 		wait := guestStatusPoll
+		// Numbered before it is sent: a folder's members apply in the
+		// order asked (folderRosterRequest).
+		roster := d.guestGram.Load().beginFolderRoster(l.grantID)
 		res, err := d.listGuestAgent(ctx, l)
 		if ctx.Err() != nil {
 			return
@@ -509,6 +565,45 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			}
 		} else if res.overtaken {
 			recheckRetries = 0
+		} else if res.isFolder {
+			recheckRetries = 0
+			if res.folder != nil {
+				d.guestFolderUpdated(l.grantID, guest.FolderInfo{ID: res.folder.ID, Name: res.folder.Name, Deleted: res.folder.Deleted}, true)
+			}
+			// The guest Gram of this grant is authorized for the members
+			// this list gave: a changed set retires what it read before.
+			d.mu.Lock()
+			folderID := l.access.FolderID
+			d.mu.Unlock()
+			roster.observe(folderGramMembers(folderID, res.agents, res.folder), res.folder)
+			features := l.guest.Features()
+			d.mu.Lock()
+			if ctx.Err() != nil || d.link != l {
+				d.mu.Unlock()
+				return
+			}
+			agents, pausedPanes, deleted := folderShareAgents(res, l.access.FolderID, l.access.FolderDeleted)
+			availability := ""
+			if deleted {
+				availability = "deleted"
+			}
+			listed = true
+			l.agents = agents
+			l.agentsRev = res.rev
+			access := *l.access
+			d.state = ConnState{
+				Phase:   "connected",
+				Machine: access.MachineLabel,
+				Guest: &GuestConnection{
+					Access:       access,
+					Features:     features,
+					Fingerprint:  fingerprint,
+					Availability: availability,
+					PausedPanes:  pausedPanes,
+				},
+			}
+			StateChanged.Broadcast(d.state)
+			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
 		} else {
 			features := l.guest.Features()
 			d.mu.Lock()
@@ -633,6 +728,65 @@ func (d *Desk) guestRebound(id, target, name string) {
 	}
 }
 
+// guestFolderUpdated keeps a dynamic folder share's live folder metadata
+// (rename, deleted state) in sync across the open link, ConnState and, from
+// an agent list (listed), the saved store (`herdr#870`). The list is the
+// authority: a hello's metadata (not listed) can come from another session
+// begun before the list was read, so it only seeds the link until the first
+// list and is never saved (Accept and Open saved the folder admitted).
+func (d *Desk) guestFolderUpdated(id string, info guest.FolderInfo, listed bool) {
+	if listed {
+		// Deferred first, so it runs after d.mu is released; lists come
+		// one at a time (runGuest), so the store keeps their order.
+		defer func() {
+			if err := d.guestStore.UpdateFolder(id, info); err != nil {
+				log.Printf("guest folder update: %s: %v", id, err)
+			}
+		}()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.link
+	if l == nil || l.guest == nil || l.grantID != id || l.guestCtx.Err() != nil || l.access.FolderID != info.ID || (!listed && l.folderListed) {
+		return
+	}
+	if listed {
+		l.folderListed = true
+	}
+	nextName := strings.TrimSpace(info.Name)
+	if nextName == "" {
+		nextName = l.access.DisplayTitle()
+	}
+	if nextName == "" {
+		nextName = info.ID
+	}
+	changed := l.access.FolderID != info.ID ||
+		l.access.FolderName != nextName ||
+		l.access.FolderDeleted != info.Deleted ||
+		l.access.AgentName != nextName ||
+		l.access.AgentTarget != ""
+	if !changed {
+		return
+	}
+	l.access.FolderID = info.ID
+	l.access.FolderName = nextName
+	l.access.FolderDeleted = info.Deleted
+	l.access.AgentName = nextName
+	l.access.AgentTarget = ""
+	if s := d.state; s.Phase == "connected" && s.Guest != nil && s.Guest.Access.ID() == id {
+		g := *s.Guest
+		g.Access = *l.access
+		if info.Deleted {
+			g.Availability = "deleted"
+		} else if g.Availability == "deleted" {
+			g.Availability = ""
+		}
+		s.Guest = &g
+		d.state = s
+		StateChanged.Broadcast(s)
+	}
+}
+
 // GuestChat is what one fresh pong says about a shared agent's page: whether
 // it offers Chat (the host's transcript capability) and whether the chat has
 // the owner's up arrow. The arrow is the browser's owner link's alone, where
@@ -678,6 +832,17 @@ func (d *Desk) paneRecipient(v *interaction) (string, error) {
 	if v.at.link.guest != nil {
 		if !v.at.link.guest.Features().Gram {
 			return "", errors.New("The owner has not shared this agent's Gram or attachments")
+		}
+		// A single-agent share's gate takes only its agent's name; a
+		// folder share's member is posted to by the terminal ID it was
+		// opened on (viewTarget), while it is still listed, so a member
+		// that has or takes the name, or a later agent in its pane, never
+		// gets it.
+		if v.folderMember {
+			if v.memberTerminal != "" && slices.ContainsFunc(v.at.link.agents, func(a herdrapi.AgentInfo) bool { return a.TerminalID == v.memberTerminal }) {
+				return v.memberTerminal, nil
+			}
+			return "", errors.New("The shared agent is not available for attachments")
 		}
 		for _, agent := range v.at.link.agents {
 			if agent.PaneID == v.PaneID && agent.Name != nil && strings.TrimSpace(*agent.Name) != "" {

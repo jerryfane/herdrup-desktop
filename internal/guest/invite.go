@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 )
@@ -87,6 +88,8 @@ type Invite struct {
 	MachineLabel string
 	OwnerName    string
 	AgentName    string
+	FolderID     string
+	FolderName   string
 	GuestName    string
 	Expires      time.Time
 	// Account is the host's "acct":1 (herdr src/guest/store.rs
@@ -95,6 +98,18 @@ type Invite struct {
 	Account  bool
 	inviteID string
 	secret   string
+}
+
+func (i Invite) IsFolder() bool { return i.FolderID != "" }
+
+func (i Invite) DisplayTitle() string {
+	if i.FolderID != "" {
+		if i.FolderName != "" {
+			return i.FolderName
+		}
+		return i.FolderID
+	}
+	return i.AgentName
 }
 
 func (Invite) String() string     { return "guest invitation (bearer secret redacted)" }
@@ -132,6 +147,18 @@ func validLabel(value string) bool {
 	return strings.TrimSpace(value) != "" && uniseg.GraphemeClusterCount(value) <= 128 && !strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.Is(unicode.Cf, c) })
 }
 
+// folderNameMax is herdr's limit for a folder's id and name
+// (src/persist/agent_groups.rs MAX_NAME_CHARS, counted in chars).
+const folderNameMax = 64
+
+// validFolderName is herdr's rule for a folder's id and name (agent_groups.rs
+// check_name): not blank and at most folderNameMax characters. Only control
+// characters (Cc) are refused, so a name with an emoji sequence (a zero-width
+// joiner, a variation selector: format characters) is kept as herdr keeps it.
+func validFolderName(value string) bool {
+	return strings.TrimSpace(value) != "" && utf8.RuneCountInString(value) <= folderNameMax && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
 func validTarget(value string) bool {
 	return value != "" && strings.TrimSpace(value) == value && uniseg.GraphemeClusterCount(value) <= 256 && !strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.Is(unicode.Cf, c) })
 }
@@ -167,6 +194,8 @@ func decodeInviteJSON(raw []byte) (Invite, error) {
 		MachineLabel  string `json:"machine_label"`
 		OwnerName     string `json:"owner_name"`
 		AgentName     string `json:"agent_name"`
+		FolderID      string `json:"folder_id"`
+		FolderName    string `json:"folder_name"`
 		GuestName     string `json:"guest_name"`
 		Expires       int64  `json:"expires_unix"`
 		Acct          int    `json:"acct"`
@@ -195,10 +224,39 @@ func decodeInviteJSON(raw []byte) (Invite, error) {
 			public = decoded
 		}
 	}
-	if !validGuestName(wire.GuestName) || !validLabel(wire.MachineLabel) || !validLabel(wire.OwnerName) || !validLabel(wire.AgentName) || wire.Expires <= 0 {
+	if !validGuestName(wire.GuestName) || !validLabel(wire.MachineLabel) || !validLabel(wire.OwnerName) || wire.Expires <= 0 {
 		return Invite{}, ErrNotInvite
 	}
-	return Invite{Endpoint: Endpoint{Relay: relay.String(), HostID: wire.HostID, HostPublicKey: public}, MachineLabel: wire.MachineLabel, OwnerName: wire.OwnerName, AgentName: wire.AgentName, GuestName: wire.GuestName, Expires: time.Unix(wire.Expires, 0), Account: wire.Acct == 1, inviteID: wire.InviteID, secret: wire.Secret}, nil
+	hasAgent := wire.AgentName != ""
+	hasFolder := wire.FolderID != ""
+	if hasAgent == hasFolder {
+		return Invite{}, ErrNotInvite
+	}
+	if hasAgent {
+		if !validLabel(wire.AgentName) || wire.FolderName != "" {
+			return Invite{}, ErrNotInvite
+		}
+	} else {
+		if !validFolderName(wire.FolderID) {
+			return Invite{}, ErrNotInvite
+		}
+		if wire.FolderName != "" && !validFolderName(wire.FolderName) {
+			return Invite{}, ErrNotInvite
+		}
+	}
+	return Invite{
+		Endpoint:     Endpoint{Relay: relay.String(), HostID: wire.HostID, HostPublicKey: public},
+		MachineLabel: wire.MachineLabel,
+		OwnerName:    wire.OwnerName,
+		AgentName:    wire.AgentName,
+		FolderID:     wire.FolderID,
+		FolderName:   wire.FolderName,
+		GuestName:    wire.GuestName,
+		Expires:      time.Unix(wire.Expires, 0),
+		Account:      wire.Acct == 1,
+		inviteID:     wire.InviteID,
+		secret:       wire.Secret,
+	}, nil
 }
 
 const (

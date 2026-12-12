@@ -252,7 +252,8 @@ const storable = (text: string, max: number) => text.isWellFormed() && !/\p{Cc}/
  *  the service wouldn't store is left out: it would refuse the whole item. */
 export function shareBody(access: Access): ShareBody {
  const body: ShareBody = { relay: access.endpoint.relay.replace(/\/+$/, ""), host_id: access.endpoint.hostID, node_pub: toB64url(access.endpoint.hostPublicKey), guest_id: access.guestID };
- if (access.agentName && storable(access.agentName, MAX_AGENT_NAME)) body.agent_name = access.agentName;
+ const displayTitle = access.folderName || access.agentName;
+ if (displayTitle && storable(displayTitle, MAX_AGENT_NAME)) body.agent_name = displayTitle;
  if (access.ownerName && storable(access.ownerName, MAX_OWNER_NAME)) body.owner_name = access.ownerName;
  if (access.machineLabel && storable(access.machineLabel, MAX_MACHINE_LABEL)) body.machine_label = access.machineLabel;
  return body;

@@ -3,8 +3,9 @@
 
 import type { GuestShareDetails } from "../mygo";
 
-/** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo). */
-export interface ListedAgent { pane_id: string; name?: string | null }
+/** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo): terminal_id is a
+ *  folder share member's identity, a pane id only where it shows. */
+export interface ListedAgent { pane_id: string; name?: string | null; terminal_id?: string }
 
 export interface GuestView {
  token: string;
@@ -15,6 +16,23 @@ export interface GuestView {
   *  link's machine label: the share sheet shows it, and the view's invite sends it. null for a
   *  federated peer's agent, which this browser can't share (PEER_NOT_SHARED). */
  shareDetails: GuestShareDetails | null;
+ /** desk_interaction.go memberTerminal: a folder guest's member, the terminal id it opened on
+  *  ("" when its listing had none); undefined for the owner and a single-agent guest. Every write
+  *  and read of the agent names it (viewTarget), as herdr resolves a folder grant's target by it. */
+ memberTerminal?: string;
+}
+
+/** desk_interaction.go errNoMemberTerminal. */
+export const NO_MEMBER_TERMINAL = "this shared agent has no terminal id to read or write; reopen it from the folder";
+
+/** desk_interaction.go viewTarget: the target every call of the view names, reads (transcript,
+ *  agent.read, topics list, pane stream, history, size) and writes alike: the pane for the owner and
+ *  a single-agent guest, the member's terminal for a folder guest, which without one is neither read
+ *  nor written (its pane address may name another agent by then). No view call names v.paneID. */
+export function viewTarget(v: GuestView): string {
+ if (v.memberTerminal === undefined) return v.paneID;
+ if (v.memberTerminal === "") throw new Error(NO_MEMBER_TERMINAL);
+ return v.memberTerminal;
 }
 
 /** Why a browser offers no share of a federated peer's agent: herdr's owner gate refuses an

@@ -215,10 +215,14 @@ const (
 // line goes as it is. A draft with a line break goes as one bracketed paste
 // (pane.send_bracketed_text), and where it can't, not at all.
 func writeToTerminal(ctx context.Context, v *interaction, text string) error {
-	if !strings.ContainsAny(text, "\r\n") {
-		return v.client.PaneSendText(ctx, v.PaneID, text)
+	target, err := v.viewTarget()
+	if err != nil {
+		return err
 	}
-	return bracketedWriteError(v.client.PaneSendBracketedText(ctx, v.PaneID, text))
+	if !strings.ContainsAny(text, "\r\n") {
+		return v.client.PaneSendText(ctx, target, text)
+	}
+	return bracketedWriteError(v.client.PaneSendBracketedText(ctx, target, text))
 }
 
 // bracketedWriteError is the composer's reason for a bracketed write that
@@ -271,13 +275,17 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 	delivery, note := "submitted", ""
 	needsEnter := false
 	var writeErr error
+	target, err := v.viewTarget()
+	if err != nil {
+		return "", err
+	}
 	if err := v.withFencedPaneWrite(ctx, func() error {
 		if v.PlainTerminal {
 			writeErr = writeToTerminal(ctx, v, text)
 			delivery, note = "written", "Written to terminal; press Enter to run it."
 			return writeKept(writeErr)
 		}
-		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: v.PaneID, Text: text, Wait: &promptWait})
+		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: target, Text: text, Wait: &promptWait})
 		writeErr = err
 		if result.Delivery != nil {
 			delivery = string(*result.Delivery)

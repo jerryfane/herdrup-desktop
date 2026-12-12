@@ -71,17 +71,32 @@ type Features struct {
 	// MultiRequest is a host that answers further requests on a session
 	// after a reply (herdr guest_gate.rs serve_session, jerryfane/herdr#356).
 	MultiRequest bool `json:"multi_request"`
+	// Folder is a dynamic owner folder share (`herdr#870`).
+	Folder bool `json:"folder,omitempty"`
+}
+
+// FolderInfo is the live folder metadata returned in a folder guest's hello
+// reply (`herdr#870`).
+type FolderInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 type Access struct {
-	GuestID      string    `json:"guestID"`
-	GuestName    string    `json:"guestName"`
-	MachineLabel string    `json:"machineLabel"`
-	OwnerName    string    `json:"ownerName"`
-	AgentName    string    `json:"agentName"`
-	AgentTarget  string    `json:"agentTarget"`
-	Endpoint     Endpoint  `json:"endpoint"`
-	AcceptedAt   time.Time `json:"acceptedAt"`
+	GuestID      string `json:"guestID"`
+	GuestName    string `json:"guestName"`
+	MachineLabel string `json:"machineLabel"`
+	OwnerName    string `json:"ownerName"`
+	AgentName    string `json:"agentName"`
+	AgentTarget  string `json:"agentTarget"`
+	// FolderID, FolderName, and FolderDeleted describe a dynamic folder share
+	// (`herdr#870`). Empty FolderID means a legacy single-agent share.
+	FolderID      string    `json:"folderID,omitempty"`
+	FolderName    string    `json:"folderName,omitempty"`
+	FolderDeleted bool      `json:"folderDeleted,omitempty"`
+	Endpoint      Endpoint  `json:"endpoint"`
+	AcceptedAt    time.Time `json:"acceptedAt"`
 	// LabeledAt is when a hello's reply last named the machine MachineLabel
 	// (its owner may rename it, herdr #519); absent, AcceptedAt, when the
 	// accept's (or open's) hello named it.
@@ -108,6 +123,24 @@ type Access struct {
 
 func (a Access) ID() string { return a.Endpoint.HostID + "/" + a.GuestID }
 
+// IsFolder reports whether this share grants dynamic access to an owner folder.
+func (a Access) IsFolder() bool { return a.FolderID != "" }
+
+// DisplayTitle returns the folder display name for folder shares or AgentName
+// for single-agent shares.
+func (a Access) DisplayTitle() string {
+	if a.FolderID != "" {
+		if a.FolderName != "" {
+			return a.FolderName
+		}
+		if a.AgentName != "" {
+			return a.AgentName
+		}
+		return a.FolderID
+	}
+	return a.AgentName
+}
+
 // ShareID is the grant's item id in the HerdrUp account's shares
 // collection: its host id in unpadded base64url, then its guest id.
 func (a Access) ShareID() string { return a.Endpoint.AccountHost() + "/" + a.GuestID }
@@ -123,7 +156,8 @@ type helloReply struct {
 		Name   string `json:"name"`
 		Target string `json:"target"`
 	} `json:"agent"`
-	Features Features `json:"features"`
+	Folder   *FolderInfo `json:"folder"`
+	Features Features    `json:"features"`
 	// Account is an account-bound session's deadline, the statement's exp
 	// plus 60 s (herdr src/guest/mod.rs:630-634); nil for a plain session.
 	Account *struct {
@@ -254,6 +288,8 @@ func refusal(code string) error {
 		return ErrExpired
 	case "invite_invalid":
 		return errors.New("The owner did not accept this invitation. Ask for a new link.")
+	case "folder_deleted":
+		return errors.New("This shared folder was deleted by the owner.")
 	default:
 		return errors.New("The shared machine refused this guest connection.")
 	}
@@ -743,18 +779,11 @@ func Accept(ctx context.Context, invite Invite, identity Identity, device string
 	}
 	defer connected.close()
 	reply := connected.reply
-	if reply.GuestID == "" || reply.Agent == nil || !validTarget(reply.Agent.Target) {
-		return Access{}, errors.New("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.")
-	}
 	fallback := func(value, other string) string {
 		if value == "" {
 			return other
 		}
 		return value
-	}
-	agentName := invite.AgentName
-	if validLabel(reply.Agent.Name) {
-		agentName = reply.Agent.Name
 	}
 	// A host that bound the share says so with the session's deadline; one
 	// that predates accounts ignores the statement, and the share is plain.
@@ -762,6 +791,41 @@ func Accept(ctx context.Context, invite Invite, identity Identity, device string
 	account := ""
 	if bound {
 		account = statement.Account
+	}
+	isFolderReply := reply.Folder != nil && validFolderName(reply.Folder.ID)
+	// A folder invite must be admitted as that folder and an agent invite as an agent: a reply of the
+	// other kind (or another folder) is never saved as access the guest did not accept.
+	mismatched := invite.IsFolder() != isFolderReply || (isFolderReply && reply.Folder.ID != invite.FolderID)
+	if reply.GuestID == "" || mismatched || (!isFolderReply && (reply.Agent == nil || !validTarget(reply.Agent.Target))) {
+		return Access{}, errors.New("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.")
+	}
+	if isFolderReply {
+		folderName := invite.DisplayTitle()
+		if validFolderName(reply.Folder.Name) {
+			folderName = reply.Folder.Name
+		}
+		if folderName == "" {
+			folderName = reply.Folder.ID
+		}
+		return Access{
+			GuestID:       reply.GuestID,
+			GuestName:     fallback(reply.Name, invite.GuestName),
+			MachineLabel:  fallback(reply.MachineLabel, invite.MachineLabel),
+			OwnerName:     fallback(reply.OwnerName, invite.OwnerName),
+			AgentName:     folderName,
+			AgentTarget:   "",
+			FolderID:      reply.Folder.ID,
+			FolderName:    folderName,
+			FolderDeleted: reply.Folder.Deleted,
+			Endpoint:      invite.Endpoint,
+			AcceptedAt:    now,
+			AccountBound:  bound,
+			Account:       account,
+		}, nil
+	}
+	agentName := invite.AgentName
+	if validLabel(reply.Agent.Name) {
+		agentName = reply.Agent.Name
 	}
 	return Access{GuestID: reply.GuestID, GuestName: fallback(reply.Name, invite.GuestName), MachineLabel: fallback(reply.MachineLabel, invite.MachineLabel), OwnerName: fallback(reply.OwnerName, invite.OwnerName), AgentName: agentName, AgentTarget: reply.Agent.Target, Endpoint: invite.Endpoint, AcceptedAt: now, AccountBound: bound, Account: account}, nil
 }
@@ -837,12 +901,14 @@ func Open(ctx context.Context, share Access, identity Identity, now time.Time, b
 	}
 	defer connected.close()
 	reply := connected.reply
+	isFolderReply := reply.Folder != nil && validFolderName(reply.Folder.ID)
 	switch {
 	case reply.GuestID != share.GuestID:
 		return Access{}, ErrRevoked
 	case reply.Account == nil:
 		return Access{}, errNotBound
-	case reply.Agent == nil || !validTarget(reply.Agent.Target):
+	case share.IsFolder() && (!isFolderReply || reply.Folder.ID != share.FolderID), !isFolderReply && (reply.Agent == nil || !validTarget(reply.Agent.Target)):
+		// A saved folder share is only ever reopened as that folder, never as a single agent.
 		return Access{}, errors.New("The owner admitted this device but returned incomplete access. Ask the owner to inspect the guest grant before trying again.")
 	}
 	fallback := func(value, other string) string {
@@ -850,6 +916,30 @@ func Open(ctx context.Context, share Access, identity Identity, now time.Time, b
 			return other
 		}
 		return value
+	}
+	if isFolderReply {
+		folderName := share.DisplayTitle()
+		if validFolderName(reply.Folder.Name) {
+			folderName = reply.Folder.Name
+		}
+		if folderName == "" {
+			folderName = reply.Folder.ID
+		}
+		return Access{
+			GuestID:       reply.GuestID,
+			GuestName:     fallback(reply.Name, share.GuestName),
+			MachineLabel:  fallback(reply.MachineLabel, share.MachineLabel),
+			OwnerName:     fallback(reply.OwnerName, share.OwnerName),
+			AgentName:     folderName,
+			AgentTarget:   "",
+			FolderID:      reply.Folder.ID,
+			FolderName:    folderName,
+			FolderDeleted: reply.Folder.Deleted,
+			Endpoint:      share.Endpoint,
+			AcceptedAt:    now,
+			AccountBound:  true,
+			Account:       account,
+		}, nil
 	}
 	agentName := share.AgentName
 	if validLabel(reply.Agent.Name) {

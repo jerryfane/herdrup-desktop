@@ -25,6 +25,8 @@ import { SavedStore } from "./gramSaved";
 import { GuestError, HerdrAPIError } from "../webguest/errors";
 import { paneAttachmentPrompt } from "../chatAttachments";
 import { confirmGuestList } from "./guestList";
+import { type FolderGramMember, folderGramMembers, folderGramRecipient, sameFolderScope } from "../folderGram";
+import { validFolderName } from "../webguest/invite";
 
 /** The owner's Saved list's storage key (one list, every machine); a guest's is per grant. */
 const OWNER_SAVED_KEY = "herdrup.gram.saved";
@@ -40,6 +42,9 @@ export const GUEST_GRAM_POLL_BADGE_MS = 30_000;
 export const GUEST_GRAM_REQUEST_SLOT_MS = 5_000;
 export const GUEST_GRAM_DISCOVERY_RETRY_MS = 30_000;
 export const GUEST_GRAM_REDISCOVER_MS = 120_000;
+/** desk_guest_gram_hub.go guestFolderMembersEvery: how often a sibling folder share's Gram watch reads its
+ *  members anew (refreshFolderMembers), whatever pace its Gram polls at. */
+export const GUEST_FOLDER_MEMBERS_MS = 30_000;
 const GRAM_ACK_MS = 3_000;
 const WAIT_STEP_MS = 100, WAIT_STEPS = 20;
 
@@ -87,6 +92,16 @@ interface State {
   *  head list that takes the debt (sent after the writes settled) tells them once it is answered;
   *  one discarded puts them back; the Gram's end (reset) tells whatever is left. */
  headWaiters: (() => void)[];
+ /** A folder share's: the agents its guest can write to, by terminal, from the last agent list
+  *  (folderGram.ts); null before one. Their terminals are its Gram's authorization (setFolderMembers). */
+ folderMembers: FolderGramMember[] | null;
+ /** The folder's name as the newest applied agent list gave it, "" before one names it. */
+ folderName: string;
+ /** desk_guest_gram_hub.go beginFolderRoster: the sequence of this grant's last membership request
+  *  sent, and of the last answer applied. Every reader of a folder grant's members takes one as it
+  *  sends (beginRoster) and applies through it (observeRoster), so answers apply in the order asked. */
+ rosterSent: number;
+ rosterApplied: number;
  badge: number;
  /** Increments on every completed head-load attempt (changed, unchanged, or failed), never on badge-only polls. */
  headSeq: number;
@@ -118,7 +133,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbe: null, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], folderMembers: null, folderName: "", rosterSent: 0, rosterApplied: 0, badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbe: null, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -257,12 +272,15 @@ async function waitWithWake(
 }
 
 function siblingAgentName(entry: HubEntry): string {
+ const access = entry.link.access;
+ if (access.folderID) return (entry.state.folderName || access.folderName || access.agentName).trim();
  const currentRev = entry.link.agentRev ?? 1;
  const listed = entry.agentNameRev === currentRev ? entry.agentName : "";
- return (listed || entry.link.access.agentName).trim();
+ return (listed || access.agentName).trim();
 }
 
 function agentNameFor(state: State, link: WebLink): string {
+ if (link.access.folderID) return (state.folderName || link.access.folderName || link.access.agentName).trim();
  if (state === g) return sharedAgentName(link.agentRev) || link.access.agentName;
  const entry = hubEntryFor(state);
  return entry ? siblingAgentName(entry) : link.access.agentName.trim();
@@ -286,6 +304,82 @@ function clearGuestHub() {
  guestRecipient = "";
 }
 
+/** A folder share's latest agent list gave members (desk_guest_gram_hub.go setFolderMembers). Its
+ *  Gram is authorized for that set of terminals: when the set changes (a rename alone does not
+ *  change it), the rows read under the old set go at once and stay gone whether or not the reload
+ *  then succeeds, and every list asked before is discarded, as an answer overlapping a write is
+ *  (acceptAnswer): it owes a head list, which goes out now. The combined snapshot is published
+ *  only when the members, their names or the folder's name changed. */
+function setFolderMembers(state: State, members: FolderGramMember[], folderName: string) {
+ const before = state.folderMembers;
+ state.folderMembers = members;
+ let changed = before === null || before.length !== members.length
+  || before.some((m, i) => m.terminal !== members[i]!.terminal || m.name !== members[i]!.name);
+ if (folderName !== "" && folderName !== state.folderName) {
+  state.folderName = folderName;
+  changed = true;
+ }
+ if (before !== null && !sameFolderScope(before, members)) {
+  state.writes.started++;
+  state.inbox.retire();
+  state.pending = [];
+  state.badge = 0;
+  state.olderError = "";
+  state.refreshNote = "";
+  state.phase = "loading";
+  state.unavailable = "";
+  state.owed = owe(state.owed, "head");
+  queueMicrotask(() => recover(state));
+ }
+ if (changed) publish();
+}
+
+/** Numbers a membership request of state's grant as it is sent (desk_guest_gram_hub.go
+ *  beginFolderRoster). */
+function beginRoster(state: State): number {
+ return ++state.rosterSent;
+}
+
+/** Applies folder folderID's agent list, asked as request seq (beginRoster), to state's grant
+ *  (setFolderMembers), unless an answer to a later request was applied first: an older roster is
+ *  dropped, so a member that left never comes back from a late answer. */
+function observeRoster(state: State, seq: number, folderID: string, reply: unknown) {
+ if (seq <= state.rosterApplied) return;
+ state.rosterApplied = seq;
+ const obj = typeof reply === "object" && reply !== null ? reply as { folder?: { id?: unknown; name?: unknown } } : null;
+ const name = obj?.folder?.id === folderID && typeof obj.folder.name === "string" && validFolderName(obj.folder.name) ? obj.folder.name : "";
+ setFolderMembers(state, folderGramMembers(folderID, reply), name);
+}
+
+/** The connected folder share's membership request about to be sent on link (desk.ts): its sequence
+ *  (beginRoster), 0 when link's Gram is not the connected one's, which applies nothing. */
+export function beginFolderMembersList(link: WebLink): number {
+ return link.access.folderID && g.link === link ? beginRoster(g) : 0;
+}
+
+/** The connected folder share's agent list (desk.ts), asked as request seq
+ *  (beginFolderMembersList): its members, for its Gram (observeRoster). */
+export function folderMembersListed(link: WebLink, seq: number, reply: unknown): void {
+ const folderID = link.access.folderID;
+ if (!folderID || g.link !== link || seq === 0) return;
+ observeRoster(g, seq, folderID, reply);
+}
+
+/** desk_guest_gram_hub.go refreshFolderMembers: reads folder share state's members anew for its Gram
+ *  (setFolderMembers). A sibling grant has no roster poll of its own, unlike the connected share
+ *  (desk.ts), so its watch and each refresh ask first, whatever the Gram read that follows answers; a
+ *  failed list keeps the members known. A single-agent share has nothing to read. */
+async function refreshFolderMembers(state: State, link: WebLink): Promise<void> {
+ const folderID = link.access.folderID;
+ if (!folderID || state.owner || state.link !== link) return;
+ recordSingleRequestTurn(state, link);
+ const seq = beginRoster(state);
+ let list: unknown;
+ try { list = await link.call("agent.list", {}, state.life.signal); } catch { return; }
+ if (state.link !== link || state.life.signal.aborted) return;
+ observeRoster(state, seq, folderID, list);
+}
+
 /** Resets a sibling whose host stopped sharing Gram: attached files and recipient selection drop
  *  so the composer never posts to a withdrawn grant, and discovery resumes at bounded cadence. */
 function withdrawSibling(entry: HubEntry) {
@@ -303,6 +397,7 @@ function withdrawSibling(entry: HubEntry) {
  st.failures = 0;
  st.badge = 0;
  st.counted = 0;
+ st.folderMembers = null;
  for (const p of st.composer?.paths() ?? []) forgetFile(p);
  st.composer?.close();
  st.composer = newComposer(st);
@@ -321,7 +416,12 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
    const confirmed = await confirmGuestList({
     fetch: (onRev, freshSession) => {
      recordSingleRequestTurn(entry.state, entry.link);
-     return entry.link.call<SiblingListReply>("agent.list", {}, signal, undefined, onRev, freshSession);
+     const seq = beginRoster(entry.state);
+     return entry.link.call<SiblingListReply>("agent.list", {}, signal, undefined, onRev, freshSession).then(list => {
+      const folderID = entry.link.access.folderID;
+      if (folderID) observeRoster(entry.state, seq, folderID, list);
+      return list;
+     });
     },
     rows: list => Array.isArray(list?.agents) ? list.agents : [],
     currentRev: () => entry.link.agentRev ?? 1,
@@ -662,7 +762,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   const access = link.access;
   const gram = stateSharesGram(g);
   grants.push({
-   grant: { id: activeID, agent: sharedAgentName(link.agentRev) || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true },
+   grant: { id: activeID, agent: access.folderID ? (g.folderName || access.folderName || access.agentName) : (sharedAgentName(link.agentRev) || access.agentName), owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true, ...(access.folderID ? { folder: true, members: g.folderMembers ?? [] } : {}) },
    gram: prefixGuestSnap(activeSnap, activeID),
   });
   savedAll.push(...activeSnap.saved);
@@ -674,6 +774,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   const grantMeta = {
    id: entry.id, agent: siblingAgentName(entry), owner: access.ownerName,
    machine: access.machineLabel, terminal: access.agentTarget, gram: entrySharesGram(entry), ready: entry.ready,
+   ...(access.folderID ? { folder: true, members: entry.state.folderMembers ?? [] } : {}),
    ...(entry.error ? { error: entry.error } : {}),
   };
   try {
@@ -759,7 +860,8 @@ export const guestGramDesk: Partial<DeskFns> = {
   const runs: Promise<unknown>[] = targets.map(state => {
    const link = state.link;
    if (!link || !stateSharesGram(state)) return Promise.resolve();
-   return refresh(state, link);
+   // Membership first: a departed member's rows go even when the Gram list then fails.
+   return refreshFolderMembers(state, link).then(() => refresh(state, link));
   });
   for (const entry of rediscover) {
    runs.push(discoverSiblingOnce(entry).then(() => {
@@ -963,8 +1065,18 @@ const shares = (state: State, link: WebLink) => state.link === link && stateShar
  *  rediscovery run. Single-request hosts share a relay connection budget across grants. */
 async function watch(state: State, link: WebLink) {
  let sharing = false;
+ // A sibling's discovery (discoverSiblingOnce) has just read its members.
+ let membersAt = Date.now();
  while (isLive(state) && !state.life.signal.aborted) {
   if (state !== g && !shares(state, link)) return;
+  // A sibling folder share has no roster poll of its own: its members are read here, at most every
+  // GUEST_FOLDER_MEMBERS_MS, before its Gram, so one that left takes its rows and its place as
+  // recipient even when the Gram read fails.
+  if (state !== g && Date.now() - membersAt >= GUEST_FOLDER_MEMBERS_MS) {
+   membersAt = Date.now();
+   await refreshFolderMembers(state, link);
+   if (!isLive(state) || state.life.signal.aborted || !shares(state, link)) continue;
+  }
   const multiGrant = !state.owner && (guestHub.size > 0 || guestOrder.length > 1);
   const badgeInterval = multiGrant ? Math.max(GRAM_POLL_BADGE_MS, GUEST_GRAM_POLL_BADGE_MS) : GRAM_POLL_BADGE_MS;
   let wait = badgeInterval;
@@ -1095,15 +1207,27 @@ function sharedAgentName(expectedRev?: number): string {
  return sharedAgents().find(a => a.name && a.name.trim() !== "")?.name ?? "";
 }
 
-/** paneRecipient (desk_guest.go:301-322) for a guest: the listed agent of the view's pane. */
+/** paneRecipient (desk_guest.go) for a guest: a folder share's member by the terminal id its view
+ *  opened on (its identity; names can repeat and change, and its pane can be another agent's
+ *  later), while the listing still has it; a single-agent share's by name (its gate takes only
+ *  the agent's name). */
 function paneRecipient(v: GuestView): { link: WebLink; recipient: string } {
  const link = currentLink();
  if (!link || v.signal.aborted) throw new Error("agent view changed; request was not sent");
  if (!link.features().gram) throw new Error("The owner has not shared this agent's Gram or attachments");
- const agent = sharedAgents().find(a => a.pane_id === v.paneID && a.name && a.name.trim() !== "");
- if (!agent?.name) throw new Error("The shared agent is not available for attachments");
- return { link, recipient: agent.name };
+ let recipient = "";
+ if (link.access.folderID || v.memberTerminal !== undefined) {
+  const member = v.memberTerminal ?? "";
+  if (member !== "" && sharedAgents().some(a => a.terminal_id === member)) recipient = member;
+ } else {
+  recipient = sharedAgents().find(a => a.pane_id === v.paneID && a.name && a.name.trim() !== "")?.name ?? "";
+ }
+ if (!recipient) throw new Error("The shared agent is not available for attachments");
+ return { link, recipient };
 }
+
+/** The send's recipient changed between its start and a later step (errPaneRecipientChanged). */
+const PANE_RECIPIENT_CHANGED = "The agent in this pane changed while sending. Your message and files are kept; send again.";
 
 interface ScopedPanes {
  scope: string;
@@ -1170,20 +1294,27 @@ export function panePromptAttachments(token: string, text: string, submit: (prom
  const c = entry.composers.get(key);
  if (!c || c.paths().length === 0) return null;
  return (async () => {
-  paneRecipient(v);
+  // The target is the one at the start: every file and the prompt go to it, or the send fails and
+  // keeps the draft and the files (sendAttachedWith).
+  const { link: started, recipient } = paneRecipient(v);
+  const stillRecipient = () => {
+   const now = paneRecipient(v);
+   if (now.link !== started || now.recipient !== recipient) throw new Error(PANE_RECIPIENT_CHANGED);
+   return now.link;
+  };
   let receipt = "";
   const paths = c.paths();
   try {
-   await c.sendPrompt(paths, async (_text, a, signal) => {
+   await c.sendPrompt(recipient, paths, async (_text, a, signal) => {
     if (!a) throw new Error("no attachment to post");
-    const { link, recipient } = paneRecipient(v);
+    const link = stillRecipient();
     const reply = await writing(g, () => link.call<{ message?: { id?: string } }>("gram.post", {
      text: "Attachment from " + link.access.guestName + ".", to: recipient, file: { upload_id: a.uploadID, name: a.name, mime: a.mime },
     }, signal));
     const id = reply?.message?.id;
     if (!id) throw new Error("The shared agent did not confirm the posted Gram");
     return id;
-   }, async files => { receipt = await submit(paneAttachmentPrompt(text, files)); return true; }, v.signal);
+   }, async files => { stillRecipient(); receipt = await submit(paneAttachmentPrompt(text, files)); return true; }, v.signal);
   } finally {
    // The files the send consumed leave the composer; their Files go with them.
    const held = c.paths();
@@ -1607,6 +1738,23 @@ export const gramDesk: Partial<DeskFns> = {
   const { staged, note: skipped } = stage(c, attachments);
   if (skipped) { note(skipped, state); throw new Error(skipped); }
   if (!body && !staged.length) return;
+  // A folder share's guest names the member it writes to by terminal, checked against the folder
+  // as it is listed now: a member that left is an error that keeps the draft and its files.
+  let folderRecipient = "";
+  if (!state.owner && state.link?.access.folderID) {
+   try {
+    const link = gramLinkFor(state);
+    const folderID = link.access.folderID!;
+    const seq = beginRoster(state);
+    const list = await link.call<unknown>("agent.list", {}, state.life.signal);
+    const members = folderGramMembers(folderID, list);
+    observeRoster(state, seq, folderID, list);
+    folderRecipient = folderGramRecipient(agentNameFor(state, link), to[0] ?? "", members).terminal;
+   } catch (error) {
+    note(error instanceof Error ? error.message : String(error), state);
+    throw error;
+   }
+  }
   const replyAllowed = state.owner !== null && state.replySupported;
   const route: BatchRoute = {
    to: state.owner ? (to[0] ?? "") : "",
@@ -1618,7 +1766,7 @@ export const gramDesk: Partial<DeskFns> = {
   try {
    await c.sendBatch(body, staged, route, async (caption, a, batchRoute, alreadyNotified, signal) => {
     const link = gramLinkFor(state);
-    const recipient = state.owner ? batchRoute.to : agentNameFor(state, link);
+    const recipient = state.owner ? batchRoute.to : (folderRecipient || agentNameFor(state, link));
     if (!state.owner && !recipient) throw new Error("The shared agent is not available for Gram");
     const params: Record<string, unknown> = { text: caption };
     if (recipient) params.to = recipient;

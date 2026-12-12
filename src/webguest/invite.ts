@@ -38,10 +38,16 @@ export class Invite {
   /** The host lets the guest bind the share to their HerdrUp account (the payload's "acct": 1,
    *  herdr guest/store.rs invite_payload under `[guest] accounts`); false for older invites. */
   readonly accounts = false,
+  /** Dynamic owner folder share metadata (`herdr#870`). Non-empty iff this invite targets a folder. */
+  readonly folderID = "",
+  readonly folderName = "",
  ) {
   this.#inviteID = inviteID;
   this.#secret = secret;
  }
+
+ get isFolder(): boolean { return this.folderID !== ""; }
+ get displayTitle(): string { return this.isFolder ? this.folderName || this.folderID : this.agentName; }
 
  toString() { return "guest invitation (bearer secret redacted)"; }
  toJSON() { return this.toString(); }
@@ -80,6 +86,20 @@ export function validLabel(value: string): boolean {
  return true;
 }
 
+/** herdr's limit for a folder's id and name (src/persist/agent_groups.rs MAX_NAME_CHARS). */
+const FOLDER_NAME_MAX = 64;
+
+/** invite.go validFolderName, herdr's rule for a folder's id and name (agent_groups.rs
+ *  check_name): not blank and at most FOLDER_NAME_MAX code points. Only control characters (Cc) are
+ *  refused, so a name with an emoji sequence (a zero-width joiner, a variation selector: format
+ *  characters) is kept as herdr keeps it. */
+export function validFolderName(value: string): boolean {
+ if (value.trim() === "" || /\p{Cc}/u.test(value)) return false;
+ let count = 0;
+ for (const _ of value) if (++count > FOLDER_NAME_MAX) return false;
+ return true;
+}
+
 /** invite.go validTarget: non-empty, no leading/trailing whitespace, at most 256 graphemes,
  *  and no control or format characters. */
 export function validTarget(value: string): boolean {
@@ -113,7 +133,7 @@ function relayURL(text: string): URL | null {
  return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]") ? u : null;
 }
 
-const FIELDS = ["v", "relay", "host_id", "host_pub", "invite_id", "secret", "machine_label", "owner_name", "agent_name", "guest_name", "expires_unix", "acct"] as const;
+const FIELDS = ["v", "relay", "host_id", "host_pub", "invite_id", "secret", "machine_label", "owner_name", "agent_name", "folder_id", "folder_name", "guest_name", "expires_unix", "acct"] as const;
 type Field = (typeof FIELDS)[number];
 
 /** The v1 validation every link form runs, a short link's opened invite included (invite.go:123-167).
@@ -143,8 +163,21 @@ export function decodeInviteJSON(raw: Uint8Array): Invite {
   if (field === "host_pub") hostPublicKey = decoded;
  }
  const expires = (wire.expires_unix as number | undefined) ?? 0;
- if (!validGuestName(text("guest_name")) || !validLabel(text("machine_label")) || !validLabel(text("owner_name")) || !validLabel(text("agent_name")) || expires <= 0) throw notInvite();
- return new Invite({ relay: text("relay"), hostID: text("host_id"), hostPublicKey: hostPublicKey! }, text("machine_label"), text("owner_name"), text("agent_name"), text("guest_name"), new Date(expires * 1000), text("invite_id"), text("secret"), wire.acct === 1);
+ if (!validGuestName(text("guest_name")) || !validLabel(text("machine_label")) || !validLabel(text("owner_name")) || expires <= 0) throw notInvite();
+ const agentName = text("agent_name");
+ const folderID = text("folder_id");
+ const folderName = text("folder_name");
+ const hasAgent = agentName !== "";
+ const hasFolder = folderID !== "";
+ // Strict XOR between single-agent and dynamic folder invites (herdr#870). folder_name is optional (the
+ // title falls back to the id) but must be a label when present; a single-agent invite never carries one.
+ if (hasAgent === hasFolder) throw notInvite();
+ if (hasFolder) {
+  if (!validFolderName(folderID) || (folderName !== "" && !validFolderName(folderName))) throw notInvite();
+ } else if (!validLabel(agentName) || folderName !== "") {
+  throw notInvite();
+ }
+ return new Invite({ relay: text("relay"), hostID: text("host_id"), hostPublicKey: hostPublicKey! }, text("machine_label"), text("owner_name"), agentName, text("guest_name"), new Date(expires * 1000), text("invite_id"), text("secret"), wire.acct === 1, folderID, folderName);
 }
 
 // A short link's last path segment: a 12-character id (9 random bytes) then a 22-character key

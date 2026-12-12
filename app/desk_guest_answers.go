@@ -74,10 +74,14 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 	if !slices.Contains(guestMenuKeys, key) {
 		return GuestMenuKeyReply{}, fmt.Errorf("%q is not a menu key", key)
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return GuestMenuKeyReply{}, err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer l.pollGuestStatus()
-	err = guestLink.SendMenuKeys(ctx, v.PaneID, []string{key})
+	err = guestLink.SendMenuKeys(ctx, target, []string{key})
 	var api *bridge.APIError
 	if !errors.As(err, &api) || api.Code != guestForbidden {
 		if err == nil {

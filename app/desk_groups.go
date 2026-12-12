@@ -38,6 +38,25 @@ type FolderNaming struct {
 // window answers with Desk.NameFolder.
 var FolderNamingRequested = mygo.NewEvent[FolderNaming]("folder-naming:requested")
 
+// FolderShare asks the window to open the folder sharing invite dialog for an
+// owner folder (`herdr#870`).
+type FolderShare struct {
+	FolderID   string `json:"folderID"`
+	FolderName string `json:"folderName"`
+	// Members are the agents a guest of the folder would see now (folderLiveMembers), for the
+	// dialog's count and summary (GuestShareSheet.swift); access itself follows membership on herdr.
+	Members      []string `json:"members"`
+	MachineLabel string   `json:"machineLabel"`
+	// Machine names the board the folder is on, its machine and herdr session
+	// (folderBoardLocked), pinned when the menu opened: the dialog's invite is
+	// made there or not at all (CreateGuestFolderInvite), never on a machine
+	// or session switched to since.
+	Machine string `json:"machine"`
+}
+
+// FolderShareRequested is sent when a folder context menu picks "Share folder…".
+var FolderShareRequested = mygo.NewEvent[FolderShare]("folder-share:requested")
+
 // groupsRefreshInterval is how often a connected list re-reads the
 // document, so another device's change shows without reconnecting.
 const groupsRefreshInterval = 60 * time.Second
@@ -81,6 +100,12 @@ type groupsStore struct {
 
 func newGroupsStore(open *openFolders, key string, changed func(), alert func(string)) *groupsStore {
 	return &groupsStore{open: open, key: key, changed: changed, alert: alert, now: time.Now}
+}
+
+func (s *groupsStore) guestFolderShare() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client != nil && s.client.CachedGuestFolderShare()
 }
 
 // attach binds the store to the connection and the ping's capabilities.
@@ -439,13 +464,14 @@ type menuEntry struct {
 	Label string
 	// Icon is the SF Symbol herdrup shows beside the label, drawn on macOS
 	// only (menuIcon).
-	Icon     string
-	Edit     *herdr.Edit
-	Naming   *FolderNaming
-	Action   *AgentAction
-	Pane     *PaneAction
-	Sub      []menuEntry
-	Disabled bool
+	Icon        string
+	Edit        *herdr.Edit
+	Naming      *FolderNaming
+	ShareFolder *FolderShare
+	Action      *AgentAction
+	Pane        *PaneAction
+	Sub         []menuEntry
+	Disabled    bool
 	// Separator is a section break; it has no label.
 	Separator bool
 }
@@ -479,9 +505,28 @@ func agentMenu(g *herdr.Groups, name string) []menuEntry {
 	return []menuEntry{star, {Label: "Move to folder", Icon: "folder", Sub: sub}}
 }
 
-// folderMenu is a folder row's menu (herdrup folderRow): Rename, Move up
-// unless first, Move down unless last, Delete folder.
-func folderMenu(g *herdr.Groups, id string) []menuEntry {
+// folderLiveMembers are the agents a guest of a folder with members would see
+// now: herdr's is_folder_agent_eligible (app/api/agents.rs) over the listed
+// agents, in list order. An agent counts only when it is this machine's own
+// (no machine_id: the owner's aggregate list also carries peers' agents, which
+// may share a member's name), not archived, not mid session transfer, and
+// named by the folder. The folder document names members only by name,
+// archived and gone agents included.
+func folderLiveMembers(members []string, agents []herdrapi.AgentInfo) []string {
+	live := []string{}
+	for _, a := range agents {
+		if a.MachineID == nil && a.Archived == nil && a.SessionTransfer == nil && a.Name != nil && *a.Name != "" && slices.Contains(members, *a.Name) {
+			live = append(live, *a.Name)
+		}
+	}
+	return live
+}
+
+// folderMenuWithShare is a folder row's menu (herdrup folderRow): "Share
+// folder…" first when canShare, Rename, Move up unless first, Move down unless
+// last, Delete folder. agents is the live list its dialog counts
+// (folderLiveMembers).
+func folderMenuWithShare(g *herdr.Groups, id, machine, machineLabel string, canShare bool, agents []herdrapi.AgentInfo) []menuEntry {
 	if g == nil {
 		return nil
 	}
@@ -490,7 +535,21 @@ func folderMenu(g *herdr.Groups, id string) []menuEntry {
 	if i < 0 {
 		return nil
 	}
-	out := []menuEntry{{Label: "Rename", Naming: &FolderNaming{Kind: "rename", Folder: id, Name: ordered[i].Name}}}
+	var out []menuEntry
+	if canShare {
+		out = append(out, menuEntry{
+			Label: "Share folder…",
+			Icon:  "person.badge.plus",
+			ShareFolder: &FolderShare{
+				FolderID:     id,
+				FolderName:   ordered[i].Name,
+				Members:      folderLiveMembers(ordered[i].Members, agents),
+				MachineLabel: machineLabel,
+				Machine:      machine,
+			},
+		}, menuEntry{Separator: true})
+	}
+	out = append(out, menuEntry{Label: "Rename", Naming: &FolderNaming{Kind: "rename", Folder: id, Name: ordered[i].Name}})
 	if i > 0 {
 		out = append(out, menuEntry{Label: "Move up", Edit: &herdr.Edit{Kind: herdr.EditMoveFolder, Folder: id, By: -1}})
 	}
@@ -507,6 +566,8 @@ func (d *Desk) choose(l *link, g *groupsStore, e menuEntry) {
 		g.apply(l.lifetime(), *e.Edit)
 	case e.Naming != nil:
 		_ = FolderNamingRequested.Broadcast(*e.Naming)
+	case e.ShareFolder != nil:
+		_ = FolderShareRequested.Broadcast(*e.ShareFolder)
 	case e.Action != nil:
 		d.chooseAgentAction(l, *e.Action)
 	case e.Pane != nil:
@@ -545,11 +606,31 @@ func (d *Desk) popup(ctx context.Context, l *link, g *groupsStore, entries []men
 // FolderMenu shows a folder row's context menu (right-click); it reports
 // whether there was one.
 func (d *Desk) FolderMenu(ctx context.Context, id string) bool {
-	l, g := d.groupsLink()
-	if g == nil {
+	// The folders and the board they belong to come from one snapshot: a
+	// session switch between them would stamp the old session's folder with
+	// the new session's board.
+	d.mu.Lock()
+	l := d.link
+	if l == nil || l.groups == nil {
+		d.mu.Unlock()
 		return false
 	}
-	return d.popup(ctx, l, g, folderMenu(g.document(), id))
+	g := l.groups
+	canShare := l.guest == nil && l.client != nil
+	label := l.shareLabel
+	agents := l.agents
+	board := folderBoardLocked(l)
+	d.mu.Unlock()
+	canShare = canShare && g.guestFolderShare()
+	return d.popup(ctx, l, g, folderMenuWithShare(g.document(), id, board, label, canShare, agents))
+}
+
+// folderBoardLocked names the board a folder belongs to: the machine and the
+// herdr session it shows. A folder id is one session's, so a Share folder…
+// dialog pins this and its invite is made on that board or not at all
+// (CreateGuestFolderInvite). d.mu must be held.
+func folderBoardLocked(l *link) string {
+	return l.id + "\x1f" + l.session
 }
 
 // alertGroups shows a folder save that failed, as herdrup's "Couldn't save

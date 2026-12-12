@@ -5,8 +5,8 @@
 // localStorage after a share is left, so the page can say whom to ask for a new invite.
 
 import { grantKey } from "../grantKey";
-import { validLabel, validTarget } from "../webguest/invite";
-import type { Access } from "../webguest/transport";
+import { validFolderName, validLabel, validTarget } from "../webguest/invite";
+import type { Access, FolderInfo } from "../webguest/transport";
 import { browserLocks, withStorageLock, type Locks } from "./locks";
 
 /** The grants this browser holds, one per share, and the share the page opened last (it resumes
@@ -33,6 +33,9 @@ export interface GrantStore {
   *  guestID of hostID, and nothing else: a grant forgotten or replaced meanwhile is left as it is
   *  (a late hello never brings one back), and an invalid target is ignored without clobbering. */
  rebind(hostID: string, guestID: string, agentTarget: string, agentName?: string): Promise<void>;
+ /** Updates dynamic folder metadata (`herdr#870`) on the saved grant guestID of hostID, never
+  *  resurrecting a forgotten grant. */
+ updateFolder(hostID: string, guestID: string, folder: FolderInfo): Promise<void>;
 }
 
 /** The grants as stored: active is the share opened last, null when none is (or it was left);
@@ -72,6 +75,19 @@ function rebindIn(r: GrantsRecord, hostID: string, guestID: string, agentTarget:
   if (g.endpoint.hostID !== hostID || g.guestID !== guestID) return g;
   const name = nextName || g.agentName;
   return g.agentTarget === agentTarget && g.agentName === name ? g : { ...g, agentTarget, agentName: name };
+ });
+}
+function updateFolderIn(r: GrantsRecord, hostID: string, guestID: string, folder: FolderInfo) {
+ if (!validFolderName(folder.id)) return;
+ const nextName = folder.name !== "" && validFolderName(folder.name) ? folder.name : "";
+ r.grants = r.grants.map(g => {
+  if (g.endpoint.hostID !== hostID || g.guestID !== guestID || g.folderID !== folder.id) return g;
+  const folderName = nextName || g.folderName || "";
+  const folderDeleted = folder.deleted;
+  if (g.folderID === folder.id && (g.folderName ?? "") === folderName && Boolean(g.folderDeleted) === folderDeleted) return g;
+  const updated: Access = { ...g, folderID: folder.id, folderDeleted };
+  if (folderName !== "") updated.folderName = folderName;
+  return updated;
  });
 }
 
@@ -161,6 +177,10 @@ export class IndexedDBGrantStore implements GrantStore {
   if (!validTarget(agentTarget)) return Promise.resolve();
   return this.#change(r => rebindIn(r, hostID, guestID, agentTarget, agentName));
  }
+ updateFolder(hostID: string, guestID: string, folder: FolderInfo): Promise<void> {
+  if (!validFolderName(folder.id)) return Promise.resolve();
+  return this.#change(r => updateFolderIn(r, hostID, guestID, folder));
+ }
 }
 
 export class MemoryGrantStore implements GrantStore {
@@ -172,6 +192,7 @@ export class MemoryGrantStore implements GrantStore {
  async activate(id: string) { return activateIn(this.record, id); }
  async relabel(hostID: string, guestID: string, machineLabel: string) { relabelIn(this.record, hostID, guestID, machineLabel); }
  async rebind(hostID: string, guestID: string, agentTarget: string, agentName?: string) { rebindIn(this.record, hostID, guestID, agentTarget, agentName); }
+ async updateFolder(hostID: string, guestID: string, folder: FolderInfo) { updateFolderIn(this.record, hostID, guestID, folder); }
 }
 
 export const localOwnerHint: OwnerHint = {

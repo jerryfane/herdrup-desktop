@@ -112,7 +112,7 @@
 .settings-sheet > button + button { margin-left:8px; }
 .settings-account-row { display:flex; align-items:center; gap:12px; padding:12px 18px; }
 /* The provider's initial on a disc, the one avatar shape (owner 2026-11-30). */
-.settings-account-identity { display:grid; place-items:center; width:40px; height:40px; flex:none; border:1px solid var(--color-hairline); border-radius:50%; font:700 18px var(--font-app); background:var(--color-surface-raised); }
+.settings-account-identity { display:grid; place-items:center; width:40px; height:40px; flex:none; border:var(--size-hairline) solid var(--color-hairline); border-radius:50%; font:700 18px var(--font-app); background:var(--color-surface-raised); }
 .settings-account-email { font:400 11px var(--font-machine); color:var(--color-text-faint); overflow:hidden; text-overflow:ellipsis; }
 .settings-account-trailing { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
 .settings-account-status { display:flex; align-items:center; gap:6px; white-space:nowrap; font:400 12px var(--font-app); color:var(--color-text-dim); }
@@ -168,6 +168,8 @@
 .settings-guest-page-identity .settings-guest-presence { margin-top:0; color:var(--color-text-dim); font:400 14px var(--font-app); }
 .settings-guest-device { padding:12px 16px; }
 .settings-guest-device > .settings-glyph:first-child { flex:none; width:24px; color:var(--color-text-dim); }
+/* A folder grant's identity disc (settingsGuests.ts folderBadge): the folder symbol in dim ink, no tint. */
+.settings-guest-folder { color:var(--color-text-dim); }
 .settings-guest-more { flex:none; display:grid; place-items:center; width:36px; height:36px; border:0; border-radius:50%; background:var(--color-surface-raised); color:var(--color-text-dim); cursor:pointer; }
 .settings-guest-more:disabled { opacity:.45; cursor:default; }
 .settings-guest-remove { display:block; width:calc(100% - 32px); margin:20px 16px 0; }

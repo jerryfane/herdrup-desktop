@@ -105,6 +105,15 @@ test("same-named agents of two grants are two sender groups in the merged feed",
  expect(feedEntries(rows, null, () => true).map(e => e.startsGroup)).toEqual([true, true]);
 });
 
+// #1101 review: a folder lane holds many members' messages; each keeps its sender's name, with the
+// folder label and owner as the secondary part, not the folder label as every sender.
+test("a folder lane keeps each member as its message's sender", () => {
+ const folder: GuestGramState = { ...grant("Studio", "Jerry", [msg("Studio", "x", 1000, { from: "enyo", name: "enyo" }), msg("Studio", "y", 1001, { from: "jarvis", name: "jarvis" })]) };
+ folder.grant = { ...folder.grant, folder: true, members: ["enyo", "jarvis"] };
+ const rows = guestGramView({ ...s, grants: [folder] }, null).snapshot.messages.filter(m => m.fromAgent);
+ expect(rows.map(m => [m.name, m.machine])).toEqual([["jarvis", "Studio · Jerry"], ["enyo", "Studio · Jerry"]]);
+});
+
 test("openingLanes carries real per-grant headSeq from scope while merged snapshot keeps headSeq 0", () => {
  const g1 = grant("market", "Jerry", [msg("market", "m2", 300, { unread: true }), msg("market", "m1", 100)], { unread: 4, hasMore: true });
  g1.gram.headSeq = 7;

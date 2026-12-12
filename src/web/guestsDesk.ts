@@ -6,11 +6,16 @@
 import type { Desk as GoDesk } from "../mygo";
 import { errorText } from "../errors";
 import { HerdrAPIError } from "../webguest/errors";
+import { shareLabel } from "../webguest/invite";
 import { ErrUnsupported } from "./engine";
 import { currentOwnerLink, ownerCall, settingsCall, settingsLink, settingsScope } from "./ownerLink";
 import { agentView, PEER_NOT_SHARED } from "./view";
 
 type DeskFns = typeof GoDesk;
+
+/** desk_guest_invite.go errFolderMachineChanged: a folder invite whose dialog opened on another
+ *  machine than the open link's. */
+export const FOLDER_MACHINE_CHANGED = "this folder is on a machine that is no longer connected; open Share folder again from that machine";
 
 /** desk_settings_guests.go's missingFeature: a host without guest.* (it predates them). */
 export function guestsMissing(error: unknown): boolean {
@@ -31,7 +36,7 @@ export const guestsDesk = {
   thisMachineOnly(machine);
   const result: { listing?: unknown; entries: unknown[] | null; error?: string; auditError?: string; missingFeature?: boolean } = { entries: null };
   try {
-   result.listing = await settingsCall(scope, "guest.list", {}, "guest_list");
+   result.listing = await settingsCall(scope, "guest.list", { include_folders: true }, "guest_list");
   } catch (error) {
    result.error = errorText(error);
    if (guestsMissing(error)) result.missingFeature = true;
@@ -51,7 +56,7 @@ export const guestsDesk = {
  async settingsGuestList(token: string, machine: string): Promise<string> {
   const scope = settingsScope(token);
   thisMachineOnly(machine);
-  const listing = await settingsCall(scope, "guest.list", {}, "guest_list");
+  const listing = await settingsCall(scope, "guest.list", { include_folders: true }, "guest_list");
   settingsLink(token);
   return JSON.stringify(listing);
  },
@@ -97,6 +102,23 @@ export const guestsDesk = {
   const created = await ownerCall("guest.invite.create", {
    target: view.paneID, machine_label: view.shareDetails.machineLabel, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
   }, "guest_invite_created", { signal: view.signal, link });
+  return JSON.stringify(created);
+ },
+
+ /** CreateGuestFolderInvite: an invite to every live agent in folderID on machine, the one its
+  *  dialog opened on (FolderShare.machine), and only while that machine's link is the open one: a
+  *  folder id is one machine's (herdr#870). A lost answer is not retried: herdr may already have
+  *  made the invite. */
+ async createGuestFolderInvite(folderID: string, machine: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
+  // The folder id is herdr's exact key: it is checked, never rewritten.
+  if (folderID.trim() === "") throw new Error("no folder to share");
+  const link = currentOwnerLink();
+  if (link === null) throw new Error("not connected");
+  if (machine === "" || link.machine.hostID !== machine) throw new Error(FOLDER_MACHINE_CHANGED);
+  const label = shareLabel(link.machine.label) || link.machine.hostID;
+  const created = await ownerCall("guest.invite.create", {
+   folder_id: folderID, machine_label: label, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
+  }, "guest_invite_created", { capability: "guest_folder_share", link });
   return JSON.stringify(created);
  },
 } satisfies Partial<DeskFns>;

@@ -111,12 +111,26 @@ export function showGuestScan(saved: () => Promise<void>, opened: () => void, sc
 }
 
 /** A reviewed invitation's words (the sheet's, and the browser's bind choice, web/bindChoice.ts):
- *  who shared which agent, what the guest gets, and how they appear. */
+ *  who shared which agent or folder, what the guest gets, and how they appear. */
 export function inviteReview(invite: Omit<GuestInvitation, "account" | "expires">): HTMLElement[] {
- const summary = details([["Machine", invite.machineLabel], ["Agent", invite.agentName], ["You appear as", invite.guestName]]);
- return [node("h3", "guest-hero", `${invite.ownerName} shared ${invite.agentName} with you`), node("p", "", "You can use this agent, not the owner's other agents or machines."), summary,
-  node("p", "guest-note", `Every message you send reaches ${invite.agentName} starting with “${invite.guestName} (via HerdrUp):”. ${invite.ownerName} can see what you send and can remove access at any time.`),
-  node("p", "guest-note", `This device's key: ${invite.fingerprint}`)];
+ const isFolder = Boolean(invite.folderID);
+ const title = isFolder ? (invite.folderName || invite.agentName || invite.folderID || "a folder") : invite.agentName;
+ const summary = details([
+  ["Machine", invite.machineLabel],
+  [isFolder ? "Folder" : "Agent", title],
+  ["You appear as", invite.guestName],
+ ]);
+ return [
+  node("h3", "guest-hero", isFolder ? `${invite.ownerName} shared folder ${title} with you` : `${invite.ownerName} shared ${title} with you`),
+  node("p", "", isFolder
+   ? "You can use every agent in this folder as it changes, not the owner's other folders or machines."
+   : "You can use this agent, not the owner's other agents or machines."),
+  summary,
+  node("p", "guest-note", isFolder
+   ? `Every message you send reaches agents in ${title} starting with “${invite.guestName} (via HerdrUp):”. ${invite.ownerName} can see what you send and can remove access at any time.`
+   : `Every message you send reaches ${title} starting with “${invite.guestName} (via HerdrUp):”. ${invite.ownerName} can see what you send and can remove access at any time.`),
+  node("p", "guest-note", `This device's key: ${invite.fingerprint}`),
+ ];
 }
 export function showGuestAccept(saved: () => Promise<void>, opened: () => void, initialText = "") {
  active?.close();
@@ -157,11 +171,12 @@ export function showGuestAccept(saved: () => Promise<void>, opened: () => void, 
      }
      // How the account took it (accountShare): accountBound says only that herdr bound it.
      const account = accountShareWords(access);
-     content.replaceChildren(node("h3", "guest-hero", "Access accepted"), node("p", "", `${access.agentName} is saved on this device.`),
-      ...(account === null ? [] : [node("p", "", account)]), action("Open shared agent", () => {
+     const sharedTitle = access.folderID ? (access.folderName || access.agentName || access.folderID) : access.agentName;
+     content.replaceChildren(node("h3", "guest-hero", "Access accepted"), node("p", "", `${sharedTitle} is saved on this device.`),
+      ...(account === null ? [] : [node("p", "", account)]), action(access.folderID ? "Open shared folder" : "Open shared agent", () => {
        void Desk.connectGuest(grantKey(access)).then(() => { sheet.close(); opened(); }).catch(report);
       }));
-     if (access.accountShare === "confirmed") showAccountShareNotice(access.agentName);
+     if (access.accountShare === "confirmed") showAccountShareNotice(sharedTitle);
     } catch (failure) {
      report(failure); pressed.replaceChildren(...label);
      for (const button of choices.buttons) button.disabled = false;

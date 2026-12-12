@@ -13,6 +13,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 // One Gram for a guest (themartianapp/herdrup#697): every saved shared agent's
@@ -37,6 +38,14 @@ type GuestGramGrant struct {
 	// grant's first request was answered (Ready).
 	Gram  bool `json:"gram"`
 	Ready bool `json:"ready"`
+	// Folder: a dynamic folder share (`herdr#870`), Agent its folder's name.
+	// Its guest writes to one of Members, the folder's agents as the last
+	// agent list gave them (folderGramMembers), none known before one
+	// (membersKnown). Their terminals are the Gram's authorization scope
+	// (setFolderMembers).
+	Folder       bool               `json:"folder,omitempty"`
+	Members      []FolderGramMember `json:"members,omitempty"`
+	membersKnown bool
 	// Error is why the grant can't be read, "" while it can.
 	Error string `json:"error,omitempty"`
 }
@@ -74,6 +83,49 @@ type guestGramHub struct {
 	snaps     map[string]GramSnapshot
 	visible   bool
 	recipient string
+	// rosterSent and rosterApplied order each folder grant's membership
+	// observations (beginFolderRoster): the sequence of the last request
+	// sent, and of the last answer applied.
+	rosterSent, rosterApplied map[string]uint64
+}
+
+// folderRosterRequest is one membership request of a folder grant
+// (beginFolderRoster): the hub it was asked for and its per-grant sequence,
+// taken as it is sent. Its zero value, asked with no hub, applies nothing.
+type folderRosterRequest struct {
+	h   *guestGramHub
+	id  string
+	seq uint64
+}
+
+// beginFolderRoster numbers a membership request of grant id as it is sent.
+// Every reader of a folder grant's members (discovery, the Gram watch and
+// refresh, GramPost's fresh listing, the active connection's poll) takes one
+// and applies its answer through it (folderRosterRequest.observe), so the answers
+// apply in the order asked, whatever order they arrive in.
+func (h *guestGramHub) beginFolderRoster(id string) folderRosterRequest {
+	if h == nil {
+		return folderRosterRequest{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rosterSent[id]++
+	return folderRosterRequest{h: h, id: id, seq: h.rosterSent[id]}
+}
+
+// observe applies the members (and the folder's name) a folder grant's
+// listing gave (setFolderMembers), unless an answer to a later request has
+// been applied already: an older roster is dropped, so a member that left
+// never comes back from a late answer.
+func (o folderRosterRequest) observe(members []FolderGramMember, folder *herdrapi.GuestFolderInfo) {
+	if o.h == nil {
+		return
+	}
+	name := ""
+	if folder != nil {
+		name = folder.Name
+	}
+	o.h.setFolderMembers(o, members, name)
 }
 
 // Polling for N shared agents: a host with multi_request reuses its session,
@@ -94,6 +146,11 @@ func guestGramPolls(multi bool, singles int) (visible, badge, cost time.Duration
 // connect each time).
 var guestGramRediscover = 2 * time.Minute
 
+// guestFolderMembersEvery is how often a shared folder's Gram watch reads
+// its members anew (guestGramHub.refreshFolderMembers): one agent.list per
+// badge period of a hidden Gram, whatever pace its visible Gram polls at.
+var guestFolderMembersEvery = 30 * time.Second
+
 // installGuestGram is the combined guest Gram, made now if none runs. d.mu
 // must be held: ConnectGuest installs it with its link, and syncs it with the
 // saved shared agents after; only a connection change detaches it.
@@ -101,7 +158,8 @@ func (d *Desk) installGuestGram() *guestGramHub {
 	h := d.guestGram.Load()
 	if h == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{}}
+		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{},
+			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
 		d.guestGram.Store(h)
 	}
 	return h
@@ -176,7 +234,7 @@ func (h *guestGramHub) sync() {
 		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
 		h.links[id] = l
-		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget}
+		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget, Folder: access.IsFolder()}
 		started = append(started, l)
 	}
 	for id, l := range h.links {
@@ -262,9 +320,13 @@ func (h *guestGramHub) withdrawn(l *link, id string) {
 func (h *guestGramHub) discoverGram(ctx context.Context, l *link, id string) bool {
 	d := h.d
 	for ctx.Err() == nil {
-		_, _, err := l.guestClient.GuestAgentList(ctx)
+		roster := h.beginFolderRoster(id)
+		list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
 		if ctx.Err() != nil {
 			return false
+		}
+		if err == nil && l.access.IsFolder() {
+			roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
 		}
 		wait := guestGramRediscover
 		if err != nil {
@@ -328,6 +390,63 @@ func (h *guestGramHub) setGrant(id string, change func(*GuestGramGrant)) {
 	if ok {
 		h.publish()
 	}
+}
+
+// setFolderMembers keeps the members (and the folder name, when the listing
+// gave one) of roster's answer for its grant, if no later request's answer
+// was applied first (folderRosterRequest.observe). Its Gram is authorized for that
+// set of terminals: when the set changes (a rename alone does not change
+// it), the rows read under the old set go at once and the Gram is read again
+// (gramRetireScope), whether or not that read then succeeds. The combined
+// snapshot is published once, and only when what it shows changed.
+func (h *guestGramHub) setFolderMembers(roster folderRosterRequest, members []FolderGramMember, folderName string) {
+	id := roster.id
+	h.mu.Lock()
+	if roster.seq <= h.rosterApplied[id] {
+		h.mu.Unlock()
+		return
+	}
+	h.rosterApplied[id] = roster.seq
+	grant, ok := h.grants[id]
+	l := h.links[id]
+	retire, changed := false, false
+	if ok {
+		retire = grant.membersKnown && !sameFolderScope(grant.Members, members)
+		changed = !grant.membersKnown || !slices.Equal(grant.Members, members)
+		grant.Members, grant.membersKnown = members, true
+		if grant.Folder && folderName != "" && grant.Agent != folderName {
+			grant.Agent, changed = folderName, true
+		}
+		h.grants[id] = grant
+	}
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+	// The retirement publishes the new lane with this grant in it.
+	if retire && l != nil && h.d.gramRetireScope(l) {
+		return
+	}
+	if changed || retire {
+		h.publish()
+	}
+}
+
+// refreshFolderMembers reads folder share l's members anew for its Gram
+// (setFolderMembers). A hub link has no roster poll of its own, unlike the
+// active connection (runGuest), so each Gram poll and refresh asks first,
+// whatever the Gram read that follows answers; a failed list keeps the
+// members known. A single-agent share has nothing to read.
+func (h *guestGramHub) refreshFolderMembers(ctx context.Context, l *link) {
+	if h == nil || l.guestClient == nil || l.access == nil || !l.access.IsFolder() {
+		return
+	}
+	roster := h.beginFolderRoster(l.grantID)
+	list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
 }
 
 // rebindGrant updates a saved grant's terminal target (and agent name when
@@ -512,8 +631,15 @@ func (d *Desk) GuestGramLoadOlder(ctx context.Context, grants []string) (bool, e
 
 // GuestGramRefresh refreshes the named shared agents (every one when none).
 func (d *Desk) GuestGramRefresh(ctx context.Context, grants []string) {
+	h := d.guestGram.Load()
 	for _, l := range d.guestGramLinks(grants) {
-		l.work.Go(func() { d.gramRefresh(context.WithoutCancel(ctx), l) })
+		l.work.Go(func() {
+			ctx := context.WithoutCancel(ctx)
+			// Membership first: a departed member's rows go even when the
+			// Gram list then fails.
+			h.refreshFolderMembers(ctx, l)
+			d.gramRefresh(ctx, l)
+		})
 	}
 }
 

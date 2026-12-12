@@ -144,6 +144,8 @@ var standIns = [...]standIn{
 	{"tray.and.arrow.down", "tray-arrow-down", false},
 	// A paused share (herdrup App/GuestPaneView.swift centerMessage).
 	{"pause.fill", "pause", true},
+	// A shared folder (folder grant rows, a folder guest's home banner).
+	{"folder", "folder", false},
 }
 
 // sfMetric is how macOS lays out one stand-in's SF Symbol at each weight

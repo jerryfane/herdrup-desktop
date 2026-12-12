@@ -66,11 +66,16 @@ export function combinedGuestMachines(active: GuestState["access"], shares: read
  *  leaves every device signed in to it: leaving deletes the account's item (forgetGuestConnection,
  *  the desktop's and the browser's, which go by accountBound, not by Access.accountShare); a plain
  *  one, this device. */
-export function leaveWords(access: Pick<GuestState["access"], "machineLabel" | "agentName" | "ownerName" | "accountBound">): { title: string; message: string; note: string } {
+export function shareDisplayTitle(access: Pick<GuestState["access"], "agentName" | "folderID" | "folderName">): string {
+ return access.folderID ? (access.folderName || access.agentName || access.folderID) : access.agentName;
+}
+
+export function leaveWords(access: Pick<GuestState["access"], "machineLabel" | "agentName" | "folderID" | "folderName" | "ownerName" | "accountBound">): { title: string; message: string; note: string } {
+ const title = access.folderID ? `folder ${shareDisplayTitle(access)}` : shareDisplayTitle(access);
  const back = `To come back, ${access.ownerName} has to send a new invite.`;
  return access.accountBound
-  ? { title: `Leave ${access.machineLabel} on all your devices?`, message: `${access.agentName} disappears from every device signed in to your HerdrUp account.`, note: `You stop seeing ${access.agentName} on all your devices. ${back}` }
-  : { title: `Leave ${access.machineLabel}?`, message: `${access.agentName} disappears from this device.`, note: `You stop seeing ${access.agentName}. ${back}` };
+  ? { title: `Leave ${access.machineLabel} on all your devices?`, message: `${title} disappears from every device signed in to your HerdrUp account.`, note: `You stop seeing ${title} on all your devices. ${back}` }
+  : { title: `Leave ${access.machineLabel}?`, message: `${title} disappears from this device.`, note: `You stop seeing ${title}. ${back}` };
 }
 
 /** What the guest home borrows from the owner's sidebar (main.ts): its symbols, the roster row's
@@ -211,38 +216,66 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   if (!visible || !state.guest) { last = ""; return; }
   const guest = state.guest, access = guest.access;
   const id = grantKey(access);
+  const isFolder = Boolean(access.folderID || guest.features.folder);
+  const displayTitle = shareDisplayTitle(access);
   const machines = combinedGuestMachines(access, allShares);
   // Only this share's board (desk_guest.go publishes it as "guest:<id>"): an owner
   // board still held from before the switch must never show here.
   const board = latest?.machineID === `guest:${id}` ? latest : null;
   const section = board?.board.sections.find(s => s.rows.length > 0);
   const row = section?.rows[0] ?? board?.board.archived[0];
+  const folderRows: Row[] = isFolder && board
+   ? [...board.board.sections.flatMap(s => s.rows), ...board.board.archived]
+   : [];
+  const pausedSet = new Set(guest.pausedPanes ?? []);
   // A live agent has no archive note; an archived one has its note ("" without one).
   const archivedNote = section ? undefined : row?.archivedNote ?? "";
   // The account panel's presence too: the service's answer can come after Settings was drawn.
-  const signature = JSON.stringify([guest, state.phase, state.message, !!board, row, archivedNote, selected, openPane === row?.id, !!options.account?.(), machines, switchingID, switchError]);
+  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError]);
   if (signature === last) return; last = signature;
   const version = ++generation;
   void (async () => {
-   let activeContent: HTMLElement;
+   let activeNodes: HTMLElement[] = [];
    if (state.phase === "error" && guest.availability === "offline") {
-    activeContent = await message("wifi.slash", `${access.machineLabel} is offline`, `${access.agentName} will show here again when the machine is back.`);
+    activeNodes = [await message("wifi.slash", `${access.machineLabel} is offline`, `${displayTitle} will show here again when the machine is back.`)];
    } else if (state.phase === "error" && guest.availability === "lost") {
     // person.crop.circle.badge.xmark has no stand-in on Windows and Linux (symbols.go).
     const remove = node("button", "guest-destructive button-secondary", "Remove share"); remove.type = "button";
-    remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} no longer shares ${access.agentName} with you.`, "Remove share", id);
-    activeContent = await message("xmark", `${access.agentName}: access removed`, `${access.ownerName} no longer shares ${access.agentName} with you.`, remove);
+    remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} no longer shares ${displayTitle} with you.`, "Remove share", id);
+    activeNodes = [await message("xmark", `${displayTitle}: access removed`, `${access.ownerName} no longer shares ${displayTitle} with you.`, remove)];
    } else if (state.phase === "error") {
-    activeContent = await message("exclamationmark.triangle", `Can't reach ${access.agentName}`, state.message);
+    activeNodes = [await message("exclamationmark.triangle", `Can't reach ${displayTitle}`, state.message)];
    } else if (guest.availability === "reconnecting" && !board) {
     // The relay refuses this network's connects for now (429): Go waits and tries again.
-    activeContent = await message("arrow.clockwise", RELAY_RECONNECTING, state.message);
+    activeNodes = [await message("arrow.clockwise", RELAY_RECONNECTING, state.message)];
    } else if (state.phase !== "connected" || !board) {
     // Loading: one agent row's skeleton (skeleton.ts) where the row will show.
-    activeContent = rosterSkeleton("Connecting", 1);
+    activeNodes = [rosterSkeleton("Connecting", 1)];
+   } else if (isFolder) {
+    if (guest.availability === "deleted" || access.folderDeleted) {
+     const remove = node("button", "guest-destructive button-secondary", "Remove share"); remove.type = "button";
+     remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} deleted folder ${displayTitle}.`, "Remove share", id);
+     activeNodes = [await message("exclamationmark.triangle", `${displayTitle} was deleted`, `${access.ownerName} deleted this folder, so its agents are no longer shared.`, remove)];
+    } else if (folderRows.length === 0) {
+     activeNodes = [await message("tray", `No agents in ${displayTitle} yet`, `Agents ${access.ownerName} adds to this folder will show up here automatically.`)];
+    } else {
+     const folderHead = node("div", "guest-folder-banner");
+     folderHead.dataset.testid = "guest-folder-header";
+     folderHead.append(await deps.symbol("folder", 14, "medium"), node("span", "t-row-name", displayTitle), node("span", "t-row-preview", ` · ${folderRows.length} agent${folderRows.length === 1 ? "" : "s"}`));
+     const archivedIDs = new Set(board.board.archived.map(r => r.id));
+     activeNodes = [
+      folderHead,
+      ...folderRows.map(member => {
+       const isArchived = archivedIDs.has(member.id);
+       const running = !pausedSet.has(member.id) && !isArchived;
+       const open = () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: member.id });
+       return agentRow(member.name || member.id, member, isArchived ? (member.archivedNote ?? "") : undefined, running, openPane === member.id, open);
+      }),
+     ];
+    }
    } else {
     const open = row ? () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: row.id }) : null;
-    activeContent = agentRow(access.agentName, row, archivedNote, guest.availability !== "paused", openPane === row?.id, open);
+    activeNodes = [agentRow(access.agentName, row, archivedNote, guest.availability !== "paused", openPane === row?.id, open)];
    }
    // Listed before the relay's 429: the row stays, and says it is reconnecting below it.
    const reconnecting = guest.availability === "reconnecting" && board ? node("p", "guest-home-note", `${RELAY_RECONNECTING} ${state.message}`) : null;
@@ -252,12 +285,14 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     const header = node("header", "guest-home-header" + (machineIndex > 0 ? " guest-home-header-other" : ""));
     const title = node("h2", "", m.machine);
     if (machineIndex === 0) title.dataset.testid = "guest-home-title";
-    const countLabel = `${m.grants.length} agent${m.grants.length === 1 ? "" : "s"}`;
+    const countLabel = isFolder && machineIndex === 0 && m.grants.length === 1
+     ? `Folder · ${folderRows.length} agent${folderRows.length === 1 ? "" : "s"}`
+     : `${m.grants.length} agent${m.grants.length === 1 ? "" : "s"}`;
     header.append(title, node("p", "", m.owner ? `Shared by ${m.owner} · ${countLabel}` : countLabel));
     parts.push(header);
     for (const g of m.grants) {
      if (g.open.id === id) {
-      parts.push(activeContent);
+      parts.push(...activeNodes);
       if (reconnecting) parts.push(reconnecting);
      } else {
       parts.push(inactiveShareRow(g.agent || m.machine, g.open, g.pending, switchingID === g.open.id));
@@ -277,10 +312,12 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    parts.push(note);
    if (version !== generation) return;
    navigation.replaceChildren(...parts);
-   if (activeContent.classList.contains("selected")) {
-    const surface = node("div", "row-selection");
-    surface.setAttribute("aria-hidden", "true"); activeContent.prepend(surface);
-    paintShape(surface, { radius: parseFloat(getComputedStyle(activeContent).getPropertyValue("--radius-selection")), fill: "var(--color-surface-raised)" });
+   for (const selectedRow of activeNodes) {
+    if (selectedRow.classList.contains("selected")) {
+     const surface = node("div", "row-selection");
+     surface.setAttribute("aria-hidden", "true"); selectedRow.prepend(surface);
+     paintShape(surface, { radius: parseFloat(getComputedStyle(selectedRow).getPropertyValue("--radius-selection")), fill: "var(--color-surface-raised)" });
+    }
    }
    await deps.placeInitials(navigation);
   })();
@@ -289,10 +326,10 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   // owner Settings' machine card (settings.ts): the 60 pt disc, the name, who shared it and
   // the machine.
   const card = node("div", "settings-machine-card");
-  const disc = node("span", "settings-machine-disc", (access.agentName.trim()[0] ?? "?").toUpperCase());
+  const disc = node("span", "settings-machine-disc", (displayTitle.trim()[0] ?? "?").toUpperCase());
   disc.style.setProperty("--disc-size", "var(--size-machine-card-avatar)"); disc.setAttribute("aria-hidden", "true");
   const lines = node("div", "settings-machine-card-lines");
-  lines.append(node("span", "settings-machine-card-name", access.agentName), node("span", "settings-machine-card-status", `Shared by ${access.ownerName}`), node("span", "settings-machine-version", access.machineLabel));
+  lines.append(node("span", "settings-machine-card-name", displayTitle), node("span", "settings-machine-card-status", `Shared by ${access.ownerName}`), node("span", "settings-machine-version", access.machineLabel));
   card.append(disc, lines);
   const body = node("div", "settings-page-body");
   // The HerdrUp account (herdrupAccount.ts HerdrUpAccountPanel), in the browser guest only, once
@@ -318,7 +355,8 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    const item = node("div", "guest-key-value"); item.append(node("dt", "", key), node("dd", mono ? "mono" : "", value)); return item;
   };
   const shared = node("dl", "guest-card guest-settings-card");
-  shared.append(keyValue("Machine", access.machineLabel), keyValue("Shared by", access.ownerName), keyValue("Agent", access.agentName, true), keyValue("You appear as", access.guestName, true));
+  const targetTitle = shareDisplayTitle(access);
+  shared.append(keyValue("Machine", access.machineLabel), keyValue("Shared by", access.ownerName), keyValue(access.folderID ? "Folder" : "Agent", targetTitle, !access.folderID), keyValue("You appear as", access.guestName, true));
   const device = node("div", "guest-card guest-settings-card guest-device-key");
   const fingerprint = node("span", "", guest.fingerprint || "Unavailable"); fingerprint.dataset.testid = "guest-settings-fingerprint";
   device.append(node("span", "", "Device key"), fingerprint);
@@ -332,10 +370,10 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
 
  /** The share's page for the app's own Settings (settings.ts, the desktop's guest mode). */
  function shareSettings(guest: GuestState, connectOwn?: () => void): ShareSettings {
-  const access = guest.access;
+  const access = guest.access, title = shareDisplayTitle(access);
   return {
-   key: JSON.stringify([access.endpoint.hostID, access.guestID, access.agentName, access.ownerName, access.machineLabel, access.guestName, guest.fingerprint, !!connectOwn]),
-   agentName: access.agentName, ownerName: access.ownerName, machineLabel: access.machineLabel, connectOwn,
+   key: JSON.stringify([access.endpoint.hostID, access.guestID, title, access.folderID, access.ownerName, access.machineLabel, access.guestName, guest.fingerprint, !!connectOwn]),
+   agentName: title, ownerName: access.ownerName, machineLabel: access.machineLabel, connectOwn,
    details: () => { const wrap = node("div", "guest-settings guest-share-details"); wrap.append(...shareDetails(guest)); return wrap; },
   };
  }

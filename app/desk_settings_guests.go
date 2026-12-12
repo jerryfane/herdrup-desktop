@@ -28,13 +28,13 @@ func (d *Desk) SettingsGuestMachine(ctx context.Context, token, machine string) 
 	ctx, cancel := viewRequest(ctx, view.ctx)
 	defer cancel()
 	var result struct {
-		Listing        *herdrapi.ResponseResultGuestList `json:"listing,omitempty"`
-		Entries        []herdrapi.GuestAuditEntry        `json:"entries"`
-		Error          string                            `json:"error,omitempty"`
-		AuditError     string                            `json:"auditError,omitempty"`
-		MissingFeature bool                              `json:"missingFeature,omitempty"`
+		Listing        *herdrapi.ResponseResultGuestListWithFolders `json:"listing,omitempty"`
+		Entries        []herdrapi.GuestAuditEntryWithFolder         `json:"entries"`
+		Error          string                                       `json:"error,omitempty"`
+		AuditError     string                                       `json:"auditError,omitempty"`
+		MissingFeature bool                                         `json:"missingFeature,omitempty"`
 	}
-	listing, err := view.client.GuestList(ctx, herdrapi.GuestListParams{Machine: guestMachineAlias(machine)})
+	listing, err := view.client.GuestListWithFolders(ctx, guestMachineAlias(machine))
 	if err != nil {
 		result.Error = err.Error()
 		var unsupported *engine.ErrUnsupported
@@ -69,7 +69,7 @@ func (d *Desk) SettingsGuestList(ctx context.Context, token, machine string) (st
 	}
 	ctx, cancel := viewRequest(ctx, view.ctx)
 	defer cancel()
-	listing, err := view.client.GuestList(ctx, herdrapi.GuestListParams{Machine: guestMachineAlias(machine)})
+	listing, err := view.client.GuestListWithFolders(ctx, guestMachineAlias(machine))
 	if err != nil {
 		return "", err
 	}

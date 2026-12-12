@@ -97,6 +97,7 @@ type Client struct {
 	transcriptAgy       bool // capabilities.transcript_agy, until the herdr schema pin carries it
 	gramReply           bool // capabilities.gram_reply, until the herdr schema pin carries it
 	agentBackgroundWork bool // capabilities.agent_background_work, until the herdr schema pin carries it
+	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -271,6 +272,14 @@ func (c *Client) CachedAgentBackgroundWork() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.agentBackgroundWork
+}
+
+// CachedGuestFolderShare reports whether the last successful Ping advertised
+// capabilities.guest_folder_share (herdr#870, not yet in the pinned schema).
+func (c *Client) CachedGuestFolderShare() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.guestFolderShare
 }
 
 // gate refuses m when its capability is known to be missing.
