@@ -108,13 +108,17 @@ describe("in Markdown", () => {
  // What a wall-clock limit on a long reply would guard (no quadratic blowup), counted instead of
  // timed: marked asks the block-math search once per paragraph with the rest of the reply, and the
  // inline one once per text run with the rest of the paragraph. Here every string search, slice and
- // regex run inside the extension's start functions counts the characters it may read; a search
- // that went to the end each time reads a reply four times as long about sixteen times as much, a
- // linear one about four times. With `tokenizer`, what is counted is the emphasis and
- // strikethrough overrides' own work (marked's rules they hand over to are not counted): marked
- // tries both at every `*`, `_` and `~` with the rest of the paragraph.
- const charsRead = (md: string, expected: string, counted: "start" | "tokenizer" = "start") => {
-  let reads = 0, counting = false;
+ // regex run inside the counted functions counts the characters it may read; a search that went
+ // to the end each time reads a reply four times as long about sixteen times as much, a linear one
+ // about four times.
+ let reads = 0, counting = false;
+ const count = <A extends unknown[], R>(f: (this: TokenizerThis, ...args: A) => R, on: boolean) => function (this: TokenizerThis, ...args: A): R {
+  const was = counting;
+  counting = on;
+  try { return f.apply(this, args); } finally { counting = was; }
+ };
+ const charsRead = (md: string, expected: string, extension: MarkedExtension) => {
+  reads = 0;
   const s = String.prototype, r = RegExp.prototype;
   const { indexOf, slice, startsWith } = s, exec = r.exec;
   s.indexOf = function (this: string, search: string, from = 0) { const at = indexOf.call(this, search, from); if (counting) reads += (at < 0 ? this.length : at) - from; return at; };
@@ -125,28 +129,31 @@ describe("in Markdown", () => {
    if (counting) reads += this.source.startsWith("^") ? (found?.[0].length ?? 1) : (found ? found.index + found[0].length : text.length) - (this.global || this.sticky ? from : 0);
    return found;
   };
-  const count = <A extends unknown[], R>(f: (this: TokenizerThis, ...args: A) => R, on: boolean) => function (this: TokenizerThis, ...args: A): R {
-   const was = counting;
-   counting = on;
-   try { return f.apply(this, args); } finally { counting = was; }
-  };
-  const ext = chatMathExtension, base = Tokenizer.prototype, { emStrong, del } = base;
-  const extension: MarkedExtension = counted === "start"
-   ? { ...ext, extensions: ext.extensions!.map(e => "start" in e && e.start ? { ...e, start: count(e.start, true) } : e) }
-   : { ...ext, tokenizer: { emStrong: count(ext.tokenizer!.emStrong!, true), del: count(ext.tokenizer!.del!, true) } };
-  if (counted === "tokenizer") Object.assign(base, { emStrong: count(emStrong, false), del: count(del, false) });
   try {
    const out = new Marked(extension).parse(md, { async: false }) as string;
    expect(out).toContain(expected);
-  } finally { Object.assign(s, { indexOf, slice, startsWith }); r.exec = exec; Object.assign(base, { emStrong, del }); }
+  } finally { Object.assign(s, { indexOf, slice, startsWith }); r.exec = exec; }
   return reads;
+ };
+ const ext = chatMathExtension;
+ /** The extension's start functions: marked asks the block one once per paragraph with the rest of
+  *  the reply, and the inline one once per text run with the rest of the paragraph. */
+ const countStarts = (md: string, expected: string) =>
+  charsRead(md, expected, { ...ext, extensions: ext.extensions!.map(e => "start" in e && e.start ? { ...e, start: count(e.start, true) } : e) });
+ /** The emphasis and strikethrough overrides' own work, not marked's rules they hand over to:
+  *  marked tries both at every `*`, `_` and `~` with the rest of the paragraph. */
+ const countEmphasis = (md: string, expected: string) => {
+  const base = Tokenizer.prototype, { emStrong, del } = base;
+  Object.assign(base, { emStrong: count(emStrong, false), del: count(del, false) });
+  try { return charsRead(md, expected, { ...ext, tokenizer: { emStrong: count(ext.tokenizer!.emStrong!, true), del: count(ext.tokenizer!.del!, true) } }); }
+  finally { Object.assign(base, { emStrong, del }); }
  };
 
  test("a long reply's math search reads each line a bounded number of times", () => {
   const section = (k: number) => `Paragraph ${k} has **bold** words\nand a second line\n\n## Heading ${k}\nA line under the heading\n- item one\n- item two\n\n`;
   const reply = (n: number) => Array.from({ length: n }, (_, k) => section(k)).join("") + "$$\nE = mc^2\n$$\n";
   const display = "<div class=\"chat-math chat-math-display\"";
-  const short = charsRead(reply(100), display), long = charsRead(reply(400), display);
+  const short = countStarts(reply(100), display), long = countStarts(reply(400), display);
   expect(long).toBeLessThan(short * 4 * 1.25);
  });
 
@@ -154,7 +161,7 @@ describe("in Markdown", () => {
   const line = (k: number) => `Item ${k} costs $${k} with **bold** and _italic_ words, see [link ${k}](https://example.com/${k})\n`;
   const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so $x^2$ ends it.\n";
   const inline = "<span class=\"chat-math\" data-tex=\"x^2\">";
-  const short = charsRead(paragraph(100), inline), long = charsRead(paragraph(400), inline);
+  const short = countStarts(paragraph(100), inline), long = countStarts(paragraph(400), inline);
   expect(long).toBeLessThan(short * 4 * 1.25);
  });
 
@@ -162,8 +169,25 @@ describe("in Markdown", () => {
   const line = (k: number) => `call some_function_${k} with snake_case_arg and *emphasis* or ~~struck~~ text, $x_${k % 10}$ too\n`;
   const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so *$a*b$ ends* it.\n";
   const em = "<em><span class=\"chat-math\" data-tex=\"a*b\">";
-  const short = charsRead(paragraph(100), em, "tokenizer"), long = charsRead(paragraph(400), em, "tokenizer");
+  const short = countEmphasis(paragraph(100), em), long = countEmphasis(paragraph(400), em);
   expect(long).toBeLessThan(short * 4 * 1.25);
+ });
+
+ test("texts marked masks alike keep their own math, in one reply, one instance or another", () => {
+  // marked masks `\(` and `\{` (and `\$`) to the same `++`: only the math of the text itself counts.
+  const pairs = [
+   ["_sum \\(a_\\) done_", "<p><em>sum <span class=\"chat-math\" data-tex=\"a_\">\\(a_\\)</span> done</em></p>\n"],
+   ["_sum \\{a_\\} done_", "<p><em>sum {a</em>} done_</p>\n"],
+   ["*a* \\$x\\$ _b \\$c_\\$ d_", "<p><em>a</em> $x$ <em>b $c</em>$ d_</p>\n"],
+   ["*a* \\(x\\) _b \\(c_\\) d_", "<p><em>a</em> <span class=\"chat-math\" data-tex=\"x\">\\(x\\)</span> <em>b <span class=\"chat-math\" data-tex=\"c_\">\\(c_\\)</span> d</em></p>\n"],
+  ] as const;
+  const shared = new Marked(chatMathExtension);
+  for (const order of [[0, 1, 2, 3], [3, 2, 1, 0]]) for (const k of order) {
+   const [md, out] = pairs[k]!;
+   expect({ md, html: shared.parse(md, { async: false }) }).toEqual({ md, html: out });
+  }
+  const oneReply = pairs.map(([md]) => md).join("\n\n");
+  expect(html(oneReply)).toBe(pairs.map(([, out]) => out).join(""));
  });
 
  test("math source is escaped in the HTML", () => {

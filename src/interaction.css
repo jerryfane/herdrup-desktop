@@ -320,11 +320,13 @@
 .chat-markdown .chat-math .katex { font-size: 1.1em; color: inherit; }
 /* A formula draws inside its own box (chatMathTypeset.ts): KaTeX's kerns, raises and rules, an
    author's negative ones included, never paint over the text around it. Inline math wraps between
-   KaTeX's unbreakable pieces (.katex-base, inline-blocks sized to their ink); each clips to its box,
-   keeping its baseline (overflow: clip is no scroll container), with a little margin for glyph
-   overhang, and at most 8em tall, so a deep \rule or \raisebox cannot open a gap in the reply.
+   KaTeX's unbreakable pieces (.katex-base, inline-blocks sized to their ink); each clips what it
+   paints to its box, with a little margin for glyph overhang, and is at most 8em tall, so a deep
+   \rule or \raisebox cannot open a gap in the reply. The clip is clip-path, which leaves layout
+   alone: an inline-block with any overflow but visible sits on its bottom edge in WebKit (the
+   app's webview), lifting the formula off the line, and WebKit has no overflow-clip-margin.
    Display math clips to its block, at most 100em tall. */
-.chat-markdown .chat-math-typeset:not(.chat-math-display) .katex-html > .katex-base { overflow: clip; overflow-clip-margin: 0.2em; max-height: 8em; }
+.chat-markdown .chat-math-typeset:not(.chat-math-display) .katex-html > .katex-base { clip-path: inset(-0.2em); max-height: 8em; }
 .chat-markdown .chat-math-display { display: block; max-width: 100%; max-height: 100em; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 .chat-markdown .chat-math-display .katex-display { margin: 0; }
 .chat-markdown .chat-math-display .katex-display > .katex { text-align: left; }

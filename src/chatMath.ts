@@ -181,19 +181,43 @@ function inside(spans: number[], at: number): boolean {
  return lo < spans.length / 2 && spans[2 * lo]! < at;
 }
 
-/** The run masked last: marked passes one run's copy unchanged to every emphasis and
- *  strikethrough try in it, each with a shorter rest. */
-let lastRun: MaskedRun | undefined;
+/** One inline lexing pass: marked masks an inline run once (`masked`), at its start, and gives
+ *  that copy to every emphasis and strikethrough try in it, each with a shorter rest of the same
+ *  text. `run` is the math the first try that needed it found (maskRun). */
+type InlinePass = { masked: string; run?: MaskedRun };
+
+/** The inline passes of each Marked instance (keyed by its hooks object), innermost last. A pass
+ *  may open others before it ends (an emphasis's or link's text, always shorter than it), and
+ *  only the innermost open one tries emphasis. Two texts can share a masked copy (marked masks
+ *  `\(` and `\{` alike), so math found in one pass is never used in another. */
+const inlinePasses = new WeakMap<object, InlinePass[]>();
+
+/** Opens a pass with masked copy `masked` (marked's emStrongMask hook, called once per pass). */
+function openPass(hooks: object, masked: string) {
+ let passes = inlinePasses.get(hooks);
+ if (!passes) inlinePasses.set(hooks, passes = []);
+ // A pass still open is longer than any pass it opens, so one as long or shorter has ended.
+ while (passes.length && passes.at(-1)!.masked.length <= masked.length) passes.pop();
+ passes.push({ masked });
+}
 
 /** `maskedSrc` (marked's copy of an inline run, `src` its rest) with the math in `src` blanked out
- *  and the text before `src` as marked wrote it. Masked once per run, not once per try (that
+ *  and the text before `src` as marked wrote it. Masked once per pass, not once per try (that
  *  made a long paragraph with many `*`, `_` or `~` quadratic): scanMath reads on from any point
- *  it reached the same way it would starting there, so a later, shorter rest reuses the run
- *  masked from an earlier one unless it starts inside a span found there. */
-function maskMath(src: string, maskedSrc: string): string {
+ *  it reached the same way it would starting there, so a later, shorter rest of the pass reuses
+ *  the run masked from an earlier one unless it starts inside a span found there. */
+function maskMath(hooks: object | null | undefined, src: string, maskedSrc: string): string {
  const at = maskedSrc.length - src.length;
- let run = lastRun;
- if (!run || run.run !== maskedSrc || at < run.from || inside(run.spans, at)) run = lastRun = maskRun(src, maskedSrc, at);
+ // The try's pass is the innermost one with its copy; passes after it have ended.
+ const passes = hooks ? inlinePasses.get(hooks) : undefined;
+ let i = passes ? passes.length - 1 : -1;
+ while (i >= 0 && passes![i]!.masked !== maskedSrc) i--;
+ const pass = i >= 0 ? passes![i]! : undefined;
+ if (pass) passes!.length = i + 1;
+ // A copy no pass announced (another extension's hook changed it after this one) is masked anew.
+ let run = pass?.run;
+ if (!run || at < run.from || inside(run.spans, at)) run = maskRun(src, maskedSrc, at);
+ if (pass) pass.run = run;
  // marked's emphasis rule reads the delimiter run before `src` and two characters before that
  // in the copy it is given; those stay as marked wrote them.
  let start = at;
@@ -219,10 +243,16 @@ export const chatMathExtension: MarkedExtension = {
  // delimiter can open either, so anything else is answered without a scan.
  tokenizer: {
   emStrong(src, maskedSrc, prevChar) {
-   return src[0] === "*" || src[0] === "_" ? Tokenizer.prototype.emStrong.call(this, src, maskMath(src, maskedSrc), prevChar) : undefined;
+   return src[0] === "*" || src[0] === "_" ? Tokenizer.prototype.emStrong.call(this, src, maskMath(this.lexer.options.hooks, src, maskedSrc), prevChar) : undefined;
   },
   del(src, maskedSrc, prevChar) {
-   return src[0] === "~" ? Tokenizer.prototype.del.call(this, src, maskMath(src, maskedSrc), prevChar) : undefined;
+   return src[0] === "~" ? Tokenizer.prototype.del.call(this, src, maskMath(this.lexer.options.hooks, src, maskedSrc), prevChar) : undefined;
+  },
+ },
+ hooks: {
+  emStrongMask(masked) {
+   openPass(this, masked);
+   return masked;
   },
  },
  extensions: [
