@@ -174,6 +174,11 @@ func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, n
 	if err != nil {
 		return "", err
 	}
+	// A replacement link to the same board has its client before its watch:
+	// until the watch runs, the board is not ready to ask.
+	if linkCtx == nil {
+		return "", errors.New("still connecting to this machine; try again in a moment")
+	}
 
 	reqCtx, cancel := viewRequest(ctx, linkCtx)
 	defer cancel()

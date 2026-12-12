@@ -312,6 +312,30 @@ func TestFolderInviteIsMadeOnlyOnTheMachineItsDialogOpenedOn(t *testing.T) {
 	}
 }
 
+// A replacement link to the same board has its SSH client before its board
+// watch: a dialog submitted in that window is refused as not ready, never
+// sent on a request with no lifetime.
+func TestFolderInviteBeforeTheBoardWatchIsRefusedAsNotReady(t *testing.T) {
+	d, srv := federatedDeskAs(t, "Studio Mac", nil)
+	d.mu.Lock()
+	board := folderBoardLocked(d.link)
+	watch := d.link.watch
+	d.link.watch = nil
+	d.mu.Unlock()
+	_, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", board, "Taylor", "Owner", false)
+	d.mu.Lock()
+	d.link.watch = watch
+	d.mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "still connecting") {
+		t.Fatalf("an invite before the board watch: %v; want a not-ready refusal", err)
+	}
+	for _, r := range srv.Requests() {
+		if r.Method == "guest.invite.create" {
+			t.Fatal("guest.invite.create went out before the board watch")
+		}
+	}
+}
+
 // A folder id is one herdr session's: a Share folder… dialog opened before a
 // session switch makes no invite, and one opened after it asks the session the
 // board shows, not the one the connection was dialed with.

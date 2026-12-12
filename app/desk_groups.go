@@ -606,11 +606,16 @@ func (d *Desk) popup(ctx context.Context, l *link, g *groupsStore, entries []men
 // FolderMenu shows a folder row's context menu (right-click); it reports
 // whether there was one.
 func (d *Desk) FolderMenu(ctx context.Context, id string) bool {
-	l, g := d.groupsLink()
-	if g == nil {
+	// The folders and the board they belong to come from one snapshot: a
+	// session switch between them would stamp the old session's folder with
+	// the new session's board.
+	d.mu.Lock()
+	l := d.link
+	if l == nil || l.groups == nil {
+		d.mu.Unlock()
 		return false
 	}
-	d.mu.Lock()
+	g := l.groups
 	canShare := l.guest == nil && l.client != nil
 	label := l.shareLabel
 	agents := l.agents
