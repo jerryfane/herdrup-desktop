@@ -28,6 +28,7 @@
     "core-js": "^3.51.0",
     "dompurify": "^3.4.17",
     "jsqr": "1.4.0",
+    "katex": "^0.19.1",
     "marked": "^18.1.2",
     "mygo-runtime": "0.7.1",
     "qrcode-generator": "2.0.4"
