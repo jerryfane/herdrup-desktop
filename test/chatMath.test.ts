@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { Marked } from "marked";
-import { chatMathExtension, mathAt, scanMath, texOf, type MathSegment } from "../src/chatMath";
+import { Marked, type TokenizerThis } from "marked";
+import { chatMathExtension, mathAt, scanMath, type MathSegment } from "../src/chatMath";
 
 const maths = (text: string) => scanMath(text).filter((s): s is Extract<MathSegment, { kind: "math" }> => s.kind === "math");
 const join = (segments: MathSegment[]) => segments.map(s => (s.kind === "math" ? s.raw : s.text)).join("");
 const html = (md: string) => new Marked(chatMathExtension).parse(md, { async: false }) as string;
-const spans = (md: string) => [...html(md).matchAll(/<(span|div) class="chat-math[^"]*">([^<]*)<\/\1>/g)].map(m => m[2]);
+const spans = (md: string) => [...html(md).matchAll(/<(span|div) class="chat-math[^"]*"[^>]*>([^<]*)<\/\1>/g)].map(m => m[2]);
 
 // The owner's message (2026-12-12), which Chat showed as raw LaTeX.
 const owner = "We don't display a **Capacity factor (%)** field today, but we already have the **equivalent data** in two forms (since $\\text{CF} = \\frac{\\text{equivalent hours}}{8{,}760} = \\frac{\\text{yearly MWh}}{\\text{MW} \\times 8{,}760}$):";
@@ -28,9 +28,16 @@ describe("delimiters", () => {
 
  test("prices, shell variables and escaped dollars stay text (pandoc's rule)", () => {
   for (const text of ["$5 and $10", "costs $3.50", "it costs $3.50 or $4", "echo $HOME", "set $PATH and $HOME", "export PATH=$HOME/bin:$PATH",
-   "$20,000 and $30,000", "a $ b $ c", "$ x$", "$x $", "\\$x\\$", "pay \\$5 not \\$6", "$$", "$$ $$", "\\(\\)", "$x$5"]) {
+   "$20,000 and $30,000", "a $ b $ c", "$ x$", "$x $", "\\$x\\$", "pay \\$5 not \\$6", "$$", "$$ $$", "\\(\\)", "$x$5",
+   "cp $dir/$file $out", "mv $src:$dst", "echo $foo$bar", "for f in $files; do echo $f; done", "echo ${HOME}/${dir}", "$x${y}",
+   "{\"$ref\": \"#/a\", \"$id\": \"b\"}", "{\"$schema\": 1, \"$defs\": {}}", "use $user_name and $_private", "$f'$s", "$2n$th", "shift $1$rest", "costs $5 or x$file", "$0.99x$file", "$id\": and x$user_name"]) {
    expect({ text, math: maths(text) }).toEqual({ text, math: [] });
   }
+ });
+
+ test("math directly followed by a lowercase suffix still closes", () => {
+  expect(maths("the $n$th term, the $x$-axis, the $\\alpha$s, the $f(x)$s, the $v_{i}$th, the $x^{2}$s, the $(2n)$th, the $[a,b]$s").map(m => m.tex))
+   .toEqual(["n", "x", "\\alpha", "f(x)", "v_{i}", "x^{2}", "(2n)", "[a,b]"]);
  });
 
  test("a backslash takes the next character inside math", () => {
@@ -48,13 +55,6 @@ describe("delimiters", () => {
   expect(maths("$$\\sum_i\n\nnext paragraph $$")).toEqual([]);
   expect(maths("\\[ a \n \n b \\]")).toEqual([]);
  });
-
- test("texOf reads back what the extension wrote", () => {
-  expect(texOf("$x$")).toEqual({ tex: "x", display: false });
-  expect(texOf("\\(x\\)")).toEqual({ tex: "x", display: false });
-  expect(texOf("$$x$$")).toEqual({ tex: "x", display: true });
-  expect(texOf("\\[x\\]")).toEqual({ tex: "x", display: true });
- });
 });
 
 describe("in Markdown", () => {
@@ -70,23 +70,79 @@ describe("in Markdown", () => {
  test("math in table cells, list items, headings and emphasis", () => {
   const table = "| Metric | Formula |\n|---|---|\n| CF | $\\frac{E}{8760 P}$ |\n| Area | \\(\\pi r^2\\) |";
   expect(spans(table)).toEqual(["$\\frac{E}{8760 P}$", "\\(\\pi r^2\\)"]);
-  expect(html(table)).toContain("<td><span class=\"chat-math\">$\\frac{E}{8760 P}$</span></td>");
+  expect(html(table)).toContain("<td><span class=\"chat-math\" data-tex=\"\\frac{E}{8760 P}\">$\\frac{E}{8760 P}$</span></td>");
   expect(spans("- first $a_1$\n- second\n  1. nested $b^2$")).toEqual(["$a_1$", "$b^2$"]);
   expect(spans("## Rate $r$\n\n**bold $x*y$** and _it $z_1$_")).toEqual(["$r$", "$x*y$", "$z_1$"]);
-  // The `*` inside the formula does not close the emphasis opened before it.
-  expect(html("*a $b*c$ d*")).toBe("<p><em>a <span class=\"chat-math\">$b*c$</span> d</em></p>\n");
+  // An emphasis or strikethrough delimiter inside a formula does not close the one opened before it,
+  // whatever the formula's delimiters (marked itself masks `\(` and `\[` as escapes).
+  expect(html("*a $b*c$ d*")).toBe("<p><em>a <span class=\"chat-math\" data-tex=\"b*c\">$b*c$</span> d</em></p>\n");
+  expect(html("_note \\(x_{i}\\) here_")).toBe("<p><em>note <span class=\"chat-math\" data-tex=\"x_{i}\">\\(x_{i}\\)</span> here</em></p>\n");
+  expect(html("*a \\(b*c\\) d*")).toBe("<p><em>a <span class=\"chat-math\" data-tex=\"b*c\">\\(b*c\\)</span> d</em></p>\n");
+  expect(html("*a \\[b*c\\] d*")).toBe("<p><em>a <span class=\"chat-math chat-math-display\" data-tex=\"b*c\">\\[b*c\\]</span> d</em></p>\n");
+  expect(html("~~a \\(b~~c\\) d~~")).toBe("<p><del>a <span class=\"chat-math\" data-tex=\"b~~c\">\\(b~~c\\)</span> d</del></p>\n");
+ });
+
+ test("each element carries its formula's TeX and mode for the typesetter", () => {
+  const elements = (md: string) => [...html(md).matchAll(/class="(chat-math[^"]*)" data-tex="([^"]*)"/g)].map(m => ({ display: m[1]!.includes("chat-math-display"), tex: m[2] }));
+  expect(elements("$x$ \\(y\\) $$z$$ \\[w\\]")).toEqual([{ display: false, tex: "x" }, { display: false, tex: "y" }, { display: true, tex: "z" }, { display: true, tex: "w" }]);
+  expect(elements("a\n\n$$\nE = mc^2\n$$")).toEqual([{ display: true, tex: "\nE = mc^2\n" }]);
  });
 
  test("display math alone on its lines is a block, even holding list or heading lines", () => {
   const out = html("Before:\n\n$$\n- a\n+ b\n$$\n\nAfter");
-  expect(out).toContain("<div class=\"chat-math chat-math-display\">$$\n- a\n+ b\n$$</div>");
+  expect(out).toContain("<div class=\"chat-math chat-math-display\" data-tex=\"\n- a\n+ b\n\">$$\n- a\n+ b\n$$</div>");
   expect(out).not.toContain("<li>");
   expect(spans("text\n\\[\nx = 1\n\\]\nmore")).toEqual(["\\[\nx = 1\n\\]"]);
-  expect(html("Inline display $$x$$ here")).toContain("<span class=\"chat-math chat-math-display\">$$x$$</span>");
+  // A paragraph whose first line is one character, and one after a heading with no blank line.
+  expect(spans("a\n$$x$$\nb")).toEqual(["$$x$$"]);
+  expect(html("# h\nb\n$$\ny\n$$")).toContain("<p>b</p>\n<div class=\"chat-math chat-math-display\"");
+  expect(html("Inline display $$x$$ here")).toContain("<span class=\"chat-math chat-math-display\" data-tex=\"x\">$$x$$</span>");
+ });
+
+ // What a wall-clock limit on a long reply would guard (no quadratic blowup), counted instead of
+ // timed: marked asks the block-math search once per paragraph with the rest of the reply, and the
+ // inline one once per text run with the rest of the paragraph. Here every string search, slice and
+ // regex run inside the extension's start functions counts the characters it may read; a search
+ // that went to the end each time reads a reply four times as long about sixteen times as much, a
+ // linear one about four times.
+ const charsRead = (md: string, expected: string) => {
+  let reads = 0, counting = false;
+  const s = String.prototype, r = RegExp.prototype;
+  const { indexOf, slice, startsWith } = s, exec = r.exec;
+  s.indexOf = function (this: string, search: string, from = 0) { const at = indexOf.call(this, search, from); if (counting) reads += (at < 0 ? this.length : at) - from; return at; };
+  s.slice = function (this: string, ...args: [number?, number?]) { if (counting) reads++; return slice.apply(this, args); };
+  s.startsWith = function (this: string, search: string, from?: number) { if (counting) reads += search.length; return startsWith.call(this, search, from); };
+  r.exec = function (this: RegExp, text: string) {
+   const from = this.lastIndex, found = exec.call(this, text);
+   if (counting) reads += this.source.startsWith("^") ? (found?.[0].length ?? 1) : (found ? found.index + found[0].length : text.length) - (this.global || this.sticky ? from : 0);
+   return found;
+  };
+  const extensions = chatMathExtension.extensions!.map(e => "start" in e && e.start ? { ...e, start(this: TokenizerThis, src: string) { counting = true; try { return e.start!.call(this, src); } finally { counting = false; } } } : e);
+  try {
+   const out = new Marked({ ...chatMathExtension, extensions }).parse(md, { async: false }) as string;
+   expect(out).toContain(expected);
+  } finally { Object.assign(s, { indexOf, slice, startsWith }); r.exec = exec; }
+  return reads;
+ };
+
+ test("a long reply's math search reads each line a bounded number of times", () => {
+  const section = (k: number) => `Paragraph ${k} has **bold** words\nand a second line\n\n## Heading ${k}\nA line under the heading\n- item one\n- item two\n\n`;
+  const reply = (n: number) => Array.from({ length: n }, (_, k) => section(k)).join("") + "$$\nE = mc^2\n$$\n";
+  const display = "<div class=\"chat-math chat-math-display\"";
+  const short = charsRead(reply(100), display), long = charsRead(reply(400), display);
+  expect(long).toBeLessThan(short * 4 * 1.25);
+ });
+
+ test("a long paragraph's inline math search reads each line a bounded number of times", () => {
+  const line = (k: number) => `Item ${k} costs $${k} with **bold** and _italic_ words, see [link ${k}](https://example.com/${k})\n`;
+  const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so $x^2$ ends it.\n";
+  const inline = "<span class=\"chat-math\" data-tex=\"x^2\">";
+  const short = charsRead(paragraph(100), inline), long = charsRead(paragraph(400), inline);
+  expect(long).toBeLessThan(short * 4 * 1.25);
  });
 
  test("math source is escaped in the HTML", () => {
-  expect(html("$a<b>&c$")).toContain("<span class=\"chat-math\">$a&#60;b&#62;&#38;c$</span>");
+  expect(html("$a<b>&c$")).toContain("<span class=\"chat-math\" data-tex=\"a&#60;b&#62;&#38;c\">$a&#60;b&#62;&#38;c$</span>");
  });
 
  test("a backslash before ( or [ without its closer stays a Markdown escape", () => {
@@ -142,10 +198,11 @@ describe("delimiter scanner fuzz (seeded)", () => {
  });
 
  test("prices and shell variables in prose never become math", () => {
-  const amounts = () => pick(["$5", "$10", "$3.50", "$20,000", "$1", "$0.99", "$HOME", "$PATH", "$USER", "$GOPATH", "\\$x", "\\$ y"]);
+  const amounts = ["$5", "$10", "$3.50", "$20,000", "$1", "$0.99", "$HOME", "$PATH", "$USER", "$GOPATH", "\\$x", "\\$ y"];
+  const lowercase = ["$dir", "$file", "$user_name", "\"$ref\"", "\"$id\":"];
   const glue = [" ", " and ", ", ", " or ", "/", ":", "=", " costs ", "-", "", "\n", " (", ") ", "x"];
   for (let n = 0; n < 400; n++) {
-   const text = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(glue) + amounts()).join("") + pick(glue);
+   const text = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(glue) + pick([...amounts, ...lowercase])).join("") + pick(glue);
    expect({ text, math: maths(text) }).toEqual({ text, math: [] });
    expect({ text, html: spans(text) }).toEqual({ text, html: [] });
   }
