@@ -27,3 +27,7 @@ test("compact layout Ctrl-F opens visible agent Find when covered roster row ret
 test("Needs You pill is restored after Search query clear and Escape dismissal", () => {
   runShellScenario("needs-you-after-search-dismiss");
 });
+
+test("Escape on the focused sidebar resizer resets its width and leaves agent Find open (#950)", () => {
+  runShellScenario("find-escape-resizer");
+});

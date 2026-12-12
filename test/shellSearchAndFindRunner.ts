@@ -233,7 +233,9 @@ Object.assign(globalThis, {
     setItem: (k: string, v: string) => { stored.set(k, String(v)); },
     removeItem: (k: string) => { stored.delete(k); },
   },
-  getComputedStyle: () => ({ getPropertyValue: () => "280" }),
+  // The sidebar's bounds as tokens.css carries them (320…460, default 400), so its resizer has a
+  // width to reset; every other token reads 280.
+  getComputedStyle: () => ({ getPropertyValue: (name: string) => name === "--size-sidebar-min" ? "320" : name === "--size-sidebar-max" ? "460" : "280" }),
   CSS: { escape: (text: string) => text },
   matchMedia: (query: string) => {
     if (query.includes("max-width: 700px")) {
@@ -429,6 +431,35 @@ if (scenario === "compact-ctrl-f") {
   assert.equal(sidebar.classList.contains("search-open"), false);
   assert.equal(doc.activeElement, searchToggle, "dismissing focused Search restores focus to Search toggle");
   assert.equal(pill.classList.contains("shown"), true, "Needs You pill should be restored after Search closes");
+} else if (scenario === "find-escape-resizer") {
+  // Open alpha's page in the split layout and open its Find.
+  const row = doc.getElementById("roster-row-a1")!;
+  row.focus();
+  row.dispatchEvent(keyEvent("Enter"));
+  await settle(60);
+  const findBar = doc.body.all().find(n => n.classList.contains("pane-find"))!;
+  const findToggle = doc.body.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Search")!;
+  assert.ok(findToggle, "the page's Search toggle should mount");
+  findToggle.click();
+  assert.equal(findBar.hidden, false, "Find should open");
+
+  // The focused resizer keeps its own Escape: the width goes back to the default, Find stays.
+  const handle = doc.body.all().find(n => n.classList.contains("sidebar-resizer"))! as FakeElement & { onkeydown: ((e: Event) => void) | null };
+  // The fake runs no onkeydown; a browser runs it with the target's own listeners, which a
+  // capture listener's stopPropagation skips.
+  handle.addEventListener("keydown", event => handle.onkeydown?.(event));
+  handle.focus();
+  handle.dispatchEvent(keyEvent("ArrowRight"));
+  assert.equal(handle.getAttribute("aria-valuenow"), "410");
+  handle.dispatchEvent(keyEvent("Escape"));
+  assert.equal(handle.getAttribute("aria-valuenow"), "400", "Escape on the focused resizer resets the sidebar width");
+  assert.equal(findBar.hidden, false, "Escape on the resizer leaves Find open");
+  assert.equal(doc.activeElement, handle);
+
+  // Escape from inside the page still closes Find.
+  findToggle.focus();
+  findToggle.dispatchEvent(keyEvent("Escape"));
+  assert.equal(findBar.hidden, true, "Escape inside the page closes Find");
 } else {
   throw new Error(`unknown scenario: ${scenario}`);
 }

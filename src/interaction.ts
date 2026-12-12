@@ -234,7 +234,12 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   // down toggles once.
   const fold = foldKey(event, current.topicsAvailable());
   if (fold) { event.preventDefault(); event.stopPropagation(); if (fold === "toggle") void current.toggleSidebar(); }
-  if (event.key === "Escape" && current.findOpen) { event.preventDefault(); event.stopPropagation(); current.toggleFind(false); }
+  // Escape closes Find from anywhere in the page, the terminal included; a focused surface
+  // outside the page keeps its own Escape (the sidebar's resizer resets its width, #950).
+  if (event.key === "Escape" && current.findOpen) {
+   const focus = document.activeElement;
+   if (!focus || focus === document.body || root.contains(focus)) { event.preventDefault(); event.stopPropagation(); current.toggleFind(false); }
+  }
  }, true);
  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => current?.onVisibilityChange());

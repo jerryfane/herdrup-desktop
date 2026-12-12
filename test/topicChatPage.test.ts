@@ -5383,10 +5383,12 @@ test("Escape closing Find while ask submit is in flight disarms recovery so late
  submit.focus();
  submit.click();
 
+ // The send redrew the form, taking the focused Submit out of the page: a browser's focus falls
+ // to the body, where the Escape below is pressed.
+ doc.activeElement = doc.body;
  // Pressing Escape closes Find via interaction.ts's window capture listener (which calls stopPropagation()).
  doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
  expect(findBar1.hidden).toBe(true);
- doc.activeElement = doc.body;
 
  formGate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
  await settle();
@@ -5421,9 +5423,10 @@ test("Escape closing Find while ask submit is in flight disarms recovery so late
  opt0.focus();
  opt0.click();
 
+ // As above: the answered question was redrawn, so the focus is on the body.
+ doc.activeElement = doc.body;
  doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
  expect(findBar2.hidden).toBe(true);
- doc.activeElement = doc.body;
 
  legacyGate.resolve({ code: "ask_ui_not_found", message: "No matching terminal question UI" });
  await settle();
