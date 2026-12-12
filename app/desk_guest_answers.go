@@ -27,21 +27,21 @@ const guestForbidden = "guest_forbidden"
 var guestMenuKeys = []string{"Escape", "Space", "Left", "Up", "Down", "Right", "Tab", "Enter"}
 
 // guestOwner is who shared the link's agent, "" for the owner's own link.
-// Called with d.mu held.
 func guestOwner(l *link) string {
-	if l.guest == nil || l.access == nil {
+	access := l.access.Load()
+	if l.guest == nil || access == nil {
 		return ""
 	}
-	return l.access.OwnerName
+	return access.OwnerName
 }
 
 // guestSelf is the guest's own name on the link, "" for the owner's own link.
-// Called with d.mu held.
 func guestSelf(l *link) string {
-	if l.guest == nil || l.access == nil {
+	access := l.access.Load()
+	if l.guest == nil || access == nil {
 		return ""
 	}
-	return l.access.GuestName
+	return access.GuestName
 }
 
 // GuestMenuKeyReply says whether the guest's host keeps answers for the

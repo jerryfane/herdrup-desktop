@@ -120,7 +120,7 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 		return gramstore.Answer{}, listErr
 	}
 	d.mu.Lock()
-	agent := l.access.AgentName
+	agent := l.access.Load().AgentName
 	if l.agentsRev == l.guest.AgentRev() {
 		for _, listed := range l.agents {
 			if listed.Name != nil {

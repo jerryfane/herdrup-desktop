@@ -227,8 +227,8 @@ func TestGuestChatAttachmentsUseTheSharedAgentsGramLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attachment link: %v", err)
 	}
-	if l.access.ID() != connected || l.gram == nil {
-		t.Fatalf("attachment link is %q, want the connected share's Gram link %q", l.access.ID(), connected)
+	if l.access.Load().ID() != connected || l.gram == nil {
+		t.Fatalf("attachment link is %q, want the connected share's Gram link %q", l.access.Load().ID(), connected)
 	}
 }
 

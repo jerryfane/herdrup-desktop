@@ -246,13 +246,14 @@ func TestGuestFolderHelloNeverOverwritesAListedRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := access
-	d.link = &link{guest: &guest.Transport{}, access: &live, grantID: access.ID(), guestCtx: context.Background()}
+	d.link = &link{guest: &guest.Transport{}, grantID: access.ID(), guestCtx: context.Background()}
+	d.link.access.Store(&live)
 
 	d.guestFolderUpdated(access.ID(), guest.FolderInfo{ID: "fld_1", Name: "Experiments"}, true)
 	d.guestFolderUpdated(access.ID(), guest.FolderInfo{ID: "fld_1", Name: "Research"}, false)
 
-	if live.FolderName != "Experiments" {
-		t.Fatalf("link folder name %q, want the listed Experiments", live.FolderName)
+	if got := d.link.access.Load().FolderName; got != "Experiments" {
+		t.Fatalf("link folder name %q, want the listed Experiments", got)
 	}
 	saved, err := d.guestStore.List()
 	if err != nil || len(saved) != 1 || saved[0].FolderName != "Experiments" {

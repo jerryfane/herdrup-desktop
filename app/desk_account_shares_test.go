@@ -155,7 +155,7 @@ func TestASecondDeviceOpensTheSyncedShare(t *testing.T) {
 	waitFor(t, "the opened share connected", func() bool {
 		d2.mu.Lock()
 		defer d2.mu.Unlock()
-		return d2.link != nil && d2.link.access.ShareID() == id
+		return d2.link != nil && d2.link.access.Load().ShareID() == id
 	})
 	if n := len(w.live()); n != 1 {
 		t.Fatalf("opening wrote to the account: %v", w.live())
