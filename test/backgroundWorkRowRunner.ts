@@ -419,13 +419,17 @@ function assertBgMark(container: FakeElement, expectedCount: string, expectedLab
   const mark = container.querySelector(".bg-mark");
   assert.ok(mark, `expected .bg-mark in ${container.id || container.className}`);
   assert.ok(mark.classList.contains(expectedClass), `expected .${expectedClass} on .bg-mark, got "${mark.className}"`);
-  assert.equal(mark.getAttribute("aria-label"), expectedLabel);
-  assert.equal(mark.children.length, 2, "expected spinner and count inside .bg-mark");
+  assert.equal(mark.getAttribute("aria-label"), null, "a generic span must not be named; the phrase is hidden text");
+  assert.equal(mark.children.length, 3, "expected spinner, count and spoken phrase inside .bg-mark");
   const spinner = mark.children[0]!;
   assert.ok(spinner.classList.contains("activity-spinner"), "expected .activity-spinner first inside .bg-mark");
   assert.equal(spinner.getAttribute("aria-hidden"), "true");
   assert.equal(mark.children[1]!.textContent, expectedCount);
   assert.equal(mark.children[1]!.getAttribute("aria-hidden"), "true");
+  const spoken = mark.children[2]!;
+  assert.ok(spoken.classList.contains("sr-only"), "expected visually hidden phrase last inside .bg-mark");
+  assert.equal(spoken.textContent, expectedLabel);
+  assert.equal(spoken.getAttribute("aria-hidden"), null, "the spoken phrase must stay in the accessibility tree");
   return mark;
 }
 

@@ -57,7 +57,7 @@ button.settings-row:not(:disabled):active, button.settings-machine-card:not(:dis
 }
 .holds-still .row::before, .holds-still .disclosure::before, .holds-still .settings-row, .holds-still .settings-machine-card { transition: none; }
 
-/* ---- Skeleton (skeleton.ts, proposed/skeleton.html) ---- */
+/* ---- Visually hidden text (skeleton.ts, backgroundWork.ts) ---- */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -69,6 +69,8 @@ button.settings-row:not(:disabled):active, button.settings-machine-card:not(:dis
   white-space: nowrap;
   border: 0;
 }
+
+/* ---- Skeleton (skeleton.ts, proposed/skeleton.html) ---- */
 .sk { display: block; background: var(--color-surface-raised); border-radius: var(--radius-badge-square); animation: sk-pulse 1.6s ease-in-out infinite; }
 @keyframes sk-pulse { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }

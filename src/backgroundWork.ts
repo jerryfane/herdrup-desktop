@@ -63,7 +63,7 @@ export function sumBackgroundWork(members: Iterable<BackgroundWorkMember | null 
   return { total, breakdown: { subagents, reviews, ci_checks } };
 }
 
-/** Accessible label and tooltip for `[spinner] N`: includes the full
+/** Spoken phrase and tooltip for `[spinner] N`: includes the full
  *  subagent / review / CI check breakdown when known, else `"N running in background"`. */
 export function backgroundWorkLabel(count: number, breakdown?: AgentBackgroundWork | null): string {
   const norm = normalizeBackgroundWork(breakdown);
@@ -80,7 +80,10 @@ export function backgroundWorkLabel(count: number, breakdown?: AgentBackgroundWo
 type ElFactory = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => HTMLElementTagNameMap[K];
 
 /** Builds or patches the inline `[spinner] N` background-work mark in place so
- *  live count transitions never restart the spinner animation. */
+ *  live count transitions never restart the spinner animation. The spoken phrase
+ *  is visually hidden text, not an `aria-label`: the mark is a generic span, which
+ *  ARIA does not allow to be named, so the spinner and visible number stay hidden
+ *  and the phrase is what assistive technology reads. */
 export function renderBackgroundMark(
   el: ElFactory,
   count: number,
@@ -89,22 +92,22 @@ export function renderBackgroundMark(
   existing?: HTMLElement | null,
 ): HTMLElement {
   const cls = `bg-mark ${textClass}`;
-  if (existing && existing.children.length === 2 && existing.children[0]?.classList.contains("activity-spinner")) {
+  if (existing && existing.children.length === 3 && existing.children[0]?.classList.contains("activity-spinner")) {
     if (existing.className !== cls) existing.className = cls;
-    if (existing.getAttribute("aria-label") !== label) existing.setAttribute("aria-label", label);
     if (existing.title !== label) existing.title = label;
     const num = existing.children[1]!;
     const text = String(count);
     if (num.textContent !== text) num.textContent = text;
+    const spoken = existing.children[2]!;
+    if (spoken.textContent !== label) spoken.textContent = label;
     return existing;
   }
   const m = el("span", cls);
-  m.setAttribute("aria-label", label);
   m.title = label;
   const spinner = el("span", "activity-spinner");
   spinner.setAttribute("aria-hidden", "true");
   const num = el("span", "", String(count));
   num.setAttribute("aria-hidden", "true");
-  m.append(spinner, num);
+  m.append(spinner, num, el("span", "sr-only", label));
   return m;
 }
