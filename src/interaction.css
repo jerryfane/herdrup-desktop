@@ -314,6 +314,13 @@
 .chat-markdown tbody td { border-top: 1px solid var(--color-hairline-quiet); }
 .chat-markdown td.chat-table-number { font-size: calc(13.5px * var(--markdown-scale)); font-variant-numeric: tabular-nums; text-align: right; }
 .chat-markdown td.chat-table-gain { color: var(--chat-ok); }
+/* Math (chatMath.ts, chatMathRender.ts): KaTeX in the reply's ink, sized from the chat text
+   (1.1em matches Computer Modern's smaller x-height to the app font). Display math is a leading
+   block like a table or code, scrolling sideways when wider than the column. */
+.chat-markdown .chat-math .katex { font-size: 1.1em; color: inherit; }
+.chat-markdown .chat-math-display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.chat-markdown .chat-math-display .katex-display { margin: 0; }
+.chat-markdown .chat-math-display .katex-display > .katex { text-align: left; }
 .chat-diagram svg, .chat-diagram img { max-width: 100%; height: auto; }
 /* A drawn ```svg block (ChatMermaidView .svg): the image at its own size, never wider than the reply. */
 .chat-svg img { display: block; }

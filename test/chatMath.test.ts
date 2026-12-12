@@ -1,0 +1,153 @@
+import { describe, expect, test } from "bun:test";
+import { Marked } from "marked";
+import { chatMathExtension, mathAt, scanMath, texOf, type MathSegment } from "../src/chatMath";
+
+const maths = (text: string) => scanMath(text).filter((s): s is Extract<MathSegment, { kind: "math" }> => s.kind === "math");
+const join = (segments: MathSegment[]) => segments.map(s => (s.kind === "math" ? s.raw : s.text)).join("");
+const html = (md: string) => new Marked(chatMathExtension).parse(md, { async: false }) as string;
+const spans = (md: string) => [...html(md).matchAll(/<(span|div) class="chat-math[^"]*">([^<]*)<\/\1>/g)].map(m => m[2]);
+
+// The owner's message (2026-12-12), which Chat showed as raw LaTeX.
+const owner = "We don't display a **Capacity factor (%)** field today, but we already have the **equivalent data** in two forms (since $\\text{CF} = \\frac{\\text{equivalent hours}}{8{,}760} = \\frac{\\text{yearly MWh}}{\\text{MW} \\times 8{,}760}$):";
+
+describe("delimiters", () => {
+ test("the owner's sentence holds one inline formula, delimiters excluded from its TeX", () => {
+  const found = maths(owner);
+  expect(found).toHaveLength(1);
+  expect(found[0]).toMatchObject({ display: false, tex: "\\text{CF} = \\frac{\\text{equivalent hours}}{8{,}760} = \\frac{\\text{yearly MWh}}{\\text{MW} \\times 8{,}760}" });
+  expect(spans(owner)).toEqual([found[0]!.raw]);
+ });
+
+ test("inline and display forms", () => {
+  expect(mathAt("$x^2$")).toEqual({ raw: "$x^2$", tex: "x^2", display: false });
+  expect(mathAt("\\(a+b\\) rest")).toEqual({ raw: "\\(a+b\\)", tex: "a+b", display: false });
+  expect(mathAt("$$\\sum_i x_i$$")).toEqual({ raw: "$$\\sum_i x_i$$", tex: "\\sum_i x_i", display: true });
+  expect(mathAt("\\[\n E = mc^2\n\\]")).toEqual({ raw: "\\[\n E = mc^2\n\\]", tex: "\n E = mc^2\n", display: true });
+  expect(maths("the $n$th term and the $x$-axis").map(m => m.tex)).toEqual(["n", "x"]);
+ });
+
+ test("prices, shell variables and escaped dollars stay text (pandoc's rule)", () => {
+  for (const text of ["$5 and $10", "costs $3.50", "it costs $3.50 or $4", "echo $HOME", "set $PATH and $HOME", "export PATH=$HOME/bin:$PATH",
+   "$20,000 and $30,000", "a $ b $ c", "$ x$", "$x $", "\\$x\\$", "pay \\$5 not \\$6", "$$", "$$ $$", "\\(\\)", "$x$5"]) {
+   expect({ text, math: maths(text) }).toEqual({ text, math: [] });
+  }
+ });
+
+ test("a backslash takes the next character inside math", () => {
+  expect(mathAt("$a\\$b$")?.tex).toBe("a\\$b");
+  expect(mathAt("\\(a \\\\) b\\)")?.tex).toBe("a \\\\) b");
+  expect(mathAt("$$a\\$$b$$")?.tex).toBe("a\\$$b");
+ });
+
+ test("an unclosed delimiter, as a reply streams in, renders nothing", () => {
+  const prefix = "Revenue is $R = p \\times q$ and the margin is $m = \\frac{R - C}{R}";
+  for (let n = 0; n <= prefix.length; n++) {
+   const found = maths(prefix.slice(0, n)).map(m => m.raw);
+   expect(found).toEqual(n >= "Revenue is $R = p \\times q$".length ? ["$R = p \\times q$"] : []);
+  }
+  expect(maths("$$\\sum_i\n\nnext paragraph $$")).toEqual([]);
+  expect(maths("\\[ a \n \n b \\]")).toEqual([]);
+ });
+
+ test("texOf reads back what the extension wrote", () => {
+  expect(texOf("$x$")).toEqual({ tex: "x", display: false });
+  expect(texOf("\\(x\\)")).toEqual({ tex: "x", display: false });
+  expect(texOf("$$x$$")).toEqual({ tex: "x", display: true });
+  expect(texOf("\\[x\\]")).toEqual({ tex: "x", display: true });
+ });
+});
+
+describe("in Markdown", () => {
+ test("code spans, fenced and indented code keep their dollars", () => {
+  expect(spans("run `echo $x$` then $y$")).toEqual(["$y$"]);
+  expect(spans("``a ` $x$ ``")).toEqual([]);
+  expect(spans("```\n$x$ and $$y$$\n```")).toEqual([]);
+  expect(spans("~~~tex\n\\[ a \\]\n~~~")).toEqual([]);
+  expect(spans("    $x$ indented code")).toEqual([]);
+  expect(spans("$a `b$ c`")).toEqual([]);
+ });
+
+ test("math in table cells, list items, headings and emphasis", () => {
+  const table = "| Metric | Formula |\n|---|---|\n| CF | $\\frac{E}{8760 P}$ |\n| Area | \\(\\pi r^2\\) |";
+  expect(spans(table)).toEqual(["$\\frac{E}{8760 P}$", "\\(\\pi r^2\\)"]);
+  expect(html(table)).toContain("<td><span class=\"chat-math\">$\\frac{E}{8760 P}$</span></td>");
+  expect(spans("- first $a_1$\n- second\n  1. nested $b^2$")).toEqual(["$a_1$", "$b^2$"]);
+  expect(spans("## Rate $r$\n\n**bold $x*y$** and _it $z_1$_")).toEqual(["$r$", "$x*y$", "$z_1$"]);
+  // The `*` inside the formula does not close the emphasis opened before it.
+  expect(html("*a $b*c$ d*")).toBe("<p><em>a <span class=\"chat-math\">$b*c$</span> d</em></p>\n");
+ });
+
+ test("display math alone on its lines is a block, even holding list or heading lines", () => {
+  const out = html("Before:\n\n$$\n- a\n+ b\n$$\n\nAfter");
+  expect(out).toContain("<div class=\"chat-math chat-math-display\">$$\n- a\n+ b\n$$</div>");
+  expect(out).not.toContain("<li>");
+  expect(spans("text\n\\[\nx = 1\n\\]\nmore")).toEqual(["\\[\nx = 1\n\\]"]);
+  expect(html("Inline display $$x$$ here")).toContain("<span class=\"chat-math chat-math-display\">$$x$$</span>");
+ });
+
+ test("math source is escaped in the HTML", () => {
+  expect(html("$a<b>&c$")).toContain("<span class=\"chat-math\">$a&#60;b&#62;&#38;c$</span>");
+ });
+
+ test("a backslash before ( or [ without its closer stays a Markdown escape", () => {
+  expect(html("a \\(b and \\[c")).toBe("<p>a (b and [c</p>\n");
+  expect(html("pay \\$5")).toBe("<p>pay $5</p>\n");
+ });
+});
+
+describe("delimiter scanner fuzz (seeded)", () => {
+ // mulberry32: the same 400 inputs every run.
+ const random = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+ };
+ const next = random(20261212);
+ const pick = <T>(items: readonly T[]) => items[Math.floor(next() * items.length)]!;
+ const pieces = ["$", "$", "$$", "\\$", "`", "``", "1", "42", "3.50", " ", " ", "\n", "\n\n", "\\(", "\\)", "\\[", "\\]", "\\", "x", "a+b", "\\frac{1}{2}", "HOME", "PATH", "-", "th", "|", "*"];
+ const noise = (n: number) => Array.from({ length: n }, () => pick(pieces)).join("");
+ const inputs = Array.from({ length: 400 }, () => noise(1 + Math.floor(next() * 30)));
+
+ test("never throws, gives the input back, and math never holds a backtick or crosses a blank line", () => {
+  for (const input of inputs) {
+   const segments = scanMath(input);
+   expect(join(segments)).toBe(input);
+   for (const s of segments) if (s.kind === "math") {
+    expect(s.raw).not.toContain("`");
+    expect(s.raw).not.toMatch(/\n[ \t]*\n/);
+    expect(s.tex.trim()).not.toBe("");
+   }
+  }
+ });
+
+ test("a code span placed in random text comes back untouched", () => {
+  const plain = pieces.filter(p => !p.includes("`") && p !== "\\");
+  for (let n = 0; n < 300; n++) {
+   const code = "`" + Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(plain)).join("").replace(/\n/g, " ") + "`";
+   const before = Array.from({ length: Math.floor(next() * 10) }, () => pick(plain)).join("");
+   const after = Array.from({ length: Math.floor(next() * 10) }, () => pick(plain)).join("");
+   const segments = scanMath(before + code + after);
+   expect({ code, segments: segments.filter(s => s.kind === "code").map(s => s.text) }).toEqual({ code, segments: [code] });
+   expect(spans(before.replace(/\n/g, " ") + code + after.replace(/\n/g, " ")).join("")).not.toContain(code);
+  }
+ });
+
+ test("text with no delimiter is one text segment", () => {
+  const words = ["costs", "1", "42", " ", "\n", "x", "a+b", "HOME", "-", "|", "(", ")", "[", "]", "{", "}"];
+  for (let n = 0; n < 300; n++) {
+   const text = Array.from({ length: 1 + Math.floor(next() * 20) }, () => pick(words)).join("");
+   expect(scanMath(text)).toEqual([{ kind: "text", text }]);
+  }
+ });
+
+ test("prices and shell variables in prose never become math", () => {
+  const amounts = () => pick(["$5", "$10", "$3.50", "$20,000", "$1", "$0.99", "$HOME", "$PATH", "$USER", "$GOPATH", "\\$x", "\\$ y"]);
+  const glue = [" ", " and ", ", ", " or ", "/", ":", "=", " costs ", "-", "", "\n", " (", ") ", "x"];
+  for (let n = 0; n < 400; n++) {
+   const text = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(glue) + amounts()).join("") + pick(glue);
+   expect({ text, math: maths(text) }).toEqual({ text, math: [] });
+   expect({ text, html: spans(text) }).toEqual({ text, html: [] });
+  }
+ });
+});

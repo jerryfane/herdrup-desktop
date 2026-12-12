@@ -1,10 +1,25 @@
-import { marked, type Token, type Tokens } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { Desk } from "./mygo";
 import { selfCopyingCodeBlock } from "./codeBlock";
 import { prepareMarkdownTables } from "./markdownTable";
 import { MESSAGE_SANITIZE_CONFIG } from "./messageSanitize";
 import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./svgDiagram";
+import { chatMathExtension } from "./chatMath";
+import type * as MathRender from "./chatMathRender";
+
+// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), kept off the shared
+// instance that Gram renders with.
+const marked = new Marked(chatMathExtension);
+let mathRenderer: typeof MathRender | null = null;
+let mathLoading: Promise<typeof MathRender> | null = null;
+/** Typesets the math of `body`: at once when KaTeX is loaded, else once it is (its source shows
+ *  until then, and stays if it cannot load). */
+function typesetMath(body: HTMLElement) {
+ if (mathRenderer) { mathRenderer.typesetMath(body); return; }
+ mathLoading ??= import("./chatMathRender").then(m => (mathRenderer = m));
+ mathLoading.then(m => m.typesetMath(body), () => { mathLoading = null; });
+}
 
 type Mermaid = { initialize(options: object): void; render(id: string, text: string): Promise<{ svg: string }> };
 declare global { interface Window { mermaid?: Mermaid } }
@@ -91,7 +106,9 @@ export function markdown(text: string): HTMLElement {
   frame: "chat-table-frame",
   number: "chat-table-number",
   gain: "chat-table-gain",
+  math: "chat-math",
  });
+ if (body.querySelector(".chat-math")) typesetMath(body);
  return body;
 }
 
