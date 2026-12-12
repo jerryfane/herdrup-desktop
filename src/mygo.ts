@@ -646,9 +646,10 @@ export interface FolderShare {
   members: string[];
   machineLabel: string;
   /**
-   * Machine is the id of the machine the folder is on (link.id), pinned
-   * when the menu opened: the dialog's invite is made there or not at all
-   * (CreateGuestFolderInvite), never on a machine connected since.
+   * Machine names the board the folder is on, its machine and herdr session
+   * (folderBoardLocked), pinned when the menu opened: the dialog's invite is
+   * made there or not at all (CreateGuestFolderInvite), never on a machine
+   * or session switched to since.
    */
   machine: string;
 }
