@@ -894,9 +894,10 @@ let knownMessageIDs = new Set<string>();
 /** Lanes already seeded in the current inbox scope so newly added lanes' history is not treated as live. */
 let knownLanes = new Set<string>();
 
-function scopeLaneIDs(): string[] {
-  if (guest) return guest.view.openingLanes.map((l) => l.id);
-  return snap ? [""] : [];
+/** The inbox scope's lanes: the guest merge's grants (one lane per grant in scope, which every
+ *  row's `source` names), or the owner's one lane (rows without a `source`). */
+function scopeLaneIDs(): Iterable<string> {
+  return guest ? guest.view.merge.unreadByGrant.keys() : [""];
 }
 
 function seedKnownHistory(fromCurrent: boolean) {
@@ -904,10 +905,7 @@ function seedKnownHistory(fromCurrent: boolean) {
   knownLanes.clear();
   if (!fromCurrent || !snap) return;
   for (const id of scopeLaneIDs()) knownLanes.add(id);
-  for (const m of snap.messages) {
-    if (!m.pending) knownMessageIDs.add(m.id);
-    knownLanes.add((m as model.FeedMessage).source ?? "");
-  }
+  for (const m of snap.messages) if (!m.pending) knownMessageIDs.add(m.id);
 }
 
 function installSnapshot(s: GramSnapshot, isOlderPage = false): string[] {
@@ -915,10 +913,8 @@ function installSnapshot(s: GramSnapshot, isOlderPage = false): string[] {
   const unreadIDs = new Set<string>();
   const arrived: string[] = [];
   const laneHitKnown = new Set<string>();
-  const rowLanes = new Set<string>();
   for (const m of s.messages) {
     const lane = (m as model.FeedMessage).source ?? "";
-    rowLanes.add(lane);
     const wasKnown = !m.pending && knownMessageIDs.has(m.id);
     if (m.unread) {
       unreadIDs.add(m.id);
@@ -933,7 +929,6 @@ function installSnapshot(s: GramSnapshot, isOlderPage = false): string[] {
     else if (!m.pending) knownMessageIDs.add(m.id);
   }
   for (const id of scopeLaneIDs()) knownLanes.add(id);
-  for (const lane of rowLanes) knownLanes.add(lane);
   markReadScheduler.prune(unreadIDs);
   if (liveCueIDs !== null) {
     for (const id of liveCueIDs) if (!unreadIDs.has(id)) liveCueIDs.delete(id);
@@ -1423,7 +1418,9 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
       restoreAnchor(keep);
       sweepVisibleUnread();
     }
-    if (!openingActive && !atBottom() && !tipIsMine && arrivedUnread.length > 0) {
+    // Your own pending post at the tip decides only the follow above (it took the feed to the
+    // bottom when it was new); a reply detected beneath it while you read higher up still cues.
+    if (!openingActive && !atBottom() && arrivedUnread.length > 0) {
       for (const id of arrivedUnread) (liveCueIDs ??= new Set()).add(id);
     }
     reconcileNewMessagesCue(sc, openingActive);

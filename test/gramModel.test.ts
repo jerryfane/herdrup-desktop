@@ -553,6 +553,60 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
     });
   });
 
+  test("GramOpeningTracker keeps floor-hidden opening unread eligible when the older page lands after every head settled", () => {
+    const t = new m.GramOpeningTracker();
+    t.arm(new Map([["g1", 1], ["g2", 1]]));
+    // Grant A's opening holds a3 (above Grant B's paging floor) and a2, a1 (below it).
+    const aUnread = ["a3", "a2", "a1"];
+    const bRow = { id: "b1", createdUnixMs: 400, unread: false, source: "g2" };
+    const a3 = { id: "a3", createdUnixMs: 300, unread: true, source: "g1" };
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 2, unreadIDs: aUnread },
+          { id: "g2", phase: "loading", headSeq: 1, unreadIDs: [] },
+        ],
+        [bRow, a3],
+      ),
+    ).toEqual({ landTargetID: "a3", unreadRule: { messageID: "a3", count: 1 }, settled: false, settledLiveIDs: new Set() });
+    // Grant B's unchanged head settles before the automatic older page returns.
+    expect(
+      t.evaluate(
+        [
+          { id: "g1", phase: "loaded", headSeq: 2, unreadIDs: aUnread },
+          { id: "g2", phase: "loaded", headSeq: 2, unreadIDs: [] },
+        ],
+        [bRow, a3],
+      ),
+    ).toEqual({ landTargetID: null, unreadRule: { messageID: "a3", count: 1 }, settled: true, settledLiveIDs: new Set() });
+    expect(t.isActive()).toBe(true);
+    // The older page lowers the floor: the divider and the landing move to the oldest opening row.
+    const revealed = [
+      bRow,
+      a3,
+      { id: "a2", createdUnixMs: 200, unread: true, source: "g1" },
+      { id: "a1", createdUnixMs: 100, unread: true, source: "g1" },
+    ];
+    const lanes: m.OpeningLane[] = [
+      { id: "g1", phase: "loaded", headSeq: 2, unreadIDs: aUnread },
+      { id: "g2", phase: "loaded", headSeq: 2, unreadIDs: [] },
+    ];
+    expect(t.evaluate(lanes, revealed)).toEqual({
+      landTargetID: "a1",
+      unreadRule: { messageID: "a1", count: 3 },
+      settled: true,
+      settledLiveIDs: new Set(),
+    });
+    expect(t.isActive()).toBe(false);
+
+    // An explicit cancel still ends opening while rows are hidden.
+    t.arm(new Map([["g1", 1]]));
+    t.evaluate([{ id: "g1", phase: "loaded", headSeq: 2, unreadIDs: aUnread }], [a3]);
+    expect(t.isActive()).toBe(true);
+    t.cancel();
+    expect(t.evaluate(lanes, revealed).unreadRule).toBeUndefined();
+  });
+
   test("property/fuzz: 300 seeded GramOpeningTracker schedules preserve cancel, monotonic target, floor-hidden capture, per-lane settled live isolation, and settle invariants", () => {
     let seed = 0x51a7_2026;
     const nextInt = (max: number) => {
@@ -665,7 +719,11 @@ describe("auto-read scheduler, geometric visibility, and open target", () => {
         }
         expect(decision.settled).toBe(!anyStillPending);
         if (!anyStillPending) {
-          expect(t.isActive()).toBe(false);
+          // Settled heads end opening unless a captured, still-unread opening row is floor-hidden.
+          const hidesOpening = lanes.some((l) =>
+            l.unreadIDs.some((id) => seenOpeningUnread.has(id) && !visible.some((v) => v.id === id)),
+          );
+          expect(t.isActive()).toBe(hidesOpening);
         }
       }
     }
