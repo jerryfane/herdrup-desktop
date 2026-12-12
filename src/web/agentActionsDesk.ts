@@ -30,7 +30,7 @@ import { ErrUnsupported } from "./engine";
 import { emit, type Payload } from "./events";
 import { folderName, folderOf, isStarred, type Edit } from "./groups";
 import { showMenu } from "../menu";
-import { currentOwnerLink, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
+import { currentOwnerLink, onBoard, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { showWarning } from "./warning";
 import { confirmAlert } from "../overlay";
 
@@ -536,9 +536,9 @@ export const agentActionsDesk = {
  /** desk_groups.go FolderMenu: a folder row's menu; every item writes. Share folder… follows the
   *  owner client's cached pong (one ping only before any answered); the share's submit gates on
   *  guest_folder_share again. */
- async folderMenu(id: string): Promise<boolean> {
+ async folderMenu(machineID: string, session: string, id: string): Promise<boolean> {
   const link = currentOwnerLink();
-  if (!link?.groups || link.scope() !== "terminal") return false;
+  if (!link?.groups || link.scope() !== "terminal" || !onBoard(link.board, machineID, session)) return false;
   const canShare = await link.client.supports("guest_folder_share", link.signal);
   if (currentOwnerLink() !== link || link.scope() !== "terminal" || !link.groups) return false;
   const doc = link.groups.document();

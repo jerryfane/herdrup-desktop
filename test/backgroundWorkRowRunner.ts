@@ -285,7 +285,7 @@ let currentBoard: Record<string, unknown> = scenario === "folder-photo-retry"
     memberAAvatar: { kind: "image", sha256: PHOTO_SHA_A, target: "t-p-agy-a" },
     memberBAvatar: { kind: "image", sha256: PHOTO_SHA_B, target: "t-p-agy-b" },
   })
-  : scenario === "folder-background-work" || scenario === "folder-chevron-recovery"
+  : scenario === "folder-background-work" || scenario === "folder-chevron-recovery" || scenario === "folder-board-switch"
     ? makeFolderBoard({ agyOpen: false })
     : makeBoard({ p1Bg: 3, p2Bg: 1, p5Bg: 0, p3Bg: 2 });
 
@@ -691,6 +691,19 @@ if (scenario === "rows-and-disclosure") {
 
   assert.equal(chev1.firstElementChild, sym1, "rendered chevron icon must stay mounted on subsequent redraws");
   assert.ok(chev1.classList.contains("open"), "chevron must reflect open state");
+} else if (scenario === "folder-board-switch") {
+  // A folder row is one board's: the same folder id on another session's board is a new row, so a
+  // gesture held on the old row (a long press) never reaches the new board's folder (#1104).
+  const before = doc.getElementById("roster-folder-f-agy")!;
+  assert.ok(before, "default session's folder row must render");
+  emitBoard(makeFolderBoard({ agyOpen: false, agyBg: 1 }));
+  await settle(60);
+  assert.equal(doc.getElementById("roster-folder-f-agy"), before, "the same board's update patches its row in place");
+  emitBoard({ ...makeFolderBoard({ agyOpen: false }), session: "work" });
+  await settle(60);
+  const after = doc.getElementById("roster-folder-f-agy")!;
+  assert.ok(after, "work session's folder row must render");
+  assert.notEqual(after, before, "another session's folder with the same id must not reuse the old row");
 } else {
   throw new Error(`unknown scenario: ${scenario}`);
 }

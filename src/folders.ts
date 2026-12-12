@@ -147,6 +147,14 @@ function syncCountPill(line1: HTMLElement, kind: "waiting" | "stopped", n: numbe
   return pill;
 }
 
+/** The board a folder row was drawn from (BoardUpdate's machineID and session). */
+export interface FolderScope { machineID: string; session: string }
+
+/** A folder row's identity in the roster: its board and its folder id. */
+export function folderRowKey(scope: FolderScope, id: string): string {
+  return `${scope.machineID}\u001f${scope.session}\u001f${id}`;
+}
+
 /** Updates a mounted folder row in place through one layout path so live updates
  *  (e.g. summed background work changing) preserve DOM identity, focus and CSS
  *  spinner motion while retrying unresolved photos and failed chevron renders. */
@@ -193,8 +201,11 @@ export function patchFolderRow(row: HTMLElement, f: Folder, d: FolderDeps, chevI
 
 /** A folder row (herdrup AgentFolderRow): mounts one set of DOM nodes, binds its
  *  interactions once, and populates all dynamic fields via `patchFolderRow`. */
-export function buildFolderRow(f: Folder, d: FolderDeps, chevIcon?: HTMLElement): HTMLElement {
+export function buildFolderRow(f: Folder, scope: FolderScope, d: FolderDeps, chevIcon?: HTMLElement): HTMLElement {
   const row = d.el("div", "row folder");
+  // A row is one board's folder: the roster reuses it only for the same key (main.ts renderRows), so
+  // a gesture that began on it never lands on another board's folder.
+  row.dataset.rowKey = folderRowKey(scope, f.id);
   // A disclosure (Radix Collapsible): a button that says whether its members show; the roster
   // names them in aria-controls (main.ts renderRows). The members stay the folder's siblings.
   row.tabIndex = 0;
@@ -224,7 +235,8 @@ export function buildFolderRow(f: Folder, d: FolderDeps, chevIcon?: HTMLElement)
   row.addEventListener("keydown", (e) => {
     if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(); }
   });
-  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(row.dataset.folder ?? f.id));
+  // The row's own board: a menu asked for after a switch is refused (Desk.FolderMenu).
+  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(scope.machineID, scope.session, f.id));
   return patchFolderRow(row, f, d, chevIcon);
 }
 

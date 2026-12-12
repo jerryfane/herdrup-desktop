@@ -38,3 +38,7 @@ test("folder member photos retry after a transient fetch failure without remount
 test("folder chevron recovers after a failed first icon render while keeping container mounted", () => {
   runScenario("folder-chevron-recovery");
 });
+
+test("a folder row is reused only on its own board: another session's folder with the same id gets a new row", () => {
+  runScenario("folder-board-switch");
+});

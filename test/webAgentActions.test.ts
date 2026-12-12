@@ -468,7 +468,7 @@ test("the Topics switch works on a chat-scope link whose pong offers it; folder 
   const topics = opened("topics", "p1");
   expect(await topics.topicsSetEnabled(true)).toEqual({ changed: true, topicsEnabled: true });
   expect(methods(seen, "agent.topics.set_enabled")).toEqual([{ target: "p1", enabled: true }]);
-  expect(await agentActionsDesk.folderMenu("f1")).toBe(false);
+  expect(await agentActionsDesk.folderMenu(currentOwnerLink()!.board, "", "f1")).toBe(false);
   // herdr-app is omp but its list says nothing of topics: no item, no menu.
   expect(await agentActionsDesk.agentMenu("p1")).toBe(false);
  } finally { desk.disconnectOwner(); relay.stop(); }
@@ -653,9 +653,10 @@ test("a sheet opened on one machine sends nothing once another is open; on its o
   await open(desk, b, "terminal");
   await stale(paneAvatar.setAgentAvatar({ kind: "default" }));
 
-  // A folder menu's name prompt.
+  // A folder menu's name prompt. A row drawn from another board shows no menu here.
   await open(desk, a, "terminal");
-  expect(await agentActionsDesk.folderMenu("f1")).toBe(true);
+  expect(await agentActionsDesk.folderMenu(`owner:${b.hostID}`, "", "f1")).toBe(false);
+  expect(await agentActionsDesk.folderMenu(`owner:${a.hostID}`, "", "f1")).toBe(true);
   p.click("Rename");
   await settle();
   const naming = sheets[3] as FolderNaming;

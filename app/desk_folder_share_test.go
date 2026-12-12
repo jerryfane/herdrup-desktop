@@ -45,6 +45,23 @@ func TestFolderMenuWithShareGatedOnCapability(t *testing.T) {
 	}
 }
 
+// A folder row sends the board it was drawn from with its id: a menu asked for
+// from another machine's or another session's row resolves nothing here, even
+// when this board has a folder with the same id.
+func TestFolderMenuFromAnotherBoardShowsNothing(t *testing.T) {
+	h := newStoreHarness(t, true, herdr.Groups{Revision: 1, Stars: []string{}, Folders: []herdrapi.AgentGroupFolder{{ID: "fld_1", Name: "Work"}}})
+	h.store.refresh(context.Background(), false)
+	if h.store.document() == nil {
+		t.Fatal("the folders never loaded")
+	}
+	d := &Desk{link: &link{id: "m1", session: "work", groups: h.store}}
+	for _, row := range []struct{ machine, session string }{{"m2", "work"}, {"m1", ""}, {"m1", "default"}, {"", ""}} {
+		if d.FolderMenu(context.Background(), row.machine, row.session, "fld_1") {
+			t.Fatalf("a row of board %q/%q showed a menu on m1/work", row.machine, row.session)
+		}
+	}
+}
+
 // The dialog counts the folder's live agents (herdr is_folder_agent_eligible),
 // not its configured members: an archived member, one that is gone, one mid
 // session transfer, or a federation peer's agent with a member's name
