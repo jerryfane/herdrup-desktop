@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -144,8 +143,8 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 }
 
 // errFolderMachineChanged refuses a folder invite whose dialog was opened on
-// another machine than the one connected now.
-var errFolderMachineChanged = errors.New("this folder is on a machine that is no longer connected; open Share folder again from that machine")
+// another machine or herdr session than the one the board shows now.
+var errFolderMachineChanged = errors.New("this folder is on a machine or session that is no longer shown; open Share folder again from there")
 
 // CreateGuestFolderInvite creates a dynamic folder-share invitation for
 // folderID on machine, the one its dialog opened on (FolderShare.Machine), and
@@ -163,13 +162,18 @@ func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, n
 		d.mu.Unlock()
 		return "", errors.New("connect to a machine first to share a folder")
 	}
-	if machine == "" || l.id != machine {
+	if machine == "" || folderBoardLocked(l) != machine {
 		d.mu.Unlock()
 		return "", errFolderMachineChanged
 	}
-	client := engine.NewApp(engine.Bridge(l.client))
+	// The session the board shows (l.session), as single-agent invites use:
+	// l.client stays on the session it was dialed with.
+	client, err := l.engineLocked()
 	linkCtx := l.lifetime()
 	d.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
 
 	reqCtx, cancel := viewRequest(ctx, linkCtx)
 	defer cancel()

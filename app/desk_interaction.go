@@ -101,25 +101,25 @@ type terminalOpening struct {
 
 type interaction struct {
 	AgentView
-	at             boardSession
-	ctx            context.Context
-	cancel         context.CancelFunc
-	client         *engine.Client
+	at                  boardSession
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	client              *engine.Client
 	mu                  sync.Mutex
 	stream              *engine.PaneStream
 	input               *engine.PaneInput
 	unconfirmedInputErr error
 	terminalOpen        *terminalOpening
-	terminalCancel context.CancelFunc
-	terminalID     string
-	terminalCtx    context.Context
-	composer       *gramstore.Composer
-	topicComposers map[string]*gramstore.Composer
-	composerScope  string
-	composerScoped bool
-	recipient      string
-	sendMu         sync.Mutex
-	guestShare     guestShareRoute
+	terminalCancel      context.CancelFunc
+	terminalID          string
+	terminalCtx         context.Context
+	composer            *gramstore.Composer
+	topicComposers      map[string]*gramstore.Composer
+	composerScope       string
+	composerScoped      bool
+	recipient           string
+	sendMu              sync.Mutex
+	guestShare          guestShareRoute
 	// pageBudget: herdr takes agent.transcript max_bytes (read with the view's link, under d.mu).
 	pageBudget bool
 	// topics is the agent's Topics watch (desk_topics.go).
@@ -237,8 +237,8 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,
-		guestShare: share,
-		pageBudget: l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
+		guestShare:     share,
+		pageBudget:     l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
 		folderMember:   l.guest != nil && l.access != nil && l.access.IsFolder(),
 		memberTerminal: agent.TerminalID,
 	}

@@ -284,10 +284,12 @@ func TestFolderInviteIsMadeOnlyOnTheMachineItsDialogOpenedOn(t *testing.T) {
 			return original(method, raw)
 		}
 	})
-	here := d.Board().MachineID
-	if here == "" {
+	if d.Board().MachineID == "" {
 		t.Fatal("no connected machine id")
 	}
+	d.mu.Lock()
+	here := folderBoardLocked(d.link)
+	d.mu.Unlock()
 	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", "another-machine", "Taylor", "Owner", false); !errors.Is(err, errFolderMachineChanged) {
 		t.Fatalf("a dialog of another machine made an invite here: %v", err)
 	}
@@ -307,5 +309,49 @@ func TestFolderInviteIsMadeOnlyOnTheMachineItsDialogOpenedOn(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(folders, []string{"fld_1"}) {
 		t.Fatalf("the pinned machine's invite went out as %v", folders)
+	}
+}
+
+// A folder id is one herdr session's: a Share folder… dialog opened before a
+// session switch makes no invite, and one opened after it asks the session the
+// board shows, not the one the connection was dialed with.
+func TestFolderInviteGoesToTheSessionTheBoardShows(t *testing.T) {
+	d, srv := federatedDeskAs(t, "Studio Mac", func(s *fakeherdr.Server) {
+		s.SessionList = `{"sessions":[{"name":"default","default":true,"running":true},{"name":"work","running":true}]}`
+		original := s.Handle
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "guest.invite.create" {
+				return map[string]any{"type": "guest_invite_created", "invite": map[string]any{"invite_id": "i1"}, "url": "herdrup://x", "web_url": "https://herdrup.app/web/#x"}, nil
+			}
+			return original(method, raw)
+		}
+	})
+	d.mu.Lock()
+	before := folderBoardLocked(d.link)
+	d.mu.Unlock()
+	if err := d.SelectSession("work"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the work session", func() bool {
+		b := d.Board()
+		return b != nil && b.ListedAt != "" && b.Session == "work"
+	})
+	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", before, "Taylor", "Owner", false); !errors.Is(err, errFolderMachineChanged) {
+		t.Fatalf("a dialog opened on the default session made an invite after the switch: %v", err)
+	}
+	d.mu.Lock()
+	now := folderBoardLocked(d.link)
+	d.mu.Unlock()
+	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", now, "Taylor", "Owner", false); err != nil {
+		t.Fatal(err)
+	}
+	var sessions []string
+	for _, r := range srv.Requests() {
+		if r.Method == "guest.invite.create" {
+			sessions = append(sessions, r.Session)
+		}
+	}
+	if !slices.Equal(sessions, []string{"work"}) {
+		t.Fatalf("guest.invite.create went to sessions %q; want only the board's work session", sessions)
 	}
 }

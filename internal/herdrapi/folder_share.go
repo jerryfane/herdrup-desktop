@@ -45,16 +45,16 @@ type GuestInviteCreateFolderParams struct {
 // `herdr#870` folder fields (`folder_id`, `folder_name`, `folder_members`,
 // `folder_deleted`) while keeping single-agent grants unchanged.
 type GuestGrantInfoWithFolder struct {
-	AgentKind     *string           `json:"agent_kind,omitempty"`
-	AgentName     *string           `json:"agent_name,omitempty"`
-	AgentSession  *AgentSessionInfo `json:"agent_session,omitempty"`
-	TerminalID    string            `json:"terminal_id"`
-	FolderID      *string           `json:"folder_id,omitempty"`
-	FolderName    *string           `json:"folder_name,omitempty"`
+	AgentKind    *string           `json:"agent_kind,omitempty"`
+	AgentName    *string           `json:"agent_name,omitempty"`
+	AgentSession *AgentSessionInfo `json:"agent_session,omitempty"`
+	TerminalID   string            `json:"terminal_id"`
+	FolderID     *string           `json:"folder_id,omitempty"`
+	FolderName   *string           `json:"folder_name,omitempty"`
 	// FolderMembers is a pointer so the settings JSON keeps herdr's distinction: absent (unknown) stays
 	// absent and an empty folder stays `[]`; a plain slice with omitempty would drop the empty list.
-	FolderMembers *[]string         `json:"folder_members,omitempty"`
-	FolderDeleted *bool             `json:"folder_deleted,omitempty"`
+	FolderMembers *[]string `json:"folder_members,omitempty"`
+	FolderDeleted *bool     `json:"folder_deleted,omitempty"`
 }
 
 // GuestInfoWithFolder is `GuestInfo` with folder-aware `Grant`.

@@ -84,12 +84,12 @@ type FolderInfo struct {
 }
 
 type Access struct {
-	GuestID      string    `json:"guestID"`
-	GuestName    string    `json:"guestName"`
-	MachineLabel string    `json:"machineLabel"`
-	OwnerName    string    `json:"ownerName"`
-	AgentName    string    `json:"agentName"`
-	AgentTarget  string    `json:"agentTarget"`
+	GuestID      string `json:"guestID"`
+	GuestName    string `json:"guestName"`
+	MachineLabel string `json:"machineLabel"`
+	OwnerName    string `json:"ownerName"`
+	AgentName    string `json:"agentName"`
+	AgentTarget  string `json:"agentTarget"`
 	// FolderID, FolderName, and FolderDeleted describe a dynamic folder share
 	// (`herdr#870`). Empty FolderID means a legacy single-agent share.
 	FolderID      string    `json:"folderID,omitempty"`

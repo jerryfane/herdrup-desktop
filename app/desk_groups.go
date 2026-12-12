@@ -41,15 +41,16 @@ var FolderNamingRequested = mygo.NewEvent[FolderNaming]("folder-naming:requested
 // FolderShare asks the window to open the folder sharing invite dialog for an
 // owner folder (`herdr#870`).
 type FolderShare struct {
-	FolderID     string `json:"folderID"`
-	FolderName   string `json:"folderName"`
+	FolderID   string `json:"folderID"`
+	FolderName string `json:"folderName"`
 	// Members are the agents a guest of the folder would see now (folderLiveMembers), for the
 	// dialog's count and summary (GuestShareSheet.swift); access itself follows membership on herdr.
 	Members      []string `json:"members"`
-	MachineLabel string `json:"machineLabel"`
-	// Machine is the id of the machine the folder is on (link.id), pinned
-	// when the menu opened: the dialog's invite is made there or not at all
-	// (CreateGuestFolderInvite), never on a machine connected since.
+	MachineLabel string   `json:"machineLabel"`
+	// Machine names the board the folder is on, its machine and herdr session
+	// (folderBoardLocked), pinned when the menu opened: the dialog's invite is
+	// made there or not at all (CreateGuestFolderInvite), never on a machine
+	// or session switched to since.
 	Machine string `json:"machine"`
 }
 
@@ -463,14 +464,14 @@ type menuEntry struct {
 	Label string
 	// Icon is the SF Symbol herdrup shows beside the label, drawn on macOS
 	// only (menuIcon).
-	Icon     string
+	Icon        string
 	Edit        *herdr.Edit
 	Naming      *FolderNaming
 	ShareFolder *FolderShare
 	Action      *AgentAction
-	Pane     *PaneAction
-	Sub      []menuEntry
-	Disabled bool
+	Pane        *PaneAction
+	Sub         []menuEntry
+	Disabled    bool
 	// Separator is a section break; it has no label.
 	Separator bool
 }
@@ -613,9 +614,18 @@ func (d *Desk) FolderMenu(ctx context.Context, id string) bool {
 	canShare := l.guest == nil && l.client != nil
 	label := l.shareLabel
 	agents := l.agents
+	board := folderBoardLocked(l)
 	d.mu.Unlock()
 	canShare = canShare && g.guestFolderShare()
-	return d.popup(ctx, l, g, folderMenuWithShare(g.document(), id, l.id, label, canShare, agents))
+	return d.popup(ctx, l, g, folderMenuWithShare(g.document(), id, board, label, canShare, agents))
+}
+
+// folderBoardLocked names the board a folder belongs to: the machine and the
+// herdr session it shows. A folder id is one session's, so a Share folder…
+// dialog pins this and its invite is made on that board or not at all
+// (CreateGuestFolderInvite). d.mu must be held.
+func folderBoardLocked(l *link) string {
+	return l.id + "\x1f" + l.session
 }
 
 // alertGroups shows a folder save that failed, as herdrup's "Couldn't save

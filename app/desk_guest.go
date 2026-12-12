@@ -246,6 +246,7 @@ func (d *Desk) AcceptGuestInvitation(ctx context.Context, text, keep string) (gu
 	}
 	return access, nil
 }
+
 // guestOrder returns the shared HelloOrder for grant id so foreground and
 // GuestGramHub transports serialize and order hello observations for the same
 // grant.
