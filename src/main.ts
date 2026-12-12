@@ -610,7 +610,7 @@ async function renderRows() {
   const generation = ++rowsGeneration;
   type PreparedItem =
     | { kind: "node"; node: HTMLElement }
-    | { kind: "folder"; folder: Folder; chevIcon: HTMLElement }
+    | { kind: "folder"; folder: Folder; chevIcon: HTMLElement; scope: { machineID: string; session: string } }
     | { kind: "agent"; row: Row; section: string; starEl: HTMLElement | null };
   const prepared: PreparedItem[] = [];
   if (!board) {
@@ -644,7 +644,7 @@ async function renderRows() {
           case "folder": {
             const chevIcon = await symbol("chevron.right", 12, "semibold");
             if (generation !== rowsGeneration) return;
-            prepared.push({ kind: "folder", folder: e.folder, chevIcon });
+            prepared.push({ kind: "folder", folder: e.folder, chevIcon, scope });
             break;
           }
           case "disclosure":
@@ -686,9 +686,13 @@ async function renderRows() {
     if (item.kind === "node") return item.node;
     if (item.kind === "folder") {
       const existing = existingFolders.get(item.folder.id);
-      return existing
+      const row = existing
         ? patchFolderRow(existing, item.folder, folderDeps, item.chevIcon)
         : buildFolderRow(item.folder, folderDeps, item.chevIcon);
+      // The board this row was drawn from: its menu acts on that board or not at all.
+      row.dataset.machine = item.scope.machineID;
+      row.dataset.session = item.scope.session;
+      return row;
     }
     const row = agentRow(item.row, true, item.starEl, existingRows.get(item.row.id));
     // The needs-you pill watches the waiting rows (sessions.ts).

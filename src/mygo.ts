@@ -2375,8 +2375,8 @@ export const Desk = {
    * FolderMenu shows a folder row's context menu (right-click); it reports
    * whether there was one.
    */
-  folderMenu(id: string): Promise<boolean> {
-    return call("Desk.FolderMenu", id);
+  folderMenu(machineID: string, session: string, id: string): Promise<boolean> {
+    return call("Desk.FolderMenu", machineID, session, id);
   },
   /**
    * ForgetGuestConnection lets go of a grant on this device. A bound one

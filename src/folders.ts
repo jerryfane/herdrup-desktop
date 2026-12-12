@@ -224,7 +224,8 @@ export function buildFolderRow(f: Folder, d: FolderDeps, chevIcon?: HTMLElement)
   row.addEventListener("keydown", (e) => {
     if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(); }
   });
-  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(row.dataset.folder ?? f.id));
+  // The row's own board (main.ts renderRows stamps it): a menu asked for after a switch is refused.
+  if (deskOffers("folderMenu")) bindContextMenu(row, () => void Desk.folderMenu(row.dataset.machine ?? "", row.dataset.session ?? "", row.dataset.folder ?? f.id));
   return patchFolderRow(row, f, d, chevIcon);
 }
 
