@@ -1,4 +1,4 @@
-import { Lexer, Tokenizer, type MarkedExtension, type Tokens } from "marked";
+import { Tokenizer, type MarkedExtension, type Tokens } from "marked";
 
 // LaTeX math in chat replies: where it starts and ends in Markdown source. Pure: no DOM, no KaTeX
 // (chatMathRender.ts typesets, loaded only when a reply holds math).
@@ -10,15 +10,18 @@ import { Lexer, Tokenizer, type MarkedExtension, type Tokens } from "marked";
 //    math at that `$` (nothing further on is tried);
 //  - the closing `$` is not preceded by whitespace and not followed by an ASCII digit (pandoc);
 //  - nor followed by an ASCII capital or `{` (`$HOME/bin:$PATH`, `${a}/${b}`);
-//  - when followed by an ASCII lowercase letter or `_`, all four hold: the character before it
-//    is an ASCII letter or one of `}`, `)`, `]`; the TeX between the dollars holds no whitespace;
-//    it does not start with an ASCII digit; it is not two or more ASCII letters, digits and `_`
-//    alone (`[A-Za-z0-9_]{2,}`). So `$dir/$file`, `$1$file`, `$0.99x$file`, `$a:$b`,
-//    `"$ref": 1, "$id"`, `$foo$bar` and `costs $5 or x$file` stay text while `$n$th`, `$x$-axis`,
-//    `$\alpha$s` and `$f(x)$s` close.
+//  - when followed by an ASCII lowercase letter or `_`, all four hold: the TeX between the dollars
+//    ends in an ASCII letter, one of `}`, `)`, `]`, or a one-character sub- or superscript (`_` or
+//    `^` then an ASCII letter or digit); it holds no whitespace; it does not start with an ASCII
+//    digit; it is not two or more ASCII letters, digits and `_` alone (`[A-Za-z0-9_]{2,}`) unless
+//    it is one ASCII letter subscripted by one (`[A-Za-z]_[A-Za-z0-9]`). So `$dir/$file`,
+//    `$1$file`, `$0.99x$file`, `$a:$b`, `"$ref": 1, "$id"`, `$foo$bar`, `$my_var_1$x` and
+//    `costs $5 or x$file` stay text while `$n$th`, `$x$-axis`, `$\alpha$s`, `$f(x)$s`, `$x_i$s`,
+//    `$x_1$s` and `$x^2$s` close.
 // The cost: a formula with a space, starting with a digit, of two or more plain letters or digits,
-// or ending in a digit or `'`, directly followed by a lowercase letter (`$a b$s`, `$2x$s`, `$xy$z`,
-// `$x^2$s`, `$f'$s`) stays text, and `$a$b` still reads as math; `\(…\)` has none of these limits.
+// or ending in any other digit or `'`, directly followed by a lowercase letter (`$a b$s`, `$2x$s`,
+// `$xy$z`, `$x+1$s`, `$f'$s`) stays text, and `$a$b` and `$a_b$c` read as math; `\(…\)` has none
+// of these limits.
 // Everything above concerns ASCII characters only.
 // None of these tests looks at an emphasis or link delimiter, so math reads the same inside `*…*` or
 // `[…]` as in the whole paragraph. Math holds no backtick, so a code span always wins over it.
@@ -66,7 +69,8 @@ export function mathAt(src: string, i = 0): MathMatch | null {
   if (end < 0 || space(src[end - 1])) return null;
   const after = src[end + 1], tex = src.slice(i + 1, end);
   if (after !== undefined && /[0-9A-Z{]/.test(after)) return null;
-  if (after !== undefined && /[a-z_]/.test(after) && (!/[A-Za-z})\]]/.test(src.charAt(end - 1)) || /\s|^[0-9]|^[A-Za-z0-9_]{2,}$/.test(tex))) return null;
+  if (after !== undefined && /[a-z_]/.test(after) && (!/(?:[A-Za-z})\]]|[_^][A-Za-z0-9])$/.test(tex) || /\s|^[0-9]/.test(tex)
+   || /^[A-Za-z0-9_]{2,}$/.test(tex) && !/^[A-Za-z]_[A-Za-z0-9]$/.test(tex))) return null;
   return { raw: src.slice(i, end + 1), tex, display: false };
  } else return null;
  const end = closing(src, i + 2, close, false);
@@ -147,18 +151,57 @@ const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0
 /** A math token: `text` its source, delimiters included (`raw` adds a block's line ends). */
 type MathToken = Tokens.Generic & MathMatch & { text: string };
 
-/** `maskedSrc` (marked's copy of an inline run, `src` its rest) with the math in `src` blanked out.
- *  marked has already turned every backslash escape, `\(` and `\[` among them, into `++` there, so
- *  the math is found in `src`, the text itself. */
-function maskMath(src: string, maskedSrc: string): string {
- const from = maskedSrc.length - src.length;
- let masked = maskedSrc.slice(0, from), at = from;
+/** An inline run masked from `from` on (maskRun), and where its math and code spans lie in it:
+ *  `spans` holds each one's start and end, in order. */
+type MaskedRun = { run: string; from: number; spans: number[]; masked: string };
+
+/** `run` (marked's masked copy of an inline run; `src` is its rest, from `from` on) with the math
+ *  in `src` blanked out. marked has already turned every backslash escape, `\(` and `\[` among
+ *  them, into `++` there, so the math is found in `src`, the text itself. */
+function maskRun(src: string, run: string, from: number): MaskedRun {
+ const parts = [run.slice(0, from)], spans: number[] = [];
+ let at = from;
  for (const s of scanMath(src)) {
   const length = s.kind === "math" ? s.raw.length : s.text.length;
-  masked += s.kind === "math" ? "a".repeat(length) : maskedSrc.slice(at, at + length);
+  if (s.kind !== "text") spans.push(at, at + length);
+  parts.push(s.kind === "math" ? "a".repeat(length) : run.slice(at, at + length));
   at += length;
  }
- return masked;
+ return { run, from, spans, masked: parts.join("") };
+}
+
+/** Whether `at` falls strictly inside one of `spans` (see MaskedRun). */
+function inside(spans: number[], at: number): boolean {
+ let lo = 0, hi = spans.length / 2;
+ while (lo < hi) {
+  const mid = (lo + hi) >> 1;
+  if (spans[2 * mid + 1]! <= at) lo = mid + 1;
+  else hi = mid;
+ }
+ return lo < spans.length / 2 && spans[2 * lo]! < at;
+}
+
+/** The run masked last: marked passes one run's copy unchanged to every emphasis and
+ *  strikethrough try in it, each with a shorter rest. */
+let lastRun: MaskedRun | undefined;
+
+/** `maskedSrc` (marked's copy of an inline run, `src` its rest) with the math in `src` blanked out
+ *  and the text before `src` as marked wrote it. Masked once per run, not once per try (that
+ *  made a long paragraph with many `*`, `_` or `~` quadratic): scanMath reads on from any point
+ *  it reached the same way it would starting there, so a later, shorter rest reuses the run
+ *  masked from an earlier one unless it starts inside a span found there. */
+function maskMath(src: string, maskedSrc: string): string {
+ const at = maskedSrc.length - src.length;
+ let run = lastRun;
+ if (!run || run.run !== maskedSrc || at < run.from || inside(run.spans, at)) run = lastRun = maskRun(src, maskedSrc, at);
+ // marked's emphasis rule reads the delimiter run before `src` and two characters before that
+ // in the copy it is given; those stay as marked wrote them.
+ let start = at;
+ while (start > 0 && maskedSrc[start - 1] === src[0]) start--;
+ for (let i = Math.max(run.from, start - 2); i < at; i++) {
+  if (run.masked[i] !== maskedSrc[i]) return maskedSrc.slice(0, at) + run.masked.slice(at);
+ }
+ return run.masked;
 }
 
 /** The element math becomes: its source as text, its TeX in `data-tex`, display math classed. */
@@ -192,8 +235,9 @@ export const chatMathExtension: MarkedExtension = {
    // every paragraph, a search to the end of the reply made a long reply quadratic.
    start(src) {
     if (!this.lexer.state.top) return undefined;
-    const { pedantic, gfm } = this.lexer.options, rules = Lexer.rules.block;
-    const paragraph = (pedantic ? rules.pedantic : gfm ? rules.gfm : rules.normal).paragraph;
+    // The paragraph rule this lexer reads with: its constructor makes the tokenizer in its options
+    // its own and gives it the rule set those options select.
+    const paragraph = this.lexer.options.tokenizer!.rules.block.paragraph;
     // `src` lacks the paragraph's first character; when that was its whole first line, the
     // paragraph goes on from the next line (read as a first line here, which may reach further).
     const first = src.startsWith("\n") ? 1 : 0;
@@ -219,8 +263,7 @@ export const chatMathExtension: MarkedExtension = {
    // stays inside it: marked's own text rule, read from `src`, ends no earlier than the run.
    // Asked about every run, a search to the end of the paragraph made a long one quadratic.
    start(src) {
-    const { pedantic, gfm, breaks } = this.lexer.options, rules = Lexer.rules.inline;
-    const text = (pedantic ? rules.pedantic : !gfm ? rules.normal : breaks ? rules.breaks : rules.gfm).text;
+    const text = this.lexer.options.tokenizer!.rules.inline.text;
     const i = inlineStart(src, text.exec(src)?.[0].length ?? 0);
     return i < 0 ? undefined : i;
    },
