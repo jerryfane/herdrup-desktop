@@ -359,14 +359,15 @@ func TestFolderScopeChangeRetiresRowsEvenWhenTheReloadFails(t *testing.T) {
 	if err := d.GramRefresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}}}
-	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t1", Name: "enyo"}, {Terminal: "t2", Name: "jarvis"}})
-	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t2", Name: "jarvis-2"}, {Terminal: "t1", Name: "enyo"}})
+	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}},
+		rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
+	h.beginFolderRoster("g1").observe([]FolderGramMember{{Terminal: "t1", Name: "enyo"}, {Terminal: "t2", Name: "jarvis"}}, nil)
+	h.beginFolderRoster("g1").observe([]FolderGramMember{{Terminal: "t2", Name: "jarvis-2"}, {Terminal: "t1", Name: "enyo"}}, nil)
 	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
 		t.Fatalf("a first list or a rename dropped the rows: %v", ids)
 	}
 	failing.Store(true)
-	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t1", Name: "enyo"}})
+	h.beginFolderRoster("g1").observe([]FolderGramMember{{Terminal: "t1", Name: "enyo"}}, nil)
 	if ids := snapIDs(d.GramState()); len(ids) != 0 {
 		t.Fatalf("rows read under the previous members still show: %v", ids)
 	}
@@ -434,7 +435,8 @@ func TestInactiveFolderGrantRefreshRetiresADepartedMember(t *testing.T) {
 	roster := &folderRoster{members: []herdrapi.AgentInfo{alpha, beta}}
 	// The grant's Gram is d's (gramRetireScope reads h.links); its agent
 	// list is the folder's.
-	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}}}
+	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}},
+		rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
 	folder := &link{grantID: "g1", guestClient: engine.New(roster), access: &guest.Access{FolderID: "f1"}}
 	h.refreshFolderMembers(ctx, folder)
 	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {

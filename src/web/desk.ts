@@ -35,10 +35,10 @@ import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./sha
 import { grantKey } from "../grantKey";
 import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
-import { folderMembersListed, panePromptAttachments } from "./gram";
+import { beginFolderMembersList, folderMembersListed, panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
-import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, writeTarget, type GuestView } from "./view";
+import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, viewTarget, type GuestView } from "./view";
 
 type DeskFns = typeof GoDesk;
 
@@ -619,7 +619,7 @@ export function createGuestDesk(env: DeskEnv) {
   *  subagent's page has none. */
  async function transcript(token: string, conversation: Conversation, after: string, before: string, heldFrom: string): Promise<string> {
   const v = viewOf(token);
-  const params: Record<string, string | boolean> = { target: v.paneID };
+  const params: Record<string, string | boolean> = { target: viewTarget(v) };
   const topic = conversation.kind === "topic" || conversation.kind === "review" ? conversation.topic : "";
   if (topic !== "") {
    // The cached pong (engine gate), not a ping per read: each guest read is a relay connect.
@@ -701,13 +701,13 @@ export function createGuestDesk(env: DeskEnv) {
     type Listed = { topics?: TopicsUpdate["topics"]; suggestions?: TopicsUpdate["suggestions"]; stale?: boolean; as_of_unix_ms?: number };
     let list: Listed | null = null;
     try {
-     list = untagged(await v.active.client.call("agent.topics.list", { target: v.paneID }, "agent_topics", "", within(v))) as Listed;
+     list = untagged(await v.active.client.call("agent.topics.list", { target: viewTarget(v) }, "agent_topics", "", within(v))) as Listed;
     } catch (error) {
      if (v.life.signal.aborted) return;
      const code = error instanceof HerdrAPIError ? error.code : error instanceof ErrUnsupported ? "unsupported" : "";
      t.settled = topicsNotOffered(code);
      if (t.settled) { u.topics = []; u.offered = false; delete u.problem; delete u.stale; u.suggestions = []; u.suggestionsServed = false; t.asOf = 0; }
-     else u.problem = topicsProblem(code, error instanceof HerdrAPIError ? error.apiMessage : "");
+     else u.problem = message(error) === NO_MEMBER_TERMINAL ? NO_MEMBER_TERMINAL : topicsProblem(code, error instanceof HerdrAPIError ? error.apiMessage : "");
     }
     const asOf = typeof list?.as_of_unix_ms === "number" ? list.as_of_unix_ms : 0;
     // An answer older than the list shown (a cache behind the refresh that brought it): the newer stays.
@@ -828,10 +828,13 @@ export function createGuestDesk(env: DeskEnv) {
    let folderList: GuestList | null = null;
    let guestConfirmed: ConfirmedGuestList<AgentInfo, GuestList> | null = null;
    const isFolderShare = !l.owner && (Boolean(l.access.folderID) || l.transport.features.folder === true);
+   // Numbered before it is sent: the folder's members apply in the order asked (gram.ts observeRoster).
+   let rosterSeq = 0;
    try {
     if (l.owner) {
      ownerList = await listAgents(l.client, signal);
     } else if (isFolderShare) {
+     rosterSeq = beginFolderMembersList(l.link);
      folderList = await listAgents(l.client, signal);
     } else {
      guestConfirmed = await confirmGuestList({
@@ -900,7 +903,7 @@ export function createGuestDesk(env: DeskEnv) {
     l.agents = agents;
     setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null, terminal_id: a.terminal_id ?? "" })), 0);
     // Its Gram's authorization: a changed set of member terminals retires what it read before.
-    folderMembersListed(l.link, folderList);
+    folderMembersListed(l.link, rosterSeq, folderList);
     l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
     publishBoard(l);
    } else if (guestConfirmed?.status === "ok") {
@@ -1314,7 +1317,7 @@ export function createGuestDesk(env: DeskEnv) {
    title = title.trim(); message = message.trim();
    if (title === "" || message === "") throw new Error("A topic needs a title and a first message.");
    if (messageTooLong(message)) throw new Error(TOPIC_TOO_LONG);
-   const created = await topicsCall<{ topic_id: string }>(v, "agent.topics.new", { target: writeTarget(v), title, message }, "agent_topic_created");
+   const created = await topicsCall<{ topic_id: string }>(v, "agent.topics.new", { target: viewTarget(v), title, message }, "agent_topic_created");
    readTopics(v);
    return created.topic_id;
   },
@@ -1327,9 +1330,10 @@ export function createGuestDesk(env: DeskEnv) {
    text = text.trim();
    const send = async (message: string): Promise<TopicSendReply> => {
     if (messageTooLong(message)) return { mode: "", delivery: "refused", problem: TOPIC_TOO_LONG };
+    // A folder member without its terminal id is never written by its pane address (viewTarget).
     if (v.memberTerminal === "") return { mode: "", delivery: "refused", problem: NO_MEMBER_TERMINAL };
     try {
-     const sent = untagged(await v.active.client.call("agent.topics.send", { target: writeTarget(v), topic_id: topicID, message }, "agent_topic_sent", "", within(v))) as { mode: string };
+     const sent = untagged(await v.active.client.call("agent.topics.send", { target: viewTarget(v), topic_id: topicID, message }, "agent_topic_sent", "", within(v))) as { mode: string };
      return { mode: sent.mode, delivery: "sent" };
     } catch (error) {
      if (v.life.signal.aborted) throw error;
@@ -1363,13 +1367,13 @@ export function createGuestDesk(env: DeskEnv) {
 
   async topicsClose(token: string, topicID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.close", { target: writeTarget(v), topic_id: topicID }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.close", { target: viewTarget(v), topic_id: topicID }, "agent_topic_updated");
    readTopics(v);
   },
 
   async topicsReopen(token: string, topicID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.reopen", { target: writeTarget(v), topic_id: topicID }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.reopen", { target: viewTarget(v), topic_id: topicID }, "agent_topic_updated");
    readTopics(v);
   },
 
@@ -1377,34 +1381,34 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    title = title.trim();
    if (title === "") throw new Error("A topic needs a title.");
-   await topicsCall(v, "agent.topics.rename", { target: writeTarget(v), topic_id: topicID, title }, "agent_topic_updated");
+   await topicsCall(v, "agent.topics.rename", { target: viewTarget(v), topic_id: topicID, title }, "agent_topic_updated");
    readTopics(v);
   },
 
   // Suggestions and Organise (desk_topics.go, herdr #490): a guest may Start, Not now and Organise.
   async topicsAcceptSuggestion(token: string, suggestionID: string): Promise<string> {
    const v = viewOf(token);
-   const accepted = await topicsCall<{ topic_id: string }>(v, "agent.topics.accept_suggestion", { target: writeTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_accepted");
+   const accepted = await topicsCall<{ topic_id: string }>(v, "agent.topics.accept_suggestion", { target: viewTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_accepted");
    readTopics(v);
    return accepted.topic_id;
   },
 
   async topicsDismissSuggestion(token: string, suggestionID: string): Promise<void> {
    const v = viewOf(token);
-   await topicsCall(v, "agent.topics.dismiss_suggestion", { target: writeTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_dismissed");
+   await topicsCall(v, "agent.topics.dismiss_suggestion", { target: viewTarget(v), suggestion_id: suggestionID }, "agent_topic_suggestion_dismissed");
    readTopics(v);
   },
 
   async topicsOrganise(token: string): Promise<boolean> {
    const v = viewOf(token);
-   const started = await topicsCall<{ queued: boolean }>(v, "agent.topics.organise", { target: writeTarget(v) }, "agent_topics_organise_started");
+   const started = await topicsCall<{ queued: boolean }>(v, "agent.topics.organise", { target: viewTarget(v) }, "agent_topics_organise_started");
    readTopics(v);
    return started.queued;
   },
 
   async topicsSettleSuggestions(token: string, accept: string[], dismiss: string[]): Promise<string> {
    const v = viewOf(token);
-   const target = writeTarget(v);
+   const target = viewTarget(v);
    let problem = "";
    const settle = async (id: string, start: boolean) => {
     try {
@@ -1439,7 +1443,7 @@ export function createGuestDesk(env: DeskEnv) {
       // bracketed paste, so the break doesn't run the text before it. That is one call of its own
       // method, which every herdr that can't write one refuses, nothing written: no pong is relied
       // on, so a restart or a rollback between a pong and the write can't write it raw (#489).
-      const params = { pane_id: v.paneID, text: prompt };
+      const params = { pane_id: viewTarget(v), text: prompt };
       const multiline = /[\r\n]/.test(prompt);
       try {
        await v.active.client.call(multiline ? "pane.send_bracketed_text" : "pane.send_text", params, "ok", "", within(v));
@@ -1453,9 +1457,9 @@ export function createGuestDesk(env: DeskEnv) {
       }
       return terminalWriteReceipt(failure);
      }
-     // A folder member without its terminal id is never written by its pane address (writeTarget).
+     // A folder member without its terminal id is never written by its pane address (viewTarget).
      if (v.memberTerminal === "") throw notSent(new Error(NO_MEMBER_TERMINAL));
-     try { result = await v.active.client.call("agent.prompt", { target: writeTarget(v), text: prompt, wait: PROMPT_WAIT }, "agent_prompted", "", within(v)); } catch (error) { failure = error; }
+     try { result = await v.active.client.call("agent.prompt", { target: viewTarget(v), text: prompt, wait: PROMPT_WAIT }, "agent_prompted", "", within(v)); } catch (error) { failure = error; }
      return promptReceipt(result, failure);
     };
     const withFiles = panePromptAttachments(token, text, submit, "");
@@ -1472,7 +1476,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentAnswer: straight to the relay, past the capability gate (answers.go).
-    const result = await v.active.link.call<{ status?: ChatAnswerReply["status"] } | null>("agent.answer", { target: writeTarget(v), ask_id: askID, option }, within(v));
+    const result = await v.active.link.call<{ status?: ChatAnswerReply["status"] } | null>("agent.answer", { target: viewTarget(v), ask_id: askID, option }, within(v));
     return result?.status ? { status: result.status } : {};
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1492,7 +1496,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentAnswerForm: straight to the relay, as agent.answer (answers.go).
-    const result = await v.active.link.call<Pick<ChatAnswerFormReply, "status" | "answers"> | null>("agent.answer_form", { target: writeTarget(v), ask_id: askID, values }, within(v));
+    const result = await v.active.link.call<Pick<ChatAnswerFormReply, "status" | "answers"> | null>("agent.answer_form", { target: viewTarget(v), ask_id: askID, values }, within(v));
     return { ...(result?.status ? { status: result.status } : {}), answers: result?.answers ?? [] };
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1512,7 +1516,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    try {
     // guest.Transport.AgentDismissAsk: straight to the relay, as agent.answer_form (answers.go).
-    const result = await v.active.link.call<{ dismissed?: boolean } | null>("agent.dismiss_ask", { target: writeTarget(v), ask_id: askID }, within(v));
+    const result = await v.active.link.call<{ dismissed?: boolean } | null>("agent.dismiss_ask", { target: viewTarget(v), ask_id: askID }, within(v));
     return result?.dismissed ? { dismissed: true } : {};
    } catch (error) {
     if (error instanceof HerdrAPIError) {
@@ -1533,19 +1537,19 @@ export function createGuestDesk(env: DeskEnv) {
   async guestMenuKey(token: string, key: string): Promise<GuestMenuKeyReply> {
    const v = viewOf(token);
    if (!GUEST_MENU_KEYS.includes(key)) throw new Error(`${JSON.stringify(key)} is not a menu key`);
-   const target = writeTarget(v);
+   const target = viewTarget(v);
    try {
     await v.active.link.call("pane.send_keys", { pane_id: target, keys: [key] }, within(v));
-    (v.active.keyTaken ??= new Set()).add(v.paneID);
+    (v.active.keyTaken ??= new Set()).add(target);
     return {};
    } catch (error) {
     if (!(error instanceof HerdrAPIError && refusedHere(error.code))) throw error;
-    if (v.active.keyTaken?.has(v.paneID)) return {};
+    if (v.active.keyTaken?.has(target)) return {};
     if (v.active.owner || Boolean(v.active.access.folderID) || v.active.transport.features.folder === true) {
      let list: GuestList;
      try { list = await listAgents(v.active.client, within(v)); } catch { return {}; }
-     // The mounted pane: an owner link or folder share names no single agent (agentTarget is "").
-     const { agents, availability } = sharedListing(list, v.paneID);
+     // The mounted agent (viewTarget): an owner link or folder share names no single agent (agentTarget is "").
+     const { agents, availability } = sharedListing(list, target);
      return agents[0] && availability === "" && liveGroup(agents[0]).key === "needsYou" ? { ownerAnswers: true } : {};
     }
     let confirmed: ConfirmedGuestList<AgentInfo, GuestList>;
@@ -1644,6 +1648,7 @@ export function createGuestDesk(env: DeskEnv) {
     if (v.terminal.id === streamID) return;
     throw new Error("another terminal surface is already open");
    }
+   const target = viewTarget(v);
    const life = new AbortController();
    v.life.signal.addEventListener("abort", () => life.abort(), { once: true });
    const terminal: MountedTerminal = { id: streamID, life, pendingBatches: [], draining: false };
@@ -1657,7 +1662,7 @@ export function createGuestDesk(env: DeskEnv) {
    v.terminal = terminal;
    let lines: AsyncIterator<unknown>;
    try {
-    lines = v.active.link.stream("pane.stream", { pane_id: v.paneID, scrollback_lines: 1000, viewer_id: streamID }, life.signal)[Symbol.asyncIterator]();
+    lines = v.active.link.stream("pane.stream", { pane_id: target, scrollback_lines: 1000, viewer_id: streamID }, life.signal)[Symbol.asyncIterator]();
     const ack = await lines.next();
     if (ack.done) throw new Error("pane.stream: ended before its acknowledgement");
     const value = ack.value;
@@ -1733,8 +1738,9 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    const textBytes = utf8Encoder.encode(text).length;
    if (textBytes > MAX_TERMINAL_INPUT_BYTES) throw new Error("paste exceeds 256 KiB; paste smaller sections");
+   const target = viewTarget(v);
    if (streamID === "") {
-    await v.active.link.call("pane.send_text", { pane_id: v.paneID, text }, within(v, AbortSignal.timeout(30_000)));
+    await v.active.link.call("pane.send_text", { pane_id: target, text }, within(v, AbortSignal.timeout(30_000)));
     return;
    }
    const terminal = v.terminal?.id === streamID ? v.terminal : null;
@@ -1763,7 +1769,7 @@ export function createGuestDesk(env: DeskEnv) {
         const part = rest.slice(0, n);
         rest = rest.slice(n);
         try {
-         await v.active.link.call("pane.send_text", { pane_id: v.paneID, text: part }, AbortSignal.any([terminal.life.signal, timeout]));
+         await v.active.link.call("pane.send_text", { pane_id: target, text: part }, AbortSignal.any([terminal.life.signal, timeout]));
         } catch (error) {
          failed = new Error(`input delivery uncertain; not resent: ${message(timeout.aborted ? timedOut() : error)}`);
          break;
@@ -1807,13 +1813,14 @@ export function createGuestDesk(env: DeskEnv) {
    if (cols < 2 || cols > 1000 || rows < 1 || rows > 500) throw new Error("invalid terminal size");
    const terminal = v.terminal?.id === streamID ? v.terminal : null;
    if (!terminal) throw new Error("terminal surface changed");
-   await v.active.client.call("pane.set_pty_size", { pane_id: v.paneID, cols, rows, lock: true, viewer_id: streamID }, "pane_pty_size", "", terminal.life.signal);
+   await v.active.client.call("pane.set_pty_size", { pane_id: viewTarget(v), cols, rows, lock: true, viewer_id: streamID }, "pane_pty_size", "", terminal.life.signal);
   },
 
   async terminalHistory(token: string, cursor: string): Promise<TerminalHistoryPage> {
    const v = viewOf(token);
+   const target = viewTarget(v);
    try {
-    const page = await v.active.client.call("pane.history", { pane_id: v.paneID, cursor }, "pane_history", "pane_history", within(v));
+    const page = await v.active.client.call("pane.history", { pane_id: target, cursor }, "pane_history", "pane_history", within(v));
     return { page: untagged(page) };
    } catch (error) {
     if (error instanceof HerdrAPIError || error instanceof ErrUnsupported) return { unavailable: error.message };
@@ -1827,7 +1834,7 @@ export function createGuestDesk(env: DeskEnv) {
    // guest_gate.rs): recent text keeps the terminal's line wraps on the web.
    const source = recent ? "recent" : "visible";
    // desk_interaction.go ReadAgentText: a plain terminal's screen is the pane's (pane.read).
-   const [method, target] = v.view.plainTerminal ? ["pane.read", { pane_id: v.paneID }] : ["agent.read", { target: v.paneID }];
+   const [method, target] = v.view.plainTerminal ? ["pane.read", { pane_id: viewTarget(v) }] : ["agent.read", { target: viewTarget(v) }];
    const result = await v.active.client.call<{ read?: { text?: string } }>(method, { ...target, source, format: "text" }, "pane_read", "", within(v));
    viewOf(token);
    return result.read?.text ?? "";

@@ -13,6 +13,10 @@ import { agentView, PEER_NOT_SHARED } from "./view";
 
 type DeskFns = typeof GoDesk;
 
+/** desk_guest_invite.go errFolderMachineChanged: a folder invite whose dialog opened on another
+ *  machine than the open link's. */
+export const FOLDER_MACHINE_CHANGED = "this folder is on a machine that is no longer connected; open Share folder again from that machine";
+
 /** desk_settings_guests.go's missingFeature: a host without guest.* (it predates them). */
 export function guestsMissing(error: unknown): boolean {
  return error instanceof ErrUnsupported || (error instanceof HerdrAPIError &&
@@ -101,13 +105,16 @@ export const guestsDesk = {
   return JSON.stringify(created);
  },
 
- /** CreateGuestFolderInvite: an invite to every live agent in folderID on the link's machine
-  *  (herdr#870). A lost answer is not retried: herdr may already have made the invite. */
- async createGuestFolderInvite(folderID: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
+ /** CreateGuestFolderInvite: an invite to every live agent in folderID on machine, the one its
+  *  dialog opened on (FolderShare.machine), and only while that machine's link is the open one: a
+  *  folder id is one machine's (herdr#870). A lost answer is not retried: herdr may already have
+  *  made the invite. */
+ async createGuestFolderInvite(folderID: string, machine: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
   // The folder id is herdr's exact key: it is checked, never rewritten.
   if (folderID.trim() === "") throw new Error("no folder to share");
   const link = currentOwnerLink();
   if (link === null) throw new Error("not connected");
+  if (machine === "" || link.machine.hostID !== machine) throw new Error(FOLDER_MACHINE_CHANGED);
   const label = shareLabel(link.machine.label) || link.machine.hostID;
   const created = await ownerCall("guest.invite.create", {
    folder_id: folderID, machine_label: label, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),

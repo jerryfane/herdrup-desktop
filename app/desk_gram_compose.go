@@ -294,12 +294,14 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 		// draft and its files for a new choice. A name is never matched:
 		// a rename keeps the destination, and another terminal taking the
 		// name never receives the post.
+		var roster folderRosterRequest
+		if l.gram != nil {
+			roster = d.guestGram.Load().beginFolderRoster(l.grantID)
+		}
 		list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
 		if err == nil {
 			members := folderGramMembers(folderID, list.Agents, folder)
-			if h := d.guestGram.Load(); h != nil && l.gram != nil {
-				h.setFolderMembers(l.grantID, members)
-			}
+			roster.observe(members, folder)
 			var member FolderGramMember
 			member, err = folderGramRecipient(folderTitle, recipientName, members)
 			recipientName = member.Terminal

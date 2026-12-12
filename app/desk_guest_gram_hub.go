@@ -13,6 +13,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 // One Gram for a guest (themartianapp/herdrup#697): every saved shared agent's
@@ -82,6 +83,49 @@ type guestGramHub struct {
 	snaps     map[string]GramSnapshot
 	visible   bool
 	recipient string
+	// rosterSent and rosterApplied order each folder grant's membership
+	// observations (beginFolderRoster): the sequence of the last request
+	// sent, and of the last answer applied.
+	rosterSent, rosterApplied map[string]uint64
+}
+
+// folderRosterRequest is one membership request of a folder grant
+// (beginFolderRoster): the hub it was asked for and its per-grant sequence,
+// taken as it is sent. Its zero value, asked with no hub, applies nothing.
+type folderRosterRequest struct {
+	h   *guestGramHub
+	id  string
+	seq uint64
+}
+
+// beginFolderRoster numbers a membership request of grant id as it is sent.
+// Every reader of a folder grant's members (discovery, the Gram watch and
+// refresh, GramPost's fresh listing, the active connection's poll) takes one
+// and applies its answer through it (folderRosterRequest.observe), so the answers
+// apply in the order asked, whatever order they arrive in.
+func (h *guestGramHub) beginFolderRoster(id string) folderRosterRequest {
+	if h == nil {
+		return folderRosterRequest{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rosterSent[id]++
+	return folderRosterRequest{h: h, id: id, seq: h.rosterSent[id]}
+}
+
+// observe applies the members (and the folder's name) a folder grant's
+// listing gave (setFolderMembers), unless an answer to a later request has
+// been applied already: an older roster is dropped, so a member that left
+// never comes back from a late answer.
+func (o folderRosterRequest) observe(members []FolderGramMember, folder *herdrapi.GuestFolderInfo) {
+	if o.h == nil {
+		return
+	}
+	name := ""
+	if folder != nil {
+		name = folder.Name
+	}
+	o.h.setFolderMembers(o, members, name)
 }
 
 // Polling for N shared agents: a host with multi_request reuses its session,
@@ -114,7 +158,8 @@ func (d *Desk) installGuestGram() *guestGramHub {
 	h := d.guestGram.Load()
 	if h == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{}}
+		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{},
+			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
 		d.guestGram.Store(h)
 	}
 	return h
@@ -275,12 +320,13 @@ func (h *guestGramHub) withdrawn(l *link, id string) {
 func (h *guestGramHub) discoverGram(ctx context.Context, l *link, id string) bool {
 	d := h.d
 	for ctx.Err() == nil {
+		roster := h.beginFolderRoster(id)
 		list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
 		if ctx.Err() != nil {
 			return false
 		}
 		if err == nil && l.access.IsFolder() {
-			h.setFolderMembers(id, folderGramMembers(l.access.FolderID, list.Agents, folder))
+			roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
 		}
 		wait := guestGramRediscover
 		if err != nil {
@@ -346,29 +392,44 @@ func (h *guestGramHub) setGrant(id string, change func(*GuestGramGrant)) {
 	}
 }
 
-// setFolderMembers keeps the members a folder share's latest agent list gave
-// grant id. Its Gram is authorized for that set of terminals: when the set
-// changes (a rename alone does not change it), the rows read under the old
-// set go at once and the Gram is read again (gramRetireScope), whether or
-// not that read then succeeds.
-func (h *guestGramHub) setFolderMembers(id string, members []FolderGramMember) {
+// setFolderMembers keeps the members (and the folder name, when the listing
+// gave one) of roster's answer for its grant, if no later request's answer
+// was applied first (folderRosterRequest.observe). Its Gram is authorized for that
+// set of terminals: when the set changes (a rename alone does not change
+// it), the rows read under the old set go at once and the Gram is read again
+// (gramRetireScope), whether or not that read then succeeds. The combined
+// snapshot is published once, and only when what it shows changed.
+func (h *guestGramHub) setFolderMembers(roster folderRosterRequest, members []FolderGramMember, folderName string) {
+	id := roster.id
 	h.mu.Lock()
+	if roster.seq <= h.rosterApplied[id] {
+		h.mu.Unlock()
+		return
+	}
+	h.rosterApplied[id] = roster.seq
 	grant, ok := h.grants[id]
 	l := h.links[id]
-	retire := false
+	retire, changed := false, false
 	if ok {
 		retire = grant.membersKnown && !sameFolderScope(grant.Members, members)
+		changed = !grant.membersKnown || !slices.Equal(grant.Members, members)
 		grant.Members, grant.membersKnown = members, true
+		if grant.Folder && folderName != "" && grant.Agent != folderName {
+			grant.Agent, changed = folderName, true
+		}
 		h.grants[id] = grant
 	}
 	h.mu.Unlock()
 	if !ok {
 		return
 	}
-	if retire && l != nil {
-		h.d.gramRetireScope(l)
+	// The retirement publishes the new lane with this grant in it.
+	if retire && l != nil && h.d.gramRetireScope(l) {
+		return
 	}
-	h.publish()
+	if changed || retire {
+		h.publish()
+	}
 }
 
 // refreshFolderMembers reads folder share l's members anew for its Gram
@@ -380,11 +441,12 @@ func (h *guestGramHub) refreshFolderMembers(ctx context.Context, l *link) {
 	if h == nil || l.guestClient == nil || l.access == nil || !l.access.IsFolder() {
 		return
 	}
+	roster := h.beginFolderRoster(l.grantID)
 	list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
 	if err != nil || ctx.Err() != nil {
 		return
 	}
-	h.setFolderMembers(l.grantID, folderGramMembers(l.access.FolderID, list.Agents, folder))
+	roster.observe(folderGramMembers(l.access.FolderID, list.Agents, folder), folder)
 }
 
 // rebindGrant updates a saved grant's terminal target (and agent name when

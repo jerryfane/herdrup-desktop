@@ -26,6 +26,7 @@ import { GuestError, HerdrAPIError } from "../webguest/errors";
 import { paneAttachmentPrompt } from "../chatAttachments";
 import { confirmGuestList } from "./guestList";
 import { type FolderGramMember, folderGramMembers, folderGramRecipient, sameFolderScope } from "../folderGram";
+import { validFolderName } from "../webguest/invite";
 
 /** The owner's Saved list's storage key (one list, every machine); a guest's is per grant. */
 const OWNER_SAVED_KEY = "herdrup.gram.saved";
@@ -94,6 +95,13 @@ interface State {
  /** A folder share's: the agents its guest can write to, by terminal, from the last agent list
   *  (folderGram.ts); null before one. Their terminals are its Gram's authorization (setFolderMembers). */
  folderMembers: FolderGramMember[] | null;
+ /** The folder's name as the newest applied agent list gave it, "" before one names it. */
+ folderName: string;
+ /** desk_guest_gram_hub.go beginFolderRoster: the sequence of this grant's last membership request
+  *  sent, and of the last answer applied. Every reader of a folder grant's members takes one as it
+  *  sends (beginRoster) and applies through it (observeRoster), so answers apply in the order asked. */
+ rosterSent: number;
+ rosterApplied: number;
  badge: number;
  /** Increments on every completed head-load attempt (changed, unchanged, or failed), never on badge-only polls. */
  headSeq: number;
@@ -125,7 +133,7 @@ function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null =
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
   loading: false, refreshQueued: false, refreshing: false, loadingOlder: false, olderError: "", pageBusy: false,
-  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], folderMembers: null, badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbe: null, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
+  markingAll: false, markingRead: new Set(), writes: { inFlight: 0, started: 0 }, owed: { head: false, badge: false }, headWaiters: [], folderMembers: null, folderName: "", rosterSent: 0, rosterApplied: 0, badge: 0, headSeq: 0, counted: 0, visible, replySupported: false, replyProbed: false, replyProbe: null, wake: null, shortenWait: null, badgeAbort: null, nextRequestAt: 0, composer: null,
   lastUpload: new Map(), images: new Map(), imageSlots: 2,
  };
 }
@@ -265,14 +273,14 @@ async function waitWithWake(
 
 function siblingAgentName(entry: HubEntry): string {
  const access = entry.link.access;
- if (access.folderID) return (access.folderName || access.agentName).trim();
+ if (access.folderID) return (entry.state.folderName || access.folderName || access.agentName).trim();
  const currentRev = entry.link.agentRev ?? 1;
  const listed = entry.agentNameRev === currentRev ? entry.agentName : "";
  return (listed || access.agentName).trim();
 }
 
 function agentNameFor(state: State, link: WebLink): string {
- if (link.access.folderID) return (link.access.folderName || link.access.agentName).trim();
+ if (link.access.folderID) return (state.folderName || link.access.folderName || link.access.agentName).trim();
  if (state === g) return sharedAgentName(link.agentRev) || link.access.agentName;
  const entry = hubEntryFor(state);
  return entry ? siblingAgentName(entry) : link.access.agentName.trim();
@@ -300,10 +308,17 @@ function clearGuestHub() {
  *  Gram is authorized for that set of terminals: when the set changes (a rename alone does not
  *  change it), the rows read under the old set go at once and stay gone whether or not the reload
  *  then succeeds, and every list asked before is discarded, as an answer overlapping a write is
- *  (acceptAnswer): it owes a head list, which goes out now. */
-function setFolderMembers(state: State, members: FolderGramMember[]) {
+ *  (acceptAnswer): it owes a head list, which goes out now. The combined snapshot is published
+ *  only when the members, their names or the folder's name changed. */
+function setFolderMembers(state: State, members: FolderGramMember[], folderName: string) {
  const before = state.folderMembers;
  state.folderMembers = members;
+ let changed = before === null || before.length !== members.length
+  || before.some((m, i) => m.terminal !== members[i]!.terminal || m.name !== members[i]!.name);
+ if (folderName !== "" && folderName !== state.folderName) {
+  state.folderName = folderName;
+  changed = true;
+ }
  if (before !== null && !sameFolderScope(before, members)) {
   state.writes.started++;
   state.inbox.retire();
@@ -316,14 +331,38 @@ function setFolderMembers(state: State, members: FolderGramMember[]) {
   state.owed = owe(state.owed, "head");
   queueMicrotask(() => recover(state));
  }
- publish();
+ if (changed) publish();
 }
 
-/** The connected folder share's agent list (desk.ts): its members, for its Gram (setFolderMembers). */
-export function folderMembersListed(link: WebLink, reply: unknown): void {
+/** Numbers a membership request of state's grant as it is sent (desk_guest_gram_hub.go
+ *  beginFolderRoster). */
+function beginRoster(state: State): number {
+ return ++state.rosterSent;
+}
+
+/** Applies folder folderID's agent list, asked as request seq (beginRoster), to state's grant
+ *  (setFolderMembers), unless an answer to a later request was applied first: an older roster is
+ *  dropped, so a member that left never comes back from a late answer. */
+function observeRoster(state: State, seq: number, folderID: string, reply: unknown) {
+ if (seq <= state.rosterApplied) return;
+ state.rosterApplied = seq;
+ const obj = typeof reply === "object" && reply !== null ? reply as { folder?: { id?: unknown; name?: unknown } } : null;
+ const name = obj?.folder?.id === folderID && typeof obj.folder.name === "string" && validFolderName(obj.folder.name) ? obj.folder.name : "";
+ setFolderMembers(state, folderGramMembers(folderID, reply), name);
+}
+
+/** The connected folder share's membership request about to be sent on link (desk.ts): its sequence
+ *  (beginRoster), 0 when link's Gram is not the connected one's, which applies nothing. */
+export function beginFolderMembersList(link: WebLink): number {
+ return link.access.folderID && g.link === link ? beginRoster(g) : 0;
+}
+
+/** The connected folder share's agent list (desk.ts), asked as request seq
+ *  (beginFolderMembersList): its members, for its Gram (observeRoster). */
+export function folderMembersListed(link: WebLink, seq: number, reply: unknown): void {
  const folderID = link.access.folderID;
- if (!folderID || g.link !== link) return;
- setFolderMembers(g, folderGramMembers(folderID, reply));
+ if (!folderID || g.link !== link || seq === 0) return;
+ observeRoster(g, seq, folderID, reply);
 }
 
 /** desk_guest_gram_hub.go refreshFolderMembers: reads folder share state's members anew for its Gram
@@ -334,10 +373,11 @@ async function refreshFolderMembers(state: State, link: WebLink): Promise<void> 
  const folderID = link.access.folderID;
  if (!folderID || state.owner || state.link !== link) return;
  recordSingleRequestTurn(state, link);
+ const seq = beginRoster(state);
  let list: unknown;
  try { list = await link.call("agent.list", {}, state.life.signal); } catch { return; }
  if (state.link !== link || state.life.signal.aborted) return;
- setFolderMembers(state, folderGramMembers(folderID, list));
+ observeRoster(state, seq, folderID, list);
 }
 
 /** Resets a sibling whose host stopped sharing Gram: attached files and recipient selection drop
@@ -376,9 +416,10 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
    const confirmed = await confirmGuestList({
     fetch: (onRev, freshSession) => {
      recordSingleRequestTurn(entry.state, entry.link);
+     const seq = beginRoster(entry.state);
      return entry.link.call<SiblingListReply>("agent.list", {}, signal, undefined, onRev, freshSession).then(list => {
       const folderID = entry.link.access.folderID;
-      if (folderID) setFolderMembers(entry.state, folderGramMembers(folderID, list));
+      if (folderID) observeRoster(entry.state, seq, folderID, list);
       return list;
      });
     },
@@ -721,7 +762,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   const access = link.access;
   const gram = stateSharesGram(g);
   grants.push({
-   grant: { id: activeID, agent: access.folderID ? (access.folderName || access.agentName) : (sharedAgentName(link.agentRev) || access.agentName), owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true, ...(access.folderID ? { folder: true, members: g.folderMembers ?? [] } : {}) },
+   grant: { id: activeID, agent: access.folderID ? (g.folderName || access.folderName || access.agentName) : (sharedAgentName(link.agentRev) || access.agentName), owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true, ...(access.folderID ? { folder: true, members: g.folderMembers ?? [] } : {}) },
    gram: prefixGuestSnap(activeSnap, activeID),
   });
   savedAll.push(...activeSnap.saved);
@@ -1703,8 +1744,11 @@ export const gramDesk: Partial<DeskFns> = {
   if (!state.owner && state.link?.access.folderID) {
    try {
     const link = gramLinkFor(state);
-    const members = folderGramMembers(link.access.folderID!, await link.call<unknown>("agent.list", {}, state.life.signal));
-    setFolderMembers(state, members);
+    const folderID = link.access.folderID!;
+    const seq = beginRoster(state);
+    const list = await link.call<unknown>("agent.list", {}, state.life.signal);
+    const members = folderGramMembers(folderID, list);
+    observeRoster(state, seq, folderID, list);
     folderRecipient = folderGramRecipient(agentNameFor(state, link), to[0] ?? "", members).terminal;
    } catch (error) {
     note(error instanceof Error ? error.message : String(error), state);

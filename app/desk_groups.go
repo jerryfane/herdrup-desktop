@@ -47,6 +47,10 @@ type FolderShare struct {
 	// dialog's count and summary (GuestShareSheet.swift); access itself follows membership on herdr.
 	Members      []string `json:"members"`
 	MachineLabel string `json:"machineLabel"`
+	// Machine is the id of the machine the folder is on (link.id), pinned
+	// when the menu opened: the dialog's invite is made there or not at all
+	// (CreateGuestFolderInvite), never on a machine connected since.
+	Machine string `json:"machine"`
 }
 
 // FolderShareRequested is sent when a folder context menu picks "Share folder…".
@@ -521,7 +525,7 @@ func folderLiveMembers(members []string, agents []herdrapi.AgentInfo) []string {
 // folder…" first when canShare, Rename, Move up unless first, Move down unless
 // last, Delete folder. agents is the live list its dialog counts
 // (folderLiveMembers).
-func folderMenuWithShare(g *herdr.Groups, id, machineLabel string, canShare bool, agents []herdrapi.AgentInfo) []menuEntry {
+func folderMenuWithShare(g *herdr.Groups, id, machine, machineLabel string, canShare bool, agents []herdrapi.AgentInfo) []menuEntry {
 	if g == nil {
 		return nil
 	}
@@ -540,6 +544,7 @@ func folderMenuWithShare(g *herdr.Groups, id, machineLabel string, canShare bool
 				FolderName:   ordered[i].Name,
 				Members:      folderLiveMembers(ordered[i].Members, agents),
 				MachineLabel: machineLabel,
+				Machine:      machine,
 			},
 		}, menuEntry{Separator: true})
 	}
@@ -610,7 +615,7 @@ func (d *Desk) FolderMenu(ctx context.Context, id string) bool {
 	agents := l.agents
 	d.mu.Unlock()
 	canShare = canShare && g.guestFolderShare()
-	return d.popup(ctx, l, g, folderMenuWithShare(g.document(), id, label, canShare, agents))
+	return d.popup(ctx, l, g, folderMenuWithShare(g.document(), id, l.id, label, canShare, agents))
 }
 
 // alertGroups shows a folder save that failed, as herdrup's "Couldn't save

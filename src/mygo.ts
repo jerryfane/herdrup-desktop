@@ -645,6 +645,12 @@ export interface FolderShare {
    */
   members: string[];
   machineLabel: string;
+  /**
+   * Machine is the id of the machine the folder is on (link.id), pinned
+   * when the menu opened: the dialog's invite is made there or not at all
+   * (CreateGuestFolderInvite), never on a machine connected since.
+   */
+  machine: string;
 }
 
 /**
@@ -2283,11 +2289,13 @@ export const Desk = {
   },
   /**
    * CreateGuestFolderInvite creates a dynamic folder-share invitation for
-   * folderID on the currently connected owner machine (`herdr#870`). A lost
+   * folderID on machine, the one its dialog opened on (FolderShare.Machine), and
+   * only while that machine is the one connected: a folder id is one machine's,
+   * so a dialog that outlived its connection makes no invite elsewhere. A lost
    * response is not retried: the daemon may already have created the invite.
    */
-  createGuestFolderInvite(folderID: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
-    return call("Desk.CreateGuestFolderInvite", folderID, name, ownerName, shareGram);
+  createGuestFolderInvite(folderID: string, machine: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
+    return call("Desk.CreateGuestFolderInvite", folderID, machine, name, ownerName, shareGram);
   },
   /**
    * CreateGuestInvite follows the same session lifetime as terminal/chat writes.

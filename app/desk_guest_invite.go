@@ -143,10 +143,16 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 	return string(raw), err
 }
 
+// errFolderMachineChanged refuses a folder invite whose dialog was opened on
+// another machine than the one connected now.
+var errFolderMachineChanged = errors.New("this folder is on a machine that is no longer connected; open Share folder again from that machine")
+
 // CreateGuestFolderInvite creates a dynamic folder-share invitation for
-// folderID on the currently connected owner machine (`herdr#870`). A lost
+// folderID on machine, the one its dialog opened on (FolderShare.Machine), and
+// only while that machine is the one connected: a folder id is one machine's,
+// so a dialog that outlived its connection makes no invite elsewhere. A lost
 // response is not retried: the daemon may already have created the invite.
-func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, name, ownerName string, shareGram bool) (string, error) {
+func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, name, ownerName string, shareGram bool) (string, error) {
 	// The folder id is herdr's exact key: it is checked, never rewritten.
 	if strings.TrimSpace(folderID) == "" {
 		return "", errors.New("choose a folder to share")
@@ -156,6 +162,10 @@ func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, name, owne
 	if l == nil || l.guest != nil || l.client == nil {
 		d.mu.Unlock()
 		return "", errors.New("connect to a machine first to share a folder")
+	}
+	if machine == "" || l.id != machine {
+		d.mu.Unlock()
+		return "", errFolderMachineChanged
 	}
 	client := engine.NewApp(engine.Bridge(l.client))
 	linkCtx := l.lifetime()

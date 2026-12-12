@@ -898,13 +898,14 @@ func (d *Desk) gramBadge(ctx context.Context, l *link) {
 // members (guestGramHub.setFolderMembers): its rows go at once, so a reload
 // that then fails never shows them again; an answer to a list asked before
 // is dropped (g.scope, and the inbox generation for older pages); and the
-// watch reads it again now.
-func (d *Desk) gramRetireScope(l *link) {
+// watch reads it again now. It reports whether it retired (and published)
+// anything: false when l's Gram belongs to no link of l's.
+func (d *Desk) gramRetireScope(l *link) bool {
 	g := d.gramFor(l)
 	g.mu.Lock()
 	if g.link != l {
 		g.mu.Unlock()
-		return
+		return false
 	}
 	g.scope++
 	g.inbox.Retire()
@@ -918,6 +919,7 @@ func (d *Desk) gramRetireScope(l *link) {
 	case wake <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 type gramOutcome int

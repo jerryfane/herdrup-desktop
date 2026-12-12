@@ -5,6 +5,7 @@ import { createGuestDesk, guestList, pageAccess, pageFeatures } from "../src/web
 import { generateIdentity, MemoryIdentityStore } from "../src/webguest/identity";
 import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
 import { setLink } from "../src/web/link";
+import { NO_MEMBER_TERMINAL } from "../src/web/view";
 import { events } from "../src/web/events";
 import { startRelay, type HostSession, type TestRelay } from "./webguestResponder";
 import { shareBody } from "../src/web/shares";
@@ -394,6 +395,8 @@ test("in the browser, a folder hello after an agent list never takes back the li
 // terminal id is never written at all.
 async function folderWriteTargets(row: Record<string, unknown>, write: (desk: ReturnType<typeof createGuestDesk>) => Promise<unknown>) {
  const writes: { method: string; target: unknown }[] = [];
+ // Every call naming the agent (target or pane_id), reads included.
+ const calls: { method: string; target: unknown }[] = [];
  const relay = startRelay({
   admit: () => undefined,
   async serve(_conn, handshake) {
@@ -404,9 +407,17 @@ async function folderWriteTargets(row: Record<string, unknown>, write: (desk: Re
    for (;;) {
     const line = await session.readLine();
     if (line === null) return;
-    const req = JSON.parse(line) as { id: string; method: string; params?: { target?: unknown } };
+    const req = JSON.parse(line) as { id: string; method: string; params?: { target?: unknown; pane_id?: unknown } };
     const answer = (result: unknown) => session.write(JSON.stringify({ id: req.id, result }) + "\n");
+    if (req.params?.target !== undefined || req.params?.pane_id !== undefined) calls.push({ method: req.method, target: req.params.target ?? req.params.pane_id });
     if (req.method === "agent.list") answer({ type: "agent_list", agents: [{ pane_id: "pane_1", name: "enyo", agent: "claude", guest_running: true, ...row }], folder: { id: "fld_1", name: "Research" } });
+    else if (req.method === "ping") answer({ type: "pong", capabilities: { agent_transcript: true, agent_topics: true, pane_history: true } });
+    else if (req.method === "agent.transcript") answer({ type: "agent_transcript", after: "a1", session_id: "s1", entries: [] });
+    else if (req.method === "agent.read") answer({ type: "pane_read", read: { text: "screen" } });
+    else if (req.method === "agent.topics.list") answer({ type: "agent_topics", topics: [] });
+    else if (req.method === "pane.history") answer({ type: "pane_history", lines: [] });
+    else if (req.method === "pane.stream") answer({ type: "stream_started" });
+    else if (req.method === "pane.set_pty_size") answer({ type: "pane_pty_size" });
     else {
      writes.push({ method: req.method, target: req.params?.target });
      if (req.method === "agent.prompt") answer({ type: "agent_prompted", delivery: "submitted" });
@@ -435,7 +446,7 @@ async function folderWriteTargets(row: Record<string, unknown>, write: (desk: Re
   await listed.promise;
   await desk.openAgentView({ machineID: `guest:${id}`, session: "", paneID: "pane_1" }, "view-folder");
   const outcome = await write(desk).then(() => "ok", (e: Error) => e.message);
-  return { outcome, writes: writes.filter(w => w.method !== "agent.get" && w.method !== "agent.transcript") };
+  return { outcome, writes: writes.filter(w => w.method !== "agent.get" && w.method !== "agent.transcript"), calls };
  } finally {
   off();
  }
@@ -457,6 +468,53 @@ test("in the browser, a folder guest's prompt and answers name the member's term
 
 test("in the browser, a folder member listed without a terminal id is never written by its pane", async () => {
  const { outcome, writes } = await folderWriteTargets({}, desk => desk.chatPrompt("view-folder", "hi"));
- expect(outcome).toBe("this shared agent has no terminal id to write to; reopen it from the folder");
+ expect(outcome).toBe(NO_MEMBER_TERMINAL);
  expect(writes).toEqual([]);
+});
+
+// review-1101 r2 P1-1 (pane swap): alpha moves off pane_1 and beta takes it before the next roster.
+// A read by the pane address would show beta's transcript, screen, topics or terminal under alpha's
+// heading, so every call a folder view makes, reads and writes alike, names the member terminal; one
+// listed without a terminal id refuses them all and none reaches the relay.
+const everyViewCall: [string, (desk: ReturnType<typeof createGuestDesk>) => Promise<unknown>][] = [
+ ["agent.transcript", desk => desk.chatTranscript("view-folder", "", "", "", "")],
+ ["agent.read", desk => desk.readAgentText("view-folder", false)],
+ ["pane.history", desk => desk.terminalHistory("view-folder", "")],
+ ["pane.stream", desk => desk.startTerminal("view-folder", "s1")],
+ ["pane.set_pty_size", desk => desk.terminalSize("view-folder", "s1", 80, 24)],
+ ["agent.topics.list", async desk => {
+  const read = Promise.withResolvers<string>();
+  const off = events.topicsChanged.on(u => { if (u.token === "view-folder" && u.loaded) read.resolve(u.problem ?? ""); });
+  try {
+   await desk.topicsRefresh("view-folder");
+   const problem = await read.promise;
+   if (problem !== "") throw new Error(problem);
+  } finally { off(); }
+ }],
+ ["agent.prompt", desk => desk.chatPrompt("view-folder", "hi")],
+ ["agent.answer", desk => desk.chatAnswer("view-folder", "ask-1", "yes")],
+];
+
+test("in the browser, a folder guest's view reads and writes only by the member terminal", async () => {
+ const outcomes: string[] = [];
+ const { calls } = await folderWriteTargets({ terminal_id: "term-stable-a" }, async desk => {
+  for (const [, call] of everyViewCall) outcomes.push(await call(desk).then(() => "ok", (e: Error) => e.message));
+ });
+ expect(outcomes).toEqual(everyViewCall.map(() => "ok"));
+ const named = calls.filter(c => c.method !== "agent.get");
+ expect([...new Set(named.map(c => c.method))].sort()).toEqual(everyViewCall.map(([m]) => m).sort());
+ expect(named.filter(c => c.target !== "term-stable-a")).toEqual([]);
+});
+
+test("in the browser, a folder view without a terminal id refuses its reads as its writes", async () => {
+ const outcomes: string[] = [];
+ const { calls } = await folderWriteTargets({}, async desk => {
+  for (const [method, call] of everyViewCall) {
+   // The resize has no surface to resize: its stream was refused first.
+   if (method === "pane.set_pty_size") continue;
+   outcomes.push(await call(desk).then(() => "ok", (e: Error) => e.message));
+  }
+ });
+ expect(outcomes).toEqual(everyViewCall.filter(([m]) => m !== "pane.set_pty_size").map(() => NO_MEMBER_TERMINAL));
+ expect(calls.filter(c => c.method !== "agent.get")).toEqual([]);
 });

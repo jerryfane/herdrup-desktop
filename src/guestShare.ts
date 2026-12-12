@@ -195,7 +195,8 @@ export function openGuestFolderShare(folder: FolderShare): HTMLDialogElement {
     summary, access, loaded: true,
     gramDetail: `They also see what agents in ${folderName} send you from now on, files included.`,
     seenBy: () => `Agents in ${folderName} see`,
-    create: (guest, ownerName, gram) => Desk.createGuestFolderInvite(folder.folderID, guest, ownerName, gram),
+    // On the machine the menu was opened on (folder.machine), or refused: never one connected since.
+    create: (guest, ownerName, gram) => Desk.createGuestFolderInvite(folder.folderID, folder.machine, guest, ownerName, gram),
     fact: () => ["Folder", folderName, false], machineLabel: () => folder.machineLabel,
   }).dialog;
 }

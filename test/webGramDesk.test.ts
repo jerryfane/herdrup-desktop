@@ -2,7 +2,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { events } from "../src/web/events";
 import { fileForPath, registerFiles } from "../src/web/files";
-import { folderMembersListed, GRAM_POLL_BADGE_MS, gramDesk, guestGramDesk, panePromptAttachments } from "../src/web/gram";
+import { beginFolderMembersList, folderMembersListed, GRAM_POLL_BADGE_MS, gramDesk, guestGramDesk, panePromptAttachments } from "../src/web/gram";
 import { Composer } from "../src/web/gramCompose";
 import { toBase64 } from "../src/web/gramCompose";
 import { HerdrAPIError } from "../src/webguest/errors";
@@ -205,7 +205,7 @@ test("a folder share's changed members retire its Gram rows, though the reload f
   throw new Error("unexpected " + method);
  }, folderAccess);
  setLink(link);
- folderMembersListed(link, folderReply("term_a"));
+ folderMembersListed(link, beginFolderMembersList(link), folderReply("term_a"));
  await gramDesk.gramSetVisible!(true);
  await gramDesk.gramRefresh!();
  expect((await gramDesk.gramState!()).messages.map(m => m.id)).toEqual(["m1"]);
@@ -214,9 +214,9 @@ test("a folder share's changed members retire its Gram rows, though the reload f
  const asked = gramDesk.gramRefresh!().catch(() => {});
  await Promise.resolve();
  // A rename alone is the same scope: nothing goes.
- folderMembersListed(link, { ...folderReply("term_a"), agents: [{ terminal_id: "term_a", name: "enyo-2", pane_id: "p" }] });
+ folderMembersListed(link, beginFolderMembersList(link), { ...folderReply("term_a"), agents: [{ terminal_id: "term_a", name: "enyo-2", pane_id: "p" }] });
  expect((await gramDesk.gramState!()).messages.map(m => m.id)).toEqual(["m1"]);
- folderMembersListed(link, folderReply("term_b"));
+ folderMembersListed(link, beginFolderMembersList(link), folderReply("term_b"));
  expect((await gramDesk.gramState!()).messages).toEqual([]);
  list = async () => { throw new Error("relay down"); };
  late.resolve({ messages: [row], has_more: false });
@@ -224,6 +224,31 @@ test("a folder share's changed members retire its Gram rows, though the reload f
  for (let i = 0; i < 20; i++) await Promise.resolve();
  expect((await gramDesk.gramState!()).messages).toEqual([]);
  await gramDesk.gramSetVisible!(false);
+});
+
+// review-1101-r2 I2: a folder grant's roster observations apply in the order they were asked. The
+// connected share's poll asked while term_b was a member answers after a refresh asked later, which
+// saw term_b leave and the folder renamed: the late answer is dropped, so term_b is no recipient
+// and the name stays the newest one; an unchanged roster republishes nothing.
+test("a folder share's older roster answering after a newer one is dropped", async () => {
+ const newer = { ...folderReply("term_a"), folder: { id: "fld_1", name: "renamed", deleted: false } };
+ const link = fakeLink(method => {
+  if (method === "gram.list") return { messages: [], has_more: false };
+  if (method === "agent.list") return newer;
+  throw new Error("unexpected " + method);
+ }, folderAccess);
+ setLink(link);
+ const held = beginFolderMembersList(link); // the poll's request, held by the relay
+ await guestGramDesk.guestGramRefresh!(); // asks the members anew, after the poll did
+ folderMembersListed(link, held, folderReply("term_a", "term_b"));
+ const grant = (await guestGramDesk.guestGramState!()).grants[0]!.grant;
+ expect(grant.members).toEqual([{ terminal: "term_a", name: "enyo" }]);
+ expect(grant.agent).toBe("renamed");
+ let published = 0;
+ const off = events.guestGramChanged.on(() => { published++; });
+ folderMembersListed(link, beginFolderMembersList(link), newer);
+ off();
+ expect(published).toBe(0);
 });
 
 // review-1258 A, review-1101 P1-1: a pane send's files and prompt go to the member terminal the

@@ -18,15 +18,18 @@ export interface GuestView {
  shareDetails: GuestShareDetails | null;
  /** desk_interaction.go memberTerminal: a folder guest's member, the terminal id it opened on
   *  ("" when its listing had none); undefined for the owner and a single-agent guest. Every write
-  *  to the agent names it (writeTarget), as herdr resolves a folder grant's target by it. */
+  *  and read of the agent names it (viewTarget), as herdr resolves a folder grant's target by it. */
  memberTerminal?: string;
 }
 
 /** desk_interaction.go errNoMemberTerminal. */
-export const NO_MEMBER_TERMINAL = "this shared agent has no terminal id to write to; reopen it from the folder";
+export const NO_MEMBER_TERMINAL = "this shared agent has no terminal id to read or write; reopen it from the folder";
 
-/** desk_interaction.go writeTarget: the target a write to the view's agent names. */
-export function writeTarget(v: GuestView): string {
+/** desk_interaction.go viewTarget: the target every call of the view names, reads (transcript,
+ *  agent.read, topics list, pane stream, history, size) and writes alike: the pane for the owner and
+ *  a single-agent guest, the member's terminal for a folder guest, which without one is neither read
+ *  nor written (its pane address may name another agent by then). No view call names v.paneID. */
+export function viewTarget(v: GuestView): string {
  if (v.memberTerminal === undefined) return v.paneID;
  if (v.memberTerminal === "") throw new Error(NO_MEMBER_TERMINAL);
  return v.memberTerminal;

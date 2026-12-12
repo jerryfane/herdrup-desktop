@@ -539,6 +539,9 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	recheckRetries := 0
 	for ctx.Err() == nil {
 		wait := guestStatusPoll
+		// Numbered before it is sent: a folder's members apply in the
+		// order asked (folderRosterRequest).
+		roster := d.guestGram.Load().beginFolderRoster(l.grantID)
 		res, err := d.listGuestAgent(ctx, l)
 		if ctx.Err() != nil {
 			return
@@ -568,12 +571,10 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			}
 			// The guest Gram of this grant is authorized for the members
 			// this list gave: a changed set retires what it read before.
-			if h := d.guestGram.Load(); h != nil {
-				d.mu.Lock()
-				folderID := l.access.FolderID
-				d.mu.Unlock()
-				h.setFolderMembers(l.grantID, folderGramMembers(folderID, res.agents, res.folder))
-			}
+			d.mu.Lock()
+			folderID := l.access.FolderID
+			d.mu.Unlock()
+			roster.observe(folderGramMembers(folderID, res.agents, res.folder), res.folder)
 			features := l.guest.Features()
 			d.mu.Lock()
 			if ctx.Err() != nil || d.link != l {
@@ -833,7 +834,7 @@ func (d *Desk) paneRecipient(v *interaction) (string, error) {
 		}
 		// A single-agent share's gate takes only its agent's name; a
 		// folder share's member is posted to by the terminal ID it was
-		// opened on (writeTarget), while it is still listed, so a member
+		// opened on (viewTarget), while it is still listed, so a member
 		// that has or takes the name, or a later agent in its pane, never
 		// gets it.
 		if v.folderMember {

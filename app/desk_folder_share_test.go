@@ -29,18 +29,18 @@ func TestFolderMenuWithShareGatedOnCapability(t *testing.T) {
 		}
 		return out
 	}
-	for _, entry := range folderMenuWithShare(g, "fld_1", "Studio Mac", false, live("enyo", "jarvis")) {
+	for _, entry := range folderMenuWithShare(g, "fld_1", "m1", "Studio Mac", false, live("enyo", "jarvis")) {
 		if entry.ShareFolder != nil || entry.Label == "Share folder…" {
 			t.Fatalf("Share folder offered without guest_folder_share: %+v", entry)
 		}
 	}
 
-	withShare := folderMenuWithShare(g, "fld_1", "Studio Mac", true, live("enyo", "jarvis"))
+	withShare := folderMenuWithShare(g, "fld_1", "m1", "Studio Mac", true, live("enyo", "jarvis"))
 	if len(withShare) < 3 || withShare[0].Label != "Share folder…" || withShare[0].ShareFolder == nil || !withShare[1].Separator {
 		t.Fatalf("want Share folder…, a separator, then the folder's items; got %+v", withShare)
 	}
 	share := *withShare[0].ShareFolder
-	if share.FolderID != "fld_1" || share.FolderName != "lenscale" || !slices.Equal(share.Members, []string{"enyo", "jarvis"}) || share.MachineLabel != "Studio Mac" {
+	if share.FolderID != "fld_1" || share.FolderName != "lenscale" || !slices.Equal(share.Members, []string{"enyo", "jarvis"}) || share.MachineLabel != "Studio Mac" || share.Machine != "m1" {
 		t.Fatalf("FolderShare = %+v", share)
 	}
 }
@@ -57,7 +57,7 @@ func TestFolderShareCountsLiveMembersOnly(t *testing.T) {
 		{Name: &nike, SessionTransfer: &herdrapi.AgentSessionTransferInfo{Phase: herdrapi.AgentSessionTransferPhaseAwaitingTarget}},
 		{Name: &atlas, MachineID: &peer},
 	}
-	share := folderMenuWithShare(g, "fld_1", "Studio Mac", true, agents)[0].ShareFolder
+	share := folderMenuWithShare(g, "fld_1", "m1", "Studio Mac", true, agents)[0].ShareFolder
 	if share == nil || !slices.Equal(share.Members, []string{"enyo"}) {
 		t.Fatalf("Members = %+v, want only the live listed member [enyo]", share)
 	}
@@ -116,7 +116,7 @@ func TestFolderScopeIsTheSetOfTerminals(t *testing.T) {
 
 func TestFolderShareMembersEncodeAsListForEmptyFolder(t *testing.T) {
 	g := &herdr.Groups{Folders: []herdrapi.AgentGroupFolder{{ID: "fld_1", Name: "empty"}}}
-	entries := folderMenuWithShare(g, "fld_1", "Studio Mac", true, nil)
+	entries := folderMenuWithShare(g, "fld_1", "m1", "Studio Mac", true, nil)
 	raw, err := json.Marshal(entries[0].ShareFolder)
 	if err != nil {
 		t.Fatal(err)

@@ -445,7 +445,11 @@ func (d *Desk) topicsReadOnce(v *interaction) {
 	ctx, cancel := context.WithTimeout(v.ctx, 20*time.Second)
 	defer cancel()
 	requested := time.Now()
-	list, err := v.client.AgentTopicsList(ctx, v.PaneID)
+	target, err := v.viewTarget()
+	var list herdrapi.ResponseResultAgentTopics
+	if err == nil {
+		list, err = v.client.AgentTopicsList(ctx, target)
+	}
 	served, known := false, true
 	if err == nil && list.Suggestions != nil {
 		served, known = v.client.Supports(ctx, herdrapi.CapabilityAgentTopicSuggestions)
@@ -546,6 +550,9 @@ func topicsProblem(err error) string {
 	if unsupported := (*engine.ErrUnsupported)(nil); errors.As(err, &unsupported) && unsupported.Capability == herdrapi.CapabilityAgentTopicSuggestions {
 		return "This server doesn't suggest topics."
 	}
+	if errors.Is(err, errNoMemberTerminal) {
+		return err.Error()
+	}
 	var api *bridge.APIError
 	if !errors.As(err, &api) {
 		return "Couldn't reach the agent."
@@ -605,7 +612,7 @@ func (d *Desk) TopicsNew(ctx context.Context, token, title, message string) (str
 	if len(message) > topicMessageBytes {
 		return "", errTopicTooLong
 	}
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return "", err
 	}
@@ -707,7 +714,7 @@ func (d *Desk) topicSend(ctx context.Context, v *interaction, topicID, message s
 	if len(message) > topicMessageBytes {
 		return TopicSendReply{Delivery: "refused", Problem: errTopicTooLong.Error()}
 	}
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return TopicSendReply{Delivery: "refused", Problem: err.Error()}
 	}
@@ -747,14 +754,14 @@ func (d *Desk) TopicsRename(ctx context.Context, token, topicID, title string) e
 	})
 }
 
-// topicAction runs one topics write on the view's agent (writeTarget), then
+// topicAction runs one topics write on the view's agent (viewTarget), then
 // reads the list again.
 func (d *Desk) topicAction(ctx context.Context, token string, do func(context.Context, *interaction, string) error) error {
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
 	}
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return err
 	}
@@ -811,7 +818,7 @@ func (d *Desk) TopicsSettleSuggestions(ctx context.Context, token string, accept
 	if err != nil {
 		return "", err
 	}
-	agentTarget, err := v.writeTarget()
+	agentTarget, err := v.viewTarget()
 	if err != nil {
 		return "", err
 	}

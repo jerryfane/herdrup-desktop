@@ -127,17 +127,20 @@ type interaction struct {
 	// folderMember: the view is a folder guest's, onto memberTerminal, the
 	// terminal id the member had when it opened (agent.terminal_id). A pane
 	// address can pass to another agent; herdr resolves a folder guest's
-	// target by terminal id too, under the live folder scope, so every write
-	// names the terminal (writeTarget).
+	// target by terminal id too, under the live folder scope, so every read
+	// and write names the terminal (viewTarget).
 	folderMember   bool
 	memberTerminal string
 }
 
-// writeTarget is the target an agent write (prompt, answer, topics, menu
-// keys) names: the pane for the owner and a single-agent guest, the member's
-// terminal for a folder guest. A folder member without a terminal id is not
-// written to: its pane address may name another agent by then.
-func (v *interaction) writeTarget() (string, error) {
+// viewTarget is the target every herdr call of the view names, reads
+// (transcript, agent.read, topics list, pane stream, history, size) and
+// writes (prompt, answer, topics, menu keys, terminal text) alike: the pane
+// for the owner and a single-agent guest, the member's terminal for a folder
+// guest. A folder member without a terminal id is neither read nor written:
+// its pane address may name another agent by then. No view call names
+// v.PaneID directly.
+func (v *interaction) viewTarget() (string, error) {
 	if !v.folderMember {
 		return v.PaneID, nil
 	}
@@ -147,7 +150,7 @@ func (v *interaction) writeTarget() (string, error) {
 	return v.memberTerminal, nil
 }
 
-var errNoMemberTerminal = errors.New("this shared agent has no terminal id to write to; reopen it from the folder")
+var errNoMemberTerminal = errors.New("this shared agent has no terminal id to read or write; reopen it from the folder")
 
 type TerminalEvent struct {
 	Token      string                    `json:"token"`
@@ -527,13 +530,17 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		}
 		return errors.New("another terminal surface is already open")
 	}
+	paneID, err := v.viewTarget()
+	if err != nil {
+		v.mu.Unlock()
+		return err
+	}
 	ctx, cancel := context.WithCancel(v.ctx)
 	open := &terminalOpening{stopped: make(chan struct{}), done: make(chan struct{})}
 	v.terminalOpen = open
 	v.terminalID = streamID
 	v.terminalCancel = cancel
 	client := v.client
-	paneID := v.PaneID
 	v.mu.Unlock()
 	defer func() {
 		open.err = retErr
@@ -676,10 +683,14 @@ func (d *Desk) fencedTerminalText(ctx context.Context, token, streamID, text str
 	}
 	ctx, cancel := viewRequest(ctx, parentCtx)
 	defer cancel()
+	target, err := v.viewTarget()
+	if err != nil {
+		return err
+	}
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
 	return v.withFencedPaneWrite(ctx, func() error {
-		return v.client.PaneSendText(ctx, v.PaneID, text)
+		return v.client.PaneSendText(ctx, target, text)
 	})
 }
 
@@ -736,9 +747,13 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	if terminalCtx == nil {
 		return errors.New("terminal surface changed")
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := viewRequest(ctx, terminalCtx)
 	defer cancel()
-	return v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &v.PaneID, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
+	return v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &target, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
 }
 
 // TerminalHistoryPage distinguishes an expired/unsupported server cursor from a
@@ -753,9 +768,13 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 	if err != nil {
 		return TerminalHistoryPage{}, err
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return TerminalHistoryPage{}, err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
-	page, err := v.client.PaneHistory(ctx, herdrapi.PaneHistoryParams{PaneID: v.PaneID, Cursor: cursor})
+	page, err := v.client.PaneHistory(ctx, herdrapi.PaneHistoryParams{PaneID: target, Cursor: cursor})
 	var apiError *bridge.APIError
 	if errors.As(err, &apiError) {
 		return TerminalHistoryPage{Unavailable: apiError.Error()}, nil
@@ -824,9 +843,13 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, r
 	if err != nil {
 		return "", err
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
-	p := herdrapi.AgentTranscriptParams{Target: v.PaneID}
+	p := herdrapi.AgentTranscriptParams{Target: target}
 	if after != "" {
 		p.After = &after
 		p.HeldFrom = &heldFrom
@@ -992,7 +1015,7 @@ func (d *Desk) ChatAnswer(ctx context.Context, token, askID, option string) (Cha
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return ChatAnswerReply{}, err
 	}
@@ -1034,7 +1057,7 @@ func (d *Desk) ChatAnswerForm(ctx context.Context, token, askID string, values m
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return ChatAnswerFormReply{}, err
 	}
@@ -1079,7 +1102,7 @@ func (d *Desk) ChatDismissAsk(ctx context.Context, token, askID string) (ChatDis
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	defer v.at.link.pollGuestStatus()
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return ChatDismissReply{}, err
 	}
@@ -1119,6 +1142,10 @@ func (d *Desk) ReadAgentText(ctx context.Context, token string, recent bool) (st
 	if err != nil {
 		return "", err
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	source := herdrapi.ReadSourceVisible
@@ -1128,9 +1155,9 @@ func (d *Desk) ReadAgentText(ctx context.Context, token string, recent bool) (st
 	format := herdrapi.ReadFormatText
 	var result herdrapi.ResponseResultPaneRead
 	if v.PlainTerminal {
-		result, err = v.client.PaneRead(ctx, herdrapi.PaneReadParams{PaneID: v.PaneID, Source: source, Format: &format})
+		result, err = v.client.PaneRead(ctx, herdrapi.PaneReadParams{PaneID: target, Source: source, Format: &format})
 	} else {
-		result, err = v.client.AgentRead(ctx, herdrapi.AgentReadParams{Target: v.PaneID, Source: source, Format: &format})
+		result, err = v.client.AgentRead(ctx, herdrapi.AgentReadParams{Target: target, Source: source, Format: &format})
 	}
 	if err != nil {
 		return "", err

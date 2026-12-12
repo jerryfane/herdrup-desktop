@@ -545,7 +545,7 @@ export const agentActionsDesk = {
   let share: FolderShare | null = null;
   if (doc !== null && canShare) {
    const f = orderedFolders(doc).find((entry) => entry.id === id);
-   if (f) share = { folderID: id, folderName: f.name, members: folderLiveMembers(f.members ?? [], link.agents()), machineLabel: shareLabel(link.machine.label) || link.machine.hostID };
+   if (f) share = { folderID: id, folderName: f.name, members: folderLiveMembers(f.members ?? [], link.agents()), machineLabel: shareLabel(link.machine.label) || link.machine.hostID, machine: link.machine.hostID };
   }
   return popup(link, folderRowMenu(doc, id, share));
  },

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -259,5 +260,52 @@ func TestGuestInviteNamesTheMachineAsSavedSinceTheConnect(t *testing.T) {
 	mu.Unlock()
 	if want := []string{"Old", "New", "New"}; !slices.Equal(got, want) {
 		t.Fatalf("invites named the machine %q, want %q", got, want)
+	}
+}
+
+// review-1101-r2 P2: a folder id is one machine's. The Share folder dialog
+// pins the machine its menu opened on (FolderShare.Machine): a submit after
+// another machine connected is refused and nothing reaches that machine's
+// herdr; on the pinned machine the invite is made.
+func TestFolderInviteIsMadeOnlyOnTheMachineItsDialogOpenedOn(t *testing.T) {
+	var mu sync.Mutex
+	var folders []string
+	d, _ := federatedDeskAs(t, "Studio Mac", func(s *fakeherdr.Server) {
+		original := s.Handle
+		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "guest.invite.create" {
+				var p herdrapi.GuestInviteCreateFolderParams
+				_ = json.Unmarshal(raw, &p)
+				mu.Lock()
+				folders = append(folders, p.FolderID)
+				mu.Unlock()
+				return map[string]any{"type": "guest_invite_created", "invite": map[string]any{"invite_id": "i1"}, "url": "herdrup://x", "web_url": "https://herdrup.app/web/#x"}, nil
+			}
+			return original(method, raw)
+		}
+	})
+	here := d.Board().MachineID
+	if here == "" {
+		t.Fatal("no connected machine id")
+	}
+	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", "another-machine", "Taylor", "Owner", false); !errors.Is(err, errFolderMachineChanged) {
+		t.Fatalf("a dialog of another machine made an invite here: %v", err)
+	}
+	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", "", "Taylor", "Owner", false); !errors.Is(err, errFolderMachineChanged) {
+		t.Fatalf("a dialog without a machine made an invite: %v", err)
+	}
+	mu.Lock()
+	sent := slices.Clone(folders)
+	mu.Unlock()
+	if len(sent) != 0 {
+		t.Fatalf("a refused folder invite reached herdr: %v", sent)
+	}
+	if _, err := d.CreateGuestFolderInvite(context.Background(), "fld_1", here, "Taylor", "Owner", false); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(folders, []string{"fld_1"}) {
+		t.Fatalf("the pinned machine's invite went out as %v", folders)
 	}
 }

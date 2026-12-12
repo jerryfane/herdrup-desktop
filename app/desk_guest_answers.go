@@ -74,7 +74,7 @@ func (d *Desk) GuestMenuKey(ctx context.Context, token, key string) (GuestMenuKe
 	if !slices.Contains(guestMenuKeys, key) {
 		return GuestMenuKeyReply{}, fmt.Errorf("%q is not a menu key", key)
 	}
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return GuestMenuKeyReply{}, err
 	}

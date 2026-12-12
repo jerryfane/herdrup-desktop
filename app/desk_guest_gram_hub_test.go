@@ -622,3 +622,33 @@ func TestForgetGuestConnectionDrainsDetachedLinksOnDisconnect(t *testing.T) {
 		t.Fatal("Disconnect did not finish after retired link released")
 	}
 }
+
+// A folder grant's roster observations apply in the order they were asked
+// (folderRosterRequest): an answer held back past a later one is dropped, so a
+// member that left is never a recipient again from a stale list, and the
+// folder's name follows the newest listing (review 1101-r2 I2).
+func TestFolderRosterHeldOlderAnswerIsDropped(t *testing.T) {
+	h := &guestGramHub{d: &Desk{}, links: map[string]*link{}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Agent: "old name", Folder: true}},
+		rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
+	alpha := FolderGramMember{Terminal: "t-alpha", Name: "alpha"}
+	beta := FolderGramMember{Terminal: "t-beta", Name: "beta"}
+	older := h.beginFolderRoster("g1") // asked while beta was a member
+	newer := h.beginFolderRoster("g1") // asked after beta left
+	newer.observe([]FolderGramMember{alpha}, &herdrapi.GuestFolderInfo{ID: "f1", Name: "renamed"})
+	older.observe([]FolderGramMember{alpha, beta}, &herdrapi.GuestFolderInfo{ID: "f1", Name: "old name"})
+	grant := h.grants["g1"]
+	if len(grant.Members) != 1 || grant.Members[0] != alpha {
+		t.Fatalf("the older roster was applied after the newer: %+v", grant.Members)
+	}
+	if _, err := folderGramRecipient(grant.Agent, beta.Terminal, grant.Members); err == nil {
+		t.Fatal("a member the newer roster dropped is still a recipient")
+	}
+	if grant.Agent != "renamed" {
+		t.Fatalf("the folder name is %q, not the newest listing's", grant.Agent)
+	}
+	// A request asked after both still applies.
+	h.beginFolderRoster("g1").observe([]FolderGramMember{alpha, beta}, nil)
+	if got := h.grants["g1"].Members; len(got) != 2 {
+		t.Fatalf("a newer roster was dropped: %+v", got)
+	}
+}

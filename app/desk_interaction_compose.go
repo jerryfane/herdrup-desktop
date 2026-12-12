@@ -215,10 +215,14 @@ const (
 // line goes as it is. A draft with a line break goes as one bracketed paste
 // (pane.send_bracketed_text), and where it can't, not at all.
 func writeToTerminal(ctx context.Context, v *interaction, text string) error {
-	if !strings.ContainsAny(text, "\r\n") {
-		return v.client.PaneSendText(ctx, v.PaneID, text)
+	target, err := v.viewTarget()
+	if err != nil {
+		return err
 	}
-	return bracketedWriteError(v.client.PaneSendBracketedText(ctx, v.PaneID, text))
+	if !strings.ContainsAny(text, "\r\n") {
+		return v.client.PaneSendText(ctx, target, text)
+	}
+	return bracketedWriteError(v.client.PaneSendBracketedText(ctx, target, text))
 }
 
 // bracketedWriteError is the composer's reason for a bracketed write that
@@ -271,7 +275,7 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 	delivery, note := "submitted", ""
 	needsEnter := false
 	var writeErr error
-	target, err := v.writeTarget()
+	target, err := v.viewTarget()
 	if err != nil {
 		return "", err
 	}
