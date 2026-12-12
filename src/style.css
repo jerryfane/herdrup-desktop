@@ -1105,7 +1105,10 @@ code { font-family: var(--font-machine); font-size: 12px; }
 @keyframes motion-push { from { transform: translateX(100vw); } }
 @keyframes motion-pop { from { transform: translateX(-100vw); } }
 @media (prefers-reduced-motion: reduce) {
-  .roster, .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill, .sidebar-moving .detail, .sidebar-moving .sidebar { transition: none; }
+  .roster, .row-selection, .tab .icon, .session-pill, .session-thumb, .session-pills, .star-ask, .app-update-progress-fill, .sidebar-moving .detail { transition: none; }
+  /* The floating sidebar fades in place instead of sliding (sidebar.css holds it still). */
+  .sidebar-moving .sidebar { transition: opacity var(--motion-fade-duration) ease-out, visibility 0s linear 0s; }
+  .sidebar-moving.sidebar-minimized .sidebar { transition: opacity var(--motion-fade-duration) ease-out, visibility 0s linear var(--motion-fade-duration); }
   .tab:active .icon { transform: none; }
   .app-update-progress-indeterminate .app-update-progress-fill { animation: none; width: 100%; opacity: 0.45; }
   .pushing > .sidebar, .pushing > .detail, .popping > .detail { animation: motion-fade var(--motion-fade-duration) ease-out both; }
