@@ -23,7 +23,7 @@ function icon(name: keyof typeof ICON, cls = "guest-share-icon"): HTMLSpanElemen
  *  draw too, in the row's icon box. */
 function folderIcon(): HTMLSpanElement {
   const node = el("span", "guest-share-icon");
-  void symbol("folder", 16, "regular").then(s => node.replaceChildren(s));
+  void symbol("folder", 16, "medium").then(s => node.replaceChildren(s));
   return node;
 }
 function rowText(name: string, detail: string): HTMLSpanElement {
