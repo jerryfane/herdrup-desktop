@@ -9,7 +9,8 @@
  *
  * The values are set on :root at start (main.ts) as `--motion-<name>-duration` and
  * `--motion-<name>-ease`. Under `prefers-reduced-motion: reduce` every duration is 0, as
- * herdrup passes a nil animation (or an opacity-only fade) when Reduce Motion is on.
+ * herdrup passes a nil animation (or an opacity-only fade) when Reduce Motion is on. The
+ * opacity-only fade is `--motion-fade-duration` (SPEC.fade), which Reduce Motion keeps.
  */
 
 export interface Motion { duration: number; ease: string }
@@ -118,12 +119,14 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x:
   };
 }
 
-/** Sets every motion's CSS variables on `root`. */
+/** Sets every motion's CSS variables on `root`, and the cross-fade that stands in for them
+ *  under Reduce Motion (`--motion-fade-duration`, never 0). */
 export function applyMotions(root: HTMLElement, reduce: boolean) {
   for (const [name, m] of Object.entries(MOTIONS)) {
     root.style.setProperty(`--motion-${name}-duration`, reduce ? "0s" : `${Math.round(m.duration * 1000)}ms`);
     root.style.setProperty(`--motion-${name}-ease`, m.ease);
   }
+  root.style.setProperty("--motion-fade-duration", `${SPEC.fade.duration}ms`);
 }
 
 /** A motion's current duration in seconds (0 under Reduce Motion or before applyMotions). */

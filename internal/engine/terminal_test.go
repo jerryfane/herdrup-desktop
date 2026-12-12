@@ -45,6 +45,7 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 	var received strings.Builder
 	var fallbackTexts []string
 	streamEnded := make(chan struct{})
+	var opens int
 	_, client := start(t, map[string]bool{"pane_input_stream": true}, func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
 		if method == "pane.send_text" {
 			var p struct {
@@ -59,6 +60,13 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 		return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
 	}, func(s *fakeherdr.Server) {
 		s.Duplex = func(_ context.Context, id, method string, _ json.RawMessage, read func() ([]byte, error), emit func([]byte) error) {
+			mu.Lock()
+			opens++
+			reopen := opens > 1
+			mu.Unlock()
+			if reopen {
+				return // keep the background reopen from taking the next keystroke off the fallback path
+			}
 			b, _ := json.Marshal(map[string]any{"id": id, "result": map[string]string{"type": "ok"}})
 			_ = emit(b)
 			for {
@@ -87,7 +95,13 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 			}
 		}
 	})
-	input := client.OpenPaneInput(context.Background(), "w1:p1", nil)
+	broken := make(chan error, 1)
+	input := client.OpenPaneInput(context.Background(), "w1:p1", func(err error) {
+		select {
+		case broken <- err:
+		default:
+		}
+	})
 	defer input.Close()
 	text := strings.Repeat("a", 8191) + "界🙂\n" + strings.Repeat("z", 9000)
 	if err := input.Send(context.Background(), text); err != nil {
@@ -101,27 +115,24 @@ func TestTerminalInputPreservesUnicodeAndRecoversAfterLostAck(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("server never received \\r")
 	}
-	// Give the background ACK reader a moment to observe EOF and tear down the broken stream.
-	// A keystroke that races that teardown is written into the dead stream and is reported as
-	// uncertain, never resent (#1062); the next one falls back to pane.send_text.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if err := input.Send(context.Background(), "next"); err != nil && !strings.Contains(err.Error(), "input delivery uncertain; not resent") {
-			t.Fatalf("recovered PaneInput rejected subsequent keystroke: %v", err)
+	// The background ACK reader reports the unacknowledged \r once it observes EOF and has
+	// detached the broken stream. A keystroke sent before then races that teardown (#1062).
+	select {
+	case err := <-broken:
+		if !strings.Contains(err.Error(), "input delivery unconfirmed") {
+			t.Fatalf("stream teardown reported %v, want unconfirmed delivery", err)
 		}
-		mu.Lock()
-		gotFallback := strings.Join(fallbackTexts, "")
-		mu.Unlock()
-		if strings.Contains(gotFallback, "next") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("next keystroke did not fall back to pane.send_text; fallback=%q", gotFallback)
-		}
-		time.Sleep(20 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("lost-ack stream teardown was never reported")
+	}
+	if err := input.Send(context.Background(), "next"); err != nil {
+		t.Fatalf("recovered PaneInput rejected subsequent keystroke: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if strings.Join(fallbackTexts, "") != "next" {
+		t.Fatalf("next keystroke did not fall back to pane.send_text; fallback=%q", fallbackTexts)
+	}
 	if received.String() != text+"\r" {
 		t.Fatalf("delivered stream data changed: got %d bytes, want %d", received.Len(), len(text)+1)
 	}

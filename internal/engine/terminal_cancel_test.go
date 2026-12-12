@@ -632,6 +632,51 @@ func (d *ctxCancelEOFDuplex) Close() error {
 	return nil
 }
 
+// laggingCancelCtx is a cancellable parent context whose cancellation reaches
+// derived contexts only when propagate is called. It holds open the window in
+// which a real parent has closed its Done channel but not yet cancelled its
+// children, so a stream watching the parent reports EOF first (#1075).
+type laggingCancelCtx struct {
+	context.Context
+	done     chan struct{}
+	mu       sync.Mutex
+	children []func()
+}
+
+func newLaggingCancelCtx() *laggingCancelCtx {
+	return &laggingCancelCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *laggingCancelCtx) Done() <-chan struct{} { return c.done }
+func (c *laggingCancelCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+// AfterFunc makes context.WithCancel(c) defer child cancellation to propagate.
+func (c *laggingCancelCtx) AfterFunc(f func()) func() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.children = append(c.children, f)
+	return func() bool { return false }
+}
+
+func (c *laggingCancelCtx) cancel() { close(c.done) }
+
+func (c *laggingCancelCtx) propagate() {
+	c.mu.Lock()
+	children := c.children
+	c.children = nil
+	c.mu.Unlock()
+	for _, f := range children {
+		f()
+	}
+}
+
 // Post-merge #1006 P1 #2 (review 18ef2b8608987186-1):
 // When cancellation wakes the ACK reader with EOF before CloseUnconfirmed is called,
 // onSessionBroken must still latch brokenErr under the same lock as detachment (while
@@ -639,7 +684,7 @@ func (d *ctxCancelEOFDuplex) Close() error {
 // return nil with unacknowledged frames.
 func TestPaneInputCancelledDuplexRetainsUnacknowledgedDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx := newLaggingCancelCtx()
 		stream := &ctxCancelEOFDuplex{
 			ctx:    ctx,
 			frames: make(chan uint64, 4),
@@ -656,13 +701,16 @@ func TestPaneInputCancelledDuplexRetainsUnacknowledgedDelivery(t *testing.T) {
 		}
 		synctest.Wait()
 
-		// Cancel parent context BEFORE calling CloseUnconfirmed so readAcks sees EOF first.
-		cancel()
+		// Cancel parent context BEFORE calling CloseUnconfirmed so readAcks sees EOF first,
+		// and before the cancellation has reached PaneInput's derived context.
+		ctx.cancel()
 		synctest.Wait()
 
 		if got := notified.Load(); got != 0 {
 			t.Fatalf("onInputError called %d times on canceled context, want 0", got)
 		}
+		ctx.propagate()
+		synctest.Wait()
 		if err := input.Flush(context.Background()); err == nil {
 			t.Fatal("Flush returned nil after canceled duplex EOF with unacknowledged frame")
 		}

@@ -44,6 +44,11 @@ button.sidebar-show.icon-button {
 .sidebar-resetting .detail { transition:left var(--motion-quick-duration) var(--motion-quick-ease); }
 .sidebar-resetting .sidebar-resizer { transition:left var(--motion-quick-duration) var(--motion-quick-ease); }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-moving .sidebar-show, .sidebar-moving .interaction-toolbar, .sidebar-resizer::after, .sidebar-resetting .sidebar, .sidebar-resetting .detail, .sidebar-resetting .sidebar-resizer { transition:none; }
+  .sidebar-moving .interaction-toolbar, .sidebar-resizer::after, .sidebar-resetting .sidebar, .sidebar-resetting .detail, .sidebar-resetting .sidebar-resizer { transition:none; }
+  /* Collapse fades instead of sliding: the panel and Show sidebar stay put and cross-fade
+     (style.css times the panel's fade). */
+  .sidebar-minimized .sidebar { transform:none; opacity:0; }
+  button.sidebar-show.icon-button { transform:none; }
+  .sidebar-moving button.sidebar-show.icon-button { transition:opacity var(--motion-fade-duration) ease-out; }
 }
-.holds-still .sidebar-moving .sidebar-show, .holds-still .sidebar-moving .interaction-toolbar, .holds-still .sidebar-resizer::after, .holds-still .sidebar-resetting .sidebar, .holds-still .sidebar-resetting .detail, .holds-still .sidebar-resetting .sidebar-resizer { transition:none; }
+.holds-still .sidebar-moving button.sidebar-show.icon-button, .holds-still .sidebar-moving .interaction-toolbar, .holds-still .sidebar-resizer::after, .holds-still .sidebar-resetting .sidebar, .holds-still .sidebar-resetting .detail, .holds-still .sidebar-resetting .sidebar-resizer { transition:none; }

@@ -1655,6 +1655,73 @@ test("All agents paging floor release preserves settled grant's opening unread i
   expect((detail.querySelector(".gnew") as FakeElement).hidden).toBe(true);
 });
 
+test("All agents older page that lands after every head settled still moves the divider and landing to floor-hidden opening unread", async () => {
+  const grantA = "grant-a";
+  const grantB = "grant-b";
+  const amsg = (n: number, ts: number, unread: boolean) => msg(`${grantA}\u001fa${n}`, ts, unread);
+  const bmsg = (n: number, ts: number, unread: boolean) => msg(`${grantB}\u001fb${n}`, ts, unread);
+  const mkTwo = (
+    a: { messages: GramMessage[]; unreadCount: number; headSeq: number },
+    b: { messages: GramMessage[]; unreadCount: number; headSeq: number; hasMore: boolean },
+  ): GuestGramSnapshot => ({
+    active: true,
+    recipient: grantA,
+    saved: [],
+    grants: [
+      {
+        grant: { id: grantA, agent: "alpha", owner: "Jerry", machine: "hetzner", terminal: "t1", gram: true, ready: true },
+        gram: snap(a.messages, { unreadCount: a.unreadCount, headSeq: a.headSeq, hasMore: false }),
+      },
+      {
+        grant: { id: grantB, agent: "beta", owner: "Jerry", machine: "hetzner", terminal: "t2", gram: true, ready: true },
+        gram: snap(b.messages, { unreadCount: b.unreadCount, headSeq: b.headSeq, hasMore: b.hasMore }),
+      },
+    ],
+  });
+
+  // Grant B's newer read rows page (hasMore: true), so its paging floor sits at T0 + 501_000.
+  const bNewerRead: GramMessage[] = [];
+  for (let i = 10; i >= 1; i--) bNewerRead.push(bmsg(i, T0 + 500_000 + i * 1_000, false));
+  const aBase = [amsg(0, T0 + 1_000, false)];
+  answers["Desk.GuestGramState"] = () => mkTwo(
+    { messages: aBase, unreadCount: 0, headSeq: 2 },
+    { messages: bNewerRead, unreadCount: 0, headSeq: 3, hasMore: true },
+  );
+  gram.setGuestGram(true);
+  await flushMicrotasks();
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+
+  // Grant A's opening head: 25 unread, a25 above Grant B's floor, a24..a1 below it.
+  const a25: GramMessage[] = [amsg(25, T0 + 600_000, true)];
+  for (let i = 24; i >= 1; i--) a25.push(amsg(i, T0 + 100_000 + i * 1_000, true));
+  const aOpen = { messages: [...a25, ...aBase], unreadCount: 25, headSeq: 3 };
+  emit("guest-gram:changed", mkTwo(aOpen, { messages: bNewerRead, unreadCount: 0, headSeq: 3, hasMore: true }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(detail.querySelector(".gunread")?.text()).toContain("1 unread");
+
+  // Grant B's unchanged head settles before the automatic older page returns.
+  emit("guest-gram:changed", mkTwo(aOpen, { messages: bNewerRead, unreadCount: 0, headSeq: 4, hasMore: true }));
+  flushRAF();
+  await flushMicrotasks();
+
+  // The older page releases the floor without a head change.
+  calls = [];
+  emit("guest-gram:changed", mkTwo(aOpen, {
+    messages: [...bNewerRead, bmsg(0, T0 + 50_000, false)], unreadCount: 0, headSeq: 4, hasMore: false,
+  }));
+  flushRAF();
+  await flushMicrotasks();
+
+  expect(detail.querySelector(".gunread")?.text()).toContain("25 unread");
+  expect(markReadCalls()).toContain(`${grantA}\u001fa1`);
+  expect((detail.querySelector(".gnew") as FakeElement).hidden).toBe(true);
+  expect(sc.scrollTop).toBeLessThan(sc.scrollHeight - sc.clientHeight);
+});
+
 test("returning from Saved before the initial opening head completes still lands on first unread", async () => {
   const cached: GramMessage[] = [];
   for (let i = 20; i >= 1; i--) cached.push(msg(`m${i}`, T0 + i * 1_000, false));
@@ -2041,6 +2108,42 @@ test("optimistic outgoing post does not hide New messages pill for a concurrent 
   await flushMicrotasks();
 
   // The concurrent unread reply below the viewport MUST raise New messages!
+  expect(newPill.hidden).toBe(false);
+});
+
+test("a pending outgoing tip does not swallow an offscreen agent reply detected before the post is confirmed", async () => {
+  const base: GramMessage[] = [];
+  for (let i = 20; i >= 1; i--) base.push(msg(`m${i}`, T0 + i * 1_000, false));
+  emit("gram:changed", snap(base, { unreadCount: 0, headSeq: 1 }));
+  gram.showGram(true);
+  const sc = layoutScroller();
+  flushRAF();
+  await flushMicrotasks();
+  emit("gram:changed", snap(base, { unreadCount: 0, headSeq: 2 }));
+  flushRAF();
+  await flushMicrotasks();
+  const newPill = detail.querySelector(".gnew") as FakeElement;
+  expect(newPill.hidden).toBe(true);
+
+  // Owner posts (shown as pending: true), then scrolls up.
+  const optimisticPost: GramMessage = { ...msg("out1", T0 + 50_000, false, false), pending: true };
+  emit("gram:changed", snap([optimisticPost, ...base], { unreadCount: 0, headSeq: 2 }));
+  flushRAF();
+  await flushMicrotasks();
+  sc.scrollTop = 0;
+  sc.dispatchEvent(new Event("scroll"));
+
+  // A head refresh captured before the post brings an unread agent reply while out1 is still pending at the tip.
+  const concurrentReply = msg("reply1", T0 + 45_000, true, true);
+  emit("gram:changed", snap([optimisticPost, concurrentReply, ...base], { unreadCount: 1, headSeq: 3 }));
+  flushRAF();
+  await flushMicrotasks();
+  expect(newPill.hidden).toBe(false);
+
+  // The delayed confirmation keeps the cue: the reply is already known, still unread and below the view.
+  emit("gram:changed", snap([{ ...optimisticPost, pending: false }, concurrentReply, ...base], { unreadCount: 1, headSeq: 4 }));
+  flushRAF();
+  await flushMicrotasks();
   expect(newPill.hidden).toBe(false);
 });
 

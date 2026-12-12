@@ -62,7 +62,9 @@ export async function initSidebarRail(sidebar: HTMLElement, _select: (tab: Tab) 
     // not the panel hiding for the host home.
     document.body.classList.add("sidebar-moving");
     clearTimeout(moving);
-    moving = window.setTimeout(() => document.body.classList.remove("sidebar-moving"), motionSeconds("sidebar") * 1000 + 50);
+    // Under Reduce Motion the slide is 0 s and the panel fades instead (sidebar.css, style.css):
+    // hold the class for whichever runs longer so the fade is not cut off.
+    moving = window.setTimeout(() => document.body.classList.remove("sidebar-moving"), Math.max(motionSeconds("sidebar"), motionSeconds("fade")) * 1000 + 50);
     apply(); changed();
   }
   show.onclick = () => setMinimized(false);

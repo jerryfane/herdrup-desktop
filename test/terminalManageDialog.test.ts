@@ -16,12 +16,14 @@ const globals = globalThis as unknown as Record<string, unknown>;
 const saved = { mygo: globals.mygo, document: globals.document, CSS: globals.CSS, getComputedStyle: globals.getComputedStyle };
 let handlers: Record<string, Handler> = {};
 let terminalRows: typeof Terminals.terminalRows;
+/** Computed transforms by element (none when absent): a reorder animation's current offset. */
+const transforms = new WeakMap<object, string>();
 
 beforeAll(async () => {
   globals.mygo = { call: async (method: string, ...args: unknown[]) => handlers[method]?.(...args), on: () => () => {}, once: () => () => {} };
   globals.document = new FakeDocument();
   globals.CSS = { escape: (value: string) => value };
-  globals.getComputedStyle = () => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px" });
+  globals.getComputedStyle = (node: object) => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px", transform: transforms.get(node) ?? "none" });
   ({ terminalRows } = await importPage(() => import("../src/terminals")));
 });
 afterAll(() => {
@@ -43,8 +45,9 @@ const terminal = (paneID: string, label: string): SavedTerminal => ({ id: paneID
  *  disclosure when asked and the saved terminals' section matching `query`, drawn again on every
  *  change as renderRows does: a draw a newer one overtook commits nothing, the one that commits
  *  settles the Tab stop and commits the focus restore (rosterFocus.ts). `view` is the roster's
- *  visible box (every fake row's box is at 0). Manage terminal opens from the first row's options. */
-async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTerminal[]; query?: string; idle?: boolean; view?: { top: number; bottom: number } } = {}) {
+ *  visible box (every fake row's box is at 0). `animate` runs on every drawn roster before the
+ *  commit, as main.ts applyFlip does. Manage terminal opens from the first row's options. */
+async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTerminal[]; query?: string; idle?: boolean; view?: { top: number; bottom: number }; animate?: (rows: FakeElement) => void } = {}) {
   const doc = new FakeDocument();
   globals.document = doc;
   const roster = doc.createElement("div"); roster.id = "roster";
@@ -82,8 +85,10 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTermin
     const at = ++generation;
     const section = await terminalRows(SCOPE, o.query ?? "", symbol, draw, focus.request) as unknown as FakeElement | null;
     if (at !== generation) return;
+    focus.replacing();
     const idle = doc.createElement("button"); idle.className = "disclosure"; idle.textContent = "Idle"; idle.setAttribute("aria-expanded", "false");
     rows.replaceChildren(...(o.idle ? [idle] : []), ...(section ? [section] : []));
+    o.animate?.(rows);
     committed = at;
     nav.settle();
     focus.commit(at);
@@ -97,7 +102,7 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTermin
   const confirm = dialog.querySelector(".terminal-manage-confirm")!;
   const at = (type: string) => Object.assign(new Event(type), { clientX: 500, clientY: 500 });
   return {
-    doc, dialog, opener, row, button, confirm, search, draw,
+    doc, dialog, opener, row, button, confirm, search, draw, roster,
     name: dialog.all().find(n => n.id === "terminal-manage-name")!,
     disclosure: () => rows.querySelector(".disclosure"),
     /** No draw is on its way: the roster shows the last one. */
@@ -137,16 +142,38 @@ test("a close that went through gives the focus to the roster tab stop", async (
   expect(m.row("p1")).toBeNull();
   expect(m.doc.activeElement).toBe(m.row("p2"));
   // The row shows in the roster's view already: the roster stays where it is.
-  expect(m.doc.scrolled).toEqual([]);
+  expect(m.roster.scrollTop).toBe(0);
 });
 
 test("a close that leaves the tab stop out of the roster view scrolls it into view", async () => {
   const m = await manage({ view: { top: 58, bottom: 620 } });
+  m.roster.scrollTop = 200;
   m.press("Close terminal…");
   m.press("Close terminal");
   await until(() => !m.dialog.open && m.idle());
   expect(m.doc.activeElement).toBe(m.row("p2"));
-  expect(m.doc.scrolled).toEqual([{ node: m.row("p2")!, block: "nearest" }]);
+  // The row's box is at 0, 58 above the view: the roster scrolls up just enough.
+  expect(m.roster.scrollTop).toBe(142);
+});
+
+test("a restore scrolls to where a reordered tab stop settles, not where its animation carries it", async () => {
+  // The redraw moves p2 up into the Tab stop: mid-animation its box is at 100…138, inside the
+  // view, while the reorder still offsets it by 1060, so it settles at -960…-922, above it.
+  const m = await manage({
+    view: { top: 58, bottom: 620 },
+    animate: rows => {
+      const moved = rows.querySelector('.saved-terminal-row[data-id="p2"]');
+      if (!moved) return;
+      Object.assign(moved, { getBoundingClientRect: () => ({ left: 0, right: 300, top: 100, bottom: 138, width: 300, height: 38 }) });
+      transforms.set(moved, "matrix(1, 0, 0, 1, 0, 1060)");
+    },
+  });
+  m.roster.scrollTop = 1108;
+  m.press("Close terminal…");
+  m.press("Close terminal");
+  await until(() => !m.dialog.open && m.idle());
+  expect(m.doc.activeElement).toBe(m.row("p2"));
+  expect(m.roster.scrollTop).toBe(1108 - (58 - -960));
 });
 
 test("closing the only saved terminal gives the focus to the collapsed Idle disclosure", async () => {
@@ -207,6 +234,29 @@ test("a deferred restore leaves the focus where the user moved it after the dial
   expect(m.doc.activeElement).toBe(m.search);
 });
 
+test("a deferred restore leaves a roster control the user focused alone when the winning redraw replaces it", async () => {
+  const m = await manage();
+  m.hold(2);
+  m.name.value = "daily-build";
+  m.press("Save");
+  // A board update overtakes the rename's redraw; after the dialog closes the user moves to
+  // Terminal 2's options, a control the winning redraw draws anew (so it leaves the page).
+  await until(() => m.waiting() === 1);
+  void m.draw();
+  await until(() => m.waiting() === 2);
+  m.release();
+  await until(() => !m.dialog.open);
+  const options = m.row("p2")!.all().find(n => n.tagName === "button")!;
+  options.focus();
+  expect(m.doc.activeElement).toBe(options);
+  m.release();
+  await until(() => m.idle());
+  expect(m.row("p1")!.getAttribute("aria-label")).toBe("daily-build");
+  expect(options.isConnected).toBe(false);
+  expect(m.doc.activeElement).not.toBe(m.row("p1"));
+  expect(m.doc.activeElement).toBe(options);
+});
+
 test("the roster commits the focus restore only once the winning redraw is drawn", () => {
   // main.ts renderRows drives rosterFocus.ts as the fixture above does: Manage terminal asks
   // through it, and the redraw commits it past the last generation check and its DOM commit.
@@ -214,9 +264,13 @@ test("the roster commits the focus restore only once the winning redraw is drawn
   const body = main.slice(main.indexOf("async function renderRows()"), main.indexOf("let rowsGeneration = 0;"));
   expect(body).toContain("terminalRows(scope, query, symbol, renderRows, paneFocus.request)");
   const guard = body.indexOf("if (generation !== rowsGeneration) return; // a newer render won");
+  const replacing = body.indexOf("paneFocus.replacing()", guard);
+  const reused = body.indexOf("existingRows.set(", guard);
   const drawn = body.indexOf("reconcileChildren(rowsEl, nodes)", guard);
   const settled = body.indexOf("rosterNav.settle(refocus)", drawn);
-  expect([guard, drawn, settled].every(at => at > 0)).toBe(true);
+  expect([guard, replacing, reused, drawn, settled].every(at => at > 0)).toBe(true);
+  // It asks whether the user moved the focus before it patches or replaces any roster element.
+  expect(replacing).toBeLessThan(reused);
   expect(body.indexOf("paneFocus.commit(generation)")).toBeGreaterThan(settled);
   expect(body.split("paneFocus.commit(").length).toBe(2);
 });

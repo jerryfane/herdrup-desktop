@@ -39,17 +39,21 @@ test("floating sidebar collapse/expand uses Show-sidebar glass button and resize
   createElementNS(_ns: string, tag: string) { return new FakeElement(tag, doc); },
  });
  G.document = doc;
+ const delays: number[] = [];
  G.window = {
   addEventListener() {},
   removeEventListener() {},
-  setTimeout: () => 0,
+  setTimeout: (_fn: () => void, ms: number) => { delays.push(ms); return 0; },
   clearTimeout() {},
  };
+ // Reduce Motion's values (motion.ts applyMotions): the slide is 0 s, the fade that replaces it is not.
  G.getComputedStyle = () => ({
   getPropertyValue(name: string) {
    if (name === "--size-sidebar-min") return "320px";
    if (name === "--size-sidebar-max") return "460px";
    if (name === "--radius-group") return "18px";
+   if (name === "--motion-sidebar-duration") return "0s";
+   if (name === "--motion-fade-duration") return "120ms";
    return "";
   },
  });
@@ -131,8 +135,12 @@ test("floating sidebar collapse/expand uses Show-sidebar glass button and resize
  expect(store.get(SIDEBAR_WIDTH_KEY)).toBe("400");
 
  // Collapse & expand.
+ delays.length = 0;
  ctrl.minimize();
  expect(doc.body.classList.contains("sidebar-minimized")).toBe(true);
+ // .sidebar-moving carries the reduced-motion fade, so it outlives the fade rather than the 0 s slide.
+ expect(doc.body.classList.contains("sidebar-moving")).toBe(true);
+ expect(delays.at(-1)!).toBeGreaterThanOrEqual(120);
  expect(sidebar.inert).toBe(true);
  expect(handle.hidden).toBe(true);
  expect(showBtn.tabIndex).toBe(0);

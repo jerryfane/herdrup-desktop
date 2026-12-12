@@ -666,6 +666,8 @@ async function renderRows() {
     }
   }
   if (generation !== rowsGeneration) return; // a newer render won
+  // Before this redraw replaces any of the roster: a focus the user moved stays theirs.
+  paneFocus.replacing();
   // All async work is resolved; capture live rows/positions and patch + reconcile in one
   // synchronous commit so a superseded render can never overwrite attached roster DOM.
   const existingRows = new Map<string, HTMLElement>();

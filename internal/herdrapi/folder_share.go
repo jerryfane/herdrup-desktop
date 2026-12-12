@@ -57,36 +57,19 @@ type GuestGrantInfoWithFolder struct {
 	FolderDeleted *bool     `json:"folder_deleted,omitempty"`
 }
 
-// GuestInfoWithFolder is `GuestInfo` with folder-aware `Grant`.
+// GuestInfoWithFolder is `GuestInfo` with folder-aware `Grant`. The outer
+// Grant shadows the embedded one in JSON, so every other field follows the
+// generated record.
 type GuestInfoWithFolder struct {
-	AccountBound    bool                     `json:"account_bound,omitempty"`
-	CreatedMs       uint64                   `json:"created_ms"`
-	Device          string                   `json:"device"`
-	Devices         []GuestDeviceInfo        `json:"devices,omitzero"`
-	Fingerprint     string                   `json:"fingerprint"`
-	Grant           GuestGrantInfoWithFolder `json:"grant"`
-	GuestID         string                   `json:"guest_id"`
-	LastSeenMs      *uint64                  `json:"last_seen_ms,omitempty"`
-	MachineLabel    string                   `json:"machine_label,omitempty"`
-	MachineLabelRev uint64                   `json:"machine_label_rev,omitempty"`
-	Name            string                   `json:"name"`
-	Person          string                   `json:"person,omitempty"`
-	Revoked         bool                     `json:"revoked"`
-	ShareGram       bool                     `json:"share_gram,omitempty"`
+	GuestInfo
+	Grant GuestGrantInfoWithFolder `json:"grant"`
 }
 
-// GuestInviteInfoWithFolder is `GuestInviteInfo` with folder-aware `Grant`.
+// GuestInviteInfoWithFolder is `GuestInviteInfo` with folder-aware `Grant`,
+// shadowing the embedded one as GuestInfoWithFolder does.
 type GuestInviteInfoWithFolder struct {
-	CreatedMs       uint64                   `json:"created_ms"`
-	ExpiresMs       uint64                   `json:"expires_ms"`
-	Grant           GuestGrantInfoWithFolder `json:"grant"`
-	InviteID        string                   `json:"invite_id"`
-	MachineLabel    string                   `json:"machine_label"`
-	MachineLabelRev uint64                   `json:"machine_label_rev,omitempty"`
-	Name            string                   `json:"name"`
-	OwnerName       string                   `json:"owner_name"`
-	ShareGram       bool                     `json:"share_gram,omitempty"`
-	UsedBy          *string                  `json:"used_by,omitempty"`
+	GuestInviteInfo
+	Grant GuestGrantInfoWithFolder `json:"grant"`
 }
 
 // ResponseResultGuestListWithFolders is `guest.list` decoded with folder grant

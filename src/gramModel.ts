@@ -295,9 +295,11 @@ const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 /** Fail-safe opening state machine for landing on the oldest unread message across delayed head
  *  loads, late background badges, and staggered multi-grant guest feeds. Stays active until every
  *  in-scope lane's opening head attempt has completed or the user explicitly cancels (scroll, hide,
- *  Saved, search). Each lane's opening unread contribution is captured from the unmerged lane
- *  through settlement; subsequent unread arrivals on an already-settled lane are reported in
- *  `settledLiveIDs` instead of inflating the opening divider. */
+ *  Saved, search); past the heads it stays active while a captured opening row that is still
+ *  unread is hidden from `visible` (behind a paging floor), so the older page that reveals it moves
+ *  the divider and the landing to it. Each lane's opening unread contribution is captured from the
+ *  unmerged lane through settlement; subsequent unread arrivals on an already-settled lane are
+ *  reported in `settledLiveIDs` instead of inflating the opening divider. */
 export class GramOpeningTracker {
   private active = false;
   private baseline = new Map<string, number>();
@@ -384,7 +386,7 @@ export class GramOpeningTracker {
         this.settledLanes.add(lane.id);
       }
     }
-    if (!anyPending) {
+    if (!anyPending && !this.hidesOpeningUnread(lanes, visible)) {
       this.active = false;
     }
     return {
@@ -393,6 +395,19 @@ export class GramOpeningTracker {
       settled: !anyPending,
       settledLiveIDs: settledLiveIDs ?? EMPTY_ID_SET,
     };
+  }
+
+  /** A captured opening row its lane still reports unread is not in `visible`. */
+  private hidesOpeningUnread(lanes: readonly OpeningLane[], visible: readonly OpeningMessage[]): boolean {
+    let shown: Set<string> | null = null;
+    for (const lane of lanes) {
+      for (const id of lane.unreadIDs) {
+        if (!this.openingUnreadIDs.has(id)) continue;
+        shown ??= new Set(visible.map((m) => m.id));
+        if (!shown.has(id)) return true;
+      }
+    }
+    return false;
   }
 }
 
