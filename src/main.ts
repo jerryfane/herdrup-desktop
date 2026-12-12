@@ -10,7 +10,7 @@ import { searchField as wireSearch } from "./searchField";
 import { wireFindShortcut } from "./findShortcut";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
-import { agentMenu, buildFolderRow, initFolders, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps } from "./folders";
+import { agentMenu, buildFolderRow, folderRowKey, initFolders, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps, type FolderScope } from "./folders";
 import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "./backgroundWork";
 import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
@@ -610,7 +610,7 @@ async function renderRows() {
   const generation = ++rowsGeneration;
   type PreparedItem =
     | { kind: "node"; node: HTMLElement }
-    | { kind: "folder"; folder: Folder; chevIcon: HTMLElement; scope: { machineID: string; session: string } }
+    | { kind: "folder"; folder: Folder; chevIcon: HTMLElement; scope: FolderScope }
     | { kind: "agent"; row: Row; section: string; starEl: HTMLElement | null };
   const prepared: PreparedItem[] = [];
   if (!board) {
@@ -676,7 +676,7 @@ async function renderRows() {
   for (const child of rowsEl.children) {
     if (!(child instanceof HTMLElement) || !child.classList.contains("row")) continue;
     if (child.classList.contains("folder")) {
-      if (child.dataset.folder) existingFolders.set(child.dataset.folder, child);
+      if (child.dataset.rowKey) existingFolders.set(child.dataset.rowKey, child);
     } else if (child.dataset.id) {
       existingRows.set(child.dataset.id, child);
       if (captureFlip) beforeTops.set(child.dataset.id, child.getBoundingClientRect().top);
@@ -685,14 +685,11 @@ async function renderRows() {
   const nodes: HTMLElement[] = prepared.map((item) => {
     if (item.kind === "node") return item.node;
     if (item.kind === "folder") {
-      const existing = existingFolders.get(item.folder.id);
-      const row = existing
+      // Reused only for the same board and folder: another board's row is built anew.
+      const existing = existingFolders.get(folderRowKey(item.scope, item.folder.id));
+      return existing
         ? patchFolderRow(existing, item.folder, folderDeps, item.chevIcon)
-        : buildFolderRow(item.folder, folderDeps, item.chevIcon);
-      // The board this row was drawn from: its menu acts on that board or not at all.
-      row.dataset.machine = item.scope.machineID;
-      row.dataset.session = item.scope.session;
-      return row;
+        : buildFolderRow(item.folder, item.scope, folderDeps, item.chevIcon);
     }
     const row = agentRow(item.row, true, item.starEl, existingRows.get(item.row.id));
     // The needs-you pill watches the waiting rows (sessions.ts).
