@@ -6,9 +6,9 @@ export default defineConfig({
   css: { postcss: { plugins: [uiTypography()] } },
   plugins: [katexFonts()],
   build: {
-    // KaTeX's smallest fonts are under the 4 KB inline limit; the page's font-src 'self' refuses
-    // a data: font, so they stay files.
-    assetsInlineLimit: file => /[\\/]katex[\\/]dist[\\/]fonts[\\/]/.test(file) ? false : undefined,
+    // The page's font-src 'self' refuses a data: font, so fonts stay files however small (some
+    // of KaTeX's are under the 4 KB inline limit).
+    assetsInlineLimit: file => /\.(?:woff2?|ttf|otf)$/.test(file) ? false : undefined,
     // Preserve `/*! @license ... */` third-party notices (e.g. 0kzh/glisse MIT) in shipped bundles.
     rolldownOptions: { output: { comments: { legal: true } } },
   },

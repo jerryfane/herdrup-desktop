@@ -19,6 +19,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
+import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
@@ -1837,12 +1838,7 @@ class Detail {
    if (query) {
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
     for (const row of this.transcript.children) {
-     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
-      acceptNode: n => (n.parentElement?.closest(".chat-running-steps") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
-     });
-     const nodes: { node: Text; start: number; end: number }[] = [];
-     let text = "", node: Node | null;
-     while ((node = walker.nextNode())) { const start = text.length; text += node.textContent ?? ""; nodes.push({ node: node as Text, start, end: text.length }); }
+     const { text, nodes } = findText(row);
      const hits = [...text.matchAll(pattern)].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
      for (const part of nodes) {
       const matches = hits.filter(hit => hit.start < part.end && hit.end > part.start);
