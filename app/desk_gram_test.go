@@ -332,6 +332,101 @@ func TestGramStoreChangeDropsTheList(t *testing.T) {
 	}
 }
 
+// gramLinkOf is the link d's Gram belongs to.
+func gramLinkOf(d *Desk) *link {
+	d.gram.mu.Lock()
+	defer d.gram.mu.Unlock()
+	return d.gram.link
+}
+
+// A folder share's Gram is authorized for its members' terminals: when that
+// set changes, the rows read under the old one go at once and stay gone while
+// the reload fails; a first list, a rename or a new order changes nothing.
+func TestFolderScopeChangeRetiresRowsEvenWhenTheReloadFails(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	g.Add(agentMsg("a1", "from a member that leaves", true), nil)
+	var failing atomic.Bool
+	g.Fail = func(method string, _ json.RawMessage) *fakeherdr.APIError {
+		if method == "gram.list" && failing.Load() {
+			return &fakeherdr.APIError{Code: "unavailable", Message: "relay down"}
+		}
+		return nil
+	}
+	d := gramDeskFor(t, g)
+	ctx := context.Background()
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &guestGramHub{d: d, links: map[string]*link{"g1": gramLinkOf(d)}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}}}
+	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t1", Name: "enyo"}, {Terminal: "t2", Name: "jarvis"}})
+	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t2", Name: "jarvis-2"}, {Terminal: "t1", Name: "enyo"}})
+	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
+		t.Fatalf("a first list or a rename dropped the rows: %v", ids)
+	}
+	failing.Store(true)
+	h.setFolderMembers("g1", []FolderGramMember{{Terminal: "t1", Name: "enyo"}})
+	if ids := snapIDs(d.GramState()); len(ids) != 0 {
+		t.Fatalf("rows read under the previous members still show: %v", ids)
+	}
+	_ = d.GramRefresh(ctx)
+	if s := d.GramState(); len(snapIDs(s)) != 0 || s.UnreadCount != 0 {
+		t.Fatalf("a failed reload brought back the previous members' rows: %v (unread %d)", snapIDs(s), s.UnreadCount)
+	}
+	failing.Store(false)
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ids := snapIDs(d.GramState()); !slices.Equal(ids, []string{"a1"}) {
+		t.Fatalf("the reload under the new members: %v", ids)
+	}
+}
+
+// A list asked before a folder share's members changed was authorized for
+// the old set: its answer is dropped even when it arrives afterwards.
+func TestFolderScopeChangeDropsAListAskedBefore(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	g.Add(agentMsg("a1", "from a member that leaves", true), nil)
+	var hold, failing atomic.Bool
+	asked, answer := make(chan struct{}, 1), make(chan struct{})
+	g.Fail = func(method string, raw json.RawMessage) *fakeherdr.APIError {
+		var p herdrapi.GramListParams
+		if method != "gram.list" || json.Unmarshal(raw, &p) != nil || p.UnreadOnly {
+			return nil
+		}
+		if hold.CompareAndSwap(true, false) {
+			asked <- struct{}{}
+			<-answer
+			return nil
+		}
+		if failing.Load() {
+			return &fakeherdr.APIError{Code: "unavailable", Message: "relay down"}
+		}
+		return nil
+	}
+	d := gramDeskFor(t, g)
+	ctx := context.Background()
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A changed list, so the held answer carries rows (an unchanged one would
+	// apply nothing either way).
+	g.Add(agentMsg("a2", "also from the old members", true), nil)
+	hold.Store(true)
+	loaded := make(chan struct{})
+	go func() {
+		defer close(loaded)
+		_ = d.GramRefresh(ctx)
+	}()
+	within(t, "the head list at the server", asked)
+	failing.Store(true)
+	d.gramRetireScope(gramLinkOf(d))
+	close(answer)
+	within(t, "the load to end", loaded)
+	if ids := snapIDs(d.GramState()); len(ids) != 0 {
+		t.Fatalf("an answer asked under the previous members was kept: %v", ids)
+	}
+}
+
 func TestGramSavedCopies(t *testing.T) {
 	g := fakeherdr.NewGram("store-1")
 	g.Add(agentMsg("a1", "keep me", false), nil)

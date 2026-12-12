@@ -3,8 +3,9 @@
 
 import type { GuestShareDetails } from "../mygo";
 
-/** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo). */
-export interface ListedAgent { pane_id: string; name?: string | null }
+/** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo): terminal_id is a
+ *  folder share member's identity, a pane id only where it shows. */
+export interface ListedAgent { pane_id: string; name?: string | null; terminal_id?: string }
 
 export interface GuestView {
  token: string;

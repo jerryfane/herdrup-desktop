@@ -11,6 +11,13 @@ export interface Access {
   ownerName: string;
   agentName: string;
   agentTarget: string;
+  /**
+   * FolderID, FolderName, and FolderDeleted describe a dynamic folder share
+   * (`herdr#870`). Empty FolderID means a legacy single-agent share.
+   */
+  folderID?: string;
+  folderName?: string;
+  folderDeleted?: boolean;
   endpoint: Endpoint;
   acceptedAt: string;
   /**
@@ -568,6 +575,8 @@ export interface Features {
    * after a reply (herdr guest_gate.rs serve_session, jerryfane/herdr#356).
    */
   multi_request: boolean;
+  /** Folder is a dynamic owner folder share (`herdr#870`). */
+  folder?: boolean;
 }
 
 /** Folder is what a folder row shows (herdrup AgentFolderSummary). */
@@ -597,6 +606,16 @@ export interface Folder {
 }
 
 /**
+ * FolderGramMember is one agent a folder share's guest can write to.
+ * Terminal, its terminal ID, is who it is; Name only labels it, so a rename
+ * keeps the destination and a reused name never takes it over.
+ */
+export interface FolderGramMember {
+  terminal: string;
+  name: string;
+}
+
+/**
  * FolderNaming asks the window for a folder name: a new folder holding
  * Member ("new"), or a new name for Folder ("rename"), as herdrup's
  * "New folder" and "Rename folder" alerts.
@@ -611,6 +630,21 @@ export interface FolderNaming {
    * rename, "" for a new folder.
    */
   name: string;
+}
+
+/**
+ * FolderShare asks the window to open the folder sharing invite dialog for an
+ * owner folder (`herdr#870`).
+ */
+export interface FolderShare {
+  folderID: string;
+  folderName: string;
+  /**
+   * Members are the agents a guest of the folder would see now (folderLiveMembers), for the
+   * dialog's count and summary (GuestShareSheet.swift); access itself follows membership on herdr.
+   */
+  members: string[];
+  machineLabel: string;
 }
 
 /**
@@ -867,6 +901,12 @@ export interface GuestConnection {
    */
   availability?: string;
   /**
+   * PausedPanes lists pane_ids inside a dynamic folder share that herdr
+   * currently marks guest_running=false (so the guest sidebar dims only
+   * those rows without pausing the whole folder).
+   */
+  pausedPanes?: string[];
+  /**
    * OwnerScope is a web owner link's admitted grant scope, "chat" or
    * "terminal" (herdr owner_gate.rs): only "terminal" types into the
    * terminal. The browser Desk sets it; a guest's share never has one.
@@ -891,6 +931,15 @@ export interface GuestGramGrant {
    */
   gram: boolean;
   ready: boolean;
+  /**
+   * Folder: a dynamic folder share (`herdr#870`), Agent its folder's name.
+   * Its guest writes to one of Members, the folder's agents as the last
+   * agent list gave them (folderGramMembers), none known before one
+   * (membersKnown). Their terminals are the Gram's authorization scope
+   * (setFolderMembers).
+   */
+  folder?: boolean;
+  members?: FolderGramMember[];
   /** Error is why the grant can't be read, "" while it can. */
   error?: string;
 }
@@ -921,6 +970,8 @@ export interface GuestInvitation {
   machineLabel: string;
   ownerName: string;
   agentName: string;
+  folderID?: string;
+  folderName?: string;
   guestName: string;
   expires: string;
   fingerprint: string;
@@ -2231,6 +2282,14 @@ export const Desk = {
     return call("Desk.CreateAgent", token, folder, kind, account, name);
   },
   /**
+   * CreateGuestFolderInvite creates a dynamic folder-share invitation for
+   * folderID on the currently connected owner machine (`herdr#870`). A lost
+   * response is not retried: the daemon may already have created the invite.
+   */
+  createGuestFolderInvite(folderID: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
+    return call("Desk.CreateGuestFolderInvite", folderID, name, ownerName, shareGram);
+  },
+  /**
    * CreateGuestInvite follows the same session lifetime as terminal/chat writes.
    * A lost response is not retried: the daemon may already have created an invite.
    */
@@ -3448,6 +3507,8 @@ export const events = {
    * window answers with Desk.NameFolder.
    */
   folderNamingRequested: event<FolderNaming>("folder-naming:requested"),
+  /** FolderShareRequested is sent when a folder context menu picks "Share folder…". */
+  folderShareRequested: event<FolderShare>("folder-share:requested"),
   guestInvitationOpened: event<boolean>("guest-invitation:opened"),
   guestGramChanged: event<GuestGramSnapshot>("guest-gram:changed"),
   terminalChanged: event<TerminalEvent>("terminal:changed"),

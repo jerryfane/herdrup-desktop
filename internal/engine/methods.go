@@ -23,6 +23,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			TranscriptAgy       bool `json:"transcript_agy"`
 			GramReply           bool `json:"gram_reply"`
 			AgentBackgroundWork bool `json:"agent_background_work"`
+			GuestFolderShare    bool `json:"guest_folder_share"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
@@ -31,6 +32,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.transcriptAgy = extra.Capabilities.TranscriptAgy
 	c.gramReply = extra.Capabilities.GramReply
 	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
+	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.mu.Unlock()
 	return pong, nil
 }
@@ -95,18 +97,16 @@ func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.Age
 	return list, bgWork, nil
 }
 
-// GuestAgentList is agent.list through herdr's guest gate, whose agents
-// also carry guest_running (GuestAgentView, guest_gate.rs:282-320), which
-// the schema leaves out. running[i] is agents[i]'s; absent (an older host)
-// is running, as herdrup reads it (Wire.swift:360-361).
-func (c *Client) GuestAgentList(ctx context.Context) (list herdrapi.ResponseResultAgentList, running []bool, err error) {
+// GuestAgentListWithFolder is GuestAgentList plus the additive `folder`
+// metadata returned for dynamic folder shares (`herdr#870`).
+func (c *Client) GuestAgentListWithFolder(ctx context.Context) (list herdrapi.ResponseResultAgentList, running []bool, folder *herdrapi.GuestFolderInfo, err error) {
 	v, raw, err := c.doRaw(ctx, "agent.list", herdrapi.AgentListParams{})
 	if err != nil {
-		return list, nil, err
+		return list, nil, nil, err
 	}
 	list, ok := v.(herdrapi.ResponseResultAgentList)
 	if !ok {
-		return list, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
+		return list, nil, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
 	}
 	var guest struct {
 		Agents []struct {
@@ -114,13 +114,22 @@ func (c *Client) GuestAgentList(ctx context.Context) (list herdrapi.ResponseResu
 		} `json:"agents"`
 	}
 	if err := json.Unmarshal(raw, &guest); err != nil {
-		return list, nil, err
+		return list, nil, nil, err
 	}
 	running = make([]bool, len(list.Agents))
 	for i := range running {
 		running[i] = i >= len(guest.Agents) || guest.Agents[i].GuestRunning == nil || *guest.Agents[i].GuestRunning
 	}
-	return list, running, nil
+	return list, running, herdrapi.DecodeAgentListFolder(raw), nil
+}
+
+// GuestAgentList is agent.list through herdr's guest gate, whose agents
+// also carry guest_running (GuestAgentView, guest_gate.rs:282-320), which
+// the schema leaves out. running[i] is agents[i]'s; absent (an older host)
+// is running, as herdrup reads it (Wire.swift:360-361).
+func (c *Client) GuestAgentList(ctx context.Context) (list herdrapi.ResponseResultAgentList, running []bool, err error) {
+	list, running, _, err = c.GuestAgentListWithFolder(ctx)
+	return list, running, err
 }
 
 // AgentRead returns the visible screen or retained output, as text or ANSI.
@@ -397,6 +406,20 @@ func (c *Client) GuestInviteCreate(ctx context.Context, p herdrapi.GuestInviteCr
 	return call[herdrapi.ResponseResultGuestInviteCreated](ctx, c, "guest.invite.create", p)
 }
 
+// GuestInviteCreateFolder is guest.invite.create targeting a dynamic owner
+// folder (`folder_id`, `herdr#870`).
+func (c *Client) GuestInviteCreateFolder(ctx context.Context, p herdrapi.GuestInviteCreateFolderParams) (herdrapi.ResponseResultGuestInviteCreatedWithFolder, error) {
+	_, raw, err := c.doRaw(ctx, "guest.invite.create", p)
+	if err != nil {
+		return herdrapi.ResponseResultGuestInviteCreatedWithFolder{}, err
+	}
+	var out herdrapi.ResponseResultGuestInviteCreatedWithFolder
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return herdrapi.ResponseResultGuestInviteCreatedWithFolder{}, err
+	}
+	return out, nil
+}
+
 // The owner_access methods (herdr #491, web owner access) are owner only and
 // answer for the machine they run on: the approving device opens one session
 // per machine. They take no machine param (herdr refuses one).
@@ -431,6 +454,20 @@ func (c *Client) GuestList(ctx context.Context, p herdrapi.GuestListParams) (her
 	return call[herdrapi.ResponseResultGuestList](ctx, c, "guest.list", p)
 }
 
+// GuestListWithFolders is guest.list with `include_folders: true` (`herdr#870`)
+// decoding both single-agent and dynamic folder grants/invites.
+func (c *Client) GuestListWithFolders(ctx context.Context, machine *string) (herdrapi.ResponseResultGuestListWithFolders, error) {
+	_, raw, err := c.doRaw(ctx, "guest.list", herdrapi.GuestListParamsWithFolders{Machine: machine, IncludeFolders: true})
+	if err != nil {
+		return herdrapi.ResponseResultGuestListWithFolders{}, err
+	}
+	var out herdrapi.ResponseResultGuestListWithFolders
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return herdrapi.ResponseResultGuestListWithFolders{}, err
+	}
+	return out, nil
+}
+
 // GuestRevoke is guest.revoke.
 func (c *Client) GuestRevoke(ctx context.Context, p herdrapi.GuestRevokeParams) (herdrapi.ResponseResultGuestRevoked, error) {
 	return call[herdrapi.ResponseResultGuestRevoked](ctx, c, "guest.revoke", p)
@@ -458,7 +495,10 @@ func (c *Client) GuestShareGram(ctx context.Context, p GuestShareGramParams) (he
 // only when rev is above its own; only a server whose ping reports
 // guest_relabel_rev honours it.
 func (c *Client) GuestRelabel(ctx context.Context, label string, rev *uint64) (herdrapi.ResponseResultGuestRelabeled, error) {
-	return call[herdrapi.ResponseResultGuestRelabeled](ctx, c, "guest.update", herdrapi.GuestUpdateParams{MachineLabel: &label, MachineLabelRev: rev})
+	return call[herdrapi.ResponseResultGuestRelabeled](ctx, c, "guest.update", herdrapi.GuestUpdateParamsWithFolders{
+		GuestUpdateParams: herdrapi.GuestUpdateParams{MachineLabel: &label, MachineLabelRev: rev},
+		IncludeFolders:    true,
+	})
 }
 
 // GuestRemoveDevice is guest.remove_device.

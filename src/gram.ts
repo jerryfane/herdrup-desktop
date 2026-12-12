@@ -34,6 +34,7 @@ import { parseGramMessage, renderGramMarkdown, type GramMarkdownBlock } from "./
 import { agentName, foldToggleLabel, gramTextFolds, rowPreview, savedPreview } from "./gramText";
 import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
+import type { FolderGramMember } from "./folderGram";
 import { searchField } from "./searchField";
 import {
   Desk,
@@ -65,6 +66,22 @@ let guestPicked: string | null = null;
 function guestRecipient(): GuestGramGrantInfo | null {
   return guest?.view.recipient ?? null;
 }
+/** The agent the guest chose inside a folder share (`herdr#870`), by terminal ID: herdr takes a
+ *  folder guest's Gram only for an agent it chose, and none is ever picked for the guest nor
+ *  found by name (folderGram.ts). */
+let guestMember: { grant: string; terminal: string } | null = null;
+/** recipient's chosen agent while its terminal is still one of its folder's, else null: its name
+ *  is the folder's latest, so a rename keeps the choice and a reused name never takes it. */
+function guestFolderMember(recipient: GuestGramGrantInfo | null): FolderGramMember | null {
+  if (!recipient?.folder || !guestMember || guestMember.grant !== recipient.id) return null;
+  const terminal = guestMember.terminal;
+  return (recipient.members ?? []).find((m) => m.terminal === terminal) ?? null;
+}
+/** The guest can write: a recipient, and for a folder share one of its agents chosen. */
+function guestCanWrite(): boolean {
+  const recipient = guestRecipient();
+  return recipient !== null && (!recipient.folder || guestFolderMember(recipient) !== null);
+}
 
 /** Switches Gram between the owner's and the guest's (#697). While Gram shows, the outgoing
  *  backend is hidden first and the incoming one shown, so a later showGram(false) hides the one
@@ -89,6 +106,7 @@ export function setGuestGram(on: boolean) {
   if (!on) {
     guest = null;
     guestPicked = null;
+    guestMember = null;
     if (shown) void Desk.gramSetVisible(true);
     void Desk.gramState().then(onSnapshot);
     return;
@@ -2196,7 +2214,7 @@ function buildComposer(): HTMLElement {
   stopClipboardPaste?.();
   stopClipboardPaste = composerClipboardPaste(input, () => {
     if (picking || posting || snap?.sending || !shown) return Promise.reject(new Error("Wait for the current attachment operation to finish."));
-    if (guest && !guestRecipient()) return Promise.reject(new Error("Choose who the message goes to"));
+    if (guest && !guestCanWrite()) return Promise.reject(new Error("Choose who the message goes to"));
     return fixRecipient().then(() => Desk.gramPasteClipboard());
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
   mentionHost = el("div", "gmentions");
@@ -2210,7 +2228,7 @@ function buildComposer(): HTMLElement {
   // GramView's composer (9845ecf GramView.swift 1415-1421): with nothing to send, the
   // saved prompts menu; a picked prompt becomes the draft and is sent.
   prompts = new SavedPromptsMenu(text => {
-    if (posting || picking || snap?.sending || dictation?.busy || (guest && !guestRecipient())) return;
+    if (posting || picking || snap?.sending || dictation?.busy || (guest && !guestCanWrite())) return;
     setDraft(text, text.length);
     void send();
   }, error => { banner.hidden = false; banner.textContent = errorText(error); });
@@ -2386,10 +2404,15 @@ function renderComposer() {
     const locked = (snap?.attachments.length ?? 0) > 0;
     const chip = el("button", "gto-chip");
     chip.type = "button";
-    chip.disabled = locked || !to;
-    chip.setAttribute("aria-label", to ? `To ${to.label}${locked ? "" : ", change"}` : "No shared agent takes Gram");
-    if (to) chip.append(gramAvatar(to.agent, 22), el("span", "", to.label));
-    if (!locked && to) chip.append(icon("chevron.up.chevron.down", 13, "medium", "faint"));
+    // A folder share's chip names the agent chosen in it; its agents stay choosable with files
+    // attached (one host).
+    const member = guestFolderMember(to);
+    const changeable = !!to && (!locked || to.folder === true);
+    const label = to?.folder ? `${member?.name ?? "Choose an agent"} · ${to.label}` : to?.label ?? "";
+    chip.disabled = !changeable;
+    chip.setAttribute("aria-label", to ? `To ${label}${changeable ? ", change" : ""}` : "No shared agent takes Gram");
+    if (to) chip.append(gramAvatar(member?.name ?? to.agent, 22), el("span", "", label));
+    if (changeable) chip.append(icon("chevron.up.chevron.down", 13, "medium", "faint"));
     chip.addEventListener("click", openAgentsSheet);
     hintEl.hidden = false;
     hintEl.replaceChildren(chip);
@@ -2424,7 +2447,7 @@ function renderComposer() {
   strip.replaceChildren(...chipNodes);
 
   const sending = snap?.sending ?? false;
-  const guestNoTarget = guest !== null && guestRecipient() === null;
+  const guestNoTarget = guest !== null && !guestCanWrite();
   const attach = actionIcon("attach", "Attach file", () => void pickFiles());
   attach.append(icon("paperclip", 18, "regular", "dim"));
   attach.disabled = sending || picking || guestNoTarget;
@@ -2584,7 +2607,7 @@ async function fixRecipient(grantId?: string): Promise<boolean> {
 async function pickFiles(paths?: string[]) {
   if (picking || posting || snap?.sending || !shown) return;
   const guestTarget = guest ? guestRecipient() : null;
-  if (guest && !guestTarget) return;
+  if (guest && !guestCanWrite()) return;
   picking = true;
   renderComposer();
   try {
@@ -2603,12 +2626,13 @@ async function send() {
   const a = address();
   const attachments = snap?.attachments ?? [];
   const guestTarget = guest ? guestRecipient() : null;
-  if (guest && !guestTarget) return;
+  if (guest && !guestCanWrite()) return;
+  const member = guestFolderMember(guestTarget);
   if (!model.canSend(a, attachments.length, (snap?.sending ?? false) || posting, picking)) return;
   // Capture route, composer identity, and revisions. An acknowledgement belongs to this
   // submission, never to text or a reply banner started while its upload or post was pending.
   const dest = composerDestination(a);
-  const to = guest ? null : model.explicitDestinationTo(dest);
+  const to = guest ? member?.terminal ?? null : model.explicitDestinationTo(dest);
   const replyID = !guest && snap?.gramReplySupported && replyTargetMessage ? replyTargetMessage.id : "";
   const replyBatchId = replyID !== "" ? activeReplyBatchId : "";
   const explicitAgent = replyID === "" ? null : dest.kind === "agent" ? dest.agent : null;
@@ -2676,6 +2700,29 @@ function openAgentsSheet() {
       for (const group of guest.view.groups) {
         const list = el("div", "gsheet-group");
         for (const r of group.rows) {
+          if (r.grant.folder) {
+            // A folder share: one row per agent in it, the guest naming the one it writes to.
+            const member = r.grant.id === to ? guestFolderMember(guestRecipient()) : null;
+            const members = r.grant.members ?? [];
+            for (const m of members) {
+              const row = sheetRow(null, m.name, `${r.grant.label} · ${r.grant.owner} · ${r.grant.machine}`, () => {
+                guestPicked = r.grant.id;
+                guestMember = { grant: r.grant.id, terminal: m.terminal };
+                if (guest) onGuestSnapshot(guest.raw);
+                d.close();
+              });
+              row.disabled = locked && r.grant.id !== to;
+              row.prepend(gramAvatar(m.name, 32));
+              if (member?.terminal === m.terminal) chosen(row);
+              list.append(row);
+            }
+            if (!members.length) {
+              const row = sheetRow(null, `No agents in ${r.grant.label}`, `${r.grant.owner} · ${r.grant.machine}`, () => {});
+              row.disabled = true;
+              list.append(row);
+            }
+            continue;
+          }
           const row = sheetRow(null, r.grant.label, `${r.grant.owner} · ${r.grant.machine}`, () => {
             guestPicked = r.grant.id;
             if (guest) onGuestSnapshot(guest.raw);

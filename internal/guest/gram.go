@@ -13,6 +13,7 @@ type GramMessage struct {
 	ID            string                 `json:"id"`
 	Direction     herdrapi.GramDirection `json:"direction"`
 	From          string                 `json:"from"`
+	To            *string                `json:"to,omitempty"`
 	Text          string                 `json:"text"`
 	CreatedUnixMs uint64                 `json:"created_unix_ms"`
 	File          *herdrapi.GramFileInfo `json:"file,omitempty"`

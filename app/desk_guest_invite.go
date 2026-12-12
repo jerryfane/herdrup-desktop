@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -135,6 +136,49 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 		}
 	}
 	created, err := v.client.GuestInviteCreate(ctx, params)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(created)
+	return string(raw), err
+}
+
+// CreateGuestFolderInvite creates a dynamic folder-share invitation for
+// folderID on the currently connected owner machine (`herdr#870`). A lost
+// response is not retried: the daemon may already have created the invite.
+func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, name, ownerName string, shareGram bool) (string, error) {
+	folderID = strings.TrimSpace(folderID)
+	if folderID == "" {
+		return "", errors.New("choose a folder to share")
+	}
+	d.mu.Lock()
+	l := d.link
+	if l == nil || l.guest != nil || l.client == nil {
+		d.mu.Unlock()
+		return "", errors.New("connect to a machine first to share a folder")
+	}
+	client := engine.NewApp(engine.Bridge(l.client))
+	linkCtx := l.lifetime()
+	d.mu.Unlock()
+
+	reqCtx, cancel := viewRequest(ctx, linkCtx)
+	defer cancel()
+
+	shown, err := d.publishLabel(reqCtx, l, publishCause{})
+	if err != nil {
+		return "", err
+	}
+	params := herdrapi.GuestInviteCreateFolderParams{
+		FolderID:     folderID,
+		MachineLabel: shown.label,
+		Name:         strings.TrimSpace(name),
+		OwnerName:    strings.TrimSpace(ownerName),
+		ShareGram:    shareGram,
+	}
+	if shown.rev > 0 {
+		params.MachineLabelRev = &shown.rev
+	}
+	created, err := client.GuestInviteCreateFolder(reqCtx, params)
 	if err != nil {
 		return "", err
 	}

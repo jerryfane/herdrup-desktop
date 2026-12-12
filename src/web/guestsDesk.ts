@@ -6,6 +6,7 @@
 import type { Desk as GoDesk } from "../mygo";
 import { errorText } from "../errors";
 import { HerdrAPIError } from "../webguest/errors";
+import { shareLabel } from "../webguest/invite";
 import { ErrUnsupported } from "./engine";
 import { currentOwnerLink, ownerCall, settingsCall, settingsLink, settingsScope } from "./ownerLink";
 import { agentView, PEER_NOT_SHARED } from "./view";
@@ -31,7 +32,7 @@ export const guestsDesk = {
   thisMachineOnly(machine);
   const result: { listing?: unknown; entries: unknown[] | null; error?: string; auditError?: string; missingFeature?: boolean } = { entries: null };
   try {
-   result.listing = await settingsCall(scope, "guest.list", {}, "guest_list");
+   result.listing = await settingsCall(scope, "guest.list", { include_folders: true }, "guest_list");
   } catch (error) {
    result.error = errorText(error);
    if (guestsMissing(error)) result.missingFeature = true;
@@ -51,7 +52,7 @@ export const guestsDesk = {
  async settingsGuestList(token: string, machine: string): Promise<string> {
   const scope = settingsScope(token);
   thisMachineOnly(machine);
-  const listing = await settingsCall(scope, "guest.list", {}, "guest_list");
+  const listing = await settingsCall(scope, "guest.list", { include_folders: true }, "guest_list");
   settingsLink(token);
   return JSON.stringify(listing);
  },
@@ -97,6 +98,20 @@ export const guestsDesk = {
   const created = await ownerCall("guest.invite.create", {
    target: view.paneID, machine_label: view.shareDetails.machineLabel, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
   }, "guest_invite_created", { signal: view.signal, link });
+  return JSON.stringify(created);
+ },
+
+ /** CreateGuestFolderInvite: an invite to every live agent in folderID on the link's machine
+  *  (herdr#870). A lost answer is not retried: herdr may already have made the invite. */
+ async createGuestFolderInvite(folderID: string, name: string, ownerName: string, shareGram: boolean): Promise<string> {
+  const trimmedFolderID = folderID.trim();
+  if (trimmedFolderID === "") throw new Error("no folder to share");
+  const link = currentOwnerLink();
+  if (link === null) throw new Error("not connected");
+  const label = shareLabel(link.machine.label) || link.machine.hostID;
+  const created = await ownerCall("guest.invite.create", {
+   folder_id: trimmedFolderID, machine_label: label, name: name.trim(), owner_name: ownerName.trim(), ...(shareGram ? { share_gram: true } : {}),
+  }, "guest_invite_created", { capability: "guest_folder_share", link });
   return JSON.stringify(created);
  },
 } satisfies Partial<DeskFns>;

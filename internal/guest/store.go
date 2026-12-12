@@ -21,8 +21,17 @@ func NewStore(path string) *Store { return &Store{path: path} }
 
 func (a Access) validate() error {
 	host, err := decode64(a.Endpoint.HostID)
-	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || a.AgentTarget == "" || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) || !validLabel(a.AgentName) {
+	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) {
 		return errors.New("The saved shared connection is damaged. It was not changed.")
+	}
+	if a.FolderID != "" {
+		if !validFolderName(a.FolderID) || (a.FolderName != "" && !validFolderName(a.FolderName)) || !validFolderName(a.DisplayTitle()) {
+			return errors.New("The saved shared connection is damaged. It was not changed.")
+		}
+	} else {
+		if a.AgentTarget == "" || !validLabel(a.AgentName) {
+			return errors.New("The saved shared connection is damaged. It was not changed.")
+		}
 	}
 	_, err = a.Endpoint.socketURL()
 	return err
@@ -32,7 +41,7 @@ func (a Access) validateWrite() error {
 	if err := a.validate(); err != nil {
 		return err
 	}
-	if !validTarget(a.AgentTarget) {
+	if a.FolderID == "" && !validTarget(a.AgentTarget) {
 		return errors.New("The saved shared connection is damaged. It was not changed.")
 	}
 	return nil
@@ -142,6 +151,54 @@ func (s *Store) Rebind(id, target, name string) error {
 	if !changed {
 		return nil
 	}
+	return s.save(list)
+}
+
+// UpdateFolder updates a dynamic folder share's live folder metadata (rename,
+// deleted state) as an agent list gives it.
+// Rejects invalid folder IDs, does nothing for a share no longer saved, and
+// skips writing when unchanged.
+func (s *Store) UpdateFolder(id string, info FolderInfo) error {
+	if !validFolderName(info.ID) {
+		return errors.New("not a folder id")
+	}
+	name := info.Name
+	if !validFolderName(name) {
+		name = ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := s.load()
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(list, func(item Access) bool { return item.ID() == id })
+	if index < 0 {
+		return nil
+	}
+	if list[index].FolderID != info.ID {
+		return errors.New("not this share's folder")
+	}
+	nextName := name
+	if nextName == "" {
+		nextName = list[index].DisplayTitle()
+	}
+	if nextName == "" {
+		nextName = info.ID
+	}
+	changed := list[index].FolderID != info.ID ||
+		list[index].FolderName != nextName ||
+		list[index].FolderDeleted != info.Deleted ||
+		list[index].AgentName != nextName ||
+		list[index].AgentTarget != ""
+	if !changed {
+		return nil
+	}
+	list[index].FolderID = info.ID
+	list[index].FolderName = nextName
+	list[index].FolderDeleted = info.Deleted
+	list[index].AgentName = nextName
+	list[index].AgentTarget = ""
 	return s.save(list)
 }
 

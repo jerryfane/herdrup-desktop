@@ -208,6 +208,9 @@ type Transport struct {
 	// onAgent hears the shared agent's target (and valid name, if any) each
 	// hello reply gives (herdr rebinds the grant when the agent pane moves).
 	onAgent func(target, name string)
+	// onFolder hears the live folder metadata each hello reply gives for a
+	// dynamic folder share (`herdr#870`).
+	onFolder func(info FolderInfo)
 }
 
 // idleSession is a session waiting for a call since since; taken closes
@@ -236,6 +239,16 @@ func NewTransport(access Access, identity Identity, clock Clock, statements Stat
 		order = NewHelloOrder(access.AgentTarget, access.AgentName)
 	}
 	return &Transport{access: access, identity: identity, clock: clock, statements: statements, order: order, ctx: ctx, cancel: cancel, onLabel: onLabel, onAgent: onAgent}
+}
+
+// SetFolderHandler installs the callback that hears live folder metadata from
+// each returning hello reply on a dynamic folder share (`herdr#870`). A hello
+// can be older than an agent list read on another session: the handler treats
+// it as a seed only (app guestFolderUpdated).
+func (t *Transport) SetFolderHandler(fn func(info FolderInfo)) {
+	t.mu.Lock()
+	t.onFolder = fn
+	t.mu.Unlock()
 }
 
 // AgentRev returns the grant's current agent revision.
@@ -613,6 +626,11 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	if l := connected.reply.MachineLabel; l != "" && validLabel(l) {
 		label = l
 	}
+	var folderInfo *FolderInfo
+	if f := connected.reply.Folder; f != nil && validFolderName(f.ID) {
+		cp := *f
+		folderInfo = &cp
+	}
 	agentRev := t.order.observe(agentTarget, agentName, hasAgent)
 	t.admitted(refusals, connected.reply.Features)
 	if label != "" && t.onLabel != nil {
@@ -620,6 +638,14 @@ func (t *Transport) connectOnce(ctx context.Context, earlier func() bool) (*sess
 	}
 	if hasAgent && t.onAgent != nil {
 		t.onAgent(agentTarget, agentName)
+	}
+	if folderInfo != nil {
+		t.mu.RLock()
+		onFolder := t.onFolder
+		t.mu.RUnlock()
+		if onFolder != nil {
+			onFolder(*folderInfo)
+		}
 	}
 	connected.agentRev = agentRev
 	connected.handshook = t.clock.Now()

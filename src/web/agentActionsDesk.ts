@@ -17,7 +17,8 @@
 // opening's own methods, which this Desk binds to the link the request was chosen on; they never
 // fall back to the open link. (The sheet calls are no Desk methods of the browser's.)
 
-import type { AgentAction, AvatarChoice, Desk as GoDesk, FolderNaming, TopicsSwitched } from "../mygo";
+import type { AgentAction, AvatarChoice, Desk as GoDesk, FolderNaming, FolderShare, TopicsSwitched } from "../mygo";
+import { shareLabel } from "../webguest/invite";
 import { harnessDisplayName, normalizeAgentName, SheetStaleError, SheetSupersededError, stopArchiveConfirm, transferPhaseIsConclusive } from "../agentActionsModel";
 import { setSheetOpenings, SheetSelection, type SheetDesk, type SheetOpening, type SheetOpenings, type SheetRequest } from "../sheetOpening";
 import { ompHarness } from "../topicsModel";
@@ -51,6 +52,7 @@ export interface MenuItem {
  label: string;
  edit?: Edit;
  naming?: FolderNaming;
+ shareFolder?: FolderShare;
  action?: AgentAction;
  sub?: MenuItem[];
  disabled?: boolean;
@@ -79,13 +81,26 @@ export function folderItems(g: Groups | null, name: string): MenuItem[] {
  return [star, { label: "Move to folder", sub }];
 }
 
-/** desk_groups.go folderMenu: Rename, Move up unless first, Move down unless last, Delete folder. */
-export function folderRowMenu(g: Groups | null, id: string): MenuItem[] {
+/** desk_groups.go folderLiveMembers: the agents a guest of a folder with members would see now
+ *  (herdr guest_gate folder_live_agents): the listed agents, not archived, whose name the folder
+ *  names, in list order. The folder document names members only by name, archived and gone agents
+ *  included. */
+export function folderLiveMembers(members: readonly string[], agents: readonly AgentInfo[]): string[] {
+ const live: string[] = [];
+ for (const a of agents) if (!isArchived(a) && a.name && members.includes(a.name)) live.push(a.name);
+ return live;
+}
+
+/** desk_groups.go folderMenu: Share folder… (when herdr supports guest_folder_share), Rename,
+ *  Move up unless first, Move down unless last, Delete folder. */
+export function folderRowMenu(g: Groups | null, id: string, share?: FolderShare | null): MenuItem[] {
  if (g === null) return [];
  const ordered = orderedFolders(g);
  const i = ordered.findIndex((f) => f.id === id);
  if (i < 0) return [];
- const out: MenuItem[] = [{ label: "Rename", naming: { kind: "rename", folder: id, member: "", name: ordered[i]!.name } }];
+ const out: MenuItem[] = [];
+ if (share) out.push({ label: "Share folder…", shareFolder: share });
+ out.push({ label: "Rename", naming: { kind: "rename", folder: id, member: "", name: ordered[i]!.name } });
  if (i > 0) out.push({ label: "Move up", edit: { kind: "moveFolder", folder: id, by: -1 } });
  if (i < ordered.length - 1) out.push({ label: "Move down", edit: { kind: "moveFolder", folder: id, by: 1 } });
  out.push({ label: "Delete folder", edit: { kind: "deleteFolder", folder: id } });
@@ -445,6 +460,7 @@ function chooseAgentAction(link: OwnerLink, a: AgentAction) {
 function choose(link: OwnerLink, e: MenuItem) {
  if (e.edit) link.groups?.apply(e.edit);
  else if (e.naming) { prompts.set(e.naming, link); emit("folderNamingRequested", e.naming); }
+ else if (e.shareFolder) emit("folderShareRequested", e.shareFolder);
  else if (e.action) chooseAgentAction(link, e.action);
 }
 
@@ -518,7 +534,15 @@ export const agentActionsDesk = {
  async folderMenu(id: string): Promise<boolean> {
   const link = currentOwnerLink();
   if (!link?.groups || link.scope() !== "terminal") return false;
-  return popup(link, folderRowMenu(link.groups.document(), id));
+  const pong = await link.client.ping(link.signal).catch(() => null);
+  if (currentOwnerLink() !== link || link.scope() !== "terminal" || !link.groups) return false;
+  const doc = link.groups.document();
+  let share: FolderShare | null = null;
+  if (doc !== null && supported(pong?.capabilities ?? null, "guest_folder_share")) {
+   const f = orderedFolders(doc).find((entry) => entry.id === id);
+   if (f) share = { folderID: id, folderName: f.name, members: folderLiveMembers(f.members ?? [], link.agents()), machineLabel: shareLabel(link.machine.label) || link.machine.hostID };
+  }
+  return popup(link, folderRowMenu(doc, id, share));
  },
 
  /** desk_groups.go NameFolder: creates the folder or renames it; a name with nothing left once

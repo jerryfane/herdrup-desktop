@@ -137,7 +137,11 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 			item.ExpiredFile = nil
 		}
 		if item.Direction != herdrapi.GramDirectionAgentToOwner {
-			item.To = &agent
+			if message.To != nil && *message.To != "" {
+				item.To = message.To
+			} else {
+				item.To = &agent
+			}
 		}
 		if !params.UnreadOnly || gramstore.IsUnread(item) {
 			answer.Messages = append(answer.Messages, item)

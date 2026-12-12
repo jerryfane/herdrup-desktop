@@ -2,7 +2,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { events } from "../src/web/events";
 import { fileForPath, registerFiles } from "../src/web/files";
-import { GRAM_POLL_BADGE_MS, gramDesk, guestGramDesk, panePromptAttachments } from "../src/web/gram";
+import { folderMembersListed, GRAM_POLL_BADGE_MS, gramDesk, guestGramDesk, panePromptAttachments } from "../src/web/gram";
 import { Composer } from "../src/web/gramCompose";
 import { toBase64 } from "../src/web/gramCompose";
 import { HerdrAPIError } from "../src/webguest/errors";
@@ -16,9 +16,9 @@ const access: GuestAccess = {
  endpoint: { relay: "wss://relay.invalid", hostID: "h", hostPublicKey: new Uint8Array(32) }, acceptedAt: "2026-11-03T00:00:00Z",
 } as GuestAccess;
 
-function fakeLink(handle: (method: string, params: Record<string, unknown>) => unknown): WebLink {
+function fakeLink(handle: (method: string, params: Record<string, unknown>) => unknown, grant: GuestAccess = access): WebLink {
  return {
-  access,
+  access: grant,
   features: () => ({ gram: true, push: false }),
   call: async <T>(method: string, params?: unknown) => handle(method, (params ?? {}) as Record<string, unknown>) as T,
   stream: () => { throw new Error("no streams"); },
@@ -188,4 +188,78 @@ test("a saved file's row carries the id its downloads report, and opens by it", 
  } finally {
   delete (globalThis as { localStorage?: unknown }).localStorage;
  }
+});
+
+const folderAccess = { ...access, folderID: "fld_1", folderName: "lenscale" } as GuestAccess;
+const folderReply = (...terminals: string[]) => ({ agents: terminals.map(t => ({ terminal_id: t, name: "enyo", pane_id: "p-" + t })), folder: { id: "fld_1", name: "lenscale", deleted: false } });
+
+// review-1258 B: a folder share's Gram is authorized for its set of member terminals. When the set
+// changes, the rows read under the old one go at once and stay gone though the reload fails, and a
+// list asked before the change never lands.
+test("a folder share's changed members retire its Gram rows, though the reload fails and an older list answers late", async () => {
+ const row = { id: "m1", direction: "agent_to_owner", from: "enyo", text: "old", created_unix_ms: 1, read: false };
+ let list: () => Promise<unknown> = async () => ({ messages: [row], has_more: false });
+ const link = fakeLink(method => {
+  if (method === "gram.list") return list();
+  if (method === "agent.list") return folderReply("term_a");
+  throw new Error("unexpected " + method);
+ }, folderAccess);
+ setLink(link);
+ folderMembersListed(link, folderReply("term_a"));
+ await gramDesk.gramSetVisible!(true);
+ await gramDesk.gramRefresh!();
+ expect((await gramDesk.gramState!()).messages.map(m => m.id)).toEqual(["m1"]);
+ const late = Promise.withResolvers<unknown>();
+ list = () => late.promise;
+ const asked = gramDesk.gramRefresh!().catch(() => {});
+ await Promise.resolve();
+ // A rename alone is the same scope: nothing goes.
+ folderMembersListed(link, { ...folderReply("term_a"), agents: [{ terminal_id: "term_a", name: "enyo-2", pane_id: "p" }] });
+ expect((await gramDesk.gramState!()).messages.map(m => m.id)).toEqual(["m1"]);
+ folderMembersListed(link, folderReply("term_b"));
+ expect((await gramDesk.gramState!()).messages).toEqual([]);
+ list = async () => { throw new Error("relay down"); };
+ late.resolve({ messages: [row], has_more: false });
+ await asked;
+ for (let i = 0; i < 20; i++) await Promise.resolve();
+ expect((await gramDesk.gramState!()).messages).toEqual([]);
+ await gramDesk.gramSetVisible!(false);
+});
+
+// review-1258 A: a pane send's files and prompt go to the member the send started with; when the
+// pane's agent changes midway the send fails and keeps the files, and the retry posts them again to
+// the new one, whose prompt names only its own Grams.
+test("a folder pane's attachments go to the terminal the send started with", async () => {
+ setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_a" }]);
+ const posts: string[] = [];
+ const link = fakeLink((method, params) => {
+  if (method === "gram.upload_chunk") return { type: "ok" };
+  if (method === "gram.list") return { messages: [], has_more: false };
+  if (method === "gram.post") {
+   posts.push(params.to as string);
+   // The first post lands; meanwhile the pane now shows another member under the same name.
+   if (posts.length === 1) setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_b" }]);
+   return { message: { id: "posted-" + posts.length } };
+  }
+  throw new Error("unexpected " + method);
+ }, folderAccess);
+ setLink(link);
+ const life = new AbortController();
+ setView({ token: "v1", paneID: "p1", signal: life.signal });
+ const files = registerFiles([new File(["a"], "a.txt", { type: "text/plain" }), new File(["b"], "b.txt", { type: "text/plain" })]);
+ await gramDesk.paneAttachFiles!("v1", files);
+ const prompts: string[] = [];
+ const submit = async (prompt: string) => { prompts.push(prompt); return "ok"; };
+ const first = await panePromptAttachments("v1", "look", submit)!.then(() => "sent", (e: Error) => e.message);
+ expect(first).toBe("Sent 1 of 2. Couldn't send. Try again.");
+ expect(posts).toEqual(["term_a"]);
+ expect(prompts).toEqual([]);
+ for (const f of files) expect(fileForPath(f)).toBeDefined();
+ expect(await panePromptAttachments("v1", "look", submit)).toBe("ok");
+ expect(posts).toEqual(["term_a", "term_b", "term_b"]);
+ expect(prompts.length).toBe(1);
+ expect(prompts[0]).toContain("posted-2");
+ expect(prompts[0]).toContain("posted-3");
+ expect(prompts[0]).not.toContain("posted-1");
+ life.abort();
 });

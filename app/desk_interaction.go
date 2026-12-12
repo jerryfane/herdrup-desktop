@@ -891,19 +891,31 @@ func (d *Desk) ChatPrompt(ctx context.Context, token, text string) (string, erro
 // agent as a Gram, then submit sends text with the files named in it
 // (paneAttachmentPrompt). The files leave once submit reports the message
 // reached (or may have reached) the agent; a rejection keeps them for a retry
-// without posting their Grams twice. v.sendMu is held.
+// without posting their Grams twice. The recipient is fixed when the send
+// starts: if v's pane shows another agent before a Gram or the text goes, the
+// send fails and keeps the draft and files. v.sendMu is held.
 func (d *Desk) sendAttachedWith(ctx context.Context, v *interaction, composer *gramstore.Composer, text string, submit func(prompt string) (string, error)) (string, error) {
 	chips := composer.Snapshot().Chips
-	if _, err := d.paneRecipient(v); err != nil {
+	recipient, err := d.paneRecipient(v)
+	if err != nil {
 		return "", err
+	}
+	stillRecipient := func() error {
+		now, err := d.paneRecipient(v)
+		if err != nil {
+			return err
+		}
+		if now != recipient {
+			return errPaneRecipientChanged
+		}
+		return nil
 	}
 	paths := make([]string, len(chips))
 	for i, chip := range chips {
 		paths[i] = chip.Path
 	}
 	post := func(ctx context.Context, _ string, a *gramstore.Attachment) (string, error) {
-		recipient, err := d.paneRecipient(v)
-		if err != nil {
+		if err := stillRecipient(); err != nil {
 			return "", err
 		}
 		if v.at.link.guest != nil {
@@ -922,13 +934,20 @@ func (d *Desk) sendAttachedWith(ctx context.Context, v *interaction, composer *g
 		return result.Message.ID, nil
 	}
 	var receipt string
-	err := composer.SendPrompt(ctx, paths, post, func(files []gramstore.Attachment) (bool, error) {
+	err = composer.SendPrompt(ctx, recipient, paths, post, func(files []gramstore.Attachment) (bool, error) {
+		if err := stillRecipient(); err != nil {
+			return false, err
+		}
 		var submitErr error
 		receipt, submitErr = submit(paneAttachmentPrompt(text, files))
 		return submitErr == nil, submitErr
 	})
 	return receipt, err
 }
+
+// errPaneRecipientChanged: the agent a send with files started for is no
+// longer the one its pane shows; its files went to no one else.
+var errPaneRecipientChanged = errors.New("The agent in this pane changed while sending. Your message and files are kept; send again.")
 
 type ChatAnswerReply struct {
 	Status  herdrapi.AgentAnswerStatus `json:"status,omitempty"`

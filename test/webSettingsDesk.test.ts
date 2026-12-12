@@ -355,7 +355,7 @@ test("a device removal's check lists the shares alone: no activity log, and a li
  failing = true;
  await expect(guestsDesk.settingsGuestList("tok", "")).rejects.toThrow("guest_store_unavailable");
  await expect(guestsDesk.settingsGuestList("tok", "box2")).rejects.toThrow("other machines");
- expect(host.calls.filter((c) => c.method.startsWith("guest.")).map((c) => [c.method, c.params])).toEqual([["guest.list", {}], ["guest.list", {}]]);
+ expect(host.calls.filter((c) => c.method.startsWith("guest.")).map((c) => [c.method, c.params])).toEqual([["guest.list", { include_folders: true }], ["guest.list", { include_folders: true }]]);
 });
 
 test("a device removal's check forwards guest.list's reply as herdr sent it, as Go's does: the confirmation's one decoder takes it or refuses it", async () => {

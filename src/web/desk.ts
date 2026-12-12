@@ -12,9 +12,9 @@ import type {
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
 import { existingIdentity, IndexedDBIdentityStore, loadIdentity, type IdentityStore } from "../webguest/identity";
-import { resolveInvite, shareLabel, type SealedInviteFetch } from "../webguest/invite";
+import { resolveInvite, shareLabel, validFolderName, validTarget, type SealedInviteFetch } from "../webguest/invite";
 import type { StaticKey } from "../webguest/noise";
-import { acceptInvite, type Access, type Features as TransportFeatures, guestLink, GuestTransport, HelloOrder, openShare, type WebSocketFactory } from "../webguest/transport";
+import { acceptInvite, type Access, type Features as TransportFeatures, type FolderInfo, guestLink, GuestTransport, HelloOrder, openShare, type WebSocketFactory } from "../webguest/transport";
 import { fromB64url } from "../webguest/b64url";
 import { ownerLink } from "../webguest/owner";
 import type { StatementSource } from "../webguest/accountStatement";
@@ -35,7 +35,7 @@ import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./sha
 import { grantKey } from "../grantKey";
 import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
-import { panePromptAttachments } from "./gram";
+import { folderMembersListed, panePromptAttachments } from "./gram";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
 import { agentView, PEER_NOT_SHARED, setSharedAgents, setView, type GuestView } from "./view";
@@ -73,7 +73,10 @@ const UNSUBMITTED_CODE = "agent_prompt_unsubmitted";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** The transport's features as ConnState carries them (Go guest.Features' JSON names). */
-export const pageFeatures = (f: TransportFeatures): Features => ({ gram: f.gram, push: f.push, multi_request: f.multiRequest });
+export const pageFeatures = (f: TransportFeatures): Features => ({
+ gram: f.gram, push: f.push, multi_request: f.multiRequest,
+ ...(f.folder ? { folder: true } : {}),
+});
 
 // ---- Pure mappings, each Go's ----
 
@@ -88,11 +91,20 @@ export function rateLimitedMessage(waitMs: number): string {
  return `The relay is receiving too many connections from this network. Trying again in ${Math.ceil(waitMs / 1000)} s.`;
 }
 
-/** engine.GuestAgentList's running flags (methods.go:58-80): guest_running, true when absent. */
-export interface GuestList { agents: AgentInfo[]; running: boolean[] }
+/** engine.GuestAgentList's running flags (methods.go:58-80): guest_running, true when absent,
+ *  and optional dynamic folder metadata (`herdr#870`). */
+export interface GuestList { agents: AgentInfo[]; running: boolean[]; folder?: FolderInfo | null }
 export function guestList(result: unknown): GuestList {
- const agents = typeof result === "object" && result !== null && "agents" in result && Array.isArray(result.agents) ? result.agents as (AgentInfo & { guest_running?: boolean | null })[] : [];
- return { agents, running: agents.map((a) => a.guest_running == null || a.guest_running) };
+ const obj = typeof result === "object" && result !== null ? result as Record<string, unknown> : null;
+ const agents = obj && Array.isArray(obj.agents) ? obj.agents as (AgentInfo & { guest_running?: boolean | null })[] : [];
+ let folder: FolderInfo | null = null;
+ if (obj && typeof obj.folder === "object" && obj.folder !== null && !Array.isArray(obj.folder)) {
+  const raw = obj.folder as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  const name = typeof raw.name === "string" ? raw.name : "";
+  if (id !== "") folder = { id, name, deleted: raw.deleted === true };
+ }
+ return { agents, running: agents.map((a) => a.guest_running == null || a.guest_running), folder };
 }
 
 /** runGuest's listing: the shared agent, by terminal id or pane id, and whether it runs
@@ -247,6 +259,9 @@ export function goTime(date: Date): string {
 export function pageAccess(a: Access): PageAccess {
  return {
   guestID: a.guestID, guestName: a.guestName, machineLabel: a.machineLabel, ownerName: a.ownerName, agentName: a.agentName, agentTarget: a.agentTarget,
+  ...(a.folderID ? { folderID: a.folderID } : {}),
+  ...(a.folderName ? { folderName: a.folderName } : {}),
+  ...(a.folderDeleted ? { folderDeleted: true } : {}),
   endpoint: { relay: a.endpoint.relay, hostID: a.endpoint.hostID, hostPublicKey: btoa(String.fromCharCode(...a.endpoint.hostPublicKey)) },
   acceptedAt: goTime(a.acceptedAt), accountBound: a.accountBound === true,
   // Go's `account,omitempty`: present only for a share bound to an account.
@@ -345,6 +360,9 @@ interface Active {
  /** link.guestPoll: one pending kick. */
  kick: () => void;
  agents: AgentInfo[];
+ /** A folder share's: an agent list gave its folder metadata; from then on only lists change it
+  *  (desk.go link.folderListed). */
+ folderListed?: boolean;
  /** This link's connection as it last published it (runGuest), the one snapshot of it: made with
   *  the link ("connecting", its machine), before anyone hears of the link, so Desk.state() and
   *  ownerLinkUsable never describe different machines. */
@@ -468,7 +486,17 @@ export function createGuestDesk(env: DeskEnv) {
    persistGrantOp(coord, () => env.grants.rebind(grant.endpoint.hostID, grant.guestID, agentTarget, agentName));
    if (changed) notifyGrantsChanged();
   };
-  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
+  // A hello's folder metadata can be older than an agent list another session read (the active
+  // link's, which saves it): this link never lists, so its first hello only seeds the name it
+  // shows, and nothing it hears is saved.
+  let folderSeeded = false;
+  const folderChanged = (folder: FolderInfo) => {
+   if (closed || folderSeeded || folder.id !== current.folderID) return;
+   folderSeeded = true;
+   const nextName = folder.name !== "" && validFolderName(folder.name) ? folder.name : (current.folderName ?? "");
+   current = { ...current, folderID: folder.id, ...(nextName ? { folderName: nextName } : {}), folderDeleted: folder.deleted };
+  };
+  const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound, folderChanged), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
   return {
    link: transportLink(() => pageAccess(current), transport),
    close: () => { closed = true; transport.close(); },
@@ -540,10 +568,14 @@ export function createGuestDesk(env: DeskEnv) {
  const state = (): ConnState => active?.conn ?? idle();
  /** A link's connection, as runGuest publishes it (the guest part: its access, features, this
   *  browser's fingerprint, the availability, an owner link's admitted scope). */
- const connection = (l: Pick<Active, "access" | "owner" | "transport">, print: string, phase: string, message: string, availability: string): ConnState => ({
+ const connection = (l: Pick<Active, "access" | "owner" | "transport">, print: string, phase: string, message: string, availability: string, pausedPanes: string[] = []): ConnState => ({
   phase, message, machine: l.access.machineLabel, herdr: "", live: false,
-  guest: { access: pageAccess(l.access), features: pageFeatures(l.transport.features), fingerprint: print, ...(availability !== "" ? { availability } : {}),
-   ...(l.owner ? { ownerScope: l.transport.scope } : {}) },
+  guest: {
+   access: pageAccess(l.access), features: pageFeatures(l.transport.features), fingerprint: print,
+   ...(availability !== "" ? { availability } : {}),
+   ...(pausedPanes.length > 0 ? { pausedPanes } : {}),
+   ...(l.owner ? { ownerScope: l.transport.scope } : {}),
+  },
  });
  /** l's connection is s from now (not once l has ended), told to the page while l is the open link. */
  const setState = (l: Active, s: ConnState) => {
@@ -767,14 +799,21 @@ export function createGuestDesk(env: DeskEnv) {
   // made, and told, only when the connection changed: its phase, message, availability, admitted
   // scope, features, the shared agent's name (a guest's access, renamed on the host), or the
   // machine's (renamed by its owner, connectGuest's labeled).
-  const publish = (phase: string, msg: string, availability: string) => {
+  const samePaused = (a?: readonly string[], b?: readonly string[]) =>
+   (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((v, i) => v === b?.[i]);
+  const publish = (phase: string, msg: string, availability: string, pausedPanes: string[] = []) => {
    const now = l.conn, guest = now.guest, features = l.transport.features;
    const same = now.phase === phase && now.message === msg && (guest?.availability ?? "") === availability
     && (guest?.ownerScope ?? "") === (l.owner ? l.transport.scope : "") && guest?.access.agentName === l.access.agentName
     && guest.access.agentTarget === l.access.agentTarget
+    && (guest.access.folderID ?? "") === (l.access.folderID ?? "")
+    && (guest.access.folderName ?? "") === (l.access.folderName ?? "")
+    && Boolean(guest.access.folderDeleted) === Boolean(l.access.folderDeleted)
     && guest.access.machineLabel === l.access.machineLabel
-    && guest.features.gram === features.gram && guest.features.push === features.push && guest.features.multi_request === features.multiRequest;
-   if (!same) setState(l, connection(l, print, phase, msg, availability));
+    && guest.features.gram === features.gram && guest.features.push === features.push && guest.features.multi_request === features.multiRequest
+    && Boolean(guest.features.folder) === Boolean(features.folder)
+    && samePaused(guest.pausedPanes, pausedPanes);
+   if (!same) setState(l, connection(l, print, phase, msg, availability, pausedPanes));
   };
   // The snapshot made with the link ("connecting") is the first one told.
   setState(l, l.conn);
@@ -786,10 +825,14 @@ export function createGuestDesk(env: DeskEnv) {
    let wait = GUEST_STATUS_POLL_MS;
    let failure: unknown = null;
    let ownerList: GuestList | null = null;
+   let folderList: GuestList | null = null;
    let guestConfirmed: ConfirmedGuestList<AgentInfo, GuestList> | null = null;
+   const isFolderShare = !l.owner && (Boolean(l.access.folderID) || l.transport.features.folder === true);
    try {
     if (l.owner) {
      ownerList = await listAgents(l.client, signal);
+    } else if (isFolderShare) {
+     folderList = await listAgents(l.client, signal);
     } else {
      guestConfirmed = await confirmGuestList({
       fetch: (onRev, freshSession) => listAgents(l.client, signal, onRev, freshSession),
@@ -824,6 +867,42 @@ export function createGuestDesk(env: DeskEnv) {
     publishBoard(l);
     // desk_groups.go: a list reads the folder document again, at most once a minute.
     void l.groups?.refresh();
+   } else if (folderList !== null) {
+    if (folderList.folder && folderList.folder.id === l.access.folderID) {
+     const nextName = folderList.folder.name !== "" && validFolderName(folderList.folder.name) ? folderList.folder.name : (l.access.folderName ?? "");
+     const folderChanged = l.access.folderID !== folderList.folder.id || (l.access.folderName ?? "") !== nextName || Boolean(l.access.folderDeleted) !== folderList.folder.deleted;
+     // The first list also saves what a hello only seeded (unsaved) on the link.
+     const firstList = !l.folderListed;
+     l.folderListed = true;
+     if (folderChanged) l.access = { ...l.access, folderID: folderList.folder.id, ...(nextName ? { folderName: nextName } : {}), folderDeleted: folderList.folder.deleted };
+     if (folderChanged || firstList) {
+      const coord = grantCoord(l.access);
+      const updatedFolder = folderList.folder;
+      persistGrantOp(coord, () => env.grants.updateFolder(l.access.endpoint.hostID, l.access.guestID, updatedFolder));
+      notifyGrantsChanged();
+     }
+     if (folderChanged) notifyLinkUpdated();
+    }
+    // desk_guest.go folderShareAgents: a deleted folder, or a reply without the shared folder's
+    // metadata, shows no rows at all (never stale or single-agent ones); otherwise the listed members.
+    const folder = folderList.folder?.id === l.access.folderID ? folderList.folder : null;
+    const deleted = folder ? folder.deleted : Boolean(l.access.folderDeleted);
+    const agents = folder && !deleted ? folderList.agents : [];
+    const pausedPanes: string[] = [];
+    for (let i = 0; i < agents.length; i++) {
+     const paneID = agents[i]?.pane_id ?? "";
+     if (paneID !== "" && !folderList.running[i]) pausedPanes.push(paneID);
+    }
+    const availability = deleted ? "deleted" : "";
+    listed = true;
+    publish("connected", "", availability, pausedPanes);
+    if (signal.aborted || active !== l) return;
+    l.agents = agents;
+    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null, terminal_id: a.terminal_id ?? "" })), 0);
+    // Its Gram's authorization: a changed set of member terminals retires what it read before.
+    folderMembersListed(l.link, folderList);
+    l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
+    publishBoard(l);
    } else if (guestConfirmed?.status === "ok") {
     const agents = guestConfirmed.matched ? [guestConfirmed.matched] : [];
     const availability = guestConfirmed.matched && guestConfirmed.list.running[guestConfirmed.matchedIndex] ? "" : "paused";
@@ -859,7 +938,13 @@ export function createGuestDesk(env: DeskEnv) {
   async inspectGuestInvitation(text: string): Promise<GuestInvitation> {
    const invite = await resolveInvite(text, { now: now(), fetchSealed: env.fetchSealed });
    await guestIdentity();
-   return { machineLabel: invite.machineLabel, ownerName: invite.ownerName, agentName: invite.agentName, guestName: invite.guestName, expires: goTime(invite.expires), fingerprint: await identityFingerprint(), account: invite.accounts };
+   return {
+    // desk_guest.go InspectGuestInvitation: a folder invite names no agent; its title is the folder.
+    machineLabel: invite.machineLabel, ownerName: invite.ownerName, agentName: invite.displayTitle,
+    ...(invite.folderID ? { folderID: invite.folderID } : {}),
+    ...(invite.folderName ? { folderName: invite.folderName } : {}),
+    guestName: invite.guestName, expires: goTime(invite.expires), fingerprint: await identityFingerprint(), account: invite.accounts,
+   };
   },
 
   /** Every grant this browser holds, the one opened last first (the page resumes it), each naming
@@ -984,7 +1069,21 @@ export function createGuestDesk(env: DeskEnv) {
      notifyGrantsChanged();
     }
    };
-   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
+   // desk_guest.go guestFolderUpdated: the agent list (runGuest) is the folder metadata's
+   // authority and saves it. A hello's can come from another session begun before the list was
+   // read, so it only seeds the link until the first list (folderListed) and is never saved.
+   const folderChanged = (folder: FolderInfo) => {
+    if (l.life.signal.aborted || l.folderListed || folder.id !== l.access.folderID) return;
+    const nextName = folder.name !== "" && validFolderName(folder.name) ? folder.name : (l.access.folderName ?? "");
+    const changed = (l.access.folderName ?? "") !== nextName || Boolean(l.access.folderDeleted) !== folder.deleted;
+    if (!changed) return;
+    l.access = { ...l.access, folderID: folder.id, ...(nextName ? { folderName: nextName } : {}), folderDeleted: folder.deleted };
+    if (l.conn.phase === "connected" && l.conn.guest && active === l) {
+     setState(l, { ...l.conn, guest: { ...l.conn.guest, access: pageAccess(l.access) } });
+    }
+    notifyLinkUpdated();
+   };
+   const transport = new GuestTransport(guestLink(grant, env.statements && boundShareStatements(env.statements), labeled, rebound, folderChanged), identity, { now, webSocket: env.webSocket, helloOrder: coord.order });
    let l!: Active;
    const link = transportLink(() => pageAccess(l.access), transport);
    l = { id: "guest:" + id, access: grant, transport, link, client: new GuestClient(link), life: new AbortController(), kick: () => {}, agents: [], conn: connection({ access: grant, transport }, print, "connecting", "", ""), listedAt: "" };
@@ -1436,10 +1535,10 @@ export function createGuestDesk(env: DeskEnv) {
    } catch (error) {
     if (!(error instanceof HerdrAPIError && refusedHere(error.code))) throw error;
     if (v.active.keyTaken?.has(v.paneID)) return {};
-    if (v.active.owner) {
+    if (v.active.owner || Boolean(v.active.access.folderID) || v.active.transport.features.folder === true) {
      let list: GuestList;
      try { list = await listAgents(v.active.client, within(v)); } catch { return {}; }
-     // The mounted pane: an owner link's access names no agent (agentTarget is "").
+     // The mounted pane: an owner link or folder share names no single agent (agentTarget is "").
      const { agents, availability } = sharedListing(list, v.paneID);
      return agents[0] && availability === "" && liveGroup(agents[0]).key === "needsYou" ? { ownerAnswers: true } : {};
     }

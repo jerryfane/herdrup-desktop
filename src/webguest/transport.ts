@@ -22,7 +22,7 @@
 // shared machine that is offline, or a dropped network, is retried 15 s later instead of at once.
 
 import { accountRefusal, closed, expired, freshStatementMayAdmit, GuestError, HerdrAPIError, hostOffline, notSent, other, rateLimited, relayRefused, revoked, timedOut } from "./errors";
-import { socketURL, validLabel, validTarget, type Endpoint, type Invite } from "./invite";
+import { socketURL, validFolderName, validLabel, validTarget, type Endpoint, type Invite } from "./invite";
 import { Initiator, MAX_NOISE_MESSAGE, MAX_NOISE_PLAINTEXT, NoiseSession, type StaticKey } from "./noise";
 import { accountChanged, HELLO_MIN_LEFT_MS, REFRESH_AHEAD_MS, REFRESH_MIN_LEFT_MS, shareSignInChanged, type AccountStatement, type StatementSource } from "./accountStatement";
 
@@ -51,8 +51,12 @@ export const REUSE_IDLE_LIMIT_MS = 50_000;
  *  within this. A call in flight is never cut. */
 export const REUSE_AGE_LIMIT_MS = 120_000;
 
-/** multiRequest: the host answers further requests on a session after a reply (features.multi_request). */
-export interface Features { gram: boolean; push: boolean; multiRequest: boolean }
+/** multiRequest: the host answers further requests on a session after a reply (features.multi_request).
+ *  folder: the grant is a dynamic owner folder share (`herdr#870`). */
+export interface Features { gram: boolean; push: boolean; multiRequest: boolean; folder?: boolean }
+
+/** Folder metadata returned by `herdr#870` on dynamic folder share hello and agent.list replies. */
+export interface FolderInfo { id: string; name: string; deleted: boolean }
 
 /** A grant this browser holds (session.go:34-45). No bearer secret: the invite's stays in memory. */
 export interface Access {
@@ -62,6 +66,10 @@ export interface Access {
  ownerName: string;
  agentName: string;
  agentTarget: string;
+ /** Dynamic folder share metadata (`herdr#870`); absent on single-agent shares. */
+ folderID?: string;
+ folderName?: string;
+ folderDeleted?: boolean;
  endpoint: Endpoint;
  acceptedAt: Date;
  /** Which observation of the machine's name machineLabel is (its owner may rename it, herdr
@@ -297,6 +305,7 @@ export interface HelloReply {
  machineLabel: string;
  ownerName: string;
  agent: { name: string; target: string } | null;
+ folder: FolderInfo | null;
  features: Features;
 }
 
@@ -333,15 +342,25 @@ function parseHelloReply(plaintext: Uint8Array): HelloReply {
  };
  if (typeof object.ok !== "boolean") throw invalid();
  const agent = record(object.agent);
+ const folder = record(object.folder);
  const features = record(object.features) ?? {};
  const reply: HelloReply = {
   ok: object.ok, error: text("error"), mode: text("mode"), deadlineUnix: whole(record(object.account) ?? {}, "deadline_unix"), scope: text("scope"), guestID: text("guest_id"), name: text("name"), machineLabel: text("machine_label"), ownerName: text("owner_name"),
-  agent: null, features: { gram: flag(features, "gram"), push: flag(features, "push"), multiRequest: flag(features, "multi_request") },
+  agent: null, folder: null,
+  features: {
+   gram: flag(features, "gram"), push: flag(features, "push"), multiRequest: flag(features, "multi_request"),
+   ...(flag(features, "folder") ? { folder: true } : {}),
+  },
  };
  if (agent !== null) {
   const name = agent.name ?? "", target = agent.target ?? "";
   if (typeof name !== "string" || typeof target !== "string") throw invalid();
   reply.agent = { name, target };
+ }
+ if (folder !== null) {
+  const id = folder.id ?? "", name = folder.name ?? "";
+  if (typeof id !== "string" || typeof name !== "string") throw invalid();
+  reply.folder = { id, name, deleted: flag(folder, "deleted") };
  }
  return reply;
 }
@@ -356,6 +375,7 @@ function refusal(code: string): GuestError {
   case "invite_used": return other("This invitation was already used. Ask the owner for a new one.");
   case "invite_expired": return expired();
   case "invite_invalid": return other("The owner did not accept this invitation. Ask for a new link.");
+  case "folder_deleted": return other("This shared folder was deleted by the owner.");
   default: return other("The shared machine refused this guest connection.");
  }
 }
@@ -523,7 +543,29 @@ export async function acceptInvite(invite: Invite, identity: StaticKey, device: 
   }
   connected.close();
   const reply = connected.reply;
-  if (reply.guestID === "" || reply.agent === null || !validTarget(reply.agent.target)) {
+  const isFolder = reply.folder !== null && validFolderName(reply.folder.id);
+  if (reply.guestID === "") {
+   throw other("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
+  }
+  const boundFields = admitted !== undefined && reply.deadlineUnix > 0 ? { accountBound: true, account: admitted.account } : {};
+  // session.go Accept: a folder invite is admitted only as that folder and an agent invite only as an
+  // agent; a reply of the other kind (or another folder) is never saved as access.
+  if (isFolder !== invite.isFolder || (isFolder && reply.folder!.id !== invite.folderID)) {
+   throw other("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
+  }
+  if (isFolder) {
+   const folder = reply.folder!;
+   // The title as Go keeps it: agentName carries it too, so every reader of a share's name has one.
+   const folderName = validFolderName(folder.name) ? folder.name : invite.displayTitle;
+   return {
+    guestID: reply.guestID, guestName: reply.name || invite.guestName, machineLabel: reply.machineLabel || invite.machineLabel,
+    ownerName: reply.ownerName || invite.ownerName, agentName: folderName, agentTarget: "",
+    folderID: folder.id, folderName, ...(folder.deleted ? { folderDeleted: true } : {}),
+    endpoint: invite.endpoint, acceptedAt: new Date(now),
+    ...boundFields,
+   };
+  }
+  if (reply.agent === null || !validTarget(reply.agent.target)) {
    throw other("The owner accepted the invitation but returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
   }
   return {
@@ -531,7 +573,7 @@ export async function acceptInvite(invite: Invite, identity: StaticKey, device: 
    ownerName: reply.ownerName || invite.ownerName, agentName: validLabel(reply.agent.name) ? reply.agent.name : invite.agentName, agentTarget: reply.agent.target,
    endpoint: invite.endpoint, acceptedAt: new Date(now),
    // Bound when herdr says so: an account-bound session has a statement deadline.
-   ...(admitted !== undefined && reply.deadlineUnix > 0 ? { accountBound: true, account: admitted.account } : {}),
+   ...boundFields,
   };
  } finally {
   dispose();
@@ -571,6 +613,20 @@ export async function openShare(share: Pick<Access, "endpoint" | "guestID" | "ma
   link.admit(reply);
   // herdr bound this browser to the share only with a statement deadline in its reply.
   if (reply.deadlineUnix === 0) throw other("The shared machine didn't take this browser into your account's shared access.");
+  const isFolder = reply.features.folder === true || (reply.folder !== null && reply.folder.id !== "");
+  if (isFolder) {
+   if (reply.folder === null || !validFolderName(reply.folder.id)) {
+    throw other("The shared machine returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
+   }
+   const folderName = validFolderName(reply.folder.name) ? reply.folder.name : share.agentName || reply.folder.id;
+   return {
+    guestID: reply.guestID, guestName: reply.name, machineLabel: reply.machineLabel || share.machineLabel, ownerName: reply.ownerName || share.ownerName,
+    agentName: folderName, agentTarget: "",
+    folderID: reply.folder.id, folderName, ...(reply.folder.deleted ? { folderDeleted: true } : {}),
+    endpoint: share.endpoint, acceptedAt: new Date(options.now ?? Date.now()), accountBound: true,
+    ...(account !== undefined ? { account } : {}),
+   };
+  }
   if (reply.agent === null || !validTarget(reply.agent.target)) {
    throw other("The shared machine returned incomplete access. Ask the owner to inspect the guest grant before trying again.");
   }
@@ -781,13 +837,16 @@ export interface LinkHello { payload: Uint8Array; refused?: () => void; live?: (
  *  reply gives (its owner may have renamed it, herdr #519): a valid label, never an absent one
  *  (an older herdr's). rebound hears the shared agent's valid target (and valid name, or "" when
  *  absent/invalid) every hello reply gives (herdr rebinds the grant when the agent pane moves). */
-export function guestLink(access: Access, statements?: StatementSource, labeled?: (label: string) => void, rebound?: (target: string, name: string) => void): TransportLink {
+export function guestLink(access: Access, statements?: StatementSource, labeled?: (label: string) => void, rebound?: (target: string, name: string) => void, folderChanged?: (folder: FolderInfo) => void): TransportLink {
  const hostID = access.endpoint.hostID;
  const admit = (reply: HelloReply) => {
   if (reply.guestID !== access.guestID) throw revoked();
  };
  const observe = (reply: HelloReply, order: HelloOrder) => {
   if (reply.machineLabel !== "" && validLabel(reply.machineLabel)) labeled?.(reply.machineLabel);
+  if (reply.folder !== null && validFolderName(reply.folder.id)) {
+   folderChanged?.({ id: reply.folder.id, name: validFolderName(reply.folder.name) ? reply.folder.name : "", deleted: reply.folder.deleted });
+  }
   if (reply.agent !== null && validTarget(reply.agent.target)) {
    const name = validLabel(reply.agent.name) ? reply.agent.name : "";
    order.observeAgent(reply.agent.target, name);

@@ -162,6 +162,13 @@ func (b *Inbox) index(id string) int {
 	return -1
 }
 
+// Retire drops everything held, as a list from another store does: a page
+// built on what was held is refused (the generation moves on), and no
+// digest says the next head list may keep it.
+func (b *Inbox) Retire() {
+	*b = Inbox{generation: b.generation + 1, readStamp: b.readStamp}
+}
+
 // Apply folds in an answer to a head request and reports whether the list
 // changed. A changed answer REPLACES the list, deep pages included; an
 // unchanged one keeps everything, digest included. asked is ReadStamp as it
@@ -169,7 +176,7 @@ func (b *Inbox) index(id string) int {
 // takes ownership of a.Messages.
 func (b *Inbox) Apply(a Answer, asked int) bool {
 	if b.storeID != "" && a.StoreID != "" && b.storeID != a.StoreID {
-		*b = Inbox{generation: b.generation + 1, readStamp: b.readStamp}
+		b.Retire()
 	}
 	if a.StoreID != "" {
 		b.storeID = a.StoreID

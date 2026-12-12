@@ -123,6 +123,9 @@ type Composer struct {
 	// history for untouched files, while a new ReplyBatchID or non-reply send
 	// synchronously purges stale history under c.mu before dispatching.
 	notifiedByPath map[string]map[BatchRoute]bool
+	// promptTo is the recipient SendPrompt's kept posts went to: a send
+	// to another posts them again, so its text never names files it lacks.
+	promptTo string
 }
 
 // NewComposer returns a composer whose files upload with upload.
@@ -293,8 +296,17 @@ func (c *Composer) SendBatch(ctx context.Context, text string, paths []string, r
 
 // SendPrompt retains posted file identities until finish reports that the prompt
 // reached (or may have reached) the agent. A definite rejection preserves the
-// batch for retry without posting its Grams twice.
-func (c *Composer) SendPrompt(ctx context.Context, paths []string, post PostFunc, finish func([]Attachment) (bool, error)) error {
+// batch for retry without posting its Grams twice, while it is retried to the
+// same recipient to: files posted to another are posted again.
+func (c *Composer) SendPrompt(ctx context.Context, to string, paths []string, post PostFunc, finish func([]Attachment) (bool, error)) error {
+	c.mu.Lock()
+	if c.promptTo != to && !c.sending {
+		for i := range c.files {
+			c.files[i].MessageID = ""
+		}
+		c.promptTo = to
+	}
+	c.mu.Unlock()
 	return c.send(ctx, "", paths, BatchRoute{}, func(ctx context.Context, text string, a *Attachment, _ BatchRoute, _ bool) (string, error) {
 		return post(ctx, text, a)
 	}, finish)

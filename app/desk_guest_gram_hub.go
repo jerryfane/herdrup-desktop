@@ -37,6 +37,14 @@ type GuestGramGrant struct {
 	// grant's first request was answered (Ready).
 	Gram  bool `json:"gram"`
 	Ready bool `json:"ready"`
+	// Folder: a dynamic folder share (`herdr#870`), Agent its folder's name.
+	// Its guest writes to one of Members, the folder's agents as the last
+	// agent list gave them (folderGramMembers), none known before one
+	// (membersKnown). Their terminals are the Gram's authorization scope
+	// (setFolderMembers).
+	Folder       bool               `json:"folder,omitempty"`
+	Members      []FolderGramMember `json:"members,omitempty"`
+	membersKnown bool
 	// Error is why the grant can't be read, "" while it can.
 	Error string `json:"error,omitempty"`
 }
@@ -176,7 +184,7 @@ func (h *guestGramHub) sync() {
 		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), access: &access, guestCtx: ctx, cancelGram: cancel}
 		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
 		h.links[id] = l
-		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget}
+		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget, Folder: access.IsFolder()}
 		started = append(started, l)
 	}
 	for id, l := range h.links {
@@ -262,9 +270,12 @@ func (h *guestGramHub) withdrawn(l *link, id string) {
 func (h *guestGramHub) discoverGram(ctx context.Context, l *link, id string) bool {
 	d := h.d
 	for ctx.Err() == nil {
-		_, _, err := l.guestClient.GuestAgentList(ctx)
+		list, _, folder, err := l.guestClient.GuestAgentListWithFolder(ctx)
 		if ctx.Err() != nil {
 			return false
+		}
+		if err == nil && l.access.IsFolder() {
+			h.setFolderMembers(id, folderGramMembers(l.access.FolderID, list.Agents, folder))
 		}
 		wait := guestGramRediscover
 		if err != nil {
@@ -328,6 +339,31 @@ func (h *guestGramHub) setGrant(id string, change func(*GuestGramGrant)) {
 	if ok {
 		h.publish()
 	}
+}
+
+// setFolderMembers keeps the members a folder share's latest agent list gave
+// grant id. Its Gram is authorized for that set of terminals: when the set
+// changes (a rename alone does not change it), the rows read under the old
+// set go at once and the Gram is read again (gramRetireScope), whether or
+// not that read then succeeds.
+func (h *guestGramHub) setFolderMembers(id string, members []FolderGramMember) {
+	h.mu.Lock()
+	grant, ok := h.grants[id]
+	l := h.links[id]
+	retire := false
+	if ok {
+		retire = grant.membersKnown && !sameFolderScope(grant.Members, members)
+		grant.Members, grant.membersKnown = members, true
+		h.grants[id] = grant
+	}
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+	if retire && l != nil {
+		h.d.gramRetireScope(l)
+	}
+	h.publish()
 }
 
 // rebindGrant updates a saved grant's terminal target (and agent name when

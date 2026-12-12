@@ -16,6 +16,8 @@
 //  6. A reply goes to its message's grant; the merge reports the newest visible incoming grant
 //     (`newestIncomingGrant`) and leaves automatic recipient fallback policy to guestGramView.
 
+import type { FolderGramMember } from "./folderGram";
+
 /** What the merge reads of a message: its id on its own host, time, read state and direction. */
 export interface GuestGramMessage { id: string; createdUnixMs: number; unread: boolean; fromAgent: boolean }
 
@@ -118,7 +120,8 @@ export function replyTarget(merge: GuestGramMerge, itemID: string): string | nul
 // ---- The inbox list (design 3B), desktop and web only ----
 
 /** A shared agent as the list shows it. */
-export interface GuestGramGrantInfo { id: string; agent: string; owner: string; machine: string; terminal: string; label: string }
+/** folder: a folder share (`herdr#870`), agent its name and members the agents its guest can write to, by terminal. */
+export interface GuestGramGrantInfo { id: string; agent: string; owner: string; machine: string; terminal: string; label: string; folder?: boolean; members?: FolderGramMember[] }
 
 /** What the guest's Gram calls each share's agent, unique across all of them (HerdrKit
  *  GuestAccess.recipientLabels, #702 @fd1d1a5e). A name held once stays bare. Within a group

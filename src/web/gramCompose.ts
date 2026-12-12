@@ -401,6 +401,8 @@ export class Composer {
  #failedPath = "";
  #draftPosted = 0;
  #notifiedByPath = new Map<string, Map<string, string>>();
+ /** The recipient the last prompt's files were posted to (Composer.promptTo in composer.go). */
+ #promptTo = "";
  readonly up: Uploader;
  constructor(upload: UploadFunc, discard: (uploadID: string) => void, private readonly changed: (path: string) => void) {
   this.up = new Uploader(upload, discard, changed);
@@ -449,8 +451,14 @@ export class Composer {
  sendBatch(text: string, paths: string[], route: BatchRoute, post: BatchPostFunc, signal?: AbortSignal): Promise<void> {
   return this.#send(text, paths, route, post, null, signal);
  }
- /** Composer.SendPrompt: posts the files, then finish (the agent prompt) decides whether they leave. */
- sendPrompt(paths: string[], post: PostFunc, finish: (files: Attachment[]) => Promise<boolean>, signal?: AbortSignal): Promise<void> {
+ /** Composer.SendPrompt: posts the files to `to`, then finish (the agent prompt) decides whether
+  *  they leave. Files posted to another recipient before post again: each prompt references only
+  *  Grams its own recipient holds. */
+ sendPrompt(to: string, paths: string[], post: PostFunc, finish: (files: Attachment[]) => Promise<boolean>, signal?: AbortSignal): Promise<void> {
+  if (this.#promptTo !== to && !this.#sending) {
+   for (const a of this.#files) a.messageID = undefined;
+   this.#promptTo = to;
+  }
   return this.#send("", paths, EMPTY_ROUTE, (body, a, _route, _notified, sig) => post(body, a, sig), finish, signal);
  }
 

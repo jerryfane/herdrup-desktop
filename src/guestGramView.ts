@@ -49,7 +49,7 @@ function lane(state: GuestGramState, label: string): GuestGramLane<Row> & { info
  const messages = state.gram.messages.map(m => ({ id: rawID(m.id), createdUnixMs: m.createdUnixMs, unread: m.unread, fromAgent: m.fromAgent, row: m.fromAgent ? { ...m, name, machine, source: g.id } : { ...m, source: g.id } }));
  // Its first answer or failure is in: herdr's list came back, or Gram reported unavailable.
  const loaded = g.ready && state.gram.phase !== "loading";
- return { grant: g.id, info: { id: g.id, agent: g.agent, owner: g.owner, machine: g.machine, terminal: g.terminal, label }, messages, hasMore: state.gram.hasMore, loaded };
+ return { grant: g.id, info: { id: g.id, agent: g.agent, owner: g.owner, machine: g.machine, terminal: g.terminal, label, ...(g.folder ? { folder: true, members: g.members ?? [] } : {}) }, messages, hasMore: state.gram.hasMore, loaded };
 }
 
 /** The view of `s` for the selected grant (null: All agents), an explicit recipient pick, and

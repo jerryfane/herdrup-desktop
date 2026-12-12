@@ -18,6 +18,7 @@ export interface GuestGramMessage {
  id: string;
  direction: string;
  from: string;
+ to?: string | null;
  text: string;
  created_unix_ms: number;
  file?: GuestWireFile | null;
@@ -216,7 +217,8 @@ export function projectGuestPage(page: GuestGramPage, agent: string, unreadOnly:
   };
   if (m.file !== undefined && m.file !== null) item.file = normalizeGuestFile(m.file, "file");
   else if (m.expired_file !== undefined && m.expired_file !== null) item.expiredFile = normalizeGuestFile(m.expired_file, "expired_file");
-  if (item.direction !== AGENT_TO_OWNER) item.to = agent;
+  if (typeof m.to === "string" && m.to !== "") item.to = m.to;
+  else if (item.direction !== AGENT_TO_OWNER) item.to = agent;
   if (!unreadOnly || isUnread(item)) messages.push(item);
  }
  return { messages, hasMore: checked.has_more };
@@ -298,14 +300,20 @@ export class Inbox {
   *  fingerprints is held. */
  conditionalDigest(): string { return this.hasLoaded ? this.#digest : ""; }
 
+ /** Inbox.Retire: drops everything held, the list and every count of it, and starts a new
+  *  generation, so an older page asked before never lands. For a list no longer authorized as it
+  *  was (another store, a folder share's other members). */
+ retire(): void {
+  this.messages = []; this.hasLoaded = false; this.hasMore = false;
+  this.#readOutsideWindow.clear(); this.#serverUnread = null;
+  this.#digest = ""; this.#storeID = ""; this.#headDigest = "";
+  this.generation++;
+ }
+
  /** Inbox.Apply: an accepted head answer replaces the list; reports a change. An unchanged answer
   *  keeps everything held, older pages included; another store (store_id) starts over. */
  apply(a: GramAnswer): boolean {
-  if (this.#storeID !== "" && a.storeID && this.#storeID !== a.storeID) {
-   this.messages = []; this.hasLoaded = false; this.hasMore = false;
-   this.#serverUnread = null; this.#digest = ""; this.#headDigest = "";
-   this.generation++;
-  }
+  if (this.#storeID !== "" && a.storeID && this.#storeID !== a.storeID) this.retire();
   if (a.storeID) this.#storeID = a.storeID;
   // The digest is not adopted from an unchanged answer: a late one must not re-arm a digest a
   // local edit cleared.
