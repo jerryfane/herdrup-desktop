@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Marked, type TokenizerThis } from "marked";
+import { Marked, Tokenizer, type MarkedExtension, type TokenizerThis } from "marked";
 import { chatMathExtension, mathAt, scanMath, type MathSegment } from "../src/chatMath";
 
 const maths = (text: string) => scanMath(text).filter((s): s is Extract<MathSegment, { kind: "math" }> => s.kind === "math");
@@ -30,7 +30,8 @@ describe("delimiters", () => {
   for (const text of ["$5 and $10", "costs $3.50", "it costs $3.50 or $4", "echo $HOME", "set $PATH and $HOME", "export PATH=$HOME/bin:$PATH",
    "$20,000 and $30,000", "a $ b $ c", "$ x$", "$x $", "\\$x\\$", "pay \\$5 not \\$6", "$$", "$$ $$", "\\(\\)", "$x$5",
    "cp $dir/$file $out", "mv $src:$dst", "echo $foo$bar", "for f in $files; do echo $f; done", "echo ${HOME}/${dir}", "$x${y}",
-   "{\"$ref\": \"#/a\", \"$id\": \"b\"}", "{\"$schema\": 1, \"$defs\": {}}", "use $user_name and $_private", "$f'$s", "$2n$th", "shift $1$rest", "costs $5 or x$file", "$0.99x$file", "$id\": and x$user_name"]) {
+   "{\"$ref\": \"#/a\", \"$id\": \"b\"}", "{\"$schema\": 1, \"$defs\": {}}", "use $user_name and $_private", "$f'$s", "$2n$th", "shift $1$rest", "costs $5 or x$file", "$0.99x$file", "$id\": and x$user_name",
+   "echo $my_var_1$x", "echo $ab_cd$ef", "$foo_1$bar", "$x+1$s", "set $_a$b"]) {
    expect({ text, math: maths(text) }).toEqual({ text, math: [] });
   }
  });
@@ -38,6 +39,11 @@ describe("delimiters", () => {
  test("math directly followed by a lowercase suffix still closes", () => {
   expect(maths("the $n$th term, the $x$-axis, the $\\alpha$s, the $f(x)$s, the $v_{i}$th, the $x^{2}$s, the $(2n)$th, the $[a,b]$s").map(m => m.tex))
    .toEqual(["n", "x", "\\alpha", "f(x)", "v_{i}", "x^{2}", "(2n)", "[a,b]"]);
+ });
+
+ test("a subscripted or superscripted variable followed by a plural `s` closes", () => {
+  expect(maths("the $x_i$s, the $x_1$s, the $x^2$s, the $a_n$th, the $P_1$s and the $\\sum_k$s").map(m => m.tex))
+   .toEqual(["x_i", "x_1", "x^2", "a_n", "P_1", "\\sum_k"]);
  });
 
  test("a backslash takes the next character inside math", () => {
@@ -104,8 +110,10 @@ describe("in Markdown", () => {
  // inline one once per text run with the rest of the paragraph. Here every string search, slice and
  // regex run inside the extension's start functions counts the characters it may read; a search
  // that went to the end each time reads a reply four times as long about sixteen times as much, a
- // linear one about four times.
- const charsRead = (md: string, expected: string) => {
+ // linear one about four times. With `tokenizer`, what is counted is the emphasis and
+ // strikethrough overrides' own work (marked's rules they hand over to are not counted): marked
+ // tries both at every `*`, `_` and `~` with the rest of the paragraph.
+ const charsRead = (md: string, expected: string, counted: "start" | "tokenizer" = "start") => {
   let reads = 0, counting = false;
   const s = String.prototype, r = RegExp.prototype;
   const { indexOf, slice, startsWith } = s, exec = r.exec;
@@ -117,11 +125,20 @@ describe("in Markdown", () => {
    if (counting) reads += this.source.startsWith("^") ? (found?.[0].length ?? 1) : (found ? found.index + found[0].length : text.length) - (this.global || this.sticky ? from : 0);
    return found;
   };
-  const extensions = chatMathExtension.extensions!.map(e => "start" in e && e.start ? { ...e, start(this: TokenizerThis, src: string) { counting = true; try { return e.start!.call(this, src); } finally { counting = false; } } } : e);
+  const count = <A extends unknown[], R>(f: (this: TokenizerThis, ...args: A) => R, on: boolean) => function (this: TokenizerThis, ...args: A): R {
+   const was = counting;
+   counting = on;
+   try { return f.apply(this, args); } finally { counting = was; }
+  };
+  const ext = chatMathExtension, base = Tokenizer.prototype, { emStrong, del } = base;
+  const extension: MarkedExtension = counted === "start"
+   ? { ...ext, extensions: ext.extensions!.map(e => "start" in e && e.start ? { ...e, start: count(e.start, true) } : e) }
+   : { ...ext, tokenizer: { emStrong: count(ext.tokenizer!.emStrong!, true), del: count(ext.tokenizer!.del!, true) } };
+  if (counted === "tokenizer") Object.assign(base, { emStrong: count(emStrong, false), del: count(del, false) });
   try {
-   const out = new Marked({ ...chatMathExtension, extensions }).parse(md, { async: false }) as string;
+   const out = new Marked(extension).parse(md, { async: false }) as string;
    expect(out).toContain(expected);
-  } finally { Object.assign(s, { indexOf, slice, startsWith }); r.exec = exec; }
+  } finally { Object.assign(s, { indexOf, slice, startsWith }); r.exec = exec; Object.assign(base, { emStrong, del }); }
   return reads;
  };
 
@@ -138,6 +155,14 @@ describe("in Markdown", () => {
   const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so $x^2$ ends it.\n";
   const inline = "<span class=\"chat-math\" data-tex=\"x^2\">";
   const short = charsRead(paragraph(100), inline), long = charsRead(paragraph(400), inline);
+  expect(long).toBeLessThan(short * 4 * 1.25);
+ });
+
+ test("a long paragraph's emphasis and strikethrough reads each line a bounded number of times", () => {
+  const line = (k: number) => `call some_function_${k} with snake_case_arg and *emphasis* or ~~struck~~ text, $x_${k % 10}$ too\n`;
+  const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so *$a*b$ ends* it.\n";
+  const em = "<em><span class=\"chat-math\" data-tex=\"a*b\">";
+  const short = charsRead(paragraph(100), em, "tokenizer"), long = charsRead(paragraph(400), em, "tokenizer");
   expect(long).toBeLessThan(short * 4 * 1.25);
  });
 

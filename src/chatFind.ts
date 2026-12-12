@@ -6,7 +6,7 @@
 const UNSEARCHED = ".chat-running-steps, .katex-mathml";
 
 /** A text node of the row and where its text sits in the row's searched text. */
-export type FindTextNode = { node: Text; start: number; end: number };
+type FindTextNode = { node: Text; start: number; end: number };
 
 /** The row's searched text, in document order, and the text nodes holding it. */
 export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
