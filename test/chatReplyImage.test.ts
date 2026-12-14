@@ -190,6 +190,12 @@ describe("hydrateReplyImages", () => {
    body.append(slot);
   }
   (holder ?? doc.body).append(body);
+  // fakeDom's querySelectorAll matches tag names and attribute selectors only; widening it for
+  // every test made other pages' tile lookups reach fonts and canvas the fake lacks.
+  const tagged = body.querySelectorAll.bind(body);
+  body.querySelectorAll = (selector: string) => selector === ".chat-reply-image-slot"
+   ? body.all().filter(n => n !== body && n.matches(selector))
+   : tagged(selector);
   return body;
  }
 

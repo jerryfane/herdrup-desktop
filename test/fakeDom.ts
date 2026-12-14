@@ -194,11 +194,10 @@ export class FakeElement extends Listened {
     : this.getAttribute(attr) ?? undefined;
   return value === undefined ? held !== undefined : held === value;
  }
- /** Matches tag names ("button", "details"), classes (".chat-reply-image-slot") and
-  *  attribute-qualified selectors (".chat-ci-outcome[data-started]", "[data-started]") via
-  *  matches(). */
+ /** Matches tag names ("button", "details") and attribute-qualified selectors
+  *  (".chat-ci-outcome[data-started]", "[data-started]") via matches(). */
  querySelectorAll(selector: string) {
-  return this.all().filter(n => n !== this && (n.tagName === selector || n.matches(selector)));
+  return this.all().filter(n => n !== this && (n.tagName === selector || (selector.includes("[") && n.matches(selector))));
  }
  /** The nearest of it and what holds it with a tag, open when the selector asks ("form",
   *  "dialog[open]"); null for any other selector. */
