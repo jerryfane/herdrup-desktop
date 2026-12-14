@@ -214,3 +214,12 @@
 }
 .holds-still .settings-status-dot, .holds-still .settings-machine-card, .holds-still .settings-row, .holds-still .settings-app-preview, .holds-still .settings-terminal-preview, .holds-still .settings-guest-chevron { transition:none; }
 .holds-still .settings-guest-open:hover .settings-guest-chevron { transform:none; }
+/* The voice key row (settingsVoiceKey.ts): the shortcut's recorder and Clear, after its lines.
+   Where the lines would get narrower than 12em (the 320 px window) the controls wrap under them,
+   still trailing, and a long shortcut wraps inside its button instead of pushing Clear out. */
+.settings-row.settings-voice-key { flex-wrap:wrap; row-gap:0; }
+.settings-voice-key > .settings-row-lines { flex:1 1 12em; }
+.settings-voice-key-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:var(--space-stack-small); max-width:100%; margin-left:auto; padding:var(--space-stack-medium) 0 var(--space-stack-medium) var(--space-stack-medium); }
+.settings-voice-key-record { min-width:calc(var(--size-control) * 2); max-width:100%; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.settings-voice-key-error { margin:0; }
+.settings-voice-key-error[hidden] { display:none; }

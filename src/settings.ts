@@ -12,6 +12,7 @@ import { GuestSettings } from "./settingsGuests";
 import guestsIcon from "../third_party/phosphor/web/users.svg?url";
 import herdrupAccountIcon from "../third_party/phosphor/web/user-circle.svg?url";
 import { NotificationsSettings } from "./settingsNotifications";
+import { VoiceKeySetting } from "./settingsVoiceKey";
 import { SavedSwitch } from "./settingsSwitch";
 import { subscribeUsagePing } from "./web/usagePing";
 import { ServerUpdateSettings, type UpdateSuggestion } from "./settingsUpdates";
@@ -177,6 +178,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";
+  // The global voice key (app/voice_key.go): the desktop's; the browser has no dictation.
+  const voiceKey = webGuest ? null : new VoiceKeySetting(glyph("keyboard", 18));
+  void voiceKey?.refresh();
   // The browser's setting is shared by its tabs: one changed in another tab shows here at once,
   // as it is what this tab's next ping goes by (the desktop's never changes that way).
   subscribeUsagePing(() => { void usageCount.refresh(); });
@@ -405,7 +409,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, typingRow, chatPreferenceRow, ...(voiceKey ? [voiceKey.root] : []), ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [

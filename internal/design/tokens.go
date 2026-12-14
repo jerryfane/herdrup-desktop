@@ -295,13 +295,12 @@ func (t *Tokens) FontFaces() ([]FontFace, error) {
 		if family == "" {
 			return nil, fmt.Errorf("tokens.json font.%s: needs a family", name)
 		}
-		if family == systemFamily {
-			// The platform UI font: nothing to bundle, every weight drawn.
+		if !bundled(f) {
 			continue
 		}
 		fm, ok := f["faces"].(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("tokens.json font.%s: needs faces", name)
+			return nil, fmt.Errorf("tokens.json font.%s.faces: want an object", name)
 		}
 		for _, w := range sortedKeys(fm) {
 			face, _ := fm[w].(map[string]any)
@@ -328,7 +327,7 @@ func (t *Tokens) FontFiles() ([]string, error) {
 	fonts, _ := t.group("font")
 	for _, name := range sortedKeys(fonts) {
 		f := fonts[name].(map[string]any)
-		if f["family"] == systemFamily {
+		if !bundled(f) {
 			continue
 		}
 		lic, _ := f["license"].(string)
@@ -356,6 +355,14 @@ func (t *Tokens) FontFiles() ([]string, error) {
 // systemFamily marks the platform UI font (San Francisco on Apple
 // platforms), which is never bundled.
 const systemFamily = "system"
+
+// bundled reports whether a font's faces ship with the app. The platform font
+// never does, nor does one herdrup draws from elsewhere and lists without faces
+// (font.math, from SwiftMath; KaTeX's font here): only its stack is emitted, and
+// a text role cannot use it because it has no face of the role's weight.
+func bundled(f map[string]any) bool {
+	return f["family"] != systemFamily && f["faces"] != nil
+}
 
 // textRole emits one text or type role as --<group>-<name>-{font,size,
 // weight,transform,tracking,numeric}. Every field may be a reference.

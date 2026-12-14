@@ -1,11 +1,11 @@
 {
   "repo": "jerryfane/herdrup",
-  "commit": "9d67a7a40c165ae85b6ad756c48b99dab68d3f43",
+  "commit": "cb06e595a9b9bd26fb2d761d423103e8fb0287b6",
   "files": [
     {
       "source": "design/tokens.json",
       "dest": "third_party/herdrup/design/tokens.json",
-      "sha256": "803b4bdbc3734aab6a2319cca18377985eac5130d0a8e3a5b76d13dfdc65706a"
+      "sha256": "5038d4e462a7f9c9b256ae3bed26b3a89d550a836dab895eb41eab635122ee75"
     },
     {
       "source": "App/Fonts/Geist-Regular.ttf",

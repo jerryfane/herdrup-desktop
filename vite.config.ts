@@ -9,8 +9,9 @@ export default defineConfig({
     // The page's font-src 'self' refuses a data: font, so fonts stay files however small (some
     // of KaTeX's are under the 4 KB inline limit).
     assetsInlineLimit: file => /\.(?:woff2?|ttf|otf)$/.test(file) ? false : undefined,
-    // Preserve `/*! @license ... */` third-party notices (e.g. 0kzh/glisse MIT) in shipped bundles.
-    rolldownOptions: { output: { comments: { legal: true } } },
+    // Two pages: the main window's, and the voice key's island (app/voice_key.go). Preserve
+    // `/*! @license ... */` third-party notices (e.g. 0kzh/glisse MIT) in shipped bundles.
+    rolldownOptions: { input: { main: "index.html", island: "voice-island.html" }, output: { comments: { legal: true } } },
   },
   server: {
     // The app loads this address during `mygo dev` (devUrl in mygo.json).

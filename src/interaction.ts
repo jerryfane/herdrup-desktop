@@ -367,6 +367,15 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
 function revealPromptOn(page: Detail, prompt: OpenedPrompt, pressed: number) {
  if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt, pressed);
 }
+/** A voice command's "tell": the open page of target gets text in its composer, as typing would,
+ *  and sends it when `send` ("press enter"). False when target's agent page is not the one open. */
+export function fillComposer(target: AgentTarget, text: string, send: boolean): boolean {
+ const page = current;
+ if (!page || page.disposed || page.plainTerminal || JSON.stringify(page.target) !== JSON.stringify(target)) return false;
+ page.input.value = text; page.input.dispatchEvent(new Event("input")); page.input.focus();
+ if (send) void page.sendPrompt();
+ return true;
+}
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
  if (label === null) { closeInteraction(); document.getElementById("select")!.hidden = false; return; }
@@ -805,7 +814,7 @@ class Detail {
   // the page's pause, the topic's (closed) and dictation's together (fieldDisabled, #533).
   this.input.disabled = this.fieldDisabled();
   this.relayout();
- }, () => { this.setCtrl(false); this.editor?.collapse(); });
+ }, () => { this.setCtrl(false); this.editor?.collapse(); }, () => { void this.sendPrompt(); });
  /** The field takes no typing while the page is paused, dictation writes it, or it writes to a
   *  closed topic. */
  private fieldDisabled(): boolean { return !!this.guestPaused || (this.dictation?.busy ?? false) || !!this.sendsToTopic()?.closed(); }

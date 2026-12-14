@@ -1964,6 +1964,50 @@ export interface TopicsUpdate {
 }
 
 /**
+ * VoiceIslandAction is a button of the island: "done", "cancel" or
+ * "choose" (Index into the picker's choices).
+ */
+export interface VoiceIslandAction {
+  action: string;
+  index: number;
+}
+
+/** VoiceIslandChoice is one row of the island's "Which agent?" picker. */
+export interface VoiceIslandChoice {
+  name: string;
+  machine?: string;
+}
+
+/**
+ * VoiceIslandView is what the island shows. The main window's page decides
+ * it; the island page only draws it and reports its buttons.
+ */
+export interface VoiceIslandView {
+  /** Phase is "listening", "transcribing", "picker" or "notice". */
+  phase: string;
+  /** Token is the dictation the listening island draws the level of. */
+  token?: string;
+  /** StartedAt is when listening began, in Unix milliseconds. */
+  startedAt?: number;
+  /** StoppedAt holds the timer once listening stops, in Unix milliseconds. */
+  stoppedAt?: number;
+  transcript?: string;
+  heard?: string;
+  choices?: VoiceIslandChoice[];
+  message?: string;
+}
+
+/** VoiceShortcutSettings is the voice key as Settings shows it. */
+export interface VoiceShortcutSettings {
+  /** Shortcut is the accelerator ("CmdOrCtrl+Shift+Space"); empty is off. */
+  shortcut: string;
+  /** Default is the accelerator a first launch uses. */
+  default: string;
+  /** Error is why the saved shortcut is not working, empty while it does. */
+  error?: string;
+}
+
+/**
  * WebAccessCheck is a typed code's outcome. Left is how many more codes may
  * be typed; at 0 this computer won't approve the request, and Denied says the
  * browser was told (else Problem says why not, and Deny tries again).
@@ -3502,6 +3546,66 @@ export const Dictation = {
   },
 } as const;
 
+/**
+ * VoiceKey owns the global voice shortcut and the island window. The main
+ * window's page runs the capture (voiceKey.ts); this relays between it, the
+ * island page and the desktop.
+ */
+export const VoiceKey = {
+  /** HideIsland hides the island; the next ShowIsland reuses it. */
+  hideIsland(): Promise<void> {
+    return call("VoiceKey.HideIsland");
+  },
+  /** IslandAct reports one of the island's buttons to the main window's page. */
+  islandAct(action: VoiceIslandAction): Promise<void> {
+    return call("VoiceKey.IslandAct", action);
+  },
+  /**
+   * IslandView is the view the island shows: the island page asks once it
+   * has loaded, as the first view went out before it listened.
+   */
+  islandView(): Promise<VoiceIslandView> {
+    return call("VoiceKey.IslandView");
+  },
+  /**
+   * RecordShortcut pauses the voice key while Settings records new keys, so
+   * pressing the current ones records them instead of starting to listen, and
+   * resumes it when recording ends.
+   */
+  recordShortcut(recording: boolean): Promise<VoiceShortcutSettings> {
+    return call("VoiceKey.RecordShortcut", recording);
+  },
+  /**
+   * SetShortcut makes shortcut the voice key and saves it; empty turns the key
+   * off. Keys the desktop refuses are not saved: the previous shortcut keeps
+   * working and the error says why.
+   */
+  setShortcut(shortcut: string): Promise<VoiceShortcutSettings> {
+    return call("VoiceKey.SetShortcut", shortcut);
+  },
+  /** ShortcutSettings returns the voice key for Settings. */
+  shortcutSettings(): Promise<VoiceShortcutSettings> {
+    return call("VoiceKey.ShortcutSettings");
+  },
+  /**
+   * ShowIsland shows view in the island at the top centre of the display the
+   * pointer is on, and gives the island the keyboard (Esc cancels, Enter is
+   * Done). The island is a panel: over every app and full-screen app, out of
+   * the taskbar, Dock and app switcher, and on macOS it takes the keyboard
+   * without activating herdrup.
+   */
+  showIsland(view: VoiceIslandView): Promise<void> {
+    return call("VoiceKey.ShowIsland", view);
+  },
+  /**
+   * ShowMain brings herdrup's window to the front, for an agent a voice
+   * command opened.
+   */
+  showMain(): Promise<void> {
+    return call("VoiceKey.ShowMain");
+  },
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
@@ -3615,4 +3719,10 @@ export const events = {
    * in the macOS menu bar.
    */
   refreshChosen: event<boolean>("refresh:chosen"),
+  /** VoiceKeyPressed is sent when the voice key is pressed in any app. */
+  voiceKeyPressed: event<boolean>("voiceKey:pressed"),
+  /** VoiceIslandChanged carries the island's view to the island page. */
+  voiceIslandChanged: event<VoiceIslandView>("voiceIsland:changed"),
+  /** VoiceIslandActed carries the island's buttons to the main window's page. */
+  voiceIslandActed: event<VoiceIslandAction>("voiceIsland:acted"),
 } as const;

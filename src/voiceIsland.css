@@ -1,0 +1,186 @@
+/* The voice key's island (voiceIsland.ts), iOS VoiceIslandHUD's expanded card: a pure black
+   island (--color-island), with no outline, in a transparent panel window (app/voice_key.go) that
+   is as tall as its content. Metrics: iOS header 41, side padding 22, bottom 18, choice row 52
+   come out as the nearest tokens; its close is a compact control (control - stack medium), its
+   send a large one (control + stack medium), with 12 and 18 pt glyphs. */
+html:has(.voice-island-page), .voice-island-page {
+  margin: 0;
+  background: transparent;
+  color-scheme: dark;
+  overflow: hidden;
+}
+.voice-island {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-stack-medium);
+  width: 100%;
+  padding: var(--space-stack-large) var(--space-row-lead) var(--space-row-trail);
+  background: var(--color-island);
+  border-radius: var(--radius-group);
+  color: var(--color-text);
+  font-family: var(--font-app);
+  outline: none;
+}
+.voice-island:empty { display: none; }
+.voice-island-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  min-height: var(--size-control);
+}
+.voice-island-dot {
+  flex: 0 0 var(--size-status-dot);
+  height: var(--size-status-dot);
+  border-radius: 50%;
+  background: var(--group-stopped);
+  animation: voice-island-breathe 1.6s ease-in-out infinite;
+}
+.voice-island-spinner {
+  box-sizing: border-box;
+  flex: 0 0 var(--size-status-dot);
+  height: var(--size-status-dot);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-top-color: var(--color-text-dim);
+  border-radius: 50%;
+  animation: voice-island-spin .8s linear infinite;
+}
+.voice-island-label {
+  flex: 1;
+  font-family: var(--text-micro-label-font);
+  font-size: var(--text-micro-label-size);
+  font-weight: var(--text-micro-label-weight);
+  text-transform: var(--text-micro-label-transform);
+  letter-spacing: var(--text-micro-label-tracking);
+  color: var(--color-text-faint);
+}
+.voice-island-timer {
+  font-family: var(--font-machine);
+  font-size: var(--text-card-subtitle-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-faint);
+}
+.voice-island-transcript, .voice-island-title {
+  margin: 0;
+  font-size: var(--text-bar-title-size);
+  line-height: 1.3;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+/* At most three lines, the newest kept in view (voiceIsland.ts scrolls to the end). */
+.voice-island-transcript {
+  max-height: calc(3 * 1.3em);
+  overflow: hidden;
+}
+.voice-island-transcript.voice-island-placeholder { color: var(--color-text-dim); }
+/* The waveform fills the row; while listening the send button follows it. */
+.voice-island-wave-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-large);
+  min-height: calc(var(--size-control) + var(--space-stack-medium));
+}
+.voice-island-wave {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: var(--size-status-badge);
+}
+button.voice-island-close {
+  --button-fill: var(--color-surface-raised);
+  --button-fill-hover: var(--color-hairline);
+  --button-fill-pressed: var(--color-surface-raised);
+  --button-ink-hover: var(--color-text);
+  width: calc(var(--size-control) - var(--space-stack-medium));
+  height: calc(var(--size-control) - var(--space-stack-medium));
+}
+button.voice-island-close .voice-island-glyph { width: 12px; height: 12px; }
+button.voice-island-send {
+  --button-fill: var(--color-brand);
+  --button-fill-hover: color-mix(in srgb, var(--color-brand), var(--color-on-accent) 10%);
+  --button-fill-pressed: var(--color-brand);
+  --button-ink: var(--color-on-accent);
+  --button-ink-hover: var(--color-on-accent);
+  --button-pressed-opacity: var(--color-on-accent-dim-opacity);
+  width: calc(var(--size-control) + var(--space-stack-medium));
+  height: calc(var(--size-control) + var(--space-stack-medium));
+}
+button.voice-island-send .voice-island-glyph { width: 18px; height: 18px; }
+.voice-island-glyph {
+  display: block;
+  background: currentColor;
+  mask: var(--voice-island-icon) center/contain no-repeat;
+  -webkit-mask: var(--voice-island-icon) center/contain no-repeat;
+}
+.voice-island-choices {
+  display: flex;
+  flex-direction: column;
+}
+button.voice-island-choice {
+  --button-fill: transparent;
+  --button-fill-hover: var(--color-surface);
+  --button-fill-pressed: var(--color-surface);
+  --button-ink: var(--color-text);
+  --button-ink-hover: var(--color-text);
+  --button-edge: transparent;
+  --button-edge-hover: transparent;
+  --button-pressed-opacity: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-large);
+  min-height: var(--size-disclosure-row);
+  padding: 0 var(--space-stack-medium);
+  border-radius: var(--radius-tile);
+  text-align: start;
+}
+/* A straight hairline between rows (a box-shadow would follow the row's rounded corners). */
+button.voice-island-choice + button.voice-island-choice {
+  position: relative;
+}
+button.voice-island-choice + button.voice-island-choice::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--size-hairline);
+  background: var(--color-hairline-quiet);
+}
+.voice-island-choice-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-stack-tight);
+  min-width: 0;
+}
+.voice-island-choice-name {
+  font-size: var(--text-pill-name-size);
+  font-weight: var(--text-pill-name-weight);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-island-choice-machine {
+  font-family: var(--font-machine);
+  font-size: var(--text-card-subtitle-size);
+  color: var(--color-text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* iOS's chevron.right at 12 pt, semibold. */
+.voice-island-chevron {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--color-text-faint);
+  margin-inline-end: var(--space-stack-small);
+}
+.voice-island-notice {
+  margin: 0;
+  padding: var(--space-stack-small) 0;
+  font-size: var(--text-pill-name-size);
+  text-align: center;
+  color: var(--color-text);
+}
+@keyframes voice-island-spin { to { transform: rotate(360deg); } }
+@keyframes voice-island-breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.86); } }
+@media (prefers-reduced-motion: reduce) { .voice-island-dot, .voice-island-spinner { animation: none; } }

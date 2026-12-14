@@ -2220,7 +2220,7 @@ function buildComposer(): HTMLElement {
   input.setAttribute("aria-autocomplete", "list");
   input.setAttribute("aria-controls", "gmention-options");
   input.setAttribute("aria-expanded", "false");
-  dictation = new ComposerDictation(input, renderComposer, () => editor.collapse());
+  dictation = new ComposerDictation(input, renderComposer, () => editor.collapse(), () => void send());
   field.prepend(dictation.strip);
   // GramView's composer (9845ecf GramView.swift 1415-1421): with nothing to send, the
   // saved prompts menu; a picked prompt becomes the draft and is sent.

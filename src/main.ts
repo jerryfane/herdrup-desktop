@@ -16,7 +16,8 @@ import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAg
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer } from "./interaction";
+import { initVoiceKey } from "./voiceKey";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
@@ -145,7 +146,9 @@ function placeOwnerDetail(showConnect: boolean) {
 }
 /** The agent to open once its board is listed, with the prompt to show it at when prompt
  *  history's Open asked for one (promptLog.ts; interaction.ts selectInteraction). */
-let pendingAgent: { target: AgentTarget; prompt?: OpenedPrompt } | null = null;
+let pendingAgent: { target: AgentTarget; prompt?: OpenedPrompt; draft?: VoiceDraft } | null = null;
+/** A voice command's "tell" (voiceKey.ts): its words go in the opened agent's composer. */
+interface VoiceDraft { text: string; send: boolean }
 let selectedAgent: AgentTarget | null = null;
 let activationVersion = 0;
 let activationWork = Promise.resolve();
@@ -1042,11 +1045,11 @@ events.appUpdateOpen.on(showAppUpdates);
 
 /** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
  *  page then shows in Chat (revealPendingAgent). */
-function openAgent(target: AgentTarget, prompt?: OpenedPrompt) {
+function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraft) {
   // A notification or prompt-log activation can switch the owner while a
   // menu's dialog still names an agent from the previous connection.
   closeAgentActionDialogs();
-  pendingAgent = { target, prompt };
+  pendingAgent = { target, prompt, draft };
   const version = ++activationVersion;
   if (!pageReady) return;
   tab = "agents";
@@ -1107,7 +1110,10 @@ function revealPendingAgent() {
   }
   row?.scrollIntoView({ block: "nearest" });
   pendingAgent = null;
-  void selectInteraction(target, undefined, false, pending.prompt).then(render);
+  void selectInteraction(target, undefined, false, pending.prompt).then(() => {
+    if (pending.draft) fillComposer(target, pending.draft.text, pending.draft.send);
+    render();
+  });
   void Desk.agentOpened(target).catch(() => undefined);
 }
 
@@ -1216,6 +1222,18 @@ async function init(rendered: () => void) {
   // yet, and the account avatar still opens the share's Settings (#270).
   settings = initSettings($("sidebar"), $("detail"), symbol, hosts.reconnect, hosts.access, () => { if ((shareShown(state) ? guestTab : tab) === "settings" && compactQuery.matches) { settingsPushed = true; render(); } }, setAccountSignedIn);
   initPromptLog(openAgent, shownChat);
+  initVoiceKey({
+    roster: () => {
+      if (!board?.listedAt || shareShown(state)) return null;
+      const seen = new Set<string>();
+      const agents = board.board.sections.flatMap(section => section.rows)
+        .filter(row => !seen.has(row.id) && !!seen.add(row.id))
+        .map(row => ({ paneID: row.id, name: row.name, title: row.title }));
+      return { machineID: board.machineID, session: board.session === "default" ? "" : board.session, agents };
+    },
+    guest: () => shareShown(state),
+    open: (target, draft) => openAgent(target, undefined, draft),
+  });
   onShownChatChanged(promptLogChatChanged);
   startupStep("gram");
   await initGram(

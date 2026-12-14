@@ -59,6 +59,8 @@ func main() {
 
 	installMenuBar()
 	var win *mygo.Window
+	voiceKey := newVoiceKey(dir, pageURL+"voice-island.html", func() *mygo.Window { return win })
+	mygo.Bind(voiceKey)
 	mygo.App.OnOpenURL(func(url string) {
 		if (desk.queueGuestInvitation(url) || desk.queuePairingLink(url) || desk.queueAccountLink(url)) && win != nil {
 			showWindow(win)
@@ -159,6 +161,11 @@ func main() {
 		if smokeEnabled() {
 			runSmoke(desk, win, firstRun)
 			return
+		}
+		// The voice key listens from any app; the device's only app has
+		// nothing else to listen from.
+		if !kioskEnabled() {
+			voiceKey.start()
 		}
 		// Reconnect to the saved machine when it logs in with a key; a
 		// password is never saved, so those wait for the user.

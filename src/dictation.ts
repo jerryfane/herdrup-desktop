@@ -18,9 +18,33 @@ export function lerpWaveformLevel(current: number, target: number, dtMs: number,
 // the previous helper has exited and released its microphone.
 let transition: Promise<void> = Promise.resolve();
 let owner: ComposerDictation | null = null;
-function enqueue(action: () => Promise<void>) {
+/** Stops the voice key's capture (voiceKey.ts) when a composer takes the microphone. */
+let external: (() => void) | null = null;
+/** Every composer dictation alive, to find the focused one. */
+const live = new Set<ComposerDictation>();
+export function enqueue(action: () => Promise<void>) {
   transition = transition.then(action, action);
 }
+
+/** Takes the microphone from any composer for the voice key's capture; stop ends the capture
+ *  when a composer takes it back. The returned function gives up the claim. */
+export function claimDictation(stop: () => void): () => void {
+  owner?.stop(); external = stop;
+  return () => { if (external === stop) external = null; };
+}
+
+/** A composer is dictating (its microphone, or the voice key's). */
+export function composerDictating(): boolean { return owner !== null; }
+
+/** The composer whose field has the keyboard in this focused window and can dictate, or null. */
+export function focusedComposer(): ComposerDictation | null {
+  if (!document.hasFocus()) return null;
+  for (const composer of live) if (composer.focused) return composer;
+  return null;
+}
+
+/** What a voice key dictation into a composer heard: the field before it and the words. */
+export interface ComposerHeard { base: string; transcript: string }
 
 export class ComposerDictation {
   readonly button = document.createElement("button");
@@ -39,9 +63,15 @@ export class ComposerDictation {
   private cursor = 0;
   private count = 0;
   private disposed = false;
+  /** The last words heard, for the voice key's decision. */
+  private heard = "";
+  /** Set while the voice key dictates here: called with what was heard on Done, null otherwise. */
+  private command: ((heard: ComposerHeard | null) => void) | null = null;
   private off: () => void;
   private hidden = () => { if (document.hidden) this.stop(); };
-  constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void) {
+  /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation. */
+  constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void) {
+    live.add(this);
     this.button.type = "button";
     this.button.className = "composer-action composer-microphone";
     this.button.onclick = () => { if (this.busy) this.stop(); else this.start(); };
@@ -63,6 +93,7 @@ export class ComposerDictation {
         this.render();
       }
       if (event.text?.trim()) {
+        this.heard = event.text;
         this.input.value = this.base ? this.base + " " + event.text : event.text;
         this.input.dispatchEvent(new Event("input")); this.render();
       }
@@ -78,11 +109,34 @@ export class ComposerDictation {
     this.render(false);
   }
   get busy() { return this.token !== null; }
+  /** The field has the keyboard and its microphone can start. */
+  get focused() {
+    return !this.disposed && !this.button.hidden && !this.button.disabled && this.input.isConnected && document.activeElement === this.input;
+  }
+  /** Starts a voice key dictation here: done gets what was heard when finishCommand ends it,
+   *  or null when anything else stops it. */
+  startForCommand(done: (heard: ComposerHeard | null) => void) {
+    this.start();
+    if (this.busy) this.command = done;
+  }
+  /** Ends the voice key dictation as Done, handing what was heard to its callback. */
+  finishCommand() {
+    const done = this.command, heard = { base: this.base, transcript: this.heard };
+    this.command = null;
+    this.stop();
+    done?.(heard);
+  }
+  /** Writes the field as the voice key decided, as typing would. */
+  write(value: string) {
+    this.input.value = value;
+    this.input.dispatchEvent(new Event("input"));
+  }
   start() {
     if (this.disposed || this.busy || this.button.disabled) return;
     owner?.stop(); owner = this;
+    external?.(); external = null;
     const token = crypto.randomUUID(); this.token = token;
-    this.base = this.input.value; this.count = 0; this.cursor = 0;
+    this.base = this.input.value; this.heard = ""; this.count = 0; this.cursor = 0;
     this.levels.fill(0); this.displayLevels.fill(0);
     this.onStart(); this.render();
     enqueue(async () => {
@@ -106,6 +160,9 @@ export class ComposerDictation {
       try { await Dictation.stop(token); }
       catch (error) { if (!this.disposed) this.showError(errorText(error)); }
     });
+    const command = this.command;
+    this.command = null;
+    command?.(null);
   }
   private render(notify = true) {
     this.button.setAttribute("aria-label", this.busy ? "Stop dictation" : "Dictate");
@@ -170,7 +227,7 @@ export class ComposerDictation {
     document.body.append(dialog); dialog.showModal();
   }
   dispose() {
-    this.stop(); this.disposed = true; this.off();
+    this.stop(); this.disposed = true; this.off(); live.delete(this);
     document.removeEventListener("visibilitychange", this.hidden);
   }
 }
