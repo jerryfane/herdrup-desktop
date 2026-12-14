@@ -8,7 +8,7 @@ import { bindContextMenu } from "./menu";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
 import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "./backgroundWork";
-import { needsPhotoRetry } from "./avatars";
+import { needsPhotoRetry, retryPhoto } from "./avatars";
 import { openGuestFolderShare } from "./guestShare";
 import { reconcileChildren } from "./motion";
 import { isRenderedSymbol } from "./symbol";
@@ -118,7 +118,7 @@ function populateFolderPic(pic: HTMLElement, picture: readonly Row[], d: FolderD
         break;
       }
       const m = picture[i]!;
-      if (needsPhotoRetry(m.avatar, face)) face.replaceWith(d.picture(m));
+      if (needsPhotoRetry(m.avatar, face)) retryPhoto(m.avatar!, face, () => d.picture(m));
     }
     if (matched) return;
   }

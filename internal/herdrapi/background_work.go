@@ -17,11 +17,24 @@ func (b *AgentBackgroundWork) Total() int {
 	return int(b.Subagents) + int(b.Reviews) + int(b.CIChecks)
 }
 
-// Add returns the component-wise sum of b and other.
-func (b AgentBackgroundWork) Add(other AgentBackgroundWork) AgentBackgroundWork {
-	return AgentBackgroundWork{
-		Subagents: b.Subagents + other.Subagents,
-		Reviews:   b.Reviews + other.Reviews,
-		CIChecks:  b.CIChecks + other.CIChecks,
+// BackgroundWorkTotals sums AgentBackgroundWork across agents. Its fields
+// are wider than the per-agent uint32 counts, so a sum never wraps.
+type BackgroundWorkTotals struct {
+	Subagents int `json:"subagents"`
+	Reviews   int `json:"reviews"`
+	CIChecks  int `json:"ci_checks"`
+}
+
+// Add returns t with b's counts added component-wise.
+func (t BackgroundWorkTotals) Add(b AgentBackgroundWork) BackgroundWorkTotals {
+	return BackgroundWorkTotals{
+		Subagents: t.Subagents + int(b.Subagents),
+		Reviews:   t.Reviews + int(b.Reviews),
+		CIChecks:  t.CIChecks + int(b.CIChecks),
 	}
+}
+
+// Total returns the total number of running background items.
+func (t BackgroundWorkTotals) Total() int {
+	return t.Subagents + t.Reviews + t.CIChecks
 }

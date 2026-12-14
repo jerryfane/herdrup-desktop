@@ -123,6 +123,24 @@ export function needsPhotoRetry(a: Avatar | undefined, face: Element | null): bo
   return true;
 }
 
+/** Retries a's photo for a mounted face that needsPhotoRetry chose. A face showing the initials
+ *  keeps them until the photo arrives, and keeps them when it does not; a loading placeholder
+ *  whose ask is gone is drawn anew by `redraw` (avatarFace). */
+export function retryPhoto(a: Avatar, face: Element, redraw: () => HTMLElement) {
+  if (face.classList.contains("loading")) {
+    face.replaceWith(redraw());
+    return;
+  }
+  const known = knownPhoto(a);
+  if (known) {
+    face.replaceWith(photo(known));
+    return;
+  }
+  void loadPhoto(a).then((url) => {
+    if (url && face.parentNode) face.replaceWith(photo(url));
+  });
+}
+
 /** The mascot's art, synced from herdrup (public/herdrup/mascots). */
 export const mascotURL = (id: string) => `${import.meta.env.BASE_URL}herdrup/mascots/${id}.svg`;
 

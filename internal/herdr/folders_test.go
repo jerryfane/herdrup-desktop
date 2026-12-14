@@ -320,7 +320,7 @@ func TestFolderBackgroundWorkSummation(t *testing.T) {
 		if agy == nil {
 			t.Fatalf("open=%v missing f-agy", open)
 		}
-		wantBreakdown := herdrapi.AgentBackgroundWork{Subagents: 2, Reviews: 1, CIChecks: 2}
+		wantBreakdown := herdrapi.BackgroundWorkTotals{Subagents: 2, Reviews: 1, CIChecks: 2}
 		if agy.BackgroundWork != 5 || agy.BackgroundWorkBreakdown == nil || *agy.BackgroundWorkBreakdown != wantBreakdown {
 			t.Errorf("open=%v f-agy = (%d, %+v), want (5, %+v)", open, agy.BackgroundWork, agy.BackgroundWorkBreakdown, wantBreakdown)
 		}
@@ -345,8 +345,20 @@ func TestFolderBackgroundWorkSummation(t *testing.T) {
 		{row: Row{Badge: "working", BackgroundWork: 5, BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{Subagents: 5}}},
 		{row: Row{Badge: "none", BackgroundWork: 7}},
 	})
-	wantBD := herdrapi.AgentBackgroundWork{Subagents: 2, Reviews: 1, CIChecks: 1}
+	wantBD := herdrapi.BackgroundWorkTotals{Subagents: 2, Reviews: 1, CIChecks: 1}
 	if gotTotal != 4 || gotBD == nil || *gotBD != wantBD {
 		t.Errorf("sumFolderBackgroundWork single-source = (%d, %+v), want (4, %+v)", gotTotal, gotBD, wantBD)
+	}
+
+	// Members' counts are uint32 on the wire; their sum must not wrap to 0
+	// and drop the folder's mark.
+	half := uint32(1 << 31)
+	gotTotal, gotBD = sumFolderBackgroundWork([]member{
+		{row: Row{Badge: "none", BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{Subagents: half}}},
+		{row: Row{Badge: "none", BackgroundWorkBreakdown: &herdrapi.AgentBackgroundWork{Subagents: half}}},
+	})
+	wantBD = herdrapi.BackgroundWorkTotals{Subagents: 1 << 32}
+	if gotTotal != 1<<32 || gotBD == nil || *gotBD != wantBD {
+		t.Errorf("sumFolderBackgroundWork past uint32 = (%d, %+v), want (%d, %+v)", gotTotal, gotBD, 1<<32, wantBD)
 	}
 }

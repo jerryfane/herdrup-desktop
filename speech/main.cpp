@@ -78,12 +78,19 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
     params.language = locale.c_str();
     params.translate = false;
     params.no_context = true;
-    params.abort_callback = [](void * user) { return static_cast<Capture *>(user)->stopped.load(); };
     params.abort_callback_user_data = &capture;
     params.no_timestamps = true;
     params.single_segment = true;
     params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
     params.greedy.best_of = 1;
+    // A finish also aborts a partial inference in flight, so a finish costs at most one
+    // inference: the final one, over the same audio and more. Only stop aborts the final one.
+    auto finalParams = params;
+    params.abort_callback = [](void * user) {
+        const auto & self = *static_cast<Capture *>(user);
+        return self.stopped.load() || self.finishing.load();
+    };
+    finalParams.abort_callback = [](void * user) { return static_cast<Capture *>(user)->stopped.load(); };
     std::vector<float> audio;
     audio.reserve(rate * 30);
     size_t inferred = 0;
@@ -113,7 +120,7 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             // half a second, so a shorter one is padded with silence.
             if (audio.size() > inferred && !silentTail(audio, audio.size())) {
                 if (audio.size() < rate / 2) audio.resize(rate / 2, 0.0f);
-                if (whisper_full(context, params, audio.data(), static_cast<int>(audio.size())) != 0) {
+                if (whisper_full(context, finalParams, audio.data(), static_cast<int>(audio.size())) != 0) {
                     if (capture.stopped) { emit({{"state", "stopped"}}); return; }
                     emit({{"state", "error"}, {"error", "On-device speech recognition failed."}}); std::exit(1);
                 }
@@ -134,6 +141,8 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             if (!silentTail(audio, audio.size())) {
                 if (whisper_full(context, params, audio.data(), static_cast<int>(audio.size())) != 0) {
                     if (capture.stopped) { emit({{"state", "stopped"}}); return; }
+                    // Finish aborted it: the final inference covers this audio, uncommitted.
+                    if (capture.finishing) continue;
                     emit({{"state", "error"}, {"error", "On-device speech recognition failed."}}); std::exit(1);
                 }
                 partial.clear();

@@ -1,11 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Marked } from "marked";
 import { chatMathExtension } from "../src/chatMath";
 import {
+ cachedReplyImages,
  chatReplyImageExtension,
+ clearReplyImageCache,
+ hydrateReplyImages,
  normalizeLocalImagePath,
+ type ReplyImageLoader,
  rewriteLocalHtmlImgTags,
 } from "../src/chatReplyImage";
+import type { ChatReplyImage } from "../src/mygo";
+import { FakeDocument, type FakeElement } from "./fakeDom";
 
 const marked = new Marked(chatMathExtension, chatReplyImageExtension);
 
@@ -137,5 +143,120 @@ describe("chatReplyImageExtension", () => {
   expect(rewriteLocalHtmlImgTags("<!--".repeat(20_000))).toContain("<!--");
 
   expect(performance.now() - start).toBeLessThan(5000);
+ });
+});
+
+describe("hydrateReplyImages", () => {
+ const originalDocument = globalThis.document;
+ const originalRevoke = URL.revokeObjectURL;
+ let doc: FakeDocument;
+ let revoked: Set<string>;
+
+ beforeEach(() => {
+  doc = new FakeDocument();
+  globalThis.document = doc as unknown as Document;
+  revoked = new Set();
+  URL.revokeObjectURL = url => { revoked.add(url); originalRevoke(url); };
+ });
+ afterEach(() => {
+  clearReplyImageCache();
+  globalThis.document = originalDocument;
+  URL.revokeObjectURL = originalRevoke;
+ });
+
+ const flush = () => Bun.sleep(1);
+ const image = (path: string): ChatReplyImage => ({ name: path.slice(path.lastIndexOf("/") + 1), mime: "image/png", size: 3, sha256: "", width: 2, height: 2, dataBase64: "AAAA" });
+
+ /** A loader that answers every thumbnail and fails every full image, counting the asks. */
+ function loader() {
+  const thumbs: string[] = [];
+  const l: ReplyImageLoader = {
+   cacheScope: "scope",
+   supported: true,
+   loadThumbnail: async path => { thumbs.push(path); return image(path); },
+   loadFull: async () => { throw new Error("not_found"); },
+  };
+  return { l, thumbs };
+ }
+
+ /** A rendered reply holding one slot per path, in the document (inside holder when given). */
+ function reply(paths: string[], holder?: FakeElement) {
+  const body = doc.createElement("div");
+  for (const path of paths) {
+   const slot = doc.createElement("span");
+   slot.className = "chat-reply-image-slot";
+   slot.dataset.replyImagePath = path;
+   slot.dataset.replyImageAlt = "";
+   body.append(slot);
+  }
+  (holder ?? doc.body).append(body);
+  return body;
+ }
+
+ const lightbox = () => doc.body.querySelector("dialog.chat-reply-image-lightbox");
+
+ test("a slot whose path isn't a local image stays text and loads nothing", async () => {
+  const { l, thumbs } = loader();
+  const body = reply(["https://example.com/x.png", "/tmp/../etc/x.png"]);
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  expect(thumbs).toEqual([]);
+  expect(body.querySelector("figure")).toBeNull();
+  expect(body.text()).toBe("x.pngx.png");
+ });
+
+ test("one image in two slots loads once, and the cache keeps no base64 payload", async () => {
+  const { l, thumbs } = loader();
+  const body = reply(["/tmp/a.png", "/tmp/a.png"]);
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  expect(thumbs).toEqual(["/tmp/a.png"]);
+  expect(body.querySelectorAll("img").map(img => img.src)).toEqual([cachedReplyImages()[0]!.url, cachedReplyImages()[0]!.url]);
+  expect(cachedReplyImages().map(entry => "dataBase64" in entry.image)).toEqual([false]);
+ });
+
+ test("an image inside a link opens the lightbox, not the link, and closing it returns focus", async () => {
+  const { l } = loader();
+  const link = doc.createElement("a");
+  doc.body.append(link);
+  let followed = 0;
+  link.addEventListener("click", () => followed++);
+  reply(["/tmp/a.png"], link);
+  hydrateReplyImages(link.firstChild as unknown as HTMLElement, l);
+  await flush();
+  const trigger = link.querySelector("button.chat-reply-image-btn")!;
+  // A browser's click bubbles to the link and follows it unless cancelled.
+  const followsLink = trigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+  expect(followsLink).toBe(false);
+  expect(followed).toBe(0);
+  const dialog = lightbox()!;
+  expect(dialog.open).toBe(true);
+  expect(doc.activeElement?.textContent).toBe("Done");
+  doc.activeElement!.click();
+  expect(lightbox()).toBeNull();
+  expect(doc.activeElement).toBe(trigger);
+ });
+
+ test("the lightbox shows a live preview of a thumbnail the cache evicted, and says the full image failed", async () => {
+  const { l, thumbs } = loader();
+  const first = reply(["/tmp/first.png"]);
+  hydrateReplyImages(first as unknown as HTMLElement, l);
+  await flush();
+  const shown = first.querySelector("img")!.src;
+  const later = reply(Array.from({ length: 64 }, (_, i) => `/tmp/later-${i}.png`));
+  hydrateReplyImages(later as unknown as HTMLElement, l);
+  await flush();
+  expect(revoked.has(shown)).toBe(true);
+
+  first.querySelector("button.chat-reply-image-btn")!.click();
+  await flush();
+  expect(thumbs.filter(path => path === "/tmp/first.png")).toHaveLength(2);
+  const dialog = lightbox()!;
+  const preview = dialog.querySelector("img.chat-reply-image-lightbox-img")!;
+  expect(preview.src).not.toBe("");
+  expect(revoked.has(preview.src)).toBe(false);
+  expect(dialog.querySelector("a.chat-reply-image-lightbox-action")!.href).toBe(preview.src);
+  expect(dialog.querySelector("p.chat-reply-image-lightbox-status")!.textContent).toBe("Showing preview (full image unavailable)");
+  (dialog as unknown as HTMLDialogElement).close();
  });
 });

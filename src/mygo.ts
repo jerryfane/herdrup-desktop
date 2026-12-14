@@ -476,6 +476,16 @@ export interface AvatarPhoto {
   unavailable?: boolean;
 }
 
+/**
+ * BackgroundWorkTotals sums AgentBackgroundWork across agents. Its fields
+ * are wider than the per-agent uint32 counts, so a sum never wraps.
+ */
+export interface BackgroundWorkTotals {
+  subagents: number;
+  reviews: number;
+  ci_checks: number;
+}
+
 /** Board is the status board for one machine. */
 export interface Board {
   sections: Section[];
@@ -632,7 +642,7 @@ export interface Folder {
    * BackgroundWorkBreakdown sums subagents, reviews and CI checks across
    * the folder's non-working members; nil/omitted when none or unknown.
    */
-  backgroundWorkBreakdown?: AgentBackgroundWork;
+  backgroundWorkBreakdown?: BackgroundWorkTotals;
 }
 
 /**

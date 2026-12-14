@@ -206,15 +206,15 @@ type Folder struct {
 	BackgroundWork int `json:"backgroundWork,omitempty"`
 	// BackgroundWorkBreakdown sums subagents, reviews and CI checks across
 	// the folder's non-working members; nil/omitted when none or unknown.
-	BackgroundWorkBreakdown *herdrapi.AgentBackgroundWork `json:"backgroundWorkBreakdown,omitempty"`
+	BackgroundWorkBreakdown *herdrapi.BackgroundWorkTotals `json:"backgroundWorkBreakdown,omitempty"`
 }
 
 // sumFolderBackgroundWork sums running background work components across a
 // folder's non-working members (matching rowBackgroundMark and
 // Section.BackgroundWorkCount), deriving the folder total from the summed
 // breakdown. Returns (0, nil) when no member has running background work.
-func sumFolderBackgroundWork(members []member) (int, *herdrapi.AgentBackgroundWork) {
-	var breakdown herdrapi.AgentBackgroundWork
+func sumFolderBackgroundWork(members []member) (int, *herdrapi.BackgroundWorkTotals) {
+	var breakdown herdrapi.BackgroundWorkTotals
 	for _, m := range members {
 		if m.row.Badge == "working" || m.row.BackgroundWorkBreakdown == nil {
 			continue

@@ -3,7 +3,7 @@
 // and its placement.
 
 import type { Row } from "./mygo";
-import { avatarFace, needsPhotoRetry } from "./avatars";
+import { avatarFace, needsPhotoRetry, retryPhoto } from "./avatars";
 import { continuousPath } from "./continuous";
 import { rowStatus } from "./rowStatus";
 import { symbol } from "./symbol";
@@ -133,7 +133,10 @@ export function updateRowAvatar(avatar: HTMLElement, r: Row): boolean {
   const existingBadge = avatar.querySelector<HTMLElement>(":scope > .badge");
   const first = avatar.firstElementChild;
   const currentFace = first && first !== existingBadge ? first : null;
-  if (avatar.dataset.avatarKey !== nextFaceKey || needsPhotoRetry(r.avatar, currentFace)) {
+  const sameFace = avatar.dataset.avatarKey === nextFaceKey;
+  if (sameFace && currentFace) {
+    if (needsPhotoRetry(r.avatar, currentFace)) retryPhoto(r.avatar!, currentFace, () => avatarFace(r.avatar, () => initialTile(r)));
+  } else if (!sameFace || needsPhotoRetry(r.avatar, currentFace)) {
     const face = avatarFace(r.avatar, () => initialTile(r));
     if (currentFace) currentFace.replaceWith(face);
     else avatar.prepend(face);

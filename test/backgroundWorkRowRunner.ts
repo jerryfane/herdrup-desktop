@@ -276,6 +276,8 @@ const PHOTO_SHA_B = "b".repeat(64);
 const PHOTO_URL_A = "data:image/png;base64,PHOTO_A_OK";
 const avatarImageCalls: Array<{ target: string; sha256: string }> = [];
 let failPhotoA = scenario === "folder-photo-retry";
+// When set, member A's photo answers only once it resolves: a retry held in flight.
+let holdPhotoA: PromiseWithResolvers<void> | null = null;
 let failChevron = scenario === "folder-chevron-recovery";
 let chevronSymbolCalls = 0;
 
@@ -355,6 +357,7 @@ Object.assign(globalThis, {
         avatarImageCalls.push({ target, sha256 });
         if (sha256 === PHOTO_SHA_A) {
           if (failPhotoA) return Promise.reject(new Error("transient ssh interruption"));
+          if (holdPhotoA) return holdPhotoA.promise.then(() => ({ url: PHOTO_URL_A }));
           return Promise.resolve({ url: PHOTO_URL_A });
         }
         if (sha256 === PHOTO_SHA_B) {
@@ -623,8 +626,13 @@ if (scenario === "rows-and-disclosure") {
   assert.equal(callsA1, 1, "member A photo should have been requested once initially");
   assert.equal(callsB1, 1, "member B photo should have been requested once initially");
 
-  // Transient error clears; emit a live redraw with unchanged member list/avatars.
+  // Transient error clears; emit a live redraw with unchanged member list/avatars. The retry is
+  // held in flight: member A keeps its initial tile, not a blank loading circle (#1098).
+  const tileA = pic0.querySelector(".tile");
+  assert.ok(tileA, "expected member A's initial tile");
   failPhotoA = false;
+  const held = Promise.withResolvers<void>();
+  holdPhotoA = held;
   emitBoard(makeFolderBoard({
     agyOpen: false,
     agyBg: 2,
@@ -632,6 +640,13 @@ if (scenario === "rows-and-disclosure") {
     memberAAvatar: { kind: "image", sha256: PHOTO_SHA_A, target: "t-p-agy-a" },
     memberBAvatar: { kind: "image", sha256: PHOTO_SHA_B, target: "t-p-agy-b" },
   }));
+  await settle(60);
+  assert.equal(avatarImageCalls.filter(c => c.sha256 === PHOTO_SHA_A).length, 2, "member A should be asked again on redraw");
+  assert.equal(pic0.querySelector(".loading"), null, "a pending retry must not blank the initials");
+  assert.equal(pic0.querySelector(".tile"), tileA, "member A's initial tile stays mounted while its retry is pending");
+  assert.equal(pic0.querySelectorAll(".tile").length, 2, "both initials stay shown while the retry is pending");
+  holdPhotoA = null;
+  held.resolve();
   await settle(60);
 
   const agyRow1 = doc.getElementById("roster-folder-f-agy")!;

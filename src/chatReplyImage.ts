@@ -10,8 +10,8 @@ const MAX_HTML_TAG_BYTES = 8192;
 /** Maximum cached inline image payloads (thumbnails + full-res) per session. */
 const MAX_CACHE_ENTRIES = 64;
 
-/** Maximum image size decoded from base64 in the browser/WebView (25 MiB). */
-export const MAX_REPLY_IMAGE_BYTES = 25 * 1024 * 1024;
+/** Longest side, in pixels, of the inline thumbnail a reply shows. */
+const THUMBNAIL_MAX_PX = 640;
 
 export interface ReplyImageLoader {
  loadThumbnail(path: string, maxPx: number): Promise<ChatReplyImage>;
@@ -304,8 +304,11 @@ export const chatReplyImageExtension: MarkedExtension = {
 
 // ---- Client cache & DOM hydration ----
 
+/** A loaded image: its metadata (the base64 payload dropped once the Blob holds the bytes) and
+ *  its object URL. The URL is revoked when the entry leaves the cache, so a view that shows the
+ *  image later asks the cache again (loadCached) rather than keeping the URL. */
 interface CachedImage {
- image: ChatReplyImage;
+ image: Omit<ChatReplyImage, "dataBase64">;
  url: string;
 }
 
@@ -326,6 +329,11 @@ function touchCache(cache: Map<string, CachedImage>, key: string, entry: CachedI
   cache.delete(oldestKey);
   if (oldest) URL.revokeObjectURL(oldest.url);
  }
+}
+
+/** The cached thumbnail and full images, oldest first (for tests). */
+export function cachedReplyImages(): CachedImage[] {
+ return [...thumbCache.values(), ...fullCache.values()];
 }
 
 /** Revoke cached reply image object URLs (e.g. for tests). */
@@ -361,8 +369,8 @@ function loadCached(
  const existing = inflight.get(key);
  if (existing) return existing;
  const promise = fetchFn()
-  .then(image => {
-   const entry: CachedImage = { image, url: base64ToBlobUrl(image.dataBase64, image.mime) };
+  .then(({ dataBase64, ...image }) => {
+   const entry: CachedImage = { image, url: base64ToBlobUrl(dataBase64, image.mime) };
    touchCache(cache, key, entry);
    return entry;
   })
@@ -399,9 +407,12 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
  if (slots.length === 0) return;
 
  for (const slot of slots) {
-  const path = slot.dataset.replyImagePath ?? "";
+  // The renderer writes only normalized local paths, but raw HTML in a reply can write a slot of
+  // its own: a path that isn't one stays text.
+  const raw = slot.dataset.replyImagePath ?? "";
+  const path = normalizeLocalImagePath(raw);
   const alt = slot.dataset.replyImageAlt ?? "";
-  const name = basenameOf(path);
+  const name = basenameOf(path ?? raw);
 
   if (!loader || !path) {
    slot.replaceWith(document.createTextNode(alt || name));
@@ -430,8 +441,8 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
   figure.append(loadingRow);
   slot.replaceWith(figure);
 
-  const thumbKey = `${loader.cacheScope}\0thumb\0${path}`;
-  void loadCached(thumbCache, inFlightThumbs, thumbKey, () => loader.loadThumbnail(path, 640))
+  const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, `${loader.cacheScope}\0thumb\0${path}`, () => loader.loadThumbnail(path, THUMBNAIL_MAX_PX));
+  void loadThumbnail()
    .then(cached => {
     if (!figure.isConnected && !body.contains(figure)) return;
     figure.dataset.state = "loaded";
@@ -452,8 +463,11 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
      img.height = cached.image.height;
     }
     trigger.append(img);
-    trigger.addEventListener("click", () => {
-     openLightbox(trigger, path, alt, cached, loader);
+    trigger.addEventListener("click", ev => {
+     // An image inside a link ([![shot](/a.png)](https://…)) opens the lightbox, not the link.
+     ev.preventDefault();
+     ev.stopPropagation();
+     openLightbox(trigger, path, alt, cached.image, loadThumbnail, loader);
     });
     figure.append(trigger);
 
@@ -488,18 +502,21 @@ function renderFallback(figure: HTMLElement, title: string, reason: string) {
 
 let activeLightbox: HTMLDialogElement | null = null;
 
+/** The lightbox shows the thumbnail (through the cache: the URL the inline image was given may
+ *  have been revoked since) until the full image arrives. */
 function openLightbox(
  trigger: HTMLButtonElement,
  path: string,
  alt: string,
- thumb: CachedImage,
+ thumb: CachedImage["image"],
+ loadThumbnail: () => Promise<CachedImage>,
  loader: ReplyImageLoader,
 ) {
  activeLightbox?.close();
 
  const dialog = document.createElement("dialog");
  dialog.className = "chat-reply-image-lightbox";
- dialog.setAttribute("aria-label", alt || thumb.image.name || basenameOf(path));
+ dialog.setAttribute("aria-label", alt || thumb.name || basenameOf(path));
 
  const header = document.createElement("header");
  header.className = "chat-reply-image-lightbox-bar";
@@ -508,11 +525,11 @@ function openLightbox(
  meta.className = "chat-reply-image-lightbox-meta";
  const titleEl = document.createElement("span");
  titleEl.className = "chat-reply-image-lightbox-title";
- titleEl.textContent = alt || thumb.image.name || basenameOf(path);
+ titleEl.textContent = alt || thumb.name || basenameOf(path);
  const detailEl = document.createElement("span");
  detailEl.className = "chat-reply-image-lightbox-detail";
- const sizeText = formatByteSize(thumb.image.size);
- detailEl.textContent = sizeText ? `${thumb.image.name || basenameOf(path)} · ${sizeText}` : thumb.image.name || basenameOf(path);
+ const sizeText = formatByteSize(thumb.size);
+ detailEl.textContent = sizeText ? `${thumb.name || basenameOf(path)} · ${sizeText}` : thumb.name || basenameOf(path);
  meta.append(titleEl, detailEl);
 
  const actions = document.createElement("div");
@@ -520,8 +537,7 @@ function openLightbox(
 
  const download = document.createElement("a");
  download.className = "chat-reply-image-lightbox-action";
- download.href = thumb.url;
- download.download = thumb.image.name || basenameOf(path);
+ download.download = thumb.name || basenameOf(path);
  download.textContent = "Save";
 
  const closeBtn = document.createElement("button");
@@ -538,8 +554,7 @@ function openLightbox(
 
  const img = document.createElement("img");
  img.className = "chat-reply-image-lightbox-img";
- img.src = thumb.url;
- img.alt = alt || thumb.image.name || basenameOf(path);
+ img.alt = alt || thumb.name || basenameOf(path);
  stage.append(img);
 
  const statusNote = document.createElement("p");
@@ -563,17 +578,28 @@ function openLightbox(
  else dialog.setAttribute("open", "");
  closeBtn.focus();
 
+ let showsFull = false;
+ const previewed = loadThumbnail().then(cached => {
+  if (dialog.isConnected && !showsFull) {
+   img.src = cached.url;
+   download.href = cached.url;
+  }
+  return true;
+ }, () => false);
+
  const fullKey = `${loader.cacheScope}\0full\0${path}`;
  void loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path))
   .then(full => {
    if (!dialog.isConnected) return;
+   showsFull = true;
    img.src = full.url;
    download.href = full.url;
    download.download = full.image.name || basenameOf(path);
    statusNote.remove();
   })
-  .catch(() => {
+  .catch(async () => {
+   const preview = await previewed;
    if (!dialog.isConnected) return;
-   statusNote.textContent = "Showing preview (full image unavailable)";
+   statusNote.textContent = preview ? "Showing preview (full image unavailable)" : "Image unavailable";
   });
 }
