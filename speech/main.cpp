@@ -23,12 +23,15 @@ using json = nlohmann::json;
 constexpr size_t rate = WHISPER_SAMPLE_RATE;
 
 // Audio never leaves this process: native capture -> bounded PCM ring -> whisper.
-// The control pipe carries only stop; stdout carries text, state and an RMS meter.
+// The control pipe carries only stop and finish; stdout carries text, state and an RMS meter.
 struct Capture {
     std::mutex mutex;
     std::condition_variable changed;
     std::vector<float> ring = std::vector<float>(rate * 30);
+    // stopped aborts inference at once; finishing (capture already released) transcribes the
+    // audio not yet inferred and reports the result as final.
     std::atomic<bool> stopped{false};
+    std::atomic<bool> finishing{false};
     bool overflow = false;
     size_t read = 0, count = 0;
     std::atomic<float> level{0};
@@ -87,10 +90,10 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
     std::string committed, previous, partial;
     auto lastMeter = std::chrono::steady_clock::now();
     for (;;) {
-        bool stopped;
+        bool stopped, finishing;
         {
             std::unique_lock<std::mutex> lock(capture.mutex);
-            capture.changed.wait_for(lock, std::chrono::milliseconds(100), [&] { return capture.stopped.load() || capture.count >= rate / 10 || capture.overflow; });
+            capture.changed.wait_for(lock, std::chrono::milliseconds(100), [&] { return capture.stopped.load() || capture.finishing.load() || capture.count >= rate / 10 || capture.overflow; });
             if (capture.overflow || audio.size() + capture.count > rate * 30) {
                 emit({{"state", "error"}, {"error", "Dictation could not keep up with the microphone. Try again with fewer applications running."}});
                 std::exit(1);
@@ -101,9 +104,28 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             capture.read = (capture.read + capture.count) % capture.ring.size();
             capture.count = 0;
             stopped = capture.stopped;
+            finishing = capture.finishing;
         }
         const auto now = std::chrono::steady_clock::now();
         if (stopped) { emit({{"state", "stopped"}}); return; }
+        if (finishing) {
+            // The tail said since the last inference, however short: whisper takes at least
+            // half a second, so a shorter one is padded with silence.
+            if (audio.size() > inferred && !silentTail(audio, audio.size())) {
+                if (audio.size() < rate / 2) audio.resize(rate / 2, 0.0f);
+                if (whisper_full(context, params, audio.data(), static_cast<int>(audio.size())) != 0) {
+                    if (capture.stopped) { emit({{"state", "stopped"}}); return; }
+                    emit({{"state", "error"}, {"error", "On-device speech recognition failed."}}); std::exit(1);
+                }
+                partial.clear();
+                for (int i = 0; i < whisper_full_n_segments(context); ++i) partial += whisper_full_get_segment_text(context, i);
+                partial = trim(std::move(partial));
+            } else if (audio.size() > inferred) { partial.clear(); }
+            const std::string text = committed.empty() ? partial : partial.empty() ? committed : committed + " " + partial;
+            emit({{"state", "final"}, {"text", text}});
+            emit({{"state", "stopped"}});
+            return;
+        }
         if (now - lastMeter >= std::chrono::milliseconds(100)) {
             emit({{"state", "recording"}, {"level", capture.level.load()}}); lastMeter = now;
         }
@@ -158,11 +180,16 @@ int main(int argc, char ** argv) {
     }
     emit({{"state", "recording"}, {"level", 0}});
     std::thread worker([&] { transcribe(context, capture, locale); });
+    // stop (or the control pipe closing) aborts; finish transcribes what was captured first.
     std::string command;
-    while (std::getline(std::cin, command) && command != "stop") {}
-    // Release capture before waiting for final inference, including control-pipe EOF.
+    while (std::getline(std::cin, command) && command != "stop" && command != "finish") {}
+    const bool finish = command == "finish";
+    // Release capture before waiting for final inference: every captured sample is in the ring.
     ma_device_uninit(&device);
-    { std::lock_guard<std::mutex> lock(capture.mutex); capture.stopped = true; }
+    {
+        std::lock_guard<std::mutex> lock(capture.mutex);
+        if (finish) capture.finishing = true; else capture.stopped = true;
+    }
     capture.changed.notify_one();
     worker.join();
     whisper_free(context);

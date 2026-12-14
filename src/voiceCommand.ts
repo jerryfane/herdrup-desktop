@@ -721,3 +721,15 @@ export const NO_AGENTS_NOTICE = "Connect to a machine to use voice commands";
 export function composeDictation(base: string, text: string): string {
   return base ? (text ? base + " " + text : base) : text;
 }
+
+/** What a "tell" leaves in the agent's composer, which holds `field` and `attachments` staged
+ *  files (HerdrApp.swift takeVoiceHandoff): the message after anything already typed, joined with
+ *  a space. "press enter" (`send`) sends it at once only from an empty composer with nothing
+ *  staged: the composer sends its whole field with its attachments, so a typed draft is never sent
+ *  or lost and staged files never go with it; they wait in the composer for the user. Null: no
+ *  message, the composer stays as it is. */
+export function voiceTellComposer(field: string, attachments: number, message: string, send: boolean): { text: string; send: boolean } | null {
+  const text = message.trim();
+  if (!text) return null;
+  return { text: field ? field + " " + text : text, send: send && !field && attachments === 0 };
+}

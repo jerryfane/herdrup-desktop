@@ -163,9 +163,10 @@ func main() {
 			return
 		}
 		// The voice key listens from any app; the device's only app has
-		// nothing else to listen from.
+		// nothing else to listen from. Off the main thread: registering
+		// waits for it.
 		if !kioskEnabled() {
-			voiceKey.start()
+			go voiceKey.start()
 		}
 		// Reconnect to the saved machine when it logs in with a key; a
 		// password is never saved, so those wait for the user.

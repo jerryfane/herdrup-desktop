@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -131,6 +132,64 @@ func TestVoiceKeyPausesWhileSettingsRecords(t *testing.T) {
 	}
 	if !fake.held[DefaultVoiceShortcut] {
 		t.Fatalf("recording ended without the shortcut back: %v", fake.held)
+	}
+}
+
+// mainThreadShortcuts registers on a stand-in main thread and waits for it,
+// as mygo.GlobalShortcut does. Before each change it lets the main thread
+// run the island's close handler, as when the island closes meanwhile.
+type mainThreadShortcuts struct {
+	fakeShortcuts
+	main   chan func()
+	closed func()
+}
+
+func (m *mainThreadShortcuts) onMain(fn func()) {
+	m.main <- m.closed
+	done := make(chan struct{})
+	m.main <- func() { fn(); close(done) }
+	<-done
+}
+
+func (m *mainThreadShortcuts) Register(acc string, fn func()) error {
+	var err error
+	m.onMain(func() { err = m.fakeShortcuts.Register(acc, fn) })
+	return err
+}
+
+func (m *mainThreadShortcuts) Unregister(acc string) {
+	m.onMain(func() { m.fakeShortcuts.Unregister(acc) })
+}
+
+func TestVoiceKeyShortcutChangesDoNotBlockTheIslandClosing(t *testing.T) {
+	v := newVoiceKey(t.TempDir(), "/voice-island.html", func() *mygo.Window { return nil })
+	main := make(chan func())
+	go func() {
+		for fn := range main {
+			fn()
+		}
+	}()
+	v.registrar = &mainThreadShortcuts{
+		fakeShortcuts: fakeShortcuts{held: map[string]bool{}, taken: map[string]bool{}},
+		main:          main,
+		closed:        func() { v.islandClosed(nil) },
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		v.start()
+		if _, err := v.SetShortcut("Alt+Space"); err != nil {
+			t.Error(err)
+		}
+		if _, err := v.RecordShortcut(true); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-finished:
+		close(main)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a shortcut change waiting for the main thread blocked the island's close handler there")
 	}
 }
 

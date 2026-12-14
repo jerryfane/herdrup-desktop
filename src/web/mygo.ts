@@ -64,6 +64,7 @@ export const Desk = new Proxy(implemented, {
 /** No dictation in the browser (dictation.ts hides the microphone in this build). */
 export const Dictation: typeof GoDictation = {
  start: () => Promise.reject(new Error("Dictation isn't available in the browser.")),
+ finish: async () => ({ text: "", final: false }),
  stop: async () => {},
 };
 

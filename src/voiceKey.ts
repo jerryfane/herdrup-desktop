@@ -3,7 +3,7 @@
 // its microphone does; otherwise the island listens for a command: "open X", "tell X …".
 // This page runs the capture, as it has the roster and the agents' pages; the island page
 // (voiceIsland.ts) only draws the view this sends and reports its buttons.
-import { Dictation, VoiceKey, events, type AgentTarget, type VoiceIslandAction, type VoiceIslandView } from "./mygo";
+import { Dictation, VoiceKey, events, type AgentTarget, type DictationResult, type VoiceIslandAction, type VoiceIslandView } from "./mygo";
 import { claimDictation, composerDictating, enqueue, focusedComposer, type ComposerDictation, type ComposerHeard } from "./dictation";
 import { errorText } from "./errors";
 import {
@@ -100,7 +100,7 @@ function startComposer(composer: ComposerDictation, roster: VoiceRoster | null) 
   composer.startForCommand(heard => {
     if (running.kind !== "composer" || running.capture !== capture) return;
     running = { kind: "none" };
-    if (heard) decided(decide(capture, heard.transcript, "composer"), composer, heard);
+    if (heard) decided(decide(capture, heard.transcript, heard.final, "composer"), composer, heard);
   });
   if (composer.busy) running = { kind: "composer", composer, capture };
 }
@@ -119,8 +119,8 @@ function startCapture(roster: VoiceRoster | null) {
   });
 }
 
-/** Done: the capture stops and what it heard decides. The helper reports partial results only and
- *  a stop the user asked for ends the speech, so the last one is the settled transcript. */
+/** Done: the capture stops, the helper transcribes the speech captured before the stop (bounded,
+ *  Dictation.finish), and its result decides: settled only when the helper finished it. */
 function finish() {
   if (running.kind === "composer") { running.composer.finishCommand(); return; }
   if (running.kind !== "capture" || running.finishing) return;
@@ -128,11 +128,12 @@ function finish() {
   capture.finishing = true;
   show({ phase: "transcribing", token: capture.token, startedAt: capture.startedAt, stoppedAt: Date.now(), transcript: capture.transcript });
   enqueue(async () => {
-    try { await Dictation.stop(capture.token); }
+    let heard: DictationResult;
+    try { heard = await Dictation.finish(capture.token); }
     catch (error) { if (running === capture) { endCapture(); notice(errorText(error)); } return; }
     if (running !== capture) return;
     endCapture();
-    decided(decide(capture.capture, capture.transcript, "commandCapture"));
+    decided(decide(capture.capture, heard.final ? heard.text : heard.text || capture.transcript, heard.final, "commandCapture"));
   });
 }
 
@@ -151,10 +152,10 @@ function endCapture() {
   running = { kind: "none" };
 }
 
-function decide(capture: VoiceCapture, transcript: string, surface: VoiceCommandSurface): VoiceCommandAction {
+function decide(capture: VoiceCapture, transcript: string, transcriptIsFinal: boolean, surface: VoiceCommandSurface): VoiceCommandAction {
   const roster = host.guest() ? null : host.roster();
   return VoiceCommandDecider.decide({
-    capture, transcript, transcriptIsFinal: true, matcher: matcher(roster), currentScope: scope(roster), surface, policy: policy(),
+    capture, transcript, transcriptIsFinal, matcher: matcher(roster), currentScope: scope(roster), surface, policy: policy(),
   });
 }
 

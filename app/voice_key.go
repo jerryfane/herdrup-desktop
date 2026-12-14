@@ -94,16 +94,29 @@ type VoiceKey struct {
 	islandURL string
 	main      func() *mygo.Window
 
+	// regMu serializes the shortcut changes (start, SetShortcut,
+	// RecordShortcut) across their registrar calls, which wait for the main
+	// thread. Nothing on the main thread takes it.
+	regMu sync.Mutex
+	// registered is the accelerator the desktop holds for us; empty while
+	// none is (off, failed or paused for recording). Guarded by regMu.
+	registered string
+
+	// islandMu serializes ShowIsland and HideIsland across their window
+	// calls, which wait for the main thread. Nothing on the main thread
+	// takes it.
+	islandMu sync.Mutex
+
+	// mu guards the fields below. It is never held across a registrar or
+	// window call: those wait for the main thread, and the island's OnClosed
+	// runs there and takes mu.
 	mu sync.Mutex
 	// loaded: shortcut is the saved one.
-	loaded   bool
-	shortcut string
-	// registered is the accelerator the desktop holds for us; empty while
-	// none is (off, failed or paused for recording).
-	registered string
-	lastError  string
-	island     *mygo.Window
-	view       VoiceIslandView
+	loaded    bool
+	shortcut  string
+	lastError string
+	island    *mygo.Window
+	view      VoiceIslandView
 }
 
 func newVoiceKey(dir, islandURL string, main func() *mygo.Window) *VoiceKey {
@@ -134,7 +147,18 @@ func (v *VoiceKey) loadLocked() error {
 	return nil
 }
 
-func (v *VoiceKey) saveLocked(shortcut string) error {
+// load reads the saved shortcut once and returns it.
+func (v *VoiceKey) load() (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.loadLocked(); err != nil {
+		return "", err
+	}
+	return v.shortcut, nil
+}
+
+// save writes shortcut; regMu serializes the writes.
+func (v *VoiceKey) save(shortcut string) error {
 	data, err := json.MarshalIndent(voiceKeyFile{Shortcut: &shortcut}, "", "  ")
 	if err != nil {
 		return err
@@ -157,11 +181,24 @@ func (v *VoiceKey) settingsLocked() VoiceShortcutSettings {
 	return VoiceShortcutSettings{Shortcut: v.shortcut, Default: DefaultVoiceShortcut, Error: v.lastError}
 }
 
+func (v *VoiceKey) settings() VoiceShortcutSettings {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.settingsLocked()
+}
+
+func (v *VoiceKey) setError(message string) {
+	v.mu.Lock()
+	v.lastError = message
+	v.mu.Unlock()
+}
+
 func (v *VoiceKey) pressed() { VoiceKeyPressed.Broadcast(true) }
 
-// registerLocked makes the desktop hold shortcut for us, giving up the one
-// it held before; on failure it holds none and says why.
-func (v *VoiceKey) registerLocked(shortcut string) error {
+// register makes the desktop hold shortcut for us, giving up the one it
+// held before; on failure it holds none and says why. The caller holds
+// regMu and not mu.
+func (v *VoiceKey) register(shortcut string) error {
 	if v.registered == shortcut {
 		return nil
 	}
@@ -185,18 +222,21 @@ func shortcutError(err error) error {
 	return fmt.Errorf("Couldn't use these keys. Another app may already use them, or they aren't a shortcut the desktop allows (%s).", detail)
 }
 
-// start registers the saved shortcut at launch.
+// start registers the saved shortcut at launch. Call it off the main
+// thread: it waits for the main thread while holding regMu.
 func (v *VoiceKey) start() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if err := v.loadLocked(); err != nil {
-		v.lastError = err.Error()
+	v.regMu.Lock()
+	defer v.regMu.Unlock()
+	shortcut, err := v.load()
+	if err != nil {
+		v.setError(err.Error())
 		return
 	}
-	v.lastError = ""
-	if err := v.registerLocked(v.shortcut); err != nil {
-		v.lastError = err.Error()
+	message := ""
+	if err := v.register(shortcut); err != nil {
+		message = err.Error()
 	}
+	v.setError(message)
 }
 
 // ShortcutSettings returns the voice key for Settings.
@@ -214,44 +254,47 @@ func (v *VoiceKey) ShortcutSettings() (VoiceShortcutSettings, error) {
 // working and the error says why.
 func (v *VoiceKey) SetShortcut(shortcut string) (VoiceShortcutSettings, error) {
 	shortcut = strings.TrimSpace(shortcut)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if err := v.loadLocked(); err != nil {
+	v.regMu.Lock()
+	defer v.regMu.Unlock()
+	if _, err := v.load(); err != nil {
 		return VoiceShortcutSettings{}, err
 	}
 	previous := v.registered
-	if err := v.registerLocked(shortcut); err != nil {
-		if previous != "" && v.registerLocked(previous) != nil {
-			v.lastError = "Your previous shortcut stopped working too. Choose another."
+	if err := v.register(shortcut); err != nil {
+		if previous != "" && v.register(previous) != nil {
+			v.setError("Your previous shortcut stopped working too. Choose another.")
 		}
-		return v.settingsLocked(), err
+		return v.settings(), err
 	}
-	if err := v.saveLocked(shortcut); err != nil {
-		_ = v.registerLocked(previous)
-		return v.settingsLocked(), err
+	if err := v.save(shortcut); err != nil {
+		_ = v.register(previous)
+		return v.settings(), err
 	}
+	v.mu.Lock()
 	v.shortcut, v.lastError = shortcut, ""
-	return v.settingsLocked(), nil
+	v.mu.Unlock()
+	return v.settings(), nil
 }
 
 // RecordShortcut pauses the voice key while Settings records new keys, so
 // pressing the current ones records them instead of starting to listen, and
 // resumes it when recording ends.
 func (v *VoiceKey) RecordShortcut(recording bool) (VoiceShortcutSettings, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if err := v.loadLocked(); err != nil {
+	v.regMu.Lock()
+	defer v.regMu.Unlock()
+	target, err := v.load()
+	if err != nil {
 		return VoiceShortcutSettings{}, err
 	}
-	target := v.shortcut
 	if recording {
 		target = ""
 	}
-	v.lastError = ""
-	if err := v.registerLocked(target); err != nil {
-		v.lastError = err.Error()
+	message := ""
+	if err := v.register(target); err != nil {
+		message = err.Error()
 	}
-	return v.settingsLocked(), nil
+	v.setError(message)
+	return v.settings(), nil
 }
 
 // ShowIsland shows view in the island at the top centre of the display the
@@ -260,11 +303,13 @@ func (v *VoiceKey) RecordShortcut(recording bool) (VoiceShortcutSettings, error)
 // the taskbar, Dock and app switcher, and on macOS it takes the keyboard
 // without activating herdrup.
 func (v *VoiceKey) ShowIsland(view VoiceIslandView) {
+	v.islandMu.Lock()
+	defer v.islandMu.Unlock()
 	v.mu.Lock()
 	v.view = view
 	island := v.island
-	created := island == nil
-	if created {
+	v.mu.Unlock()
+	if island == nil {
 		island = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Voice command",
 			URL:             v.islandURL,
@@ -284,19 +329,11 @@ func (v *VoiceKey) ShowIsland(view VoiceIslandView) {
 			DisableMaximize: true,
 			Panel:           true,
 		})
-		// Closing the island (Cmd+W, Alt+F4, quitting) cancels the capture; the
-		// next one opens a new island.
-		island.OnClosed(func() {
-			v.mu.Lock()
-			if v.island == island {
-				v.island = nil
-			}
-			v.mu.Unlock()
-			VoiceIslandActed.Broadcast(VoiceIslandAction{Action: "cancel"})
-		})
+		island.OnClosed(func() { v.islandClosed(island) })
+		v.mu.Lock()
 		v.island = island
+		v.mu.Unlock()
 	}
-	v.mu.Unlock()
 	VoiceIslandChanged.Broadcast(view)
 	if !island.IsVisible() {
 		display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
@@ -313,8 +350,22 @@ func islandOrigin(work mygo.Rectangle) (int, int) {
 	return work.X + (work.Width-voiceIslandWidth)/2, work.Y + voiceIslandGap
 }
 
+// islandClosed runs on the main thread when the island closes (Cmd+W,
+// Alt+F4, quitting): it cancels the capture, and the next one opens a new
+// island.
+func (v *VoiceKey) islandClosed(island *mygo.Window) {
+	v.mu.Lock()
+	if v.island == island {
+		v.island = nil
+	}
+	v.mu.Unlock()
+	VoiceIslandActed.Broadcast(VoiceIslandAction{Action: "cancel"})
+}
+
 // HideIsland hides the island; the next ShowIsland reuses it.
 func (v *VoiceKey) HideIsland() {
+	v.islandMu.Lock()
+	defer v.islandMu.Unlock()
 	v.mu.Lock()
 	island := v.island
 	v.view = VoiceIslandView{}

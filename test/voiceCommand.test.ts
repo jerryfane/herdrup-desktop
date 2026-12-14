@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   AgentNameMatcher, NO_AGENTS_NOTICE, VoiceAgentAliases, VoiceCommandDecider, VoiceCommandParser, composeDictation,
-  decideVoiceKey, noticeText, resolveVoiceCommand, voiceAgent,
+  decideVoiceKey, noticeText, resolveVoiceCommand, voiceAgent, voiceTellComposer,
   type AgentMatchResult, type AliasStorage, type VoiceCommand, type VoiceCommandAction, type VoiceCommandPolicy,
   type VoiceCommandResolution, type VoiceCommandScope, type VoiceCommandSurface,
 } from "../src/voiceCommand";
@@ -419,6 +419,17 @@ describe("the voice key", () => {
     expect(composeDictation("", "fix it")).toBe("fix it");
     expect(composeDictation("draft", "fix it")).toBe("draft fix it");
     expect(composeDictation("draft", "")).toBe("draft");
+  });
+
+  test("a tell keeps the agent's typed draft and sends only from an empty composer", () => {
+    expect(voiceTellComposer("", 0, "run the tests", true)).toEqual({ text: "run the tests", send: true });
+    expect(voiceTellComposer("", 0, "run the tests", false)).toEqual({ text: "run the tests", send: false });
+    // A typed draft stays, the message after it, and nothing is sent with it.
+    expect(voiceTellComposer("half a thought", 0, "run the tests", true)).toEqual({ text: "half a thought run the tests", send: false });
+    expect(voiceTellComposer("half a thought", 0, "run the tests", false)).toEqual({ text: "half a thought run the tests", send: false });
+    // Staged attachments never go out with a spoken message.
+    expect(voiceTellComposer("", 2, "run the tests", true)).toEqual({ text: "run the tests", send: false });
+    expect(voiceTellComposer("draft", 0, "  ", true)).toBeNull();
   });
 });
 

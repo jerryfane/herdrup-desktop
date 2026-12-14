@@ -43,8 +43,9 @@ export function focusedComposer(): ComposerDictation | null {
   return null;
 }
 
-/** What a voice key dictation into a composer heard: the field before it and the words. */
-export interface ComposerHeard { base: string; transcript: string }
+/** What a voice key dictation into a composer heard: the field before it, the words, and whether
+ *  they are the helper's final transcript (DictationResult.final). */
+export interface ComposerHeard { base: string; transcript: string; final: boolean }
 
 export class ComposerDictation {
   readonly button = document.createElement("button");
@@ -67,6 +68,8 @@ export class ComposerDictation {
   private heard = "";
   /** Set while the voice key dictates here: called with what was heard on Done, null otherwise. */
   private command: ((heard: ComposerHeard | null) => void) | null = null;
+  /** Done was pressed: the field stays busy until the helper's final transcript. */
+  private finishing = false;
   private off: () => void;
   private hidden = () => { if (document.hidden) this.stop(); };
   /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation. */
@@ -85,7 +88,8 @@ export class ComposerDictation {
     this.off = events.dictationChanged.on(event => {
       if (this.disposed || !this.token || event.token !== this.token) return;
       if (event.error) { this.stop(); this.showError(event.error); return; }
-      if (event.state === "stopped") { this.stop(); return; }
+      // A finishing helper stops once it has sent its final; finishCommand ends the dictation then.
+      if (event.state === "stopped") { if (!this.finishing) this.stop(); return; }
       if (event.state === "recording" && !this.recording) {
         this.recording = true; this.started = Date.now();
         this.clock = window.setInterval(() => this.draw(0), 100);
@@ -119,12 +123,22 @@ export class ComposerDictation {
     this.start();
     if (this.busy) this.command = done;
   }
-  /** Ends the voice key dictation as Done, handing what was heard to its callback. */
+  /** Ends the voice key dictation as Done: waits for the helper's final transcript (its tail
+   *  after the last partial), then hands what was heard to its callback. Stopped meanwhile by
+   *  anything else, the callback gets null as from stop. */
   finishCommand() {
-    const done = this.command, heard = { base: this.base, transcript: this.heard };
-    this.command = null;
-    this.stop();
-    done?.(heard);
+    const token = this.token;
+    if (!token || !this.command || this.finishing) return;
+    this.finishing = true;
+    enqueue(async () => {
+      const result = await Dictation.finish(token).catch(() => null);
+      if (this.token !== token) return;
+      const done = this.command;
+      const heard = { base: this.base, transcript: result?.final ? result.text : result?.text || this.heard, final: result?.final ?? false };
+      this.command = null;
+      this.stop();
+      done?.(heard);
+    });
   }
   /** Writes the field as the voice key decided, as typing would. */
   write(value: string) {
@@ -150,7 +164,7 @@ export class ComposerDictation {
   stop() {
     const token = this.token;
     if (!token) return;
-    this.token = null; this.recording = false;
+    this.token = null; this.recording = false; this.finishing = false;
     if (owner === this) owner = null;
     clearInterval(this.clock); this.clock = undefined;
     if (this.raf !== undefined) { cancelAnimationFrame(this.raf); this.raf = undefined; }

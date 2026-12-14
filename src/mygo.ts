@@ -580,6 +580,17 @@ export interface DictationEvent {
   error?: string;
 }
 
+/** DictationResult is what a finished dictation heard. */
+export interface DictationResult {
+  /**
+   * Text is the final transcript, or the last partial one when the helper
+   * did not finish in time.
+   */
+  text: string;
+  /** Final: the helper transcribed everything captured before the stop. */
+  final: boolean;
+}
+
 export interface Endpoint {
   relay: string;
   hostID: string;
@@ -3534,12 +3545,22 @@ export const Symbols = {
  * provider selection, URL, API key, network client or cloud fallback.
  */
 export const Dictation = {
+  /**
+   * Finish ends capture and waits, at most dictationFinishWait, for the helper
+   * to transcribe the speech captured before it, as SpeechDictator.stop waits
+   * for the recognizer's final. A helper still transcribing then is killed and
+   * the last partial result is returned, not final.
+   */
+  finish(token: string): Promise<DictationResult> {
+    return call("Dictation.Finish", token);
+  },
   start(token: string, locale: string): Promise<void> {
     return call("Dictation.Start", token, locale);
   },
   /**
-   * Stop preserves the last partial result, matching SpeechDictator.stop. Killing
-   * inference releases capture immediately; no late result can overwrite typed text.
+   * Stop drops the capture at once and keeps the last partial result: killing
+   * inference releases the microphone immediately, and no late result can
+   * overwrite text typed after it. Finish waits for the final result instead.
    */
   stop(token: string): Promise<void> {
     return call("Dictation.Stop", token);

@@ -13,6 +13,7 @@ import "./interaction.css";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
 import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TopicsUpdate } from "./mygo";
+import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { composerExpanded } from "./gramModel";
@@ -367,13 +368,16 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
 function revealPromptOn(page: Detail, prompt: OpenedPrompt, pressed: number) {
  if (page === current && !page.disposed && !page.plainTerminal) void page.revealPrompt(prompt, pressed);
 }
-/** A voice command's "tell": the open page of target gets text in its composer, as typing would,
- *  and sends it when `send` ("press enter"). False when target's agent page is not the one open. */
+/** A voice command's "tell": the open page of target gets text in its composer after what it
+ *  holds, as typing would, and sends it when `send` ("press enter") and the composer held nothing
+ *  (voiceTellComposer). False when target's agent page is not the one open. */
 export function fillComposer(target: AgentTarget, text: string, send: boolean): boolean {
  const page = current;
  if (!page || page.disposed || page.plainTerminal || JSON.stringify(page.target) !== JSON.stringify(target)) return false;
- page.input.value = text; page.input.dispatchEvent(new Event("input")); page.input.focus();
- if (send) void page.sendPrompt();
+ const filled = voiceTellComposer(page.input.value, page.attachments.length, text, send);
+ if (!filled) return true;
+ page.input.value = filled.text; page.input.dispatchEvent(new Event("input")); page.input.focus();
+ if (filled.send) void page.sendPrompt();
  return true;
 }
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
