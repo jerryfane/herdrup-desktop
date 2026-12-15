@@ -335,7 +335,11 @@
 .chat-reply-image-lightbox-action:hover { background: var(--color-surface-raised); color: var(--color-text); }
 button.chat-reply-image-lightbox-action { background: var(--color-surface-raised); color: var(--color-text); }
 .chat-reply-image-lightbox-action:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 1px; }
-.chat-reply-image-lightbox-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; overflow: auto; flex: 1; min-height: 0; }
+/* The stage sizes from its image (flex-basis auto), not from 0%: in the dialog's auto height a 0%
+   basis can resolve to 0, which left a 32px strip with the image cropped top and bottom.
+   min-height: 0 still lets it shrink and scroll inside max-height; safe center keeps an
+   overflowing image's top reachable. */
+.chat-reply-image-lightbox-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-content: safe center; gap: 8px; padding: 16px; overflow: auto; flex: 1 1 auto; min-height: 0; }
 .chat-reply-image-lightbox-img { display: block; max-width: 100%; max-height: calc(92vh - 110px); width: auto; height: auto; object-fit: contain; }
 .chat-reply-image-lightbox-status { margin: 0; font: 400 12px/1.3 var(--font-app); color: var(--color-text-dim); }
 .chat-markdown td.chat-table-gain { color: var(--chat-ok); }
