@@ -3,8 +3,10 @@
 <html lang="en" class="desk">
   <head>
     <meta charset="UTF-8" />
-    <!-- Block transcript/diagram resource loads before renderers can fetch them. -->
-    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:; media-src 'none'; font-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'" />
+    <!-- Block transcript/diagram resource loads before renderers can fetch them. blob: carries the
+         inline reply images chatReplyImage.ts builds from bytes Herdr sent; a page can only show
+         blob URLs it created itself. -->
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' blob: data:; media-src 'none'; font-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>herdrup</title>
     <link rel="stylesheet" href="./src/style.css" />
