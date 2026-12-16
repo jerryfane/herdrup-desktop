@@ -15,7 +15,7 @@ func TestKioskNeverChecksGitHubOrOffersADownload(t *testing.T) {
 	u.publish = func(AppUpdateState) {}
 	u.release = func() bool { return true } // a release build, as on the device
 	looked := false
-	u.latest = func(context.Context) (string, error) { looked = true; return "9.9.9", nil }
+	u.latest = func(context.Context, bool) (string, error) { looked = true; return "9.9.9", nil }
 	got := u.check(context.Background(), true)
 	if looked || got.Phase != "disabled" || got.Reason != kioskUpdateReason || got.Newer() {
 		t.Fatalf("kiosk check: %+v (read GitHub: %v)", got, looked)

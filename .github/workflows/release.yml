@@ -512,10 +512,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
-          # Not a prerelease, even for a preview tag: GitHub's releases/latest, which the
-          # guest invite page links computers to, skips prereleases.
+          # A preview tag (v0.1.1-preview.1: a "-" in it) is a prerelease, never the
+          # latest: installed apps take previews only with Get previews on. A stable tag
+          # (v0.1.0) is the latest release, which the guest invite page links computers to.
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            channel=(--prerelease --latest=false)
+          else
+            channel=(--latest)
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "herdrup $GITHUB_REF_NAME" --generate-notes --latest dist/*
+            --verify-tag --title "herdrup $GITHUB_REF_NAME" --generate-notes "${channel[@]}" dist/*
 
   # Wake Guest Web auto-vendoring in themartianapp/herdrup after a desktop release publishes.
   # Requires repo secret HERDRUP_DISPATCH_TOKEN (PAT with contents:write on themartianapp/herdrup).

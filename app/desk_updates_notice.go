@@ -15,22 +15,37 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
 )
 
-// appReleasesRepo publishes the app (mygo.config.ts updates.github). Every
-// release is marked latest, previews included (release.yml).
+// appReleasesRepo publishes the app (mygo.config.ts updates.github).
+// Stable releases are marked latest; previews are prereleases (release.yml).
 const appReleasesRepo = "jerryfane/herdrup-desktop"
+
+// appReleasesAPI is appReleasesRepo in the GitHub API, replaced in tests.
+var appReleasesAPI = "https://api.github.com/repos/" + appReleasesRepo
+
+// appReleasesPerPage is how many releases, newest first, a check with
+// previews reads: GitHub's most, in one request.
+const appReleasesPerPage = 100
 
 // appUpdateNotificationPrefix starts the ID of an update notification.
 const appUpdateNotificationPrefix = "app-update/"
 
-// latestPublishedVersion is the version of the repository's latest release,
-// without the tag's "v".
-func latestPublishedVersion(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+appReleasesRepo+"/releases/latest", nil)
+// latestPublishedVersion is the newest published version, without the
+// tag's "v": the repository's latest release, its newest stable one; with
+// previews, the highest version (newerVersion's order, mygo's Compare) of
+// the newest releases that are not drafts, previews included, as mygo's
+// updater finds with prereleases on. Either way one request a check.
+func latestPublishedVersion(ctx context.Context, previews bool) (string, error) {
+	path := "/releases/latest"
+	if previews {
+		path = "/releases?per_page=" + strconv.Itoa(appReleasesPerPage)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, appReleasesAPI+path, nil)
 	if err != nil {
 		return "", err
 	}
@@ -44,17 +59,41 @@ func latestPublishedVersion(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("latest release: %s", resp.Status)
 	}
-	var release struct {
-		Tag string `json:"tag_name"`
+	type release struct {
+		Tag   string `json:"tag_name"`
+		Draft bool   `json:"draft"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if !previews {
+		var latest release
+		if err := json.NewDecoder(resp.Body).Decode(&latest); err != nil {
+			return "", err
+		}
+		version := strings.TrimPrefix(latest.Tag, "v")
+		if version == "" {
+			return "", errors.New("latest release has no tag")
+		}
+		return version, nil
+	}
+	var releases []release
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
 		return "", err
 	}
-	version := strings.TrimPrefix(release.Tag, "v")
-	if version == "" {
-		return "", errors.New("latest release has no tag")
+	var best string
+	var bestVersion version
+	for _, r := range releases {
+		tag, ok := strings.CutPrefix(r.Tag, "v")
+		v, parsed := parseVersion(tag)
+		if r.Draft || !ok || !parsed {
+			continue
+		}
+		if best == "" || compareVersions(v, bestVersion) > 0 {
+			best, bestVersion = tag, v
+		}
 	}
-	return version, nil
+	if best == "" {
+		return "", errors.New("no release is published")
+	}
+	return best, nil
 }
 
 // appReleaseURL is the release page of version.
@@ -174,10 +213,12 @@ func cmpInt(a, b int) int {
 	return 0
 }
 
-// appUpdateNotice is app-update.json: the newest version announced, so each
-// is announced once, across restarts.
-type appUpdateNotice struct {
-	Announced string `json:"announced"`
+// appUpdateFile is app-update.json: the newest version announced, so each
+// is announced once, across restarts, and the owner's "Get previews" choice
+// (SetAppPreviews).
+type appUpdateFile struct {
+	Announced string `json:"announced,omitempty"`
+	Previews  bool   `json:"previews,omitempty"`
 }
 
 // noticeAppUpdate announces s's newer version once: a desktop notification
@@ -200,27 +241,66 @@ func (d *Desk) noticeAppUpdate(s AppUpdateState, auto bool) {
 // markAppUpdateAnnounced records version as announced and reports whether
 // it was not before.
 func (d *Desk) markAppUpdateAnnounced(version string) bool {
-	d.storeMu.Lock()
-	defer d.storeMu.Unlock()
-	path := filepath.Join(d.dir, "app-update.json")
-	var notice appUpdateNotice
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &notice)
-	}
-	if notice.Announced == version {
-		return false
-	}
-	notice.Announced = version
-	data, err := json.Marshal(notice)
-	if err == nil && os.MkdirAll(d.dir, 0o700) == nil {
-		tmp := path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o600); err == nil {
-			err = os.Rename(tmp, path)
-		}
-	}
+	announce := false
+	err := d.editAppUpdateFile(func(f *appUpdateFile) bool {
+		announce = f.Announced != version
+		f.Announced = version
+		return announce
+	})
 	if err != nil {
 		// Announce it anyway: a notification again later beats none.
 		log.Printf("app update notice: %v", err)
+		return true
 	}
-	return true
+	return announce
+}
+
+func (d *Desk) appUpdateFilePath() string { return filepath.Join(d.dir, "app-update.json") }
+
+// readAppUpdateFile reads app-update.json; a missing one is empty.
+func (d *Desk) readAppUpdateFile() (appUpdateFile, error) {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	return d.readAppUpdateFileLocked()
+}
+
+// readAppUpdateFileLocked is readAppUpdateFile. d.storeMu must be held.
+func (d *Desk) readAppUpdateFileLocked() (appUpdateFile, error) {
+	var file appUpdateFile
+	data, err := os.ReadFile(d.appUpdateFilePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return file, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &file)
+	}
+	if err != nil {
+		return appUpdateFile{}, fmt.Errorf("reading app-update.json: %w", err)
+	}
+	return file, nil
+}
+
+// editAppUpdateFile applies change to app-update.json and writes it when
+// change reports a change. One that can't be read is started over, so the
+// choice it held is lost rather than the app's updates stuck.
+func (d *Desk) editAppUpdateFile(change func(*appUpdateFile) bool) error {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	file, _ := d.readAppUpdateFileLocked()
+	if !change(&file) {
+		return nil
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(d.dir, 0o700); err != nil {
+		return err
+	}
+	path := d.appUpdateFilePath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +46,7 @@ func TestAppUpdatePackageInstallHearsOfANewerRelease(t *testing.T) {
 	h := newAppUpdateHarness(false)
 	h.reason = func() (string, bool) { return "Installed by your package manager; update it there.", true }
 	latest, latestErr, asked := "0.1.0-preview.6", error(nil), 0
-	h.latest = func(context.Context) (string, error) { asked++; return latest, latestErr }
+	h.latest = func(context.Context, bool) (string, error) { asked++; return latest, latestErr }
 	got := h.check(context.Background(), true)
 	if got.Phase != "outdated" || got.Version != "0.1.0-preview.6" || got.Reason == "" || !got.Newer() {
 		t.Fatalf("a newer release reads as %+v", got)
@@ -231,5 +234,134 @@ func TestAppUpdatesRequestWaitsUntilThePageShowsIt(t *testing.T) {
 	d.AppUpdatesShown()
 	if d.AppUpdatesPending() {
 		t.Fatal("still pending after the page showed it")
+	}
+}
+
+// Owner 2026-12-16: from 0.1.0 installs follow stable releases unless the
+// owner turns on Get previews; the choice outlives a restart and sets the
+// updater at launch.
+func TestAppPreviewsChoiceIsKeptAndSetsTheUpdater(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	h := newAppUpdateHarness(true)
+	d.appUpdates = h.appUpdates
+	if on, err := d.GetAppPreviews(); on || err != nil {
+		t.Fatalf("a new install gets previews: %v, %v", on, err)
+	}
+	if err := d.SetAppPreviews(true); err != nil {
+		t.Fatal(err)
+	}
+	// Turning it on checks again, with prereleases.
+	for deadline := time.Now().Add(5 * time.Second); h.fake.checkCount() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("turning previews on did not check again")
+		}
+	}
+	h.waitPhase(t, "upToDate")
+	h.fake.mu.Lock()
+	checked := append([]bool(nil), h.fake.checked...)
+	h.fake.mu.Unlock()
+	if len(checked) != 1 || !checked[0] {
+		t.Fatalf("checks with prereleases %v, want [true]", checked)
+	}
+	// An announcement keeps the choice.
+	d.markAppUpdateAnnounced("0.1.1")
+
+	restarted := newDesk(dir)
+	after := newAppUpdateHarness(true)
+	restarted.appUpdates = after.appUpdates
+	restarted.followSavedAppPreviews()
+	if on, err := restarted.GetAppPreviews(); !on || err != nil || !after.fake.prereleases || !after.followsPreviews() {
+		t.Fatalf("after a restart: previews %v (%v), updater prereleases %v", on, err, after.fake.prereleases)
+	}
+	if err := restarted.SetAppPreviews(false); err != nil {
+		t.Fatal(err)
+	}
+	after.waitPhase(t, "upToDate")
+	again := newAppUpdateHarness(true)
+	again.fake.prereleases = true
+	fresh := newDesk(dir)
+	fresh.appUpdates = again.appUpdates
+	fresh.followSavedAppPreviews()
+	if again.fake.prereleases {
+		t.Fatal("turned off, previews were followed again after a restart")
+	}
+}
+
+// An install that can't update itself asks GitHub for previews only when
+// the owner chose them; a choice changed during a check asks again.
+func TestAppUpdateLatestFollowsThePreviewsChoice(t *testing.T) {
+	h := newAppUpdateHarness(false)
+	h.reason = func() (string, bool) { return "Installed by your package manager; update it there.", true }
+	var mu sync.Mutex
+	var asked []bool
+	block := make(chan struct{})
+	h.latest = func(_ context.Context, previews bool) (string, error) {
+		mu.Lock()
+		asked = append(asked, previews)
+		first := len(asked) == 1
+		mu.Unlock()
+		if first {
+			<-block
+		}
+		if previews {
+			return "0.1.1-preview.1", nil
+		}
+		return "0.1.0-preview.5", nil
+	}
+	done := make(chan AppUpdateState)
+	go func() { done <- h.check(context.Background(), true) }()
+	h.waitPhase(t, "checking")
+	h.setPreviews(true)
+	close(block)
+	got := <-done
+	if got.Phase != "outdated" || got.Version != "0.1.1-preview.1" {
+		t.Fatalf("a check the choice changed under ends in %+v, want the preview", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 || asked[0] || !asked[1] {
+		t.Fatalf("asked GitHub with previews %v, want [false true]", asked)
+	}
+}
+
+func TestLatestPublishedVersionPicksStableOrHighestPreview(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.RequestURI())
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/releases/latest":
+			_, _ = io.WriteString(w, `{"tag_name":"v0.1.0","prerelease":false}`)
+		case "/releases":
+			_, _ = io.WriteString(w, `[
+				{"tag_name":"v0.3.0-preview.1","draft":true,"prerelease":true},
+				{"tag_name":"v0.1.1-preview.9","prerelease":true},
+				{"tag_name":"v0.1.1-preview.10","prerelease":true},
+				{"tag_name":"desk-9.9.9","prerelease":false},
+				{"tag_name":"v0.1.0","prerelease":false},
+				{"tag_name":"v0.1.0-preview.14","prerelease":true}
+			]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer func(api string) { appReleasesAPI = api }(appReleasesAPI)
+	appReleasesAPI = srv.URL
+
+	if got, err := latestPublishedVersion(context.Background(), false); got != "0.1.0" || err != nil {
+		t.Fatalf("stable only: %q, %v, want 0.1.0", got, err)
+	}
+	if got, err := latestPublishedVersion(context.Background(), true); got != "0.1.1-preview.10" || err != nil {
+		t.Fatalf("previews: %q, %v, want 0.1.1-preview.10 (highest, drafts and other tags left out)", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"/releases/latest", "/releases?per_page=100"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("requests %v, want one a check: %v", paths, want)
 	}
 }

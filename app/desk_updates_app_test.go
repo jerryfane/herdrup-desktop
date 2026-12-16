@@ -22,6 +22,15 @@ type fakeAppUpdater struct {
 	err     error
 	block   chan struct{}
 	checks  int
+	// prereleases is what SetPrereleases set; checked lists it per Check.
+	prereleases bool
+	checked     []bool
+}
+
+func (f *fakeAppUpdater) SetPrereleases(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prereleases = on
 }
 
 func (f *fakeAppUpdater) Enabled() bool {
@@ -33,6 +42,7 @@ func (f *fakeAppUpdater) Enabled() bool {
 func (f *fakeAppUpdater) Check(ctx context.Context) (*appRelease, error) {
 	f.mu.Lock()
 	f.checks++
+	f.checked = append(f.checked, f.prereleases)
 	block, release, err := f.block, f.release, f.err
 	f.mu.Unlock()
 	if block != nil {

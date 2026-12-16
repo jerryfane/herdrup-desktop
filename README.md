@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jerryfane/herdrup-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/jerryfane/herdrup-desktop?include_prereleases&label=release&color=7A6FF0" alt="Latest release"></a>
+  <a href="https://github.com/jerryfane/herdrup-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/jerryfane/herdrup-desktop?label=release&color=7A6FF0" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-7A6FF0" alt="macOS, Windows and Linux">
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go 1.27">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jerryfane/herdrup-desktop?color=4CC38A" alt="License: Apache-2.0"></a>
@@ -43,9 +43,11 @@ terminal is one click behind each agent.
 **Free, open source and private.** There is no account. Your agents, terminals and chats go
 straight between your computer and your own machine over SSH.
 
-> **Status: preview.** Releases are tagged `v0.1.0-preview.N`. Installed from the `.dmg`, the
-> Windows installer or `install.sh`, the app updates itself in place when a newer one is out. The
-> Debian package tells you, and you update it with apt; in kiosk mode the system updates it.
+> **Releases.** Stable releases are tagged `vX.Y.Z` (from `v0.1.0`); previews, tagged
+> `vX.Y.Z-preview.N`, come out between them as GitHub prereleases. Installed from the `.dmg`, the
+> Windows installer or `install.sh`, the app updates itself in place when a newer stable release is
+> out, and to previews too with **Get previews** on in Settings → App updates. The Debian package
+> tells you, and you update it with apt; in kiosk mode the system updates it.
 
 ---
 
@@ -160,6 +162,8 @@ computer: over [Tailscale](https://tailscale.com) or your local network.
 | **Debian, Ubuntu** (x64, arm64) | `herdrup_<version>_amd64.deb` | `sudo apt install ./herdrup_<version>_amd64.deb` |
 | **Any Linux**, no root | `herdrup-<version>-linux-amd64.tar.gz` + `install.sh` | `sh install.sh` in the folder holding both. Needs WebKitGTK 4.1. |
 
+The latest release is the newest stable one; previews are on the
+[releases page](https://github.com/jerryfane/herdrup-desktop/releases), marked Pre-release.
 Every release has `SHA256SUMS`: `sha256sum -c --ignore-missing SHA256SUMS` checks your download.
 Use the `arm64` files on a Raspberry Pi 4 or 5 with a 64-bit OS.
 

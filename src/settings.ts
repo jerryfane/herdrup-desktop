@@ -193,7 +193,19 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   void guestPrompts.refresh();
   // The app's own update (appUpdates.ts): the About row's status, its page, and a suggestion while one waits.
   const appUpdateValue = el("span", "settings-row-value"), appUpdates = new AppUpdateSettings(report);
-  watchAppUpdate(next => { appUpdate = next; appUpdateValue.textContent = appUpdateSummary(next); renderSuggestions(); });
+  // Stable releases only unless the owner opts in (desk_updates_app.go SetAppPreviews).
+  const appPreviews = new SavedSwitch(glyph("sparkles", 18), {
+    title: "Get previews", fallback: false,
+    subtitle: () => "Previews come out often and may have rough edges.",
+    load: () => Desk.getAppPreviews(), save: on => Desk.setAppPreviews(on),
+  });
+  appPreviews.root.id = "settings-app-previews";
+  // A build that never checks (kiosk, Store, unsigned) has no releases to choose between.
+  const appPreviewsGroup = group("", [appPreviews.root]);
+  watchAppUpdate(next => {
+    appUpdate = next; appUpdateValue.textContent = appUpdateSummary(next);
+    appPreviewsGroup.hidden = next.phase === "disabled"; renderSuggestions();
+  });
   const updates = new ServerUpdateSettings(report, next => { update = next; renderSuggestions(); });
   function closeScope() {
     accounts.setScope("");
@@ -480,7 +492,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "accounts") { body.append(accounts.root); return; }
     if (selected === "sharedAccess") { body.append(guests.root); return; }
     if (selected === "notifications") { body.append(notifications.root); void notifications.refresh(); return; }
-    if (selected === "appUpdates") { body.append(appUpdates.root); return; }
+    if (selected === "appUpdates") { body.append(appUpdates.root, appPreviewsGroup); void appPreviews.refresh(); return; }
     if (selected === "typingLatency") {
       const results = el("div");
       const instruction = el("p", "settings-latency-hint", "Type normally in a terminal, then come back here.");

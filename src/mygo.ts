@@ -2491,6 +2491,14 @@ export const Desk = {
   forgetTerminal(target: AgentTarget): Promise<void> {
     return call("Desk.ForgetTerminal", target);
   },
+  /**
+   * GetAppPreviews reports the "Get previews" switch of App updates: whether
+   * the app updates to previews too, not only to stable releases. Off until
+   * the owner turns it on.
+   */
+  getAppPreviews(): Promise<boolean> {
+    return call("Desk.GetAppPreviews");
+  },
   getNotificationSettings(): Promise<NotificationSettings> {
     return call("Desk.GetNotificationSettings");
   },
@@ -3187,6 +3195,14 @@ export const Desk = {
    */
   setAgentAvatar(paneID: string, c: AvatarChoice): Promise<void> {
     return call("Desk.SetAgentAvatar", paneID, c);
+  },
+  /**
+   * SetAppPreviews turns updating to previews on or off, keeps the choice in
+   * app-update.json, and checks again when it changed, so App updates shows
+   * what the choice offers (a preview found before is dropped when it is off).
+   */
+  setAppPreviews(on: boolean): Promise<void> {
+    return call("Desk.SetAppPreviews", on);
   },
   /**
    * SetFinishNotifications sets "An agent finishes" to off, mine (only my

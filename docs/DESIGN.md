@@ -365,7 +365,10 @@ alerts are on but this session cannot deliver them.
 
 Settings → About → App updates is Herdrup Desktop's own update (`desk_updates_app.go`,
 `src/appUpdates.ts`, on mygo's `mygo.Updater`); the Machines card's update is herdr's.
-The app follows its releases (every release so far is a preview): it checks
+The app follows stable releases, and previews too once **Get previews** (on that page, off by
+default, and hidden in builds that never check) is on; the choice is kept in `app-update.json` and applies at launch and as soon as it
+is flipped, which checks again. An install that can't update itself reads GitHub's latest release,
+or with previews the highest version among the newest releases, one request a check. It checks
 one minute after launch, then whenever an hour has passed on the clock since the last check
 (looked at every 10 minutes, so a laptop asleep past the hour checks soon after waking), when you
 come back to the window or the computer wakes if 10 minutes have passed, and Check now checks
@@ -1074,8 +1077,10 @@ with `install.sh` as a user. A last job writes `SHA256SUMS` of all the files.
 
 To release, set `version` in `package.json`, commit, and push the tag `v<version>` (the workflow fails
 on a tag that does not match). The files and `SHA256SUMS` go on the tag's GitHub release, published
-as soon as every check passes and marked the latest release, preview tags included: the guest invite
-page's Get HerdrUp for desktop opens `releases/latest`, which skips prereleases. Run on demand
+as soon as every check passes. A stable tag (`vX.Y.Z`) is marked the latest release; a preview tag
+(any `-` in it, such as `v0.1.1-preview.1`) is published as a prerelease, not the latest, so the
+guest invite page's Get HerdrUp for desktop, which opens `releases/latest`, always gets the newest
+stable release, and installed apps take previews only with Get previews on. Run on demand
 (`gh workflow run release.yml --ref <branch>`), the workflow builds and checks the same files and
 keeps them as artifacts of the run, with no release. With [signed app updates](#signing-app-updates),
 each platform's update archive and `update-<platform>.json` go on the release too.
@@ -1103,8 +1108,9 @@ const updatePublicKey = process.env.HERDRUP_UPDATE_PUBLIC_KEY ?? "";
 The release workflow passes the secret to `mygo build`, which signs each platform's archive
 (`herdrup-<version>-<platform>.tar.gz`, now also for macOS and Windows), and the manifest
 `update-<platform>.json`, which the
-workflow attaches to the release with the installers. Apps read the manifests of the release of the
-highest version, previews included, through the GitHub API. Without the secret a build with the key
+workflow attaches to the release with the installers. Apps read the manifests of the latest release,
+or with Get previews on of the release of the highest version, previews included, through the
+GitHub API. Without the secret a build with the key
 still succeeds (mygo warns that it signs nothing), but its release has no manifests for apps to
 update to. Release notes in the app come from a `## <version>` section of `CHANGELOG.md` when that
 file exists (it must then have one for every released version); without it the app links to the

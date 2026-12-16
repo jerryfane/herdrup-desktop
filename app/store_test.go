@@ -25,7 +25,7 @@ func TestStoreBuildNeverChecksGitHub(t *testing.T) {
 	u.publish = func(AppUpdateState) {}
 	u.release = func() bool { return true }
 	looked := false
-	u.latest = func(context.Context) (string, error) { looked = true; return "9.9.9", nil }
+	u.latest = func(context.Context, bool) (string, error) { looked = true; return "9.9.9", nil }
 	for _, auto := range []bool{true, false} {
 		got := u.check(context.Background(), auto)
 		if looked || got.Phase != "disabled" || got.Reason != storeUpdateReason || got.Newer() {

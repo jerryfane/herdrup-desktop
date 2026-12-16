@@ -124,7 +124,7 @@ export class AppUpdateSettings {
     const checked = s ? appUpdateCheckedLine(s.checkedAt) : "";
     const header = (text: string) => this.root.append(node("h2", text));
     const actions = node("div", "", "settings-update-actions");
-    const every = `herdrup checks for new versions, previews included, every ${appUpdateIntervalHours} hours.`;
+    const every = `herdrup checks for new versions every ${appUpdateIntervalHours} hours.`;
     switch (s?.phase) {
       case "disabled":
         header(`herdrup ${current}`);

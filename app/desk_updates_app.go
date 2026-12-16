@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -89,11 +90,15 @@ type appUpdater interface {
 	Enabled() bool
 	// Check returns the newer version, or nil when the app is up to date.
 	Check(ctx context.Context) (*appRelease, error)
+	// SetPrereleases makes Check offer previews too, or stable releases only.
+	SetPrereleases(on bool)
 }
 
 type mygoUpdater struct{}
 
 func (mygoUpdater) Enabled() bool { return mygo.Updater.Enabled() }
+
+func (mygoUpdater) SetPrereleases(on bool) { mygo.Updater.SetPrereleases(on) }
 
 func (mygoUpdater) Check(ctx context.Context) (*appRelease, error) {
 	up, err := mygo.Updater.Check(ctx)
@@ -112,6 +117,8 @@ func (offUpdater) Enabled() bool { return false }
 
 func (offUpdater) Check(context.Context) (*appRelease, error) { return nil, nil }
 
+func (offUpdater) SetPrereleases(bool) {}
+
 // appUpdates checks for and installs new versions of the app. Checks and
 // installs never overlap; mu guards state and release.
 type appUpdates struct {
@@ -123,8 +130,9 @@ type appUpdates struct {
 	// build never does (review of #167).
 	reason  func() (reason string, external bool)
 	release func() bool
-	// latest is the newest published version (latestPublishedVersion).
-	latest   func(ctx context.Context) (string, error)
+	// latest is the newest published version, previews included when
+	// previews is set (latestPublishedVersion).
+	latest   func(ctx context.Context, previews bool) (string, error)
 	publish  func(AppUpdateState)
 	relaunch func()
 	now      func() time.Time
@@ -136,6 +144,25 @@ type appUpdates struct {
 	state AppUpdateState
 	found *appRelease
 	watch chan AppUpdateState
+	// previews is the owner's "Get previews" choice (setPreviews): updates
+	// follow previews too, not only stable releases.
+	previews bool
+}
+
+// setPreviews follows previews too, or stable releases only, from the next
+// check on. A check running meanwhile checks again (check).
+func (u *appUpdates) setPreviews(on bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.previews = on
+	u.updater.SetPrereleases(on)
+}
+
+// followsPreviews reports the choice setPreviews last made.
+func (u *appUpdates) followsPreviews() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.previews
 }
 
 func newAppUpdates() *appUpdates {
@@ -222,7 +249,8 @@ func busyAppUpdate(phase string) bool {
 
 // check asks for a newer version, unless a check or install is running,
 // and returns the state it ends in. auto is a scheduled check, not one the
-// user asked for.
+// user asked for. A check that the owner's previews choice (setPreviews)
+// changed under asks again, so what it ends in follows the choice.
 func (u *appUpdates) check(ctx context.Context, auto bool) AppUpdateState {
 	u.mu.Lock()
 	s := u.snapshotLocked()
@@ -230,64 +258,71 @@ func (u *appUpdates) check(ctx context.Context, auto bool) AppUpdateState {
 		u.mu.Unlock()
 		return s
 	}
-	enabled := u.updater.Enabled()
-	reason, external := "", false
-	if !enabled {
-		reason, external = u.reason()
-		if !external || !u.release() {
-			u.found = nil
-			s = AppUpdateState{Current: u.current, Phase: "disabled", Reason: reason}
-			u.setLocked(s)
-			u.mu.Unlock()
-			return s
+	for {
+		previews := u.previews
+		enabled := u.updater.Enabled()
+		reason, external := "", false
+		if !enabled {
+			reason, external = u.reason()
+			if !external || !u.release() {
+				u.found = nil
+				s = AppUpdateState{Current: u.current, Phase: "disabled", Reason: reason}
+				u.setLocked(s)
+				u.mu.Unlock()
+				return s
+			}
 		}
-	}
-	s.Phase, s.Reason, s.Error = "checking", reason, ""
-	u.setLocked(s)
-	u.mu.Unlock()
+		s.Phase, s.Reason, s.Error = "checking", reason, ""
+		u.setLocked(s)
+		u.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, appUpdateTimeout)
-	next := AppUpdateState{Current: u.current}
-	var release *appRelease
-	if enabled {
-		var err error
-		release, err = u.updater.Check(ctx)
-		switch {
-		case errors.Is(err, mygo.ErrUpdatesDisabled):
-			next = AppUpdateState{Current: u.current, Phase: "disabled", Reason: u.disabledReason()}
-		case err != nil:
-			// The update found before is dropped too: it could not download now.
-			next.Phase, next.Error = "failed", plainUpdateError(err)
-		case release == nil:
-			next.Phase = "upToDate"
-		default:
-			next.Phase, next.Version, next.Notes = "available", release.Version, release.Notes
+		checkCtx, cancel := context.WithTimeout(ctx, appUpdateTimeout)
+		next := AppUpdateState{Current: u.current}
+		var release *appRelease
+		if enabled {
+			var err error
+			release, err = u.updater.Check(checkCtx)
+			switch {
+			case errors.Is(err, mygo.ErrUpdatesDisabled):
+				next = AppUpdateState{Current: u.current, Phase: "disabled", Reason: u.disabledReason()}
+			case err != nil:
+				// The update found before is dropped too: it could not download now.
+				next.Phase, next.Error = "failed", plainUpdateError(err)
+			case release == nil:
+				next.Phase = "upToDate"
+			default:
+				next.Phase, next.Version, next.Notes = "available", release.Version, release.Notes
+			}
+		} else {
+			// An install that updates elsewhere: say when a newer release is out, and
+			// that the check failed when the latest release can't be read.
+			latest, err := u.latest(checkCtx, previews)
+			next.Reason = reason
+			switch {
+			case err != nil:
+				next.Phase, next.Error = "failed", plainUpdateError(err)
+			case newerVersion(u.current, latest):
+				next.Phase, next.Version = "outdated", latest
+			default:
+				next.Phase = "disabled"
+			}
 		}
-	} else {
-		// An install that updates elsewhere: say when a newer release is out, and
-		// that the check failed when the latest release can't be read.
-		latest, err := u.latest(ctx)
-		next.Reason = reason
-		switch {
-		case err != nil:
-			next.Phase, next.Error = "failed", plainUpdateError(err)
-		case newerVersion(u.current, latest):
-			next.Phase, next.Version = "outdated", latest
-		default:
-			next.Phase = "disabled"
-		}
-	}
-	cancel()
+		cancel()
 
-	u.mu.Lock()
-	next.CheckedAt = u.now().UnixMilli()
-	u.found = release
-	u.setLocked(next)
-	u.mu.Unlock()
-	if next.Newer() && u.noticed != nil {
-		u.noticed(next, auto)
+		u.mu.Lock()
+		if u.previews != previews {
+			s = u.state
+			continue
+		}
+		next.CheckedAt = u.now().UnixMilli()
+		u.found = release
+		u.setLocked(next)
+		u.mu.Unlock()
+		if next.Newer() && u.noticed != nil {
+			u.noticed(next, auto)
+		}
+		return next
 	}
-	return next
 }
 
 // install starts installing the version that the last check found, then
@@ -454,16 +489,55 @@ func (d *Desk) AppUpdatesShown() {
 	d.mu.Unlock()
 }
 
-// startAppUpdateChecks follows preview releases, as every release is one
-// so far, and checks for them in the background (never in smoke builds),
-// also as the system wakes and the window gains focus (nudgeAppUpdates). A
-// newer version found by a scheduled check is announced once, with a
-// desktop notification.
+// GetAppPreviews reports the "Get previews" switch of App updates: whether
+// the app updates to previews too, not only to stable releases. Off until
+// the owner turns it on.
+func (d *Desk) GetAppPreviews() (bool, error) {
+	file, err := d.readAppUpdateFile()
+	return file.Previews, err
+}
+
+// SetAppPreviews turns updating to previews on or off, keeps the choice in
+// app-update.json, and checks again when it changed, so App updates shows
+// what the choice offers (a preview found before is dropped when it is off).
+func (d *Desk) SetAppPreviews(on bool) error {
+	if err := d.editAppUpdateFile(func(f *appUpdateFile) bool {
+		changed := f.Previews != on
+		f.Previews = on
+		return changed
+	}); err != nil {
+		return err
+	}
+	if d.appUpdates.followsPreviews() == on {
+		return nil
+	}
+	d.appUpdates.setPreviews(on)
+	if !smokeEnabled() {
+		go d.appUpdates.check(context.Background(), false)
+	}
+	return nil
+}
+
+// startAppUpdateChecks follows the releases the owner chose (stable ones,
+// or previews too: GetAppPreviews) and checks for them in the background
+// (never in smoke builds), also as the system wakes and the window gains
+// focus (nudgeAppUpdates). A newer version found by a scheduled check is
+// announced once, with a desktop notification.
 func (d *Desk) startAppUpdateChecks() {
-	mygo.Updater.SetPrereleases(true)
+	d.followSavedAppPreviews()
 	d.appUpdates.noticed = d.noticeAppUpdate
 	mygo.Power.OnResume(d.nudgeAppUpdates)
 	go d.appUpdates.run(context.Background(), appUpdateFirstCheck, appUpdateInterval, appUpdateSoon, appUpdateTick, d.appUpdateNudge)
+}
+
+// followSavedAppPreviews sets the updates to the saved previews choice:
+// stable releases only when there is none or it can't be read.
+func (d *Desk) followSavedAppPreviews() {
+	previews, err := d.GetAppPreviews()
+	if err != nil {
+		log.Printf("app updates: %v; following stable releases", err)
+	}
+	d.appUpdates.setPreviews(previews)
 }
 
 // nudgeAppUpdates asks for a check if one is soon due; it never blocks.
