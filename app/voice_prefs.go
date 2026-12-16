@@ -1,0 +1,206 @@
+package main
+
+// Voice preferences (Settings, Voice), kept like the iPhone's
+// (herdrup VoiceKeyStore.swift, VoiceTranscription.swift): the engine, the
+// OpenRouter model and the personal dictionary. They sync through the
+// HerdrUp account's settings collection under the same keys as the iPhone
+// (voiceSettingEngine, ...). The OpenRouter API key is never kept here: it is
+// a secret of the OS credential store (voice_key_secret.go), which the
+// account service refuses on purpose.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// The engines, as the iPhone and the account service spell them.
+const (
+	voiceEngineOnDevice   = "on_device"
+	voiceEngineOpenRouter = "openrouter"
+)
+
+// defaultOpenRouterModel is the iPhone's default model.
+const defaultOpenRouterModel = "google/gemini-3.5-flash-lite"
+
+// The account settings keys of the voice preferences (AccountService
+// sync.ts SETTINGS).
+const (
+	voiceSettingEngine     = "voice.engine"
+	voiceSettingModel      = "voice.openRouterModel"
+	voiceSettingDictionary = "voice.dictionary"
+)
+
+// voicePrefs is voice.json. A nil field was never set on this computer, so a
+// signed-in computer adopts the account's value instead of pushing a default.
+type voicePrefs struct {
+	Engine     *string `json:"engine,omitempty"`
+	Model      *string `json:"openRouterModel,omitempty"`
+	Dictionary *string `json:"dictionary,omitempty"`
+}
+
+// engine returns the engine in use: on-device unless OpenRouter is chosen.
+func (p voicePrefs) engine() string {
+	if p.Engine != nil && *p.Engine == voiceEngineOpenRouter {
+		return voiceEngineOpenRouter
+	}
+	return voiceEngineOnDevice
+}
+
+// model returns the OpenRouter model in use.
+func (p voicePrefs) model() string {
+	if p.Model == nil {
+		return defaultOpenRouterModel
+	}
+	return resolvedOpenRouterModel(*p.Model)
+}
+
+// dictionary returns the personal dictionary as typed.
+func (p voicePrefs) dictionary() string {
+	if p.Dictionary == nil {
+		return ""
+	}
+	return *p.Dictionary
+}
+
+// resolvedOpenRouterModel is the iPhone's resolvedModelID: blank is the
+// default model.
+func resolvedOpenRouterModel(model string) string {
+	if model = strings.TrimSpace(model); model == "" {
+		return defaultOpenRouterModel
+	}
+	return model
+}
+
+func (d *Desk) voicePrefsPath() string { return filepath.Join(d.dir, "voice.json") }
+
+// readVoicePrefs returns voice.json; a missing file is all defaults.
+func (d *Desk) readVoicePrefs() (voicePrefs, error) {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	return d.readVoicePrefsLocked()
+}
+
+// readVoicePrefsLocked is readVoicePrefs. d.storeMu must be held.
+func (d *Desk) readVoicePrefsLocked() (voicePrefs, error) {
+	var prefs voicePrefs
+	data, err := os.ReadFile(d.voicePrefsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return prefs, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &prefs)
+	}
+	if err != nil {
+		return voicePrefs{}, fmt.Errorf("reading voice.json: %w", err)
+	}
+	return prefs, nil
+}
+
+// editVoicePrefs changes voice.json under d.storeMu; change reports whether
+// it changed anything, and only then is the file written. A file that can't
+// be read is not overwritten.
+func (d *Desk) editVoicePrefs(change func(*voicePrefs) bool) error {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	prefs, err := d.readVoicePrefsLocked()
+	if err != nil {
+		return err
+	}
+	if !change(&prefs) {
+		return nil
+	}
+	data, err := json.Marshal(prefs)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(d.dir, 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(d.voicePrefsPath(), data)
+}
+
+// voiceSyncedSettings returns the voice settings this computer pushes to the
+// account: only those set here, the model resolved (the iPhone's
+// syncedSettings).
+func (d *Desk) voiceSyncedSettings() (map[string]string, error) {
+	prefs, err := d.readVoicePrefs()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	if prefs.Engine != nil {
+		out[voiceSettingEngine] = prefs.engine()
+	}
+	if prefs.Model != nil {
+		out[voiceSettingModel] = prefs.model()
+	}
+	if prefs.Dictionary != nil {
+		out[voiceSettingDictionary] = *prefs.Dictionary
+	}
+	return out, nil
+}
+
+// applyVoiceSyncedSetting takes a value the account holds, without pushing it
+// back; unknown keys and invalid values are ignored (false).
+func (d *Desk) applyVoiceSyncedSetting(key, value string) (bool, error) {
+	switch key {
+	case voiceSettingEngine:
+		if value != voiceEngineOnDevice && value != voiceEngineOpenRouter {
+			return false, nil
+		}
+	case voiceSettingModel:
+		value = resolvedOpenRouterModel(value)
+	case voiceSettingDictionary:
+	default:
+		return false, nil
+	}
+	changed := false
+	err := d.editVoicePrefs(func(p *voicePrefs) bool {
+		field := p.field(key)
+		if *field != nil && **field == value {
+			return false
+		}
+		*field, changed = &value, true
+		return true
+	})
+	return changed, err
+}
+
+// removeVoiceSyncedSetting takes the account's deletion of a setting: it goes
+// back to its default (the iPhone's removeSyncedSetting).
+func (d *Desk) removeVoiceSyncedSetting(key string) (bool, error) {
+	changed := false
+	err := d.editVoicePrefs(func(p *voicePrefs) bool {
+		field := p.field(key)
+		if field == nil || *field == nil {
+			return false
+		}
+		*field, changed = nil, true
+		return true
+	})
+	return changed, err
+}
+
+// voicePrefsSynced is called after account sync changed voice.json, so that
+// Settings and dictation follow (publishVoiceSettings, voice_settings.go).
+func (d *Desk) voicePrefsSynced() { publishVoiceSettings(d) }
+
+// publishVoiceSettings broadcasts the voice settings; voice_settings.go sets it.
+var publishVoiceSettings = func(*Desk) {}
+
+// field is the preference behind an account settings key, nil for another key.
+func (p *voicePrefs) field(key string) **string {
+	switch key {
+	case voiceSettingEngine:
+		return &p.Engine
+	case voiceSettingModel:
+		return &p.Model
+	case voiceSettingDictionary:
+		return &p.Dictionary
+	}
+	return nil
+}
