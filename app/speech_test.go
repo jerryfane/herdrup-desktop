@@ -189,6 +189,37 @@ func TestDictationSendsOpenRouterErrors(t *testing.T) {
 	}
 }
 
+// herdrup losing the foreground during the upload doesn't cancel it: the
+// transcript still arrives; before Finish it stops the recording.
+func TestDictationLosingTheForegroundKeepsTheOpenRouterUpload(t *testing.T) {
+	events := recordDictation(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	client := testOpenRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Still heard."},"finish_reason":"stop"}]}`)
+	})
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	waitForRecording(t, events)
+	finished := make(chan DictationResult, 1)
+	go func() { finished <- d.Finish("token") }()
+	<-entered
+	d.stopRecording()
+	close(release)
+	if got := <-finished; got != (DictationResult{Text: "Still heard.", Final: true}) {
+		t.Fatalf("finish heard %+v", got)
+	}
+
+	recording := recordDictation(t)
+	d = launchFakeCapture(t, openRouterMinSamples, client)
+	waitForRecording(t, recording)
+	d.stopRecording()
+	if got := states(recording()); got != "recording stopped" {
+		t.Fatalf("events %s", got)
+	}
+}
+
 // Stop during the upload cancels it: nothing is heard, no error is shown.
 func TestDictationStopCancelsTheOpenRouterUpload(t *testing.T) {
 	events := recordDictation(t)

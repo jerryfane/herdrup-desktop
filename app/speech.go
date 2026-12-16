@@ -303,6 +303,18 @@ func (d *Dictation) Stop(token string) {
 	<-session.done
 }
 
+// stopRecording is stopAll for herdrup losing the foreground: a recording
+// stops, but a dictation already finishing (its OpenRouter upload, or the
+// helper's last transcript) goes on and still sends its final or error.
+func (d *Dictation) stopRecording() {
+	d.mu.Lock()
+	session := d.active
+	d.mu.Unlock()
+	if session != nil && !session.finishing.Load() {
+		d.Stop(session.token)
+	}
+}
+
 func (d *Dictation) stopAll() {
 	d.mu.Lock()
 	session := d.active

@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jerryfane/herdrup-desktop/internal/account"
 )
 
 // The engines, as the iPhone and the account service spell them.
@@ -26,12 +28,11 @@ const (
 // defaultOpenRouterModel is the iPhone's default model.
 const defaultOpenRouterModel = "google/gemini-3.5-flash-lite"
 
-// The account settings keys of the voice preferences (AccountService
-// sync.ts SETTINGS).
+// The account settings keys of the voice preferences.
 const (
-	voiceSettingEngine     = "voice.engine"
-	voiceSettingModel      = "voice.openRouterModel"
-	voiceSettingDictionary = "voice.dictionary"
+	voiceSettingEngine     = account.SettingVoiceEngine
+	voiceSettingModel      = account.SettingVoiceModel
+	voiceSettingDictionary = account.SettingVoiceDictionary
 )
 
 // voicePrefs is voice.json. A nil field was never set on this computer, so a
