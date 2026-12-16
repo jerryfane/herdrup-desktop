@@ -22,7 +22,9 @@ const speechFiles = speech && speechHelper
 // it is.
 const updatePublicKey = process.env.HERDRUP_UPDATE_PUBLIC_KEY ?? "6bVRDAXyyLFOskNDICgizAF54eXdwHrxUED3XW5m0EQ=";
 
-export default defineConfig({
+const signingIdentity = process.env.HERDRUP_SIGNING_IDENTITY;
+
+export default defineConfig(({ command }) => ({
   // The name users see, lower case as herdrup's (project.yml CFBundleDisplayName); slug keeps
   // the files, identifier the preferences and keychain.
   name: "herdrup",
@@ -72,16 +74,27 @@ export default defineConfig({
     // The app holds audio-input too: herdrup-speech is its child, and under
     // the hardened runtime macOS checks the microphone entitlement of the
     // responsible process, the app, as well as asking with its usage text.
-    entitlements: "resources/app.entitlements.plist",
+    // A Developer ID build also shares the iPhone app's iCloud Keychain item,
+    // the OpenRouter key (app/voice_key_icloud_darwin.go): its
+    // keychain-access-groups are restricted entitlements, which only the
+    // embedded profile authorizes. Without the profile macOS refuses to
+    // launch an app that claims them, so ad hoc builds, and `mygo dev`, which
+    // signs ad hoc, keep the plain entitlements and the computer's keychain.
+    ...(signingIdentity && command === "build"
+      ? {
+        entitlements: "resources/app.signed.entitlements.plist",
+        provisioningProfile: "resources/herdrup-desktop.provisionprofile",
+      }
+      : { entitlements: "resources/app.entitlements.plist" }),
     // mygo refuses entitlements for code that isn't among the resources, so
     // only builds with the speech resources name the helper, by the file
     // name they package.
     helperEntitlements: speechHelper
       ? { [speechHelper]: "resources/speech.entitlements.plist" }
       : undefined,
-    signingIdentity: process.env.HERDRUP_SIGNING_IDENTITY,
+    signingIdentity,
     notarize: process.env.HERDRUP_NOTARY_KEYCHAIN
       ? { keychainProfile: "notary", keychain: process.env.HERDRUP_NOTARY_KEYCHAIN }
       : undefined,
   },
-});
+}));

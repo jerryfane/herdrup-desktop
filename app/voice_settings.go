@@ -73,7 +73,7 @@ func newVoice(d *Desk, keys voiceKeyStore, client *openRouterClient) *Voice {
 // bindVoice makes the bound Voice of desk, whose settings account sync
 // broadcasts too.
 func bindVoice(d *Desk) *Voice {
-	v := newVoice(d, newLocalVoiceKeyStore(mygo.Secrets, mygo.ErrSecretNotFound), newOpenRouterClient())
+	v := newVoice(d, newVoiceKeyStore(newLocalVoiceKeyStore(mygo.Secrets, mygo.ErrSecretNotFound)), newOpenRouterClient())
 	publishVoiceSettings = func(synced *Desk) {
 		if synced == d {
 			v.publish()

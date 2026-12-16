@@ -1142,6 +1142,17 @@ the profile `notary`, and sets `HERDRUP_SIGNING_IDENTITY` and `HERDRUP_NOTARY_KE
 with the hardened runtime, notarizes the disk image and staples it. Locally, `HERDRUP_SIGNING_IDENTITY`
 alone signs; `HERDRUP_NOTARY_KEYCHAIN` set to the keychain holding a `notary` profile also notarizes.
 
+A signed `mygo build` also embeds the Developer ID provisioning profile
+`resources/herdrup-desktop.provisionprofile` (app id `FXQ5Z9HHY6.com.jerryfane.herdrup-desktop`) and
+signs with `resources/app.signed.entitlements.plist`: the plain entitlements plus the application and
+team identifiers and `keychain-access-groups`, which include the iPhone app's group
+`FXQ5Z9HHY6.com.jerryfane.herdr`. That lets the Mac share the iPhone's iCloud Keychain item of the
+OpenRouter key (service `dev.herdr.voice`, account `openrouter-api-key`; Settings › Voice says
+"iCloud Keychain"). Those entitlements are restricted: without the profile macOS refuses to launch
+the app, so ad hoc builds and `mygo dev` keep `resources/app.entitlements.plist`, and their key stays
+in the computer's keychain ("Keychain"), as it does on Linux and Windows. A signed app whose item
+can't be used (`errSecMissingEntitlement`) falls back to that keychain too, without an error.
+
 The release step "Check the disk image" mounts the image once and checks its app
 (`codesign --verify --deep --strict --verbose=2`, both architectures, and that it starts). With signing
 on, it also fails the build unless, for that app and its `Contents/Resources/herdrup-speech`:
@@ -1152,6 +1163,9 @@ on, it also fails the build unless, for that app and its `Contents/Resources/her
   (`codesign -d --entitlements :-`, converted with `plutil -convert json` and checked with `jq`, so a
   string `"true"` fails): the helper records the microphone, and macOS checks the entitlement of the
   app, its responsible process, too (`NSMicrophoneUsageDescription` is the text it asks with);
+- the app has `Contents/embedded.provisionprofile` and its entitlements' `keychain-access-groups`
+  hold `FXQ5Z9HHY6.com.jerryfane.herdr` (a profile macOS refuses stops the app, which the start
+  check catches);
 - `spctl -a -vv -t exec` on the app and `spctl -a -vv -t open --context context:primary-signature`
   on the disk image say `source=Notarized Developer ID`;
 - `xcrun stapler validate` accepts, each on its own, the disk image, the app mygo built and stapled

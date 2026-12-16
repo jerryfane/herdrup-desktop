@@ -30,9 +30,9 @@ const (
 )
 
 // voiceKeyStore is where the key lives. The local credential store is one
-// (localVoiceKeyStore); a macOS store of the iPhone's iCloud Keychain item
-// (service dev.herdr.voice, synchronizable, "" as the cleared marker) can
-// be another, with the local store as its fallback.
+// (localVoiceKeyStore); on a Mac the iPhone's iCloud Keychain item
+// (syncedVoiceKeyStore, service dev.herdr.voice, synchronizable, "" as the
+// cleared marker) is another, with the local store as its fallback.
 type voiceKeyStore interface {
 	// Load returns the stored key, trimmed, and its slot; the key is ""
 	// unless the slot is voiceKeyPresent.

@@ -171,6 +171,17 @@ jobs:
               # The app is the helper's responsible process: both need it.
               audio_input "$code"
             done
+            # The app shares the iPhone's iCloud Keychain item (the OpenRouter
+            # key, app/voice_key_icloud_darwin.go): the iPhone app's access
+            # group is in its entitlements, which the embedded Developer ID
+            # profile authorizes. A profile macOS refuses stops the app at
+            # launch, which the start check above catches.
+            check -- test -f "$app/Contents/embedded.provisionprofile"
+            echo "+ codesign -d --entitlements :- $app"
+            codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/entitlements.plist" || { echo "::error::no entitlements of $app"; exit 1; }
+            json="$(plutil -convert json -o - "$RUNNER_TEMP/entitlements.plist")" || { echo "::error::unreadable entitlements of $app"; exit 1; }
+            jq -e '."keychain-access-groups" // [] | any(. == "FXQ5Z9HHY6.com.jerryfane.herdr")' <<<"$json" > /dev/null \
+              || { echo "::error::keychain-access-groups of $app lacks FXQ5Z9HHY6.com.jerryfane.herdr"; exit 1; }
             # Online Gatekeeper accepts the notarized app without a staple.
             check '^source=Notarized Developer ID' -- spctl -a -vv -t exec "$app"
             check '^source=Notarized Developer ID' -- spctl -a -vv -t open --context context:primary-signature "$dmg"
