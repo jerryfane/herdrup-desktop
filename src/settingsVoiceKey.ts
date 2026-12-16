@@ -20,6 +20,10 @@ export class VoiceKeySetting {
   private record = el("button", "button-secondary button-compact settings-voice-key-record");
   private clear = el("button", "button-plain button-compact", "Clear");
   private error = el("p", "settings-row-subtitle settings-voice-key-error");
+  /** Keys reach the recorder from the whole window while it records: WebKit on macOS does not
+   *  focus a button it clicks, so a listener on the button alone never heard them (owner,
+   *  2026-12-16: "doesn't update any key"). */
+  private onKey = (event: KeyboardEvent) => this.recorded(event);
 
   constructor(icon: HTMLElement) {
     const lines = el("span", "settings-row-lines");
@@ -28,7 +32,6 @@ export class VoiceKeySetting {
     this.error.setAttribute("role", "alert");
     this.record.type = "button"; this.clear.type = "button";
     this.record.onclick = () => { if (!this.recording) void this.startRecording(); };
-    this.record.onkeydown = event => this.recorded(event);
     this.record.onblur = () => { if (this.recording) void this.stopRecording(); };
     this.clear.onclick = () => { void this.save(""); };
     const actions = el("span", "settings-voice-key-actions");
@@ -56,8 +59,16 @@ export class VoiceKeySetting {
     this.error.hidden = !error;
   }
 
+  private listen(on: boolean) {
+    if (on) window.addEventListener("keydown", this.onKey, true);
+    else window.removeEventListener("keydown", this.onKey, true);
+  }
+
   private async startRecording() {
     this.recording = true; this.failure = ""; this.render();
+    this.listen(true);
+    // Focused, so that clicking elsewhere or leaving the window (blur) stops recording.
+    this.record.focus();
     // The current keys record instead of starting to listen.
     try { this.settings = await VoiceKey.recordShortcut(true); }
     catch (error) { this.failure = errorText(error); }
@@ -65,7 +76,7 @@ export class VoiceKeySetting {
   }
 
   private async stopRecording() {
-    this.recording = false; this.render();
+    this.recording = false; this.listen(false); this.render();
     try { this.settings = await VoiceKey.recordShortcut(false); }
     catch (error) { this.failure = errorText(error); }
     this.render();
@@ -83,7 +94,7 @@ export class VoiceKeySetting {
         this.render();
         return;
       case "shortcut":
-        this.recording = false;
+        this.recording = false; this.listen(false);
         void this.save(result.accelerator);
     }
   }
