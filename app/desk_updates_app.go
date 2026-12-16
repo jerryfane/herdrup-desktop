@@ -150,12 +150,15 @@ type appUpdates struct {
 }
 
 // setPreviews follows previews too, or stable releases only, from the next
-// check on. A check running meanwhile checks again (check).
-func (u *appUpdates) setPreviews(on bool) {
+// check on, and reports whether that changed the choice. A check running
+// meanwhile checks again (check).
+func (u *appUpdates) setPreviews(on bool) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	changed := u.previews != on
 	u.previews = on
 	u.updater.SetPrereleases(on)
+	return changed
 }
 
 // followsPreviews reports the choice setPreviews last made.
@@ -210,6 +213,18 @@ func (u *appUpdates) snapshotLocked() AppUpdateState {
 func (u *appUpdates) disabledReason() string {
 	reason, _ := u.reason()
 	return reason
+}
+
+// readsReleases reports whether this build reads the app's GitHub releases at
+// all, as check does: one that updates itself, or an install that updates
+// elsewhere (a package manager's) and hears of newer releases. Kiosk, Store,
+// development and unsigned builds never do.
+func (u *appUpdates) readsReleases() bool {
+	if u.updater.Enabled() {
+		return true
+	}
+	_, external := u.reason()
+	return external && u.release()
 }
 
 func (u *appUpdates) snapshot() AppUpdateState {
@@ -497,6 +512,14 @@ func (d *Desk) GetAppPreviews() (bool, error) {
 	return file.Previews, err
 }
 
+// AppReadsReleases reports whether this build follows the app's releases, so
+// that the "Get previews" switch means something: App updates hides it
+// otherwise. A package install that is up to date reads them too, though its
+// phase is "disabled".
+func (d *Desk) AppReadsReleases() bool {
+	return d.appUpdates.readsReleases()
+}
+
 // SetAppPreviews turns updating to previews on or off, keeps the choice in
 // app-update.json, and checks again when it changed, so App updates shows
 // what the choice offers (a preview found before is dropped when it is off).
@@ -508,11 +531,7 @@ func (d *Desk) SetAppPreviews(on bool) error {
 	}); err != nil {
 		return err
 	}
-	if d.appUpdates.followsPreviews() == on {
-		return nil
-	}
-	d.appUpdates.setPreviews(on)
-	if !smokeEnabled() {
+	if d.appUpdates.setPreviews(on) && !smokeEnabled() {
 		go d.appUpdates.check(context.Background(), false)
 	}
 	return nil

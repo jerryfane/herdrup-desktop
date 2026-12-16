@@ -76,6 +76,30 @@ func TestAppUpdatePackageInstallHearsOfANewerRelease(t *testing.T) {
 	}
 }
 
+// Get previews shows wherever the app reads its releases (review of #1151): an up-to-date
+// package install reads them though its phase is "disabled"; a kiosk, Store, development or
+// unsigned build never does.
+func TestAppReadsReleasesWhereGetPreviewsMeansSomething(t *testing.T) {
+	if !newAppUpdateHarness(true).readsReleases() {
+		t.Fatal("a build that updates itself does not read its releases")
+	}
+	h := newAppUpdateHarness(false)
+	h.reason = func() (string, bool) { return "Installed by your package manager; update it there.", true }
+	h.latest = func(context.Context, bool) (string, error) { return h.current, nil }
+	if got := h.check(context.Background(), true); got.Phase != "disabled" || !h.readsReleases() {
+		t.Fatalf("an up-to-date package install (%+v) does not read its releases", got)
+	}
+	h.release = func() bool { return false }
+	if h.readsReleases() {
+		t.Fatal("a development build in a protected folder reads releases")
+	}
+	h.release = func() bool { return true }
+	h.reason = func() (string, bool) { return "This build can't update itself.", false }
+	if h.readsReleases() {
+		t.Fatal("a build without updates reads releases")
+	}
+}
+
 func TestAppUpdateNoticesNewerVersionsAndWhoAsked(t *testing.T) {
 	h := newAppUpdateHarness(true)
 	type notice struct {

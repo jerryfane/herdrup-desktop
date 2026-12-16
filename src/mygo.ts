@@ -2253,6 +2253,15 @@ export const Desk = {
   alertAgentFailure(title: string, detail: string): Promise<void> {
     return call("Desk.AlertAgentFailure", title, detail);
   },
+  /**
+   * AppReadsReleases reports whether this build follows the app's releases, so
+   * that the "Get previews" switch means something: App updates hides it
+   * otherwise. A package install that is up to date reads them too, though its
+   * phase is "disabled".
+   */
+  appReadsReleases(): Promise<boolean> {
+    return call("Desk.AppReadsReleases");
+  },
   /** AppUpdate returns the state of the app's own update. */
   appUpdate(): Promise<AppUpdateState> {
     return call("Desk.AppUpdate");

@@ -94,7 +94,8 @@ func main() {
 	// the instance that holds the lock: a second launch exits above, before
 	// it could take the running instance's crash file for an old one.
 	desk.crash.start()
-	// Follows preview releases; the checks never run in smoke builds.
+	// Follows stable releases, previews too with Get previews on; the checks
+	// never run in smoke builds.
 	desk.startAppUpdateChecks()
 	if !smokeEnabled() && !refEnabled() {
 		desk.startMachineSync()

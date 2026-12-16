@@ -200,12 +200,10 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     load: () => Desk.getAppPreviews(), save: on => Desk.setAppPreviews(on),
   });
   appPreviews.root.id = "settings-app-previews";
-  // A build that never checks (kiosk, Store, unsigned) has no releases to choose between.
-  const appPreviewsGroup = group("", [appPreviews.root]);
-  watchAppUpdate(next => {
-    appUpdate = next; appUpdateValue.textContent = appUpdateSummary(next);
-    appPreviewsGroup.hidden = next.phase === "disabled"; renderSuggestions();
-  });
+  // A build that never reads the releases (kiosk, Store, unsigned) has none to choose between.
+  const appPreviewsGroup = group("", [appPreviews.root]); appPreviewsGroup.hidden = true;
+  if (parts.appUpdates) void Desk.appReadsReleases().then(reads => { appPreviewsGroup.hidden = !reads; }).catch(report);
+  watchAppUpdate(next => { appUpdate = next; appUpdateValue.textContent = appUpdateSummary(next); renderSuggestions(); });
   const updates = new ServerUpdateSettings(report, next => { update = next; renderSuggestions(); });
   function closeScope() {
     accounts.setScope("");
