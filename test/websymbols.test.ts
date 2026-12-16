@@ -58,13 +58,14 @@ test("the golden covers every size and weight the screens draw at", () => {
 
 // Names the screens draw only on macOS (navigator.platform "Mac" branches) or, off it, as the
 // bundled Phosphor SVG beside them (settings.ts settingIcons, interaction.ts noteStyles and plan
-// markers, gram.ts line icons), so Windows and Linux have no stand-in for them either.
+// markers, gram.ts line icons, chatMarkdown.ts callouts), so Windows and Linux have no stand-in
+// for them either.
 const drawnOnlyOnMac = [
  "arrow.down", "arrow.down.circle", "arrow.right", "arrow.right.circle.fill",
  "arrow.triangle.2.circlepath", "arrow.up.right", "arrow.uturn.backward.circle.fill",
  "bell", "bell.slash", "bubble.left.and.bubble.right", "chart.bar", "checkmark.circle.fill",
  "checkmark.shield.fill", "chevron.left.forwardslash.chevron.right", "chevron.up.chevron.down", "circle", "clock",
- "desktopcomputer", "doc.on.clipboard", "doc.text", "ellipsis.circle", "envelope", "exclamationmark.bubble", "exclamationmark.circle",
+ "desktopcomputer", "doc.on.clipboard", "doc.text", "ellipsis.circle", "envelope", "exclamationmark.bubble", "exclamationmark.circle", "exclamationmark.octagon",
  "exclamationmark.triangle.fill", "gauge.with.needle", "globe", "info.circle", "ipad", "iphone",
  "key.horizontal", "keyboard", "laptopcomputer", "lightbulb", "lock.open", "lock.shield", "pause.circle", "person.2", "person.crop.circle", "person.crop.circle.fill", "person.fill",
  "photo.on.rectangle", "plus.circle", "qrcode.viewfinder", "questionmark.circle.fill", "rectangle.portrait.and.arrow.right",

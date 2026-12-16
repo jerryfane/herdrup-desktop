@@ -8,10 +8,38 @@ import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./sv
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
 import { chatReplyImageExtension, hydrateReplyImages, type ReplyImageLoader } from "./chatReplyImage";
+import { CALLOUT_ICONS, chatDirectiveExtension, type CalloutKind, type DirectiveToken } from "./chatDirectives";
+import { appleSymbols } from "./platform";
+import { symbol } from "./symbol";
+import infoIcon from "../third_party/phosphor/web/info.svg?url";
+import lightbulbIcon from "../third_party/phosphor/web/lightbulb.svg?url";
+import warningIcon from "../third_party/phosphor/web/warning.svg?url";
+import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
+import sparkleIcon from "../third_party/phosphor/web/sparkle-bold.svg?url";
 
-// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts) and local reply
-// images (chatReplyImage.ts), kept off the shared instance that Gram renders with.
-const marked = new Marked(chatMathExtension, chatReplyImageExtension);
+// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), local reply
+// images (chatReplyImage.ts) and block directives (chatDirectives.ts), kept off the
+// shared instance that Gram renders with.
+const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension);
+const phosphorIcons: Record<string, string> = {
+ info: infoIcon, lightbulb: lightbulbIcon, warning: warningIcon, "warning-circle-bold": warningCircleIcon, "sparkle-bold": sparkleIcon,
+};
+
+/** Draws the icons chatDirectives.ts leaves empty: a callout's SF Symbol on a Mac, elsewhere its
+ *  Phosphor stand-in (as the turn_end row), and a details block's chevron (as the work rows). */
+function hydrateDirectiveIcons(body: HTMLElement) {
+ for (const slot of body.querySelectorAll<HTMLElement>(".chat-callout-icon[data-callout-icon]")) {
+  const icon = CALLOUT_ICONS[slot.dataset.calloutIcon as CalloutKind];
+  if (!icon) continue;
+  if (appleSymbols()) { void symbol(icon.symbol, 13, "medium").then(glyph => slot.replaceChildren(glyph)); continue; }
+  const glyph = document.createElement("span"); glyph.className = "chat-callout-glyph";
+  glyph.style.setProperty("--callout-icon", `url("${phosphorIcons[icon.phosphor]}")`);
+  slot.replaceChildren(glyph);
+ }
+ for (const slot of body.querySelectorAll<HTMLElement>("[data-directive-chevron]")) {
+  void symbol("chevron.right", 10, "bold").then(glyph => slot.replaceChildren(glyph));
+ }
+}
 let mathRenderer: typeof MathRender | null = null;
 let mathLoading: Promise<typeof MathRender> | null = null;
 /** Typesets the math of `body`: at once when KaTeX is loaded, else once it is (its source shows
@@ -111,6 +139,7 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
  });
  if (body.querySelector(".chat-math")) typesetMath(body);
  hydrateReplyImages(body, options?.replyImageLoader);
+ if (body.querySelector(".chat-callout-icon, [data-directive-chevron]")) hydrateDirectiveIcons(body);
  return body;
 }
 
@@ -152,6 +181,17 @@ export function readableMarkdown(text: string): HTMLElement {
      const code = document.createElement("code"); code.textContent = token.text; block = code; break;
     }
     case "hr": block = document.createTextNode("———"); break;
+    case "chatDirective": {
+     // A callout, details or section: its title on a line of its own, then its body.
+     const directive = token as unknown as DirectiveToken;
+     if (!directive.name) continue;
+     const parts = blocks(directive.tokens, depth);
+     if (!directive.title) { block = parts; break; }
+     const section = document.createElement("span"), title = document.createElement("strong");
+     title.append(inline(directive.title)); section.append(title);
+     if (parts.childNodes.length) section.append("\n", parts);
+     block = section; break;
+    }
     case "blockquote": block = blocks((token as Tokens.Blockquote).tokens, depth); break;
     case "list": {
      const list = document.createElement("span");

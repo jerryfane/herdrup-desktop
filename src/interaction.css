@@ -322,6 +322,21 @@
 .chat-markdown .chat-reply-image-fallback { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; }
 .chat-markdown .chat-reply-image-label { font: 600 calc(13px * var(--markdown-scale))/1.35 var(--font-machine); color: var(--color-text); overflow-wrap: anywhere; }
 .chat-markdown .chat-reply-image-status { font: 400 calc(12px * var(--markdown-scale))/1.35 var(--font-app); color: var(--color-text-dim); }
+/* Block directives (chatDirectives.ts). A callout and a details block are neutral cards like a
+   reply image: hairline border, surface fill, card radius. Kinds differ only by icon and title. */
+.chat-markdown :is(.chat-callout, .chat-details) { box-sizing: border-box; margin: 0; border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); }
+.chat-markdown .chat-callout { display: flex; flex-direction: column; gap: 8px; padding: 9px 12px 10px; }
+.chat-markdown .chat-callout-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.chat-markdown .chat-callout-icon { flex: none; display: flex; color: var(--color-text-dim); }
+.chat-markdown .chat-callout-glyph { display: block; width: 14px; height: 14px; background: currentColor; mask: var(--callout-icon) center/contain no-repeat; }
+.chat-markdown :is(.chat-callout-title, .chat-details-title, .chat-directive-title) { font-weight: 600; color: var(--color-text); }
+.chat-markdown :is(.chat-callout-body, .chat-details-body, .chat-directive, .chat-directive-group, .chat-directive-section) { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.chat-markdown .chat-details-summary { display: flex; align-items: center; gap: 7px; padding: 9px 12px; cursor: pointer; list-style: none; }
+.chat-markdown .chat-details-summary::-webkit-details-marker { display: none; }
+.chat-markdown .chat-details-summary > .chat-work-chevron { color: var(--color-text-dim); }
+.chat-markdown .chat-details[open] > .chat-details-summary > .chat-work-chevron { transform: rotate(90deg); }
+.chat-markdown .chat-details-body { padding: 0 12px 10px; }
+.chat-markdown .chat-directive-group { gap: 12px; }
 /* Full-screen inline reply image lightbox dialog. */
 .chat-reply-image-lightbox { box-sizing: border-box; width: min(96vw, 1120px); max-width: 96vw; max-height: 92vh; padding: 0; border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-ground); color: var(--color-text); overflow: hidden; }
 .chat-reply-image-lightbox[open] { display: flex; flex-direction: column; }
