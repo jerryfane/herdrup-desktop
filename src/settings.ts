@@ -13,6 +13,7 @@ import guestsIcon from "../third_party/phosphor/web/users.svg?url";
 import herdrupAccountIcon from "../third_party/phosphor/web/user-circle.svg?url";
 import { NotificationsSettings } from "./settingsNotifications";
 import { VoiceKeySetting } from "./settingsVoiceKey";
+import { VoiceSettingsPage } from "./settingsVoice";
 import { SavedSwitch } from "./settingsSwitch";
 import { subscribeUsagePing } from "./web/usagePing";
 import { ServerUpdateSettings, type UpdateSuggestion } from "./settingsUpdates";
@@ -27,6 +28,8 @@ import termsIcon from "../third_party/phosphor/web/file-text.svg?url";
 import codeIcon from "../third_party/phosphor/web/code.svg?url";
 import addIcon from "../third_party/phosphor/web/plus-circle.svg?url";
 import keyboardIcon from "../third_party/phosphor/web/keyboard.svg?url";
+import waveformIcon from "../third_party/phosphor/web/waveform.svg?url";
+import checkIcon from "../third_party/phosphor/web/check.svg?url";
 import latencyIcon from "../third_party/phosphor/web/gauge.svg?url";
 import updateIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
 import externalLinkIcon from "../third_party/phosphor/web/arrow-up-right-bold.svg?url";
@@ -74,6 +77,7 @@ const settingIcons: Record<string, string> = {
   "person.crop.circle": herdrupAccountIcon,
   "bell": notificationIcon,
   "keyboard": keyboardIcon,
+  "waveform": waveformIcon, "checkmark": checkIcon,
   "arrow.down.circle": updateIcon,
   "gauge.with.needle": latencyIcon, "arrow.up.right": externalLinkIcon,
   "chevron.up.chevron.down": pickerIcon,
@@ -88,14 +92,14 @@ const settingIcons: Record<string, string> = {
 };
 
 type SymbolRenderer = (name: string, size: number, weight: string) => Promise<HTMLElement>;
-type Page = "machines" | "herdrupAccount" | "accounts" | "sharedAccess" | "notifications" | "textSize" | "typingLatency" | "appUpdates";
+type Page = "machines" | "herdrupAccount" | "accounts" | "sharedAccess" | "notifications" | "voice" | "textSize" | "typingLatency" | "appUpdates";
 /** The Settings of a device viewing a share (guest mode): the share's card and its page
  *  (`details`, guestHome.ts) in place of the machine's, and a way to connect a machine of
  *  its own. `key` changes when the page's content does. */
 export interface ShareSettings { key: string; agentName: string; ownerName: string; machineLabel: string; details(): HTMLElement; connectOwn?: () => void }
 /** The pages a share's Settings has: the share's ("machines"), and the app's own (its text size,
- *  updates and HerdrUp account, whose row it lists too). */
-const shareLeaves = new Set<Page>(["machines", "herdrupAccount", "textSize", "appUpdates"]);
+ *  voice, updates and HerdrUp account, whose row it lists too). */
+const shareLeaves = new Set<Page>(["machines", "herdrupAccount", "voice", "textSize", "appUpdates"]);
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
 }
@@ -135,7 +139,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   const administers = () => state !== null && ownerWrites(state);
   let settingsToken = "";
   const accountSummary = el("span", "settings-row-value"), guestSummary = el("span", "settings-row-value"), notificationSummary = el("span", "settings-row-value");
-  const textSizeSummary = el("span", "settings-row-value");
+  const textSizeSummary = el("span", "settings-row-value"), voiceSummary = el("span", "settings-row-value");
   const indexRows: Partial<Record<Page, HTMLElement>> = {};
   let textSizeUpdater: (() => void) | null = null;
   const formatTextSizeSummary = () => `${Math.round(uiFontScale() * 100)}% · ${textSize("terminal")} pt`;
@@ -178,9 +182,15 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";
-  // The global voice key (app/voice_key.go): the desktop's; the browser has no dictation.
+  // Voice (settingsVoice.ts) with the global voice key (app/voice_key.go) on it: the desktop's;
+  // the browser has no dictation.
   const voiceKey = webGuest ? null : new VoiceKeySetting(glyph("keyboard", 18));
   void voiceKey?.refresh();
+  const voice = webGuest ? null : new VoiceSettingsPage(report, (value, warn) => {
+    // detailScaffold(title: "Voice", subtitle: summaryLabel) on the iPhone.
+    voiceSummary.textContent = value; voiceSummary.classList.toggle("warn", warn); setHeader("voice", value, warn);
+  }, select => menuPicker(select), glyph, voiceKey?.root ?? null);
+  void voice?.refresh();
   // The browser's setting is shared by its tabs: one changed in another tab shows here at once,
   // as it is what this tab's next ping goes by (the desktop's never changes that way).
   subscribeUsagePing(() => { void usageCount.refresh(); });
@@ -380,6 +390,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const notificationRow = row("Notifications", "bell", () => choose("notifications"), "", notificationSummary);
     notificationRow.setAttribute("aria-current", selected === "notifications" ? "page" : "false");
     indexRows.notifications = notificationRow;
+    const voiceRow = row("Voice", "waveform", () => choose("voice"), "", voiceSummary); voiceRow.id = "settings-voice";
+    voiceRow.setAttribute("aria-current", selected === "voice" ? "page" : "false");
+    indexRows.voice = voiceRow;
     const chatChoice = el("select", "settings-choice");
     chatChoice.setAttribute("aria-label", "omp agents open in");
     for (const [value, label] of [["topics", "Topics"], ["chat", "Chat"], ["terminal", "Terminal"]] as const) {
@@ -419,7 +432,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, typingRow, chatPreferenceRow, ...(voiceKey ? [voiceKey.root] : []), ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -482,7 +495,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     connectionNodes = connectionNodes.filter(node => index.contains(node));
     versionNodes = versionNodes.filter(node => index.contains(node));
     showSubtitle();
-    title.textContent = selected === "machines" ? "Machines" : selected === "herdrupAccount" ? ACCOUNT_TITLE : selected === "accounts" ? "Accounts" : selected === "sharedAccess" ? guestPage ?? "Shared access" : selected === "notifications" ? "Notifications" : selected === "typingLatency" ? "Typing latency" : selected === "appUpdates" ? "App updates" : "Text size";
+    title.textContent = selected === "machines" ? "Machines" : selected === "herdrupAccount" ? ACCOUNT_TITLE : selected === "accounts" ? "Accounts" : selected === "sharedAccess" ? guestPage ?? "Shared access" : selected === "notifications" ? "Notifications" : selected === "voice" ? "Voice" : selected === "typingLatency" ? "Typing latency" : selected === "appUpdates" ? "App updates" : "Text size";
     body.replaceChildren();
     if (animate) animatePageSettle();
     if (share && selected === "machines") { title.textContent = "Shared with you"; body.append(share.details()); return; }
@@ -490,6 +503,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "accounts") { body.append(accounts.root); return; }
     if (selected === "sharedAccess") { body.append(guests.root); return; }
     if (selected === "notifications") { body.append(notifications.root); void notifications.refresh(); return; }
+    if (selected === "voice" && voice) { body.append(voice.root); void voice.refresh(); void voiceKey?.refresh(); return; }
     if (selected === "appUpdates") { body.append(appUpdates.root, appPreviewsGroup); void appPreviews.refresh(); return; }
     if (selected === "typingLatency") {
       const results = el("div");

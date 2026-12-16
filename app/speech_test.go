@@ -3,7 +3,11 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,7 +40,7 @@ func launchFakeSpeech(t *testing.T, mode string) *Dictation {
 	t.Helper()
 	t.Setenv("HERDRUP_FAKE_SPEECH", mode)
 	d := &Dictation{}
-	if err := d.launch("token", os.Args[0], "-test.run=^TestFakeSpeechHelper$"); err != nil {
+	if err := d.launch("token", dictationPlan{engine: voiceEngineOnDevice}, os.Args[0], "-test.run=^TestFakeSpeechHelper$"); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -59,5 +63,152 @@ func TestDictationFinishGivesUpOnASlowHelperWithItsLastPartial(t *testing.T) {
 	}
 	if waited := time.Since(started); waited > dictationFinishWait+5*time.Second {
 		t.Fatalf("finish waited %v", waited)
+	}
+}
+
+// TestFakeCaptureHelper is the capture-only helper (--capture) the
+// OpenRouter tests launch: a level, then on finish a recording of
+// HERDRUP_FAKE_SAMPLES samples as "audio".
+func TestFakeCaptureHelper(t *testing.T) {
+	samples := os.Getenv("HERDRUP_FAKE_SAMPLES")
+	if samples == "" {
+		return
+	}
+	fmt.Println(`{"state":"recording","level":0.5}`)
+	control := bufio.NewScanner(os.Stdin)
+	if !control.Scan() || control.Text() != "finish" {
+		fmt.Println(`{"state":"stopped"}`)
+		os.Exit(0)
+	}
+	fmt.Printf(`{"state":"audio","samples":%s,"data":"UklGRg=="}`+"\n", samples)
+	os.Exit(0)
+}
+
+// recordDictation records the dictation events sent during a test.
+func recordDictation(t *testing.T) func() []DictationEvent {
+	t.Helper()
+	var mu sync.Mutex
+	var events []DictationEvent
+	previous := sendDictationEvent
+	sendDictationEvent = func(event DictationEvent) { mu.Lock(); events = append(events, event); mu.Unlock() }
+	t.Cleanup(func() { sendDictationEvent = previous })
+	return func() []DictationEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]DictationEvent(nil), events...)
+	}
+}
+
+func launchFakeCapture(t *testing.T, samples int, client *openRouterClient) *Dictation {
+	t.Helper()
+	t.Setenv("HERDRUP_FAKE_SAMPLES", fmt.Sprint(samples))
+	d := &Dictation{}
+	plan := dictationPlan{engine: voiceEngineOpenRouter, key: "sk-or-v1-abc", model: "m/x", terms: []string{"Alpha"}, client: client}
+	if err := d.launch("token", plan, os.Args[0], "-test.run=^TestFakeCaptureHelper$"); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// waitForRecording waits until the helper's first level was sent, so a
+// Finish after it is ordered after it.
+func waitForRecording(t *testing.T, events func() []DictationEvent) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(events()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the helper sent nothing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func states(events []DictationEvent) string {
+	var out []string
+	for _, event := range events {
+		state := event.State
+		if event.Text != nil {
+			state += "(" + *event.Text + ")"
+		}
+		if event.Error != "" {
+			state += "(" + event.Error + ")"
+		}
+		out = append(out, state)
+	}
+	return strings.Join(out, " ")
+}
+
+// With OpenRouter, Finish uploads the helper's recording with the plan's key,
+// model and vocabulary, and the transcript is final; the audio never reaches
+// the page.
+func TestDictationFinishUploadsTheRecordingToOpenRouter(t *testing.T) {
+	events := recordDictation(t)
+	var body string
+	client := testOpenRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		body = string(data)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Tell alpha to run the tests."},"finish_reason":"stop"}]}`)
+	})
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	waitForRecording(t, events)
+	got := d.Finish("token")
+	if got != (DictationResult{Text: "Tell alpha to run the tests.", Final: true}) {
+		t.Fatalf("finish heard %+v", got)
+	}
+	if !strings.Contains(body, `"data":"UklGRg=="`) || !strings.Contains(body, `"model":"m/x"`) || !strings.Contains(body, `[\"Alpha\"]`) {
+		t.Fatalf("upload %s", body)
+	}
+	if got := states(events()); got != "recording transcribing final(Tell alpha to run the tests.) stopped" {
+		t.Fatalf("events %s", got)
+	}
+}
+
+func TestDictationRefusesARecordingTooShortForOpenRouter(t *testing.T) {
+	events := recordDictation(t)
+	client := testOpenRouter(t, func(http.ResponseWriter, *http.Request) { t.Error("uploaded a recording too short") })
+	d := launchFakeCapture(t, openRouterMinSamples-1, client)
+	waitForRecording(t, events)
+	if got := d.Finish("token"); got != (DictationResult{}) {
+		t.Fatalf("finish heard %+v", got)
+	}
+	if got := states(events()); got != "recording transcribing error(Recording was too short. Speak a bit longer and try again.) stopped" {
+		t.Fatalf("events %s", got)
+	}
+}
+
+func TestDictationSendsOpenRouterErrors(t *testing.T) {
+	events := recordDictation(t)
+	client := testOpenRouter(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusPaymentRequired) })
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	waitForRecording(t, events)
+	if got := d.Finish("token"); got.Final {
+		t.Fatalf("finish heard %+v", got)
+	}
+	if got := states(events()); got != "recording transcribing error(Your OpenRouter account is out of credits.) stopped" {
+		t.Fatalf("events %s", got)
+	}
+}
+
+// Stop during the upload cancels it: nothing is heard, no error is shown.
+func TestDictationStopCancelsTheOpenRouterUpload(t *testing.T) {
+	events := recordDictation(t)
+	entered := make(chan struct{})
+	client := testOpenRouter(t, func(_ http.ResponseWriter, r *http.Request) {
+		// The server notices the client went only once the body is read.
+		_, _ = io.ReadAll(r.Body)
+		close(entered)
+		<-r.Context().Done()
+	})
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	waitForRecording(t, events)
+	finished := make(chan DictationResult, 1)
+	go func() { finished <- d.Finish("token") }()
+	<-entered
+	d.Stop("token")
+	if got := <-finished; got != (DictationResult{}) {
+		t.Fatalf("finish heard %+v", got)
+	}
+	if got := states(events()); got != "recording transcribing stopped" {
+		t.Fatalf("events %s", got)
 	}
 }

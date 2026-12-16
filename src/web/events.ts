@@ -104,6 +104,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  voiceKeyPressed: event("voiceKeyPressed"),
  voiceIslandChanged: event("voiceIslandChanged"),
  voiceIslandActed: event("voiceIslandActed"),
+ // Voice settings (app/voice_settings.go) are the desktop's: never emitted here.
+ voiceSettingsChanged: event("voiceSettingsChanged"),
 };
 
 /** Sends payload to every listener of name, in subscription order, as Broadcast does. A listener

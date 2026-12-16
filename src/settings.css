@@ -223,3 +223,17 @@
 .settings-voice-key-record { min-width:calc(var(--size-control) * 2); max-width:100%; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .settings-voice-key-error { margin:0; }
 .settings-voice-key-error[hidden] { display:none; }
+/* Settings › Voice (settingsVoice.ts, the iPhone's VoiceSettingsView): engine rows with the chosen
+   one's check, the key, model and dictionary fields inset like rows, footnotes under their cards. */
+.settings-voice-engine { gap:var(--space-stack-large); }
+.settings-row.settings-voice-engine > .settings-glyph.settings-voice-check { width:22px; color:var(--color-brand); visibility:hidden; }
+.settings-row.settings-voice-engine[aria-checked="true"] > .settings-glyph.settings-voice-check { visibility:visible; }
+.settings-voice-field { padding:14px 18px; }
+.settings-voice-field textarea.text-input { resize:vertical; font-family:var(--font-machine); }
+.settings-voice-field .text-input#voice-openrouter-key, .settings-voice-field .text-input#voice-custom-model-field { font-family:var(--font-machine); }
+.settings-voice-key-buttons { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-stack-small); }
+.settings-voice-key-status { display:flex; align-items:center; gap:var(--space-stack-small); margin:0; color:var(--color-text-dim); font:400 13px/1.4 var(--font-app); }
+.settings-voice-key-status[hidden], .settings-voice-key-store[hidden] { display:none; }
+.settings-voice-key-store { margin:0; color:var(--color-text-faint); }
+.settings-voice-model > .settings-menu-picker { margin-left:20px; }
+.settings-voice-footer { margin:8px 32px 0; color:var(--color-text-faint); font:400 13px/1.4 var(--font-app); }

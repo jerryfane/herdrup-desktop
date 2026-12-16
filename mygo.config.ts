@@ -67,7 +67,7 @@ export default defineConfig({
   macos: {
     infoPlist: {
       NSCameraUsageDescription: "Scan the one-time pairing code shown by herdr on your computer.",
-      NSMicrophoneUsageDescription: "Dictate prompts with on-device speech recognition.",
+      NSMicrophoneUsageDescription: "herdrup uses the microphone while you dictate to turn your speech into text in the message field. On-device dictation stays on this computer; if you enable OpenRouter in Settings › Voice with your own API key, recorded audio is sent to OpenRouter for transcription.",
     },
     // The app holds audio-input too: herdrup-speech is its child, and under
     // the hardened runtime macOS checks the microphone entitlement of the

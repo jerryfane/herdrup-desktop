@@ -12,7 +12,8 @@ import (
 
 // Sync is the account's settings sync (design #698 §5, AccountService
 // src/sync.ts): GET /v1/sync pages changes since a revision; POST /v1/sync
-// writes some. The desktop app syncs the hosts and prompts collections.
+// writes some. The desktop app syncs the hosts, prompts and shares
+// collections, and its voice preferences in settings (settings.go).
 
 // Item is one synced item as the service sends it.
 type Item struct {

@@ -69,7 +69,7 @@ const drawnOnlyOnMac = [
  "exclamationmark.triangle.fill", "gauge.with.needle", "globe", "info.circle", "ipad", "iphone",
  "key.horizontal", "keyboard", "laptopcomputer", "lightbulb", "lock.open", "lock.shield", "pause.circle", "person.2", "person.crop.circle", "person.crop.circle.fill", "person.fill",
  "photo.on.rectangle", "plus.circle", "qrcode.viewfinder", "questionmark.circle.fill", "rectangle.portrait.and.arrow.right",
- "shield.lefthalf.filled", "sparkles", "stop.circle", "text.bubble", "textformat.size", "trash",
+ "shield.lefthalf.filled", "sparkles", "stop.circle", "text.bubble", "textformat.size", "trash", "waveform",
 ];
 
 /** The SF Symbol names src/*.ts passes to a symbol drawer: dotted literals anywhere (no other

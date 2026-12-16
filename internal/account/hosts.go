@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -182,23 +183,26 @@ func PlanHosts(local []LocalHost, mirror []RemoteHost, known map[string]bool) (H
 	return plan, nil
 }
 
-// Mirror is the account's hosts, prompts and shares as last pulled, and
-// the revision to pull from next. A full pull replaces it; an incremental
-// one patches it.
+// Mirror is the account's hosts, prompts, shares and synced settings
+// (SyncedSettingKeys; the account's other settings are left out) as last
+// pulled, and the revision to pull from next. A full pull replaces it; an
+// incremental one patches it.
 type Mirror struct {
-	Rev     int64          `json:"rev"`
-	Hosts   []RemoteHost   `json:"hosts"`
-	Prompts []RemotePrompt `json:"prompts,omitempty"`
-	Shares  []RemoteShare  `json:"shares,omitempty"`
+	Rev      int64           `json:"rev"`
+	Hosts    []RemoteHost    `json:"hosts"`
+	Prompts  []RemotePrompt  `json:"prompts,omitempty"`
+	Shares   []RemoteShare   `json:"shares,omitempty"`
+	Settings []RemoteSetting `json:"settings,omitempty"`
 }
 
 // Tombstones are the items a pull deleted, by collection: id to the
 // tombstone's revision (the newest, when the pull holds more). The account
-// held each of them.
+// held each of them. Settings are the synced keys' only.
 type Tombstones struct {
-	Hosts   map[string]int64
-	Prompts map[string]int64
-	Shares  map[string]int64
+	Hosts    map[string]int64
+	Prompts  map[string]int64
+	Shares   map[string]int64
+	Settings map[string]int64
 }
 
 // Apply folds a pull into the mirror, in revision order (the pull is
@@ -210,6 +214,8 @@ func (m Mirror) Apply(p Pull) (Mirror, Tombstones) {
 	next.Hosts, gone.Hosts = fold(m.Hosts, p.Full, items, "hosts", hostRow, func(h RemoteHost) (string, int64) { return h.ID, h.Rev })
 	next.Prompts, gone.Prompts = fold(m.Prompts, p.Full, items, "prompts", promptRow, func(h RemotePrompt) (string, int64) { return h.ID, h.Rev })
 	next.Shares, gone.Shares = fold(m.Shares, p.Full, items, "shares", shareRow, func(s RemoteShare) (string, int64) { return s.ID, s.Rev })
+	next.Settings, gone.Settings = fold(m.Settings, p.Full, items, "settings", settingRow, func(s RemoteSetting) (string, int64) { return s.ID, s.Rev })
+	maps.DeleteFunc(gone.Settings, func(id string, _ int64) bool { return !slices.Contains(SyncedSettingKeys, id) })
 	return next, gone
 }
 
@@ -221,6 +227,7 @@ func (m Mirror) Adopt(conflicts []Conflict) Mirror {
 	m.Hosts = adoptRows(m.Hosts, conflicts, "hosts", hostRow, func(h RemoteHost) string { return h.ID })
 	m.Prompts = adoptRows(m.Prompts, conflicts, "prompts", promptRow, func(p RemotePrompt) string { return p.ID })
 	m.Shares = adoptRows(m.Shares, conflicts, "shares", shareRow, func(s RemoteShare) string { return s.ID })
+	m.Settings = adoptRows(m.Settings, conflicts, "settings", settingRow, func(s RemoteSetting) string { return s.ID })
 	return m
 }
 

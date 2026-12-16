@@ -4,7 +4,7 @@
 // This page runs the capture, as it has the roster and the agents' pages; the island page
 // (voiceIsland.ts) only draws the view this sends and reports its buttons.
 import { Dictation, VoiceKey, events, type AgentTarget, type DictationResult, type VoiceIslandAction, type VoiceIslandView } from "./mygo";
-import { claimDictation, composerDictating, enqueue, focusedComposer, type ComposerDictation, type ComposerHeard } from "./dictation";
+import { claimDictation, composerDictating, dictationVocabulary, enqueue, focusedComposer, setDictationTerms, type ComposerDictation, type ComposerHeard } from "./dictation";
 import { errorText } from "./errors";
 import {
   AgentNameMatcher, NO_AGENTS_NOTICE, VoiceAgentAliases, VoiceCommandDecider, composeDictation, decideVoiceKey, noticeText,
@@ -47,6 +47,11 @@ let feedbackTimer: number | undefined;
 
 export function initVoiceKey(page: VoiceKeyHost) {
   host = page;
+  // OpenRouter may hear the owner's agents by name, as the iPhone's vocabulary.
+  setDictationTerms(() => {
+    const roster = host.guest() ? null : host.roster();
+    return roster ? VoiceAgentAliases.vocabulary(VoiceAgentAliases.load(localStorage, roster.machineID).voiceAgents(roster.agents)) : [];
+  });
   events.voiceKeyPressed.on(pressed);
   events.voiceIslandActed.on(acted);
   events.dictationChanged.on(event => {
@@ -112,7 +117,7 @@ function startCapture(roster: VoiceRoster | null) {
   show({ phase: "listening", token, startedAt });
   enqueue(async () => {
     if (running.kind !== "capture" || running.token !== token) return;
-    try { await Dictation.start(token, navigator.language || "en"); }
+    try { await Dictation.start(token, navigator.language || "en", dictationVocabulary()); }
     catch (error) {
       if (running.kind === "capture" && running.token === token) { endCapture(); notice(errorText(error)); }
     }

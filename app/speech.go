@@ -11,17 +11,25 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 )
 
-// dictationFinishWait bounds how long Finish waits for the helper to
-// transcribe the speech it captured before the stop.
+// dictationFinishWait bounds how long Finish waits for the on-device helper
+// to transcribe the speech it captured before the stop.
 const dictationFinishWait = 1500 * time.Millisecond
 
+// openRouterFinishWait bounds how long Finish waits for an OpenRouter
+// dictation: the helper hands over its recording, then the upload runs
+// within its own timeout (openRouterTotalTimeout).
+const openRouterFinishWait = openRouterTotalTimeout + 5*time.Second
+
 type DictationEvent struct {
-	Token string   `json:"token"`
+	Token string `json:"token"`
+	// State is "recording", "transcribing" (OpenRouter: the recording is
+	// being uploaded), "final", "stopped" or "error".
 	State string   `json:"state"`
 	Text  *string  `json:"text,omitempty"`
 	Level *float64 `json:"level,omitempty"`
@@ -29,6 +37,9 @@ type DictationEvent struct {
 }
 
 var DictationChanged = mygo.NewEvent[DictationEvent]("dictation:changed")
+
+// sendDictationEvent broadcasts DictationChanged; tests record it.
+var sendDictationEvent = func(event DictationEvent) { _ = DictationChanged.Broadcast(event) }
 
 // DictationResult is what a finished dictation heard.
 type DictationResult struct {
@@ -39,39 +50,81 @@ type DictationResult struct {
 	Final bool `json:"final"`
 }
 
+// DictationVocabulary is what the page knows a dictation may name, for the
+// OpenRouter prompt (VoiceContext): the agent dictated to, the topic, and
+// other known terms (agent names and aliases) in priority order.
+type DictationVocabulary struct {
+	ActiveAgent string   `json:"activeAgent"`
+	Topic       string   `json:"topic"`
+	Terms       []string `json:"terms"`
+}
+
+// helperEvent is a line of the helper: a DictationEvent, or, from a
+// capture-only helper on finish, the recording as a base64 WAV, which never
+// reaches the page.
+type helperEvent struct {
+	DictationEvent
+	Samples int    `json:"samples"`
+	Data    string `json:"data"`
+}
+
 type dictationSession struct {
 	token   string
+	plan    dictationPlan
 	cancel  context.CancelFunc
 	control io.WriteCloser
 	done    chan struct{}
+	// finishing: Finish asked for the result.
+	finishing atomic.Bool
+	// audio and samples are the capture-only helper's recording, written
+	// and read by listen only.
+	audio   string
+	samples int
 	// result is written by listen and read once done is closed.
 	result DictationResult
 }
 
-// Dictation runs one bundled, offline-only microphone recognizer. It has no
-// provider selection, URL, API key, network client or cloud fallback.
+// Dictation runs the bundled microphone helper. On-device (the default) it
+// recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
+// (voice is set), the helper only records, and Finish uploads the recording
+// to OpenRouter with the person's own key.
 type Dictation struct {
+	voice *Voice
+
 	mu     sync.Mutex
 	active *dictationSession
 }
 
-func (d *Dictation) Start(token, locale string) error {
+// Start starts dictation token and returns its engine: "on_device" or
+// "openrouter".
+func (d *Dictation) Start(token, locale string, vocabulary DictationVocabulary) (string, error) {
 	if token == "" || len(token) > 128 {
-		return errors.New("invalid dictation identity")
+		return "", errors.New("invalid dictation identity")
+	}
+	plan := dictationPlan{engine: voiceEngineOnDevice}
+	if d.voice != nil {
+		var err error
+		if plan, err = d.voice.dictationPlan(vocabulary); err != nil {
+			return "", err
+		}
 	}
 	resources, err := mygo.App.Path(mygo.PathResources)
 	if err != nil {
-		return err
+		return "", err
 	}
 	executable := "herdrup-speech"
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	return d.launch(token, filepath.Join(resources, executable), filepath.Join(resources, "ggml-tiny.bin"), locale)
+	helper := filepath.Join(resources, executable)
+	if plan.engine == voiceEngineOpenRouter {
+		return plan.engine, d.launch(token, plan, helper, "--capture")
+	}
+	return plan.engine, d.launch(token, plan, helper, filepath.Join(resources, "ggml-tiny.bin"), locale)
 }
 
 // launch starts the speech helper at path with args for token.
-func (d *Dictation) launch(token, path string, args ...string) error {
+func (d *Dictation) launch(token string, plan dictationPlan, path string, args ...string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {
@@ -95,9 +148,12 @@ func (d *Dictation) launch(token, path string, args ...string) error {
 	if err := cmd.Start(); err != nil {
 		cancel()
 		control.Close()
+		if plan.engine == voiceEngineOpenRouter {
+			return fmt.Errorf("dictation could not start; reinstall herdrup to restore its microphone helper: %w", err)
+		}
 		return fmt.Errorf("on-device dictation could not start; reinstall herdrup to restore its speech engine: %w", err)
 	}
-	session := &dictationSession{token: token, cancel: cancel, control: control, done: make(chan struct{})}
+	session := &dictationSession{token: token, plan: plan, cancel: cancel, control: control, done: make(chan struct{})}
 	d.active = session
 	go d.listen(ctx, session, cmd, output)
 	return nil
@@ -105,12 +161,18 @@ func (d *Dictation) launch(token, path string, args ...string) error {
 
 func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *exec.Cmd, output io.Reader) {
 	scanner := bufio.NewScanner(output)
+	// The capture-only helper's recording is one line: 120 s are 5.2 MB in base64.
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	openRouter := session.plan.engine == voiceEngineOpenRouter
 	reportedError := false
 	for scanner.Scan() {
-		var event DictationEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			DictationChanged.Broadcast(DictationEvent{Token: session.token, State: "error", Error: "The offline speech engine returned an invalid response."})
+		var line helperEvent
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+			problem := "The offline speech engine returned an invalid response."
+			if openRouter {
+				problem = "The microphone helper returned an invalid response."
+			}
+			sendDictationEvent(DictationEvent{Token: session.token, State: "error", Error: problem})
 			reportedError = true
 			session.cancel()
 			break
@@ -118,6 +180,13 @@ func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *
 		if ctx.Err() != nil {
 			break
 		}
+		if line.State == "audio" {
+			if openRouter {
+				session.audio, session.samples = line.Data, line.Samples
+			}
+			continue
+		}
+		event := line.DictationEvent
 		event.Token = session.token
 		if event.Text != nil {
 			session.result.Text = *event.Text
@@ -125,7 +194,7 @@ func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *
 		if event.State == "final" {
 			session.result.Final = true
 		}
-		DictationChanged.Broadcast(event)
+		sendDictationEvent(event)
 		if event.State == "error" {
 			reportedError = true
 			session.cancel()
@@ -135,8 +204,17 @@ func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *
 	scanErr := scanner.Err()
 	err := cmd.Wait()
 	session.control.Close()
-	if ctx.Err() == nil && !reportedError && (err != nil || scanErr != nil) {
-		DictationChanged.Broadcast(DictationEvent{Token: session.token, State: "error", Error: "On-device dictation stopped unexpectedly. Tap the microphone to try again."})
+	if ctx.Err() == nil && !reportedError {
+		switch {
+		case err != nil || scanErr != nil || (openRouter && session.finishing.Load() && session.audio == ""):
+			problem := "On-device dictation stopped unexpectedly. Tap the microphone to try again."
+			if openRouter {
+				problem = "Dictation stopped unexpectedly. Tap the microphone to try again."
+			}
+			sendDictationEvent(DictationEvent{Token: session.token, State: "error", Error: problem})
+		case openRouter && session.finishing.Load():
+			d.transcribe(ctx, session)
+		}
 	}
 	session.cancel()
 	d.mu.Lock()
@@ -144,14 +222,41 @@ func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *
 		d.active = nil
 	}
 	d.mu.Unlock()
+	// Before done: Finish and Stop return after the session's last event.
+	sendDictationEvent(DictationEvent{Token: session.token, State: "stopped"})
 	close(session.done)
-	DictationChanged.Broadcast(DictationEvent{Token: session.token, State: "stopped"})
 }
 
-// Finish ends capture and waits, at most dictationFinishWait, for the helper
-// to transcribe the speech captured before it, as SpeechDictator.stop waits
-// for the recognizer's final. A helper still transcribing then is killed and
-// the last partial result is returned, not final.
+// transcribe uploads the capture-only helper's recording to OpenRouter and
+// sends its transcript as final, or its error. Stop cancels it (ctx) and
+// then nothing is sent.
+func (d *Dictation) transcribe(ctx context.Context, session *dictationSession) {
+	var text string
+	var err error
+	if session.samples < openRouterMinSamples {
+		err = openRouterFailure(openRouterAudioTooShort)
+	} else {
+		plan := session.plan
+		text, err = plan.client.transcribe(ctx, session.audio, plan.key, plan.model, plan.terms)
+	}
+	session.audio = ""
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		sendDictationEvent(DictationEvent{Token: session.token, State: "error", Error: err.Error()})
+		return
+	}
+	session.result = DictationResult{Text: text, Final: true}
+	sendDictationEvent(DictationEvent{Token: session.token, State: "final", Text: &text})
+}
+
+// Finish ends capture and waits for the result. On-device it waits at most
+// dictationFinishWait for the helper to transcribe the speech captured
+// before it, as SpeechDictator.stop waits for the recognizer's final; a
+// helper still transcribing then is killed and the last partial result is
+// returned, not final. With OpenRouter it sends "transcribing" and waits for
+// the upload (openRouterFinishWait).
 func (d *Dictation) Finish(token string) DictationResult {
 	d.mu.Lock()
 	session := d.active
@@ -159,11 +264,18 @@ func (d *Dictation) Finish(token string) DictationResult {
 		d.mu.Unlock()
 		return DictationResult{}
 	}
+	session.finishing.Store(true)
+	wait := dictationFinishWait
+	if session.plan.engine == voiceEngineOpenRouter {
+		wait = openRouterFinishWait
+		// Before the finish, so it precedes the upload's final or error.
+		sendDictationEvent(DictationEvent{Token: token, State: "transcribing"})
+	}
 	// A failed write closes the pipe all the same, which the helper takes as stop.
 	_, _ = io.WriteString(session.control, "finish\n")
 	session.control.Close()
 	d.mu.Unlock()
-	timer := time.NewTimer(dictationFinishWait)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-session.done:
@@ -177,6 +289,7 @@ func (d *Dictation) Finish(token string) DictationResult {
 // Stop drops the capture at once and keeps the last partial result: killing
 // inference releases the microphone immediately, and no late result can
 // overwrite text typed after it. Finish waits for the final result instead.
+// An OpenRouter upload in flight is cancelled.
 func (d *Dictation) Stop(token string) {
 	d.mu.Lock()
 	session := d.active

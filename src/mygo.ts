@@ -584,6 +584,10 @@ export interface ConnState {
 
 export interface DictationEvent {
   token: string;
+  /**
+   * State is "recording", "transcribing" (OpenRouter: the recording is
+   * being uploaded), "final", "stopped" or "error".
+   */
   state: string;
   text?: string;
   level?: number;
@@ -599,6 +603,17 @@ export interface DictationResult {
   text: string;
   /** Final: the helper transcribed everything captured before the stop. */
   final: boolean;
+}
+
+/**
+ * DictationVocabulary is what the page knows a dictation may name, for the
+ * OpenRouter prompt (VoiceContext): the agent dictated to, the topic, and
+ * other known terms (agent names and aliases) in priority order.
+ */
+export interface DictationVocabulary {
+  activeAgent: string;
+  topic: string;
+  terms: string[];
 }
 
 export interface Endpoint {
@@ -2016,6 +2031,23 @@ export interface VoiceIslandView {
   heard?: string;
   choices?: VoiceIslandChoice[];
   message?: string;
+}
+
+export interface VoiceSettings {
+  /** "on_device" | "openrouter" */
+  engine: string;
+  /** resolved OpenRouter model id */
+  model: string;
+  /** personal dictionary as typed */
+  dictionary: string;
+  /** an OpenRouter key is stored */
+  keySaved: boolean;
+  /** the key's label from its last check; "" unknown */
+  keyLabel: string;
+  /** where the key lives: "keychain" | "icloud" | "memory" */
+  keyStore: string;
+  /** why settings or the key could not be read; "" fine */
+  error: string;
 }
 
 /** VoiceShortcutSettings is the voice key as Settings shows it. */
@@ -3575,27 +3607,63 @@ export const Symbols = {
   },
 } as const;
 
+/** Voice is bound with mygo.Bind in app/main.go. */
+export const Voice = {
+  clearKey(): Promise<VoiceSettings> {
+    return call("Voice.ClearKey");
+  },
+  /**
+   * SaveKey checks key with OpenRouter (GET /key, free) and saves it only when
+   * OpenRouter accepts it. The error is a user-facing sentence (iPhone texts).
+   */
+  saveKey(key: string): Promise<VoiceSettings> {
+    return call("Voice.SaveKey", key);
+  },
+  setDictionary(text: string): Promise<VoiceSettings> {
+    return call("Voice.SetDictionary", text);
+  },
+  setEngine(engine: string): Promise<VoiceSettings> {
+    return call("Voice.SetEngine", engine);
+  },
+  /** SetModel sets the OpenRouter model; blank is the default model. */
+  setModel(model: string): Promise<VoiceSettings> {
+    return call("Voice.SetModel", model);
+  },
+  settings(): Promise<VoiceSettings> {
+    return call("Voice.Settings");
+  },
+} as const;
+
 /**
- * Dictation runs one bundled, offline-only microphone recognizer. It has no
- * provider selection, URL, API key, network client or cloud fallback.
+ * Dictation runs the bundled microphone helper. On-device (the default) it
+ * recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
+ * (voice is set), the helper only records, and Finish uploads the recording
+ * to OpenRouter with the person's own key.
  */
 export const Dictation = {
   /**
-   * Finish ends capture and waits, at most dictationFinishWait, for the helper
-   * to transcribe the speech captured before it, as SpeechDictator.stop waits
-   * for the recognizer's final. A helper still transcribing then is killed and
-   * the last partial result is returned, not final.
+   * Finish ends capture and waits for the result. On-device it waits at most
+   * dictationFinishWait for the helper to transcribe the speech captured
+   * before it, as SpeechDictator.stop waits for the recognizer's final; a
+   * helper still transcribing then is killed and the last partial result is
+   * returned, not final. With OpenRouter it sends "transcribing" and waits for
+   * the upload (openRouterFinishWait).
    */
   finish(token: string): Promise<DictationResult> {
     return call("Dictation.Finish", token);
   },
-  start(token: string, locale: string): Promise<void> {
-    return call("Dictation.Start", token, locale);
+  /**
+   * Start starts dictation token and returns its engine: "on_device" or
+   * "openrouter".
+   */
+  start(token: string, locale: string, vocabulary: DictationVocabulary): Promise<string> {
+    return call("Dictation.Start", token, locale, vocabulary);
   },
   /**
    * Stop drops the capture at once and keeps the last partial result: killing
    * inference releases the microphone immediately, and no late result can
    * overwrite text typed after it. Finish waits for the final result instead.
+   * An OpenRouter upload in flight is cancelled.
    */
   stop(token: string): Promise<void> {
     return call("Dictation.Stop", token);
@@ -3781,4 +3849,9 @@ export const events = {
   voiceIslandChanged: event<VoiceIslandView>("voiceIsland:changed"),
   /** VoiceIslandActed carries the island's buttons to the main window's page. */
   voiceIslandActed: event<VoiceIslandAction>("voiceIsland:acted"),
+  /**
+   * VoiceSettingsChanged is sent whenever VoiceSettings change: a setter, a
+   * key change, or account sync (voicePrefsSynced).
+   */
+  voiceSettingsChanged: event<VoiceSettings>("voice-settings:changed"),
 } as const;

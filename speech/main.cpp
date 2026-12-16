@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -160,7 +161,104 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
     }
 }
 
+// Capture only (--capture), for OpenRouter dictation: no model, the microphone recorded as 16 kHz
+// mono PCM16, at most 120 s (the rest is dropped). stdout carries the level meter and, on finish,
+// the recording as one line: {"state":"audio","samples":N,"data":"<base64 WAV>"}. Never a file.
+struct Recording {
+    static constexpr size_t maxSamples = rate * 120;
+    std::mutex mutex;
+    std::vector<int16_t> pcm;
+    std::atomic<float> level{0};
+
+    static void receive(ma_device * device, void *, const void * input, ma_uint32 frames) {
+        auto & self = *static_cast<Recording *>(device->pUserData);
+        if (!input) return;
+        const auto * samples = static_cast<const float *>(input);
+        std::lock_guard<std::mutex> lock(self.mutex);
+        // At the cap recording stops: the meter falls silent with it.
+        if (self.pcm.size() >= maxSamples) { self.level = 0; return; }
+        double energy = 0;
+        for (size_t i = 0; i < frames; ++i) energy += samples[i] * samples[i];
+        self.level = std::min(1.0f, static_cast<float>(std::sqrt(energy / std::max(1u, frames))) * 8);
+        const size_t kept = std::min<size_t>(frames, maxSamples - self.pcm.size());
+        for (size_t i = 0; i < kept; ++i) {
+            self.pcm.push_back(static_cast<int16_t>(std::lround(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f)));
+        }
+    }
+};
+
+static std::string base64(const std::string & bytes) {
+    static const char * alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 2 < bytes.size(); i += 3) {
+        const uint32_t n = (uint8_t(bytes[i]) << 16) | (uint8_t(bytes[i + 1]) << 8) | uint8_t(bytes[i + 2]);
+        out += alphabet[n >> 18]; out += alphabet[(n >> 12) & 63]; out += alphabet[(n >> 6) & 63]; out += alphabet[n & 63];
+    }
+    if (i < bytes.size()) {
+        uint32_t n = uint8_t(bytes[i]) << 16;
+        if (i + 1 < bytes.size()) n |= uint8_t(bytes[i + 1]) << 8;
+        out += alphabet[n >> 18]; out += alphabet[(n >> 12) & 63];
+        out += i + 1 < bytes.size() ? alphabet[(n >> 6) & 63] : '=';
+        out += '=';
+    }
+    return out;
+}
+
+// A RIFF WAV of 16 kHz mono PCM16 little-endian samples (VoiceWAVEncoder).
+static std::string wav(const std::vector<int16_t> & pcm) {
+    std::string out;
+    const auto put = [&](uint32_t value, int bytes) { for (int i = 0; i < bytes; ++i) out += static_cast<char>((value >> (8 * i)) & 0xff); };
+    const uint32_t dataBytes = static_cast<uint32_t>(pcm.size() * 2);
+    out.reserve(44 + dataBytes);
+    out += "RIFF"; put(36 + dataBytes, 4); out += "WAVE";
+    out += "fmt "; put(16, 4); put(1, 2); put(1, 2); put(rate, 4); put(rate * 2, 4); put(2, 2); put(16, 2);
+    out += "data"; put(dataBytes, 4);
+    for (const int16_t sample : pcm) put(static_cast<uint16_t>(sample), 2);
+    return out;
+}
+
+static int captureOnly() {
+    Recording recording;
+    recording.pcm.reserve(Recording::maxSamples);
+    auto config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.sampleRate = rate;
+    config.dataCallback = Recording::receive;
+    config.pUserData = &recording;
+    ma_device device;
+    if (ma_device_init(nullptr, &config, &device) != MA_SUCCESS) {
+        emit({{"state", "error"}, {"error", "Microphone unavailable. Allow Herdrup microphone access in system settings and try again."}}); return 1;
+    }
+    if (ma_device_start(&device) != MA_SUCCESS) {
+        ma_device_uninit(&device); emit({{"state", "error"}, {"error", "The microphone could not start."}}); return 1;
+    }
+    emit({{"state", "recording"}, {"level", 0}});
+    std::mutex meterMutex;
+    std::condition_variable meterChanged;
+    bool ended = false;
+    std::thread meter([&] {
+        std::unique_lock<std::mutex> lock(meterMutex);
+        while (!meterChanged.wait_for(lock, std::chrono::milliseconds(100), [&] { return ended; })) {
+            emit({{"state", "recording"}, {"level", recording.level.load()}});
+        }
+    });
+    std::string command;
+    while (std::getline(std::cin, command) && command != "stop" && command != "finish") {}
+    ma_device_uninit(&device);
+    { std::lock_guard<std::mutex> lock(meterMutex); ended = true; }
+    meterChanged.notify_one();
+    meter.join();
+    if (command != "finish") { emit({{"state", "stopped"}}); return 0; }
+    std::lock_guard<std::mutex> lock(recording.mutex);
+    emit({{"state", "audio"}, {"samples", recording.pcm.size()}, {"data", base64(wav(recording.pcm))}});
+    return 0;
+}
+
 int main(int argc, char ** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--capture") return captureOnly();
     if (argc != 3) { emit({{"state", "error"}, {"error", "Expected a local model path and speech locale."}}); return 2; }
     std::string locale = argv[2];
     const auto separator = locale.find_first_of("-_");

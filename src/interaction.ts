@@ -818,7 +818,7 @@ class Detail {
   // the page's pause, the topic's (closed) and dictation's together (fieldDisabled, #533).
   this.input.disabled = this.fieldDisabled();
   this.relayout();
- }, () => { this.setCtrl(false); this.editor?.collapse(); }, () => { void this.sendPrompt(); });
+ }, () => { this.setCtrl(false); this.editor?.collapse(); }, () => { void this.sendPrompt(); }, () => this.view?.name ?? "");
  /** The field takes no typing while the page is paused, dictation writes it, or it writes to a
   *  closed topic. */
  private fieldDisabled(): boolean { return !!this.guestPaused || (this.dictation?.busy ?? false) || !!this.sendsToTopic()?.closed(); }

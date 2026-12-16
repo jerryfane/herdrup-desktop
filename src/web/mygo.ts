@@ -8,7 +8,7 @@
 // A new group: a module whose object `satisfies Partial<DeskFns>`,
 // calling herdr through ownerLink.ts, spread into `implemented`.
 
-import type { Desk as GoDesk, Dictation as GoDictation, VoiceKey as GoVoiceKey } from "../mygo";
+import type { Desk as GoDesk, Dictation as GoDictation, Voice as GoVoice, VoiceKey as GoVoiceKey } from "../mygo";
 import { browserEnv, createGuestDesk } from "./desk";
 import { gramDesk, guestGramDesk, setGuestGramSource } from "./gram";
 import { browserAccountHere, browserAccountPage, createAccountDesk } from "./accountDesk";
@@ -73,4 +73,10 @@ const noVoiceKey = () => Promise.reject(new Error("The voice key isn't available
 export const VoiceKey: typeof GoVoiceKey = {
  hideIsland: noVoiceKey, islandAct: noVoiceKey, islandView: noVoiceKey, recordShortcut: noVoiceKey,
  setShortcut: noVoiceKey, shortcutSettings: noVoiceKey, showIsland: noVoiceKey, showMain: noVoiceKey,
+};
+
+/** No voice settings in the browser (settings.ts shows no Voice page in this build). */
+const noVoice = () => Promise.reject(new Error("Voice settings aren't available in the browser."));
+export const Voice: typeof GoVoice = {
+ settings: noVoice, setEngine: noVoice, setModel: noVoice, setDictionary: noVoice, saveKey: noVoice, clearKey: noVoice,
 };

@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -119,6 +120,10 @@ type syncWorker struct {
 	// later.
 	holdNext chan struct{}
 	held     [][]byte
+	// features are what /v1/health lists (voice_settings turns the voice
+	// settings sync on); settingPushes counts the settings changes pushed.
+	features      []string
+	settingPushes int
 }
 
 // startOver begins the account's history again, as after a restored
@@ -359,6 +364,8 @@ func (w *syncWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		w.asSecond++
 	}
 	switch {
+	case r.URL.Path == "/v1/health":
+		reply(200, map[string]any{"ok": true, "features": w.features})
 	case r.URL.Path == "/v1/auth/refresh":
 		w.n++
 		if hook := w.onRefresh; hook != nil {
@@ -503,12 +510,19 @@ func (w *syncWorker) serve(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 			ids[c.Collection+"/"+c.ID] = true
+			if c.Collection == "settings" {
+				w.settingPushes++
+			}
 		}
 		for _, c := range body.Changes {
 			if c.Body == nil {
 				continue
 			}
-			if !validSyncBody(c.Collection, c.Body) {
+			valid := validSyncBody(c.Collection, c.Body)
+			if c.Collection == "settings" {
+				valid = validSetting(c.ID, c.Body)
+			}
+			if !valid {
 				reply(400, map[string]string{"error": "invalid_item"})
 				return
 			}
@@ -626,6 +640,42 @@ func validSyncBody(collection string, raw json.RawMessage) bool {
 		return true
 	}
 	return false
+}
+
+// validSetting is sync.ts's check of a settings item: {"value"} only, the
+// voice keys by their rules (no OpenRouter key in free text), the others
+// the iPhone's (taken as they come here).
+func validSetting(key string, raw json.RawMessage) bool {
+	var fields map[string]any
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 {
+		return false
+	}
+	value, isText := fields["value"].(string)
+	looksLikeKey := regexp.MustCompile(`(?i)sk-or-v[0-9]+-[0-9a-f]{32,}`).MatchString
+	switch key {
+	case "voice.engine":
+		return value == "on_device" || value == "openrouter"
+	case "voice.openRouterModel":
+		return isText && regexp.MustCompile(`^[\x21-\x7E]{1,128}$`).MatchString(value) && !looksLikeKey(value)
+	case "voice.dictionary":
+		return isText && len(value) <= 8192 && !looksLikeKey(value)
+	}
+	_, ok := fields["value"]
+	return ok
+}
+
+// seedSetting puts a setting in the account as the iPhone wrote it.
+func (w *syncWorker) seedSetting(key string, value any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seedSettingLocked(key, value)
+}
+
+// seedSettingLocked is seedSetting with w.mu held (as in a hook).
+func (w *syncWorker) seedSettingLocked(key string, value any) {
+	body, _ := json.Marshal(map[string]any{"value": value})
+	w.rev++
+	w.items[key] = account.Item{Collection: "settings", ID: key, Rev: w.rev, UpdatedMs: w.nowMs(), Body: body}
 }
 
 type signedInStore struct{ raw []byte }

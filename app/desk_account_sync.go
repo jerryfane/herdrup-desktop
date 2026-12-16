@@ -129,6 +129,19 @@ type syncState struct {
 	// LastSync is the newest sync of AccountID that finished well: when,
 	// and the items the account held then.
 	LastSync *AccountSyncStatus `json:"lastSync,omitempty"`
+	// SettingsPulled is set once Mirror holds the account's synced
+	// settings: a state from before settings synced pulls everything once.
+	SettingsPulled bool `json:"settingsPulled,omitempty"`
+	// SettingsBaseline is each synced setting's value (voice.json, by its
+	// account key) as this device last agreed it with the account: a value
+	// that differs from it was set here since (the iPhone's
+	// account.sync.settingsBaseline). RetainedSettings are the values
+	// agreed with the account signed in before this one (the iPhone's
+	// account.sync.retainedSettings): with no baseline, a value equal to
+	// its retained one is not an edit, so the new account's value replaces
+	// it instead of being overwritten by it.
+	SettingsBaseline map[string]string `json:"settingsBaseline,omitempty"`
+	RetainedSettings map[string]string `json:"retainedSettings,omitempty"`
 }
 
 // promptAttempt is the journal's entry for the unanswered sends of one
@@ -391,6 +404,7 @@ func (d *Desk) storeSyncState(s syncState) error {
 type syncCommit struct {
 	Machines json.RawMessage   `json:"machines,omitempty"`
 	Prompts  json.RawMessage   `json:"prompts,omitempty"`
+	Voice    json.RawMessage   `json:"voice,omitempty"`
 	Sync     json.RawMessage   `json:"sync"`
 	Renamed  map[string]string `json:"renamed,omitempty"`
 }
@@ -398,15 +412,16 @@ type syncCommit struct {
 func (d *Desk) commitPath() string { return filepath.Join(d.dir, "sync-commit.json") }
 
 // commitMerge writes a merge's machines (nil: unchanged), prompts (nil:
-// unchanged), sync state and machine renames as one: the commit record
+// unchanged), voice preferences (voice nil: unchanged), sync state and
+// machine renames as one: the commit record
 // first, in one atomic write (until it is in place nothing has changed),
 // then each file and the board cache, then the record goes. A failure
 // after the record leaves it, and the next load finishes it
 // (replayCommit). recorded is whether the record is in place: from then
 // on the commit holds what it applied (the owed answers a merge paid),
 // even when err says a file failed. d.storeMu must be held.
-func (d *Desk) commitMerge(machines []byte, ps *promptStore, renamed map[string]string, s syncState) (recorded bool, err error) {
-	c := syncCommit{Machines: machines, Renamed: renamed}
+func (d *Desk) commitMerge(machines []byte, ps *promptStore, voice []byte, renamed map[string]string, s syncState) (recorded bool, err error) {
+	c := syncCommit{Machines: machines, Voice: voice, Renamed: renamed}
 	if ps != nil {
 		if c.Prompts, err = encodePrompts(*ps); err != nil {
 			return false, err
@@ -442,6 +457,11 @@ func (d *Desk) applyCommit(c syncCommit) error {
 	}
 	if c.Prompts != nil {
 		if err := writeFileAtomic(d.promptsPath(), c.Prompts); err != nil {
+			return err
+		}
+	}
+	if c.Voice != nil {
+		if err := writeFileAtomic(d.voicePrefsPath(), c.Voice); err != nil {
 			return err
 		}
 	}
@@ -719,8 +739,15 @@ var (
 // began: every pass is acct's, and a session that became another account's
 // (or none) abandons the round.
 func (d *Desk) syncMachinesOnce(ctx context.Context, round account.Round) error {
+	// The voice settings sync only with a service that takes them; one
+	// whose health doesn't say so (or doesn't answer) gets no settings
+	// this round.
+	voice, err := d.account.VoiceSettingsOffered(ctx)
+	if err != nil {
+		log.Printf("account sync: voice settings left out: %v", err)
+	}
 	for pass := 0; ; pass++ {
-		if err := d.syncPass(ctx, round, pass < syncPasses); !errors.Is(err, errTurnedDown) {
+		if err := d.syncPass(ctx, round, pass < syncPasses, voice); !errors.Is(err, errTurnedDown) {
 			return err
 		}
 	}
@@ -728,8 +755,9 @@ func (d *Desk) syncMachinesOnce(ctx context.Context, round account.Round) error 
 
 // syncPass is one pull, merge and (with push) push of a round for account
 // acct: errTurnedDown when the service turned a change down. Without push,
-// a merge that has changes to send is errSyncConflicted.
-func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) error {
+// a merge that has changes to send is errSyncConflicted. voice is whether
+// the voice settings sync (account.VoiceSettingsOffered).
+func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bool) error {
 	// The round belongs to the session it started in (round): once that
 	// ends (a sign-out, another account, or a sign-in again to this one),
 	// its result is dropped, and nothing is sent or written for it. Its
@@ -759,9 +787,9 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 		state = syncState{AccountID: acct}
 	}
 	since := state.Mirror.Rev
-	if !state.PromptsPulled || !state.SharesPulled {
-		// A mirror from before prompts (or shares) synced lacks the
-		// account's prompts (or shares).
+	if !state.PromptsPulled || !state.SharesPulled || !state.SettingsPulled {
+		// A mirror from before prompts (or shares, or settings) synced
+		// lacks the account's prompts (or shares, or settings).
 		since = 0
 	}
 	pull, err := d.account.PullSince(ctx, round, since)
@@ -810,6 +838,12 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 	if err != nil {
 		d.storeMu.Unlock()
 		return err
+	}
+	// voice.json, read under the same hold as the merge that writes it; one
+	// that can't be read leaves the voice settings out of this pass.
+	prefs, prefsErr := d.readVoicePrefsLocked()
+	if prefsErr != nil {
+		log.Printf("account sync: voice settings left out: %v", prefsErr)
 	}
 	var confirmed []account.Conflict
 	if !switched {
@@ -911,7 +945,16 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 	pendingPrompts, promptBaseline, lastSync, attempts := latest.PromptDeletes, latest.PromptBaseline, latest.LastSync, latest.PromptAttempts
 	lastSent, baselineHash := latest.PromptLastSent, latest.PromptBaselineHash
 	removed, pushFrom := latest.Removed, latest.PushFrom
+	settingsBaseline, retainedSettings := latest.SettingsBaseline, latest.RetainedSettings
 	if switched {
+		// What the account before agreed stays retained (the iPhone's
+		// sign-out): a value equal to it is not an edit for this one.
+		retainedSettings = maps.Clone(retainedSettings)
+		if retainedSettings == nil {
+			retainedSettings = map[string]string{}
+		}
+		maps.Copy(retainedSettings, settingsBaseline)
+		settingsBaseline = nil
 		pending, baseline = nil, nil
 		pendingPrompts, promptBaseline, lastSync, attempts = nil, nil, nil, nil
 		lastSent, baselineHash = nil, nil
@@ -931,6 +974,27 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 	changes = append(changes, promptChanges...)
 	shareChanges, shareWrites, shareDeletes, goneShares := mergeShares(acct, mirror.Shares, knownShares, latest.ShareWrites, latest.ShareDeletes, revs, pull.Full, pull.Rev, proofs)
 	changes = append(changes, shareChanges...)
+	var voiceRaw []byte
+	if voice && prefsErr == nil {
+		var apply map[string]*string
+		var settingChanges []account.Change
+		apply, settingChanges, settingsBaseline, retainedSettings = mergeSettings(prefs.synced(), mirror.Settings, removed, settingsBaseline, retainedSettings, revs)
+		changes = append(changes, settingChanges...)
+		voiceChanged := false
+		for key, value := range apply {
+			if value == nil {
+				voiceChanged = prefs.removeSynced(key) || voiceChanged
+			} else {
+				voiceChanged = prefs.applySynced(key, *value) || voiceChanged
+			}
+		}
+		if voiceChanged {
+			if voiceRaw, err = json.Marshal(prefs); err != nil {
+				d.storeMu.Unlock()
+				return err
+			}
+		}
+	}
 	// The writes that may still land: those the pull is past, or past
 	// their deadline (promptAttempt), are settled.
 	attempts = settleAttempts(attempts, revs, pull.NowMs)
@@ -979,6 +1043,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 	})
 	removed = usedRemoved(removed, st.Machines, deletes, prompts, promptDeletes, attempts, slices.Concat(shareWrites, shareDeletes))
 	state = syncState{AccountID: acct, Mirror: mirror, Deletes: deletes, Baseline: baseline, PromptsPulled: true,
+		SettingsPulled: true, SettingsBaseline: settingsBaseline, RetainedSettings: retainedSettings,
 		PromptDeletes: promptDeletes, PromptBaseline: promptBaseline, PromptBaselineHash: baselineHash, PromptAttempts: attempts, PromptLastSent: lastSent,
 		SharesPulled: true, ShareWrites: shareWrites, ShareDeletes: shareDeletes, ShareRefusals: noteShareRefusals(latest.ShareRefusals, shareWrites, nil, nil),
 		SharesHeld: sharesHeldBy(latest.SharesHeld, acct, mirror.Shares), Removed: removed, PushFrom: pushFrom, LastSync: lastSync,
@@ -1013,7 +1078,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 		d.announceShares()
 		return err
 	}
-	recorded, err := d.commitMerge(machines, changedPrompts, renamed, state)
+	recorded, err := d.commitMerge(machines, changedPrompts, voiceRaw, renamed, state)
 	if recorded {
 		// The record holds what the merge paid, even if a file failed.
 		d.accountSync.owed = nil
@@ -1032,6 +1097,9 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 	d.finishGuests(ended)
 	if promptsChanged {
 		publishSavedPrompts(listOf(prompts))
+	}
+	if voiceRaw != nil {
+		d.voicePrefsSynced()
 	}
 	if !push && len(changes) > 0 {
 		return errSyncConflicted
@@ -1262,7 +1330,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push bool) err
 		var readGone account.Tombstones
 		state.Mirror, readGone = state.Mirror.Apply(readBack)
 		state.Removed = noteRemoved(state.Removed, readBack.Full, readGone, state.Mirror)
-		newTombstones = newTombstones || len(readGone.Hosts)+len(readGone.Prompts)+len(readGone.Shares) > 0
+		newTombstones = newTombstones || len(readGone.Hosts)+len(readGone.Prompts)+len(readGone.Shares)+len(readGone.Settings) > 0
 		// The readback's rows decide the held uploads below them as the
 		// pull's do, at once: the next pull may already hold another
 		// device's write over a landing.
@@ -1509,6 +1577,11 @@ func usedRemoved(removed map[string]int64, machines []Machine, hostDeletes []str
 	for _, op := range shares {
 		use("shares/" + op.ID)
 	}
+	// A synced setting may be written again any time (and its tombstone
+	// tells a delete the account made, mergeSettings): all of them stay.
+	for _, key := range account.SyncedSettingKeys {
+		use("settings/" + key)
+	}
 	if len(used) < len(removed) {
 		maps.DeleteFunc(removed, func(key string, _ int64) bool { return !used[key] })
 	}
@@ -1545,6 +1618,9 @@ func baseRevs(m account.Mirror, removed map[string]int64) map[string]int64 {
 	for _, s := range m.Shares {
 		revs["shares/"+s.ID] = s.Rev
 	}
+	for _, s := range m.Settings {
+		revs["settings/"+s.ID] = s.Rev
+	}
 	return revs
 }
 
@@ -1565,6 +1641,9 @@ func noteRemoved(removed map[string]int64, full bool, gone account.Tombstones, m
 	for id, rev := range gone.Shares {
 		out["shares/"+id] = rev
 	}
+	for id, rev := range gone.Settings {
+		out["settings/"+id] = rev
+	}
 	for _, h := range m.Hosts {
 		delete(out, "hosts/"+h.ID)
 	}
@@ -1573,6 +1652,9 @@ func noteRemoved(removed map[string]int64, full bool, gone account.Tombstones, m
 	}
 	for _, s := range m.Shares {
 		delete(out, "shares/"+s.ID)
+	}
+	for _, s := range m.Settings {
+		delete(out, "settings/"+s.ID)
 	}
 	return out
 }
@@ -2200,6 +2282,12 @@ func (ans owedAnswer) apply(state *syncState) bool {
 				state.PromptBaseline = map[string]promptFields{}
 			}
 			state.PromptBaseline[a.ID], changed = bodyFields(b), true
+		case account.SettingBody:
+			if state.SettingsBaseline == nil {
+				state.SettingsBaseline = map[string]string{}
+			}
+			state.SettingsBaseline[a.ID], changed = b.Value, true
+			delete(state.RetainedSettings, a.ID)
 		}
 	}
 	// A conflict waits for its history to be confirmed (heldConflict).
@@ -2226,8 +2314,84 @@ func (ans owedAnswer) stale(state *syncState, a appliedChange) bool {
 		return slices.ContainsFunc(state.Mirror.Prompts, func(r account.RemotePrompt) bool { return r.ID == a.ID && r.Rev > a.Rev })
 	case "hosts":
 		return slices.ContainsFunc(state.Mirror.Hosts, func(h account.RemoteHost) bool { return h.ID == a.ID && h.Rev > a.Rev })
+	case "settings":
+		return slices.ContainsFunc(state.Mirror.Settings, func(s account.RemoteSetting) bool { return s.ID == a.ID && s.Rev > a.Rev })
 	}
 	return false
+}
+
+// mergeSettings merges the account's synced settings (mirror) with this
+// device's (local: voice.json's set values, voicePrefs.synced) as the
+// iPhone does (AccountLocalSync.swift mergeSettings, stageSettingEdits):
+//   - a value set here that differs from its baseline (with none, from its
+//     retained value; with neither, any value set here) was edited here: it
+//     is pushed, on its base revision (revs), unless the account already
+//     holds it; as for machines and prompts, an edit made here since the
+//     last agreement wins, and one the service turns down goes again on the
+//     account's newer copy;
+//   - a value the service would refuse is not sent (a whole push would be
+//     refused with it), above all one that looks like an OpenRouter key;
+//   - otherwise the account's value is taken (apply);
+//   - a setting the account no longer holds that this device agreed (a
+//     baseline), or one with a retained value the account deleted (a
+//     tombstone in removed), goes back to its default here (apply nil);
+//   - a value never set here is never pushed: the account's is taken.
+//
+// The baselines it returns are the values agreed now; a push the service
+// takes becomes the baseline when it answers (owedAnswer.apply).
+func mergeSettings(local map[string]string, mirror []account.RemoteSetting, removed map[string]int64, baseline, retained map[string]string, revs map[string]int64) (apply map[string]*string, changes []account.Change, nextBaseline, nextRetained map[string]string) {
+	remote := map[string]string{}
+	for _, s := range mirror {
+		remote[s.ID] = s.Value
+	}
+	apply = map[string]*string{}
+	nextBaseline, nextRetained = maps.Clone(baseline), maps.Clone(retained)
+	if nextBaseline == nil {
+		nextBaseline = map[string]string{}
+	}
+	if nextRetained == nil {
+		nextRetained = map[string]string{}
+	}
+	for _, key := range account.SyncedSettingKeys {
+		value, set := local[key]
+		base, hasBase := baseline[key]
+		kept, hasKept := retained[key]
+		r, held := remote[key]
+		edited := set && (hasBase && value != base || !hasBase && !(hasKept && value == kept))
+		switch {
+		case edited && held && r == value:
+			nextBaseline[key] = r
+			delete(nextRetained, key)
+		case edited:
+			// Agreed is now what the account holds, so a revert to the
+			// old baseline still counts as an edit.
+			if held {
+				nextBaseline[key] = r
+				delete(nextRetained, key)
+			} else {
+				delete(nextBaseline, key)
+			}
+			if err := account.CheckSetting(key, value); err != nil {
+				// Never the value: it may be a secret.
+				log.Printf("account sync: not syncing %s: %v", key, err)
+				continue
+			}
+			changes = append(changes, account.Write("settings", key, revs["settings/"+key], account.SettingBody{Value: value}))
+		case held:
+			if !set || value != r {
+				apply[key] = &r
+			}
+			nextBaseline[key] = r
+			delete(nextRetained, key)
+		case hasBase || hasKept && removed["settings/"+key] != 0:
+			if set {
+				apply[key] = nil
+			}
+			delete(nextBaseline, key)
+			delete(nextRetained, key)
+		}
+	}
+	return apply, changes, nextBaseline, nextRetained
 }
 
 // decideSends takes row (a prompts item the service answered, or a pull or

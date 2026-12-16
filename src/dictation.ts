@@ -1,4 +1,4 @@
-import { Dictation, events } from "./mygo";
+import { Dictation, events, type DictationVocabulary } from "./mygo";
 import { composerGlyph } from "./composer";
 import "./dictation.css";
 import { errorText } from "./errors";
@@ -22,6 +22,13 @@ let owner: ComposerDictation | null = null;
 let external: (() => void) | null = null;
 /** Every composer dictation alive, to find the focused one. */
 const live = new Set<ComposerDictation>();
+/** The agent names a dictation may hear (voiceKey.ts registers the roster's). */
+let knownTerms: () => string[] = () => [];
+export function setDictationTerms(terms: () => string[]) { knownTerms = terms; }
+/** What the OpenRouter engine is told it may hear: the agent dictated to first, then the roster. */
+export function dictationVocabulary(activeAgent = ""): DictationVocabulary {
+  return { activeAgent, topic: "", terms: knownTerms() };
+}
 export function enqueue(action: () => Promise<void>) {
   transition = transition.then(action, action);
 }
@@ -70,14 +77,22 @@ export class ComposerDictation {
   private command: ((heard: ComposerHeard | null) => void) | null = null;
   /** Done was pressed: the field stays busy until the helper's final transcript. */
   private finishing = false;
+  /** The engine transcribing this dictation (Dictation.start): with OpenRouter, the microphone
+   *  button ends capture and waits for the upload's transcript instead of dropping it. */
+  private engine = "";
   private off: () => void;
   private hidden = () => { if (document.hidden) this.stop(); };
-  /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation. */
-  constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void) {
+  /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation;
+   *  agent names the agent this composer writes to, the first term OpenRouter may hear. */
+  constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void, private readonly agent?: () => string) {
     live.add(this);
     this.button.type = "button";
     this.button.className = "composer-action composer-microphone";
-    this.button.onclick = () => { if (this.busy) this.stop(); else this.start(); };
+    this.button.onclick = () => {
+      if (!this.busy) this.start();
+      else if (this.engine === "openrouter" && this.recording && !this.command) this.finishTyping();
+      else this.stop();
+    };
     // Dictation is the app's bundled recognizer: the browser guest has none.
     this.button.hidden = webGuest;
     this.strip.className = "composer-recording";
@@ -90,7 +105,9 @@ export class ComposerDictation {
       if (event.error) { this.stop(); this.showError(event.error); return; }
       // A finishing helper stops once it has sent its final; finishCommand ends the dictation then.
       if (event.state === "stopped") { if (!this.finishing) this.stop(); return; }
-      if (event.state === "recording" && !this.recording) {
+      // The capture ended and its recording uploads: the button spins until the transcript.
+      if (event.state === "transcribing") { this.stopCapture(); this.render(); return; }
+      if (event.state === "recording" && !this.recording && !this.finishing) {
         this.recording = true; this.started = Date.now();
         this.clock = window.setInterval(() => this.draw(0), 100);
         this.startLoop();
@@ -140,6 +157,17 @@ export class ComposerDictation {
       done?.(heard);
     });
   }
+  /** The microphone button with OpenRouter: ends capture and keeps the field busy until the
+   *  upload's transcript, which its final event writes after the text from before. */
+  private finishTyping() {
+    const token = this.token;
+    if (!token || this.finishing) return;
+    this.finishing = true;
+    enqueue(async () => {
+      await Dictation.finish(token).catch(() => null);
+      if (this.token === token) this.stop();
+    });
+  }
   /** Writes the field as the voice key decided, as typing would. */
   write(value: string) {
     this.input.value = value;
@@ -155,8 +183,10 @@ export class ComposerDictation {
     this.onStart(); this.render();
     enqueue(async () => {
       if (this.token !== token || this.disposed) return;
-      try { await Dictation.start(token, navigator.language || "en"); }
-      catch (error) {
+      try {
+        const engine = await Dictation.start(token, navigator.language || "en", dictationVocabulary(this.agent?.().trim() ?? ""));
+        if (this.token === token) this.engine = engine;
+      } catch (error) {
         if (this.token === token && !this.disposed) { this.stop(); this.showError(errorText(error)); }
       }
     });
@@ -164,11 +194,9 @@ export class ComposerDictation {
   stop() {
     const token = this.token;
     if (!token) return;
-    this.token = null; this.recording = false; this.finishing = false;
+    this.token = null; this.finishing = false; this.engine = "";
     if (owner === this) owner = null;
-    clearInterval(this.clock); this.clock = undefined;
-    if (this.raf !== undefined) { cancelAnimationFrame(this.raf); this.raf = undefined; }
-    this.lastFrame = 0;
+    this.stopCapture();
     this.render();
     enqueue(async () => {
       try { await Dictation.stop(token); }
@@ -177,6 +205,13 @@ export class ComposerDictation {
     const command = this.command;
     this.command = null;
     command?.(null);
+  }
+  /** The meter stops: capture is over. */
+  private stopCapture() {
+    this.recording = false;
+    clearInterval(this.clock); this.clock = undefined;
+    if (this.raf !== undefined) { cancelAnimationFrame(this.raf); this.raf = undefined; }
+    this.lastFrame = 0;
   }
   private render(notify = true) {
     this.button.setAttribute("aria-label", this.busy ? "Stop dictation" : "Dictate");

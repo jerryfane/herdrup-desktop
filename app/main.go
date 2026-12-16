@@ -52,7 +52,7 @@ func main() {
 	}
 	mygo.Bind(desk)
 	mygo.Bind(Symbols{})
-	dictation := &Dictation{}
+	dictation := &Dictation{voice: bindVoice(desk)}
 	mygo.Bind(dictation)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { dictation.stopAll() })
 	mygo.App.OnDidResignActive(dictation.stopAll)

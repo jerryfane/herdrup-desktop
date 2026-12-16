@@ -131,43 +131,54 @@ func (d *Desk) voiceSyncedSettings() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return prefs.synced(), nil
+}
+
+// synced is voiceSyncedSettings of p.
+func (p voicePrefs) synced() map[string]string {
 	out := map[string]string{}
-	if prefs.Engine != nil {
-		out[voiceSettingEngine] = prefs.engine()
+	if p.Engine != nil {
+		out[voiceSettingEngine] = p.engine()
 	}
-	if prefs.Model != nil {
-		out[voiceSettingModel] = prefs.model()
+	if p.Model != nil {
+		out[voiceSettingModel] = p.model()
 	}
-	if prefs.Dictionary != nil {
-		out[voiceSettingDictionary] = *prefs.Dictionary
+	if p.Dictionary != nil {
+		out[voiceSettingDictionary] = *p.Dictionary
 	}
-	return out, nil
+	return out
 }
 
 // applyVoiceSyncedSetting takes a value the account holds, without pushing it
 // back; unknown keys and invalid values are ignored (false).
 func (d *Desk) applyVoiceSyncedSetting(key, value string) (bool, error) {
+	changed := false
+	err := d.editVoicePrefs(func(p *voicePrefs) bool {
+		changed = p.applySynced(key, value)
+		return changed
+	})
+	return changed, err
+}
+
+// applySynced is applyVoiceSyncedSetting on p: whether it changed p.
+func (p *voicePrefs) applySynced(key, value string) bool {
 	switch key {
 	case voiceSettingEngine:
 		if value != voiceEngineOnDevice && value != voiceEngineOpenRouter {
-			return false, nil
+			return false
 		}
 	case voiceSettingModel:
 		value = resolvedOpenRouterModel(value)
 	case voiceSettingDictionary:
 	default:
-		return false, nil
+		return false
 	}
-	changed := false
-	err := d.editVoicePrefs(func(p *voicePrefs) bool {
-		field := p.field(key)
-		if *field != nil && **field == value {
-			return false
-		}
-		*field, changed = &value, true
-		return true
-	})
-	return changed, err
+	field := p.field(key)
+	if *field != nil && **field == value {
+		return false
+	}
+	*field = &value
+	return true
 }
 
 // removeVoiceSyncedSetting takes the account's deletion of a setting: it goes
@@ -175,14 +186,20 @@ func (d *Desk) applyVoiceSyncedSetting(key, value string) (bool, error) {
 func (d *Desk) removeVoiceSyncedSetting(key string) (bool, error) {
 	changed := false
 	err := d.editVoicePrefs(func(p *voicePrefs) bool {
-		field := p.field(key)
-		if field == nil || *field == nil {
-			return false
-		}
-		*field, changed = nil, true
-		return true
+		changed = p.removeSynced(key)
+		return changed
 	})
 	return changed, err
+}
+
+// removeSynced is removeVoiceSyncedSetting on p: whether it changed p.
+func (p *voicePrefs) removeSynced(key string) bool {
+	field := p.field(key)
+	if field == nil || *field == nil {
+		return false
+	}
+	*field = nil
+	return true
 }
 
 // voicePrefsSynced is called after account sync changed voice.json, so that

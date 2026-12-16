@@ -831,8 +831,8 @@ with the box and baseline SwiftUI gives `Image(systemName:).font(.system(size:we
   stand-in.
   Additional web-only glyphs in `third_party/phosphor/web` are pinned to
   `@phosphor-icons/core@2.1.1` and use the same MIT licence.
-  Settings uses the gauge, outbound arrow and bar chart from that package for Typing
-  latency, external links and the usage count. Internal split-view page rows omit navigation chevrons, as
+  Settings uses the gauge, outbound arrow, bar chart, waveform and check from that package for Typing
+  latency, external links, the usage count, the Voice row and the Voice engine's choice. Internal split-view page rows omit navigation chevrons, as
   Swift does. A Linux native-window check covered keyboard opening of Typing
   latency, selection state, reset and return to Machines; both pages were inspected.
 
