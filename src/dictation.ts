@@ -81,7 +81,9 @@ export class ComposerDictation {
    *  button ends capture and waits for the upload's transcript instead of dropping it. */
   private engine = "";
   private off: () => void;
-  private hidden = () => { if (document.hidden) this.stop(); };
+  /** Hiding the page stops a recording, but not one finishing: its transcript (an OpenRouter
+   *  upload) still lands in the field. */
+  private hidden = () => { if (document.hidden && !this.finishing) this.stop(); };
   /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation;
    *  agent names the agent this composer writes to, the first term OpenRouter may hear. */
   constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void, private readonly agent?: () => string) {

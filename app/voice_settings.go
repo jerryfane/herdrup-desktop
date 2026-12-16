@@ -9,11 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"github.com/jerryfane/herdrup-desktop/internal/account"
 )
 
 // Voice is bound with mygo.Bind in app/main.go.
@@ -56,16 +57,6 @@ const voiceKeyReadProblem = "Couldn't read your OpenRouter API key from Keychain
 // replaced while OpenRouter checked it: it saved nothing.
 var errVoiceKeyCheckSuperseded = errors.New("Key check cancelled: a newer key change replaced it.")
 
-// openRouterKeyPattern is the account service's OPENROUTER_KEY: a synced
-// setting that looks like a key is refused there, so it is refused here.
-var openRouterKeyPattern = regexp.MustCompile(`(?i)sk-or-v[0-9]+-[0-9a-f]{32,}`)
-
-// The account service's bounds of the synced values (sync.ts SETTINGS).
-const (
-	voiceModelMaxBytes      = 128
-	voiceDictionaryMaxBytes = 8192
-)
-
 func newVoice(d *Desk, keys voiceKeyStore, client *openRouterClient) *Voice {
 	return &Voice{desk: d, keys: keys, client: client, synced: d.syncMachinesSoon}
 }
@@ -95,21 +86,20 @@ func (v *Voice) SetEngine(engine string) (VoiceSettings, error) {
 // SetModel sets the OpenRouter model; blank is the default model.
 func (v *Voice) SetModel(model string) (VoiceSettings, error) {
 	model = resolvedOpenRouterModel(model)
-	if len(model) > voiceModelMaxBytes || strings.IndexFunc(model, func(r rune) bool { return r < 0x20 || r > 0x7e }) >= 0 {
-		return v.settings(), errors.New("A model ID is up to 128 printable ASCII characters.")
-	}
-	if openRouterKeyPattern.MatchString(model) {
+	// The account's own rules: a value it refuses could never sync.
+	if err := account.CheckSetting(voiceSettingModel, model); errors.Is(err, account.ErrSecretSetting) {
 		return v.settings(), errors.New("That looks like an API key, not a model ID.")
+	} else if err != nil {
+		return v.settings(), errors.New("A model ID is up to 128 printable ASCII characters, without spaces.")
 	}
 	return v.setPref(voiceSettingModel, model)
 }
 
 func (v *Voice) SetDictionary(text string) (VoiceSettings, error) {
-	if len(text) > voiceDictionaryMaxBytes {
-		return v.settings(), errors.New("The personal dictionary is too long.")
-	}
-	if openRouterKeyPattern.MatchString(text) {
+	if err := account.CheckSetting(voiceSettingDictionary, text); errors.Is(err, account.ErrSecretSetting) {
 		return v.settings(), errors.New("The personal dictionary can't hold an API key.")
+	} else if err != nil {
+		return v.settings(), errors.New("The personal dictionary is too long or has a control character.")
 	}
 	return v.setPref(voiceSettingDictionary, text)
 }

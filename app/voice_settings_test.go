@@ -136,6 +136,13 @@ func TestVoiceSettersWriteVoiceJSONAndSyncChanges(t *testing.T) {
 	if _, err = v.SetDictionary("gitmoot, " + key); err == nil {
 		t.Fatal("a key taken into the dictionary")
 	}
+	// Values the account refuses would never sync and would block taking its value.
+	if _, err = v.SetModel("openai/gpt audio"); err == nil {
+		t.Fatal("a model ID with a space taken")
+	}
+	if _, err = v.SetDictionary("gitmoot\vherdr"); err == nil {
+		t.Fatal("a dictionary with a control character taken")
+	}
 	if s, err = v.SetDictionary("gitmoot, herdr-app"); err != nil || s.Dictionary != "gitmoot, herdr-app" || synced.Load() != 4 {
 		t.Fatalf("dictionary: %+v, %v, %d", s, err, synced.Load())
 	}

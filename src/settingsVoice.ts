@@ -296,9 +296,11 @@ export class VoiceSettingsPage {
 
   private async clearKey() {
     const gen = ++this.keyGen;
+    // A check in flight saves its key once OpenRouter accepts it: only ClearKey cancels it.
+    const checking = this.testing;
     this.testing = false; this.keyStatus = null; this.keyField.invalid(null);
     this.keyInput.value = ""; this.render();
-    if (!this.settings?.keySaved) return;
+    if (!this.settings?.keySaved && !checking) return;
     try {
       const next = await Voice.clearKey();
       if (gen === this.keyGen) this.apply(next);

@@ -163,6 +163,23 @@ test("Save & test reads Checking… while OpenRouter checks, then Key verified &
   expect(last()).toBe("OpenRouter");
 });
 
+test("Clear while the first key is checked cancels the check in Go", async () => {
+  const { root } = await open(settings({ engine: "openrouter" }));
+  const input = root.byID("voice-openrouter-key"), save = root.byID("voice-key-test"), clear = root.byID("voice-key-clear");
+  type(input, "sk-or-v1-abc");
+  const check = Promise.withResolvers<VoiceSettings>();
+  answers["Voice.SaveKey"] = () => check.promise;
+  answers["Voice.ClearKey"] = async () => (current = settings({ engine: "openrouter" }));
+  save.onclick!();
+  await settle();
+  clear.onclick!();
+  await settle();
+  expect(methods()).toContain("Voice.ClearKey");
+  check.resolve(settings({ engine: "openrouter" }));
+  await settle();
+  expect(input.value).toBe("");
+});
+
 test("Enter in the key field submits it", async () => {
   const { root } = await open(settings({ engine: "openrouter" }));
   const input = root.byID("voice-openrouter-key");
