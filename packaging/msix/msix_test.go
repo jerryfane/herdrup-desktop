@@ -283,12 +283,12 @@ var ciIdentity = identity{Name: "HerdrupCI", Publisher: "CN=HerdrupCI", Publishe
 // from the one list, speech/resources.json; a list naming anything but a
 // file of the build's folder is refused.
 func TestParsePayload(t *testing.T) {
-	want := []string{"herdrup.exe", "herdrup-speech.exe", "ggml-tiny.bin", "whisper-LICENSE", "speech-LICENSES"}
+	want := []string{"herdrup.exe", "herdrup-mcp.exe", "herdrup-speech.exe", "ggml-tiny.bin", "whisper-LICENSE", "speech-LICENSES"}
 	if got := testPayload(t); !slices.Equal(got, want) {
 		t.Errorf("payload %v, want %v", got, want)
 	}
 	got, err := parsePayload([]byte(`{"helper": "h", "files": ["a", "b.bin"]}`))
-	if want := []string{"herdrup.exe", "h.exe", "a", "b.bin"}; err != nil || !slices.Equal(got, want) {
+	if want := []string{"herdrup.exe", "herdrup-mcp.exe", "h.exe", "a", "b.bin"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("another list: %v, %v; want %v", got, err, want)
 	}
 	for _, bad := range []string{

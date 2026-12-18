@@ -95,11 +95,15 @@ func NewRouter(opts RouterOptions) *Router {
 	if poll <= 0 {
 		poll = DefaultPollInterval
 	}
+	statements := opts.GuestStatements
+	if statements == nil {
+		statements = StatementSourceForDir(opts.DataDir)
+	}
 	return &Router{
 		dataDir:      opts.DataDir,
 		guestStore:   GuestStore(opts.DataDir),
 		guestClock:   clock,
-		statements:   opts.GuestStatements,
+		statements:   statements,
 		pollInterval: poll,
 		own:          map[string]*ownConn{},
 		guests:       map[string]*guestConn{},
@@ -456,7 +460,7 @@ func (r *Router) listGuestShareAgents(ctx context.Context, access guest.Access, 
 	}
 	result, running, folder, err := gc.client.GuestAgentListWithFolder(ctx)
 	if err != nil {
-		return nil, err
+		return nil, formatGuestError(err)
 	}
 	if folder != nil {
 		_ = r.guestStore.UpdateFolder(access.ID(), guest.FolderInfo{ID: folder.ID, Name: folder.Name, Deleted: folder.Deleted})
@@ -530,7 +534,7 @@ func (r *Router) handleReadAgent(ctx context.Context, raw json.RawMessage) (Call
 	}
 	res, err := r.readAgent(ctx, args.Agent, ra, args.Limit, args.MaxChars)
 	if err != nil {
-		return CallToolResult{}, err
+		return CallToolResult{}, formatGuestError(err)
 	}
 	return JSONResult(res)
 }
@@ -671,7 +675,7 @@ func (r *Router) handleSendMessage(ctx context.Context, raw json.RawMessage) (Ca
 		Wait:   &promptWait,
 	})
 	if err != nil {
-		return CallToolResult{}, err
+		return CallToolResult{}, formatGuestError(err)
 	}
 	delivery := "submitted"
 	note := ""
@@ -737,7 +741,7 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 					Cursor:   cursor,
 				})
 			}
-			return CallToolResult{}, err
+			return CallToolResult{}, formatGuestError(err)
 		}
 		lastStatus = status
 		if status != herdrapi.AgentStatusWorking {

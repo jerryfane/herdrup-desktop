@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -64,9 +65,13 @@ func accountServiceURL() string {
 	return account.DefaultService
 }
 
-func newAccountClient(goos string) (*account.Client, *account.SecretsStore) {
+func newAccountClient(goos, dataDir string) (*account.Client, *account.SecretsStore) {
 	store := account.NewSecretsStore(mygo.Secrets, mygo.ErrSecretNotFound)
-	return account.New(accountServiceURL(), accountPlatform(goos), store, nil), store
+	var opts []account.Option
+	if dataDir != "" {
+		opts = append(opts, account.WithRefreshLock(filepath.Join(dataDir, account.RefreshLockFile)))
+	}
+	return account.New(accountServiceURL(), accountPlatform(goos), store, nil, opts...), store
 }
 
 func (d *Desk) accountState(problem string) AccountState {

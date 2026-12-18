@@ -10,16 +10,170 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/account"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"golang.org/x/crypto/ssh"
 )
 
-// EnvDataDir overrides the default Herdrup Desktop user-data directory.
-const EnvDataDir = "HERDRUP_DATA_DIR"
+const (
+	// EnvDataDir overrides the default Herdrup Desktop user-data directory.
+	EnvDataDir = "HERDRUP_DATA_DIR"
+	// EnvAccountURL overrides account.DefaultService, matching app/desk_account.go:58.
+	EnvAccountURL = "HERDRUP_ACCOUNT_URL"
+	// EnvSecretsService overrides DefaultSecretsService (e.g. for `mygo dev` builds).
+	EnvSecretsService = "HERDRUP_SECRETS_SERVICE"
+	// DefaultSecretsService is Herdrup Desktop's credential-store service name
+	// (mygo.config.ts:40 identifier), used by mygo.Secrets in app/desk_account.go:68.
+	DefaultSecretsService = "com.jerryfane.herdrup-desktop"
+)
+
+// ErrAccountSignInRequired is returned when an account-bound guest share or
+// account-bound join needs a HerdrUp Desktop account session that is not saved
+// on this computer.
+var ErrAccountSignInRequired = errors.New("This share is tied to a HerdrUp account; sign in to HerdrUp Desktop on this computer once.")
+
+func accountPlatform(goos string) string {
+	switch goos {
+	case "darwin":
+		return "macos"
+	case "windows":
+		return "windows"
+	}
+	return "linux"
+}
+
+func accountServiceURL() string {
+	if url := os.Getenv(EnvAccountURL); url != "" {
+		return url
+	}
+	return account.DefaultService
+}
+
+func secretsServiceName() string {
+	if svc := os.Getenv(EnvSecretsService); svc != "" {
+		return svc
+	}
+	return DefaultSecretsService
+}
+
+// AccountRefreshLockPath returns dataDir/account-refresh.lock, the same
+// cross-process lock file Herdrup Desktop uses in app/desk_account.go.
+// When dataDir is empty it falls back to DefaultDataDir.
+func AccountRefreshLockPath(dataDir string) string {
+	if dataDir == "" {
+		var err error
+		dataDir, err = DefaultDataDir()
+		if err != nil || dataDir == "" {
+			return ""
+		}
+	}
+	return filepath.Join(dataDir, account.RefreshLockFile)
+}
+
+// AccountClient builds an account.Client backed by the exact same OS
+// credential store entry Herdrup Desktop writes (mygo.Secrets under
+// DefaultSecretsService, key account.SecretKey = "account-refresh"),
+// serialized with Desktop via dataDir/account-refresh.lock.
+func AccountClient(dataDir string) *account.Client {
+	store := account.NewSecretsStore(mygo.Secrets.Service(secretsServiceName()), mygo.ErrSecretNotFound)
+	var opts []account.Option
+	if lockPath := AccountRefreshLockPath(dataDir); lockPath != "" {
+		opts = append(opts, account.WithRefreshLock(lockPath))
+	}
+	return account.New(accountServiceURL(), accountPlatform(runtime.GOOS), store, nil, opts...)
+}
+
+// DefaultAccountClient builds an account.Client backed by Herdrup Desktop's
+// OS credential store and default data directory refresh lock.
+func DefaultAccountClient() *account.Client {
+	return AccountClient("")
+}
+
+// AccountStatementSource adapts account.Client + account.StatementCache to
+// guest.StatementSource, matching app/desk_guest.go:134-147.
+type AccountStatementSource struct {
+	client *account.Client
+	cache  *account.StatementCache
+}
+
+// NewAccountStatementSource wraps client with a fresh StatementCache.
+func NewAccountStatementSource(client *account.Client) *AccountStatementSource {
+	return &AccountStatementSource{
+		client: client,
+		cache:  account.NewStatementCache(client),
+	}
+}
+
+// StatementSourceForDir returns an AccountStatementSource reading Herdrup
+// Desktop's saved account session from the OS credential store and using
+// dataDir/account-refresh.lock for cross-process refresh locking.
+func StatementSourceForDir(dataDir string) *AccountStatementSource {
+	return NewAccountStatementSource(AccountClient(dataDir))
+}
+
+// DefaultStatementSource returns an AccountStatementSource reading Herdrup
+// Desktop's saved account session from the OS credential store.
+func DefaultStatementSource() *AccountStatementSource {
+	return StatementSourceForDir("")
+}
+
+// SignedIn reports whether a saved account session exists in the store without
+// making network requests.
+func (s *AccountStatementSource) SignedIn() (bool, error) {
+	if s == nil || s.client == nil {
+		return false, nil
+	}
+	cur, err := s.client.Current()
+	if err != nil {
+		return false, err
+	}
+	return cur != nil, nil
+}
+
+// Statement implements guest.StatementSource, matching app/desk_guest.go:136-145.
+func (s *AccountStatementSource) Statement(ctx context.Context, host string, minLeft time.Duration) (guest.Statement, error) {
+	if s == nil || s.cache == nil {
+		return guest.Statement{}, guest.ErrAccountRequired
+	}
+	got, err := s.cache.Get(ctx, host, minLeft)
+	if errors.Is(err, account.ErrSignedOut) {
+		return guest.Statement{}, guest.ErrAccountRequired
+	}
+	if err != nil {
+		return guest.Statement{}, err
+	}
+	return guest.Statement{
+		JWS:     got.JWS,
+		Exp:     got.Exp,
+		Live:    func() bool { return s.cache.Live(got) },
+		Account: got.Account(),
+	}, nil
+}
+
+// Drop implements guest.StatementSource, matching app/desk_guest.go:147.
+func (s *AccountStatementSource) Drop(host, jws string) {
+	if s != nil && s.cache != nil {
+		s.cache.Drop(host, jws)
+	}
+}
+
+// formatGuestError translates missing-account errors into ErrAccountSignInRequired
+// while leaving all other errors intact.
+func formatGuestError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, guest.ErrAccountRequired) || errors.Is(err, account.ErrSignedOut) {
+		return ErrAccountSignInRequired
+	}
+	return err
+}
 
 // DefaultDataDir returns the directory where Herdrup Desktop stores
 // machines.json, host-keys.json, shared-connections.json, and guest-identity.
@@ -182,13 +336,25 @@ type JoinOptions struct {
 	InviteTransport http.RoundTripper
 	Now             func() time.Time
 	DeviceName      string
-	Statements      guest.StatementSource
+	// Keep controls whether an account-capable invitation is bound to the
+	// signed-in HerdrUp account ("account"), kept on this device only
+	// ("device"), or bound when signed in and kept on this device otherwise
+	// ("auto" or "", the default).
+	Keep       string
+	Statements guest.StatementSource
 }
 
 // JoinGuest redeems a guest invitation link or code and saves the resulting
 // grant into the same guest store and identity Herdrup Desktop uses
 // (matching app/desk_guest.go:188-248).
 func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions) (guest.Access, string, error) {
+	keep := opts.Keep
+	if keep == "" {
+		keep = "auto"
+	}
+	if keep != "auto" && keep != "account" && keep != "device" {
+		return guest.Access{}, "", fmt.Errorf("unknown keep mode %q (expected auto, account, or device)", keep)
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -197,6 +363,29 @@ func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions
 	invite, err := guest.Resolve(ctx, inviteText, now, opts.InviteTransport)
 	if err != nil {
 		return guest.Access{}, "", err
+	}
+	var bind guest.StatementSource
+	if keep == "account" && !invite.Account {
+		return guest.Access{}, "", errors.New("this invitation does not support HerdrUp account binding")
+	}
+	if invite.Account && keep != "device" {
+		src := opts.Statements
+		if src == nil {
+			src = StatementSourceForDir(dataDir)
+		}
+		if checker, ok := src.(interface{ SignedIn() (bool, error) }); ok {
+			signedIn, err := checker.SignedIn()
+			if err != nil {
+				return guest.Access{}, "", err
+			}
+			if signedIn {
+				bind = src
+			} else if keep == "account" {
+				return guest.Access{}, "", ErrAccountSignInRequired
+			}
+		} else {
+			bind = src
+		}
 	}
 	store := GuestStore(dataDir)
 	identity, err := LoadOrCreateGuestIdentity(dataDir, store)
@@ -211,9 +400,9 @@ func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions
 			device = "Desktop"
 		}
 	}
-	access, err := guest.Accept(ctx, invite, identity, device, nowFn(), opts.Statements)
+	access, err := guest.Accept(ctx, invite, identity, device, nowFn(), bind)
 	if err != nil {
-		return guest.Access{}, "", err
+		return guest.Access{}, "", formatGuestError(err)
 	}
 	if err := store.Save(access); err != nil {
 		return guest.Access{}, "", fmt.Errorf("access was accepted but could not be saved: %w", err)

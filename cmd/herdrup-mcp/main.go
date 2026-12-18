@@ -39,7 +39,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	dataDirFlag := fs.String("data-dir", "", "Herdrup Desktop data directory (default: OS user config dir/herdrup, or $HERDRUP_DATA_DIR)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage:\n  herdrup-mcp [--data-dir DIR] [serve]\n  herdrup-mcp [--data-dir DIR] join [--json] <invite>\n  herdrup-mcp [--data-dir DIR] shares [--json]\n\nflags:\n")
+		fmt.Fprintf(stderr, "usage:\n  herdrup-mcp [--data-dir DIR] [serve]\n  herdrup-mcp [--data-dir DIR] join [--json] [--keep auto|account|device] <invite>\n  herdrup-mcp [--data-dir DIR] shares [--json]\n\nflags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -101,11 +101,12 @@ func runJoin(ctx context.Context, dataDir string, args []string, stdout, stderr 
 	fs := flag.NewFlagSet("herdrup-mcp join", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "output JSON")
+	keep := fs.String("keep", "auto", "how to keep an account-capable share: auto, account, or device")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: herdrup-mcp join [--json] <invite-link-or-code>")
+		return errors.New("usage: herdrup-mcp join [--json] [--keep auto|account|device] <invite-link-or-code>")
 	}
 	inviteText := strings.TrimSpace(fs.Arg(0))
 	if inviteText == "" {
@@ -114,12 +115,12 @@ func runJoin(ctx context.Context, dataDir string, args []string, stdout, stderr 
 
 	jctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	access, fingerprint, err := mcp.JoinGuest(jctx, dataDir, inviteText, mcp.JoinOptions{})
+	access, fingerprint, err := mcp.JoinGuest(jctx, dataDir, inviteText, mcp.JoinOptions{Keep: *keep})
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return json.NewEncoder(stdout).Encode(map[string]any{
+		out := map[string]any{
 			"share_id":      access.ID(),
 			"owner":         access.OwnerName,
 			"machine_label": access.MachineLabel,
@@ -127,10 +128,22 @@ func runJoin(ctx context.Context, dataDir string, args []string, stdout, stderr 
 			"agent_target":  access.AgentTarget,
 			"folder_id":     access.FolderID,
 			"fingerprint":   fingerprint,
-		})
+			"account_bound": access.AccountBound,
+		}
+		if access.Account != "" {
+			out["account"] = access.Account
+		}
+		return json.NewEncoder(stdout).Encode(out)
 	}
-	fmt.Fprintf(stdout, "Joined share %s\n  owner:   %s\n  machine: %s\n  agent:   %s\n  device:  %s\n",
-		access.ID(), access.OwnerName, access.MachineLabel, access.DisplayTitle(), fingerprint)
+	scope := "device"
+	if access.AccountBound {
+		scope = "account"
+		if access.Account != "" {
+			scope = "account (" + access.Account + ")"
+		}
+	}
+	fmt.Fprintf(stdout, "Joined share %s\n  owner:   %s\n  machine: %s\n  agent:   %s\n  device:  %s\n  scope:   %s\n",
+		access.ID(), access.OwnerName, access.MachineLabel, access.DisplayTitle(), fingerprint, scope)
 	return nil
 }
 
@@ -153,6 +166,7 @@ func runShares(dataDir string, args []string, stdout, stderr io.Writer) error {
 			AgentName    string `json:"agent_name"`
 			AgentTarget  string `json:"agent_target,omitempty"`
 			FolderID     string `json:"folder_id,omitempty"`
+			AccountBound bool   `json:"account_bound,omitempty"`
 			AcceptedAt   string `json:"accepted_at"`
 		}
 		out := make([]item, 0, len(shares))
@@ -164,6 +178,7 @@ func runShares(dataDir string, args []string, stdout, stderr io.Writer) error {
 				AgentName:    s.DisplayTitle(),
 				AgentTarget:  s.AgentTarget,
 				FolderID:     s.FolderID,
+				AccountBound: s.AccountBound,
 				AcceptedAt:   s.AcceptedAt.UTC().Format(time.RFC3339),
 			})
 		}
