@@ -15,6 +15,12 @@ const speechFiles = speech && speechHelper
   ? [speechHelper, ...speechResources.files].map((name) => join(speech, name))
   : [];
 
+const mcpDir = process.env.HERDRUP_MCP_RESOURCES;
+const mcpHelper = mcpDir
+  ? existsSync(join(mcpDir, "herdrup-mcp.exe")) ? "herdrup-mcp.exe" : existsSync(join(mcpDir, "herdrup-mcp")) ? "herdrup-mcp" : undefined
+  : undefined;
+const mcpFiles = mcpDir && mcpHelper ? [join(mcpDir, mcpHelper)] : [];
+
 // The public key that app updates are signed with: mygo-update.pub of
 // `mygo keygen` (README.md, "Signing app updates"). Until it is committed
 // here builds have no updates, and Settings says the app can't update
@@ -45,7 +51,7 @@ export default defineConfig(({ command }) => ({
   main: "./app",
   bindings: "src/mygo.ts",
   out: "build",
-  resources: speechFiles,
+  resources: [...speechFiles, ...mcpFiles],
   // Signed updates from this repository's releases, which the app checks,
   // previews included (desk_updates_app.go). mygo build rejects updates
   // without a public key, so there are none until it is known.

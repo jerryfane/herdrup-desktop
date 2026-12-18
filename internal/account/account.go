@@ -11,8 +11,8 @@
 // A session is a 1-hour access token kept in memory and a 90-day refresh
 // token that rotates on every use. The service treats a refresh token
 // presented after it rotated as theft and revokes the whole session, so
-// refreshes are single-flight: one in flight per process, the others wait
-// for its result.
+// refreshes are single-flight per process and serialized across processes
+// with an exclusive OS file lock (WithRefreshLock).
 package account
 
 import (
@@ -179,11 +179,13 @@ type Store interface {
 
 // Client is one app's account session.
 type Client struct {
-	service  string
-	platform string
-	http     *http.Client
-	store    Store
-	now      func() time.Time
+	service     string
+	platform    string
+	http        *http.Client
+	store       Store
+	now         func() time.Time
+	lockPath    string
+	lockTimeout time.Duration
 
 	// writes serialises the session's transitions with their store writes,
 	// so a sign-out's delete can't be followed by a late refresh's save.
@@ -199,6 +201,7 @@ type Client struct {
 	// pendingDelete is the newest deletion's handoff verifier (delete.go).
 	pendingDelete string
 	saved         *stored
+	lastPersisted string
 	loaded        bool
 	access        string
 	accessAt      time.Time // when the access token stops working
@@ -207,6 +210,20 @@ type Client struct {
 	nowMu sync.Mutex
 	nowMs int64 // the newest now_ms of a sync answer (sync.go noteNow)
 }
+
+// Option configures a Client created by New.
+type Option func(*Client)
+
+// WithRefreshLock configures the path to the exclusive OS lock file held
+// across refresh-token rotation so multiple processes sharing one credential
+// store never present a rotated refresh token.
+func WithRefreshLock(path string) Option {
+	return func(c *Client) {
+		c.lockPath = path
+	}
+}
+
+const defaultRefreshLockTimeout = 30 * time.Second
 
 // refresh is one refresh in flight; done closes when it has an answer.
 type refresh struct {
@@ -217,14 +234,27 @@ type refresh struct {
 
 // New returns a client for service (DefaultService when ""). platform is
 // the service's platform name: macos, windows or linux.
-func New(service, platform string, store Store, client *http.Client) *Client {
+func New(service, platform string, store Store, client *http.Client, opts ...Option) *Client {
 	if service == "" {
 		service = DefaultService
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
-	return &Client{service: strings.TrimRight(service, "/"), platform: platform, http: client, store: store, now: time.Now}
+	c := &Client{
+		service:     strings.TrimRight(service, "/"),
+		platform:    platform,
+		http:        client,
+		store:       store,
+		now:         time.Now,
+		lockTimeout: defaultRefreshLockTimeout,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
 }
 
 // webSignInFeature is the /v1/health feature that says the service can
@@ -397,7 +427,15 @@ func (c *Client) FinishSignIn(ctx context.Context, code string) (Session, error)
 	c.saved, c.loaded = s, true
 	c.access, c.accessAt = pair.AccessToken, c.expiry(pair.AccessExpiresIn)
 	c.mu.Unlock()
-	return s.Session, c.persist(s)
+	err := c.persist(s)
+	if err == nil {
+		c.mu.Lock()
+		if c.saved == s {
+			c.lastPersisted = s.RefreshToken
+		}
+		c.mu.Unlock()
+	}
+	return s.Session, err
 }
 
 // Current is the signed-in account, or nil. It reads the store once.
@@ -414,6 +452,14 @@ func (c *Client) Current() (*Session, error) {
 	return &s, nil
 }
 
+func parseStored(raw []byte) (stored, bool) {
+	var s stored
+	if json.Unmarshal(raw, &s) != nil || !refreshToken.MatchString(s.RefreshToken) || s.AccountID == "" {
+		return stored{}, false
+	}
+	return s, true
+}
+
 func (c *Client) loadLocked() error {
 	if c.loaded {
 		return nil
@@ -426,13 +472,14 @@ func (c *Client) loadLocked() error {
 	if raw == nil {
 		return nil
 	}
-	var s stored
-	if json.Unmarshal(raw, &s) != nil || !refreshToken.MatchString(s.RefreshToken) || s.AccountID == "" {
+	s, ok := parseStored(raw)
+	if !ok {
 		// Not a session this app wrote: forget it rather than send it.
 		_ = c.store.Delete()
 		return nil
 	}
 	c.saved = &s
+	c.lastPersisted = s.RefreshToken
 	return nil
 }
 
@@ -451,8 +498,16 @@ func (c *Client) AccessToken(ctx context.Context) (string, error) {
 		return token, nil
 	}
 	if c.saved == nil {
-		c.mu.Unlock()
-		return "", ErrSignedOut
+		// Re-check the store in case another process signed in since our last read.
+		c.loaded = false
+		if err := c.loadLocked(); err != nil {
+			c.mu.Unlock()
+			return "", err
+		}
+		if c.saved == nil {
+			c.mu.Unlock()
+			return "", ErrSignedOut
+		}
 	}
 	f := c.flight
 	if f == nil {
@@ -480,9 +535,96 @@ func (c *Client) AccessToken(ctx context.Context) (string, error) {
 
 // refresh rotates the session once. It runs on its own context, so a
 // caller that gives up does not abandon a rotation the service already made:
-// its new refresh token is kept either way.
+// its new refresh token is kept either way. When a cross-process lock path is
+// configured, the lock is held across re-reading the store, POSTing the
+// refresh, and persisting the new token so another process's rotation is
+// adopted rather than presenting a spent token.
 func (c *Client) refresh(f *refresh, token string) {
 	defer close(f.done)
+
+	if c.lockPath != "" {
+		timeout := c.lockTimeout
+		if timeout <= 0 {
+			timeout = defaultRefreshLockTimeout
+		}
+		lockCtx, lockCancel := context.WithTimeout(context.Background(), timeout)
+		unlock, err := acquireFileLock(lockCtx, c.lockPath)
+		lockCancel()
+		if err != nil {
+			c.mu.Lock()
+			if c.flight == f {
+				c.flight = nil
+			}
+			c.mu.Unlock()
+			f.err = err
+			return
+		}
+		defer unlock()
+	}
+
+	// Re-read the stored session before presenting any refresh token so a
+	// rotation or sign-out performed by another process is observed first.
+	raw, storeReadErr := c.store.Get()
+	if storeReadErr != nil {
+		c.mu.Lock()
+		if c.flight == f {
+			c.flight = nil
+		}
+		c.mu.Unlock()
+		f.err = storeErr(storeReadErr)
+		return
+	}
+	if raw == nil {
+		c.writes.Lock()
+		c.mu.Lock()
+		if c.flight == f {
+			c.flight = nil
+		}
+		if c.epoch == f.epoch && c.saved != nil {
+			c.saved, c.access, c.lastPersisted = nil, "", ""
+			c.epoch++
+		}
+		c.mu.Unlock()
+		c.writes.Unlock()
+		f.err = ErrSignedOut
+		return
+	}
+	disk, ok := parseStored(raw)
+	if !ok {
+		c.writes.Lock()
+		c.mu.Lock()
+		if c.flight == f {
+			c.flight = nil
+		}
+		if c.epoch == f.epoch && c.saved != nil {
+			c.saved, c.access, c.lastPersisted = nil, "", ""
+			c.epoch++
+		}
+		c.mu.Unlock()
+		_ = c.store.Delete()
+		c.writes.Unlock()
+		f.err = ErrSignedOut
+		return
+	}
+
+	c.mu.Lock()
+	if c.epoch != f.epoch || c.saved == nil {
+		if c.flight == f {
+			c.flight = nil
+		}
+		c.mu.Unlock()
+		f.err = ErrSignedOut
+		return
+	}
+	if disk.RefreshToken != token && disk.RefreshToken != c.lastPersisted {
+		// Another process rotated the refresh token: adopt the latest stored
+		// one instead of presenting our stale in-memory token.
+		token = disk.RefreshToken
+		c.saved = &disk
+		c.lastPersisted = disk.RefreshToken
+	}
+	c.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var pair tokenPair
@@ -503,7 +645,7 @@ func (c *Client) refresh(f *refresh, token string) {
 		return
 	case errors.As(err, &api) && api.Status == http.StatusUnauthorized:
 		// invalid_token or session_revoked: this token never works again.
-		c.saved, c.access = nil, ""
+		c.saved, c.access, c.lastPersisted = nil, "", ""
 		c.epoch++
 		c.mu.Unlock()
 		_ = c.store.Delete()
@@ -531,7 +673,13 @@ func (c *Client) refresh(f *refresh, token string) {
 	// session, so the new one replaces it in the store. If the store fails,
 	// the session lives on in memory until the app quits; the access token
 	// is good either way.
-	_ = c.persist(s)
+	if c.persist(s) == nil {
+		c.mu.Lock()
+		if c.saved == s {
+			c.lastPersisted = s.RefreshToken
+		}
+		c.mu.Unlock()
+	}
 }
 
 // SignOut ends the session on the service when it can and forgets it here
@@ -569,7 +717,7 @@ func (c *Client) forgetIf(still func() bool) (bool, error) {
 	}
 	c.epoch++
 	c.flight = nil
-	c.saved, c.access, c.pending, c.pendingDelete, c.loaded = nil, "", "", "", true
+	c.saved, c.access, c.lastPersisted, c.pending, c.pendingDelete, c.loaded = nil, "", "", "", "", true
 	c.mu.Unlock()
 	return true, storeErr(c.store.Delete())
 }

@@ -12,6 +12,7 @@ import { GuestSettings } from "./settingsGuests";
 import guestsIcon from "../third_party/phosphor/web/users.svg?url";
 import herdrupAccountIcon from "../third_party/phosphor/web/user-circle.svg?url";
 import { NotificationsSettings } from "./settingsNotifications";
+import { McpSettings } from "./settingsMcp";
 import { VoiceKeySetting } from "./settingsVoiceKey";
 import { VoiceSettingsPage } from "./settingsVoice";
 import { SavedSwitch } from "./settingsSwitch";
@@ -66,6 +67,7 @@ const served = {
   sharedAccess: deskOffers("settingsGuestMachine"),
   notifications: deskOffers("getNotificationSettings"),
   serverUpdate: deskOffers("settingsServerUpdate"),
+  mcp: deskOffers("mcpConfig"),
 };
 
 const settingIcons: Record<string, string> = {
@@ -92,14 +94,14 @@ const settingIcons: Record<string, string> = {
 };
 
 type SymbolRenderer = (name: string, size: number, weight: string) => Promise<HTMLElement>;
-type Page = "machines" | "herdrupAccount" | "accounts" | "sharedAccess" | "notifications" | "voice" | "textSize" | "typingLatency" | "appUpdates";
+type Page = "machines" | "herdrupAccount" | "accounts" | "sharedAccess" | "notifications" | "voice" | "mcp" | "textSize" | "typingLatency" | "appUpdates";
 /** The Settings of a device viewing a share (guest mode): the share's card and its page
  *  (`details`, guestHome.ts) in place of the machine's, and a way to connect a machine of
  *  its own. `key` changes when the page's content does. */
 export interface ShareSettings { key: string; agentName: string; ownerName: string; machineLabel: string; details(): HTMLElement; connectOwn?: () => void }
 /** The pages a share's Settings has: the share's ("machines"), and the app's own (its text size,
  *  voice, updates and HerdrUp account, whose row it lists too). */
-const shareLeaves = new Set<Page>(["machines", "herdrupAccount", "voice", "textSize", "appUpdates"]);
+const shareLeaves = new Set<Page>(["machines", "herdrupAccount", "voice", "mcp", "textSize", "appUpdates"]);
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
 }
@@ -191,6 +193,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     voiceSummary.textContent = value; voiceSummary.classList.toggle("warn", warn); setHeader("voice", value, warn);
   }, select => menuPicker(select), glyph, voiceKey?.root ?? null);
   void voice?.refresh();
+  const mcp = served.mcp && !webGuest ? new McpSettings(report) : null;
   // The browser's setting is shared by its tabs: one changed in another tab shows here at once,
   // as it is what this tab's next ping goes by (the desktop's never changes that way).
   subscribeUsagePing(() => { void usageCount.refresh(); });
@@ -393,6 +396,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const voiceRow = row("Voice", "waveform", () => choose("voice"), "", voiceSummary); voiceRow.id = "settings-voice";
     voiceRow.setAttribute("aria-current", selected === "voice" ? "page" : "false");
     indexRows.voice = voiceRow;
+    const mcpRow = row("MCP server", "chevron.left.forwardslash.chevron.right", () => choose("mcp")); mcpRow.id = "settings-mcp";
+    mcpRow.setAttribute("aria-current", selected === "mcp" ? "page" : "false");
+    indexRows.mcp = mcpRow;
     const chatChoice = el("select", "settings-choice");
     chatChoice.setAttribute("aria-label", "omp agents open in");
     for (const [value, label] of [["topics", "Topics"], ["chat", "Chat"], ["terminal", "Terminal"]] as const) {
@@ -432,7 +438,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -495,7 +501,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     connectionNodes = connectionNodes.filter(node => index.contains(node));
     versionNodes = versionNodes.filter(node => index.contains(node));
     showSubtitle();
-    title.textContent = selected === "machines" ? "Machines" : selected === "herdrupAccount" ? ACCOUNT_TITLE : selected === "accounts" ? "Accounts" : selected === "sharedAccess" ? guestPage ?? "Shared access" : selected === "notifications" ? "Notifications" : selected === "voice" ? "Voice" : selected === "typingLatency" ? "Typing latency" : selected === "appUpdates" ? "App updates" : "Text size";
+    title.textContent = selected === "machines" ? "Machines" : selected === "herdrupAccount" ? ACCOUNT_TITLE : selected === "accounts" ? "Accounts" : selected === "sharedAccess" ? guestPage ?? "Shared access" : selected === "notifications" ? "Notifications" : selected === "voice" ? "Voice" : selected === "mcp" ? "MCP server" : selected === "typingLatency" ? "Typing latency" : selected === "appUpdates" ? "App updates" : "Text size";
     body.replaceChildren();
     if (animate) animatePageSettle();
     if (share && selected === "machines") { title.textContent = "Shared with you"; body.append(share.details()); return; }
@@ -504,6 +510,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "sharedAccess") { body.append(guests.root); return; }
     if (selected === "notifications") { body.append(notifications.root); void notifications.refresh(); return; }
     if (selected === "voice" && voice) { body.append(voice.root); void voice.refresh(); void voiceKey?.refresh(); return; }
+    if (selected === "mcp" && mcp) { body.append(mcp.root); void mcp.refresh(); return; }
     if (selected === "appUpdates") { body.append(appUpdates.root, appPreviewsGroup); void appPreviews.refresh(); return; }
     if (selected === "typingLatency") {
       const results = el("div");

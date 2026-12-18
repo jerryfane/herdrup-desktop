@@ -613,7 +613,7 @@ func newDesk(dir string) *Desk {
 		boards:         boardCache{dir: filepath.Join(dir, "cache", "boards")},
 		accountSync:    accountSync{turn: make(chan struct{}, 1)},
 	}
-	d.account, d.accountStore = newAccountClient(runtime.GOOS)
+	d.account, d.accountStore = newAccountClient(runtime.GOOS, dir)
 	d.statements = account.NewStatementCache(d.account)
 	d.openBrowser = mygo.Shell.OpenExternal
 	d.publishTopics = broadcastTopics

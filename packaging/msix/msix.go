@@ -123,6 +123,9 @@ func packageVersion(path string) (string, error) {
 // appExe is the Windows build's executable, the manifest's Executable.
 const appExe = "herdrup.exe"
 
+// mcpExe is the bundled MCP server binary built alongside herdrup.exe.
+const mcpExe = "herdrup-mcp.exe"
+
 // speechList lists the offline speech resources, relative to the
 // repository, the folder pack runs in: the one list, for mygo.config.ts and
 // the package.
@@ -143,7 +146,7 @@ func parsePayload(list []byte) ([]string, error) {
 	if r.Helper == "" || len(r.Files) == 0 {
 		return nil, fmt.Errorf("%s: want a helper and files", speechList)
 	}
-	payload := append([]string{appExe, r.Helper + ".exe"}, r.Files...)
+	payload := append([]string{appExe, mcpExe, r.Helper + ".exe"}, r.Files...)
 	for _, f := range payload {
 		if f == "" || f == "." || f == ".." || strings.ContainsAny(f, `/\:`) {
 			return nil, fmt.Errorf("%s: %q is not a file name", speechList, f)

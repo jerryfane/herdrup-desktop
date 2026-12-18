@@ -100,6 +100,10 @@ jobs:
         uses: ./.github/actions/speech
         with:
           platform: ${{ matrix.platform }}
+      - name: Build herdrup-mcp
+        env:
+          HERDRUP_MCP_RESOURCES: ${{ runner.temp }}/mcp-resources
+        run: bun scripts/buildMcp.ts "${{ matrix.platform }}"
       # The secret signs app updates; it is empty, and mygo build makes no
       # update files but the Linux archive, until the owner sets it.
       - name: Build
@@ -375,6 +379,10 @@ jobs:
         uses: ./.github/actions/speech
         with:
           platform: windows/amd64
+      - name: Build herdrup-mcp
+        env:
+          HERDRUP_MCP_RESOURCES: ${{ runner.temp }}/mcp-resources
+        run: bun scripts/buildMcp.ts windows/amd64
       # The store variant sends usage pings and crash reports as every
       # release build does (main.release). Not ci: the shell starts the
       # packaged app outside this job's environment, whose CI variable keeps

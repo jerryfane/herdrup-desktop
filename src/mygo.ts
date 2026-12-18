@@ -1120,6 +1120,16 @@ export interface Item {
 }
 
 /**
+ * MCPConfig describes the bundled herdrup-mcp binary and the ready-to-copy
+ * MCP client configuration snippet shown in Settings -> MCP.
+ */
+export interface MCPConfig {
+  binaryPath: string;
+  binaryPresent: boolean;
+  configJson: string;
+}
+
+/**
  * Machine is a saved connection. It holds no secret: the key stays in its
  * file and a password is never written down.
  */
@@ -2908,6 +2918,14 @@ export const Desk = {
   },
   logoutSettingsAccount(token: string, id: string): Promise<string> {
     return call("Desk.LogoutSettingsAccount", token, id);
+  },
+  /**
+   * MCPConfig returns the absolute path of the bundled herdrup-mcp binary and a
+   * ready-to-copy MCP JSON snippet for Claude Code, Codex, omp, or other MCP
+   * clients.
+   */
+  mcpConfig(): Promise<MCPConfig> {
+    return call("Desk.MCPConfig");
   },
   /** Machine returns the active saved machine, if any. */
   machine(): Promise<Machine | null> {
