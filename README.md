@@ -265,6 +265,48 @@ go run ./packaging/msix pack -from build/windows-amd64 -stage build/msix -out bu
   -name HerdrupCI -publisher CN=HerdrupCI -publisher-display-name HerdrupCI
 ```
 
+## MCP server (`herdrup-mcp`)
+
+`herdrup-mcp` is a local stdio MCP server bundled with Herdrup Desktop (or built standalone with `go build ./cmd/herdrup-mcp`). It gives coding agents such as Claude Code, Codex, and omp access to:
+
+- **Your own agents** on saved SSH machines (`machines.json`)
+- **Guest agents shared with you** (`shared-connections.json` + `guest-identity`), using the exact same guest transport, identity, scopes, and rate limits as Herdrup Desktop
+
+Tools exposed: `list_agents`, `read_agent`, `send_message`, `wait_for_reply`.
+
+### Desktop setup
+
+Open **Settings › MCP server** in Herdrup Desktop to copy the ready-to-use JSON snippet with the bundled binary's absolute path:
+
+```json
+{
+  "mcpServers": {
+    "herdrup": {
+      "command": "/absolute/path/to/herdrup-mcp"
+    }
+  }
+}
+```
+
+Add that `herdrup` entry to your MCP client's config (for example `~/.claude.json` / `.mcp.json` for Claude Code, `~/.codex/config.toml` or MCP config for Codex, or `~/.omp/mcp.json` for omp).
+
+### Guest-only setup (no SSH machines or desktop app required)
+
+A colleague who only has guest agents shared with them does not need any SSH machines or a local Herdr server:
+
+```bash
+# 1. Build or locate herdrup-mcp (bundled in Herdrup Desktop or built from source)
+go build -o ~/bin/herdrup-mcp ./cmd/herdrup-mcp
+
+# 2. Accept a guest invitation link (saves into the same store Herdrup Desktop uses)
+~/bin/herdrup-mcp join "<herdrup://guest-invite#...>"
+
+# 3. Verify saved shares
+~/bin/herdrup-mcp shares
+```
+
+Then add `~/bin/herdrup-mcp` to your agent's MCP config as shown above. Pass `--data-dir <dir>` or set `HERDRUP_DATA_DIR` to override the default Herdrup data directory (`os.UserConfigDir()/herdrup`).
+
 ## Credits
 
 Herdrup Desktop stands on:
