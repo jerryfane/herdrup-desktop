@@ -140,3 +140,32 @@ func TestBracketedWriteFlagServesTheWrite(t *testing.T) {
 		t.Fatal("unknown -bracketed-write accepted")
 	}
 }
+
+func TestDefaultWriteHandlerAnswersAtEndOfDispatch(t *testing.T) {
+	base, err := handler("populated", newAgentSet(defaultAgents).get, newWrites())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := json.RawMessage(`{"pane_id":"w1:p1","text":"ls"}`)
+	if _, apiErr := base("pane.send_text", plain); apiErr != nil {
+		t.Fatalf("default pane.send_text handler answered %v, want ok", apiErr)
+	}
+}
+
+func TestBracketedWritePreservesExplicitFixtureRefusal(t *testing.T) {
+	refuse := func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
+		if method == "pane.send_text" {
+			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: "fixture refused pane.send_text"}
+		}
+		return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+	}
+	handle, err := bracketedWrites("on", refuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := json.RawMessage(`{"pane_id":"w1:p1","text":"ls"}`)
+	_, apiErr := handle("pane.send_text", plain)
+	if apiErr == nil || apiErr.Code != "unknown_method" {
+		t.Fatalf("explicit pane.send_text refusal answered %v, want unknown_method", apiErr)
+	}
+}

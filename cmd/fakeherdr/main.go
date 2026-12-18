@@ -372,14 +372,17 @@ func handler(mode string, agents func() []byte, w *writes) (func(string, json.Ra
 		if res, err, ok := w.handle(method, params); ok {
 			return res, err
 		}
+		if method == "pane.send_text" {
+			return map[string]any{"type": "ok"}, nil
+		}
 		return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
 	}, nil
 }
 
 // bracketedWrites is -bracketed-write: next with pane.send_bracketed_text
 // advertised and served. Both writes go on to next as pane.send_text (with
-// -interactions, echoed into the pane's output); one no other fixture
-// serves answers herdr's ok.
+// -interactions, echoed into the pane's output); the default handler at the
+// end of fixture dispatch answers ok when no fixture claims the write.
 func bracketedWrites(mode string, next func(string, json.RawMessage) (any, *fakeherdr.APIError)) (func(string, json.RawMessage) (any, *fakeherdr.APIError), error) {
 	switch mode {
 	case "":
@@ -389,11 +392,5 @@ func bracketedWrites(mode string, next func(string, json.RawMessage) (any, *fake
 		return nil, fmt.Errorf("unknown -bracketed-write %q: want on or paste-off", mode)
 	}
 	fixture := &fakeherdr.PaneWrites{Bracketed: true, PasteOff: mode == "paste-off"}
-	return fixture.Serve(func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
-		value, err := next(method, params)
-		if method == "pane.send_text" && err != nil && err.Code == "unknown_method" {
-			return map[string]any{"type": "ok"}, nil
-		}
-		return value, err
-	}), nil
+	return fixture.Serve(next), nil
 }
