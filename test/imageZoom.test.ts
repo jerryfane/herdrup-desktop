@@ -1,0 +1,26 @@
+import { expect, test } from "bun:test";
+import { FIT, MAX_ZOOM, panBy, zoomAt } from "../src/imageZoom";
+
+const fitted = { width: 400, height: 300 }, stage = { width: 400, height: 600 };
+
+test("pinching keeps the pixel under the pointer in place", () => {
+ // The image fills the stage; the point (100, 50) from the centre shows image point (100, 50).
+ const v = zoomAt(FIT, 2, 100, 50, fitted, fitted);
+ expect(v.scale).toBe(2);
+ expect({ x: (100 - v.tx) / v.scale, y: (50 - v.ty) / v.scale }).toEqual({ x: 100, y: 50 });
+});
+
+test("zoom stays between fit and the maximum, and fit recentres", () => {
+ expect(zoomAt(FIT, 100, 0, 0, fitted, stage).scale).toBe(MAX_ZOOM);
+ const zoomed = zoomAt(FIT, 3, 150, 100, fitted, stage);
+ expect(zoomAt(zoomed, 0.01, -150, -100, fitted, stage)).toEqual({ scale: 1, tx: 0, ty: 0 });
+ expect(zoomAt(zoomed, Number.NaN, 0, 0, fitted, stage)).toEqual(zoomed);
+});
+
+test("panning stops at the image edge and never moves an axis that fits", () => {
+ const v = zoomAt(FIT, 2, 0, 0, fitted, stage); // 800 x 600 in a 400 x 600 stage
+ const far = panBy(v, 10_000, 10_000, fitted, stage);
+ expect(far.tx).toBe(200);
+ expect(far.ty).toBe(0);
+ expect(panBy(FIT, 50, 50, fitted, stage)).toEqual(FIT);
+});

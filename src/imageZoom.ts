@@ -1,0 +1,99 @@
+/** Zoom and pan for an image fitted inside a stage (the chat tools Preview). Coordinates are
+ * relative to the stage centre; `tx`/`ty` move the image centre, `scale` 1 is "fit". */
+export type ZoomView = { scale: number; tx: number; ty: number };
+
+export const MIN_ZOOM = 1;
+export const MAX_ZOOM = 8;
+export const FIT: ZoomView = { scale: 1, tx: 0, ty: 0 };
+
+type Size = { width: number; height: number };
+
+/** Keeps the zoomed image covering the stage: no pan past an edge, centred when smaller. */
+export function clampPan(view: ZoomView, fitted: Size, stage: Size): ZoomView {
+ const limit = (image: number, room: number) => Math.max(0, (image * view.scale - room) / 2);
+ const x = limit(fitted.width, stage.width), y = limit(fitted.height, stage.height);
+ // `|| 0` turns -0 into 0, so a view back at fit equals FIT.
+ return { scale: view.scale, tx: Math.min(x, Math.max(-x, view.tx)) || 0, ty: Math.min(y, Math.max(-y, view.ty)) || 0 };
+}
+
+/** Scales by `factor` around the stage point (px, py), so the pixel under it stays put. */
+export function zoomAt(view: ZoomView, factor: number, px: number, py: number, fitted: Size, stage: Size): ZoomView {
+ if (!Number.isFinite(factor) || factor <= 0) return view;
+ const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.scale * factor));
+ const k = scale / view.scale;
+ return clampPan({ scale, tx: px - (px - view.tx) * k, ty: py - (py - view.ty) * k }, fitted, stage);
+}
+
+export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stage: Size): ZoomView {
+ return clampPan({ scale: view.scale, tx: view.tx + dx, ty: view.ty + dy }, fitted, stage);
+}
+
+/** Pinch (ctrl+wheel in Chromium/WebKitGTK/WebView2, gesture events in macOS WebKit) and
+ * double-click zoom; two-finger scroll and drag pan while zoomed. */
+export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement) {
+ let view = FIT;
+ const box = () => {
+  const rect = stage.getBoundingClientRect();
+  // `offsetWidth/Height` is the fitted (untransformed) size.
+  return { stage: { width: rect.width, height: rect.height }, fitted: { width: image.offsetWidth, height: image.offsetHeight }, rect };
+ };
+ const point = (event: { clientX: number; clientY: number }, rect: DOMRect) =>
+  ({ x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 });
+ const draw = () => {
+  image.style.transform = view.scale === 1 && view.tx === 0 && view.ty === 0
+   ? "" : `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
+  stage.classList.toggle("zoomed", view.scale > 1);
+ };
+ stage.addEventListener("wheel", event => {
+  const { stage: s, fitted, rect } = box();
+  if (event.ctrlKey) {
+   const p = point(event, rect);
+   view = zoomAt(view, Math.exp(-event.deltaY * 0.01), p.x, p.y, fitted, s);
+  } else if (view.scale > 1) {
+   view = panBy(view, -event.deltaX, -event.deltaY, fitted, s);
+  } else {
+   return;
+  }
+  event.preventDefault();
+  draw();
+ }, { passive: false });
+ let pinchFrom = FIT, pinchAt = { x: 0, y: 0 };
+ stage.addEventListener("gesturestart", event => {
+  event.preventDefault();
+  pinchFrom = view;
+  pinchAt = "clientX" in event ? point(event as unknown as MouseEvent, box().rect) : { x: 0, y: 0 };
+ });
+ stage.addEventListener("gesturechange", event => {
+  event.preventDefault();
+  // WebKit's GestureEvent, which lib.dom does not declare.
+  if (!("scale" in event) || typeof event.scale !== "number") return;
+  const { stage: s, fitted } = box();
+  view = zoomAt(pinchFrom, event.scale, pinchAt.x, pinchAt.y, fitted, s);
+  draw();
+ });
+ stage.addEventListener("dblclick", event => {
+  const { stage: s, fitted, rect } = box();
+  const p = point(event, rect);
+  view = view.scale > 1 ? FIT : zoomAt(FIT, 2, p.x, p.y, fitted, s);
+  draw();
+ });
+ let drag: { id: number; x: number; y: number } | null = null;
+ stage.addEventListener("pointerdown", event => {
+  if (view.scale <= 1 || event.button !== 0) return;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  stage.setPointerCapture(event.pointerId);
+  stage.classList.add("dragging");
+ });
+ stage.addEventListener("pointermove", event => {
+  if (drag?.id !== event.pointerId) return;
+  const { stage: s, fitted } = box();
+  view = panBy(view, event.clientX - drag.x, event.clientY - drag.y, fitted, s);
+  drag = { id: drag.id, x: event.clientX, y: event.clientY };
+  draw();
+ });
+ const release = (event: PointerEvent) => {
+  if (drag?.id === event.pointerId) { drag = null; stage.classList.remove("dragging"); }
+ };
+ stage.addEventListener("pointerup", release);
+ stage.addEventListener("pointercancel", release);
+}
