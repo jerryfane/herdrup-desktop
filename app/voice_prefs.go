@@ -28,6 +28,56 @@ const (
 // defaultOpenRouterModel is the iPhone's default model.
 const defaultOpenRouterModel = "google/gemini-3.5-flash-lite"
 
+// Listen-to-replies defaults (matching iOS ReplySpeechVoice / ReplySpeechSpeed).
+const (
+	defaultListenVoice = "af_heart"
+	defaultListenSpeed = 1.0
+)
+
+// listenVoices are the curated Kokoro voices offered through OpenRouter.
+var listenVoices = map[string]bool{
+	"af_heart":    true,
+	"af_bella":    true,
+	"af_nicole":   true,
+	"af_sarah":    true,
+	"af_nova":     true,
+	"af_sky":      true,
+	"am_michael":  true,
+	"am_adam":     true,
+	"am_onyx":     true,
+	"am_echo":     true,
+	"am_eric":     true,
+	"am_liam":     true,
+	"bf_emma":     true,
+	"bf_isabella": true,
+	"bf_alice":    true,
+	"bf_lily":     true,
+	"bm_daniel":   true,
+}
+
+var listenSpeedChoices = []float64{1.0, 1.25, 1.5}
+
+func resolvedListenVoice(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if listenVoices[trimmed] {
+		return trimmed
+	}
+	return defaultListenVoice
+}
+
+func resolvedListenSpeed(raw float64) float64 {
+	for _, c := range listenSpeedChoices {
+		diff := c - raw
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < 0.01 {
+			return c
+		}
+	}
+	return defaultListenSpeed
+}
+
 // The account settings keys of the voice preferences.
 const (
 	voiceSettingEngine     = account.SettingVoiceEngine
@@ -38,9 +88,33 @@ const (
 // voicePrefs is voice.json. A nil field was never set on this computer, so a
 // signed-in computer adopts the account's value instead of pushing a default.
 type voicePrefs struct {
-	Engine     *string `json:"engine,omitempty"`
-	Model      *string `json:"openRouterModel,omitempty"`
-	Dictionary *string `json:"dictionary,omitempty"`
+	Engine        *string  `json:"engine,omitempty"`
+	Model         *string  `json:"openRouterModel,omitempty"`
+	Dictionary    *string  `json:"dictionary,omitempty"`
+	ListenEnabled *bool    `json:"listenEnabled,omitempty"`
+	ListenVoice   *string  `json:"listenVoice,omitempty"`
+	ListenSpeed   *float64 `json:"listenSpeed,omitempty"`
+}
+
+// listenEnabled reports whether Listen-to-replies is turned on (off by default).
+func (p voicePrefs) listenEnabled() bool {
+	return p.ListenEnabled != nil && *p.ListenEnabled
+}
+
+// listenVoice returns the resolved Kokoro voice id.
+func (p voicePrefs) listenVoice() string {
+	if p.ListenVoice == nil {
+		return defaultListenVoice
+	}
+	return resolvedListenVoice(*p.ListenVoice)
+}
+
+// listenSpeed returns the resolved playback speed multiplier.
+func (p voicePrefs) listenSpeed() float64 {
+	if p.ListenSpeed == nil {
+		return defaultListenSpeed
+	}
+	return resolvedListenSpeed(*p.ListenSpeed)
 }
 
 // engine returns the engine in use: on-device unless OpenRouter is chosen.

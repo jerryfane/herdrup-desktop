@@ -111,7 +111,14 @@ func TestVoiceClearKeyCancelsACheckInFlight(t *testing.T) {
 func TestVoiceSettersWriteVoiceJSONAndSyncChanges(t *testing.T) {
 	v, _, synced := testVoice(t, nil)
 	s, err := v.Settings()
-	if err != nil || s != (VoiceSettings{Engine: "on_device", Model: defaultOpenRouterModel, KeyStore: "keychain"}) {
+	if err != nil || s != (VoiceSettings{
+		Engine:        "on_device",
+		Model:         defaultOpenRouterModel,
+		KeyStore:      "keychain",
+		ListenEnabled: false,
+		ListenVoice:   defaultListenVoice,
+		ListenSpeed:   defaultListenSpeed,
+	}) {
 		t.Fatalf("defaults: %+v, %v", s, err)
 	}
 	if _, err := v.SetEngine("cloud"); err == nil {

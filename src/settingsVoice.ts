@@ -6,6 +6,15 @@
 import { Voice, events, type VoiceSettings } from "./mygo";
 import { errorText } from "./errors";
 import { formField, type FormField } from "./formField";
+import {
+  DEFAULT_LISTEN_SPEED,
+  DEFAULT_LISTEN_VOICE,
+  formatListenSpeed,
+  LISTEN_SPEEDS,
+  LISTEN_VOICES,
+  resolveListenSpeed,
+  resolveListenVoice,
+} from "./replyListener";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
@@ -79,6 +88,15 @@ export class VoiceSettingsPage {
   private modelKey = "";
   private customRow = el("div", "settings-voice-field");
   private customInput = el("input");
+  private listenToggle = el("input", "settings-switch");
+  private listenEnabledPending: boolean | null = null;
+  private listenEnabledSeq = 0;
+  private listenVoiceRow = el("div", "settings-row settings-voice-listen-choice");
+  private listenVoiceKey = "";
+  private listenVoiceSeq = 0;
+  private listenSpeedRow = el("div", "settings-row settings-voice-listen-choice");
+  private listenSpeedKey = "";
+  private listenSpeedSeq = 0;
   private dictionary = el("textarea");
 
   constructor(private report: (error: unknown) => void, private summarize: (value: string, warn: boolean) => void,
@@ -125,6 +143,27 @@ export class VoiceSettingsPage {
     this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard,
       el("p", "settings-voice-footer", "Your key is never sent to HerdrUp servers. HerdrUp does not save your audio; OpenRouter and its model providers process the upload under their data policies."));
 
+    // Listen to replies (off by default): toggle, Kokoro voice, playback speed.
+    const listenToggleRow = el("label", "settings-row settings-voice-listen-toggle");
+    const listenToggleLines = el("span", "settings-row-lines");
+    listenToggleLines.append(
+      el("span", "settings-row-label", "Listen to replies"),
+      el("span", "settings-row-subtitle", "Show a Listen button under agent replies in Chat."),
+    );
+    this.listenToggle.type = "checkbox";
+    this.listenToggle.id = "voice-listen-enabled";
+    this.listenToggle.setAttribute("role", "switch");
+    this.listenToggle.setAttribute("aria-label", "Listen to replies");
+    this.listenToggle.onchange = () => { void this.toggleListen(this.listenToggle.checked); };
+    listenToggleRow.append(listenToggleLines, this.listenToggle);
+    const listenCard = el("div", "settings-group");
+    listenCard.append(listenToggleRow, this.listenVoiceRow, this.listenSpeedRow);
+    const listenSection = section(
+      "LISTEN TO REPLIES",
+      listenCard,
+      "Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, the device voice reads replies for free.",
+    );
+
     this.dictionary.id = "voice-dictionary"; this.dictionary.rows = 4; this.dictionary.spellcheck = false;
     this.dictionary.placeholder = "herdr-app, gitmoot, TestFlight\u2026";
     this.dictionary.oninput = () => {
@@ -137,7 +176,7 @@ export class VoiceSettingsPage {
     const voiceKeyCard = el("div", "settings-group");
     if (voiceKey) voiceKeyCard.append(voiceKey);
 
-    this.root.append(this.error, section("ENGINE", engines), this.openRouter,
+    this.root.append(this.error, section("ENGINE", engines), this.openRouter, listenSection,
       section("VOCABULARY", dictionaryCard, "Comma or newline separated. Agent names and their aliases are added automatically."),
       ...(voiceKey ? [section("VOICE KEY", voiceKeyCard)] : []));
     events.voiceSettingsChanged.on(next => this.apply(next));
@@ -193,6 +232,84 @@ export class VoiceSettingsPage {
     const modelKey = `${model}\0${this.customMode}`;
     if (modelKey !== this.modelKey) { this.modelKey = modelKey; this.renderModel(model); }
     this.customRow.hidden = !this.customMode;
+
+    const listenEnabled = this.listenEnabledPending ?? settings?.listenEnabled ?? false;
+    this.listenToggle.checked = listenEnabled;
+    this.listenToggle.disabled = !settings;
+    this.listenVoiceRow.hidden = !listenEnabled;
+    this.listenSpeedRow.hidden = !listenEnabled;
+    const listenVoice = resolveListenVoice(settings?.listenVoice ?? DEFAULT_LISTEN_VOICE);
+    const listenVoiceKey = `${listenVoice}\0${!!settings}`;
+    if (listenVoiceKey !== this.listenVoiceKey) { this.listenVoiceKey = listenVoiceKey; this.renderListenVoice(listenVoice, !settings); }
+    const listenSpeed = resolveListenSpeed(settings?.listenSpeed ?? DEFAULT_LISTEN_SPEED);
+    const listenSpeedKey = `${listenSpeed}\0${!!settings}`;
+    if (listenSpeedKey !== this.listenSpeedKey) { this.listenSpeedKey = listenSpeedKey; this.renderListenSpeed(listenSpeed, !settings); }
+  }
+
+  private renderListenVoice(voice: string, disabled: boolean) {
+    const choice = el("select", "settings-choice");
+    choice.setAttribute("aria-label", "Voice");
+    choice.id = "voice-listen-voice";
+    choice.disabled = disabled;
+    for (const item of LISTEN_VOICES) {
+      const option = el("option", "", item.label);
+      option.value = item.id;
+      choice.append(option);
+    }
+    choice.value = voice;
+    choice.onchange = () => { void this.saveListenVoice(choice.value); };
+    const lines = el("span", "settings-row-lines");
+    lines.append(el("span", "settings-row-label", "Voice"));
+    this.listenVoiceRow.replaceChildren(lines, this.picker(choice));
+  }
+
+  private renderListenSpeed(speed: number, disabled: boolean) {
+    const choice = el("select", "settings-choice");
+    choice.setAttribute("aria-label", "Speed");
+    choice.id = "voice-listen-speed";
+    choice.disabled = disabled;
+    for (const rate of LISTEN_SPEEDS) {
+      const option = el("option", "", formatListenSpeed(rate));
+      option.value = String(rate);
+      choice.append(option);
+    }
+    choice.value = String(speed);
+    choice.onchange = () => { void this.saveListenSpeed(Number(choice.value)); };
+    const lines = el("span", "settings-row-lines");
+    lines.append(el("span", "settings-row-label", "Speed"));
+    this.listenSpeedRow.replaceChildren(lines, this.picker(choice));
+  }
+
+  private async toggleListen(enabled: boolean) {
+    const seq = ++this.listenEnabledSeq;
+    this.listenEnabledPending = enabled;
+    this.render();
+    try {
+      const next = await Voice.setListenEnabled(enabled);
+      if (seq === this.listenEnabledSeq) { this.listenEnabledPending = null; this.apply(next); }
+    } catch (error) {
+      if (seq === this.listenEnabledSeq) { this.listenEnabledPending = null; this.render(); this.report(error); }
+    }
+  }
+
+  private async saveListenVoice(voice: string) {
+    const seq = ++this.listenVoiceSeq;
+    try {
+      const next = await Voice.setListenVoice(voice);
+      if (seq === this.listenVoiceSeq) this.apply(next);
+    } catch (error) {
+      if (seq === this.listenVoiceSeq) this.report(error);
+    }
+  }
+
+  private async saveListenSpeed(speed: number) {
+    const seq = ++this.listenSpeedSeq;
+    try {
+      const next = await Voice.setListenSpeed(speed);
+      if (seq === this.listenSpeedSeq) this.apply(next);
+    } catch (error) {
+      if (seq === this.listenSpeedSeq) this.report(error);
+    }
   }
 
   /** The Model row, built again when its choice changes: the picker shows the choice it was made with. */

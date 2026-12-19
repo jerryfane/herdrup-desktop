@@ -19,9 +19,10 @@ import (
 
 // Voice is bound with mygo.Bind in app/main.go.
 type Voice struct {
-	desk   *Desk
-	keys   voiceKeyStore
-	client *openRouterClient
+	desk         *Desk
+	keys         voiceKeyStore
+	client       *openRouterClient
+	listenClient *replyListenClient
 	// synced runs after a local change to voice.json: an account sync
 	// pushes it (Desk.syncMachinesSoon).
 	synced func()
@@ -34,16 +35,24 @@ type Voice struct {
 	// label is the label OpenRouter gave labelKey at its last check; kept in
 	// memory only, so it is unknown after a restart.
 	label, labelKey string
+
+	// Active in-flight PrepareListen requests, keyed by caller token so
+	// CancelListen can abort them without touching other state.
+	listenMu      sync.Mutex
+	listenCancels map[string]context.CancelFunc
 }
 
 type VoiceSettings struct {
-	Engine     string `json:"engine"`     // "on_device" | "openrouter"
-	Model      string `json:"model"`      // resolved OpenRouter model id
-	Dictionary string `json:"dictionary"` // personal dictionary as typed
-	KeySaved   bool   `json:"keySaved"`   // an OpenRouter key is stored
-	KeyLabel   string `json:"keyLabel"`   // the key's label from its last check; "" unknown
-	KeyStore   string `json:"keyStore"`   // where the key lives: "keychain" | "icloud" | "memory"
-	Error      string `json:"error"`      // why settings or the key could not be read; "" fine
+	Engine        string  `json:"engine"`        // "on_device" | "openrouter"
+	Model         string  `json:"model"`         // resolved OpenRouter model id
+	Dictionary    string  `json:"dictionary"`    // personal dictionary as typed
+	KeySaved      bool    `json:"keySaved"`      // an OpenRouter key is stored
+	KeyLabel      string  `json:"keyLabel"`      // the key's label from its last check; "" unknown
+	KeyStore      string  `json:"keyStore"`      // where the key lives: "keychain" | "icloud" | "memory"
+	ListenEnabled bool    `json:"listenEnabled"` // whether Listen-to-replies is on (off by default)
+	ListenVoice   string  `json:"listenVoice"`   // resolved Kokoro voice id
+	ListenSpeed   float64 `json:"listenSpeed"`   // resolved playback speed (1, 1.25, 1.5)
+	Error         string  `json:"error"`         // why settings or the key could not be read; "" fine
 }
 
 // VoiceSettingsChanged is sent whenever VoiceSettings change: a setter, a
@@ -58,7 +67,14 @@ const voiceKeyReadProblem = "Couldn't read your OpenRouter API key from Keychain
 var errVoiceKeyCheckSuperseded = errors.New("Key check cancelled: a newer key change replaced it.")
 
 func newVoice(d *Desk, keys voiceKeyStore, client *openRouterClient) *Voice {
-	return &Voice{desk: d, keys: keys, client: client, synced: d.syncMachinesSoon}
+	return &Voice{
+		desk:          d,
+		keys:          keys,
+		client:        client,
+		listenClient:  newReplyListenClient(),
+		synced:        d.syncMachinesSoon,
+		listenCancels: map[string]context.CancelFunc{},
+	}
 }
 
 // bindVoice makes the bound Voice of desk, whose settings account sync
@@ -102,6 +118,68 @@ func (v *Voice) SetDictionary(text string) (VoiceSettings, error) {
 		return v.settings(), errors.New("The personal dictionary is too long or has a control character.")
 	}
 	return v.setPref(voiceSettingDictionary, text)
+}
+
+// SetListenEnabled turns Listen-to-replies on or off in voice.json.
+func (v *Voice) SetListenEnabled(enabled bool) (VoiceSettings, error) {
+	changed := false
+	err := v.desk.editVoicePrefs(func(p *voicePrefs) bool {
+		if p.ListenEnabled != nil && *p.ListenEnabled == enabled {
+			return false
+		}
+		v := enabled
+		p.ListenEnabled, changed = &v, true
+		return true
+	})
+	if err != nil {
+		return v.settings(), err
+	}
+	if changed {
+		v.publish()
+	}
+	return v.settings(), nil
+}
+
+// SetListenVoice sets the Kokoro voice id in voice.json.
+func (v *Voice) SetListenVoice(voice string) (VoiceSettings, error) {
+	resolved := resolvedListenVoice(voice)
+	changed := false
+	err := v.desk.editVoicePrefs(func(p *voicePrefs) bool {
+		if p.ListenVoice != nil && *p.ListenVoice == resolved {
+			return false
+		}
+		v := resolved
+		p.ListenVoice, changed = &v, true
+		return true
+	})
+	if err != nil {
+		return v.settings(), err
+	}
+	if changed {
+		v.publish()
+	}
+	return v.settings(), nil
+}
+
+// SetListenSpeed sets the Listen-to-replies playback speed in voice.json.
+func (v *Voice) SetListenSpeed(speed float64) (VoiceSettings, error) {
+	resolved := resolvedListenSpeed(speed)
+	changed := false
+	err := v.desk.editVoicePrefs(func(p *voicePrefs) bool {
+		if p.ListenSpeed != nil && *p.ListenSpeed == resolved {
+			return false
+		}
+		v := resolved
+		p.ListenSpeed, changed = &v, true
+		return true
+	})
+	if err != nil {
+		return v.settings(), err
+	}
+	if changed {
+		v.publish()
+	}
+	return v.settings(), nil
 }
 
 // setPref sets one preference of voice.json; a change is pushed to the
@@ -191,12 +269,19 @@ func (v *Voice) newKeyOperationLocked(cancel context.CancelFunc) uint64 {
 func (v *Voice) publish() { VoiceSettingsChanged.Broadcast(v.settings()) }
 
 func (v *Voice) settings() VoiceSettings {
-	s := VoiceSettings{Engine: voiceEngineOnDevice, Model: defaultOpenRouterModel}
+	s := VoiceSettings{
+		Engine:        voiceEngineOnDevice,
+		Model:         defaultOpenRouterModel,
+		ListenEnabled: false,
+		ListenVoice:   defaultListenVoice,
+		ListenSpeed:   defaultListenSpeed,
+	}
 	var problems []string
 	if prefs, err := v.desk.readVoicePrefs(); err != nil {
 		problems = append(problems, "Couldn't read voice settings: "+err.Error())
 	} else {
 		s.Engine, s.Model, s.Dictionary = prefs.engine(), prefs.model(), prefs.dictionary()
+		s.ListenEnabled, s.ListenVoice, s.ListenSpeed = prefs.listenEnabled(), prefs.listenVoice(), prefs.listenSpeed()
 	}
 	key, slot, err := v.keys.Load()
 	s.KeyStore = v.keys.Name()
