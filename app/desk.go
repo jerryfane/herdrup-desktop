@@ -614,6 +614,80 @@ func closeLinks(links []*link, bound time.Duration) bool {
 	return idle
 }
 
+// goLinkWork runs f as l's tracked work, or on a plain goroutine when l is
+// nil (pure unit tests without a link).
+func goLinkWork(l *link, f func()) bool {
+	if l == nil {
+		go f()
+		return true
+	}
+	return l.work.Go(f)
+}
+
+// bgWork tracks non-link background work (such as syncMachinesSoon) so
+// Disconnect can wait for in-flight runs without racing concurrent Adds.
+type bgWork struct {
+	mu      sync.Mutex
+	running int
+	idle    chan struct{}
+}
+
+func (w *bgWork) Add() {
+	w.mu.Lock()
+	w.running++
+	w.mu.Unlock()
+}
+
+func (w *bgWork) Done() {
+	w.mu.Lock()
+	w.running--
+	if w.running == 0 && w.idle != nil {
+		close(w.idle)
+		w.idle = nil
+	}
+	w.mu.Unlock()
+}
+
+func (w *bgWork) Wait() {
+	for {
+		w.mu.Lock()
+		if w.running == 0 {
+			w.mu.Unlock()
+			return
+		}
+		if w.idle == nil {
+			w.idle = make(chan struct{})
+		}
+		idle := w.idle
+		w.mu.Unlock()
+		<-idle
+	}
+}
+
+func (w *bgWork) WaitBound(bound time.Duration) bool {
+	w.mu.Lock()
+	if w.running == 0 {
+		w.mu.Unlock()
+		return true
+	}
+	if w.idle == nil {
+		w.idle = make(chan struct{})
+	}
+	idle := w.idle
+	w.mu.Unlock()
+	if bound <= 0 {
+		return false
+	}
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 func newDesk(dir string) *Desk {
 	d := &Desk{
 		dir: dir, state: ConnState{Phase: "idle"},
@@ -1402,8 +1476,12 @@ func (d *Desk) Disconnect() {
 	if x.link != nil {
 		closed = append(closed, x.link)
 	}
-	if !closeLinks(closed, disconnectWait) {
+	deadline := time.Now().Add(disconnectWait)
+	if !closeLinks(closed, time.Until(deadline)) {
 		log.Printf("disconnect: the connection's background work still runs after %s", disconnectWait)
+	}
+	if !d.accountSync.background.WaitBound(time.Until(deadline)) {
+		log.Printf("disconnect: account sync background work still runs after %s", disconnectWait)
 	}
 	x.remove()
 }
@@ -1611,6 +1689,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		ec := engine.New(engine.Bridge(view))
 		groups := newGroupsStore(d.openFolders, openFoldersKey(m.Host, m.Port, name),
 			func() { d.republish(wctx, l) }, d.alert)
+		groups.goWork = l.work.Go
 		d.mu.Lock()
 		// A replaced watch may use the same SSH client but a different
 		// session/view; confirmations from its predecessor are stale.
@@ -1678,7 +1757,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			}
 			// The first list loads the folders, later ones refresh them at
 			// most once a minute, never holding up the list.
-			go groups.refresh(wctx, false)
+			l.work.Go(func() { groups.refresh(wctx, false) })
 			peers := engine.PeerSummaries(u.Agents)
 			d.mu.Lock()
 			if wctx.Err() != nil { // replaced by a newer connection or session

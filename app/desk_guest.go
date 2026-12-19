@@ -547,7 +547,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			return
 		}
 		toolWatchStarted = true
-		go d.followGuestToolRequests(ctx, l)
+		l.work.Go(func() { d.followGuestToolRequests(ctx, l) })
 	}
 	recheckRetries := 0
 	for ctx.Err() == nil {

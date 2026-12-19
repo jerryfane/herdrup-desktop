@@ -219,6 +219,10 @@ func (c *Composer) Remove(path string) error {
 // Retry uploads a failed or paused file again.
 func (c *Composer) Retry(path string) { c.up.Retry(path) }
 
+// SetGo sets the goroutine launcher for background upload and discard work.
+// Call before attaching files.
+func (c *Composer) SetGo(fn func(func()) bool) { c.up.SetGo(fn) }
+
 // Pause and Resume follow Gram going off and on screen.
 func (c *Composer) Pause()  { c.up.Pause() }
 func (c *Composer) Resume() { c.up.Resume() }

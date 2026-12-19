@@ -272,6 +272,7 @@ func (h *guestGramHub) run(l *link) {
 	d := h.d
 	ctx := l.guestCtx
 	defer l.guest.Close()
+	defer closeLink(l)
 	stop := context.AfterFunc(ctx, func() { _ = l.guest.Close() })
 	defer stop()
 	id := l.grantID
@@ -284,6 +285,9 @@ func (h *guestGramHub) run(l *link) {
 		// "not connected".
 		if d.guestGramSettingUp != nil {
 			d.guestGramSettingUp(id)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		d.gramReset(l, l.shareLabel)
 		h.setGrant(id, func(g *GuestGramGrant) { g.Gram = true })

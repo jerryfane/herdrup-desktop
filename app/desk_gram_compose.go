@@ -46,9 +46,13 @@ func (d *Desk) newGramComposer(l *link) *gramstore.Composer {
 		g.mu.Lock()
 		ctx := g.ctx
 		g.mu.Unlock()
+		if ctx == nil || ctx.Err() != nil {
+			return
+		}
 		_, _ = ec.GramUploadDiscard(ctx, herdrapi.GramUploadDiscardParams{UploadID: uploadID})
 	}
 	c := gramstore.NewComposer(upload, discard, func(path string) { d.gramComposerChanged(l, path) })
+	c.SetGo(l.work.Go)
 	c.RetryDelay = gramPostRetryDelay
 	g := d.gramFor(l)
 	epoch := g.epoch // built under g.mu by the reset that set it

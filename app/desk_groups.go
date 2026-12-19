@@ -86,6 +86,8 @@ type groupsStore struct {
 	// open persists the open folders.
 	open *openFolders
 	key  string
+	// goWork starts background send goroutines as link work when set.
+	goWork func(func()) bool
 
 	mu        sync.Mutex
 	client    *engine.Client
@@ -100,6 +102,14 @@ type groupsStore struct {
 
 func newGroupsStore(open *openFolders, key string, changed func(), alert func(string)) *groupsStore {
 	return &groupsStore{open: open, key: key, changed: changed, alert: alert, now: time.Now}
+}
+
+func (s *groupsStore) spawn(f func()) bool {
+	if s.goWork != nil {
+		return s.goWork(f)
+	}
+	go f()
+	return true
 }
 
 func (s *groupsStore) guestFolderShare() bool {
@@ -211,7 +221,11 @@ func (s *groupsStore) apply(ctx context.Context, e herdr.Edit) {
 	s.mu.Unlock()
 	s.changed()
 	if start {
-		go s.send(ctx)
+		if !s.spawn(func() { s.send(ctx) }) {
+			s.mu.Lock()
+			s.sending = false
+			s.mu.Unlock()
+		}
 	}
 }
 

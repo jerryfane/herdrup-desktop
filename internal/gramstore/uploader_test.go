@@ -430,3 +430,58 @@ func TestUploaderARemovedUploadNeverLandsOnItsReplacement(t *testing.T) {
 		return slices.Equal(discarded, []string{"upload-A"})
 	})
 }
+
+func TestUploaderSetGoTracksUploadAndDiscardWork(t *testing.T) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	closed := false
+	spawned := 0
+	var discarded []string
+	u := NewUploader(func(ctx context.Context, a Attachment, _ func(int64, int64)) (string, error) {
+		return "up-" + a.Path, nil
+	}, func(id string) {
+		mu.Lock()
+		discarded = append(discarded, id)
+		mu.Unlock()
+	}, nil, nil)
+	u.SetGo(func(f func()) bool {
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			return false
+		}
+		spawned++
+		wg.Add(1)
+		mu.Unlock()
+		go func() {
+			defer wg.Done()
+			f()
+		}()
+		return true
+	})
+
+	u.Start(file("a.txt"))
+	id, ok, err := u.Wait(context.Background(), "a.txt")
+	if err != nil || !ok || id != "up-a.txt" {
+		t.Fatalf("upload waited %q %v %v", id, ok, err)
+	}
+	u.Remove(file("a.txt"))
+	wg.Wait()
+
+	mu.Lock()
+	gotSpawned := spawned
+	gotDiscarded := slices.Clone(discarded)
+	closed = true
+	mu.Unlock()
+	if gotSpawned < 2 || !slices.Equal(gotDiscarded, []string{"up-a.txt"}) {
+		t.Fatalf("spawned=%d discarded=%v, want >=2 and [up-a.txt]", gotSpawned, gotDiscarded)
+	}
+	// Once Go refuses work, starting another upload does not spawn or leave pumping stuck.
+	u.Start(file("b.txt"))
+	mu.Lock()
+	afterClose := spawned
+	mu.Unlock()
+	if afterClose != gotSpawned {
+		t.Fatalf("spawned after close: %d -> %d", gotSpawned, afterClose)
+	}
+}
