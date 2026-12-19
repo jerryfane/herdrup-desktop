@@ -20,6 +20,7 @@ import { ownerLink } from "../webguest/owner";
 import type { StatementSource } from "../webguest/accountStatement";
 import type { EnvelopeMachine } from "../webguest/approve";
 import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, type AgentInfo } from "./board";
+import { decodeAgentHibernation } from "../hibernation";
 import { checkTag, ErrUnsupported, GuestClient, ResultTagError, untagged } from "./engine";
 import { emit, type PanePlainAction, type PaneSheetAction } from "./events";
 import { closeSettings, notifyLinkUpdated, openSettings, setLink, transportLink, type WebLink } from "./link";
@@ -1368,9 +1369,11 @@ export function createGuestDesk(env: DeskEnv) {
     if (folder !== "" && folder !== "/" && folder !== "." && !parts.includes(folder)) parts.push(folder);
    }
    const group = liveGroup(agent);
+   const hib = decodeAgentHibernation(agent);
    const view: AgentView = {
     token, paneID: agent.pane_id ?? "", name, harness, heading: parts.join(" · "), group: group.key, status: group.label,
     ...(agent.status_since_unix_ms != null ? { statusSinceUnixMs: agent.status_since_unix_ms } : {}),
+    ...(hib.hibernated ? { hibernated: true, ...(hib.hibernatedSinceUnixMs !== undefined ? { hibernatedSinceUnixMs: hib.hibernatedSinceUnixMs } : {}) } : {}),
     guest: true, guestGram: l.transport.features.gram, ...(l.access.ownerName !== "" ? { guestOwner: l.access.ownerName } : {}),
     // desk_interaction.go AskForm: a guest's gate advertises no capabilities; form_answerable decides.
     askForm: true,
@@ -2065,6 +2068,12 @@ export function createGuestDesk(env: DeskEnv) {
    const result = await v.active.client.call<{ read?: { text?: string } }>(method, { ...target, source, format: "text" }, "pane_read", "", within(v));
    viewOf(token);
    return result.read?.text ?? "";
+  },
+
+  async wakeAgent(token: string): Promise<void> {
+   const v = viewOf(token);
+   await v.active.client.callRaw("pane.wake", { pane_id: viewTarget(v) }, "", within(v));
+   v.active.kick();
   },
 
   // ---- Local only ----

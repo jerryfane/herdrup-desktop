@@ -112,4 +112,11 @@ export class GuestClient {
   checkTag(method, result, tag);
   return result as T;
  }
+
+ /** Like call, without enforcing a single result tag (for methods whose reply tag may vary). */
+ async callRaw<T = unknown>(method: string, params: unknown, capability = "", signal?: AbortSignal, sendSignal?: AbortSignal): Promise<T> {
+  const unsent = sendSignal === undefined ? undefined : signal === undefined ? sendSignal : AbortSignal.any([signal, sendSignal]);
+  await this.gate(method, capability, unsent ?? signal);
+  try { return await this.link.call(method, params, signal, unsent) as T; } catch (error) { throw this.mapError(method, error); }
+ }
 }

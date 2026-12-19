@@ -13,6 +13,7 @@ import "./interaction.css";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
 import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TerminalEvent, TopicsUpdate } from "./mygo";
+import { initialHibernationState, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
 import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
@@ -353,9 +354,10 @@ export function interactionBoard(board: BoardUpdate | null) {
     const [prevGroup, , prevSince] = current.shownStatus;
     const prevActivity = current.boardActivityText;
     current.boardActivityText = activity;
+    const hibChanged = current.syncHibernation(!!row.hibernated, row.hibernatedSinceUnixMs, row.wakeError);
     current.updateStatus(section.key, section.label, row.statusSinceUnixMs);
     current.topics?.setInboxPreview(activity);
-    if (prevGroup !== section.key || prevSince !== row.statusSinceUnixMs || prevActivity !== activity) {
+    if (prevGroup !== section.key || prevSince !== row.statusSinceUnixMs || prevActivity !== activity || hibChanged) {
      current.wakeChatPoll();
     }
    }
@@ -810,6 +812,12 @@ class Detail {
   *  the older page loads, a Retry after it failed. Reaching it loads earlier rows (checkTop). */
  earlier = el("div", "chat-earlier");
  olderLoad: OlderLoad = "idle";
+ hibernation: HibernationState = { phase: "awake" };
+ sleepingTranscriptDegraded = false;
+ sleepingNote = el("div", "sleeping-banner");
+ sleepingNoteDot = el("span", "sleeping-banner-dot");
+ sleepingNoteText = el("span", "sleeping-banner-text");
+ sleepingWakeBtn = button("Wake", () => { void this.wakeSleepingAgent(); });
  /** Counts each time the chat starts its held history over (a new session, a newest page that
   *  shares nothing with it): an older page asked for before belongs to the history it replaced. */
  private historyEpoch = 0;
@@ -1629,6 +1637,8 @@ class Detail {
    // the connection below, before the terminal opens.
    this.terminalTyping = !view.guest;
    this.boardActivityText = boardActivity(lastBoard, this.target);
+   this.hibernation = initialHibernationState(view.hibernated, view.hibernatedSinceUnixMs, view.wakeError);
+   this.renderSleepingBanner();
    this.updateStatus(view.group, view.status, view.statusSinceUnixMs);
    void Desk.paneMuted(view.paneID).then(muted => this.showMuted(muted), () => undefined);
    // A failed check (null) is no answer: Refresh asks again (#584).
@@ -1718,6 +1728,7 @@ class Detail {
   // with no way to end it (#113 review). Stop first; its words stay in the field, and its
   // render must not re-enable the input after the lines below.
   if (paused) this.dictation.stop();
+  this.renderSleepingBanner();
   this.updateStatus(...this.shownStatus);
   this.input.disabled = this.fieldDisabled();
   this.input.placeholder = this.guestPaused?.placeholder ?? this.composerPlaceholder();
@@ -1800,18 +1811,73 @@ class Detail {
   this.relayout();
   this.followChat();
  }
+ syncHibernation(hibernated: boolean, sinceUnixMs?: number, wakeError?: string): boolean {
+  const prev = this.hibernation;
+  const next = reduceHibernation(prev, { type: "sync", hibernated, sinceUnixMs, wakeError });
+  const changed = prev.phase !== next.phase || prev.sinceUnixMs !== next.sinceUnixMs || prev.error !== next.error;
+  if (!changed) return false;
+  this.hibernation = next;
+  this.renderSleepingBanner();
+  if (next.phase === "awake" && prev.phase !== "awake" && this.sleepingTranscriptDegraded) {
+   this.sleepingTranscriptDegraded = false;
+   if (this.mode === "chat") void this.refreshChat(this.generation);
+  }
+  return true;
+ }
+ private renderSleepingBanner() {
+  const banner = this.guestPaused ? null : sleepingBanner(this.hibernation, new Date());
+  if (!banner) {
+   this.sleepingNote.hidden = true;
+   this.sleepingNote.replaceChildren();
+   return;
+  }
+  this.sleepingNote.hidden = false;
+  this.sleepingNote.dataset.testid = "sleeping-banner";
+  this.sleepingNote.dataset.phase = this.hibernation.phase;
+  this.sleepingNoteDot.setAttribute("aria-hidden", "true");
+  this.sleepingNoteDot.className = banner.busy ? "activity-spinner" : "sleeping-banner-dot";
+  this.sleepingNoteText.textContent = banner.text;
+  if (banner.actionLabel) {
+   this.sleepingWakeBtn.className = "sleeping-wake-btn button-secondary";
+   this.sleepingWakeBtn.dataset.testid = "sleeping-wake-button";
+   this.sleepingWakeBtn.textContent = banner.actionLabel;
+   this.sleepingWakeBtn.disabled = false;
+   this.sleepingNote.replaceChildren(this.sleepingNoteDot, this.sleepingNoteText, this.sleepingWakeBtn);
+  } else {
+   this.sleepingNote.replaceChildren(this.sleepingNoteDot, this.sleepingNoteText);
+  }
+ }
+ async wakeSleepingAgent() {
+  if (this.disposed || !this.view || this.hibernation.phase === "awake" || this.hibernation.phase === "waking") return;
+  this.hibernation = reduceHibernation(this.hibernation, { type: "wake_start" });
+  this.renderSleepingBanner();
+  this.updateStatus(...this.shownStatus);
+  try {
+   await Desk.wakeAgent(this.token);
+   if (this.disposed) return;
+   this.wakeChatPoll();
+  } catch (e) {
+   if (this.disposed) return;
+   this.hibernation = reduceHibernation(this.hibernation, { type: "wake_failed", error: errorText(e) });
+   this.renderSleepingBanner();
+   this.updateStatus(...this.shownStatus);
+  }
+ }
  updateStatus(group: string, label: string, since?: number) {
   clearInterval(this.statusTimer);
   const wasLive = this.chatLive();
   this.shownStatus = [group, label, since];
-  if (this.guestPaused) since = undefined;
+  const sleepingLabel = !this.guestPaused ? sleepingStatusLabel(this.hibernation, new Date()) : null;
+  if (this.guestPaused || sleepingLabel !== null) since = undefined;
   // NEEDS <OWNER> while the question waits for the owner (GuestPaneView.statusPill, GuestPaneView.swift:411-413).
-  const shown = this.updateGuestQuestion()?.label ?? label;
-  this.stateLine.dataset.group = this.guestPaused ? "paused" : group;
+  const shown = this.updateGuestQuestion()?.label ?? sleepingLabel ?? label;
+  this.stateLine.dataset.group = this.guestPaused ? "paused"
+   : sleepingLabel !== null ? (this.hibernation.phase === "waking" ? "waking" : "sleeping")
+   : group;
   // A status dot for every state (one size app-wide, owner 2026-11-30), the activity indicator
   // while working (owner picks 2026-11-24, item 6). Keep an existing dot attached so CSS
   // background-color transitions smoothly between states.
-  const nextMarkCls = this.stateLine.dataset.group === "working" ? "activity-spinner" : "pane-state-dot";
+  const nextMarkCls = this.stateLine.dataset.group === "working" || this.stateLine.dataset.group === "waking" ? "activity-spinner" : "pane-state-dot";
   const prevMark = this.stateLine.firstElementChild as HTMLElement | null;
   const prevLabel = this.stateLine.querySelector<HTMLElement>(".pane-state-label");
   if (prevMark?.className === nextMarkCls && prevLabel) {
@@ -3424,7 +3490,8 @@ class Detail {
   this.chatFollowing = true;
   setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
-  this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.chatJump); this.body.append(this.chatJumpMine);
+  this.sleepingNote.hidden = true;
+  this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.sleepingNote, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap. A scroll the
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
   // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, the reader's place
@@ -3665,6 +3732,7 @@ class Detail {
    }
    this.connectionStatus = "";
    this.chatError = "";
+   this.sleepingTranscriptDegraded = false;
    this.renderStatus();
    if (this.mode === "chat") {
     this.drawChat(true, false);
@@ -3680,11 +3748,23 @@ class Detail {
    if (!this.disposed && generation === this.generation && poll === this.chatPoll) {
     if (cursorExpired(e)) this.invalidateRecoveryBaseline();
     const message = errorText(e);
-    this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
-    this.renderStatus();
-    if (!this.chatFailed) { this.chatFailed = true; this.clearColdCiDeadlineTimer(); if (this.chat && this.mode === "chat") this.drawChat(false); }
-    this.chatLanded = false;
-    if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
+    if (this.hibernation.phase !== "awake" && isTranscriptUnsupportedError(message)) {
+     this.sleepingTranscriptDegraded = true;
+     this.chatError = "";
+     this.renderStatus();
+     if (!this.chat) {
+      const note = el("div", "sleeping-degraded", "Chat history isn't available while this agent is sleeping on this server.");
+      note.dataset.testid = "sleeping-transcript-degraded";
+      this.transcript.replaceChildren(note);
+     }
+     this.chatLanded = false;
+    } else {
+     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
+     this.renderStatus();
+     if (!this.chatFailed) { this.chatFailed = true; this.clearColdCiDeadlineTimer(); if (this.chat && this.mode === "chat") this.drawChat(false); }
+     this.chatLanded = false;
+     if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
+    }
    }
   }
   finally {
@@ -5755,6 +5835,11 @@ class Detail {
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
   if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE); return; }
+  if (this.hibernation.phase === "sleeping" || this.hibernation.phase === "wake_failed") {
+   this.hibernation = reduceHibernation(this.hibernation, { type: "wake_start" });
+   this.renderSleepingBanner();
+   this.updateStatus(...this.shownStatus);
+  }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.

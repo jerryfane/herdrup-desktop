@@ -171,6 +171,12 @@
 .chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:var(--writer-overlap); z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-surface:not(.away-from-tail)::after { opacity:0; }
 .chat-transcript > :last-child { margin-bottom: 0; }
+.sleeping-banner { flex: none; display: flex; align-items: center; gap: 10px; margin: 8px 16px calc(var(--writer-overlap, 0px) + 8px); padding: 10px 14px; border: 1px solid var(--color-hairline); border-radius: var(--radius-tile); background: var(--color-surface); color: var(--color-text-dim); font: 500 13px/1.35 var(--font-app); z-index: 2; }
+.sleeping-banner[hidden] { display: none; }
+.sleeping-banner-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
+.sleeping-banner-text { flex: 1; min-width: 0; }
+.sleeping-wake-btn { flex: none; padding: 5px 12px; border-radius: var(--radius-control); font: 600 12px/1.2 var(--font-app); cursor: pointer; }
+.sleeping-degraded { margin: 24px auto; max-width: 360px; padding: 16px; border: 1px solid var(--color-hairline); border-radius: var(--radius-tile); background: var(--color-surface); color: var(--color-text-dim); font: 400 13px/1.45 var(--font-app); text-align: center; }
 /* JumpToLatestButton (JumpToLatestButton.swift:6-27), 16 pt above the bottom of the chat or the
    terminal (ChatView.swift:636-640; HerdrApp.swift:5856-5862). The terminal surface ends above
    the quick-key row, the guest's menu keys and the note line, so the button clears them. */

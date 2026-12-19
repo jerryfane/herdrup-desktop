@@ -5,6 +5,7 @@ import { paintShape } from "./continuous";
 import { RELAY_RECONNECTING } from "./chatPoll";
 import { ACCOUNT_TITLE } from "./herdrupAccount";
 import { guestRowLine, rowStatus } from "./rowStatus";
+import { initialHibernationState, sleepingStatusLabel } from "./hibernation";
 import { grantKey } from "./grantKey";
 import { removeChatMachine } from "./chatMemory";
 import { webGuest } from "./platform";
@@ -176,7 +177,12 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   void deps.symbol("chevron.right", 12, "semibold").then(s => chev.append(s));
   line1.append(node("span", "name t-row-name", name), node("span", "spacer"), chev);
   const line = guestRowLine(row, running, archivedNote);
-  const meta = line.kind === "live" ? [line.row.agent, rowStatus(line.row.badge)].filter(Boolean).join(" · ")
+  const liveStatus = line.kind === "live"
+   ? (line.row.hibernated
+    ? (sleepingStatusLabel(initialHibernationState(line.row.hibernated, line.row.hibernatedSinceUnixMs, line.row.wakeError), new Date()) ?? "Sleeping")
+    : rowStatus(line.row.badge))
+   : "";
+  const meta = line.kind === "live" ? [line.row.agent, liveStatus].filter(Boolean).join(" · ")
    : line.kind === "archived" ? line.text : "Agent unavailable";
   text.append(line1, node("div", "preview t-row-preview", meta));
   item.append(face, text);

@@ -26,6 +26,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			GuestFolderShare    bool `json:"guest_folder_share"`
 			TranscriptImages    bool `json:"transcript_images"`
 			PaneShowTool        bool `json:"pane_show_tool"`
+			PaneHibernation     bool `json:"pane_hibernation"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
@@ -37,6 +38,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.transcriptImages = extra.Capabilities.TranscriptImages
 	c.paneShowTool = extra.Capabilities.PaneShowTool
+	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mu.Unlock()
 	return pong, nil
 }
@@ -99,6 +101,104 @@ func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.Age
 		}
 	}
 	return list, bgWork, nil
+}
+
+// AgentListWithExtras is agent.list plus background_work counts and pane
+// hibernation state (read from raw JSON until the pinned herdr schema carries them).
+func (c *Client) AgentListWithExtras(ctx context.Context, p herdrapi.AgentListParams) (
+	list herdrapi.ResponseResultAgentList,
+	bgWork map[string]herdrapi.AgentBackgroundWork,
+	hibernation map[string]herdrapi.PaneHibernation,
+	err error,
+) {
+	v, raw, err := c.doRaw(ctx, "agent.list", p)
+	if err != nil {
+		return list, nil, nil, err
+	}
+	list, ok := v.(herdrapi.ResponseResultAgentList)
+	if !ok {
+		return list, nil, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
+	}
+	var extra struct {
+		Agents []struct {
+			PaneID            string                        `json:"pane_id"`
+			BackgroundWork    *herdrapi.AgentBackgroundWork `json:"background_work"`
+			Hibernated        bool                          `json:"hibernated"`
+			HibernatedSinceMs *uint64                       `json:"hibernated_since_unix_ms"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &extra); err != nil {
+		return list, nil, nil, err
+	}
+	for _, a := range extra.Agents {
+		if a.PaneID == "" {
+			continue
+		}
+		if a.BackgroundWork.Total() > 0 {
+			if bgWork == nil {
+				bgWork = make(map[string]herdrapi.AgentBackgroundWork)
+			}
+			bgWork[a.PaneID] = *a.BackgroundWork
+		}
+		if a.Hibernated {
+			if hibernation == nil {
+				hibernation = make(map[string]herdrapi.PaneHibernation)
+			}
+			hibernation[a.PaneID] = herdrapi.PaneHibernation{
+				Hibernated:        true,
+				HibernatedSinceMs: a.HibernatedSinceMs,
+			}
+		}
+	}
+	return list, bgWork, hibernation, nil
+}
+
+// GuestAgentListWithExtras is GuestAgentListWithFolder plus per-pane hibernation state.
+func (c *Client) GuestAgentListWithExtras(ctx context.Context) (
+	list herdrapi.ResponseResultAgentList,
+	running []bool,
+	folder *herdrapi.GuestFolderInfo,
+	hibernation map[string]herdrapi.PaneHibernation,
+	err error,
+) {
+	v, raw, err := c.doRaw(ctx, "agent.list", herdrapi.AgentListParams{})
+	if err != nil {
+		return list, nil, nil, nil, err
+	}
+	list, ok := v.(herdrapi.ResponseResultAgentList)
+	if !ok {
+		return list, nil, nil, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
+	}
+	var guest struct {
+		Agents []struct {
+			PaneID            string  `json:"pane_id"`
+			GuestRunning      *bool   `json:"guest_running"`
+			Hibernated        bool    `json:"hibernated"`
+			HibernatedSinceMs *uint64 `json:"hibernated_since_unix_ms"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &guest); err != nil {
+		return list, nil, nil, nil, err
+	}
+	running = make([]bool, len(list.Agents))
+	for i := range running {
+		running[i] = i >= len(guest.Agents) || guest.Agents[i].GuestRunning == nil || *guest.Agents[i].GuestRunning
+		if i < len(guest.Agents) && guest.Agents[i].Hibernated && guest.Agents[i].PaneID != "" {
+			if hibernation == nil {
+				hibernation = make(map[string]herdrapi.PaneHibernation)
+			}
+			hibernation[guest.Agents[i].PaneID] = herdrapi.PaneHibernation{
+				Hibernated:        true,
+				HibernatedSinceMs: guest.Agents[i].HibernatedSinceMs,
+			}
+		}
+	}
+	return list, running, herdrapi.DecodeAgentListFolder(raw), hibernation, nil
+}
+
+// PaneWake wakes a hibernated pane via pane.wake.
+func (c *Client) PaneWake(ctx context.Context, paneID string) error {
+	return c.t.Call(ctx, "pane.wake", herdrapi.PaneTarget{PaneID: paneID}, nil)
 }
 
 // GuestAgentListWithFolder is agent.list through herdr's guest gate, whose

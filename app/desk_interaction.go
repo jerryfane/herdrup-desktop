@@ -31,7 +31,13 @@ type AgentView struct {
 	Group             string  `json:"group"`
 	Status            string  `json:"status"`
 	StatusSinceUnixMs *uint64 `json:"statusSinceUnixMs,omitempty"`
-	Guest             bool    `json:"guest"`
+	// Hibernated is true when the pane is sleeping (capabilities.pane_hibernation).
+	Hibernated bool `json:"hibernated,omitempty"`
+	// HibernatedSinceMs is when the pane was hibernated, in unix milliseconds.
+	HibernatedSinceMs *uint64 `json:"hibernatedSinceUnixMs,omitempty"`
+	// WakeError is the last pane.wake_failed error while sleeping.
+	WakeError string `json:"wakeError,omitempty"`
+	Guest     bool   `json:"guest"`
 	GuestGram         bool    `json:"guestGram"`
 	// GuestOwner names who shared a guest's agent: the question banner and
 	// the answer card wait for them when the host keeps answers for the owner
@@ -228,11 +234,16 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	// pane is served by that peer, which the host's ping does not describe.
 	share := linkShareRoute(l, agent, name)
 	access := l.access.Load()
+	hib := l.hibernation[agent.PaneID]
+	wakeErr := l.wakeFailed[agent.PaneID]
 	v := &interaction{
 		AgentView: AgentView{
 			Token: token, PaneID: agent.PaneID, Name: name, Harness: harness,
 			Heading: strings.Join(parts, " · "), Group: group.Key(), Status: group.Label(),
 			StatusSinceUnixMs: agent.StatusSinceUnixMs,
+			Hibernated:        hib.Hibernated,
+			HibernatedSinceMs: hib.HibernatedSinceMs,
+			WakeError:         wakeErr,
 			Guest:             l.guest != nil, GuestGram: l.guest != nil && l.guest.Features().Gram,
 			GuestOwner: guestOwner(l), GuestSelf: guestSelf(l),
 			AskForm: l.guest != nil || herdrapi.CapabilityAskForm.Supported(l.caps),
@@ -1239,6 +1250,21 @@ func (d *Desk) ReadAgentText(ctx context.Context, token string, recent bool) (st
 		return "", err
 	}
 	return result.Read.Text, nil
+}
+
+// WakeAgent wakes a hibernated agent via pane.wake without attaching its PTY.
+func (d *Desk) WakeAgent(ctx context.Context, token string) error {
+	v, err := d.agentView(token)
+	if err != nil {
+		return err
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := viewRequest(ctx, v.ctx)
+	defer cancel()
+	return v.client.PaneWake(ctx, target)
 }
 
 // ChatMenuChoice identifies a snapshot of a message, not a mutable transcript row.

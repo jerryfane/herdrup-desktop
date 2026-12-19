@@ -81,6 +81,14 @@ type Change struct {
 	BackgroundWorkChanged bool
 	// BackgroundWork holds the running background work counts (zero when null or all zeros).
 	BackgroundWork herdrapi.AgentBackgroundWork
+	// HibernatedChanged is true for pane.hibernated and pane.woke.
+	HibernatedChanged bool
+	Hibernated        bool
+	HibernatedSinceMs *uint64
+	// WakeFailed is true for pane.wake_failed.
+	WakeFailed   bool
+	WakeError    string
+	WakeAttempts int
 }
 
 // Effect is what one stream line does to the listed agents.
@@ -141,6 +149,53 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 			PaneID:                p.PaneID,
 			BackgroundWork:        bw,
 		}, false
+	case "pane_hibernated":
+		var p struct {
+			PaneID            string  `json:"pane_id"`
+			Agent             *string `json:"agent"`
+			HibernatedSinceMs *uint64 `json:"hibernated_since_unix_ms"`
+		}
+		if json.Unmarshal(e.Data, &p) != nil || p.PaneID == "" {
+			return nil, false
+		}
+		return &Change{
+			HibernatedChanged: true,
+			PaneID:            p.PaneID,
+			Agent:             p.Agent,
+			Hibernated:        true,
+			HibernatedSinceMs: p.HibernatedSinceMs,
+		}, false
+	case "pane_woke":
+		var p struct {
+			PaneID string  `json:"pane_id"`
+			Agent  *string `json:"agent"`
+		}
+		if json.Unmarshal(e.Data, &p) != nil || p.PaneID == "" {
+			return nil, false
+		}
+		return &Change{
+			HibernatedChanged: true,
+			PaneID:            p.PaneID,
+			Agent:             p.Agent,
+			Hibernated:        false,
+		}, false
+	case "pane_wake_failed":
+		var p struct {
+			PaneID   string  `json:"pane_id"`
+			Agent    *string `json:"agent"`
+			Error    string  `json:"error"`
+			Attempts int     `json:"attempts"`
+		}
+		if json.Unmarshal(e.Data, &p) != nil || p.PaneID == "" {
+			return nil, false
+		}
+		return &Change{
+			WakeFailed:   true,
+			PaneID:       p.PaneID,
+			Agent:        p.Agent,
+			WakeError:    p.Error,
+			WakeAttempts: p.Attempts,
+		}, false
 	case "pane_created", "pane_closed", "pane_exited", "pane_agent_detected":
 		return nil, true
 	}
@@ -151,7 +206,7 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 // which the event does not carry, and is used only when the status really
 // changes, so an event the row already reflects leaves its age alone.
 func (c Change) Apply(a herdrapi.AgentInfo, at time.Time) herdrapi.AgentInfo {
-	if c.BackgroundWorkChanged {
+	if c.BackgroundWorkChanged || c.HibernatedChanged || c.WakeFailed {
 		return a
 	}
 	setStatus := func() {
@@ -283,7 +338,7 @@ func (l *ledger) replay(agents []herdrapi.AgentInfo, mark uint64) (_ []herdrapi.
 		if e.index <= mark {
 			continue
 		}
-		if e.c.BackgroundWorkChanged {
+		if e.c.BackgroundWorkChanged || e.c.HibernatedChanged || e.c.WakeFailed {
 			continue
 		}
 		if next := e.c.ApplyTo(agents, e.at); next != nil {
@@ -323,6 +378,78 @@ func setBackgroundWork(bg map[string]herdrapi.AgentBackgroundWork, paneID string
 	}
 	bg[paneID] = bw
 	return bg
+}
+
+// replayHibernation applies any pane.hibernated, pane.woke and pane.wake_failed
+// events recorded after mark onto hib and wakeFailed for panes present in agents.
+func (l *ledger) replayHibernation(
+	hib map[string]herdrapi.PaneHibernation,
+	wakeFailed map[string]string,
+	agents []herdrapi.AgentInfo,
+	mark uint64,
+) (map[string]herdrapi.PaneHibernation, map[string]string) {
+	// Drop stale wake errors for panes that are no longer hibernated or no longer listed.
+	for paneID := range wakeFailed {
+		if !slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID }) || !hib[paneID].Hibernated {
+			delete(wakeFailed, paneID)
+		}
+	}
+	if len(wakeFailed) == 0 {
+		wakeFailed = nil
+	}
+	for _, e := range l.entries {
+		if e.index <= mark || (!e.c.HibernatedChanged && !e.c.WakeFailed) {
+			continue
+		}
+		if !slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == e.c.PaneID }) {
+			continue
+		}
+		if e.c.HibernatedChanged {
+			hib = setHibernation(hib, e.c.PaneID, e.c.Hibernated, e.c.HibernatedSinceMs)
+			wakeFailed = clearWakeFailed(wakeFailed, e.c.PaneID)
+		} else if e.c.WakeFailed {
+			wakeFailed = setWakeFailed(wakeFailed, e.c.PaneID, e.c.WakeError)
+		}
+	}
+	return hib, wakeFailed
+}
+
+func setHibernation(hib map[string]herdrapi.PaneHibernation, paneID string, hibernated bool, since *uint64) map[string]herdrapi.PaneHibernation {
+	if !hibernated {
+		if hib != nil {
+			delete(hib, paneID)
+			if len(hib) == 0 {
+				return nil
+			}
+		}
+		return hib
+	}
+	if hib == nil {
+		hib = make(map[string]herdrapi.PaneHibernation)
+	}
+	hib[paneID] = herdrapi.PaneHibernation{Hibernated: true, HibernatedSinceMs: since}
+	return hib
+}
+
+func setWakeFailed(wf map[string]string, paneID, msg string) map[string]string {
+	if wf == nil {
+		wf = make(map[string]string)
+	}
+	if msg == "" {
+		msg = "wake failed"
+	}
+	wf[paneID] = msg
+	return wf
+}
+
+func clearWakeFailed(wf map[string]string, paneID string) map[string]string {
+	if wf != nil {
+		delete(wf, paneID)
+		if len(wf) == 0 {
+			return nil
+		}
+	}
+	return wf
 }
 
 // settle forgets the changes recorded at or before mark.
