@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { FakeDocument } from "./fakeDom";
 import {
@@ -38,13 +40,33 @@ class FakeAudio implements ListenAudioElement {
   duration = 0;
   playing = false;
   disposed = false;
+  events: string[] = [];
+  nextPlayError: unknown = null;
   onTimeUpdate: (() => void) | null = null;
   onEnded: (() => void) | null = null;
   onError: (() => void) | null = null;
 
-  play() { this.playing = true; }
-  pause() { this.playing = false; }
-  dispose() { this.playing = false; this.disposed = true; }
+  load(_bytes: Uint8Array, mimeType: string) {
+    this.events.push(`load:${mimeType}`);
+  }
+  play(): Promise<void> | void {
+    this.events.push("play");
+    if (this.nextPlayError) {
+      const err = this.nextPlayError;
+      this.nextPlayError = null;
+      return Promise.reject(err);
+    }
+    this.playing = true;
+  }
+  pause() {
+    this.events.push("pause");
+    this.playing = false;
+  }
+  dispose() {
+    this.events.push("dispose");
+    this.playing = false;
+    this.disposed = true;
+  }
 }
 
 function makeFakeSpeech() {
@@ -257,6 +279,102 @@ describe("ReplyListener state machine", () => {
     expect(listener.snapshot().phase).toBe("idle");
     expect(listener.snapshot().enabled).toBe(false);
   });
+
+  test("primes one audio element synchronously within the listen gesture and reuses it after prepare", async () => {
+    let resolvePrepare!: (v: ListenAudio) => void;
+    const backend: ListenBackend = {
+      prepareListen: () => new Promise<ListenAudio>(res => { resolvePrepare = res; }),
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const audios: FakeAudio[] = [];
+    const listener = new ReplyListener(backend, () => {
+      const a = new FakeAudio();
+      audios.push(a);
+      return a;
+    }, null);
+
+    listener.listen("msg-prime", "Read this aloud.");
+    // Synchronously inside the click gesture, before prepareListen resolves:
+    expect(audios.length).toBe(1);
+    expect(audios[0]!.events).toEqual(["load:audio/wav", "play", "pause"]);
+
+    resolvePrepare({
+      audioBase64: SAMPLE_AUDIO_B64,
+      mimeType: "audio/mpeg",
+      durationSeconds: 18,
+      deviceVoice: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Reuses the same unlocked element without creating a second one.
+    expect(audios.length).toBe(1);
+    expect(audios[0]!.events).toEqual(["load:audio/wav", "play", "pause", "load:audio/mpeg", "play"]);
+    expect(listener.snapshot().phase).toBe("playing");
+  });
+
+  test("surfaces play() rejection reason and never retries automatically", async () => {
+    let prepareCalls = 0;
+    const backend: ListenBackend = {
+      prepareListen: async () => {
+        prepareCalls++;
+        return { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 10, deviceVoice: false };
+      },
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const origWarn = console.warn;
+    const warned: unknown[][] = [];
+    console.warn = (...args: unknown[]) => { warned.push(args); };
+    try {
+      let nextErr: Error | null = null;
+      const listener = new ReplyListener(backend, () => {
+        const a = new FakeAudio();
+        const origLoad = a.load.bind(a);
+        a.load = (bytes, mime) => {
+          origLoad(bytes, mime);
+          if (mime === "audio/mpeg" && nextErr) {
+            a.nextPlayError = nextErr;
+            nextErr = null;
+          }
+        };
+        return a;
+      }, null);
+
+      const notAllowed = new Error("user gesture required");
+      notAllowed.name = "NotAllowedError";
+      nextErr = notAllowed;
+      listener.listen("msg-blocked", "First try.");
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(prepareCalls).toBe(1);
+      expect(listener.snapshot().phase).toBe("failed");
+      expect(listener.snapshot().error).toBe("Couldn't start audio playback (blocked by the system).");
+      expect(warned.some(args => String(args[0]).includes("NotAllowedError"))).toBe(true);
+
+      const notSupported = new Error("no supported source");
+      notSupported.name = "NotSupportedError";
+      nextErr = notSupported;
+      listener.listen("msg-unsupported", "Second try.");
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(prepareCalls).toBe(2);
+      expect(listener.snapshot().phase).toBe("failed");
+      expect(listener.snapshot().error).toBe("Couldn't start audio playback (format not supported).");
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
+  test("index.html CSP allows blob: media for in-memory reply audio", () => {
+    const html = readFileSync(resolve(import.meta.dir, "../index.html"), "utf8");
+    expect(html).toMatch(/media-src[^;"]*blob:/);
+  });
 });
 
 describe("ChatListenPlayer composer swap (layout D)", () => {
@@ -310,8 +428,22 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       const time = player.root.querySelector<HTMLElement>('[data-testid="listen-time"]');
       expect(time?.textContent).toBe("0:00 / 0:42");
 
+      // Player buttons use the buttons.css variants so .agent-detail button doesn't restyle them as secondary pills.
+      const playPause = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-play-pause"]');
+      const speed = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-speed"]');
+      const retry = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-retry"]');
+      const deviceVoice = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-device-voice"]');
+      expect(playPause?.classList.contains("icon-button")).toBe(true);
+      expect(speed?.classList.contains("button-plain")).toBe(true);
+      expect(speed?.classList.contains("button-compact")).toBe(true);
+      expect(retry?.classList.contains("button-text")).toBe(true);
+      expect(retry?.classList.contains("button-compact")).toBe(true);
+      expect(deviceVoice?.classList.contains("button-plain")).toBe(true);
+      expect(deviceVoice?.classList.contains("button-compact")).toBe(true);
+
       // Stop via × button restores composer and preserves draft
       const stopBtns = player.root.querySelectorAll<HTMLButtonElement>('[data-testid="listen-stop"]');
+      for (const stopBtn of stopBtns) expect(stopBtn.classList.contains("icon-button")).toBe(true);
       const visibleStop = [...stopBtns].find(b => !b.parentElement?.hidden);
       visibleStop?.click();
 

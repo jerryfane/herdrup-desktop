@@ -120,6 +120,7 @@ export interface ListenAudioElement {
   playbackRate: number;
   readonly currentTime: number;
   readonly duration: number;
+  load(bytes: Uint8Array, mimeType: string): void;
   play(): Promise<void> | void;
   pause(): void;
   dispose(): void;
@@ -128,7 +129,7 @@ export interface ListenAudioElement {
   onError: (() => void) | null;
 }
 
-export type ListenAudioFactory = (bytes: Uint8Array, mimeType: string) => ListenAudioElement;
+export type ListenAudioFactory = () => ListenAudioElement;
 
 export interface ListenSpeechBackend {
   speak(text: string, rate: number, callbacks: {
@@ -156,19 +157,65 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
-function defaultAudioFactory(bytes: Uint8Array, mimeType: string): ListenAudioElement {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: mimeType || "audio/mpeg" });
-  const url = URL.createObjectURL(blob);
-  const audio = new Audio(url);
+/**
+ * Minimal 46-byte PCM WAV (8 kHz mono 16-bit, 1 silent sample) used to unlock
+ * HTMLAudioElement playback synchronously inside the user's click gesture so
+ * macOS WKWebView, Windows WebView2 and Linux WebKitGTK allow the later play()
+ * after async synthesis finishes.
+ */
+const SILENT_WAV_BYTES = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, 0x26, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+  0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+  0x40, 0x1f, 0x00, 0x00, 0x80, 0x3e, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00,
+  0x64, 0x61, 0x74, 0x61, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+]);
+
+function audioPlayErrorName(err: unknown): string {
+  if (err && typeof err === "object" && "name" in err && typeof (err as { name: unknown }).name === "string") {
+    return (err as { name: string }).name.trim();
+  }
+  return "";
+}
+
+function formatAudioPlayError(action: "start" | "resume", err: unknown): string {
+  const name = audioPlayErrorName(err);
+  if (name) console.warn(`[listen] audio.play() rejected during ${action}: ${name}`);
+  else if (err) console.warn(`[listen] audio.play() rejected during ${action}:`, err);
+  const reason =
+    name === "NotAllowedError" ? "blocked by the system" :
+    name === "NotSupportedError" ? "format not supported" :
+    name === "AbortError" ? "playback interrupted" :
+    name === "NotReadableError" ? "audio unreadable" :
+    name && name !== "Error" ? name :
+    "";
+  const base = action === "resume" ? "Couldn't resume audio playback" : "Couldn't start audio playback";
+  return reason ? `${base} (${reason}).` : `${base}.`;
+}
+
+function defaultAudioFactory(): ListenAudioElement {
+  const audio = new Audio();
   audio.preload = "auto";
+  let currentUrl: string | null = null;
+
+  const revokeUrl = () => {
+    if (!currentUrl) return;
+    URL.revokeObjectURL(currentUrl);
+    currentUrl = null;
+  };
 
   const handle: ListenAudioElement = {
     get playbackRate() { return audio.playbackRate; },
     set playbackRate(v: number) { audio.playbackRate = v; },
     get currentTime() { return audio.currentTime; },
     get duration() { return audio.duration; },
+    load(bytes: Uint8Array, mimeType: string) {
+      revokeUrl();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: mimeType || "audio/mpeg" });
+      currentUrl = URL.createObjectURL(blob);
+      audio.src = currentUrl;
+    },
     play: () => audio.play(),
     pause: () => audio.pause(),
     dispose: () => {
@@ -179,7 +226,7 @@ function defaultAudioFactory(bytes: Uint8Array, mimeType: string): ListenAudioEl
       try { audio.pause(); } catch {}
       audio.removeAttribute("src");
       try { audio.load(); } catch {}
-      URL.revokeObjectURL(url);
+      revokeUrl();
     },
     onTimeUpdate: null,
     onEnded: null,
@@ -249,6 +296,7 @@ export class ReplyListener {
   private activeToken: string | null = null;
   private generation = 0;
   private audio: ListenAudioElement | null = null;
+  private priming = false;
   private speechLength = 0;
   private listeners = new Set<(snap: ReplyListenerSnapshot) => void>();
 
@@ -327,6 +375,10 @@ export class ReplyListener {
       return;
     }
 
+    // Prime one HTMLAudioElement synchronously inside the click gesture so macOS
+    // WKWebView / WebView2 / WebKitGTK allow play() after async synthesis returns.
+    this.primeAudio();
+
     const token = `listen-${attempt}-${Date.now()}`;
     this.activeToken = token;
     this.phase = "preparing";
@@ -344,6 +396,7 @@ export class ReplyListener {
         try {
           bytes = decodeBase64(res.audioBase64);
         } catch {
+          this.stopPlaybackOnly();
           this.fail("Couldn't decode audio. Try again or use device voice.", attempt);
           return;
         }
@@ -358,6 +411,7 @@ export class ReplyListener {
       err => {
         if (this.generation !== attempt) return;
         this.activeToken = null;
+        this.stopPlaybackOnly();
         const msg = errorText(err) || "Couldn't prepare audio. Try again or use device voice.";
         if (msg === "Audio cancelled.") return;
         this.fail(msg, attempt);
@@ -380,12 +434,15 @@ export class ReplyListener {
   resume() {
     if (this.phase !== "paused") return;
     if (this.audio) {
-      this.audio.playbackRate = this.speed;
+      const audio = this.audio;
+      audio.playbackRate = this.speed;
       const attempt = this.generation;
-      const result = this.audio.play();
+      const result = audio.play();
       if (result && typeof (result as Promise<void>).catch === "function") {
-        void (result as Promise<void>).catch(() => {
-          this.fail("Couldn't resume audio playback.", attempt);
+        void (result as Promise<void>).catch(err => {
+          if (this.generation !== attempt || this.audio !== audio) return;
+          this.stopPlaybackOnly();
+          this.fail(formatAudioPlayError("resume", err), attempt);
         });
       }
       this.phase = "playing";
@@ -447,16 +504,58 @@ export class ReplyListener {
     this.startDeviceVoice(req.text, attempt);
   }
 
-  private playBytes(bytes: Uint8Array, mimeType: string, scannedDuration: number, attempt: number) {
-    this.stopPlaybackOnly();
+  private primeAudio() {
     let audio: ListenAudioElement;
     try {
-      audio = this.audioFactory(bytes, mimeType);
+      audio = this.audioFactory();
     } catch {
-      this.fail("Couldn't start audio playback.", attempt);
       return;
     }
     this.audio = audio;
+    this.priming = true;
+    audio.onTimeUpdate = null;
+    audio.onEnded = null;
+    audio.onError = null;
+    try {
+      audio.load(SILENT_WAV_BYTES, "audio/wav");
+      const started = audio.play();
+      if (started && typeof (started as Promise<void>).then === "function") {
+        void (started as Promise<void>).then(
+          () => {
+            if (this.priming && this.audio === audio) audio.pause();
+          },
+          () => {},
+        );
+      } else if (this.priming && this.audio === audio) {
+        audio.pause();
+      }
+    } catch {}
+  }
+
+  private playBytes(bytes: Uint8Array, mimeType: string, scannedDuration: number, attempt: number) {
+    if (this.usingDeviceVoice && this.speech) {
+      this.speech.cancel();
+    }
+    this.speechLength = 0;
+
+    // Reuse the gesture-primed element when present so play() stays unlocked
+    // after async synthesis; otherwise create one now (e.g. cache hit in click).
+    let audio = this.audio;
+    this.priming = false;
+    try {
+      if (!audio) {
+        audio = this.audioFactory();
+        this.audio = audio;
+      }
+      audio.onTimeUpdate = null;
+      audio.onEnded = null;
+      audio.onError = null;
+      audio.load(bytes, mimeType);
+    } catch (err) {
+      this.stopPlaybackOnly();
+      this.fail(formatAudioPlayError("start", err), attempt);
+      return;
+    }
     this.usingDeviceVoice = false;
     this.scannedDuration = scannedDuration > 0 ? scannedDuration : 0;
     this.durationSeconds = this.scannedDuration;
@@ -484,10 +583,10 @@ export class ReplyListener {
 
     const started = audio.play();
     if (started && typeof (started as Promise<void>).catch === "function") {
-      void (started as Promise<void>).catch(() => {
+      void (started as Promise<void>).catch(err => {
         if (this.generation !== attempt || this.audio !== audio) return;
         this.stopPlaybackOnly();
-        this.fail("Couldn't start audio playback.", attempt);
+        this.fail(formatAudioPlayError("start", err), attempt);
       });
     }
   }
@@ -560,6 +659,7 @@ export class ReplyListener {
   }
 
   private stopPlaybackOnly() {
+    this.priming = false;
     if (this.audio) {
       this.audio.dispose();
       this.audio = null;

@@ -98,17 +98,17 @@ export class ChatListenPlayer {
 
   // Playing / Paused row
   private readonly playbackRow = el("div", "chat-listen-row");
-  private readonly playPauseBtn = el("button", "chat-listen-play-pause");
+  private readonly playPauseBtn = el("button", "icon-button icon-button-round chat-listen-play-pause");
   private readonly playbackStatus = el("span", "chat-listen-status");
   private readonly timeLabel = el("span", "chat-listen-time");
   private readonly barsCanvas = el("canvas", "chat-listen-bars");
-  private readonly speedBtn = el("button", "chat-listen-speed");
+  private readonly speedBtn = el("button", "button-plain button-compact chat-listen-speed");
 
   // Failed block
   private readonly failedWrap = el("div", "chat-listen-failed");
   private readonly failedStatus = el("span", "chat-listen-error-text");
-  private readonly retryBtn = el("button", "chat-listen-action-primary", "Retry");
-  private readonly deviceVoiceBtn = el("button", "chat-listen-action-secondary", "Use device voice");
+  private readonly retryBtn = el("button", "button-text button-compact chat-listen-action-primary", "Retry");
+  private readonly deviceVoiceBtn = el("button", "button-plain button-compact chat-listen-action-secondary", "Use device voice");
 
   private readonly unsubscribe: () => void;
   private lastActive = false;
@@ -174,7 +174,7 @@ export class ChatListenPlayer {
   }
 
   private makeStopButton(): HTMLButtonElement {
-    const btn = el("button", "chat-listen-stop");
+    const btn = el("button", "icon-button chat-listen-stop");
     btn.type = "button";
     btn.dataset.testid = "listen-stop";
     btn.setAttribute("aria-label", "Stop listening");
