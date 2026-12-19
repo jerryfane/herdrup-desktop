@@ -2519,7 +2519,7 @@ class Detail {
  private syncToolTerminalCapabilities() {
   this.toolTerminals?.setCapabilities(this.toolTerminalCapabilities());
  }
- private placeTerminal() {
+ private placeTerminal(opts: { focus?: boolean } = {}) {
   const visible = this.terminalVisible;
   this.terminalSurface.inert = !visible;
   this.terminalSurface.setAttribute("aria-hidden", String(!visible));
@@ -2529,8 +2529,9 @@ class Detail {
    const targetSlot = this.toolTerminals.agentSlot;
    if (visible && this.terminalSurface.parentElement !== targetSlot) {
     targetSlot.append(this.terminalSurface);
-    if (!this.terminalOpened) void this.ensureTerminal(this.generation);
-    else if (!this.suppressToolFocus) this.focusTerminal();
+    const focus = opts.focus !== false && !this.suppressToolFocus;
+    if (!this.terminalOpened) void this.ensureTerminal(this.generation, { focus });
+    else if (focus) this.focusTerminal();
    }
   } else if (this.terminalSurface.parentElement !== this.body) {
    this.body.insertBefore(this.terminalSurface, this.chatSurface);
@@ -2556,16 +2557,17 @@ class Detail {
    canCreate: caps.canCreate,
    reconnectAgent: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
    expandAgent: () => void this.chooseMode("terminal"),
-   onActiveChange: () => { this.placeTerminal(); this.renderStatus(); this.relayout(); },
+   onActiveChange: (opts) => { this.placeTerminal(opts); this.renderStatus(); this.relayout(); },
    onOpenExternalURL: uri => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); },
   });
   const tools = this.tools = new ChatTools({
-   changed: () => {
+   changed: (opts) => {
+    const focus = opts?.focus !== false && !this.suppressToolFocus;
     const open = !tools.element.hidden;
     if (open && this.sidebar) void this.setSidebar(false);
     this.toolsToggle?.setAttribute("aria-expanded", String(open));
-    toolTerminals.setVisible(tools.docked);
-    this.placeTerminal();
+    toolTerminals.setVisible(tools.docked, { focus });
+    this.placeTerminal({ focus });
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
@@ -2870,11 +2872,11 @@ class Detail {
  }
  /** Opens the terminal the first time it is shown (herdrup slow-network fix 6): under Chat its
   *  stream, backfill and input stream would compete with the chat's first page on the link. */
- async ensureTerminal(generation: number) {
+ async ensureTerminal(generation: number, opts: { focus?: boolean } = {}) {
   if (this.terminalOpened) return;
   this.terminalOpened = true;
-  if (this.guestPaused) await this.replaceTerminal();
-  else await this.openTerminal(generation);
+  if (this.guestPaused) await this.replaceTerminal(opts);
+  else await this.openTerminal(generation, opts);
  }
  // One opening stream at a time: a manual Refresh while a stream is already opening joins it
  // instead of canceling the healthy replacement stream. A terminal not yet shown opens fresh when shown.
@@ -2997,7 +2999,7 @@ class Detail {
   this.webgl = null;
   this.terminal?.dispose(); this.terminal = null;
  }
- async replaceTerminal() {
+ async replaceTerminal(opts: { focus?: boolean } = {}) {
   if (this.disposed) return;
   const seq = ++this.terminalReplaceSeq;
   const oldStreamID = this.terminalID;
@@ -3027,12 +3029,13 @@ class Detail {
    this.terminalSurface.replaceChildren(card);
    return;
   }
-  await this.openTerminal(this.generation);
+  await this.openTerminal(this.generation, opts);
  }
- async openTerminal(generation: number) {
+ async openTerminal(generation: number, opts: { focus?: boolean } = {}) {
+  const focus = opts.focus !== false;
   const streamID = crypto.randomUUID();
   this.terminalID = streamID;
-  this.needsInitialTerminalFocus = true;
+  this.needsInitialTerminalFocus = focus;
   const canvas = el("div", "terminal-canvas");
   this.historyButton.className = "terminal-history-load"; this.historyButton.hidden = true;
   setPillVisible(this.terminalJump, false);
@@ -3137,7 +3140,7 @@ class Detail {
   this.fitTerminal = fit;
   this.resize = new ResizeObserver(() => { clearTimeout(this.resizeTimer); this.resizeTimer = window.setTimeout(fit, 120); });
   this.resize.observe(canvas);
-  await this.beginTerminalStream(generation, { streamID, stopPrevious: false, focusOnReady: true, reconnecting: false });
+  await this.beginTerminalStream(generation, { streamID, stopPrevious: false, focusOnReady: focus, reconnecting: false });
  }
  frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
   if (!this.terminal) return;

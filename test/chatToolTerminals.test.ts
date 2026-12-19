@@ -389,4 +389,83 @@ describe("ChatToolTerminals", () => {
 
   ctrl.dispose();
  });
+
+ test("request-driven terminal open ({ focus: false }) never steals focus on mount, stream ready, or setVisible", async () => {
+  handlers = {
+   "Desk.SavedTerminals": () => [
+    { id: "s1", paneID: "pane-s1", label: "Shell 1", createdUnixMs: 1 },
+    { id: "s2", paneID: "pane-s2", label: "Shell 2", createdUnixMs: 2 },
+   ],
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Shell",
+    heading: "Shell",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.TerminalSize": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+
+  // Visible panel, request-driven open of a not-yet-mounted shell.
+  ctrl.setVisible(true);
+  await settle();
+  await ctrl.selectTerminal("pane-s1", { focus: false });
+  await settle();
+  expect(mountedTerms.length).toBe(1);
+  expect(mountedTerms.map(t => t.focused)).toEqual([0]);
+
+  // Repeated setVisible(true) while selected via request must not steal focus.
+  ctrl.setVisible(true);
+  await settle();
+  expect(mountedTerms.map(t => t.focused)).toEqual([0]);
+
+  // Hidden panel, request-driven open of another not-yet-mounted shell, then setVisible(true).
+  ctrl.setVisible(false);
+  await ctrl.selectTerminal("pane-s2", { focus: false });
+  await settle();
+  ctrl.setVisible(true);
+  await settle();
+  expect(mountedTerms.length).toBe(2);
+  expect(mountedTerms.map(t => t.focused)).toEqual([0, 0]);
+
+  // Request-driven re-selection of an already-mounted ready shell still does not focus.
+  await ctrl.selectTerminal("pane-s1", { focus: false });
+  await settle();
+  expect(mountedTerms.map(t => t.focused)).toEqual([0, 0]);
+
+  // Explicit user tab selection DOES focus.
+  ctrl.selectTab("pane-s1");
+  await settle();
+  expect(mountedTerms.map(t => t.focused)).toEqual([1, 0]);
+
+  // Closing and reopening the panel as a user action focuses the user-selected shell.
+  ctrl.setVisible(false);
+  ctrl.setVisible(true);
+  await settle();
+  expect(mountedTerms.map(t => t.focused)).toEqual([2, 0]);
+
+  ctrl.dispose();
+ });
 });

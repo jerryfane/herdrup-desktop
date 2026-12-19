@@ -306,3 +306,29 @@ func TestGramAgentFileSamplePreviewOpenAndSave(t *testing.T) {
 		t.Fatalf("saved bytes mismatch: %q, err=%v", saved, err)
 	}
 }
+
+func TestClassifyGramAttachmentNeverClassifiesMediaAsImage(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawMime   string
+		wantKind  string
+		wantSup   bool
+	}{
+		{name: "clip.mp3", rawMime: "", wantKind: "none", wantSup: false},
+		{name: "clip.mp3", rawMime: "application/octet-stream", wantKind: "none", wantSup: false},
+		{name: "clip.mp3", rawMime: "audio/mpeg", wantKind: "none", wantSup: false},
+		{name: "clip.mp4", rawMime: "", wantKind: "none", wantSup: false},
+		{name: "clip.mp4", rawMime: "application/octet-stream", wantKind: "none", wantSup: false},
+		{name: "clip.mp4", rawMime: "video/mp4", wantKind: "none", wantSup: false},
+		{name: "photo.png", rawMime: "", wantKind: "image", wantSup: true},
+		{name: "photo.png", rawMime: "application/octet-stream", wantKind: "image", wantSup: true},
+		{name: "notes.md", rawMime: "", wantKind: "text", wantSup: true},
+	}
+	for _, tc := range cases {
+		_, _, kind, supported := classifyGramAttachment(tc.name, tc.rawMime)
+		if kind != tc.wantKind || supported != tc.wantSup {
+			t.Errorf("classifyGramAttachment(%q, %q) = (kind=%q, supported=%v), want (kind=%q, supported=%v)",
+				tc.name, tc.rawMime, kind, supported, tc.wantKind, tc.wantSup)
+		}
+	}
+}

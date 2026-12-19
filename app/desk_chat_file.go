@@ -69,7 +69,7 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 	if int64(len(res.Data)) > realSpec.maxBytes {
 		return ChatFile{}, errors.New("File exceeds the preview size limit.")
 	}
-	if err := validateChatFileContent(res.Data, realSpec.mime, realSpec.isImage); err != nil {
+	if err := validateChatFileContent(res.Data, realSpec.mime, realSpec.kind); err != nil {
 		return ChatFile{}, err
 	}
 
@@ -104,13 +104,21 @@ func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Contex
 	return l.client, v.ctx, cwd, nil
 }
 
+type chatFileKind string
+
+const (
+	chatFileKindText  chatFileKind = "text"
+	chatFileKindImage chatFileKind = "image"
+	chatFileKindMedia chatFileKind = "media"
+)
+
 type chatFileSpec struct {
 	reqPath    string
 	cwd        string
 	isRelative bool
 	mime       string
 	maxBytes   int64
-	isImage    bool
+	kind       chatFileKind
 }
 
 func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
@@ -156,7 +164,7 @@ func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 		return chatFileSpec{}, errors.New("Agent working directory is unavailable for relative paths.")
 	}
 
-	mime, maxBytes, isImage, ok := classifyChatFileType(cleanReq)
+	mime, maxBytes, kind, ok := classifyChatFileType(cleanReq)
 	if !ok {
 		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
 	}
@@ -170,7 +178,7 @@ func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 		isRelative: isRelative,
 		mime:       mime,
 		maxBytes:   maxBytes,
-		isImage:    isImage,
+		kind:       kind,
 	}, nil
 }
 
@@ -191,7 +199,7 @@ func validateResolvedChatFile(realPath, realCwd string, wasRelative bool) (chatF
 			return chatFileSpec{}, errors.New("Symbolic link escapes the agent working directory.")
 		}
 	}
-	mime, maxBytes, isImage, ok := classifyChatFileType(cleanReal)
+	mime, maxBytes, kind, ok := classifyChatFileType(cleanReal)
 	if !ok {
 		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
 	}
@@ -203,7 +211,7 @@ func validateResolvedChatFile(realPath, realCwd string, wasRelative bool) (chatF
 		cwd:      cleanCwd,
 		mime:     mime,
 		maxBytes: maxBytes,
-		isImage:  isImage,
+		kind:     kind,
 	}, nil
 }
 
@@ -481,61 +489,64 @@ var allowedMediaExtensions = map[string]string{
 	".m4v":  "video/mp4",
 }
 
-func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, isBinary bool, ok bool) {
+func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, kind chatFileKind, ok bool) {
 	base := path.Base(cleanPath)
 	ext := strings.ToLower(path.Ext(base))
 	if ext == "" {
 		if allowedExtensionlessNames[base] {
-			return "text/plain", maxChatTextFileBytes, false, true
+			return "text/plain", maxChatTextFileBytes, chatFileKindText, true
 		}
-		return "", 0, false, false
+		return "", 0, "", false
 	}
 	if imgMime, found := allowedImageExtensions[ext]; found {
-		return imgMime, maxChatImageFileBytes, true, true
+		return imgMime, maxChatImageFileBytes, chatFileKindImage, true
 	}
 	if mediaMime, found := allowedMediaExtensions[ext]; found {
-		return mediaMime, maxChatMediaFileBytes, true, true
+		return mediaMime, maxChatMediaFileBytes, chatFileKindMedia, true
 	}
 	if txtMime, found := allowedTextExtensions[ext]; found {
-		return txtMime, maxChatTextFileBytes, false, true
+		return txtMime, maxChatTextFileBytes, chatFileKindText, true
 	}
-	return "", 0, false, false
+	return "", 0, "", false
 }
 
-func validateChatFileContent(data []byte, mime string, isBinary bool) error {
-	if !isBinary {
+func validateChatFileContent(data []byte, mime string, kind chatFileKind) error {
+	switch kind {
+	case chatFileKindText:
 		if bytes.IndexByte(data, 0) >= 0 {
 			return errors.New("Binary files cannot be previewed as text.")
 		}
 		return nil
-	}
-	if strings.HasPrefix(mime, "audio/") || strings.HasPrefix(mime, "video/") {
+	case chatFileKindMedia:
 		if len(data) == 0 {
 			return errors.New("Empty media file cannot be previewed.")
 		}
 		return nil
-	}
-	switch mime {
-	case "image/png":
-		if len(data) < 8 || !bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
-			return errors.New("File content does not match PNG image format.")
+	case chatFileKindImage:
+		switch mime {
+		case "image/png":
+			if len(data) < 8 || !bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+				return errors.New("File content does not match PNG image format.")
+			}
+		case "image/jpeg":
+			if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
+				return errors.New("File content does not match JPEG image format.")
+			}
+		case "image/gif":
+			if len(data) < 6 || (!bytes.Equal(data[:6], []byte("GIF87a")) && !bytes.Equal(data[:6], []byte("GIF89a"))) {
+				return errors.New("File content does not match GIF image format.")
+			}
+		case "image/webp":
+			if len(data) < 12 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+				return errors.New("File content does not match WebP image format.")
+			}
+		default:
+			return errors.New("Unsupported image format.")
 		}
-	case "image/jpeg":
-		if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
-			return errors.New("File content does not match JPEG image format.")
-		}
-	case "image/gif":
-		if len(data) < 6 || (!bytes.Equal(data[:6], []byte("GIF87a")) && !bytes.Equal(data[:6], []byte("GIF89a"))) {
-			return errors.New("File content does not match GIF image format.")
-		}
-	case "image/webp":
-		if len(data) < 12 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
-			return errors.New("File content does not match WebP image format.")
-		}
+		return nil
 	default:
-		return errors.New("Unsupported image format.")
+		return errors.New("Unsupported file type.")
 	}
-	return nil
 }
 
 func mapChatFileReadError(err error) error {

@@ -136,14 +136,17 @@ func classifyGramAttachment(name, rawMime string) (normMime string, maxBytes uin
 	case "image/jpg":
 		return "image/jpeg", gramPreviewMaxBytes, "image", true
 	}
-	if classifiedMime, limit, isImage, ok := classifyChatFileType(name); ok {
-		if isImage {
+	if classifiedMime, limit, fileKind, ok := classifyChatFileType(name); ok {
+		switch fileKind {
+		case chatFileKindImage:
 			// Only treat as image if MIME is not contradicting (e.g. allow empty/generic/image/*).
 			if mime == "" || mime == "application/octet-stream" || strings.HasPrefix(mime, "image/") {
 				return classifiedMime, gramPreviewMaxBytes, "image", true
 			}
-		} else {
+		case chatFileKindText:
 			return classifiedMime, uint64(limit), "text", true
+		case chatFileKindMedia:
+			// Gram attachment cards only preview images and text; never classify media as an <img>.
 		}
 	}
 	switch {
@@ -495,7 +498,7 @@ func (d *Desk) GramAgentFileSample(ctx context.Context, token, messageID string)
 				return GramAgentFileSample{}, err
 			}
 		}
-		if err := validateChatFileContent(data, normMime, true); err != nil {
+		if err := validateChatFileContent(data, normMime, chatFileKindImage); err != nil {
 			return GramAgentFileSample{Kind: "none"}, nil
 		}
 		if _, err := d.agentView(token); err != nil {
@@ -540,7 +543,7 @@ func gramSampleFromFile(filePath, name, mime string) (GramAgentFileSample, error
 		if err != nil {
 			return GramAgentFileSample{Kind: "none"}, err
 		}
-		if err := validateChatFileContent(data, normMime, true); err != nil {
+		if err := validateChatFileContent(data, normMime, chatFileKindImage); err != nil {
 			return GramAgentFileSample{Kind: "none"}, nil
 		}
 		return GramAgentFileSample{
@@ -630,7 +633,11 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	if uint64(len(data)) > maxBytes {
 		return ChatFile{}, errors.New("File exceeds the preview size limit.")
 	}
-	if err := validateChatFileContent(data, normMime, kind == "image"); err != nil {
+	fileKind := chatFileKindText
+	if kind == "image" {
+		fileKind = chatFileKindImage
+	}
+	if err := validateChatFileContent(data, normMime, fileKind); err != nil {
 		return ChatFile{}, err
 	}
 	if _, err := d.agentView(token); err != nil {
@@ -664,7 +671,11 @@ func gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
 	if err != nil {
 		return ChatFile{}, err
 	}
-	if err := validateChatFileContent(data, normMime, kind == "image"); err != nil {
+	fileKind := chatFileKindText
+	if kind == "image" {
+		fileKind = chatFileKindImage
+	}
+	if err := validateChatFileContent(data, normMime, fileKind); err != nil {
 		return ChatFile{}, err
 	}
 	cleanName := strings.TrimSpace(name)

@@ -32,7 +32,7 @@ export interface ChatToolTerminalsOptions {
  canCreate: boolean;
  reconnectAgent(): void;
  expandAgent(): void;
- onActiveChange(): void;
+ onActiveChange(opts?: { focus?: boolean }): void;
  onOpenExternalURL?(uri: string): void;
 }
 
@@ -59,6 +59,7 @@ interface ShellRuntime {
  writeChain: Promise<void>;
  statusText: string;
  statusIsError: boolean;
+ focusOnReady: boolean;
  disposed: boolean;
 }
 
@@ -102,6 +103,7 @@ export class ChatToolTerminals {
  private readonly transientShells = new Map<string, SavedTerminal>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
+ private selectionWantsFocus = true;
  private visible = false;
  private creating = false;
  private disposed = false;
@@ -182,21 +184,29 @@ export class ChatToolTerminals {
   return !!runtime && !!document.activeElement && runtime.slot.contains(document.activeElement);
  }
 
- setVisible(visible: boolean) {
+ setVisible(visible: boolean, opts: { focus?: boolean } = {}) {
   if (this.disposed) return;
   const changed = this.visible !== visible;
   this.visible = visible;
   this.syncSlotInteractivity();
-  if (visible) {
-   if (changed && this.caps.canList) void this.refreshSavedTerminals();
-   if (!this.isAgentSelected) {
-    const runtime = this.runtimes.get(this.selectedKey);
-    if (runtime) {
-     this.fitShell(runtime);
-     if (runtime.state === "ready") runtime.term?.focus();
-    } else {
-     void this.ensureShellMounted(this.selectedKey);
+  if (!visible) {
+   this.selectionWantsFocus = true;
+   return;
+  }
+  if (opts.focus === false) this.selectionWantsFocus = false;
+  const wantFocus = changed && opts.focus !== false && this.selectionWantsFocus;
+  if (changed && this.caps.canList) void this.refreshSavedTerminals();
+  if (!this.isAgentSelected) {
+   const runtime = this.runtimes.get(this.selectedKey);
+   if (runtime) {
+    this.fitShell(runtime);
+    if (runtime.state === "ready") {
+     if (wantFocus) runtime.term?.focus();
+    } else if (runtime.state === "opening") {
+     runtime.focusOnReady = wantFocus;
     }
+   } else {
+    void this.ensureShellMounted(this.selectedKey, { focus: wantFocus });
    }
   }
  }
@@ -355,8 +365,10 @@ export class ChatToolTerminals {
  selectTab(key: string, opts: { focus?: boolean } = {}) {
   if (this.disposed) return;
   if (key !== AGENT_KEY && !this.shells.some(s => s.paneID === key)) return;
+  const wantFocus = opts.focus !== false;
   const changed = this.selectedKey !== key;
   this.selectedKey = key;
+  this.selectionWantsFocus = wantFocus;
   this.globalNotice = null;
   this.renderTabs();
   this.syncSelectionUI();
@@ -364,12 +376,16 @@ export class ChatToolTerminals {
    const existing = this.runtimes.get(key);
    if (existing) {
     this.fitShell(existing);
-    if (opts.focus !== false && this.visible && existing.state === "ready") existing.term?.focus();
+    if (existing.state === "ready") {
+     if (wantFocus && this.visible) existing.term?.focus();
+    } else if (existing.state === "opening") {
+     existing.focusOnReady = wantFocus;
+    }
    } else {
-    void this.ensureShellMounted(key);
+    void this.ensureShellMounted(key, { focus: wantFocus });
    }
   }
-  if (changed) this.options.onActiveChange();
+  if (changed) this.options.onActiveChange({ focus: wantFocus });
  }
 
  reconnectActive() {
@@ -380,7 +396,7 @@ export class ChatToolTerminals {
   }
   const runtime = this.runtimes.get(this.selectedKey);
   if (!runtime) {
-   void this.ensureShellMounted(this.selectedKey);
+   void this.ensureShellMounted(this.selectedKey, { focus: true });
    return;
   }
   runtime.reconnectAttempts = 0;
@@ -408,13 +424,13 @@ export class ChatToolTerminals {
     runtime.reconnectAt = now;
     this.setShellStatus(runtime, "Reconnecting terminal…", false);
     if (delay === 0) {
-     void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+     void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true, focusOnReady: false });
     } else {
      runtime.state = "reconnectScheduled";
      clearTimeout(runtime.reconnectTimer);
      const timer = setTimeout(() => {
       if (this.disposed || runtime.disposed || runtime.state !== "reconnectScheduled" || runtime.reconnectTimer !== timer) return;
-      void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+      void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true, focusOnReady: false });
      }, delay);
      runtime.reconnectTimer = timer;
     }
@@ -472,14 +488,16 @@ export class ChatToolTerminals {
   return undefined;
  }
 
- private async ensureShellMounted(paneID: string): Promise<void> {
+ private async ensureShellMounted(paneID: string, opts: { focus?: boolean } = {}): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
+  const wantFocus = opts.focus !== false;
   let runtime = this.runtimes.get(paneID);
   if (runtime) {
+   runtime.focusOnReady = wantFocus;
    if (runtime.state === "opening" && runtime.openingPromise) return runtime.openingPromise;
    if (runtime.state === "ready") return;
    if (runtime.viewOpen) {
-    await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false });
+    await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false, focusOnReady: wantFocus });
     return;
    }
   } else {
@@ -510,6 +528,7 @@ export class ChatToolTerminals {
     writeChain: Promise.resolve(),
     statusText: "",
     statusIsError: false,
+    focusOnReady: wantFocus,
     disposed: false,
    };
    this.runtimes.set(paneID, runtime);
@@ -530,7 +549,7 @@ export class ChatToolTerminals {
    }
    runtime.viewOpen = true;
    this.mountShellXterm(runtime);
-   await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false });
+   await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false, focusOnReady: runtime.focusOnReady });
   } catch (error) {
    if (this.disposed || runtime.disposed) return;
    runtime.state = "disconnected";
@@ -615,20 +634,21 @@ export class ChatToolTerminals {
  private async reconnectShell(runtime: ShellRuntime): Promise<void> {
   if (this.disposed || runtime.disposed) return;
   if (!runtime.viewOpen) {
-   await this.ensureShellMounted(runtime.paneID);
+   await this.ensureShellMounted(runtime.paneID, { focus: true });
    return;
   }
   if (runtime.state === "opening" && runtime.openingPromise) return runtime.openingPromise;
-  await this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+  await this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true, focusOnReady: true });
  }
 
- private beginShellStream(runtime: ShellRuntime, opts: { stopPrevious: boolean; reconnecting: boolean }): Promise<void> {
+ private beginShellStream(runtime: ShellRuntime, opts: { stopPrevious: boolean; reconnecting: boolean; focusOnReady: boolean }): Promise<void> {
   clearTimeout(runtime.reconnectTimer);
   runtime.reconnectTimer = undefined;
   const oldStreamID = opts.stopPrevious ? runtime.streamID : "";
   const streamID = crypto.randomUUID();
   runtime.streamID = streamID;
   runtime.state = "opening";
+  runtime.focusOnReady = opts.focusOnReady;
   runtime.lastSentSize = null;
   runtime.sequence = new TerminalSequence();
   if (opts.reconnecting) this.setShellStatus(runtime, "Reconnecting terminal…", false);
@@ -642,9 +662,11 @@ export class ChatToolTerminals {
     await Desk.startTerminal(runtime.viewToken, streamID);
     if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
     runtime.state = "ready";
+    const shouldFocus = runtime.focusOnReady;
+    runtime.focusOnReady = false;
     this.setShellStatus(runtime, "", false);
     this.fitShell(runtime);
-    if (this.visible && this.selectedKey === runtime.paneID) runtime.term?.focus();
+    if (shouldFocus && this.visible && this.selectedKey === runtime.paneID) runtime.term?.focus();
    } catch (error) {
     if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
     runtime.state = "disconnected";
