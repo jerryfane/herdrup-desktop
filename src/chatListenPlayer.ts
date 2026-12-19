@@ -73,7 +73,9 @@ const STOP_PATHS = ["M4 4l8 8", "M12 4l-8 8"];
 
 /** Creates the compact "Listen" button shown under agent replies in Chat. */
 export function createListenButton(onClick: () => void): HTMLButtonElement {
-  const btn = el("button", "chat-listen-btn");
+  // Ghost (no fill or edge until hovered), like iOS's plain dim "Listen": the agent pane
+  // otherwise turns every button into a raised secondary pill.
+  const btn = el("button", "chat-listen-btn button-plain button-compact");
   btn.type = "button";
   btn.dataset.testid = "chat-listen";
   btn.setAttribute("aria-label", "Listen to reply");
