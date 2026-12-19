@@ -67,7 +67,8 @@ func TestDictationFinishGivesUpOnASlowHelperWithItsLastPartial(t *testing.T) {
 }
 
 // TestFakeCaptureHelper is the capture-only helper (--capture) the
-// OpenRouter tests launch: a level, then on finish a recording of
+// OpenRouter tests launch: a level, optional live partial texts from
+// HERDRUP_FAKE_PARTIALS (pipe-separated), then on finish a recording of
 // HERDRUP_FAKE_SAMPLES samples as "audio".
 func TestFakeCaptureHelper(t *testing.T) {
 	samples := os.Getenv("HERDRUP_FAKE_SAMPLES")
@@ -75,6 +76,11 @@ func TestFakeCaptureHelper(t *testing.T) {
 		return
 	}
 	fmt.Println(`{"state":"recording","level":0.5}`)
+	if partials := os.Getenv("HERDRUP_FAKE_PARTIALS"); partials != "" {
+		for _, partial := range strings.Split(partials, "|") {
+			fmt.Printf(`{"state":"recording","text":%q}`+"\n", partial)
+		}
+	}
 	control := bufio.NewScanner(os.Stdin)
 	if !control.Scan() || control.Text() != "finish" {
 		fmt.Println(`{"state":"stopped"}`)
@@ -241,5 +247,55 @@ func TestDictationStopCancelsTheOpenRouterUpload(t *testing.T) {
 	}
 	if got := states(events()); got != "recording transcribing stopped" {
 		t.Fatalf("events %s", got)
+	}
+}
+
+// Live partial transcripts from the capture helper's local whisper preview are
+// forwarded while recording, then replaced by OpenRouter's final transcript.
+func TestDictationOpenRouterStreamsLivePartialsBeforeFinal(t *testing.T) {
+	events := recordDictation(t)
+	client := testOpenRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Tell alpha to run the tests."},"finish_reason":"stop"}]}`)
+	})
+	t.Setenv("HERDRUP_FAKE_PARTIALS", "tell alpha|tell alpha run the tests")
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(events()) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("partials did not arrive: %s", states(events()))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	got := d.Finish("token")
+	if got != (DictationResult{Text: "Tell alpha to run the tests.", Final: true}) {
+		t.Fatalf("finish heard %+v", got)
+	}
+	want := "recording recording(tell alpha) recording(tell alpha run the tests) transcribing final(Tell alpha to run the tests.) stopped"
+	if got := states(events()); got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+}
+
+// If OpenRouter fails after live partials were streamed, Finish returns an
+// empty result rather than treating the unfinalized preview as OpenRouter's.
+func TestDictationOpenRouterErrorDoesNotReturnPreviewAsResult(t *testing.T) {
+	events := recordDictation(t)
+	client := testOpenRouter(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusPaymentRequired) })
+	t.Setenv("HERDRUP_FAKE_PARTIALS", "tell alpha")
+	d := launchFakeCapture(t, openRouterMinSamples, client)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(events()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("partial did not arrive: %s", states(events()))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := d.Finish("token"); got != (DictationResult{}) {
+		t.Fatalf("finish heard %+v, want empty", got)
+	}
+	want := "recording recording(tell alpha) transcribing error(Your OpenRouter account is out of credits.) stopped"
+	if got := states(events()); got != want {
+		t.Fatalf("events = %q, want %q", got, want)
 	}
 }

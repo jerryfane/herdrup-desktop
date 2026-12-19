@@ -86,8 +86,10 @@ type dictationSession struct {
 
 // Dictation runs the bundled microphone helper. On-device (the default) it
 // recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
-// (voice is set), the helper only records, and Finish uploads the recording
-// to OpenRouter with the person's own key.
+// (voice is set), the helper records for OpenRouter while running whisper in
+// parallel for live partial text, and Finish uploads the recording to
+// OpenRouter with the person's own key so its final transcript replaces the
+// preview.
 type Dictation struct {
 	voice *Voice
 
@@ -117,10 +119,11 @@ func (d *Dictation) Start(token, locale string, vocabulary DictationVocabulary) 
 		executable += ".exe"
 	}
 	helper := filepath.Join(resources, executable)
+	model := filepath.Join(resources, "ggml-tiny.bin")
 	if plan.engine == voiceEngineOpenRouter {
-		return plan.engine, d.launch(token, plan, helper, "--capture")
+		return plan.engine, d.launch(token, plan, helper, "--capture", model, locale)
 	}
-	return plan.engine, d.launch(token, plan, helper, filepath.Join(resources, "ggml-tiny.bin"), locale)
+	return plan.engine, d.launch(token, plan, helper, model, locale)
 }
 
 // launch starts the speech helper at path with args for token.
@@ -188,11 +191,13 @@ func (d *Dictation) listen(ctx context.Context, session *dictationSession, cmd *
 		}
 		event := line.DictationEvent
 		event.Token = session.token
-		if event.Text != nil {
-			session.result.Text = *event.Text
-		}
-		if event.State == "final" {
-			session.result.Final = true
+		if !openRouter {
+			if event.Text != nil {
+				session.result.Text = *event.Text
+			}
+			if event.State == "final" {
+				session.result.Final = true
+			}
 		}
 		sendDictationEvent(event)
 		if event.State == "error" {

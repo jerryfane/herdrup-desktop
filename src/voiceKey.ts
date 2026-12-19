@@ -143,7 +143,7 @@ function finish() {
 }
 
 function cancel() {
-  if (running.kind === "composer") { running.composer.stop(); return; }
+  if (running.kind === "composer") { running.composer.cancel(); return; }
   if (running.kind === "capture") {
     const token = running.token;
     endCapture();

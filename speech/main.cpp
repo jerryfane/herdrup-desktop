@@ -59,7 +59,17 @@ struct Capture {
     }
 };
 
-static void emit(const json & event) { std::cout << event.dump() << '\n' << std::flush; }
+static std::mutex emitMutex;
+static void emit(const json & event) {
+    std::lock_guard<std::mutex> lock(emitMutex);
+    std::cout << event.dump() << '\n' << std::flush;
+}
+static std::string normalizeLocale(std::string locale) {
+    const auto separator = locale.find_first_of("-_");
+    if (separator != std::string::npos) locale.resize(separator);
+    std::transform(locale.begin(), locale.end(), locale.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return locale;
+}
 static std::string trim(std::string text) {
     const auto first = text.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
@@ -73,7 +83,7 @@ static bool silentTail(const std::vector<float> & audio, size_t count) {
     for (size_t i = audio.size() - count; i < audio.size(); ++i) energy += audio[i] * audio[i];
     return energy / count < 0.000001;
 }
-static void transcribe(whisper_context * context, Capture & capture, const std::string & locale) {
+static void transcribe(whisper_context * context, Capture & capture, const std::string & locale, bool previewOnly = false) {
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
     params.language = locale.c_str();
@@ -103,6 +113,18 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             std::unique_lock<std::mutex> lock(capture.mutex);
             capture.changed.wait_for(lock, std::chrono::milliseconds(100), [&] { return capture.stopped.load() || capture.finishing.load() || capture.count >= rate / 10 || capture.overflow; });
             if (capture.overflow || audio.size() + capture.count > rate * 30) {
+                if (previewOnly) {
+                    // OpenRouter's PCM16 capture is the source of truth: drop stale preview audio
+                    // rather than aborting the recording on a slow CPU.
+                    capture.read = 0;
+                    capture.count = 0;
+                    capture.overflow = false;
+                    audio.clear();
+                    inferred = 0;
+                    partial.clear();
+                    if (capture.stopped) return;
+                    continue;
+                }
                 emit({{"state", "error"}, {"error", "Dictation could not keep up with the microphone. Try again with fewer applications running."}});
                 std::exit(1);
             }
@@ -115,8 +137,8 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             finishing = capture.finishing;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (stopped) { emit({{"state", "stopped"}}); return; }
-        if (finishing) {
+        if (stopped) { if (!previewOnly) emit({{"state", "stopped"}}); return; }
+        if (finishing && !previewOnly) {
             // The tail said since the last inference, however short: whisper takes at least
             // half a second, so a shorter one is padded with silence.
             if (audio.size() > inferred && !silentTail(audio, audio.size())) {
@@ -134,16 +156,17 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
             emit({{"state", "stopped"}});
             return;
         }
-        if (now - lastMeter >= std::chrono::milliseconds(100)) {
+        if (!previewOnly && now - lastMeter >= std::chrono::milliseconds(100)) {
             emit({{"state", "recording"}, {"level", capture.level.load()}}); lastMeter = now;
         }
         const bool commit = audio.size() >= rate * 20 || (audio.size() >= rate * 10 && silentTail(audio, rate / 2));
         if (audio.size() >= rate / 2 && (commit || audio.size() >= inferred + rate)) {
             if (!silentTail(audio, audio.size())) {
                 if (whisper_full(context, params, audio.data(), static_cast<int>(audio.size())) != 0) {
-                    if (capture.stopped) { emit({{"state", "stopped"}}); return; }
+                    if (capture.stopped) { if (!previewOnly) emit({{"state", "stopped"}}); return; }
                     // Finish aborted it: the final inference covers this audio, uncommitted.
-                    if (capture.finishing) continue;
+                    if (capture.finishing && !previewOnly) continue;
+                    if (previewOnly) return;
                     emit({{"state", "error"}, {"error", "On-device speech recognition failed."}}); std::exit(1);
                 }
                 partial.clear();
@@ -161,28 +184,49 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
     }
 }
 
-// Capture only (--capture), for OpenRouter dictation: no model, the microphone recorded as 16 kHz
-// mono PCM16, at most 120 s (the rest is dropped). stdout carries the level meter and, on finish,
-// the recording as one line: {"state":"audio","samples":N,"data":"<base64 WAV>"}. Never a file.
+// Capture only (--capture [model locale]), for OpenRouter dictation: records 16 kHz mono PCM16,
+// at most 120 s (the rest is dropped), in memory only. When a local model and locale are given
+// and load cleanly, whisper runs in parallel for live partial text while recording; on finish
+// preview aborts at once and stdout carries the recording as one line:
+// {"state":"audio","samples":N,"data":"<base64 WAV>"}. Never a file.
 struct Recording {
     static constexpr size_t maxSamples = rate * 120;
     std::mutex mutex;
     std::vector<int16_t> pcm;
     std::atomic<float> level{0};
+    Capture * preview = nullptr;
 
     static void receive(ma_device * device, void *, const void * input, ma_uint32 frames) {
         auto & self = *static_cast<Recording *>(device->pUserData);
         if (!input) return;
         const auto * samples = static_cast<const float *>(input);
-        std::lock_guard<std::mutex> lock(self.mutex);
-        // At the cap recording stops: the meter falls silent with it.
-        if (self.pcm.size() >= maxSamples) { self.level = 0; return; }
-        double energy = 0;
-        for (size_t i = 0; i < frames; ++i) energy += samples[i] * samples[i];
-        self.level = std::min(1.0f, static_cast<float>(std::sqrt(energy / std::max(1u, frames))) * 8);
-        const size_t kept = std::min<size_t>(frames, maxSamples - self.pcm.size());
-        for (size_t i = 0; i < kept; ++i) {
-            self.pcm.push_back(static_cast<int16_t>(std::lround(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f)));
+        size_t kept = 0;
+        {
+            std::lock_guard<std::mutex> lock(self.mutex);
+            // At the cap recording stops: the meter falls silent with it.
+            if (self.pcm.size() >= maxSamples) { self.level = 0; return; }
+            double energy = 0;
+            for (size_t i = 0; i < frames; ++i) energy += samples[i] * samples[i];
+            self.level = std::min(1.0f, static_cast<float>(std::sqrt(energy / std::max(1u, frames))) * 8);
+            kept = std::min<size_t>(frames, maxSamples - self.pcm.size());
+            for (size_t i = 0; i < kept; ++i) {
+                self.pcm.push_back(static_cast<int16_t>(std::lround(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f)));
+            }
+        }
+        if (self.preview && kept > 0) {
+            auto & preview = *self.preview;
+            {
+                std::lock_guard<std::mutex> lock(preview.mutex);
+                if (kept > preview.ring.size() - preview.count) { preview.overflow = true; }
+                else {
+                    const size_t write = (preview.read + preview.count) % preview.ring.size();
+                    const size_t first = std::min<size_t>(kept, preview.ring.size() - write);
+                    std::copy_n(samples, first, preview.ring.data() + write);
+                    std::copy_n(samples + first, kept - first, preview.ring.data());
+                    preview.count += kept;
+                }
+            }
+            preview.changed.notify_one();
         }
     }
 };
@@ -219,9 +263,25 @@ static std::string wav(const std::vector<int16_t> & pcm) {
     return out;
 }
 
-static int captureOnly() {
+static int captureOnly(const std::string & modelPath = {}, const std::string & rawLocale = {}) {
+    whisper_context * previewContext = nullptr;
+    std::string locale;
+    if (!modelPath.empty() && !rawLocale.empty()) {
+        locale = normalizeLocale(rawLocale);
+        if (whisper_lang_id(locale.c_str()) >= 0) {
+            auto options = whisper_context_default_params();
+            options.use_gpu = false;
+            previewContext = whisper_init_from_file_with_params(modelPath.c_str(), options);
+            if (previewContext && !whisper_is_multilingual(previewContext) && locale != "en") {
+                whisper_free(previewContext);
+                previewContext = nullptr;
+            }
+        }
+    }
+    Capture previewCapture;
     Recording recording;
     recording.pcm.reserve(Recording::maxSamples);
+    if (previewContext) recording.preview = &previewCapture;
     auto config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;
@@ -230,10 +290,13 @@ static int captureOnly() {
     config.pUserData = &recording;
     ma_device device;
     if (ma_device_init(nullptr, &config, &device) != MA_SUCCESS) {
+        if (previewContext) whisper_free(previewContext);
         emit({{"state", "error"}, {"error", "Microphone unavailable. Allow Herdrup microphone access in system settings and try again."}}); return 1;
     }
     if (ma_device_start(&device) != MA_SUCCESS) {
-        ma_device_uninit(&device); emit({{"state", "error"}, {"error", "The microphone could not start."}}); return 1;
+        ma_device_uninit(&device);
+        if (previewContext) whisper_free(previewContext);
+        emit({{"state", "error"}, {"error", "The microphone could not start."}}); return 1;
     }
     emit({{"state", "recording"}, {"level", 0}});
     std::mutex meterMutex;
@@ -245,12 +308,25 @@ static int captureOnly() {
             emit({{"state", "recording"}, {"level", recording.level.load()}});
         }
     });
+    std::thread previewWorker;
+    if (previewContext) {
+        previewWorker = std::thread([&] { transcribe(previewContext, previewCapture, locale, true); });
+    }
     std::string command;
     while (std::getline(std::cin, command) && command != "stop" && command != "finish") {}
     ma_device_uninit(&device);
     { std::lock_guard<std::mutex> lock(meterMutex); ended = true; }
     meterChanged.notify_one();
     meter.join();
+    if (previewContext) {
+        {
+            std::lock_guard<std::mutex> lock(previewCapture.mutex);
+            previewCapture.stopped = true;
+        }
+        previewCapture.changed.notify_one();
+        previewWorker.join();
+        whisper_free(previewContext);
+    }
     if (command != "finish") { emit({{"state", "stopped"}}); return 0; }
     std::lock_guard<std::mutex> lock(recording.mutex);
     emit({{"state", "audio"}, {"samples", recording.pcm.size()}, {"data", base64(wav(recording.pcm))}});
@@ -259,11 +335,9 @@ static int captureOnly() {
 
 int main(int argc, char ** argv) {
     if (argc == 2 && std::string(argv[1]) == "--capture") return captureOnly();
+    if (argc == 4 && std::string(argv[1]) == "--capture") return captureOnly(argv[2], argv[3]);
     if (argc != 3) { emit({{"state", "error"}, {"error", "Expected a local model path and speech locale."}}); return 2; }
-    std::string locale = argv[2];
-    const auto separator = locale.find_first_of("-_");
-    if (separator != std::string::npos) locale.resize(separator);
-    std::transform(locale.begin(), locale.end(), locale.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string locale = normalizeLocale(argv[2]);
     if (whisper_lang_id(locale.c_str()) < 0) { emit({{"state", "error"}, {"error", "On-device dictation is not available for this language."}}); return 1; }
     auto options = whisper_context_default_params(); options.use_gpu = false;
     auto * context = whisper_init_from_file_with_params(argv[1], options);

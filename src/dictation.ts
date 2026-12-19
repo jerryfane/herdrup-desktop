@@ -15,6 +15,15 @@ export function lerpWaveformLevel(current: number, target: number, dtMs: number,
   return Math.abs(target - next) < 0.002 ? target : next;
 }
 
+/** Merges a partial or final dictation transcript after the existing draft, keeping the draft
+ *  intact when the transcript is empty. */
+export function mergeDictationDraft(base: string, transcript: string): string {
+  const text = transcript.trim();
+  if (!text) return base;
+  if (!base) return text;
+  return /\s$/.test(base) ? base + text : `${base} ${text}`;
+}
+
 // Serialize ownership changes across composers. A new capture cannot start until
 // the previous helper has exited and released its microphone.
 let transition: Promise<void> = Promise.resolve();
@@ -78,6 +87,8 @@ export class ComposerDictation {
   private command: ((heard: ComposerHeard | null) => void) | null = null;
   /** Done was pressed: the field stays busy until the helper's final transcript. */
   private finishing = false;
+  /** Final transcript has arrived and replaced any live partial. */
+  private settled = false;
   /** The engine transcribing this dictation (Dictation.start): with OpenRouter, the microphone
    *  button ends capture and waits for the upload's transcript instead of dropping it. */
   private engine = "";
@@ -85,6 +96,13 @@ export class ComposerDictation {
   /** Hiding the page stops a recording, but not one finishing: its transcript (an OpenRouter
    *  upload) still lands in the field. */
   private hidden = () => { if (document.hidden && !this.finishing) this.stop(); };
+  /** Escape cancels composer dictation, removing any unfinalized partial and keeping the draft. */
+  private escape = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && this.busy && !this.command) {
+      event.preventDefault();
+      this.cancel();
+    }
+  };
   /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation;
    *  agent names the agent this composer writes to, the first term OpenRouter may hear. */
   constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void, private readonly agent?: () => string) {
@@ -94,6 +112,7 @@ export class ComposerDictation {
     this.button.onclick = () => {
       if (!this.busy) this.start();
       else if (this.engine === "openrouter" && this.recording && !this.command) this.finishTyping();
+      else if (this.engine === "openrouter" && this.finishing && !this.command) this.cancel();
       else this.stop();
     };
     // Dictation is the app's bundled recognizer: the browser guest has none.
@@ -105,7 +124,12 @@ export class ComposerDictation {
     this.strip.append(dot, this.canvas, this.timer);
     this.off = events.dictationChanged.on(event => {
       if (this.disposed || !this.token || event.token !== this.token) return;
-      if (event.error) { this.stop(); this.showError(event.error); return; }
+      if (event.error) {
+        if (this.engine === "openrouter" && !this.settled) this.cancel();
+        else this.stop();
+        this.showError(event.error);
+        return;
+      }
       // A finishing helper stops once it has sent its final; finishCommand ends the dictation then.
       if (event.state === "stopped") { if (!this.finishing) this.stop(); return; }
       // The capture ended and its recording uploads: the button spins until the transcript.
@@ -116,10 +140,15 @@ export class ComposerDictation {
         this.startLoop();
         this.render();
       }
-      if (event.text?.trim()) {
+      if (event.state === "final") {
+        this.settled = true;
+        this.heard = event.text ?? "";
+        this.write(mergeDictationDraft(this.base, this.heard));
+        this.render();
+      } else if (event.text?.trim() && !this.finishing) {
         this.heard = event.text;
-        this.input.value = this.base ? this.base + " " + event.text : event.text;
-        this.input.dispatchEvent(new Event("input")); this.render();
+        this.write(mergeDictationDraft(this.base, event.text));
+        this.render();
       }
       if (event.level !== undefined) {
         this.levels[this.cursor] = Math.max(0, Math.min(1, event.level));
@@ -130,6 +159,7 @@ export class ComposerDictation {
       }
     });
     document.addEventListener("visibilitychange", this.hidden);
+    document.addEventListener("keydown", this.escape);
     this.render(false);
   }
   get busy() { return this.token !== null; }
@@ -182,7 +212,7 @@ export class ComposerDictation {
     owner?.stop(); owner = this;
     external?.(); external = null;
     const token = crypto.randomUUID(); this.token = token;
-    this.base = this.input.value; this.heard = ""; this.count = 0; this.cursor = 0;
+    this.base = this.input.value; this.heard = ""; this.settled = false; this.count = 0; this.cursor = 0;
     this.levels.fill(0); this.displayLevels.fill(0);
     this.onStart(); this.render();
     enqueue(async () => {
@@ -195,10 +225,16 @@ export class ComposerDictation {
       }
     });
   }
+  /** Cancels dictation and removes any unfinalized partial transcript, keeping the prior draft. */
+  cancel() {
+    if (!this.token) return;
+    if (!this.settled && this.input.value !== this.base) this.write(this.base);
+    this.stop();
+  }
   stop() {
     const token = this.token;
     if (!token) return;
-    this.token = null; this.finishing = false; this.engine = "";
+    this.token = null; this.finishing = false; this.settled = false; this.engine = "";
     if (owner === this) owner = null;
     this.stopCapture();
     this.render();
@@ -218,7 +254,7 @@ export class ComposerDictation {
     this.lastFrame = 0;
   }
   private render(notify = true) {
-    this.button.setAttribute("aria-label", this.busy ? "Stop dictation" : "Dictate");
+    this.button.setAttribute("aria-label", this.engine === "openrouter" && this.finishing && !this.recording ? "Cancel transcription" : this.busy ? "Stop dictation" : "Dictate");
     this.button.setAttribute("aria-pressed", String(this.busy));
     if (this.recording) {
       const stop = document.createElement("span"); stop.className = "composer-recording-stop";
@@ -282,5 +318,6 @@ export class ComposerDictation {
   dispose() {
     this.stop(); this.disposed = true; this.off(); live.delete(this);
     document.removeEventListener("visibilitychange", this.hidden);
+    document.removeEventListener("keydown", this.escape);
   }
 }
