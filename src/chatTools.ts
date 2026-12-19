@@ -3,7 +3,7 @@ import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
 import { mountToolsDivider } from "./chatToolsDivider";
-import { PreviewHistory, type AttachmentSource, type ChatToolName, type PaneToolRequest, type PreviewFile, type Snapshot } from "./chatToolsModel";
+import { PreviewHistory, previewContentKind, type AttachmentSource, type ChatToolName, type PaneToolRequest, type PreviewFile, type Snapshot } from "./chatToolsModel";
 import type { AgentView } from "./mygo";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
@@ -184,24 +184,74 @@ export class ChatTools {
   this.history.visit(s);
   this.open("preview"); this.renderPreview();
  }
+ private microAction(label: string, click: () => void, icon?: string, compact = false) {
+  const b = part("button", "tool-micro-btn");
+  b.type = "button";
+  if (icon) b.append(part("span", `tool-icon ti-${icon}`));
+  if (compact) { b.title = label; b.setAttribute("aria-label", label); }
+  else b.append(part("span", "tool-label", label));
+  b.onclick = click;
+  return b;
+ }
  private renderPreview() {
   const h = this.history, s = h.current!;
-  const nav = part("div", "tool-strip");
-  const back = action("Previous preview", () => { h.move(-1); this.renderPreview(); }, "back", true);
-  const forward = action("Next preview", () => { h.move(1); this.renderPreview(); }, "next", true);
-  back.disabled = !h.canBack; forward.disabled = !h.canForward;
   const path = s.attachment?.name ?? s.path;
-  const name = action(nameOf(path), () => this.open("files"), "down");
-  name.classList.add("tool-name"); name.title = path;
-  nav.append(back, forward, name, action(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true), this.viewer.controls);
+  const kind = previewContentKind(s.file.mime);
+  const children: HTMLElement[] = [];
+
+  // 3C: Open-document tabs strip for all opened preview documents.
+  const docs = h.openDocuments();
+  const doctabs = part("div", "tool-doctabs");
+  doctabs.setAttribute("role", "tablist");
+  doctabs.setAttribute("aria-label", "Open documents");
+  for (const doc of docs) {
+   const docPath = doc.attachment?.name ?? doc.path;
+   const tab = part("button", "tool-doctab", nameOf(docPath));
+   tab.type = "button";
+   tab.title = docPath;
+   tab.setAttribute("aria-pressed", String(doc.path === s.path));
+   tab.onclick = () => this.visit(doc);
+   doctabs.append(tab);
+  }
+  children.push(doctabs);
+
+  // 3C: Browser navigation controls (back/next/reload/URL/viewport/source) ONLY for HTML previews.
+  if (kind === "html") {
+   const nav = part("div", "tool-strip");
+   nav.dataset.kind = "html";
+   const back = this.microAction("Previous preview", () => { h.move(-1); this.renderPreview(); }, "back", true);
+   const forward = this.microAction("Next preview", () => { h.move(1); this.renderPreview(); }, "next", true);
+   back.disabled = !h.canBack; forward.disabled = !h.canForward;
+   const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
+   const url = part("div", "tool-url-pill", path);
+   url.title = path;
+   nav.append(back, forward, reload, url, this.viewer.controls);
+   children.push(nav);
+  }
+
   const footer = part("footer", "tool-footer");
   const latest = h.latest(s.path)!;
   const previous = h.files.find(other => other.path === s.path && other !== latest);
-  footer.append(part("span", "tool-name", `${typeOf(path)} · ${s === latest ? "Opened" : "Earlier version"} ${time(s.opened)}`));
-  if (s !== latest) footer.append(action("View latest", () => this.visit(latest), "next"));
-  else if (previous) footer.append(action("View earlier", () => this.visit(previous), "prompts"));
-  this.preview.replaceChildren(nav, this.viewer.element, footer);
-  this.viewer.show(path, s.file);
+  const footerMeta = part("span", "tool-name");
+  const typeLabel = typeOf(path);
+  const updateFooterText = (detail: string) => {
+   const parts = [typeLabel];
+   if (detail) parts.push(detail);
+   if (s !== latest) parts.push(`Earlier version ${time(s.opened)}`);
+   footerMeta.textContent = parts.join(" · ");
+  };
+
+  const initialDetail = this.viewer.show(path, s.file, { onMetaChange: updateFooterText });
+  updateFooterText(initialDetail);
+
+  const footerRight = part("div", "tool-footer-right");
+  if (!this.viewer.footerActions.hidden) footerRight.append(this.viewer.footerActions);
+  if (s !== latest) footerRight.append(this.microAction("View latest", () => this.visit(latest)));
+  else if (previous) footerRight.append(this.microAction("View earlier", () => this.visit(previous)));
+
+  footer.append(footerMeta, footerRight);
+  children.push(this.viewer.element, footer);
+  this.preview.replaceChildren(...children);
  }
  private inChat(fn: () => void) { if (this.overlays) this.close(); fn(); }
 }

@@ -8,8 +8,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  margin: 0 10px;
-  border-radius: 12px;
+  margin: 0;
+  border-radius: 0;
   background: var(--color-ground-machine);
   color: var(--color-text);
   font-family: var(--font-app);
@@ -19,15 +19,17 @@
   display: none;
 }
 
-/* Toolbar-right controls inserted by the host toolbar. */
-.chat-file-preview-controls {
+/* Toolbar-right controls inserted by the host toolbar (HTML only). */
+.chat-file-preview-controls,
+.chat-file-preview-footer-actions {
   display: inline-flex;
   align-items: center;
   gap: var(--space-stack-small);
   flex: none;
 }
 
-.chat-file-preview-controls[hidden] {
+.chat-file-preview-controls[hidden],
+.chat-file-preview-footer-actions[hidden] {
   display: none;
 }
 
@@ -82,31 +84,141 @@
 
 .cfp-html-stage[hidden] { display: none; }
 
-/* HTML static preview stage (desktop full-bleed card or centered phone frame). */
+/* HTML static preview stage (desktop full-bleed or iPhone 15 framed mobile viewport). */
 .cfp-html-stage {
   display: flex;
   flex: 1 1 auto;
   justify-content: center;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+  background: var(--color-ground-machine);
+}
+
+.cfp-phone-fit,
+.cfp-phone-frame,
+.cfp-phone-screen,
+.cfp-phone-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cfp-phone-statusbar,
+.cfp-phone-home-ind,
+.cfp-phone-bezel {
+  display: none;
 }
 
 .cfp-html-frame {
   display: block;
   width: 100%;
   height: 100%;
+  flex: 1 1 auto;
   box-sizing: border-box;
   min-height: 0;
-  border: var(--size-hairline) solid var(--color-hairline);
-  border-radius: var(--radius-card);
+  border: 0;
+  border-radius: 0;
   color-scheme: light;
   background: var(--color-on-accent);
 }
 
+/* Mobile viewport: 375px page inside scaled iPhone 15 device frame (473x932 intrinsic). */
+.cfp-html-stage[data-viewport="phone"] {
+  align-items: center;
+  padding: var(--space-stack-large);
+  overflow: hidden;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-fit {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(473px * var(--phone-scale, 0.72));
+  height: calc(932px * var(--phone-scale, 0.72));
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  width: 473px;
+  height: 932px;
+  transform: scale(var(--phone-scale, 0.72));
+  transform-origin: top left;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-screen {
+  position: absolute;
+  left: 40px;
+  top: 40px;
+  width: 393px;
+  height: 852px;
+  border-radius: 54px;
+  overflow: hidden;
+  background: var(--color-ground);
+  z-index: 1;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-statusbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  height: 54px;
+  padding: 16px 28px 0;
+  font: 600 15px/1 var(--font-app);
+  color: var(--color-text);
+  background: var(--color-ground);
+  flex: none;
+}
+
+.cfp-phone-status-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-page {
+  width: 375px;
+  margin: 0 auto;
+  padding-bottom: 18px;
+  overflow: hidden;
+}
+
 .cfp-html-stage[data-viewport="phone"] .cfp-html-frame {
-  width: min(375px, 100%);
-  border-radius: var(--radius-group);
+  width: 375px;
+  height: 100%;
+  border-radius: var(--radius-tile);
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-home-ind {
+  display: block;
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  width: 134px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-text-dim);
+  opacity: 0.45;
+  z-index: 9;
+  pointer-events: none;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-phone-bezel {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 473px;
+  height: 932px;
+  pointer-events: none;
+  z-index: 10;
 }
 
 /* Formatted Markdown document view. */

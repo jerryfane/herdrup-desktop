@@ -66,22 +66,33 @@ function desktopGramFilesSupported(): boolean {
  return "gramAgentFiles" in Desk;
 }
 
+export type FilesViewMode = "grid" | "list";
+
+function shortTypeBadge(item: GramAgentFile): string {
+ const ext = item.name.includes(".") ? item.name.split(".").pop()!.toUpperCase() : "";
+ if (ext && ext.length <= 4) return ext;
+ return item.typeLabel.slice(0, 4).toUpperCase();
+}
+
 /**
  * Gram files pane for ChatTools (`section.tool-pane` contents).
  * Lists real Gram attachments sent by or to this exact agent on this machine,
- * with independent pagination, bounded lazy thumbnails/snippets, in-pane preview
- * keyed by message ID, and safe Open/Save actions without mutating Gram read state.
+ * with Grid/List view toggle (5C), independent pagination, bounded lazy thumbnails/snippets,
+ * in-pane preview keyed by message ID, and safe Open/Save actions without mutating Gram read state.
  */
 export class ChatToolFiles {
  readonly element = part("div", "ctf-pane");
 
- private readonly countEl = part("span", "tool-count");
- private readonly refreshBtn = part("button", "tool-action glass glass-control glass-pill");
+ private readonly countEl = part("span", "tool-name");
+ private readonly refreshBtn = part("button", "tool-micro-btn");
  private readonly searchInput = part("input", "tool-search");
+ private readonly gridBtn = part("button", "cfp-seg-btn", "Grid");
+ private readonly listBtn = part("button", "cfp-seg-btn", "List");
  private readonly bannerEl = part("div", "ctf-banner");
  private readonly bannerText = part("span", "ctf-banner-text");
- private readonly listEl = part("div", "ctf-list");
+ private readonly listEl = part("div", "ctf-scroll");
 
+ private viewMode: FilesViewMode = "grid";
  private items: GramAgentFile[] = [];
  private nextCursor = "";
  private hasMore = false;
@@ -106,27 +117,37 @@ export class ChatToolFiles {
   private readonly view: AgentView,
   private readonly preview: (key: string, name: string, load: () => Promise<PreviewFile>) => void,
  ) {
-  const heading = part("div", "tool-heading ctf-heading");
-  const meta = part("div", "ctf-heading-meta");
-  this.refreshBtn.type = "button";
-  this.refreshBtn.title = "Refresh files";
-  this.refreshBtn.setAttribute("aria-label", "Refresh files");
-  this.refreshBtn.append(part("span", "tool-icon ti-reload"));
-  this.refreshBtn.onclick = () => void this.reload();
-  meta.append(this.countEl, this.refreshBtn);
-  heading.append(part("strong", "", "Shared in Gram"), meta);
-
+  const toolbar = part("div", "tool-search-row ctf-toolbar");
   this.searchInput.type = "search";
-  this.searchInput.placeholder = "Find a file";
-  this.searchInput.setAttribute("aria-label", "Find a file");
+  this.searchInput.placeholder = "Search files…";
+  this.searchInput.setAttribute("aria-label", "Search files");
   this.searchInput.oninput = () => {
    this.listEl.scrollTop = 0;
    this.render();
   };
 
+  const viewToggle = part("div", "cfp-seg");
+  viewToggle.setAttribute("role", "group");
+  viewToggle.setAttribute("aria-label", "Files view mode");
+  this.gridBtn.type = "button";
+  this.gridBtn.setAttribute("aria-pressed", "true");
+  this.gridBtn.onclick = () => this.setViewMode("grid");
+  this.listBtn.type = "button";
+  this.listBtn.setAttribute("aria-pressed", "false");
+  this.listBtn.onclick = () => this.setViewMode("list");
+  viewToggle.append(this.gridBtn, this.listBtn);
+
+  this.refreshBtn.type = "button";
+  this.refreshBtn.title = "Refresh files";
+  this.refreshBtn.setAttribute("aria-label", "Refresh files");
+  this.refreshBtn.append(part("span", "tool-icon ti-reload"));
+  this.refreshBtn.onclick = () => void this.reload();
+
+  toolbar.append(this.searchInput, viewToggle, this.refreshBtn);
+
   this.bannerEl.setAttribute("role", "alert");
   this.bannerEl.hidden = true;
-  const dismiss = part("button", "tool-action");
+  const dismiss = part("button", "tool-micro-btn");
   dismiss.type = "button";
   dismiss.title = "Dismiss notice";
   dismiss.setAttribute("aria-label", "Dismiss notice");
@@ -135,7 +156,19 @@ export class ChatToolFiles {
   this.bannerEl.append(this.bannerText, dismiss);
 
   this.listEl.setAttribute("role", "list");
-  this.element.append(heading, this.searchInput, this.bannerEl, this.listEl);
+
+  const footer = part("footer", "tool-footer");
+  footer.append(this.countEl);
+
+  this.element.append(toolbar, this.bannerEl, this.listEl, footer);
+  this.render();
+ }
+
+ setViewMode(mode: FilesViewMode): void {
+  if (this.viewMode === mode) return;
+  this.viewMode = mode;
+  this.gridBtn.setAttribute("aria-pressed", String(mode === "grid"));
+  this.listBtn.setAttribute("aria-pressed", String(mode === "list"));
   this.render();
  }
 
@@ -297,10 +330,13 @@ export class ChatToolFiles {
    empty.append(part("span", "tool-icon ti-files"), part("strong", "", "Couldn’t load files"), part("span", "", this.loadError), retry);
    nodes.push(empty);
   } else {
-   for (const item of filtered) {
-    nodes.push(this.buildCard(item));
-   }
-   if (!filtered.length) {
+   if (filtered.length) {
+    const container = part("div", this.viewMode === "grid" ? "ctf-grid" : "ctf-list-rows");
+    for (const item of filtered) {
+     container.append(this.viewMode === "grid" ? this.buildTile(item) : this.buildRow(item));
+    }
+    nodes.push(container);
+   } else {
     const empty = part("div", "ctf-empty");
     const headline = query ? "No matching files" : "No Gram files yet";
     const detail = query
@@ -332,80 +368,129 @@ export class ChatToolFiles {
   if (this.visible) this.observeSamples();
  }
 
- private buildCard(item: GramAgentFile): HTMLElement {
-  const card = part("article", item.expired ? "ctf-card ctf-card--expired" : "ctf-card");
-  card.setAttribute("role", "listitem");
-  card.dataset.messageId = item.id;
+ private buildTile(item: GramAgentFile): HTMLElement {
+  const tile = part("article", item.expired ? "ctf-tile ctf-tile--expired" : "ctf-tile");
+  tile.setAttribute("role", "listitem");
+  tile.dataset.messageId = item.id;
 
   const hasSample = !item.expired && (item.previewKind === "image" || item.previewKind === "text");
-  const sampleBox = part("div", "ctf-sample");
-  this.renderSampleContent(sampleBox, item, this.sampleCache.get(item.id));
+  const prevBox = part("div", "ctf-tile-prev");
+  this.renderSampleContent(prevBox, item, this.sampleCache.get(item.id), "grid");
   if (hasSample) {
-   this.sampleSlots.set(item.id, sampleBox);
+   this.sampleSlots.set(item.id, prevBox);
   }
 
-  const body = part("div", "ctf-body");
-  const nameEl = part("span", "ctf-name", item.name);
+  const meta = part("div", "ctf-tile-meta");
+  const nameEl = part("div", "ctf-name", item.name);
   nameEl.title = item.name;
-
-  const meta = part("div", "ctf-meta");
-  meta.append(part("span", "ctf-pill", item.typeLabel));
-  if (item.sizeLabel) meta.append(part("span", "", item.sizeLabel));
-  meta.append(part("span", "", directionLabel(item)));
-  const ts = formatFileTime(item.createdUnixMs);
-  if (ts) meta.append(part("time", "", ts));
-  if (item.expired) meta.append(part("span", "ctf-pill", "Expired"));
-
-  body.append(nameEl, meta);
+  const subParts = [shortTypeBadge(item)];
+  if (item.sizeLabel) subParts.push(item.sizeLabel);
+  if (item.expired) subParts.push("Expired");
+  const subEl = part("div", "ctf-sub", subParts.join(" · "));
+  meta.append(nameEl, subEl);
 
   if (item.previewable && !item.expired) {
-   const main = part("button", "ctf-main");
+   const main = part("button", "ctf-tile-main");
    main.type = "button";
    main.setAttribute("aria-label", `Preview ${item.name}`);
    main.onclick = () => {
     this.clearBanner();
     this.preview(item.id, item.name, () => Desk.gramAgentFilePreview(this.view.token, item.id));
    };
-   main.append(sampleBox, body);
-   card.append(main);
+   main.append(prevBox, meta);
+   tile.append(main);
   } else {
-   const main = part("div", "ctf-main--static");
-   main.append(sampleBox, body);
-   card.append(main);
+   const main = part("div", "ctf-tile-main ctf-tile-main--static");
+   main.append(prevBox, meta);
+   tile.append(main);
   }
 
   if (!item.expired) {
-   const actions = part("div", "ctf-actions");
+   const actions = part("div", "ctf-tile-actions");
    if (item.openable) {
-    const openBtn = this.makeActionButton("Open", "expand", async () => {
+    actions.append(this.makeActionButton("Open", "expand", async () => {
      await Desk.gramAgentFileOpen(this.view.token, item.id);
-    }, "Opening…");
-    actions.append(openBtn);
+    }, "Opening…", true));
    }
-   const saveBtn = this.makeActionButton("Save", "save", async () => {
+   actions.append(this.makeActionButton("Save", "save", async () => {
     await Desk.gramAgentFileSave(this.view.token, item.id, item.name);
-   }, "Saving…");
-   actions.append(saveBtn);
-   if (!item.previewable && !item.openable) {
-    actions.append(part("span", "ctf-pill", "Save only"));
-   }
-   card.append(actions);
+   }, "Saving…", true));
+   tile.append(actions);
   }
 
-  return card;
+  return tile;
  }
 
- private makeActionButton(label: string, icon: string, run: () => Promise<void>, busyLabel: string): HTMLButtonElement {
-  const btn = part("button", "ctf-btn glass glass-control glass-pill");
+ private buildRow(item: GramAgentFile): HTMLElement {
+  const row = part("article", item.expired ? "ctf-row ctf-row--expired" : "ctf-row");
+  row.setAttribute("role", "listitem");
+  row.dataset.messageId = item.id;
+
+  const hasSample = !item.expired && item.previewKind === "image";
+  const badge = part("div", "ctf-row-badge");
+  this.renderSampleContent(badge, item, this.sampleCache.get(item.id), "list");
+  if (hasSample) {
+   this.sampleSlots.set(item.id, badge);
+  }
+
+  const info = part("div", "ctf-row-info");
+  const nameEl = part("div", "ctf-name", item.name);
+  nameEl.title = item.name;
+  const subParts = [directionLabel(item)];
+  if (item.sizeLabel) subParts.push(item.sizeLabel);
+  const ts = formatFileTime(item.createdUnixMs);
+  if (ts) subParts.push(ts);
+  if (item.expired) subParts.push("Expired");
+  const subEl = part("div", "ctf-sub", subParts.join(" · "));
+  info.append(nameEl, subEl);
+
+  if (item.previewable && !item.expired) {
+   const main = part("button", "ctf-row-main");
+   main.type = "button";
+   main.setAttribute("aria-label", `Preview ${item.name}`);
+   main.onclick = () => {
+    this.clearBanner();
+    this.preview(item.id, item.name, () => Desk.gramAgentFilePreview(this.view.token, item.id));
+   };
+   main.append(badge, info);
+   row.append(main);
+  } else {
+   const main = part("div", "ctf-row-main ctf-row-main--static");
+   main.append(badge, info);
+   row.append(main);
+  }
+
+  if (!item.expired) {
+   const actions = part("div", "ctf-row-actions");
+   if (item.openable) {
+    actions.append(this.makeActionButton("Open", "expand", async () => {
+     await Desk.gramAgentFileOpen(this.view.token, item.id);
+    }, "Opening…", true));
+   }
+   actions.append(this.makeActionButton("Save", "save", async () => {
+    await Desk.gramAgentFileSave(this.view.token, item.id, item.name);
+   }, "Saving…", true));
+   row.append(actions);
+  }
+
+  return row;
+ }
+
+ private makeActionButton(label: string, icon: string, run: () => Promise<void>, busyLabel: string, compact = false): HTMLButtonElement {
+  const btn = part("button", compact ? "tool-micro-btn" : "ctf-btn glass glass-control glass-pill");
   btn.type = "button";
-  const textNode = part("span", "", label);
-  btn.append(part("span", `tool-icon ti-${icon}`), textNode);
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+  const textNode = compact ? null : part("span", "", label);
+  btn.append(part("span", `tool-icon ti-${icon}`));
+  if (textNode) btn.append(textNode);
   btn.onclick = async event => {
    event.stopPropagation();
    if (btn.disabled || this.disposed) return;
    this.clearBanner();
    btn.disabled = true;
-   textNode.textContent = busyLabel;
+   if (textNode) textNode.textContent = busyLabel;
+   else btn.title = busyLabel;
    try {
     await run();
    } catch (error) {
@@ -413,14 +498,29 @@ export class ChatToolFiles {
    } finally {
     if (!this.disposed) {
      btn.disabled = false;
-     textNode.textContent = label;
+     if (textNode) textNode.textContent = label;
+     else btn.title = label;
     }
    }
   };
   return btn;
  }
 
- private renderSampleContent(box: HTMLElement, item: GramAgentFile, sample?: GramAgentFileSample) {
+ private renderSampleContent(box: HTMLElement, item: GramAgentFile, sample?: GramAgentFileSample, mode: FilesViewMode = this.viewMode) {
+  if (mode === "list") {
+   if (sample?.kind === "image" && sample.dataUrl) {
+    const img = part("img", "");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.src = sample.dataUrl;
+    box.replaceChildren(img);
+    return;
+   }
+   box.textContent = shortTypeBadge(item);
+   return;
+  }
+  box.classList.toggle("ctf-tile-prev--img", Boolean(sample?.kind === "image" && sample.dataUrl));
   if (sample?.kind === "image" && sample.dataUrl) {
    const img = part("img", "");
    img.alt = "";

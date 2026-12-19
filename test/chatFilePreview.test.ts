@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PreviewHistory, toolPrompts } from "../src/chatToolsModel";
+import { PreviewHistory, previewContentKind, toolPrompts } from "../src/chatToolsModel";
 import { paneAttachmentPrompt } from "../src/chatAttachments";
 
 function file(text: string) {
@@ -42,4 +42,25 @@ test("reuse keeps multiline text, not attachment instructions or another author'
   .toEqual([{ id: "me", time: 100, text, reply: "answer" }]);
  expect(toolPrompts([prompt, { ...prompt, id: "typed", origin: undefined }, reply]))
   .toEqual([{ id: "typed", time: 100, text, reply: "answer" }, { id: "me", time: 100, text }]);
+});
+
+test("previewContentKind restricts html browser chrome to text/html only", () => {
+ expect(previewContentKind("text/html")).toBe("html");
+ expect(previewContentKind("text/markdown")).toBe("markdown");
+ expect(previewContentKind("image/png")).toBe("image");
+ expect(previewContentKind("image/webp")).toBe("image");
+ expect(previewContentKind("audio/mpeg")).toBe("audio");
+ expect(previewContentKind("video/mp4")).toBe("video");
+ expect(previewContentKind("text/plain")).toBe("code");
+ expect(previewContentKind("application/typescript")).toBe("code");
+});
+
+test("PreviewHistory.openDocuments returns latest snapshot per unique path in recency order", () => {
+ const h = new PreviewHistory();
+ h.record("/work/notes.md", { name: "notes.md", mime: "text/markdown", dataBase64: btoa("v1"), size: 2 });
+ h.record("/work/app.html", file("<h1>v1</h1>"));
+ h.record("/work/notes.md", { name: "notes.md", mime: "text/markdown", dataBase64: btoa("v2"), size: 2 });
+ const docs = h.openDocuments();
+ expect(docs.map(d => d.path)).toEqual(["/work/notes.md", "/work/app.html"]);
+ expect(docs[0]?.file.dataBase64).toBe(btoa("v2"));
 });

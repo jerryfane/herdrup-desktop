@@ -26,6 +26,21 @@ export function toolPrompts(entries: readonly Entry[]): ToolPrompt[] {
 export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string }
 export interface AttachmentSource { key: string; name: string; load(): Promise<PreviewFile> }
 export interface Snapshot { path: string; file: PreviewFile; opened: number; attachment?: AttachmentSource }
+export type PreviewContentKind = "html" | "markdown" | "image" | "audio" | "video" | "code";
+
+const AUDIO_MIME_RE = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
+const VIDEO_MIME_RE = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+const IMAGE_MIME_RE = /^image\/(png|jpeg|gif|webp)$/;
+
+/** Classify a preview file MIME type so the tools panel shows browser chrome only for HTML. */
+export function previewContentKind(mime: string): PreviewContentKind {
+ if (mime === "text/html") return "html";
+ if (mime === "text/markdown") return "markdown";
+ if (IMAGE_MIME_RE.test(mime)) return "image";
+ if (AUDIO_MIME_RE.test(mime)) return "audio";
+ if (VIDEO_MIME_RE.test(mime)) return "video";
+ return "code";
+}
 
 export type ChatToolName = "preview" | "terminal" | "files" | "prompts";
 const VALID_CHAT_TOOLS: ReadonlySet<string> = new Set<ChatToolName>(["preview", "terminal", "files", "prompts"]);
@@ -148,6 +163,17 @@ export class PreviewHistory {
  get canBack() { return this.position > 0; }
  get canForward() { return this.position + 1 < this.trail.length; }
  get files(): readonly Snapshot[] { return this.versions; }
+ /** Latest snapshot per unique path, ordered most-recently-opened first, for open-document tabs. */
+ openDocuments(): Snapshot[] {
+  const seen = new Set<string>();
+  const docs: Snapshot[] = [];
+  for (const s of this.versions) {
+   if (seen.has(s.path)) continue;
+   seen.add(s.path);
+   docs.push(s);
+  }
+  return docs;
+ }
  latest(path: string) { return this.versions.find(s => s.path === path); }
  move(delta: -1 | 1) {
   if (this.trail[this.position + delta]) this.position += delta;

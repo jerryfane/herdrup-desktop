@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { FakeDocument, FakeElement } from "./fakeDom";
+
+const G = globalThis as {
+ document?: unknown;
+ window?: unknown;
+ HTMLElement?: unknown;
+ HTMLInputElement?: unknown;
+ HTMLButtonElement?: unknown;
+ Node?: unknown;
+ IntersectionObserver?: unknown;
+ ResizeObserver?: unknown;
+ getComputedStyle?: unknown;
+};
+
+const saved = {
+ document: G.document,
+ window: G.window,
+ HTMLElement: G.HTMLElement,
+ HTMLInputElement: G.HTMLInputElement,
+ HTMLButtonElement: G.HTMLButtonElement,
+ Node: G.Node,
+ IntersectionObserver: G.IntersectionObserver,
+ ResizeObserver: G.ResizeObserver,
+ getComputedStyle: G.getComputedStyle,
+};
+
+function findAll(root: unknown, selector: string): FakeElement[] {
+ return (root as FakeElement).all().filter(n => n !== root && n.matches(selector));
+}
+
+let doc: FakeDocument;
+
+beforeEach(() => {
+ doc = new FakeDocument();
+ (doc as unknown as { createDocumentFragment(): FakeElement }).createDocumentFragment = () => new FakeElement("#fragment", doc);
+ G.document = doc;
+ G.window = doc.defaultView;
+ G.HTMLElement = FakeElement;
+ G.HTMLInputElement = FakeElement;
+ G.HTMLButtonElement = FakeElement;
+ G.Node = FakeElement;
+ G.IntersectionObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+ };
+ G.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+ };
+ G.getComputedStyle = () => ({ getPropertyValue: () => "" });
+});
+
+afterEach(() => {
+ Object.assign(G, saved);
+});
+
+test("ChatTools hides browser bar for non-HTML files and shows open-document tabs + contextual footer", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const filesByPath: Record<string, { name: string; mime: string; size: number; dataBase64: string }> = {
+  "/work/app.ts": { name: "app.ts", mime: "text/plain", size: 22, dataBase64: btoa("const x = 1;\nexport { x };") },
+  "/work/pic.png": { name: "pic.png", mime: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" },
+ };
+ const tools = new ChatTools({
+  changed() {},
+  read: async path => filesByPath[path]!,
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ await tools.read("/work/app.ts");
+ const previewPane = findAll(tools.element, "section[aria-label=\"Preview\"]")[0]!;
+ expect(previewPane.querySelector(".tool-strip")).toBeNull();
+ expect(findAll(previewPane, ".tool-doctab").length).toBe(1);
+ const footerName = () => findAll(previewPane, ".tool-footer")[0]?.querySelector(".tool-name")?.textContent ?? "";
+ expect(footerName()).toContain("TS");
+ expect(footerName()).toContain("2 lines");
+
+ await tools.read("/work/pic.png");
+ expect(previewPane.querySelector(".tool-strip")).toBeNull();
+ const tabs = findAll(previewPane, ".tool-doctab");
+ expect(tabs.length).toBe(2);
+ expect(tabs[0]?.textContent).toBe("pic.png");
+ expect(tabs[0]?.getAttribute("aria-pressed")).toBe("true");
+ expect(tabs[1]?.textContent).toBe("app.ts");
+ expect(tabs[1]?.getAttribute("aria-pressed")).toBe("false");
+
+ // Clicking the second open-document tab switches back to app.ts
+ tabs[1]!.click();
+ expect(footerName()).toContain("TS");
+
+ tools.dispose();
+});
+
+test("ChatToolPrompts groups prompts by Today/Yesterday and supports jump + reuse", async () => {
+ const { ChatToolPrompts } = await import("../src/chatToolPrompts");
+ const jumped: string[] = [];
+ const reused: string[] = [];
+ const prompts = new ChatToolPrompts({
+  earlier: async () => false,
+  jump: id => jumped.push(id),
+  reuse: text => reused.push(text),
+ });
+ doc.body.append(prompts.element as unknown as FakeElement);
+ const now = Date.now();
+ const yesterday = now - 24 * 60 * 60 * 1000;
+ prompts.update([
+  { kind: "user", id: "p1", text: "Check yesterday logs", ts_ms: yesterday, origin: "mine" },
+  { kind: "user", id: "p2", text: "Update tools panel layout", ts_ms: now, origin: "mine" },
+ ], false);
+ prompts.show();
+
+ const headings = findAll(prompts.element, "h3").map(h => h.textContent);
+ expect(headings).toEqual(["Today", "Yesterday"]);
+ expect(prompts.element.querySelector<HTMLInputElement>(".tool-search")?.placeholder).toBe("Search prompts…");
+
+ const firstJump = findAll(prompts.element, ".tool-prompt-jump")[0];
+ const firstReuse = findAll(prompts.element, ".tool-prompt-reuse")[0];
+ firstJump?.click();
+ firstReuse?.click();
+ expect(jumped).toEqual(["p2"]);
+ expect(reused).toEqual(["Update tools panel layout"]);
+});
+
+test("ChatToolFiles defaults to Grid view and toggles cleanly to List view", async () => {
+ const { ChatToolFiles } = await import("../src/chatToolFiles");
+ const files = new ChatToolFiles({ token: "t1" } as never, mock(() => {}));
+ doc.body.append(files.element as unknown as FakeElement);
+ const segBtns = findAll(files.element, ".cfp-seg-btn");
+ const gridBtn = segBtns.find(b => b.textContent === "Grid");
+ const listBtn = segBtns.find(b => b.textContent === "List");
+ expect(gridBtn?.getAttribute("aria-pressed")).toBe("true");
+ expect(listBtn?.getAttribute("aria-pressed")).toBe("false");
+
+ listBtn?.click();
+ expect(gridBtn?.getAttribute("aria-pressed")).toBe("false");
+ expect(listBtn?.getAttribute("aria-pressed")).toBe("true");
+
+ files.dispose();
+});

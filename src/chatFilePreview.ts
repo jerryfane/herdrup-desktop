@@ -6,7 +6,9 @@ import { codeLanguage } from "./codeHighlighter";
 import { prepareMarkdownTables } from "./markdownTable";
 import { MESSAGE_SANITIZE_CONFIG } from "./messageSanitize";
 import type { PreviewFile } from "./chatToolsModel";
+import { previewContentKind } from "./chatToolsModel";
 import { attachImageZoom } from "./imageZoom";
+import iphoneFrameUrl from "./assets/iphone-15-frame.webp";
 import "./chatFilePreview.css";
 
 // A fresh parser: Chat's reply-image and directive extensions don't belong in a file.
@@ -72,6 +74,11 @@ function sourceView(text: string, extension: string) {
 
 const desktop = '<rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/>';
 const phone = '<rect x="4.5" y="1.75" width="7" height="12.5" rx="1.5"/><path d="M7.25 12h1.5"/>';
+const codeIcon = '<path d="M5.5 4.2 2 8l3.5 3.8M10.5 4.2 14 8l-3.5 3.8M9 3 7 13"/>';
+
+const PHONE_FRAME_W = 473;
+const PHONE_FRAME_H = 932;
+
 function choice(label: string, first: string, second: string, select: (second: boolean) => void, icons?: [string, string]) {
  const group = document.createElement("div"); group.className = "cfp-seg";
  group.setAttribute("role", "group"); group.setAttribute("aria-label", label);
@@ -93,8 +100,52 @@ function choice(label: string, first: string, second: string, select: (second: b
  return group;
 }
 
-const AUDIO_MIME = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
-const VIDEO_MIME = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+function microButton(label: string, click: () => void, svgInner?: string) {
+ const button = document.createElement("button");
+ button.type = "button";
+ button.className = "tool-micro-btn";
+ if (svgInner) {
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
+ } else {
+  button.textContent = label;
+ }
+ button.onclick = click;
+ return button;
+}
+
+function formatBytes(size: number): string {
+ if (!Number.isFinite(size) || size < 0) return "";
+ if (size < 1024) return `${size} B`;
+ if (size < 1024 * 1024) return `${(size / 1024).toFixed(size >= 10 * 1024 ? 0 : 1)} KB`;
+ return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function countWords(text: string): number {
+ const trimmed = text.trim();
+ return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+function countLines(text: string): number {
+ if (!text) return 0;
+ return text.split(/\r\n|\r|\n/).length;
+}
+
+function buildPhoneStatusBar(): HTMLElement {
+ const bar = document.createElement("div");
+ bar.className = "cfp-phone-statusbar";
+ bar.setAttribute("aria-hidden", "true");
+ const time = document.createElement("span");
+ time.textContent = "9:41";
+ const icons = document.createElement("span");
+ icons.className = "cfp-phone-status-icons";
+ icons.innerHTML =
+  '<svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor"><rect x="0" y="6" width="3" height="5" rx="0.8"/><rect x="4.3" y="4" width="3" height="7" rx="0.8"/><rect x="8.6" y="2" width="3" height="9" rx="0.8"/><rect x="12.9" y="0" width="3" height="11" rx="0.8"/></svg>' +
+  '<svg width="22" height="11" viewBox="0 0 22 11" fill="none"><rect x="0.6" y="0.6" width="18.2" height="9.8" rx="2.4" stroke="currentColor" stroke-width="1.1"/><rect x="2.2" y="2.2" width="14" height="6.6" rx="1.2" fill="currentColor"/><rect x="19.6" y="3.5" width="1.8" height="4" rx="0.8" fill="currentColor"/></svg>';
+ bar.append(time, icons);
+ return bar;
+}
 
 function decodeBase64Bytes(dataBase64: string): Uint8Array<ArrayBuffer> {
  const bin = atob(dataBase64);
@@ -103,20 +154,32 @@ function decodeBase64Bytes(dataBase64: string): Uint8Array<ArrayBuffer> {
  return bytes;
 }
 
+export interface PreviewShowHooks {
+ onMetaChange?: (detail: string) => void;
+}
+
 export class ChatFilePreview {
  readonly element = document.createElement("div");
  readonly controls = document.createElement("div");
+ readonly footerActions = document.createElement("div");
  private mediaUrl: string | null = null;
+ private phoneResizeObserver: ResizeObserver | null = null;
  constructor() {
   this.element.className = "chat-file-preview";
   this.controls.className = "chat-file-preview-controls";
+  this.footerActions.className = "chat-file-preview-footer-actions";
  }
  dispose() {
+  if (this.phoneResizeObserver) {
+   this.phoneResizeObserver.disconnect();
+   this.phoneResizeObserver = null;
+  }
   if (this.mediaUrl) {
    URL.revokeObjectURL(this.mediaUrl);
    this.mediaUrl = null;
   }
   this.controls.replaceChildren(); this.controls.hidden = true;
+  this.footerActions.replaceChildren(); this.footerActions.hidden = true;
   this.element.replaceChildren();
  }
  private mediaSrc(file: PreviewFile): string {
@@ -127,17 +190,33 @@ export class ChatFilePreview {
   }
   return `data:${file.mime};base64,${file.dataBase64}`;
  }
- show(path: string, file: PreviewFile) {
+ private syncPhoneScale(stage: HTMLElement, fit: HTMLElement) {
+  const rect = stage.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const availW = Math.max(120, rect.width - 24);
+  const availH = Math.max(180, rect.height - 24);
+  const scale = Math.min(availW / PHONE_FRAME_W, availH / PHONE_FRAME_H, 1);
+  fit.style.setProperty("--phone-scale", scale.toFixed(4));
+ }
+ show(path: string, file: PreviewFile, hooks?: PreviewShowHooks): string {
   this.dispose();
-  if (/^image\/(png|jpeg|gif|webp)$/.test(file.mime)) {
+  const kind = previewContentKind(file.mime);
+  if (kind === "image") {
    const stage = document.createElement("div"); stage.className = "cfp-image-stage";
    const image = document.createElement("img"); image.className = "cfp-image"; image.alt = file.name;
    image.src = `data:${file.mime};base64,${file.dataBase64}`;
+   const sizeStr = formatBytes(file.size);
+   image.onload = () => {
+    if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+     const dims = `${image.naturalWidth}×${image.naturalHeight}`;
+     hooks?.onMetaChange?.(sizeStr ? `${dims} · ${sizeStr}` : dims);
+    }
+   };
    stage.append(image); this.element.append(stage);
    attachImageZoom(stage, image);
-   return;
+   return sizeStr;
   }
-  if (AUDIO_MIME.test(file.mime)) {
+  if (kind === "audio") {
    const stage = document.createElement("div"); stage.className = "cfp-media-stage";
    const audio = document.createElement("audio");
    audio.className = "cfp-audio";
@@ -147,9 +226,9 @@ export class ChatFilePreview {
    audio.setAttribute("aria-label", file.name);
    audio.src = this.mediaSrc(file);
    stage.append(audio); this.element.append(stage);
-   return;
+   return formatBytes(file.size);
   }
-  if (VIDEO_MIME.test(file.mime)) {
+  if (kind === "video") {
    const stage = document.createElement("div"); stage.className = "cfp-media-stage";
    const video = document.createElement("video");
    video.className = "cfp-video";
@@ -160,26 +239,101 @@ export class ChatFilePreview {
    video.setAttribute("aria-label", file.name);
    video.src = this.mediaSrc(file);
    stage.append(video); this.element.append(stage);
-   return;
+   return formatBytes(file.size);
   }
   const bytes = decodeBase64Bytes(file.dataBase64);
   const text = new TextDecoder().decode(bytes);
   const source = () => sourceView(text, path.split(".").pop()!.toLowerCase());
-  if (file.mime === "text/html") {
-   const stage = document.createElement("div"); stage.className = "cfp-html-stage";
+  if (kind === "html") {
+   const stage = document.createElement("div");
+   stage.className = "cfp-html-stage";
+   stage.dataset.viewport = "desktop";
+
+   const fit = document.createElement("div");
+   fit.className = "cfp-phone-fit";
+   const frameWrap = document.createElement("div");
+   frameWrap.className = "cfp-phone-frame";
+   const screen = document.createElement("div");
+   screen.className = "cfp-phone-screen";
+   const pageWrap = document.createElement("div");
+   pageWrap.className = "cfp-phone-page";
+   pageWrap.append(htmlPage(text));
+   const homeInd = document.createElement("div");
+   homeInd.className = "cfp-phone-home-ind";
+   homeInd.setAttribute("aria-hidden", "true");
+   screen.append(buildPhoneStatusBar(), pageWrap, homeInd);
+
+   const bezel = document.createElement("img");
+   bezel.className = "cfp-phone-bezel";
+   bezel.src = iphoneFrameUrl;
+   bezel.alt = "";
+   bezel.setAttribute("aria-hidden", "true");
+
+   frameWrap.append(screen, bezel);
+   fit.append(frameWrap);
+   stage.append(fit);
+   this.element.append(stage);
+
+   if (typeof ResizeObserver === "function") {
+    this.phoneResizeObserver = new ResizeObserver(() => {
+     if (stage.dataset.viewport === "phone") this.syncPhoneScale(stage, fit);
+    });
+    this.phoneResizeObserver.observe(stage);
+   }
+
+   let isPhone = false;
+   let isRaw = false;
+   const htmlMeta = () => isRaw ? "Source" : (isPhone ? "iPhone 15 (375px)" : "Desktop full width");
+
    const viewport = choice("Viewport", "Desktop viewport", "Phone viewport", small => {
+    isPhone = small;
     stage.dataset.viewport = small ? "phone" : "desktop";
+    if (small) this.syncPhoneScale(stage, fit);
+    hooks?.onMetaChange?.(htmlMeta());
    }, [desktop, phone]);
-   stage.append(htmlPage(text)); this.element.append(stage);
-   this.controls.append(viewport, choice("HTML view", "Page", "Code", raw => {
-    viewport.hidden = raw;
-    stage.hidden = raw;
-    if (raw) this.element.append(source()); else this.element.querySelector("pre")?.remove();
-   }));
-  } else if (file.mime === "text/markdown") {
+
+   const sourceBtn = microButton("Source", () => {
+    isRaw = !isRaw;
+    sourceBtn.setAttribute("aria-pressed", String(isRaw));
+    viewport.hidden = isRaw;
+    stage.hidden = isRaw;
+    if (isRaw) this.element.append(source());
+    else this.element.querySelector("pre")?.remove();
+    hooks?.onMetaChange?.(htmlMeta());
+   }, codeIcon);
+   sourceBtn.setAttribute("aria-pressed", "false");
+
+   this.controls.append(viewport, sourceBtn);
+   this.controls.hidden = false;
+   return htmlMeta();
+  }
+  if (kind === "markdown") {
    this.element.append(formatted(text));
-   this.controls.append(choice("Markdown view", "Read", "Markdown", raw => this.element.replaceChildren(raw ? source() : formatted(text))));
-  } else this.element.append(source());
-  this.controls.hidden = !this.controls.childElementCount;
+   let raw = false;
+   const toggle = microButton("Show Raw", () => {
+    raw = !raw;
+    toggle.textContent = raw ? "Show Rendered" : "Show Raw";
+    toggle.setAttribute("aria-pressed", String(raw));
+    this.element.replaceChildren(raw ? source() : formatted(text));
+   });
+   toggle.setAttribute("aria-pressed", "false");
+   this.footerActions.append(toggle);
+   this.footerActions.hidden = false;
+   const words = countWords(text);
+   return `${words} word${words === 1 ? "" : "s"}`;
+  }
+  this.element.append(source());
+  const copyBtn = microButton("Copy", () => {
+   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).then(() => {
+     copyBtn.textContent = "Copied";
+     setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+    }).catch(() => {});
+   }
+  });
+  this.footerActions.append(copyBtn);
+  this.footerActions.hidden = false;
+  const lines = countLines(text);
+  return `${lines} line${lines === 1 ? "" : "s"}`;
  }
 }
