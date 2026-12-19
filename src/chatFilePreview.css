@@ -132,7 +132,16 @@
   min-width: 0;
   min-height: 0;
   padding: var(--space-screen-inset);
-  overflow: auto;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.cfp-image-stage.zoomed {
+  cursor: grab;
+}
+
+.cfp-image-stage.zoomed.dragging {
+  cursor: grabbing;
 }
 
 .cfp-image {
@@ -142,6 +151,9 @@
   width: auto;
   height: auto;
   object-fit: contain;
+  transform-origin: center;
+  user-select: none;
+  -webkit-user-drag: none;
   border: var(--size-hairline) solid var(--color-hairline);
   border-radius: var(--radius-tile);
   background: var(--color-ground-machine);

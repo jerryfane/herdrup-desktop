@@ -6,6 +6,7 @@ import { codeLanguage } from "./codeHighlighter";
 import { prepareMarkdownTables } from "./markdownTable";
 import { MESSAGE_SANITIZE_CONFIG } from "./messageSanitize";
 import type { PreviewFile } from "./chatToolsModel";
+import { attachImageZoom } from "./imageZoom";
 import "./chatFilePreview.css";
 
 // A fresh parser: Chat's reply-image and directive extensions don't belong in a file.
@@ -110,6 +111,7 @@ export class ChatFilePreview {
    const image = document.createElement("img"); image.className = "cfp-image"; image.alt = file.name;
    image.src = `data:${file.mime};base64,${file.dataBase64}`;
    stage.append(image); this.element.append(stage);
+   attachImageZoom(stage, image);
    return;
   }
   const bytes = Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0));
