@@ -12,7 +12,7 @@ import "./chatTools.css";
 const tabs = { preview: "Preview", terminal: "Terminal", prompts: "Prompts", files: "Files" };
 type Tab = keyof typeof tabs;
 interface Actions {
- changed(): void;
+ changed(opts?: { focus?: boolean }): void;
  read(path: string): Promise<PreviewFile>;
  jump(id: string): void;
  latest(): void;
@@ -124,7 +124,7 @@ export class ChatTools {
   for (const name of Object.keys(tabs) as Tab[]) this.panels[name].hidden = tab !== name;
   if (tab === "files") this.files.show(); else this.files.hide();
   if (tab === "prompts") this.prompts.show(); else this.prompts.hide();
-  this.actions.changed();
+  this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) this.header.querySelector<HTMLButtonElement>(`[data-tool=${tab}]`)?.focus();
  }
  openTool(tab: ChatToolName, opts?: { focus?: boolean }) {
