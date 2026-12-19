@@ -780,9 +780,9 @@ button.ask-form-other-caption { cursor:pointer; }
 .interaction-body[data-listen-enabled="true"] .chat-message.reply.is-latest-reply .chat-reply-actions,
 .interaction-body[data-listen-enabled="true"] .chat-message.reply:hover .chat-reply-actions,
 .interaction-body[data-listen-enabled="true"] .chat-message.reply:focus-within .chat-reply-actions { opacity: 1; pointer-events: auto; }
-.chat-listen-btn { display: inline-flex; align-items: center; gap: var(--space-stack-tight); padding: 4px 6px 4px 0; border: 0; background: transparent; color: var(--color-text-dim); font: 500 12px/1.3 var(--font-app); cursor: pointer; }
-.chat-listen-btn:hover { color: var(--color-text); }
-.chat-listen-btn:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; border-radius: var(--radius-tile); }
+/* Ghost compact button (buttons.css); pulled left by its padding so the label lines up with the
+   reply text and only the hover fill reaches past it. */
+button.chat-listen-btn { display: inline-flex; align-items: center; gap: var(--space-stack-tight); margin-inline-start: calc(-1 * var(--space-stack-large)); font-weight: 500; }
 
 /* Layout D composer swap: while listening, normal composer children stay mounted (draft kept)
    and hidden, while the player fills the same composer card. */
