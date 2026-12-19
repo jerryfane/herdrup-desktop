@@ -361,9 +361,11 @@ button.chat-reply-image-lightbox-action { background: var(--color-surface-raised
 /* The stage sizes from its image (flex-basis auto), not from 0%: in the dialog's auto height a 0%
    basis can resolve to 0, which left a 32px strip with the image cropped top and bottom.
    min-height: 0 still lets it shrink and scroll inside max-height; safe center keeps an
-   overflowing image's top reachable. */
-.chat-reply-image-lightbox-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-content: safe center; gap: 8px; padding: 16px; overflow: auto; flex: 1 1 auto; min-height: 0; }
-.chat-reply-image-lightbox-img { display: block; max-width: 100%; max-height: calc(92vh - 110px); width: auto; height: auto; object-fit: contain; }
+   overflowing image's top reachable. Zoomed (imageZoom.ts), pinch/drag pan instead of scrolling. */
+.chat-reply-image-lightbox-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-content: safe center; gap: 8px; padding: 16px; overflow: auto; touch-action: none; flex: 1 1 auto; min-height: 0; }
+.chat-reply-image-lightbox-stage.zoomed { overflow: hidden; cursor: grab; }
+.chat-reply-image-lightbox-stage.zoomed.dragging { cursor: grabbing; }
+.chat-reply-image-lightbox-img { display: block; max-width: 100%; max-height: calc(92vh - 110px); width: auto; height: auto; object-fit: contain; transform-origin: center; user-select: none; -webkit-user-drag: none; }
 .chat-reply-image-lightbox-status { margin: 0; font: 400 12px/1.3 var(--font-app); color: var(--color-text-dim); }
 .chat-markdown td.chat-table-gain { color: var(--chat-ok); }
 /* Math (chatMath.ts, chatMathRender.ts): KaTeX in the reply's ink, sized from the chat text

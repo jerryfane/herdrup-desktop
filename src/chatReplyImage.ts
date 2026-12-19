@@ -1,5 +1,6 @@
 import type { MarkedExtension, Tokens } from "marked";
 import type { ChatReplyImage } from "./mygo";
+import { attachImageZoom } from "./imageZoom";
 
 /** Maximum raw path string accepted, matching `herdr` `inline_images::MAX_PATH_LEN`. */
 const MAX_PATH_LEN = 4096;
@@ -563,8 +564,10 @@ function openLightbox(
  stage.append(statusNote);
 
  dialog.append(header, stage);
+ const zoom = attachImageZoom(stage, img);
  dialog.addEventListener("click", event => {
-  if (event.target === dialog || event.target === stage) dialog.close();
+  // While zoomed, a click (the end of a drag) on the stage must not close the viewer.
+  if (event.target === dialog || (event.target === stage && !zoom.zoomed())) dialog.close();
  });
  dialog.addEventListener("close", () => {
   dialog.remove();
