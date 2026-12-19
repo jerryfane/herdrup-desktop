@@ -1119,6 +1119,28 @@ export interface Item {
   folder?: Folder;
 }
 
+/** ListenAudio is returned in memory to the Chat view for playback. */
+export interface ListenAudio {
+  /** AudioBase64 is the normalized MP3 payload (empty when DeviceVoice is true). */
+  audioBase64: string;
+  /** MimeType is "audio/mpeg" for synthesized MP3 audio. */
+  mimeType: string;
+  /** DurationSeconds is the frame-scanned MP3 duration (0 if unknown / device voice). */
+  durationSeconds: number;
+  /**
+   * DeviceVoice is true when no OpenRouter API key is configured, telling the
+   * frontend to read the cleaned plain text using the device speech synthesizer.
+   */
+  deviceVoice: boolean;
+}
+
+/** ListenRequest is passed from the Chat view to Voice.PrepareListen. */
+export interface ListenRequest {
+  token: string;
+  text: string;
+  voice: string;
+}
+
 /**
  * MCPConfig describes the bundled herdrup-mcp binary and the ready-to-copy
  * MCP client configuration snippet shown in Settings -> MCP.
@@ -2101,6 +2123,12 @@ export interface VoiceSettings {
   keyLabel: string;
   /** where the key lives: "keychain" | "icloud" | "memory" */
   keyStore: string;
+  /** whether Listen-to-replies is on (off by default) */
+  listenEnabled: boolean;
+  /** resolved Kokoro voice id */
+  listenVoice: string;
+  /** resolved playback speed (1, 1.25, 1.5) */
+  listenSpeed: number;
   /** why settings or the key could not be read; "" fine */
   error: string;
 }
@@ -3717,8 +3745,21 @@ export const Symbols = {
 
 /** Voice is bound with mygo.Bind in app/main.go. */
 export const Voice = {
+  /** CancelListen aborts an in-flight PrepareListen call with the given token. */
+  cancelListen(token: string): Promise<void> {
+    return call("Voice.CancelListen", token);
+  },
   clearKey(): Promise<VoiceSettings> {
     return call("Voice.ClearKey");
+  },
+  /**
+   * PrepareListen rewrites req.Text into a spoken script and synthesizes MP3
+   * audio using the saved OpenRouter key from v.keys. When no key is stored,
+   * returns ListenAudio{DeviceVoice: true} so the frontend uses the free
+   * on-device speech synthesizer. Never retries failed paid calls.
+   */
+  prepareListen(req: ListenRequest): Promise<ListenAudio> {
+    return call("Voice.PrepareListen", req);
   },
   /**
    * SaveKey checks key with OpenRouter (GET /key, free) and saves it only when
@@ -3732,6 +3773,18 @@ export const Voice = {
   },
   setEngine(engine: string): Promise<VoiceSettings> {
     return call("Voice.SetEngine", engine);
+  },
+  /** SetListenEnabled turns Listen-to-replies on or off in voice.json. */
+  setListenEnabled(enabled: boolean): Promise<VoiceSettings> {
+    return call("Voice.SetListenEnabled", enabled);
+  },
+  /** SetListenSpeed sets the Listen-to-replies playback speed in voice.json. */
+  setListenSpeed(speed: number): Promise<VoiceSettings> {
+    return call("Voice.SetListenSpeed", speed);
+  },
+  /** SetListenVoice sets the Kokoro voice id in voice.json. */
+  setListenVoice(voice: string): Promise<VoiceSettings> {
+    return call("Voice.SetListenVoice", voice);
   },
   /** SetModel sets the OpenRouter model; blank is the default model. */
   setModel(model: string): Promise<VoiceSettings> {

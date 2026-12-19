@@ -78,5 +78,7 @@ export const VoiceKey: typeof GoVoiceKey = {
 /** No voice settings in the browser (settings.ts shows no Voice page in this build). */
 const noVoice = () => Promise.reject(new Error("Voice settings aren't available in the browser."));
 export const Voice: typeof GoVoice = {
- settings: noVoice, setEngine: noVoice, setModel: noVoice, setDictionary: noVoice, saveKey: noVoice, clearKey: noVoice,
+ settings: noVoice, setEngine: noVoice, setModel: noVoice, setDictionary: noVoice,
+ setListenEnabled: noVoice, setListenVoice: noVoice, setListenSpeed: noVoice,
+ prepareListen: noVoice, cancelListen: noVoice, saveKey: noVoice, clearKey: noVoice,
 };

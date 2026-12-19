@@ -1,0 +1,365 @@
+import { describe, expect, test } from "bun:test";
+import { FakeDocument } from "./fakeDom";
+import {
+  DEFAULT_LISTEN_SPEED,
+  DEFAULT_LISTEN_VOICE,
+  formatListenSpeed,
+  formatListenTime,
+  listenProgressBarLevels,
+  nextListenSpeed,
+  ReplyListener,
+  type ListenAudioElement,
+  type ListenBackend,
+  type ListenSpeechBackend,
+} from "../src/replyListener";
+import { CODE_BLOCK_PLACEHOLDER, spokenPlainTextFromMarkdown } from "../src/replyPlainText";
+import { ChatListenPlayer } from "../src/chatListenPlayer";
+import type { ListenAudio, ListenRequest, VoiceSettings } from "../src/mygo";
+
+function makeFakeSettings(overrides: Partial<VoiceSettings> = {}): VoiceSettings {
+  return {
+    engine: "on_device",
+    model: "google/gemini-3.5-flash-lite",
+    dictionary: "",
+    keySaved: true,
+    keyLabel: "",
+    keyStore: "keychain",
+    listenEnabled: true,
+    listenVoice: DEFAULT_LISTEN_VOICE,
+    listenSpeed: DEFAULT_LISTEN_SPEED,
+    error: "",
+    ...overrides,
+  };
+}
+
+class FakeAudio implements ListenAudioElement {
+  playbackRate = 1;
+  currentTime = 0;
+  duration = 0;
+  playing = false;
+  disposed = false;
+  onTimeUpdate: (() => void) | null = null;
+  onEnded: (() => void) | null = null;
+  onError: (() => void) | null = null;
+
+  play() { this.playing = true; }
+  pause() { this.playing = false; }
+  dispose() { this.playing = false; this.disposed = true; }
+}
+
+function makeFakeSpeech() {
+  const calls: { text: string; rate: number }[] = [];
+  let callbacks: { onProgress: (n: number) => void; onEnd: () => void; onError: (m: string) => void } | null = null;
+  let paused = false;
+  let cancelled = false;
+  const backend: ListenSpeechBackend = {
+    speak(text, rate, cb) {
+      calls.push({ text, rate });
+      callbacks = cb;
+      paused = false;
+      cancelled = false;
+    },
+    pause() { paused = true; },
+    resume() { paused = false; },
+    cancel() { cancelled = true; callbacks = null; },
+  };
+  return {
+    backend,
+    calls,
+    isPaused: () => paused,
+    isCancelled: () => cancelled,
+    progress: (n: number) => callbacks?.onProgress(n),
+    end: () => callbacks?.onEnd(),
+  };
+}
+
+const SAMPLE_AUDIO_B64 = btoa("fake-mp3-bytes");
+
+describe("ReplyListener state machine", () => {
+  test("never autoplays; prepares, plays, pauses, resumes, cycles speed, and stops", async () => {
+    const prepareCalls: ListenRequest[] = [];
+    const speedSaves: number[] = [];
+    let resolvePrepare!: (v: ListenAudio) => void;
+    const backend: ListenBackend = {
+      prepareListen: req => {
+        prepareCalls.push(req);
+        return new Promise<ListenAudio>(res => { resolvePrepare = res; });
+      },
+      cancelListen: async () => {},
+      setListenSpeed: async speed => {
+        speedSaves.push(speed);
+        return makeFakeSettings({ listenSpeed: speed });
+      },
+    };
+    const audios: FakeAudio[] = [];
+    const listener = new ReplyListener(backend, () => {
+      const a = new FakeAudio();
+      a.duration = 2.5; // Simulate wrong first-segment browser duration
+      audios.push(a);
+      return a;
+    }, null);
+
+    expect(listener.snapshot().phase).toBe("idle");
+    expect(listener.snapshot().enabled).toBe(false);
+    expect(prepareCalls.length).toBe(0);
+
+    listener.applySettings(makeFakeSettings({ listenEnabled: true }));
+    listener.listen("msg-1", "Hello from the agent.");
+    expect(listener.snapshot().phase).toBe("preparing");
+    expect(prepareCalls.length).toBe(1);
+
+    // Go returns normalized MP3 with frame-scanned duration 34.0 s.
+    resolvePrepare({
+      audioBase64: SAMPLE_AUDIO_B64,
+      mimeType: "audio/mpeg",
+      durationSeconds: 34.0,
+      deviceVoice: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(listener.snapshot().phase).toBe("playing");
+    expect(listener.snapshot().durationSeconds).toBe(34.0);
+    expect(audios.length).toBe(1);
+    expect(audios[0]!.playing).toBe(true);
+
+    // Simulate timeupdate: browser still reports 2.5s, but scanned 34s wins!
+    audios[0]!.currentTime = 17.0;
+    audios[0]!.onTimeUpdate?.();
+    expect(listener.snapshot().durationSeconds).toBe(34.0);
+    expect(listener.snapshot().elapsedSeconds).toBe(17.0);
+    expect(listener.snapshot().progress).toBeCloseTo(0.5, 5);
+
+    listener.togglePlayPause();
+    expect(listener.snapshot().phase).toBe("paused");
+    expect(audios[0]!.playing).toBe(false);
+
+    listener.cycleSpeed();
+    expect(listener.snapshot().speed).toBe(1.25);
+    expect(audios[0]!.playbackRate).toBe(1.25);
+    expect(speedSaves).toEqual([1.25]);
+
+    listener.togglePlayPause();
+    expect(listener.snapshot().phase).toBe("playing");
+    expect(audios[0]!.playing).toBe(true);
+
+    listener.stop();
+    expect(listener.snapshot().phase).toBe("idle");
+    expect(audios[0]!.disposed).toBe(true);
+  });
+
+  test("failed paid call never retries automatically; explicit Retry re-runs", async () => {
+    let calls = 0;
+    const backend: ListenBackend = {
+      prepareListen: async () => {
+        calls++;
+        if (calls === 1) throw new Error("OpenRouter error (503): busy");
+        return { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 10, deviceVoice: false };
+      },
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const listener = new ReplyListener(backend, () => new FakeAudio(), null);
+    listener.listen("msg-err", "Try this.");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(calls).toBe(1);
+    expect(listener.snapshot().phase).toBe("failed");
+    expect(listener.snapshot().error).toContain("503");
+
+    // Explicit Retry triggers second attempt.
+    listener.retry();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(2);
+    expect(listener.snapshot().phase).toBe("playing");
+  });
+
+  test("in-memory LRU cache reuses audio across replays and evicts past 8 entries", async () => {
+    let calls = 0;
+    const backend: ListenBackend = {
+      prepareListen: async () => {
+        calls++;
+        return { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 5, deviceVoice: false };
+      },
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const listener = new ReplyListener(backend, () => new FakeAudio(), null);
+
+    // Fill 8 entries
+    for (let i = 1; i <= 8; i++) {
+      listener.listen(`id-${i}`, `Reply ${i}`);
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(calls).toBe(8);
+
+    // Replay id-8 -> cache hit, no new call
+    listener.listen("id-8", "Reply 8");
+    expect(calls).toBe(8);
+    expect(listener.snapshot().phase).toBe("playing");
+
+    // Add id-9 -> evicts id-1
+    listener.listen("id-9", "Reply 9");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(9);
+
+    // Replaying evicted id-1 calls backend again
+    listener.listen("id-1", "Reply 1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(10);
+  });
+
+  test("falls back to device voice when backend signals deviceVoice or user clicks Use device voice", async () => {
+    const speech = makeFakeSpeech();
+    const backend: ListenBackend = {
+      prepareListen: async () => ({ audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true }),
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const listener = new ReplyListener(backend, () => new FakeAudio(), speech.backend);
+    listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(listener.snapshot().phase).toBe("playing");
+    expect(listener.snapshot().usingDeviceVoice).toBe(true);
+    expect(speech.calls.length).toBe(1);
+    expect(speech.calls[0]!.text).toContain("Heading");
+    expect(speech.calls[0]!.text).toContain("See docs and:");
+    expect(speech.calls[0]!.text).toContain(CODE_BLOCK_PLACEHOLDER);
+
+    speech.progress(10);
+    expect(listener.snapshot().progress).toBeGreaterThan(0);
+
+    speech.end();
+    expect(listener.snapshot().phase).toBe("idle");
+  });
+
+  test("disabling listenEnabled stops active playback", async () => {
+    const backend: ListenBackend = {
+      prepareListen: async () => ({ audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 12, deviceVoice: false }),
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const listener = new ReplyListener(backend, () => new FakeAudio(), null);
+    listener.applySettings(makeFakeSettings({ listenEnabled: true }));
+    listener.listen("msg-off", "Active reply.");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listener.snapshot().phase).toBe("playing");
+
+    listener.applySettings(makeFakeSettings({ listenEnabled: false }));
+    expect(listener.snapshot().phase).toBe("idle");
+    expect(listener.snapshot().enabled).toBe(false);
+  });
+});
+
+describe("ChatListenPlayer composer swap (layout D)", () => {
+  test("swaps composer into player while keeping draft intact, restores on stop", async () => {
+    const globals = globalThis as { document?: Document };
+    const previousDocument = globals.document;
+    const doc = new FakeDocument();
+    globals.document = doc as unknown as Document;
+    try {
+      const composer = doc.createElement("div");
+      composer.className = "chat-composer";
+      const input = doc.createElement("textarea") as unknown as HTMLTextAreaElement;
+      input.value = "unsent draft message";
+      composer.append(input as unknown as Parameters<typeof composer.append>[0]);
+
+      let layoutCalls = 0;
+      const backend: ListenBackend = {
+        prepareListen: async () => ({
+          audioBase64: SAMPLE_AUDIO_B64,
+          mimeType: "audio/mpeg",
+          durationSeconds: 42,
+          deviceVoice: false,
+        }),
+        cancelListen: async () => {},
+        setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+      };
+      const listener = new ReplyListener(backend, () => new FakeAudio(), null);
+      const player = new ChatListenPlayer(
+        composer as unknown as HTMLElement,
+        listener,
+        () => input.value.trim().length > 0,
+        () => { layoutCalls++; },
+      );
+
+      expect(composer.dataset.listening).toBe("false");
+      expect(player.root.hidden).toBe(true);
+
+      listener.listen("reply-42", "Here is the summary.");
+      expect(composer.dataset.listening).toBe("true");
+      expect(player.root.hidden).toBe(false);
+      expect(input.value).toBe("unsent draft message");
+      expect(layoutCalls).toBe(1);
+
+      const draftNotice = player.root.querySelector<HTMLElement>('[data-testid="listen-draft-kept"]');
+      expect(draftNotice?.hidden).toBe(false);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      const status = player.root.querySelector<HTMLElement>('[data-testid="listen-status"]');
+      expect(status?.textContent).toBe("Playing");
+      const time = player.root.querySelector<HTMLElement>('[data-testid="listen-time"]');
+      expect(time?.textContent).toBe("0:00 / 0:42");
+
+      // Stop via × button restores composer and preserves draft
+      const stopBtns = player.root.querySelectorAll<HTMLButtonElement>('[data-testid="listen-stop"]');
+      const visibleStop = [...stopBtns].find(b => !b.parentElement?.hidden);
+      visibleStop?.click();
+
+      expect(composer.dataset.listening).toBe("false");
+      expect(player.root.hidden).toBe(true);
+      expect(input.value).toBe("unsent draft message");
+
+      player.dispose();
+    } finally {
+      globals.document = previousDocument;
+    }
+  });
+});
+
+describe("Listen helpers", () => {
+  test("speed cycling, formatting, time formatting, and deterministic bar heights", () => {
+    expect(nextListenSpeed(1.0)).toBe(1.25);
+    expect(nextListenSpeed(1.25)).toBe(1.5);
+    expect(nextListenSpeed(1.5)).toBe(1.0);
+    expect(formatListenSpeed(1.0)).toBe("1\u00d7");
+    expect(formatListenSpeed(1.25)).toBe("1.25\u00d7");
+    expect(formatListenSpeed(1.5)).toBe("1.5\u00d7");
+    expect(formatListenTime(0)).toBe("0:00");
+    expect(formatListenTime(65.9)).toBe("1:05");
+
+    const barsA = listenProgressBarLevels("reply-123", 20);
+    const barsB = listenProgressBarLevels("reply-123", 20);
+    const barsC = listenProgressBarLevels("reply-456", 20);
+    expect(barsA).toEqual(barsB);
+    expect(barsA).not.toEqual(barsC);
+    for (const h of barsA) {
+      expect(h).toBeGreaterThanOrEqual(0.3);
+      expect(h).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  test("spokenPlainTextFromMarkdown cleans markdown tables, lists, links, and code blocks", () => {
+    const md = [
+      "## Summary",
+      "- **Passed** `go test`",
+      "| File | Status |",
+      "| --- | --- |",
+      "| app/reply_listen.go | Ready |",
+      "```go",
+      "fmt.Println(1)",
+      "```",
+    ].join("\n");
+    const out = spokenPlainTextFromMarkdown(md);
+    expect(out).toBe(`Summary Passed go test File, Status. app/reply_listen.go, Ready. ${CODE_BLOCK_PLACEHOLDER}`);
+  });
+});

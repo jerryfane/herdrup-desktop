@@ -19,6 +19,8 @@ import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
+import { ChatListenPlayer, createListenButton } from "./chatListenPlayer";
+import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
@@ -805,6 +807,8 @@ class Detail {
  stopClipboardPaste: (() => void) | null = null;
  /** The composer card (openChat): in the page's body, or in the open topic's chat (placeComposer). */
  private composerCard: HTMLElement | null = null;
+ private listenPlayer: ChatListenPlayer | null = null;
+ private offListenSettings: (() => void) | null = null;
  /** The open topic the composer writes to while Topics shows it (TopicsHost.composer): the same
   *  composer, its send going to the topic. Null: the Inbox, or the terminal. */
  private topicComposer: TopicComposer | null = null;
@@ -2451,6 +2455,8 @@ class Detail {
   this.chatResize?.disconnect(); this.chatResize = null; this.chatWatched.clear(); this.stopChatGlide();
   this.prompts.dispose();
   this.dictation.dispose();
+  this.listenPlayer?.dispose(); this.listenPlayer = null;
+  this.offListenSettings?.(); this.offListenSettings = null;
   this.composerResize?.disconnect(); this.composerResize = null;
   this.modeResize?.disconnect(); this.modeResize = null;
   this.column.dispose();
@@ -3340,6 +3346,22 @@ class Detail {
   this.editor = new ComposerEditor(composer, this.input, layout);
   this.input.oninput = layout;
   this.relayout = layout;
+  this.listenPlayer?.dispose();
+  this.offListenSettings?.();
+  if (!webGuest) {
+   initReplyListenerSettings();
+   const syncListenEnabled = (enabled: boolean) => {
+    this.body.dataset.listenEnabled = enabled ? "true" : "false";
+   };
+   syncListenEnabled(replyListener.snapshot().enabled);
+   this.offListenSettings = replyListener.subscribe(snap => syncListenEnabled(snap.enabled));
+   this.listenPlayer = new ChatListenPlayer(
+    composer,
+    replyListener,
+    () => this.input.value.trim().length > 0,
+    layout,
+   );
+  }
   this.composerResize = new ResizeObserver(layout);
   this.composerResize.observe(composer);
   this.composerResize.observe(this.body);
@@ -4186,6 +4208,14 @@ class Detail {
   const fromSkeleton = [...this.transcript.children].some(n => n.classList.contains("sk-region"));
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
   placeRows(this.transcript, nodes);
+  let latestReply: HTMLElement | null = null;
+  for (const node of nodes) {
+   if (node.classList.contains("chat-message") && node.classList.contains("reply")) {
+    node.classList.remove("is-latest-reply");
+    latestReply = node;
+   }
+  }
+  if (latestReply) latestReply.classList.add("is-latest-reply");
   this.drawnRowsById.clear();
   for (const node of nodes) {
    if (node.dataset.id) this.drawnRowsById.set(node.dataset.id, node);
@@ -5636,7 +5666,15 @@ class Detail {
     }
     if (sent) { article.append(attachmentBundle(sent.files)); copied = caption; }
    }
-   else article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));
+   else {
+    article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));
+    const replyText = (entry.text ?? "").trim();
+    if (!webGuest && replyText) {
+     const replyActions = el("div", "chat-reply-actions");
+     replyActions.append(createListenButton(() => replyListener.listen(entry.id, entry.text ?? "")));
+     article.append(replyActions);
+    }
+   }
    this.bindMessageMenu(article, copied, entry.kind === "reply", entry.kind === "reply");
    return article;
   }

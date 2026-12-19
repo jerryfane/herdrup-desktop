@@ -4,6 +4,7 @@ import "./dictation.css";
 import { errorText } from "./errors";
 import { motionMode } from "./motion";
 import { webGuest } from "./platform";
+import { replyListener } from "./replyListener";
 
 /** Smooths incoming 10fps dictation bar levels at 60fps via exponential decay; snaps directly
  *  under reduced motion or `.holds-still`. */
@@ -177,6 +178,7 @@ export class ComposerDictation {
   }
   start() {
     if (this.disposed || this.busy || this.button.disabled) return;
+    replyListener.stopForDictation();
     owner?.stop(); owner = this;
     external?.(); external = null;
     const token = crypto.randomUUID(); this.token = token;
