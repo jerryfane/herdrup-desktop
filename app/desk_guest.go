@@ -17,6 +17,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
+	"github.com/jerryfane/herdrup-desktop/internal/live"
 )
 
 // GuestInvitation contains display information, not the invitation bearer.
@@ -538,6 +539,14 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 	}
 	publishState("connecting", "", "")
 	listed := false
+	toolWatchStarted := false
+	startToolWatch := func() {
+		if toolWatchStarted {
+			return
+		}
+		toolWatchStarted = true
+		go d.followGuestToolRequests(ctx, l)
+	}
 	recheckRetries := 0
 	for ctx.Err() == nil {
 		wait := guestStatusPoll
@@ -602,6 +611,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			}
 			StateChanged.Broadcast(d.state)
 			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+			startToolWatch()
 		} else {
 			features := l.guest.Features()
 			d.mu.Lock()
@@ -639,6 +649,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				d.state = ConnState{Phase: "connected", Machine: access.MachineLabel, Guest: &GuestConnection{Access: access, Features: features, Fingerprint: fingerprint, Availability: availability}}
 				StateChanged.Broadcast(d.state)
 				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+				startToolWatch()
 			}
 		}
 		select {
@@ -802,6 +813,7 @@ type GuestChat struct {
 	// guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	TranscriptImages      bool `json:"transcriptImages,omitempty"`
+	PaneShowTool          bool `json:"paneShowTool,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
@@ -822,7 +834,55 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 		TranscriptAgy:              err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptAgy(),
 		TopicTranscriptUnsupported: err == nil && caps != nil && caps.AgentTopics && !caps.AgentTranscriptTopic,
 		TranscriptImages:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptImages(),
+		PaneShowTool:               err == nil && v.client.CachedPaneShowTool(),
 	}, err
+}
+
+// followGuestToolRequests subscribes to pane.tool_requested on a guest link
+// when the host advertises capabilities.pane_show_tool and events_v2.
+func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
+	if l.guestClient == nil {
+		return
+	}
+	pong, err := l.guestClient.Ping(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	if !l.guestClient.CachedPaneShowTool() || !herdrapi.CapabilityEventsV2.Supported(pong.Capabilities) {
+		return
+	}
+	opts := engine.SubscribeOptions{
+		Subscriptions: []herdrapi.Subscription{engine.PaneToolRequestedSubscription()},
+		Silence:       live.DefaultTiming.Silence,
+		Backoff:       live.DefaultTiming.Reconnect,
+		NoList:        true,
+	}
+	_ = l.guestClient.Subscribe(ctx, opts, func(e engine.Event) {
+		if e.Kind != engine.EventLine || e.Line == nil {
+			return
+		}
+		req := live.DecodeToolRequested(*e.Line)
+		if req == nil {
+			return
+		}
+		d.mu.Lock()
+		granted := ctx.Err() == nil && d.link == l && slices.ContainsFunc(l.agents, func(a herdrapi.AgentInfo) bool {
+			return a.PaneID == req.PaneID
+		})
+		d.mu.Unlock()
+		if !granted {
+			return
+		}
+		PaneToolRequestedEvent.Broadcast(PaneToolRequested{
+			MachineID:     l.id,
+			Session:       "",
+			PaneID:        req.PaneID,
+			Tool:          req.Tool,
+			Path:          req.Path,
+			TerminalID:    req.TerminalID,
+			RequestedAtMs: req.RequestedAtMs,
+		})
+	})
 }
 
 func (d *Desk) paneRecipient(v *interaction) (string, error) {

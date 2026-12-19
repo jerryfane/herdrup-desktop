@@ -50,12 +50,16 @@ type Update struct {
 	TranscriptImages bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
-	Live      bool // true when events_v2 drives updates, false when polling
-	Listed    time.Time
+	// PaneShowTool is capabilities.pane_show_tool from the same ping.
+	PaneShowTool bool
+	Live         bool // true when events_v2 drives updates, false when polling
+	Listed       time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
 	// disappearing from a filtered list or an unavailable federation peer.
 	ExitedPaneID   string
 	FinishedPaneID string
+	// ToolRequested is non-nil when an agent requested opening a Chat tool.
+	ToolRequested *PaneToolRequested
 }
 
 // Watch lists agents and keeps them current, calling update after every
@@ -76,6 +80,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	transcriptImages := c.CachedTranscriptImages()
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
+	paneShowTool := c.CachedPaneShowTool()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
 
 	type listed struct {
@@ -98,7 +103,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	// they stand, and the ping's capabilities, which every update carries
 	// (Desk treats each update's capability fields as authoritative).
 	snapshot := func(at time.Time) Update {
-		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, TranscriptImages: transcriptImages, GramReply: gramReply, Live: live, Listed: at}
+		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, TranscriptImages: transcriptImages, GramReply: gramReply, PaneShowTool: paneShowTool, Live: live, Listed: at}
 	}
 	load := func() {
 		loading = true
@@ -157,7 +162,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	stream := make(chan streamMsg)
 	streamErr := make(chan error, 1)
 	if live {
-		go func() { streamErr <- follow(ctx, c, t, agentBgWork, stream) }()
+		go func() { streamErr <- follow(ctx, c, t, agentBgWork, paneShowTool, stream) }()
 	}
 	interval := t.Poll
 	if live {
@@ -180,6 +185,14 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		case <-tick.C:
 			reload()
 		case m := <-stream:
+			if m.toolRequested != nil {
+				if paneShowTool {
+					u := snapshot(m.at)
+					u.ToolRequested = m.toolRequested
+					update(u)
+				}
+				continue
+			}
 			if m.exitedPaneID != "" {
 				u := snapshot(m.at)
 				u.ExitedPaneID = m.exitedPaneID
@@ -234,10 +247,11 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 // streamMsg is one thing the stream says: a change, or that the agents
 // must be re-listed.
 type streamMsg struct {
-	change       *Change
-	reload       bool
-	at           time.Time
-	exitedPaneID string
+	change        *Change
+	reload        bool
+	at            time.Time
+	exitedPaneID  string
+	toolRequested *PaneToolRequested
 }
 
 // follow keeps an events.subscribe open (engine.Subscribe) and passes on
@@ -245,7 +259,7 @@ type streamMsg struct {
 // event, a lag notice and a reopened stream, since events may have been
 // missed while it was down. The watcher lists itself, so Subscribe's own
 // re-lists are off.
-func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork bool, out chan<- streamMsg) error {
+func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneShowTool bool, out chan<- streamMsg) error {
 	send := func(m streamMsg) {
 		m.at = time.Now()
 		select {
@@ -254,8 +268,8 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork bool, o
 		}
 	}
 	opts := engine.SubscribeOptions{Silence: t.Silence, Backoff: t.Reconnect, NoList: true}
-	if agentBgWork {
-		opts.Subscriptions = engine.BoardSubscriptionsWithBackgroundWork()
+	if agentBgWork || paneShowTool {
+		opts.Subscriptions = engine.BoardSubscriptionsFor(agentBgWork, paneShowTool)
 	}
 	first := true
 	return c.Subscribe(ctx, opts, func(e engine.Event) {
@@ -272,6 +286,12 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork bool, o
 		case engine.EventLine:
 			if e.Line == nil {
 				return
+			}
+			if paneShowTool {
+				if req := DecodeToolRequested(*e.Line); req != nil {
+					send(streamMsg{toolRequested: req})
+					return
+				}
 			}
 			change, reload := Decode(*e.Line)
 			exited := ""

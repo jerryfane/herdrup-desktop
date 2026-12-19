@@ -99,6 +99,7 @@ export class ChatToolTerminals {
  private readonly stage = el("div", "ctt-stage");
 
  private shells: SavedTerminal[] = [];
+ private readonly transientShells = new Map<string, SavedTerminal>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
  private visible = false;
@@ -268,8 +269,15 @@ export class ChatToolTerminals {
    this.shells = saved.filter(entry => {
     if (!entry.paneID || entry.paneID === this.options.agentPaneID || seen.has(entry.paneID)) return false;
     seen.add(entry.paneID);
+    this.transientShells.delete(entry.paneID);
     return true;
    });
+   for (const [paneID, entry] of this.transientShells) {
+    if (!seen.has(paneID) && paneID !== this.options.agentPaneID) {
+     seen.add(paneID);
+     this.shells.push(entry);
+    }
+   }
    if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
     this.teardownShellRuntime(this.selectedKey);
     this.selectedKey = AGENT_KEY;
@@ -321,7 +329,30 @@ export class ChatToolTerminals {
   }
  }
 
- selectTab(key: string) {
+ async selectTerminal(terminalID?: string, opts: { focus?: boolean } = {}): Promise<void> {
+  if (this.disposed) return;
+  const targetID = terminalID?.trim() ?? "";
+  if (!targetID || targetID === this.options.agentPaneID) {
+   this.selectTab(AGENT_KEY, opts);
+   return;
+  }
+  if (!this.caps.canList) {
+   this.selectTab(AGENT_KEY, opts);
+   return;
+  }
+  if (!this.shells.some(s => s.paneID === targetID)) {
+   await this.refreshSavedTerminals();
+   if (this.disposed) return;
+  }
+  if (!this.shells.some(s => s.paneID === targetID)) {
+   const entry: SavedTerminal = { id: targetID, paneID: targetID, label: targetID, createdUnixMs: Date.now() };
+   this.transientShells.set(targetID, entry);
+   this.shells = [...this.shells, entry];
+  }
+  this.selectTab(targetID, opts);
+ }
+
+ selectTab(key: string, opts: { focus?: boolean } = {}) {
   if (this.disposed) return;
   if (key !== AGENT_KEY && !this.shells.some(s => s.paneID === key)) return;
   const changed = this.selectedKey !== key;
@@ -333,7 +364,7 @@ export class ChatToolTerminals {
    const existing = this.runtimes.get(key);
    if (existing) {
     this.fitShell(existing);
-    if (this.visible && existing.state === "ready") existing.term?.focus();
+    if (opts.focus !== false && this.visible && existing.state === "ready") existing.term?.focus();
    } else {
     void this.ensureShellMounted(key);
    }

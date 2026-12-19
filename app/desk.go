@@ -154,6 +154,18 @@ type BoardUpdate struct {
 	MachineID string `json:"machineID"`
 }
 
+// PaneToolRequested is broadcast when an agent asks to open a Chat tool
+// (herdr pane.tool_requested, gated by capabilities.pane_show_tool).
+type PaneToolRequested struct {
+	MachineID     string `json:"machineID"`
+	Session       string `json:"session"`
+	PaneID        string `json:"paneID"`
+	Tool          string `json:"tool"`
+	Path          string `json:"path,omitempty"`
+	TerminalID    string `json:"terminalID,omitempty"`
+	RequestedAtMs int64  `json:"requestedAtMs"`
+}
+
 var (
 	// BoardChanged is sent after every agent.list.
 	BoardChanged = mygo.NewEvent[BoardUpdate]("board:changed")
@@ -162,6 +174,8 @@ var (
 	// MachineStatusChanged is sent with the saved machines' statuses when
 	// SetMachineFederation has re-read them.
 	MachineStatusChanged = mygo.NewEvent[[]SavedMachineStatus]("machine-status:changed")
+	// PaneToolRequestedEvent is sent when an agent asks to open a Chat tool.
+	PaneToolRequestedEvent = mygo.NewEvent[PaneToolRequested]("pane:tool-requested")
 )
 
 // storeLock serialises reads and writes of the desk's files (machines.json,
@@ -1602,6 +1616,23 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
+			if u.ToolRequested != nil {
+				d.mu.Lock()
+				current := wctx.Err() == nil && d.link == l
+				d.mu.Unlock()
+				if current {
+					PaneToolRequestedEvent.Broadcast(PaneToolRequested{
+						MachineID:     l.id,
+						Session:       name,
+						PaneID:        u.ToolRequested.PaneID,
+						Tool:          u.ToolRequested.Tool,
+						Path:          u.ToolRequested.Path,
+						TerminalID:    u.ToolRequested.TerminalID,
+						RequestedAtMs: u.ToolRequested.RequestedAtMs,
+					})
+				}
+				return
+			}
 			if u.ExitedPaneID != "" {
 				d.mu.Lock()
 				if wctx.Err() == nil {

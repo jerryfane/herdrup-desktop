@@ -33,13 +33,36 @@ func BoardSubscriptions() []herdrapi.Subscription {
 // BoardSubscriptionsWithBackgroundWork adds agent.background_work_changed to
 // BoardSubscriptions for servers advertising capabilities.agent_background_work.
 func BoardSubscriptionsWithBackgroundWork() []herdrapi.Subscription {
-	subs := BoardSubscriptions()
-	return append(subs, herdrapi.Subscription{
+	return BoardSubscriptionsFor(true, false)
+}
+
+// PaneToolRequestedSubscription subscribes to pane.tool_requested events
+// for servers advertising capabilities.pane_show_tool.
+func PaneToolRequestedSubscription() herdrapi.Subscription {
+	return herdrapi.Subscription{
 		Value: herdrapi.UnknownVariant{
-			Tag: "agent.background_work_changed",
-			Raw: json.RawMessage(`{"type":"agent.background_work_changed"}`),
+			Tag: "pane.tool_requested",
+			Raw: json.RawMessage(`{"type":"pane.tool_requested"}`),
 		},
-	})
+	}
+}
+
+// BoardSubscriptionsFor returns BoardSubscriptions plus optional capability-gated
+// subscriptions.
+func BoardSubscriptionsFor(agentBgWork, paneShowTool bool) []herdrapi.Subscription {
+	subs := BoardSubscriptions()
+	if agentBgWork {
+		subs = append(subs, herdrapi.Subscription{
+			Value: herdrapi.UnknownVariant{
+				Tag: "agent.background_work_changed",
+				Raw: json.RawMessage(`{"type":"agent.background_work_changed"}`),
+			},
+		})
+	}
+	if paneShowTool {
+		subs = append(subs, PaneToolRequestedSubscription())
+	}
+	return subs
 }
 
 // Backoff is an exponential reconnect delay: Initial, doubling, capped at

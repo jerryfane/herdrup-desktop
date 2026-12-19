@@ -25,6 +25,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			AgentBackgroundWork bool `json:"agent_background_work"`
 			GuestFolderShare    bool `json:"guest_folder_share"`
 			TranscriptImages    bool `json:"transcript_images"`
+			PaneShowTool        bool `json:"pane_show_tool"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
@@ -35,6 +36,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.transcriptImages = extra.Capabilities.TranscriptImages
+	c.paneShowTool = extra.Capabilities.PaneShowTool
 	c.mu.Unlock()
 	return pong, nil
 }

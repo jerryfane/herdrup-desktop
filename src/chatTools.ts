@@ -3,7 +3,7 @@ import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
 import { mountToolsDivider } from "./chatToolsDivider";
-import { PreviewHistory, type AttachmentSource, type PreviewFile, type Snapshot } from "./chatToolsModel";
+import { PreviewHistory, type AttachmentSource, type ChatToolName, type PaneToolRequest, type PreviewFile, type Snapshot } from "./chatToolsModel";
 import type { AgentView } from "./mygo";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
@@ -116,7 +116,7 @@ export class ChatTools {
   this.element.hidden = true;
   this.actions.changed();
  }
- private open(tab: Tab) {
+ private open(tab: Tab, opts: { focus?: boolean } = {}) {
   this.tab = tab;
   this.element.inert = false;
   this.element.hidden = false;
@@ -125,7 +125,22 @@ export class ChatTools {
   if (tab === "files") this.files.show(); else this.files.hide();
   if (tab === "prompts") this.prompts.show(); else this.prompts.hide();
   this.actions.changed();
-  if (this.overlays && !this.element.contains(document.activeElement)) this.header.querySelector<HTMLButtonElement>(`[data-tool=${tab}]`)?.focus();
+  if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) this.header.querySelector<HTMLButtonElement>(`[data-tool=${tab}]`)?.focus();
+ }
+ openTool(tab: ChatToolName, opts?: { focus?: boolean }) {
+  this.open(tab, opts);
+ }
+ showRequest(request: PaneToolRequest) {
+  if (request.tool === "preview") {
+   if (request.path) void this.read(request.path, undefined, { focus: false });
+   return;
+  }
+  if (request.tool === "terminal") {
+   this.open("terminal", { focus: false });
+   void this.actions.terminalView.selectTerminal(request.terminalID, { focus: false });
+   return;
+  }
+  this.open(request.tool, { focus: false });
  }
  update(entries: readonly Entry[], more: boolean) { this.prompts.update(entries, more); }
  reset() {
@@ -146,9 +161,9 @@ export class ChatTools {
   blank.append(part("span", "tool-icon ti-preview"), part("strong", "", "Open a file from chat"), part("span", "", "Click a filename to preview it here."), action("Browse files", () => this.open("files"), "files"));
   this.preview.replaceChildren(blank);
  }
- async read(path: string, attachment?: AttachmentSource) {
+ async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
   const request = ++this.request;
-  this.open("preview");
+  this.open("preview", opts);
   const status = part("div", "tool-empty", `Opening ${nameOf(path)}…`);
   status.setAttribute("role", "status");
   this.preview.replaceChildren(status);

@@ -93,16 +93,39 @@ function choice(label: string, first: string, second: string, select: (second: b
  return group;
 }
 
+const AUDIO_MIME = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
+const VIDEO_MIME = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+
+function decodeBase64Bytes(dataBase64: string): Uint8Array<ArrayBuffer> {
+ const bin = atob(dataBase64);
+ const bytes = new Uint8Array(bin.length);
+ for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+ return bytes;
+}
+
 export class ChatFilePreview {
  readonly element = document.createElement("div");
  readonly controls = document.createElement("div");
+ private mediaUrl: string | null = null;
  constructor() {
   this.element.className = "chat-file-preview";
   this.controls.className = "chat-file-preview-controls";
  }
  dispose() {
+  if (this.mediaUrl) {
+   URL.revokeObjectURL(this.mediaUrl);
+   this.mediaUrl = null;
+  }
   this.controls.replaceChildren(); this.controls.hidden = true;
   this.element.replaceChildren();
+ }
+ private mediaSrc(file: PreviewFile): string {
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+   const blob = new Blob([decodeBase64Bytes(file.dataBase64)], { type: file.mime });
+   this.mediaUrl = URL.createObjectURL(blob);
+   return this.mediaUrl;
+  }
+  return `data:${file.mime};base64,${file.dataBase64}`;
  }
  show(path: string, file: PreviewFile) {
   this.dispose();
@@ -114,7 +137,32 @@ export class ChatFilePreview {
    attachImageZoom(stage, image);
    return;
   }
-  const bytes = Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0));
+  if (AUDIO_MIME.test(file.mime)) {
+   const stage = document.createElement("div"); stage.className = "cfp-media-stage";
+   const audio = document.createElement("audio");
+   audio.className = "cfp-audio";
+   audio.controls = true;
+   audio.autoplay = false;
+   audio.preload = "metadata";
+   audio.setAttribute("aria-label", file.name);
+   audio.src = this.mediaSrc(file);
+   stage.append(audio); this.element.append(stage);
+   return;
+  }
+  if (VIDEO_MIME.test(file.mime)) {
+   const stage = document.createElement("div"); stage.className = "cfp-media-stage";
+   const video = document.createElement("video");
+   video.className = "cfp-video";
+   video.controls = true;
+   video.autoplay = false;
+   video.playsInline = true;
+   video.preload = "metadata";
+   video.setAttribute("aria-label", file.name);
+   video.src = this.mediaSrc(file);
+   stage.append(video); this.element.append(stage);
+   return;
+  }
+  const bytes = decodeBase64Bytes(file.dataBase64);
   const text = new TextDecoder().decode(bytes);
   const source = () => sourceView(text, path.split(".").pop()!.toLowerCase());
   if (file.mime === "text/html") {

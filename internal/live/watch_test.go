@@ -19,6 +19,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 	"github.com/jerryfane/herdrup-desktop/internal/live"
 	"golang.org/x/crypto/ssh"
 )
@@ -553,5 +554,70 @@ func TestFirstSubscriptionDoesNotRelistWithoutBackgroundWork(t *testing.T) {
 	time.Sleep(quiet)
 	if got := f.lists.Load(); got != 1 {
 		t.Fatalf("first subscription made %d lists, want 1", got)
+	}
+}
+
+func TestPaneToolRequestedDeliveredWhenCapable(t *testing.T) {
+	f, c := newFakeWith(t, true, map[string]bool{"pane_show_tool": true})
+	updates, _ := watch(t, c)
+	if u := next(t, updates); !u.PaneShowTool {
+		t.Fatalf("initial update PaneShowTool = false, want true")
+	}
+	waitStreams(t, f, 1)
+	f.events <- `{"seq":1,"event":"pane.tool_requested","data":{"pane_id":"w1:p1","tool":"preview","path":"/tmp/demo.mp4","requested_at_ms":12345}}`
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case u := <-updates:
+			if u.ToolRequested == nil {
+				continue
+			}
+			if u.ToolRequested.PaneID != "w1:p1" || u.ToolRequested.Tool != "preview" || u.ToolRequested.Path != "/tmp/demo.mp4" || u.ToolRequested.RequestedAtMs != 12345 {
+				t.Fatalf("unexpected ToolRequested: %+v", u.ToolRequested)
+			}
+			return
+		case <-deadline:
+			t.Fatal("pane.tool_requested event never reached Watch")
+		}
+	}
+}
+
+func TestPaneToolRequestedIgnoredWithoutCapability(t *testing.T) {
+	f, c := newFake(t, true)
+	updates, _ := watch(t, c)
+	if u := next(t, updates); u.PaneShowTool {
+		t.Fatalf("initial update PaneShowTool = true, want false")
+	}
+	waitStreams(t, f, 1)
+	f.events <- `{"seq":1,"event":"pane.tool_requested","data":{"pane_id":"w1:p1","tool":"files","requested_at_ms":1}}`
+	select {
+	case u := <-updates:
+		if u.ToolRequested != nil {
+			t.Fatalf("unexpected ToolRequested without capability: %+v", u.ToolRequested)
+		}
+	case <-time.After(quiet):
+	}
+}
+
+func TestDecodeToolRequestedValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   herdrapi.SubscriptionStreamEvent
+		ok   bool
+	}{
+		{"preview ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"preview","path":"/a/b.png","requested_at_ms":1}`)}, true},
+		{"preview missing path", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"preview","requested_at_ms":1}`)}, false},
+		{"preview relative path", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"preview","path":"a/b.png","requested_at_ms":1}`)}, false},
+		{"terminal ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"terminal","terminal_id":"w1:p2","requested_at_ms":2}`)}, true},
+		{"files ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"files","requested_at_ms":3}`)}, true},
+		{"prompts ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"prompts","requested_at_ms":4}`)}, true},
+		{"unknown tool", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"unknown","requested_at_ms":5}`)}, false},
+		{"missing pane_id", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"tool":"files","requested_at_ms":6}`)}, false},
+	}
+	for _, tc := range cases {
+		got := live.DecodeToolRequested(tc.ev)
+		if (got != nil) != tc.ok {
+			t.Errorf("%s: DecodeToolRequested = %+v, want ok=%v", tc.name, got, tc.ok)
+		}
 	}
 }
