@@ -3813,8 +3813,10 @@ export const Voice = {
 /**
  * Dictation runs the bundled microphone helper. On-device (the default) it
  * recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
- * (voice is set), the helper only records, and Finish uploads the recording
- * to OpenRouter with the person's own key.
+ * (voice is set), the helper records for OpenRouter while running whisper in
+ * parallel for live partial text, and Finish uploads the recording to
+ * OpenRouter with the person's own key so its final transcript replaces the
+ * preview.
  */
 export const Dictation = {
   /**
