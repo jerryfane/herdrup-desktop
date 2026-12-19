@@ -231,6 +231,8 @@ async function mountChatWithReviews(reviews: TranscriptReview[], reviewTranscrip
   "Desk.TopicsAvailable": () => false,
   "Desk.PaneMuted": () => false,
   "Desk.SavedPrompts": () => [],
+  // Listen loads its settings when the chat mounts (initReplyListenerSettings).
+  "Voice.Settings": () => ({ listenEnabled: false, listenVoice: "", listenSpeed: 1 }),
   "Desk.ComposerAttachments": () => ({ chips: [] }),
   "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: false }),
   // A web owner's link carries its grant scope; a share's connection has none (mygo.ts ownerScope).
