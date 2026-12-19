@@ -165,6 +165,8 @@ export function rowMarkers(r: Row, nowUnixMs = Date.now()): HTMLElement[] {
     out.push(m);
   }
   if (r.hibernated) {
+    // The pill stays short ("Sleeping" / "Wake failed") so the row never truncates it; the
+    // full "Sleeping · since <time>" is its tooltip and the ChatView header.
     const label = sleepingStatusLabel(
       initialHibernationState(r.hibernated, r.hibernatedSinceUnixMs, r.wakeError),
       new Date(nowUnixMs),
@@ -174,17 +176,16 @@ export function rowMarkers(r: Row, nowUnixMs = Date.now()): HTMLElement[] {
     m.title = r.wakeError ? `Wake failed: ${r.wakeError}` : label;
     const dot = el("span", "marker-dot");
     dot.setAttribute("aria-hidden", "true");
-    m.append(dot, el("span", "", label));
+    m.append(dot, el("span", "", r.wakeError ? "Wake failed" : "Sleeping"));
     out.push(m);
   }
   return out;
 }
 
-/** How long the agent has been in its state, at the end of the name line.
- *  Omitted while sleeping because the sleeping pill already carries "since <time>". */
+/** How long the agent has been in its state, at the end of the name line; while sleeping,
+ *  how long it has slept (next to the "Sleeping" pill). */
 export function rowAge(r: Row, nowUnixMs: number): HTMLElement | null {
-  if (r.hibernated) return null;
-  const age = timeInState(r.statusSinceUnixMs, nowUnixMs);
+  const age = timeInState(r.hibernated ? r.hibernatedSinceUnixMs : r.statusSinceUnixMs, nowUnixMs);
   return age === null ? null : el("span", "age t-row-age", age);
 }
 

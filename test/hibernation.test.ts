@@ -264,10 +264,12 @@ describe("web board and list row markers", () => {
       expect(markers[0]!.dataset.testid).toBe("agent-row-sleeping-marker");
       expect(markers[0]!.children).toHaveLength(2);
       const labelSpan = markers[0]!.children[1] as ReturnType<typeof makeEl>;
-      expect(labelSpan.textContent).toContain("Sleeping · since");
+      expect(labelSpan.textContent).toBe("Sleeping");
+      expect(markers[0]!.title).toContain("Sleeping · since");
 
-      // Sleeping row suppresses the bare "1d" age.
-      expect(rowAge(sleepingRow, now)).toBeNull();
+      // Next to the pill, the age is how long it has slept.
+      const sleptFor = { ...sleepingRow, statusSinceUnixMs: since - 3 * 24 * 3600_000 };
+      expect((rowAge(sleptFor, now) as unknown as ReturnType<typeof makeEl>).textContent).toBe("18h");
 
       // Awake idle row still shows age and no sleeping marker.
       const awakeRow: Row = { ...sleepingRow, hibernated: undefined, hibernatedSinceUnixMs: undefined };
