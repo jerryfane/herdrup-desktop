@@ -30,24 +30,28 @@ export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stag
 
 /** Pinch (ctrl+wheel in Chromium/WebKitGTK/WebView2, gesture events in macOS WebKit) and
  * double-click zoom; two-finger scroll and drag pan while zoomed. */
-export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement) {
+export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement): { zoomed(): boolean } {
  let view = FIT;
  const box = () => {
   const rect = stage.getBoundingClientRect();
   // `offsetWidth/Height` is the fitted (untransformed) size.
-  return { stage: { width: rect.width, height: rect.height }, fitted: { width: image.offsetWidth, height: image.offsetHeight }, rect };
+  return { stage: { width: rect.width, height: rect.height }, fitted: { width: image.offsetWidth, height: image.offsetHeight } };
  };
- const point = (event: { clientX: number; clientY: number }, rect: DOMRect) =>
-  ({ x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 });
+ // Relative to the image's untransformed centre: the transformed box keeps its centre moved by
+ // (tx, ty), since the transform origin is the centre.
+ const point = (event: { clientX: number; clientY: number }) => {
+  const r = image.getBoundingClientRect();
+  return { x: event.clientX - (r.left + r.width / 2 - view.tx), y: event.clientY - (r.top + r.height / 2 - view.ty) };
+ };
  const draw = () => {
   image.style.transform = view.scale === 1 && view.tx === 0 && view.ty === 0
    ? "" : `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
   stage.classList.toggle("zoomed", view.scale > 1);
  };
  stage.addEventListener("wheel", event => {
-  const { stage: s, fitted, rect } = box();
+  const { stage: s, fitted } = box();
   if (event.ctrlKey) {
-   const p = point(event, rect);
+   const p = point(event);
    view = zoomAt(view, Math.exp(-event.deltaY * 0.01), p.x, p.y, fitted, s);
   } else if (view.scale > 1) {
    view = panBy(view, -event.deltaX, -event.deltaY, fitted, s);
@@ -61,7 +65,7 @@ export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement) {
  stage.addEventListener("gesturestart", event => {
   event.preventDefault();
   pinchFrom = view;
-  pinchAt = "clientX" in event ? point(event as unknown as MouseEvent, box().rect) : { x: 0, y: 0 };
+  pinchAt = "clientX" in event ? point(event as unknown as MouseEvent) : { x: 0, y: 0 };
  });
  stage.addEventListener("gesturechange", event => {
   event.preventDefault();
@@ -72,8 +76,8 @@ export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement) {
   draw();
  });
  stage.addEventListener("dblclick", event => {
-  const { stage: s, fitted, rect } = box();
-  const p = point(event, rect);
+  const { stage: s, fitted } = box();
+  const p = point(event);
   view = view.scale > 1 ? FIT : zoomAt(FIT, 2, p.x, p.y, fitted, s);
   draw();
  });
@@ -96,4 +100,5 @@ export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement) {
  };
  stage.addEventListener("pointerup", release);
  stage.addEventListener("pointercancel", release);
+ return { zoomed: () => view.scale > 1 };
 }
