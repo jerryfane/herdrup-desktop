@@ -10,6 +10,15 @@ interface PromptActions {
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const calendar = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 
+function dayGroupLabel(date: Date, now: Date): string {
+ const current = date.toDateString();
+ if (current === now.toDateString()) return "Today";
+ const yesterday = new Date(now);
+ yesterday.setDate(now.getDate() - 1);
+ if (current === yesterday.toDateString()) return "Yesterday";
+ return calendar.format(date);
+}
+
 /** Page through the conversation's existing cursor, not a second copy of the
  * transcript. Browsing fetches as the end comes into view. Search keeps going
  * past pages without matches until it fills the view or reaches the start. */
@@ -29,15 +38,18 @@ export class ChatToolPrompts {
 
  constructor(private readonly actions: PromptActions) {
   this.element.className = "tool-history";
+  const searchRow = document.createElement("div");
+  searchRow.className = "tool-search-row";
   this.field.type = "search";
   this.field.className = "tool-search";
-  this.field.placeholder = "Search prompts";
-  this.field.setAttribute("aria-label", this.field.placeholder);
+  this.field.placeholder = "Search prompts…";
+  this.field.setAttribute("aria-label", "Search prompts");
   this.field.oninput = () => { this.list.scrollTop = 0; this.render(); };
+  searchRow.append(this.field);
   this.list.className = "tool-results";
   this.status.className = "tool-history-status";
   this.status.setAttribute("role", "status");
-  this.element.append(this.field, this.list);
+  this.element.append(searchRow, this.list);
   this.sentinel = new IntersectionObserver(records => {
    if (records.some(r => r.isIntersecting) && !this.failed) void this.next();
   }, { root: this.list, rootMargin: "0px 0px 180px" });
@@ -77,7 +89,7 @@ export class ChatToolPrompts {
   this.sentinel.disconnect();
   const query = this.field.value.trim().toLowerCase();
   const fragment = document.createDocumentFragment();
-  const today = new Date().toDateString();
+  const now = new Date();
   let day = "";
   for (const prompt of this.prompts ??= toolPrompts(this.entries)) {
    const start = query ? prompt.text.toLowerCase().indexOf(query) : 0;
@@ -87,29 +99,36 @@ export class ChatToolPrompts {
    if (current !== day) {
     day = current;
     const heading = document.createElement("h3");
-    heading.textContent = current === today ? "Today" : calendar.format(date);
+    heading.textContent = dayGroupLabel(date, now);
     fragment.append(heading);
    }
    const row = document.createElement("div");
    row.className = "tool-prompt";
    const jump = document.createElement("button");
+   jump.type = "button";
    jump.className = "tool-prompt-jump";
    jump.title = "Jump to prompt";
    jump.onclick = () => this.actions.jump(prompt.id);
    const text = document.createElement("span");
    text.textContent = start > 60 ? "…" + prompt.text.slice(start - 36) : prompt.text;
+   jump.append(text);
+
+   const right = document.createElement("div");
+   right.className = "tool-prompt-right";
    const time = document.createElement("time");
    time.textContent = clock.format(date);
-   jump.append(text, time);
    const reuse = document.createElement("button");
-   reuse.className = "tool-action glass glass-control glass-pill";
+   reuse.type = "button";
+   reuse.className = "tool-micro-btn tool-prompt-reuse";
    reuse.title = "Add to draft";
    reuse.setAttribute("aria-label", reuse.title);
    const icon = document.createElement("span");
    icon.className = "tool-icon ti-reuse";
    reuse.append(icon);
    reuse.onclick = () => this.actions.reuse(prompt.text);
-   row.append(jump, reuse);
+   right.append(time, reuse);
+
+   row.append(jump, right);
    fragment.append(row);
   }
   const empty = !fragment.childElementCount;
