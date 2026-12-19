@@ -790,6 +790,8 @@ export interface GramAttachment {
   determinate: boolean;
   indeterminate: boolean;
   failed: boolean;
+  /** Thumbnail is an optional small data: URL preview for staged image attachments. */
+  thumbnail?: string;
 }
 
 /**

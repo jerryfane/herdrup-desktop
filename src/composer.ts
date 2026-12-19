@@ -6,6 +6,7 @@ import { COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
 import { motionMode, motionSeconds } from "./motion";
+import { openImageLightbox } from "./chatReplyImage";
 
 // AdaptiveComposer's editor stays in its card. The same textarea, selection,
 // undo stack and send action remain mounted while the handle changes its height.
@@ -317,19 +318,85 @@ export function composerRing(diameter: number, progress: number | null): HTMLEle
   return box;
 }
 
+const REMOVE_X_SVG = `<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
+
 export function composerAttachment(c: GramAttachment, sending: boolean, removeFile: () => void, retry: () => void): HTMLElement {
-  const box = document.createElement("div"); box.className = "gchip" + (c.failed ? " failed" : "");
-  const pic = document.createElement("div"); pic.className = "gchip-icon" + (c.state === "sent" ? " sent" : "");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "gchip-remove";
+  remove.setAttribute("aria-label", `Remove ${c.name}`);
+  remove.disabled = sending;
+  remove.innerHTML = REMOVE_X_SVG;
+  remove.onclick = event => { event.stopPropagation(); removeFile(); };
+
   const progress = chipRing(c);
-  if (progress !== null) pic.append(composerRing(34, progress === "spin" ? null : progress));
-  pic.append(composerGlyph(chipGlyph(c), 19));
-  const lines = document.createElement("div"); lines.className = "gchip-lines";
+
+  if (c.isImage) {
+    const box = document.createElement("div");
+    box.className = "gchip gchip-image" + (c.failed ? " failed" : "");
+    box.title = c.label ? `${c.name} · ${c.label}` : c.name;
+
+    const thumb = document.createElement("div");
+    thumb.className = "gchip-thumb" + (c.state === "sent" ? " sent" : "");
+
+    if (c.thumbnail) {
+      const img = document.createElement("img");
+      img.className = "gchip-thumb-img";
+      img.src = c.thumbnail;
+      img.alt = c.name;
+      img.decoding = "async";
+      thumb.append(img);
+    } else {
+      const icon = document.createElement("div");
+      icon.className = "gchip-icon" + (c.state === "sent" ? " sent" : "");
+      icon.append(composerGlyph(chipGlyph(c), 19));
+      thumb.append(icon);
+    }
+
+    if (progress !== null || c.failed) {
+      const overlay = document.createElement("div");
+      overlay.className = "gchip-thumb-overlay";
+      if (progress !== null) overlay.append(composerRing(30, progress === "spin" ? null : progress));
+      if (c.failed) overlay.append(composerGlyph(chipGlyph(c), 16));
+      thumb.append(overlay);
+    }
+
+    if (c.state === "uploadFailed" && !sending) {
+      thumb.setAttribute("role", "button");
+      thumb.tabIndex = 0;
+      thumb.setAttribute("aria-label", `Retry ${c.name}`);
+      thumb.onclick = retry;
+      thumb.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); retry(); } };
+    } else if (c.thumbnail) {
+      const src = c.thumbnail;
+      thumb.setAttribute("role", "button");
+      thumb.tabIndex = 0;
+      thumb.setAttribute("aria-label", `Preview ${c.name}`);
+      const open = () => openImageLightbox([{
+        name: c.name,
+        alt: c.name,
+        thumbSrc: src,
+        loadPreview: async () => ({ url: src, name: c.name }),
+      }], 0, thumb);
+      thumb.onclick = open;
+      thumb.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } };
+    }
+
+    box.append(thumb, remove);
+    return box;
+  }
+
+  const box = document.createElement("div");
+  box.className = "gchip gchip-file" + (c.failed ? " failed" : "");
+  const pic = document.createElement("div");
+  pic.className = "gchip-icon" + (c.state === "sent" ? " sent" : "");
+  if (progress !== null) pic.append(composerRing(30, progress === "spin" ? null : progress));
+  pic.append(composerGlyph(chipGlyph(c), 18));
+  const lines = document.createElement("div");
+  lines.className = "gchip-lines";
   for (const [className, text] of [["gchip-name", c.name], ["gchip-status", c.label]]) {
     const line = document.createElement("span"); line.className = className!; line.textContent = text!; lines.append(line);
   }
-  const remove = document.createElement("button"); remove.type = "button"; remove.className = "gchip-remove";
-  remove.setAttribute("aria-label", `Remove ${c.name}`); remove.disabled = sending; remove.append(composerGlyph("close", 15));
-  remove.onclick = event => { event.stopPropagation(); removeFile(); };
   box.append(pic, lines, remove);
   if (c.state === "uploadFailed" && !sending) {
     pic.setAttribute("role", "button"); pic.tabIndex = 0; pic.setAttribute("aria-label", `Retry ${c.name}`);

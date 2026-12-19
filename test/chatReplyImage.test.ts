@@ -237,10 +237,47 @@ describe("hydrateReplyImages", () => {
   expect(followed).toBe(0);
   const dialog = lightbox()!;
   expect(dialog.open).toBe(true);
-  expect(doc.activeElement?.textContent).toBe("Done");
+  expect(doc.activeElement?.getAttribute("aria-label")).toBe("Close");
   doc.activeElement!.click();
   expect(lightbox()).toBeNull();
   expect(doc.activeElement).toBe(trigger);
+ });
+
+ test("1C lightbox shows a bottom filmstrip for multiple images and switches on thumb click and arrow keys", async () => {
+  const { l } = loader();
+  const body = reply(["/tmp/one.png", "/tmp/two.png", "/tmp/three.png"]);
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  const triggers = body.all().filter(n => n.classList.contains("chat-reply-image-btn"));
+  expect(triggers).toHaveLength(3);
+
+  triggers[0]!.click();
+  await flush();
+  const dialog = lightbox()!;
+  expect(dialog.classList.contains("has-filmstrip")).toBe(true);
+  const thumbs = dialog.all().filter(n => n.classList.contains("chat-reply-image-lightbox-thumb"));
+  expect(thumbs).toHaveLength(3);
+  expect(thumbs[0]!.classList.contains("active")).toBe(true);
+  expect(dialog.getAttribute("aria-label")).toBe("one.png");
+
+  thumbs[2]!.click();
+  await flush();
+  expect(thumbs[2]!.classList.contains("active")).toBe(true);
+  expect(thumbs[0]!.classList.contains("active")).toBe(false);
+  expect(dialog.getAttribute("aria-label")).toBe("three.png");
+
+  dialog.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "ArrowLeft" }));
+  await flush();
+  expect(thumbs[1]!.classList.contains("active")).toBe(true);
+  expect(dialog.getAttribute("aria-label")).toBe("two.png");
+
+  const zoomBtn = dialog.all().find(n => n.getAttribute("aria-label") === "Zoom in")!;
+  expect(zoomBtn.getAttribute("aria-pressed")).toBe("false");
+  zoomBtn.click();
+  expect(zoomBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(zoomBtn.getAttribute("aria-label")).toBe("Reset zoom");
+
+  (dialog as unknown as HTMLDialogElement).close();
  });
 
  test("the lightbox shows a live preview of a thumbnail the cache evicted, and says the full image failed", async () => {

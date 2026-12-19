@@ -385,13 +385,6 @@ function basenameOf(path: string): string {
  return idx >= 0 ? path.slice(idx + 1) || path : path;
 }
 
-function formatByteSize(bytes: number): string {
- if (!Number.isFinite(bytes) || bytes <= 0) return "";
- if (bytes < 1024) return `${bytes} B`;
- if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
- return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function unavailableReason(err: unknown): string {
  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
  if (msg.includes("not_found") || msg.includes("not found")) return "File unavailable";
@@ -464,11 +457,27 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
      img.height = cached.image.height;
     }
     trigger.append(img);
+    const entry: LightboxItem = {
+     name: cached.image.name || name,
+     alt: alt || cached.image.name || name,
+     thumbSrc: cached.url,
+     loadPreview: async () => {
+      const latest = await loadThumbnail();
+      return { url: latest.url, name: latest.image.name || name };
+     },
+     loadFull: async () => {
+      const fullKey = `${loader.cacheScope}\0full\0${path}`;
+      const full = await loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path));
+      return { url: full.url, name: full.image.name || name };
+     },
+    };
+    lightboxItems.set(trigger, entry);
     trigger.addEventListener("click", ev => {
      // An image inside a link ([![shot](/a.png)](https://…)) opens the lightbox, not the link.
      ev.preventDefault();
      ev.stopPropagation();
-     openLightbox(trigger, path, alt, cached.image, loadThumbnail, loader);
+     const { items, index } = collectReplyLightboxItems(trigger, entry);
+     openImageLightbox(items, index, trigger);
     });
     figure.append(trigger);
 
@@ -501,70 +510,208 @@ function renderFallback(figure: HTMLElement, title: string, reason: string) {
  figure.append(row);
 }
 
+export interface LightboxItem {
+ name: string;
+ alt: string;
+ thumbSrc: string;
+ loadPreview: () => Promise<{ url: string; name?: string }>;
+ loadFull?: () => Promise<{ url: string; name?: string }>;
+}
+
+const lightboxItems = new WeakMap<HTMLButtonElement, LightboxItem>();
+
+function collectReplyLightboxItems(trigger: HTMLButtonElement, current: LightboxItem): { items: LightboxItem[]; index: number } {
+ const root: ParentNode =
+  (typeof trigger.closest === "function" && trigger.closest(".chat-log, .chat-transcript, .agent-detail")) ||
+  document.body;
+ const buttons = typeof root.querySelectorAll === "function"
+  ? [...root.querySelectorAll<HTMLButtonElement>("button")]
+  : [];
+ const items: LightboxItem[] = [];
+ let index = -1;
+ for (const btn of buttons) {
+  const item = lightboxItems.get(btn);
+  if (!item) continue;
+  if (btn === trigger) index = items.length;
+  items.push(item);
+ }
+ if (index < 0) return { items: [current], index: 0 };
+ return { items, index };
+}
+
+function lightboxIcon(kind: "zoomIn" | "zoomOut" | "download" | "close"): string {
+ switch (kind) {
+  case "zoomIn":
+   return `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M7 5v4M5 7h4"/></svg>`;
+  case "zoomOut":
+   return `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/></svg>`;
+  case "download":
+   return `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13h10"/></svg>`;
+  case "close":
+   return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
+ }
+}
+
 let activeLightbox: HTMLDialogElement | null = null;
 
-/** The lightbox shows the thumbnail (through the cache: the URL the inline image was given may
- *  have been revoked since) until the full image arrives. */
-function openLightbox(
- trigger: HTMLButtonElement,
- path: string,
- alt: string,
- thumb: CachedImage["image"],
- loadThumbnail: () => Promise<CachedImage>,
- loader: ReplyImageLoader,
+/** 1C full-screen image viewer: full-bleed scrim, top-right floating glass actions
+ *  (zoom, save, close), pinch/trackpad/double-click zoom via `attachImageZoom`, and
+ *  a compact bottom 42px thumbnail filmstrip when multiple images are present. */
+export function openImageLightbox(
+ items: readonly LightboxItem[],
+ startIndex = 0,
+ returnFocus?: HTMLElement | null,
 ) {
+ if (items.length === 0) return;
  activeLightbox?.close();
 
+ let currentIndex = Math.max(0, Math.min(startIndex, items.length - 1));
+ let loadSeq = 0;
+
  const dialog = document.createElement("dialog");
- dialog.className = "chat-reply-image-lightbox";
- dialog.setAttribute("aria-label", alt || thumb.name || basenameOf(path));
-
- const header = document.createElement("header");
- header.className = "chat-reply-image-lightbox-bar";
-
- const meta = document.createElement("div");
- meta.className = "chat-reply-image-lightbox-meta";
- const titleEl = document.createElement("span");
- titleEl.className = "chat-reply-image-lightbox-title";
- titleEl.textContent = alt || thumb.name || basenameOf(path);
- const detailEl = document.createElement("span");
- detailEl.className = "chat-reply-image-lightbox-detail";
- const sizeText = formatByteSize(thumb.size);
- detailEl.textContent = sizeText ? `${thumb.name || basenameOf(path)} · ${sizeText}` : thumb.name || basenameOf(path);
- meta.append(titleEl, detailEl);
+ dialog.className = items.length > 1 ? "chat-reply-image-lightbox has-filmstrip" : "chat-reply-image-lightbox";
 
  const actions = document.createElement("div");
  actions.className = "chat-reply-image-lightbox-actions";
 
+ const zoomBtn = document.createElement("button");
+ zoomBtn.type = "button";
+ zoomBtn.className = "chat-reply-image-lightbox-btn glass glass-pill";
+ zoomBtn.setAttribute("aria-label", "Zoom in");
+ zoomBtn.setAttribute("aria-pressed", "false");
+ zoomBtn.title = "Zoom";
+ zoomBtn.innerHTML = lightboxIcon("zoomIn");
+
  const download = document.createElement("a");
- download.className = "chat-reply-image-lightbox-action";
- download.download = thumb.name || basenameOf(path);
- download.textContent = "Save";
+ download.className = "chat-reply-image-lightbox-action chat-reply-image-lightbox-btn glass glass-pill";
+ download.setAttribute("aria-label", "Save image");
+ download.title = "Save";
+ download.innerHTML = lightboxIcon("download");
 
  const closeBtn = document.createElement("button");
  closeBtn.type = "button";
- closeBtn.className = "chat-reply-image-lightbox-action";
- closeBtn.textContent = "Done";
+ closeBtn.className = "chat-reply-image-lightbox-btn glass glass-pill";
+ closeBtn.setAttribute("aria-label", "Close");
+ closeBtn.title = "Close";
+ closeBtn.innerHTML = lightboxIcon("close");
  closeBtn.addEventListener("click", () => dialog.close());
 
- actions.append(download, closeBtn);
- header.append(meta, actions);
+ actions.append(zoomBtn, download, closeBtn);
 
  const stage = document.createElement("div");
  stage.className = "chat-reply-image-lightbox-stage";
 
  const img = document.createElement("img");
  img.className = "chat-reply-image-lightbox-img";
- img.alt = alt || thumb.name || basenameOf(path);
  stage.append(img);
 
  const statusNote = document.createElement("p");
  statusNote.className = "chat-reply-image-lightbox-status";
- statusNote.textContent = "Loading full resolution…";
+ statusNote.hidden = true;
  stage.append(statusNote);
 
- dialog.append(header, stage);
- const zoom = attachImageZoom(stage, img);
+ const thumbButtons: HTMLButtonElement[] = [];
+ let filmstrip: HTMLDivElement | null = null;
+ if (items.length > 1) {
+  filmstrip = document.createElement("div");
+  filmstrip.className = "chat-reply-image-lightbox-filmstrip glass";
+  filmstrip.setAttribute("role", "tablist");
+  filmstrip.setAttribute("aria-label", "Images");
+  filmstrip.addEventListener("click", ev => ev.stopPropagation());
+  items.forEach((item, idx) => {
+   const btn = document.createElement("button");
+   btn.type = "button";
+   btn.className = "chat-reply-image-lightbox-thumb";
+   btn.setAttribute("role", "tab");
+   btn.setAttribute("aria-label", item.alt || item.name || `Image ${idx + 1}`);
+   const thumbImg = document.createElement("img");
+   thumbImg.src = item.thumbSrc;
+   thumbImg.alt = "";
+   thumbImg.decoding = "async";
+   btn.append(thumbImg);
+   btn.addEventListener("click", () => showAt(idx));
+   thumbButtons.push(btn);
+   filmstrip!.append(btn);
+  });
+ }
+
+ dialog.append(actions, stage);
+ if (filmstrip) dialog.append(filmstrip);
+
+ const syncZoomButton = (isZoomed: boolean) => {
+  zoomBtn.setAttribute("aria-pressed", String(isZoomed));
+  zoomBtn.setAttribute("aria-label", isZoomed ? "Reset zoom" : "Zoom in");
+  zoomBtn.innerHTML = lightboxIcon(isZoomed ? "zoomOut" : "zoomIn");
+ };
+ const zoom = attachImageZoom(stage, img, syncZoomButton);
+ zoomBtn.addEventListener("click", ev => {
+  ev.stopPropagation();
+  zoom.toggle();
+ });
+
+ const showAt = (idx: number) => {
+  currentIndex = ((idx % items.length) + items.length) % items.length;
+  const item = items[currentIndex]!;
+  const seq = ++loadSeq;
+  zoom.reset();
+  dialog.setAttribute("aria-label", item.alt || item.name);
+  img.alt = item.alt || item.name;
+  download.download = item.name;
+  thumbButtons.forEach((btn, i) => {
+   const active = i === currentIndex;
+   btn.className = active ? "chat-reply-image-lightbox-thumb active" : "chat-reply-image-lightbox-thumb";
+   btn.setAttribute("aria-selected", String(active));
+  });
+
+  let showsFull = false;
+  if (item.loadFull) {
+   statusNote.textContent = "Loading full resolution…";
+   statusNote.hidden = false;
+  } else {
+   statusNote.hidden = true;
+  }
+
+  const previewed = item.loadPreview().then(preview => {
+   if (dialog.isConnected && seq === loadSeq && !showsFull) {
+    img.src = preview.url;
+    download.href = preview.url;
+    if (preview.name) download.download = preview.name;
+    const activeThumb = thumbButtons[currentIndex]?.querySelector("img");
+    if (activeThumb) activeThumb.src = preview.url;
+   }
+   return true;
+  }, () => false);
+
+  if (item.loadFull) {
+   void item.loadFull()
+    .then(full => {
+     if (!dialog.isConnected || seq !== loadSeq) return;
+     showsFull = true;
+     img.src = full.url;
+     download.href = full.url;
+     download.download = full.name || item.name;
+     statusNote.hidden = true;
+    })
+    .catch(async () => {
+     const preview = await previewed;
+     if (!dialog.isConnected || seq !== loadSeq) return;
+     statusNote.textContent = preview ? "Showing preview (full image unavailable)" : "Image unavailable";
+     statusNote.hidden = false;
+    });
+  }
+ };
+
+ dialog.addEventListener("keydown", event => {
+  if (items.length <= 1) return;
+  if (event.key === "ArrowLeft") {
+   event.preventDefault();
+   showAt(currentIndex - 1);
+  } else if (event.key === "ArrowRight") {
+   event.preventDefault();
+   showAt(currentIndex + 1);
+  }
+ });
+
  dialog.addEventListener("click", event => {
   // While zoomed, a click (the end of a drag) on the stage must not close the viewer.
   if (event.target === dialog || (event.target === stage && !zoom.zoomed())) dialog.close();
@@ -572,7 +719,7 @@ function openLightbox(
  dialog.addEventListener("close", () => {
   dialog.remove();
   if (activeLightbox === dialog) activeLightbox = null;
-  if (trigger.isConnected) trigger.focus();
+  if (returnFocus?.isConnected) returnFocus.focus();
  }, { once: true });
 
  document.body.append(dialog);
@@ -580,29 +727,5 @@ function openLightbox(
  if (typeof dialog.showModal === "function") dialog.showModal();
  else dialog.setAttribute("open", "");
  closeBtn.focus();
-
- let showsFull = false;
- const previewed = loadThumbnail().then(cached => {
-  if (dialog.isConnected && !showsFull) {
-   img.src = cached.url;
-   download.href = cached.url;
-  }
-  return true;
- }, () => false);
-
- const fullKey = `${loader.cacheScope}\0full\0${path}`;
- void loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path))
-  .then(full => {
-   if (!dialog.isConnected) return;
-   showsFull = true;
-   img.src = full.url;
-   download.href = full.url;
-   download.download = full.image.name || basenameOf(path);
-   statusNote.remove();
-  })
-  .catch(async () => {
-   const preview = await previewed;
-   if (!dialog.isConnected) return;
-   statusNote.textContent = preview ? "Showing preview (full image unavailable)" : "Image unavailable";
-  });
+ showAt(currentIndex);
 }

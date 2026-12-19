@@ -449,7 +449,7 @@
 .gfield-mirror { position: absolute; left: 12px; right: 2px; top: 0; overflow: hidden; color: var(--color-text); pointer-events: none; }
 .gfield-probe { position: absolute; visibility: hidden; left: -10000px; top: 0; }
 .gaccent { color: var(--color-brand); }
-.gstrip { display: flex; gap: 8px; padding: 0 7px; overflow-x: auto; scrollbar-width: none; }
+.gstrip { display: flex; align-items: center; gap: 8px; padding: 6px 7px 0; overflow-x: auto; scrollbar-width: none; }
 .gactions { display: flex; gap: 4px; align-self: flex-end; }
 .composer-action { position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); isolation: isolate; cursor: pointer; transition: color var(--motion-quick-duration) var(--motion-quick-ease), opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-quick-duration) var(--motion-quick-ease); }
 /* `.gram button { color: inherit }` outranks the class alone; ComposerActionIcon tints
@@ -471,19 +471,26 @@
 .composer-action.primary .gring .track { stroke: currentColor; opacity: 0.3; }
 .composer-action.primary .gring .share { stroke: currentColor; }
 
-/* Chips: 228 wide, surfaceRaised, radius 15. */
-.gchip { font-family: var(--font-app); flex: none; width: 228px; display: flex; align-items: center; gap: 9px; padding: 9px 3px 9px 9px; border-radius: 15px; background: var(--color-surface-raised); }
-.gchip-icon { position: relative; width: 38px; height: 38px; padding: 2px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); }
-.gchip-icon .gring { position: absolute; left: 2px; top: 2px; }
+/* 2A attachments: 56×56 image tiles + 56px file chips with 18×18 corner × badge. */
+.gchip { position: relative; font-family: var(--font-app); flex: none; box-sizing: border-box; }
+.gchip-image { width: 56px; height: 56px; }
+.gchip-thumb { position: relative; width: 56px; height: 56px; box-sizing: border-box; border-radius: var(--radius-tile); border: var(--size-hairline) solid var(--color-hairline); overflow: hidden; background: var(--color-ground-machine); display: grid; place-items: center; }
+.gchip-thumb[role="button"] { cursor: pointer; }
+.gchip-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gchip-thumb-overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--color-scrim) 55%, transparent); color: var(--color-text); }
+.gchip.failed .gchip-thumb-overlay { color: var(--status-died); }
+.gchip-file { height: 56px; max-width: 190px; padding: 0 12px; border-radius: var(--radius-tile); border: var(--size-hairline) solid var(--color-hairline); background: var(--color-surface-raised); display: inline-flex; align-items: center; gap: 8px; }
+.gchip-icon { position: relative; width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); }
+.gchip-icon .gring { position: absolute; left: -1px; top: -1px; }
 .gchip.failed .gchip-icon { color: var(--status-died); }
 .gchip-icon.sent { color: var(--color-text); }
-.gchip-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.gchip-name { font-size: 12px; line-height: 18px; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gchip-status { font-size: 10px; line-height: 15px; color: var(--color-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gchip-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gchip-name { font: 500 12.5px/1.25 var(--font-app); color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gchip-status { font: 400 11px/1.2 var(--font-machine); color: var(--color-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gchip.failed .gchip-status { color: var(--status-died); }
-.gram .gchip-remove { width: 36px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--color-text-dim); flex: none; }
-.gram .gchip-remove:hover:not(:disabled) { color: var(--color-text); }
-.gram .gchip-remove:disabled { opacity: 0.25; }
+.gchip-remove, .gram .gchip-remove { position: absolute; top: -6px; right: -6px; z-index: 2; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1.5px solid var(--color-surface); background: var(--color-surface-raised); color: var(--color-text-dim); display: grid; place-items: center; cursor: pointer; transition: background var(--motion-quick-duration) var(--motion-quick-ease), color var(--motion-quick-duration) var(--motion-quick-ease); }
+.gchip-remove:hover:not(:disabled), .gram .gchip-remove:hover:not(:disabled) { background: var(--color-text); color: var(--color-ground); }
+.gchip-remove:disabled, .gram .gchip-remove:disabled { opacity: 0.35; cursor: default; }
 
 /* The @ list (a command list): a floating panel above the composer, raised with one hairline and
    no shadow; the highlighted row (aria-selected) is what Enter picks. */
