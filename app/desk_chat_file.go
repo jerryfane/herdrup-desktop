@@ -19,6 +19,7 @@ const (
 	maxChatFilePathBytes  = 4096
 	maxChatTextFileBytes  = 2 << 20  // 2 MiB for text/source/HTML/Markdown
 	maxChatImageFileBytes = 10 << 20 // 10 MiB for PNG/WebP/JPEG/GIF
+	maxChatMediaFileBytes = 25 << 20 // 25 MiB for audio/video media playback
 	chatFileTimeout       = 15 * time.Second
 )
 
@@ -467,7 +468,20 @@ var allowedImageExtensions = map[string]string{
 	".gif":  "image/gif",
 }
 
-func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, isImage bool, ok bool) {
+var allowedMediaExtensions = map[string]string{
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".ogg":  "audio/ogg",
+	".m4a":  "audio/mp4",
+	".aac":  "audio/aac",
+	".flac": "audio/flac",
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mov":  "video/quicktime",
+	".m4v":  "video/mp4",
+}
+
+func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, isBinary bool, ok bool) {
 	base := path.Base(cleanPath)
 	ext := strings.ToLower(path.Ext(base))
 	if ext == "" {
@@ -479,16 +493,25 @@ func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, isImag
 	if imgMime, found := allowedImageExtensions[ext]; found {
 		return imgMime, maxChatImageFileBytes, true, true
 	}
+	if mediaMime, found := allowedMediaExtensions[ext]; found {
+		return mediaMime, maxChatMediaFileBytes, true, true
+	}
 	if txtMime, found := allowedTextExtensions[ext]; found {
 		return txtMime, maxChatTextFileBytes, false, true
 	}
 	return "", 0, false, false
 }
 
-func validateChatFileContent(data []byte, mime string, isImage bool) error {
-	if !isImage {
+func validateChatFileContent(data []byte, mime string, isBinary bool) error {
+	if !isBinary {
 		if bytes.IndexByte(data, 0) >= 0 {
 			return errors.New("Binary files cannot be previewed as text.")
+		}
+		return nil
+	}
+	if strings.HasPrefix(mime, "audio/") || strings.HasPrefix(mime, "video/") {
+		if len(data) == 0 {
+			return errors.New("Empty media file cannot be previewed.")
 		}
 		return nil
 	}

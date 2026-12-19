@@ -13,6 +13,51 @@ import (
 // herdrup does (HerdrKit AgentStatusStream.swift: AgentInfo.applying,
 // effect(of:), UnlistedPaneReloads, AgentLiveUpdateLedger).
 
+// PaneToolRequested is one decoded pane.tool_requested event from herdr.
+type PaneToolRequested struct {
+	PaneID        string `json:"pane_id"`
+	Tool          string `json:"tool"`
+	Path          string `json:"path,omitempty"`
+	TerminalID    string `json:"terminal_id,omitempty"`
+	RequestedAtMs int64  `json:"requested_at_ms"`
+}
+
+// DecodeToolRequested decodes one pane.tool_requested event line.
+// Unknown tools, missing pane_id, or preview without an absolute path return nil.
+func DecodeToolRequested(e herdrapi.SubscriptionStreamEvent) *PaneToolRequested {
+	if strings.ReplaceAll(e.Event, ".", "_") != "pane_tool_requested" {
+		return nil
+	}
+	var p PaneToolRequested
+	if json.Unmarshal(e.Data, &p) != nil {
+		return nil
+	}
+	p.PaneID = strings.TrimSpace(p.PaneID)
+	if p.PaneID == "" {
+		return nil
+	}
+	switch p.Tool {
+	case "preview":
+		p.Path = strings.TrimSpace(p.Path)
+		if p.Path == "" || !strings.HasPrefix(p.Path, "/") {
+			return nil
+		}
+		p.TerminalID = ""
+	case "terminal":
+		p.TerminalID = strings.TrimSpace(p.TerminalID)
+		p.Path = ""
+	case "files", "prompts":
+		p.Path = ""
+		p.TerminalID = ""
+	default:
+		return nil
+	}
+	if p.RequestedAtMs < 0 {
+		return nil
+	}
+	return &p
+}
+
 // Change is a status change or a finished turn for one pane.
 type Change struct {
 	// Turn is true for pane.turn_completed, false for

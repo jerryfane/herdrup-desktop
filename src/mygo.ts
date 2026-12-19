@@ -991,6 +991,7 @@ export interface GuestChat {
    */
   transcriptOwnerOrigin?: boolean;
   transcriptImages?: boolean;
+  paneShowTool?: boolean;
 }
 
 export interface GuestConnection {
@@ -1503,6 +1504,20 @@ export interface PaneStreamFrame {
  * (pane_output_stream.rs:99-135).
  */
 export type PaneStreamFrameKind = "reset" | "data" | "resize" | "ping" | "exited";
+
+/**
+ * PaneToolRequested is broadcast when an agent asks to open a Chat tool
+ * (herdr pane.tool_requested, gated by capabilities.pane_show_tool).
+ */
+export interface PaneToolRequested {
+  machineID: string;
+  session: string;
+  paneID: string;
+  tool: string;
+  path?: string;
+  terminalID?: string;
+  requestedAtMs: number;
+}
 
 /** PeerReachability is a peer's reachability, the worst across its agents. */
 export type PeerReachability = "reachable" | "degraded" | "offline";
@@ -3904,6 +3919,8 @@ export const events = {
    * SetMachineFederation has re-read them.
    */
   machineStatusChanged: event<SavedMachineStatus[]>("machine-status:changed"),
+  /** PaneToolRequestedEvent is sent when an agent asks to open a Chat tool. */
+  paneToolRequested: event<PaneToolRequested>("pane:tool-requested"),
   /**
    * AccountChanged tells the page the account state changed (a finished
    * sign-in, a refused session, sign-out).

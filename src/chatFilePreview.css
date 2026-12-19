@@ -159,6 +159,34 @@
   background: var(--color-ground-machine);
 }
 
+/* Inline audio and video player stage (never autoplays). */
+.cfp-media-stage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-screen-inset);
+  overflow: auto;
+}
+
+.cfp-audio {
+  width: min(100%, 420px);
+  max-width: 100%;
+}
+
+.cfp-video {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-ground-machine);
+}
+
 /* Source / raw text viewer (HTML Code, Markdown raw, source files). */
 .cfp-source {
   flex: 1 1 auto;

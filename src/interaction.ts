@@ -69,6 +69,7 @@ import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.s
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools } from "./chatTools";
+import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import { linkChatFiles } from "./chatFiles";
 import { deskOffers, sharesAgent } from "./shellModel";
@@ -174,6 +175,7 @@ function attachmentBundle(files: PromptFile[]): HTMLElement {
 let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
+const toolRouter = new ChatToolRouter();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -201,6 +203,16 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.chatMenu.on(event => { void current?.chooseMessageAction(event.id, event.item); });
  events.topicsChanged.on(update => { if (current?.token === update.token && !current.disposed) current.applyTopics(update); });
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
+ events.paneToolRequested.on(event => {
+  const activeAgentKey = current?.agentToolKey() ?? null;
+  const chatOnScreen = !!current && current.isChatOnScreen();
+  const outcome = toolRouter.route(event, { machineID: event.machineID, session: event.session }, {
+   capable: true,
+   activeAgentKey,
+   chatOnScreen,
+  });
+  if (outcome.kind === "open_now" && current) current.applyToolRequest(outcome.request);
+ });
  // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
  events.refreshChosen.on(() => { refreshInteraction(); });
  void Desk.accountState().then(s => { if (s && typeof s.signedIn === "boolean") seedAccountChatState(s.signedIn); }, () => undefined);
@@ -209,7 +221,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.stateChanged.on(state => {
   // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); }
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); toolRouter.clear(); }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;
@@ -296,7 +308,7 @@ export function showInteraction(show: boolean) {
  const wasHidden = root?.hidden ?? true;
  if (root) root.hidden = !show || (!current && !closing);
  if (!show) { current?.dictation.stop(); current?.dismissChatSheets(); }
- else if (wasHidden) current?.wakeChatPoll();
+ else if (wasHidden) { current?.wakeChatPoll(); current?.consumePendingToolRequest(); }
  shownChatListener();
 }
 let closing: Animation | null = null;
@@ -559,6 +571,7 @@ class Detail {
  private toolTerminals?: ChatToolTerminals;
  private toolsToggle?: HTMLButtonElement;
  private toolsOverlay = false;
+ private suppressToolFocus = false;
  keyRow = el("div", "terminal-key-row");
  // A guest's question line above the composer (GuestPaneView.noteRow, GuestPaneView.swift:557-581).
  guestBanner = el("div", "guest-question-banner");
@@ -2517,7 +2530,7 @@ class Detail {
    if (visible && this.terminalSurface.parentElement !== targetSlot) {
     targetSlot.append(this.terminalSurface);
     if (!this.terminalOpened) void this.ensureTerminal(this.generation);
-    else this.focusTerminal();
+    else if (!this.suppressToolFocus) this.focusTerminal();
    }
   } else if (this.terminalSurface.parentElement !== this.body) {
    this.body.insertBefore(this.terminalSurface, this.chatSurface);
@@ -2550,13 +2563,13 @@ class Detail {
    changed: () => {
     const open = !tools.element.hidden;
     if (open && this.sidebar) void this.setSidebar(false);
-    this.toolsToggle!.setAttribute("aria-expanded", String(open));
+    this.toolsToggle?.setAttribute("aria-expanded", String(open));
     toolTerminals.setVisible(tools.docked);
     this.placeTerminal();
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
-    if (!open && !this.toolsToggle!.hidden) this.toolsToggle!.focus();
+    if (!open && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
    read: path => Desk.chatFile(this.token, path),
    jump: id => void this.jumpToPromptFromHistory(id),
@@ -2577,6 +2590,41 @@ class Detail {
   this.modeResize?.observe(tools.element);
   tools.update(this.entries, this.paging);
   return tools;
+ }
+ private ensureToolsToggle() {
+  if (this.toolsToggle || !this.toolbar) return;
+  const toggle = this.toolsToggle = button("", () => this.chatTools().toggle());
+  toggle.className = "tools-toggle icon-button icon-button-round glass glass-control glass-pill";
+  toggle.setAttribute("data-glass-lens", "");
+  toggle.setAttribute("aria-label", "Chat tools"); toggle.setAttribute("aria-expanded", "false");
+  tooltip(toggle, "Chat tools");
+  toggle.append(el("span", "tool-icon ti-sidebar"));
+  toggle.hidden = this.mode !== "chat" || this.topicOpen;
+  this.toolbar.append(toggle);
+ }
+ agentToolKey(): string | null {
+  if (this.disposed || this.plainTerminal || !this.view) return null;
+  return agentToolKey({ machineID: this.target.machineID, session: this.target.session, paneID: this.view.paneID });
+ }
+ isChatOnScreen(): boolean {
+  return !this.disposed && !this.plainTerminal && !!this.view && !!root && !root.hidden && this.mode === "chat" && !this.topicOpen;
+ }
+ applyToolRequest(request: PaneToolRequest) {
+  if (!this.isChatOnScreen()) return;
+  this.ensureToolsToggle();
+  this.suppressToolFocus = true;
+  try {
+   this.chatTools().showRequest(request);
+  } finally {
+   this.suppressToolFocus = false;
+  }
+ }
+ consumePendingToolRequest() {
+  if (!this.isChatOnScreen()) return;
+  const key = this.agentToolKey();
+  if (!key) return;
+  const pending = toolRouter.take(key);
+  if (pending) this.applyToolRequest(pending);
  }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
  topicsAvailable(): boolean { return topicsShown(this.topicsCapable, this.topicsOffer, !!this.view?.topicSessions?.length); }
@@ -2670,6 +2718,7 @@ class Detail {
   // What shownChat answers changed: Prompt History does not mark covered Inbox replies read.
   this.shownChanged();
   if (!covering && this.inboxWakeDirty && this.mode === "chat") this.wakeChatPoll();
+  if (!covering && this.mode === "chat") this.consumePendingToolRequest();
  }
  /** iOS ChatView: the open Inbox follows the list while the agent's suggestions are served (Go decides). */
  private syncInboxFollow() {
@@ -2789,6 +2838,7 @@ class Detail {
   // Prompt History reads what is on screen once mode, sidebar and topic cover agree: told before
   // topics.place restored a retained topic, it saw a bare Inbox and marked its replies read.
   this.shownChanged();
+  if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
   if (wasMounted && prevMode !== mode && motionMode() !== "still") {
    const surface = mode === "chat" ? this.chatSurface : this.terminalSurface;
    surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
@@ -3480,14 +3530,8 @@ class Detail {
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
-  if (chatAvailable && !view.guest && !webGuest && !this.plainTerminal) {
-   const toggle = this.toolsToggle = button("", () => this.chatTools().toggle());
-   toggle.className = "tools-toggle icon-button icon-button-round glass glass-control glass-pill";
-   toggle.setAttribute("data-glass-lens", "");
-   toggle.setAttribute("aria-label", "Chat tools"); toggle.setAttribute("aria-expanded", "false");
-   tooltip(toggle, "Chat tools");
-   toggle.append(el("span", "tool-icon ti-sidebar"));
-   this.toolbar!.append(toggle);
+  if (chatAvailable && !this.plainTerminal && ((!view.guest && !webGuest) || !!chat?.paneShowTool)) {
+   this.ensureToolsToggle();
   }
   modes.hidden = !chatAvailable && !view.guestGram;
   if (view.guest) {

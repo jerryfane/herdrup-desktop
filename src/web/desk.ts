@@ -33,6 +33,7 @@ import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
 import { grantKey } from "../grantKey";
+import { decodePaneToolRequest } from "../chatToolsModel";
 import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { beginFolderMembersList, folderMembersListed, panePromptAttachments } from "./gram";
@@ -935,6 +936,7 @@ export function createGuestDesk(env: DeskEnv) {
   // The snapshot made with the link ("connecting") is the first one told.
   setState(l, l.conn);
   let listed = false;
+  let toolWatchStarted = false;
   let kicked = false;
   let wake: (() => void) | null = null;
   l.kick = () => { if (wake) wake(); else kicked = true; };
@@ -1039,12 +1041,52 @@ export function createGuestDesk(env: DeskEnv) {
     // desk_groups.go: a list reads the folder document again, at most once a minute.
     void l.groups?.refresh();
    }
+   if (listed && !toolWatchStarted) {
+    toolWatchStarted = true;
+    void followToolRequests(l);
+   }
    if (kicked) { kicked = false; continue; }
    await new Promise<void>((resolve) => {
     const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); wake = null; resolve(); };
     const timer = setTimeout(done, wait);
     wake = done;
     signal.addEventListener("abort", done, { once: true });
+   });
+  }
+ }
+
+ async function followToolRequests(l: Active) {
+  const signal = l.life.signal;
+  let pong;
+  try { pong = await l.client.probe(signal); } catch { return; }
+  if (signal.aborted || active !== l) return;
+  if (pong.capabilities?.pane_show_tool !== true || pong.capabilities?.events_v2 !== true) return;
+  while (!signal.aborted && active === l) {
+   try {
+    for await (const raw of l.link.stream("events.subscribe", { subscriptions: [{ type: "pane.tool_requested" }], events_v2: true }, signal)) {
+     if (signal.aborted || active !== l) return;
+     if (typeof raw !== "object" || raw === null) continue;
+     const line = raw as Record<string, unknown>;
+     if (typeof line.event !== "string" || line.event.replaceAll(".", "_") !== "pane_tool_requested") continue;
+     const req = decodePaneToolRequest(line.data);
+     if (!req) continue;
+     if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
+     emit("paneToolRequested", {
+      machineID: l.id,
+      session: "",
+      paneID: req.paneID,
+      tool: req.tool,
+      ...(req.path ? { path: req.path } : {}),
+      ...(req.terminalID ? { terminalID: req.terminalID } : {}),
+      requestedAtMs: req.requestedAtMs,
+     });
+    }
+   } catch {
+    if (signal.aborted || active !== l) return;
+   }
+   await new Promise<void>(resolve => {
+    const t = setTimeout(resolve, 2000);
+    signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
    });
   }
  }
@@ -1400,6 +1442,7 @@ export function createGuestDesk(env: DeskEnv) {
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
+    ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
    };
   },
 
