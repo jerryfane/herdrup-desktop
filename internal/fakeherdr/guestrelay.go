@@ -1005,6 +1005,12 @@ func (r *GuestRelay) guestView(agent map[string]any) map[string]any {
 	if pending, _ := agent["input_pending"].(bool); pending {
 		view["input_pending"] = true
 	}
+	if hibernated, _ := agent["hibernated"].(bool); hibernated {
+		view["hibernated"] = true
+		if since, ok := agent["hibernated_since_unix_ms"]; ok && since != nil {
+			view["hibernated_since_unix_ms"] = since
+		}
+	}
 	return view
 }
 

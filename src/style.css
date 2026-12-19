@@ -952,6 +952,32 @@ code { font-family: var(--font-machine); font-size: 12px; }
   color: var(--color-text-dim);
   background: color-mix(in srgb, var(--color-text-dim) 12%, transparent);
 }
+.row .marker.sleeping {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--color-text-dim);
+  background: color-mix(in srgb, var(--color-text-dim) 12%, transparent);
+}
+.row .marker.sleeping > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .line1:has(> .marker.sleeping) > .name {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+.row .marker.sleeping .marker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-faint);
+  flex: none;
+}
 .row .marker.no-account {
   color: var(--status-died);
   background: color-mix(in srgb, var(--status-died) 12%, transparent);

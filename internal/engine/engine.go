@@ -100,6 +100,7 @@ type Client struct {
 	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
 	transcriptImages    bool // capabilities.transcript_images, until the herdr schema pin carries it
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
+	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -274,6 +275,14 @@ func (c *Client) CachedAgentBackgroundWork() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.agentBackgroundWork
+}
+
+// CachedPaneHibernation reports whether the last successful Ping advertised
+// capabilities.pane_hibernation (not yet in the pinned herdr schema).
+func (c *Client) CachedPaneHibernation() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.paneHibernation
 }
 
 // CachedGuestFolderShare reports whether the last successful Ping advertised

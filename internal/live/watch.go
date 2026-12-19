@@ -42,7 +42,11 @@ type Update struct {
 	// BackgroundWork maps pane_id to running background work counts when the
 	// server advertises capabilities.agent_background_work. Nil otherwise.
 	BackgroundWork map[string]herdrapi.AgentBackgroundWork
-	Pong           herdrapi.ResponseResultPong
+	// Hibernation maps pane_id to hibernation state when hibernated.
+	Hibernation map[string]herdrapi.PaneHibernation
+	// WakeFailed maps pane_id to the last pane.wake_failed error while sleeping.
+	WakeFailed map[string]string
+	Pong       herdrapi.ResponseResultPong
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
@@ -81,41 +85,60 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
+	paneHibernation := c.CachedPaneHibernation()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
 
 	type listed struct {
-		res    herdrapi.ResponseResultAgentList
-		bgWork map[string]herdrapi.AgentBackgroundWork
-		err    error
-		mark   uint64
-		start  time.Time
+		res         herdrapi.ResponseResultAgentList
+		bgWork      map[string]herdrapi.AgentBackgroundWork
+		hibernation map[string]herdrapi.PaneHibernation
+		err         error
+		mark        uint64
+		start       time.Time
 	}
 	var (
-		agents   []herdrapi.AgentInfo
-		bgWork   map[string]herdrapi.AgentBackgroundWork
-		changes  ledger
-		unlisted = unlistedReloads{}
-		loading  bool
-		queued   bool
-		results  = make(chan listed, 1)
+		agents      []herdrapi.AgentInfo
+		bgWork      map[string]herdrapi.AgentBackgroundWork
+		hibernation map[string]herdrapi.PaneHibernation
+		wakeFailed  map[string]string
+		changes     ledger
+		unlisted    = unlistedReloads{}
+		loading     bool
+		queued      bool
+		results     = make(chan listed, 1)
 	)
 	// snapshot is every Update's common part: the agents and their counts as
 	// they stand, and the ping's capabilities, which every update carries
 	// (Desk treats each update's capability fields as authoritative).
 	snapshot := func(at time.Time) Update {
-		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, TranscriptImages: transcriptImages, GramReply: gramReply, PaneShowTool: paneShowTool, Live: live, Listed: at}
+		return Update{
+			Agents:           agents,
+			BackgroundWork:   maps.Clone(bgWork),
+			Hibernation:      maps.Clone(hibernation),
+			WakeFailed:       maps.Clone(wakeFailed),
+			Pong:             pong,
+			TranscriptAgy:    transcriptAgy,
+			TranscriptImages: transcriptImages,
+			GramReply:        gramReply,
+			PaneShowTool:     paneShowTool,
+			Live:             live,
+			Listed:           at,
+		}
 	}
 	load := func() {
 		loading = true
 		mark, start := changes.mark(), time.Now()
 		go func() {
-			if agentBgWork {
-				res, bg, err := c.AgentListWithBackgroundWork(ctx, herdrapi.AgentListParams{})
-				results <- listed{res, bg, err, mark, start}
+			if agentBgWork || paneHibernation {
+				res, bg, hib, err := c.AgentListWithExtras(ctx, herdrapi.AgentListParams{})
+				if !agentBgWork {
+					bg = nil
+				}
+				results <- listed{res, bg, hib, err, mark, start}
 				return
 			}
 			res, err := c.AgentList(ctx, herdrapi.AgentListParams{})
-			results <- listed{res, nil, err, mark, start}
+			results <- listed{res, nil, nil, err, mark, start}
 		}()
 	}
 	reload := func() {
@@ -146,6 +169,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		} else {
 			bgWork = nil
 		}
+		hibernation, wakeFailed = changes.replayHibernation(r.hibernation, wakeFailed, agents, r.mark)
 		unlisted.published(r.start)
 		update(snapshot(time.Now()))
 		if queued {
@@ -162,7 +186,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	stream := make(chan streamMsg)
 	streamErr := make(chan error, 1)
 	if live {
-		go func() { streamErr <- follow(ctx, c, t, agentBgWork, paneShowTool, stream) }()
+		go func() { streamErr <- follow(ctx, c, t, agentBgWork, paneShowTool, paneHibernation, stream) }()
 	}
 	interval := t.Poll
 	if live {
@@ -215,6 +239,23 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 				}
 				continue
 			}
+			if m.change.HibernatedChanged {
+				changes.record(*m.change, m.at)
+				if slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == m.change.PaneID }) {
+					hibernation = setHibernation(hibernation, m.change.PaneID, m.change.Hibernated, m.change.HibernatedSinceMs)
+					wakeFailed = clearWakeFailed(wakeFailed, m.change.PaneID)
+					update(snapshot(m.at))
+				}
+				continue
+			}
+			if m.change.WakeFailed {
+				changes.record(*m.change, m.at)
+				if slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == m.change.PaneID }) {
+					wakeFailed = setWakeFailed(wakeFailed, m.change.PaneID, m.change.WakeError)
+					update(snapshot(m.at))
+				}
+				continue
+			}
 			changes.record(*m.change, m.at)
 			switch effect, patched := m.change.EffectOf(agents, m.at); effect {
 			case Patch:
@@ -259,7 +300,7 @@ type streamMsg struct {
 // event, a lag notice and a reopened stream, since events may have been
 // missed while it was down. The watcher lists itself, so Subscribe's own
 // re-lists are off.
-func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneShowTool bool, out chan<- streamMsg) error {
+func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneShowTool, paneHibernation bool, out chan<- streamMsg) error {
 	send := func(m streamMsg) {
 		m.at = time.Now()
 		select {
@@ -268,8 +309,8 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneSh
 		}
 	}
 	opts := engine.SubscribeOptions{Silence: t.Silence, Backoff: t.Reconnect, NoList: true}
-	if agentBgWork || paneShowTool {
-		opts.Subscriptions = engine.BoardSubscriptionsFor(agentBgWork, paneShowTool)
+	if agentBgWork || paneShowTool || paneHibernation {
+		opts.Subscriptions = engine.BoardSubscriptionsFor(agentBgWork, paneShowTool, paneHibernation)
 	}
 	first := true
 	return c.Subscribe(ctx, opts, func(e engine.Event) {

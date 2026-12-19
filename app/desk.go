@@ -491,6 +491,11 @@ type link struct {
 	// agent.list / agent.background_work_changed when the server advertises
 	// capabilities.agent_background_work.
 	backgroundWork map[string]herdrapi.AgentBackgroundWork
+	// hibernation maps pane_id to hibernation state (sleeping) when the
+	// server reports hibernated panes or pane.hibernated/pane.woke events.
+	hibernation map[string]herdrapi.PaneHibernation
+	// wakeFailed maps pane_id to the last pane.wake_failed error while sleeping.
+	wakeFailed map[string]string
 	// gram is the Gram state of a shared agent in the combined guest Gram
 	// (guestGramHub); nil for the connection Desk.gram follows. cancelGram
 	// ends that shared agent's reads.
@@ -1680,7 +1685,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Unlock()
 				return
 			}
-			l.agents, l.caps, l.transcriptAgy, l.transcriptImages, l.backgroundWork, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptImages, u.BackgroundWork, peers
+			l.agents, l.caps, l.transcriptAgy, l.transcriptImages, l.backgroundWork, l.hibernation, l.wakeFailed, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptImages, u.BackgroundWork, u.Hibernation, u.WakeFailed, peers
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)
@@ -1695,6 +1700,8 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			}
 			boardView := groups.view()
 			boardView.BackgroundWork = u.BackgroundWork
+			boardView.Hibernation = u.Hibernation
+			boardView.WakeFailed = u.WakeFailed
 			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, boardView), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
 			d.publishLocked(b)
 			d.boards.store(b)
@@ -1733,6 +1740,8 @@ func (d *Desk) republish(ctx context.Context, l *link) {
 	}
 	boardView := l.groups.view()
 	boardView.BackgroundWork = l.backgroundWork
+	boardView.Hibernation = l.hibernation
+	boardView.WakeFailed = l.wakeFailed
 	d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(l.agents, boardView), ListedAt: d.board.ListedAt, Session: l.session, MachineID: l.id})
 }
 

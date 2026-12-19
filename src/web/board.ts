@@ -7,6 +7,7 @@
 import type { Avatar, AvatarFace, Board, Folder, Item, Row, Section } from "../mygo";
 import { nameFace, shownName, trimLeadingSpace } from "../agentPresentation";
 import { backgroundWorkTotal, normalizeBackgroundWork, sumBackgroundWork } from "../backgroundWork";
+import { decodeAgentHibernation } from "../hibernation";
 
 /** herdrapi.AgentGroupFolder: one folder of the owner's document (herdr's JSON names). */
 export interface AgentGroupFolder { id: string; name: string; order: number; members?: string[] | null }
@@ -40,6 +41,8 @@ export interface AgentInfo {
  machine_label?: string | null;
  topic_sessions?: { topic_id?: string; title?: string | null; created_unix_ms?: number | null }[] | null;
  background_work?: { subagents?: number; reviews?: number; ci_checks?: number } | null;
+ hibernated?: boolean | null;
+ hibernated_since_unix_ms?: number | null;
 }
 
 interface ArchivedInfo { at?: string; by?: string; reason?: string | null }
@@ -303,6 +306,11 @@ function rowOf(a: AgentInfo, g: Group): Row {
  if (a.account_unresolved === true) row.noAccount = true;
  if (str(a.account) !== "") row.account = str(a.account);
  if (a.status_since_unix_ms != null) row.statusSinceUnixMs = a.status_since_unix_ms;
+ const hib = decodeAgentHibernation(a);
+ if (hib.hibernated) {
+  row.hibernated = true;
+  if (hib.hibernatedSinceUnixMs !== undefined) row.hibernatedSinceUnixMs = hib.hibernatedSinceUnixMs;
+ }
  const act = activity(str(a.terminal_title_stripped));
  if (act !== "") row.activity = act;
  return row;

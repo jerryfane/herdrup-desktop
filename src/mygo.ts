@@ -296,6 +296,12 @@ export interface AgentView {
   group: string;
   status: string;
   statusSinceUnixMs?: number;
+  /** Hibernated is true when the pane is sleeping (capabilities.pane_hibernation). */
+  hibernated?: boolean;
+  /** HibernatedSinceMs is when the pane was hibernated, in unix milliseconds. */
+  hibernatedSinceUnixMs?: number;
+  /** WakeError is the last pane.wake_failed error while sleeping. */
+  wakeError?: string;
   guest: boolean;
   guestGram: boolean;
   /**
@@ -1737,6 +1743,12 @@ export interface Row {
    * reviews and CI checks when known; nil/omitted when none or unsupported.
    */
   backgroundWorkBreakdown?: AgentBackgroundWork;
+  /** Hibernated is true when the pane is sleeping (capabilities.pane_hibernation). */
+  hibernated?: boolean;
+  /** HibernatedSinceMs is when the pane was hibernated, in unix milliseconds. */
+  hibernatedSinceUnixMs?: number;
+  /** WakeError is the last pane.wake_failed error while sleeping. */
+  wakeError?: string;
 }
 
 /** SavedFile is a saved copy's attachment metadata; the bytes are never kept. */
@@ -3698,6 +3710,10 @@ export const Desk = {
    */
   transferAgentInfo(paneID: string, terminalID: string): Promise<string> {
     return call("Desk.TransferAgentInfo", paneID, terminalID);
+  },
+  /** WakeAgent wakes a hibernated agent via pane.wake without attaching its PTY. */
+  wakeAgent(token: string): Promise<void> {
+    return call("Desk.WakeAgent", token);
   },
   /**
    * WebAccessApprove adds a grant for the browser on each chosen machine and

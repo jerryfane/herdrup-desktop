@@ -33,7 +33,7 @@ func BoardSubscriptions() []herdrapi.Subscription {
 // BoardSubscriptionsWithBackgroundWork adds agent.background_work_changed to
 // BoardSubscriptions for servers advertising capabilities.agent_background_work.
 func BoardSubscriptionsWithBackgroundWork() []herdrapi.Subscription {
-	return BoardSubscriptionsFor(true, false)
+	return BoardSubscriptionsFor(true, false, false)
 }
 
 // PaneToolRequestedSubscription subscribes to pane.tool_requested events
@@ -49,7 +49,7 @@ func PaneToolRequestedSubscription() herdrapi.Subscription {
 
 // BoardSubscriptionsFor returns BoardSubscriptions plus optional capability-gated
 // subscriptions.
-func BoardSubscriptionsFor(agentBgWork, paneShowTool bool) []herdrapi.Subscription {
+func BoardSubscriptionsFor(agentBgWork, paneShowTool, hibernation bool) []herdrapi.Subscription {
 	subs := BoardSubscriptions()
 	if agentBgWork {
 		subs = append(subs, herdrapi.Subscription{
@@ -61,6 +61,16 @@ func BoardSubscriptionsFor(agentBgWork, paneShowTool bool) []herdrapi.Subscripti
 	}
 	if paneShowTool {
 		subs = append(subs, PaneToolRequestedSubscription())
+	}
+	if hibernation {
+		for _, kind := range []string{"pane.hibernated", "pane.woke", "pane.wake_failed"} {
+			subs = append(subs, herdrapi.Subscription{
+				Value: herdrapi.UnknownVariant{
+					Tag: kind,
+					Raw: json.RawMessage(`{"type":"` + kind + `"}`),
+				},
+			})
+		}
 	}
 	return subs
 }

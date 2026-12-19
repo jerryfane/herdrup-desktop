@@ -129,6 +129,12 @@ type Row struct {
 	// BackgroundWorkBreakdown breaks BackgroundWork into subagents,
 	// reviews and CI checks when known; nil/omitted when none or unsupported.
 	BackgroundWorkBreakdown *herdrapi.AgentBackgroundWork `json:"backgroundWorkBreakdown,omitempty"`
+	// Hibernated is true when the pane is sleeping (capabilities.pane_hibernation).
+	Hibernated bool `json:"hibernated,omitempty"`
+	// HibernatedSinceMs is when the pane was hibernated, in unix milliseconds.
+	HibernatedSinceMs *uint64 `json:"hibernatedSinceUnixMs,omitempty"`
+	// WakeError is the last pane.wake_failed error while sleeping.
+	WakeError string `json:"wakeError,omitempty"`
 }
 
 // Section is one group of rows.
@@ -176,6 +182,10 @@ type View struct {
 	// BackgroundWork maps pane id to running background work counts when the
 	// server advertises agent_background_work. Nil when unsupported or none.
 	BackgroundWork map[string]herdrapi.AgentBackgroundWork
+	// Hibernation maps pane id to hibernation state when sleeping.
+	Hibernation map[string]herdrapi.PaneHibernation
+	// WakeFailed maps pane id to the last pane.wake_failed error while sleeping.
+	WakeFailed map[string]string
 }
 
 // Matches is the sidebar search's test (herdrup visibleSections): the
@@ -247,6 +257,17 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 				cp := bw
 				r.BackgroundWork = cp.Total()
 				r.BackgroundWorkBreakdown = &cp
+			}
+		}
+		if v.Hibernation != nil {
+			if h, ok := v.Hibernation[e.info.PaneID]; ok && h.Hibernated {
+				r.Hibernated = true
+				r.HibernatedSinceMs = h.HibernatedSinceMs
+			}
+		}
+		if v.WakeFailed != nil {
+			if msg := v.WakeFailed[e.info.PaneID]; msg != "" {
+				r.WakeError = msg
 			}
 		}
 		if !Matches(r.Match, v.Query) {

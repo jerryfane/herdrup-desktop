@@ -446,6 +446,7 @@ type guestAgentMatch struct {
 	folder       *herdrapi.GuestFolderInfo
 	agents       []herdrapi.AgentInfo
 	runningSlice []bool
+	hibernation  map[string]herdrapi.PaneHibernation
 	overtaken    bool
 	rev          uint64
 }
@@ -468,7 +469,7 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 			callCtx = guest.WithFreshSession(callCtx)
 			forceFresh = false
 		}
-		result, running, folder, err := l.guestClient.GuestAgentListWithFolder(callCtx)
+		result, running, folder, hibernation, err := l.guestClient.GuestAgentListWithExtras(callCtx)
 		if err != nil {
 			return guestAgentMatch{}, err
 		}
@@ -485,6 +486,7 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 				folder:       folder,
 				agents:       result.Agents,
 				runningSlice: running,
+				hibernation:  hibernation,
 				rev:          callRev,
 			}, nil
 		}
@@ -497,7 +499,7 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 		}
 		for i, agent := range result.Agents {
 			if agent.TerminalID == target || agent.PaneID == target {
-				return guestAgentMatch{agent: agent, running: running[i], matched: true, rev: callRev}, nil
+				return guestAgentMatch{agent: agent, running: running[i], matched: true, hibernation: hibernation, rev: callRev}, nil
 			}
 		}
 		if len(result.Agents) > 0 && !confirmedFresh {
@@ -609,8 +611,9 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 					PausedPanes:  pausedPanes,
 				},
 			}
+			l.hibernation = res.hibernation
 			StateChanged.Broadcast(d.state)
-			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
 			startToolWatch()
 		} else {
 			features := l.guest.Features()
@@ -642,13 +645,14 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				listed = true
 				l.agents = agents
 				l.agentsRev = res.rev
+				l.hibernation = res.hibernation
 				if len(agents) > 0 {
 					l.setAccess(func(a *guest.Access) { a.AgentName = herdr.DisplayName(agents[0]) })
 				}
 				access := *l.access.Load()
 				d.state = ConnState{Phase: "connected", Machine: access.MachineLabel, Guest: &GuestConnection{Access: access, Features: features, Fingerprint: fingerprint, Availability: availability}}
 				StateChanged.Broadcast(d.state)
-				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
 				startToolWatch()
 			}
 		}
