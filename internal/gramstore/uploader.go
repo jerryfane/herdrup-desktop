@@ -62,6 +62,9 @@ type Uploader struct {
 	// uploaded, when its upload landed.
 	changed  func(path string)
 	uploaded func(path, uploadID string)
+	// goFunc starts background upload and discard goroutines when set,
+	// returning false to refuse new work once the owning link is closing.
+	goFunc func(func()) bool
 
 	mu       sync.Mutex
 	jobs     map[string]*uploadJob
@@ -223,7 +226,7 @@ func (u *Uploader) Remove(a Attachment) {
 	u.dropLocked(a.Path, a.MessageID == "")
 	u.mu.Unlock()
 	if a.MessageID == "" && phase.Kind == PhaseUploaded {
-		go u.discard(phase.UploadID)
+		u.spawn(func() { u.discard(phase.UploadID) })
 	}
 	u.changed(a.Path)
 }
@@ -338,13 +341,31 @@ func (u *Uploader) dropLocked(path string, discardIfItLands bool) {
 	}
 }
 
+// SetGo sets the goroutine launcher used for background upload and discard
+// work (for example a link's tracked work group). Call before attaching files.
+func (u *Uploader) SetGo(fn func(func()) bool) {
+	u.mu.Lock()
+	u.goFunc = fn
+	u.mu.Unlock()
+}
+
+func (u *Uploader) spawn(f func()) bool {
+	if u.goFunc != nil {
+		return u.goFunc(f)
+	}
+	go f()
+	return true
+}
+
 // pumpLocked starts the one goroutine that works the line, if none runs.
 func (u *Uploader) pumpLocked() {
 	if u.pumping || u.closed {
 		return
 	}
 	u.pumping = true
-	go u.work()
+	if !u.spawn(u.work) {
+		u.pumping = false
+	}
 }
 
 func (u *Uploader) work() {
@@ -402,7 +423,7 @@ func (u *Uploader) complete(started *runningUpload, id string, err error) {
 		// job); one that landed anyway would hold staging until the sweep.
 		u.mu.Unlock()
 		if err == nil && discardOnLanding {
-			go u.discard(id)
+			u.spawn(func() { u.discard(id) })
 		}
 		return
 	}

@@ -586,9 +586,9 @@ type accountSync struct {
 	// the running process immediately hides and refuses to reopen them.
 	goneShares map[string]map[string]goneShareMark
 	// background are the syncs syncMachinesSoon started that haven't
-	// ended: a caller that must see everything a change of its sent (a
-	// test counting an accept's pushes) waits for them.
-	background sync.WaitGroup
+	// ended: Disconnect and callers that must see everything a change sent
+	// wait for them.
+	background bgWork
 }
 
 // syncRoundTimeout bounds each sync round, its wait for the turn included:
@@ -2894,7 +2894,7 @@ func (d *Desk) syncMachinesSoon() {
 	if !backgroundMachineSync {
 		return
 	}
-	d.accountSync.background.Add(1)
+	d.accountSync.background.Add()
 	go func() {
 		defer d.accountSync.background.Done()
 		if err := d.SyncMachines(context.Background()); err != nil {

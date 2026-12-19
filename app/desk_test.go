@@ -118,6 +118,7 @@ func TestMachinesSelectReplaceAndRemove(t *testing.T) {
 	if s := d.State(); s.Phase != "idle" {
 		t.Errorf("removing the active machine left the state %+v", s)
 	}
+	d.Disconnect()
 	d = newDesk(dir)
 	ids, active = machineIDs(t, d)
 	if !slices.Equal(ids, []string{"dev@a.example:1"}) || active != "" {

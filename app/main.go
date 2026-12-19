@@ -54,7 +54,10 @@ func main() {
 	mygo.Bind(Symbols{})
 	dictation := &Dictation{voice: bindVoice(desk)}
 	mygo.Bind(dictation)
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { dictation.stopAll() })
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		dictation.stopAll()
+		desk.Disconnect()
+	})
 	mygo.App.OnDidResignActive(dictation.stopRecording)
 
 	installMenuBar()

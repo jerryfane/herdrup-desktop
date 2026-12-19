@@ -652,3 +652,31 @@ func TestFolderRosterHeldOlderAnswerIsDropped(t *testing.T) {
 		t.Fatalf("a newer roster was dropped: %+v", got)
 	}
 }
+
+// #707: Disconnect waits for in-flight background account sync work so nothing
+// writes into the desk's config dir after Disconnect returns.
+func TestDisconnectWaitsForAccountSyncBackground(t *testing.T) {
+	d := newDesk(t.TempDir())
+	release := make(chan struct{})
+	d.accountSync.background.Add()
+	go func() {
+		defer d.accountSync.background.Done()
+		<-release
+	}()
+	disconnected := make(chan struct{})
+	go func() {
+		defer close(disconnected)
+		d.Disconnect()
+	}()
+	select {
+	case <-disconnected:
+		t.Fatal("Disconnect returned while background account sync work was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Disconnect did not finish after background account sync released")
+	}
+}

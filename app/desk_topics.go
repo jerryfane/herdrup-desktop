@@ -254,7 +254,7 @@ func (d *Desk) topicsWatch(v *interaction) {
 		t.cancel, t.poll = cancel, topicsGuestPoll
 		if !v.Guest {
 			t.poll = topicsBackstop
-			go d.followTopics(ctx, v)
+			goLinkWork(v.at.link, func() { d.followTopics(ctx, v) })
 		}
 	case !want && t.cancel != nil:
 		t.cancel()
@@ -411,7 +411,7 @@ func (d *Desk) startTopicsReadLocked(v *interaction, queueIfBusy bool) bool {
 
 func (d *Desk) launchTopicsRead(v *interaction) {
 	t := &v.topics
-	go func() {
+	if !goLinkWork(v.at.link, func() {
 		for {
 			d.topicsReadOnce(v)
 			t.mu.Lock()
@@ -423,7 +423,11 @@ func (d *Desk) launchTopicsRead(v *interaction) {
 			t.again = false
 			t.mu.Unlock()
 		}
-	}()
+	}) {
+		t.mu.Lock()
+		t.reading = false
+		t.mu.Unlock()
+	}
 }
 
 // topicsRead reads the list once (or once more after the read in flight)
