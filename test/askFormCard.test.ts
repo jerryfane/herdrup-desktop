@@ -57,6 +57,7 @@ beforeEach(() => {
   HTMLButtonElement: class {},
   HTMLInputElement: class {},
   devicePixelRatio: 1,
+  requestAnimationFrame: (fn: () => void) => { fn(); return 0; },
   mygo: { call: () => new Promise(() => {}) },
  };
  for (const [k, v] of Object.entries(globals)) {
@@ -418,4 +419,68 @@ test("paired ask-form-submit inside chat-question-actions resolves to width: aut
  expect(resolvedProp(pairedSubmit, "flex")).toBe("1 1 auto");
  expect(resolvedProp(pairedLegacyRetry, "width")).toBe("auto");
  expect(resolvedProp(pairedLegacyRetry, "flex")).toBe("1 1 auto");
+});
+
+test("6B-2 askFormCard renders lettered rows, underline-only Something else input that submits text, and keyboard hints", () => {
+ const form: AskForm = {
+  intro: null,
+  fields: [{
+   name: "direction",
+   kind: "choice",
+   title: "What should I make next?",
+   options: [
+    { value: "game", label: "A small game" },
+    { value: "chart", label: "A chart or dashboard" },
+   ],
+   other: true,
+  }],
+ };
+ const state = askFormState(form);
+ const submitted: unknown[] = [];
+
+ const render = () => {
+  const host = document.createElement("section") as unknown as FakeElement;
+  host.className = "chat-question ask-form";
+  host.append(...(askFormCard({
+   form,
+   state,
+   answerable: true,
+   waiting: null,
+   sending: false,
+   problem: null,
+   surface: "chat",
+   changed() {},
+   submit(values) { submitted.push(values); },
+   terminal() {},
+   dismiss: () => {},
+  }) as unknown as FakeElement[]));
+  return host;
+ };
+
+ const step1 = render();
+ expect(byClass(step1, "ask-form-step")[0]?.text()).toBe("1 of 1");
+ expect(byClass(step1, "ask-form-letter").map(n => n.text())).toEqual(["A", "B", "C"]);
+ expect(byClass(step1, "ask-form-next")[0]?.text()).toBe("Continue");
+ expect(byClass(step1, "ask-form-dismiss")[0]?.text()).toBe("Dismiss");
+ expect(byClass(step1, "ask-form-kbd-hint")[0]?.text()).toContain("A–C");
+
+ // Pick "Something else" (row C) and re-render.
+ const otherToggle = byClass(step1, "ask-form-option").find(n => n.getAttribute("data-ask-focus") === "form-other-toggle")!;
+ otherToggle.click();
+ const withOther = render();
+ const otherInput = byClass(withOther, "ask-form-other-input")[0]!;
+ expect(otherInput.classList.contains("text-input")).toBe(false);
+ expect(otherInput.classList.contains("ask-form-input")).toBe(true);
+ expect(byClass(withOther, "ask-form-other-field")).toHaveLength(1);
+
+ // Type custom text and advance via Continue -> Review -> Submit.
+ otherInput.value = "A keyboard-first pomodoro timer";
+ otherInput.dispatchEvent(new Event("input"));
+ byClass(withOther, "ask-form-next")[0]!.click();
+ expect(state.step).toBe(1);
+
+ const review = render();
+ expect(byClass(review, "ask-form-review-answer")[0]?.text()).toBe("Other: A keyboard-first pomodoro timer");
+ byClass(review, "ask-form-submit")[0]!.click();
+ expect(submitted).toEqual([{ direction: { options: [], other: "A keyboard-first pomodoro timer" } }]);
 });

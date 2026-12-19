@@ -354,13 +354,27 @@ function problemNode(message: string): HTMLElement {
  return node;
 }
 
-function header(label: string, count: number, current: number): HTMLElement {
+function optionLetter(index: number): string {
+ return index >= 0 && index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+}
+
+function header(title: string | null | undefined, stepLabel: string, description: HTMLElement | null = null): HTMLElement {
  const head = el("div", "ask-form-head");
- const bars = el("span", "ask-form-bars");
- bars.setAttribute("aria-hidden", "true");
- for (let i = 0; i < count; i++) bars.append(el("i", i < current ? "done" : i === current ? "current" : ""));
- head.append(el("span", "ask-form-step", label), bars);
+ const copy = el("div", "ask-form-head-copy");
+ if (title) copy.append(el("p", "ask-form-title", title));
+ if (description) copy.append(description);
+ head.append(copy, el("span", "ask-form-step", stepLabel));
  return head;
+}
+
+function kbdHint(lastLetter: string | null): HTMLElement {
+ const hint = el("span", "ask-form-kbd-hint");
+ hint.setAttribute("aria-hidden", "true");
+ if (lastLetter) {
+  hint.append(el("kbd", "", lastLetter === "A" ? "A" : `A–${lastLetter}`), document.createTextNode(" "));
+ }
+ hint.append(el("kbd", "", "↵"));
+ return hint;
 }
 
 /** The open form: a field step, the review step, or the first field read-only. */
@@ -389,8 +403,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  }
 
  if (step === count) {
-  nodes.push(header("Review", count, count));
-  nodes.push(el("p", "ask-form-title", "Check your answers"));
+  nodes.push(header("Check your answers", "Review"));
   const list = el("div", "ask-form-review");
   form.fields.forEach((field, index) => {
    const draft = draftOf(field);
@@ -450,12 +463,10 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  const field = form.fields[step]!;
  const draft = draftOf(field);
  const set = (next: typeof draft) => { state.draft = fieldMap({ ...state.draft, [field.name]: next }); };
- nodes.push(header(`${step + 1} of ${count}`, count, step));
  const intro = step === 0 ? formContext(form.intro_markdown, form.intro, "ask-form-intro") : null;
  if (intro) nodes.push(intro);
- if (field.title) nodes.push(el("p", "ask-form-title", field.title));
  const description = formContext(field.description_markdown, field.description, "ask-form-description");
- if (description) nodes.push(description);
+ nodes.push(header(field.title, `${step + 1} of ${count}`, description));
 
  // Next: the next field, or back to the review.
  const next = () => {
@@ -466,22 +477,27 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  };
 
  const options = el("div", "ask-form-options");
+ let lastOptionLetter: string | null = null;
  if (field.kind === "choice") {
   // A single choice is a radio group, a list a group of checkboxes (Radix RadioGroup, Checkbox):
-  // one tab stop, the arrows move through the items; a radio's arrow picks it too, and nothing
-  // moves on by itself, Next does.
+  // one tab stop, arrows or letter keys move/pick through the items; nothing moves on by itself,
+  // Continue or Enter does.
   const role = field.multi ? "checkbox" : "radio";
   if (!readOnly) {
    options.setAttribute("role", field.multi ? "group" : "radiogroup");
    options.setAttribute("aria-label", fieldQuestion(field));
   }
-  const items: { row: HTMLButtonElement; value: string }[] = [];
-  const item = (row: HTMLButtonElement, value: string, checked: boolean, pick: () => void) => {
+  const items: { row: HTMLButtonElement; value: string; letter: string }[] = [];
+  const item = (row: HTMLButtonElement, value: string, letter: string, checked: boolean, pick: () => void) => {
    row.setAttribute("role", role);
    row.setAttribute("aria-checked", String(checked));
-   const mark = el("span", `ask-form-mark ${role}`); mark.setAttribute("aria-hidden", "true");
-   if (field.multi) mark.append(symbolNow("checkmark", 11, "bold"));
-   row.prepend(mark);
+   const letterEl = el("span", "ask-form-letter", letter);
+   letterEl.setAttribute("aria-hidden", "true");
+   const mark = el("span", `ask-form-mark ${role}`);
+   mark.setAttribute("aria-hidden", "true");
+   mark.append(symbolNow("checkmark", field.multi ? 11 : 13, field.multi ? "bold" : "semibold"));
+   row.prepend(letterEl);
+   row.append(mark);
    if (checked && state.pickedMark?.surface === input.surface && state.pickedMark.value === value) {
     state.pickedMark = null;
     if (motionMode() === "full") {
@@ -491,10 +507,22 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
      );
     }
    }
-   const index = items.push({ row, value }) - 1;
+   const index = items.push({ row, value, letter }) - 1;
    row.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+     event.preventDefault();
+     if (!field.multi) next();
+     return;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1 && /^[a-z]$/i.test(event.key)) {
+     const match = items.find(entry => entry.letter === event.key.toUpperCase() && !entry.row.disabled);
+     if (match) {
+      event.preventDefault();
+      match.row.click();
+      return;
+     }
+    }
     const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
-    if (event.key === "Enter" && field.multi) { event.preventDefault(); return; }
     if (!step) return;
     event.preventDefault();
     for (let at = (index + step + items.length) % items.length; at !== index; at = (at + step + items.length) % items.length) {
@@ -507,42 +535,84 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    row.onclick = event => { event.stopPropagation(); state.focusOption = { surface: input.surface, value }; pick(); };
   };
   const pickOption = (value: string) => { set(chooseOption(field, draftOf(field), value)); state.pickedMark = { surface: input.surface, value }; state.stepDir = 0; state.shownProblem = null; state.version++; input.changed(); };
-  optionsOf(field).forEach((option, optionIndex) => {
+  const fieldOptions = optionsOf(field);
+  fieldOptions.forEach((option, optionIndex) => {
+   const letter = optionLetter(optionIndex);
+   lastOptionLetter = letter;
    const chosen = !readOnly && draft.options.includes(option.value);
    const text = el("span", "ask-form-option-text");
    text.append(el("span", "ask-form-option-label", option.label));
    if (option.checked) text.append(el("span", "ask-form-recommended", "Recommended"));
    if (readOnly) {
-    const row = el("div", "ask-form-option readonly"); row.append(text); options.append(row); return;
+    const row = el("div", "ask-form-option readonly");
+    const letterEl = el("span", "ask-form-letter", letter);
+    letterEl.setAttribute("aria-hidden", "true");
+    row.append(letterEl, text);
+    options.append(row);
+    return;
    }
    const row = button("ask-form-option", () => {});
    row.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOption(optionIndex));
    row.disabled = option.disabled === true || input.sending;
    row.append(text);
-   item(row, option.value, chosen, () => pickOption(option.value));
+   item(row, option.value, letter, chosen, () => pickOption(option.value));
    options.append(row);
   });
   if (field.other) {
-   if (readOnly) options.append(el("div", "ask-form-option readonly ghost", "Other…"));
-   else if (draft.other === null) {
+   const otherLetter = optionLetter(fieldOptions.length);
+   lastOptionLetter = otherLetter;
+   if (readOnly) {
+    const row = el("div", "ask-form-option readonly ghost");
+    const letterEl = el("span", "ask-form-letter", otherLetter);
+    letterEl.setAttribute("aria-hidden", "true");
+    row.append(letterEl, el("span", "ask-form-option-text", "Something else"));
+    options.append(row);
+   } else if (draft.other === null) {
     const row = button("ask-form-option ghost", () => {});
     row.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOtherToggle);
     row.disabled = input.sending;
-    row.append(el("span", "ask-form-option-text", "Other…"));
-    item(row, "", false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); });
+    const text = el("span", "ask-form-option-text");
+    text.append(el("span", "ask-form-option-label", "Something else"));
+    row.append(text);
+    item(row, "", otherLetter, false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); });
     options.append(row);
    } else {
-    const other = el("label", "ask-form-other");
-    const caption = field.multi ? button("ask-form-other-caption", () => { set(chooseOther(field, draftOf(field))); state.version++; input.changed(); }, "Other") : el("span", "ask-form-other-caption", "Other");
-    if (field.multi) { caption.setAttribute("aria-label", "Remove Other"); caption.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOtherRemove); }
+    // 6B-2: underline-only field aligned strictly to the option-title column (0px delta).
+    const other = el("div", "ask-form-option ask-form-other sel");
+    const letterEl = el("span", "ask-form-letter", otherLetter);
+    letterEl.setAttribute("aria-hidden", "true");
+    const fieldWrap = el("div", "ask-form-other-field");
     // One line: herdr types it into omp's Other field, which takes no new lines.
-    const box = el("input", "ask-form-input text-input");
+    const box = el("input", "ask-form-input ask-form-other-input");
     box.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formInput);
-    box.type = "text"; box.value = draft.other; box.placeholder = "Type your answer";
+    box.setAttribute("aria-label", "Something else");
+    box.type = "text";
+    box.value = draft.other;
+    box.placeholder = "Something else…";
     box.disabled = input.sending;
     box.oninput = () => set({ ...draftOf(field), other: box.value });
     box.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); next(); } };
-    other.append(caption, box);
+    fieldWrap.append(box);
+    other.onclick = event => {
+     if (event.target !== box) box.focus();
+    };
+    if (field.multi) {
+     const toggle = button("ask-form-mark checkbox ask-form-other-remove", () => {
+      set(chooseOther(field, draftOf(field)));
+      state.version++;
+      input.changed();
+     });
+     toggle.setAttribute("aria-label", "Remove Something else");
+     toggle.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.formOtherRemove);
+     toggle.disabled = input.sending;
+     toggle.append(symbolNow("checkmark", 11, "bold"));
+     other.append(letterEl, fieldWrap, toggle);
+    } else {
+     const mark = el("span", "ask-form-mark radio");
+     mark.setAttribute("aria-hidden", "true");
+     mark.append(symbolNow("checkmark", 13, "semibold"));
+     other.append(letterEl, fieldWrap, mark);
+    }
     options.append(other);
     if (state.focusOther === input.surface) {
      state.focusOther = null;
@@ -582,18 +652,24 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  if (readOnly) {
   if (count > 1) {
    const foot = el("div", "ask-form-foot");
+   const acts = el("div", "ask-form-foot-actions");
    const back = button("ask-form-link button-plain", () => go(step - 1, false));
    back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
    back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
    back.disabled = step === 0;
    const forward = button("ask-form-link button-plain", () => go(step + 1, false));
    forward.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.next);
-   forward.append(el("span", "", "Next"), symbolNow("chevron.right", 10, "bold"));
+   forward.append(el("span", "", "Continue"), symbolNow("chevron.right", 10, "bold"));
    forward.disabled = step === count - 1;
-   foot.append(back, ...dismissLink(input), forward);
+   acts.append(back, ...dismissLink(input), forward);
+   foot.append(acts);
    nodes.push(foot);
   } else if (input.dismiss) {
-   const foot = el("div", "ask-form-foot"); foot.append(...dismissLink(input)); nodes.push(foot);
+   const foot = el("div", "ask-form-foot");
+   const acts = el("div", "ask-form-foot-actions");
+   acts.append(...dismissLink(input));
+   foot.append(acts);
+   nodes.push(foot);
   }
   nodes.push(...readOnlyFooter(input));
   return nodes;
@@ -605,16 +681,20 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
  // A refused Dismiss (or a send's refusal, seen again on a step) shows where the card is now.
  if (input.problem) nodes.push(problemNode(input.problem.message));
  const foot = el("div", "ask-form-foot");
- const back = button("ask-form-link", () => go(step - 1, false));
- back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
- back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
- back.disabled = step === 0 || input.sending;
- // Nothing moves on when picked: every field confirms with Next (Review on the last, Done back
- // to the review).
- const forward = button("ask-form-next", next, state.fromReview ? "Done" : step === count - 1 ? "Review" : "Next");
+ const acts = el("div", "ask-form-foot-actions");
+ // Nothing moves on when picked: every field confirms with Continue (Done when returning to review).
+ const forward = button("ask-form-next", next, state.fromReview ? "Done" : "Continue");
  forward.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.next);
  forward.disabled = input.sending;
- foot.append(back, ...dismissLink(input), forward);
+ acts.append(forward);
+ if (step > 0) {
+  const back = button("ask-form-link button-plain", () => go(step - 1, false), "Back");
+  back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
+  back.disabled = input.sending;
+  acts.append(back);
+ }
+ acts.append(...dismissLink(input));
+ foot.append(acts, kbdHint(lastOptionLetter));
  nodes.push(foot);
  return nodes;
 }

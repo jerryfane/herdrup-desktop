@@ -30,7 +30,11 @@ export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stag
 
 /** Pinch (ctrl+wheel in Chromium/WebKitGTK/WebView2, gesture events in macOS WebKit) and
  * double-click zoom; two-finger scroll and drag pan while zoomed. */
-export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement): { zoomed(): boolean } {
+export function attachImageZoom(
+ stage: HTMLElement,
+ image: HTMLImageElement,
+ onZoomChange?: (zoomed: boolean) => void,
+): { zoomed(): boolean; toggle(): boolean; reset(): void } {
  let view = FIT;
  const box = () => {
   const rect = stage.getBoundingClientRect();
@@ -46,7 +50,9 @@ export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement): { 
  const draw = () => {
   image.style.transform = view.scale === 1 && view.tx === 0 && view.ty === 0
    ? "" : `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
-  stage.classList.toggle("zoomed", view.scale > 1);
+  const isZoomed = view.scale > 1;
+  stage.classList.toggle("zoomed", isZoomed);
+  onZoomChange?.(isZoomed);
  };
  stage.addEventListener("wheel", event => {
   const { stage: s, fitted } = box();
@@ -100,5 +106,18 @@ export function attachImageZoom(stage: HTMLElement, image: HTMLImageElement): { 
  };
  stage.addEventListener("pointerup", release);
  stage.addEventListener("pointercancel", release);
- return { zoomed: () => view.scale > 1 };
+ return {
+  zoomed: () => view.scale > 1,
+  toggle: () => {
+   const { stage: s, fitted } = box();
+   view = view.scale > 1 ? FIT : zoomAt(FIT, 2, 0, 0, fitted, s);
+   draw();
+   return view.scale > 1;
+  },
+  reset: () => {
+   if (view.scale === 1 && view.tx === 0 && view.ty === 0) return;
+   view = FIT;
+   draw();
+  },
+ };
 }

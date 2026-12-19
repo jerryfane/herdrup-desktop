@@ -26,6 +26,7 @@ export interface Attachment {
  isImage: boolean;
  size: number;
  blob: Blob;
+ thumbnail?: string;
  uploadID?: string;
  messageID?: string;
 }
@@ -358,6 +359,7 @@ export function gramAttachment(a: Attachment, s: ChipState): GramAttachment {
  return {
   path: a.path, name: a.name, mime: a.mime, isImage: a.isImage, size: a.size, state: s.kind, label, fraction, determinate,
   indeterminate: s.kind === "sending" || (s.kind === "uploading" && s.total <= 0), failed: s.kind === "failed" || s.kind === "uploadFailed",
+  ...(a.thumbnail ? { thumbnail: a.thumbnail } : {}),
  };
 }
 
@@ -415,6 +417,9 @@ export class Composer {
   const added: Attachment[] = [];
   for (const a of files) {
    if (this.has(a.path) || this.#closed || this.#files.length >= MAX_ATTACHMENTS) continue;
+   if (a.isImage && !a.thumbnail && !a.mime.toLowerCase().includes("svg") && typeof URL.createObjectURL === "function") {
+    a.thumbnail = URL.createObjectURL(a.blob);
+   }
    this.#files.push(a);
    added.push(a);
   }
@@ -428,6 +433,10 @@ export class Composer {
   const i = this.#files.findIndex(a => a.path === path);
   if (i < 0) return;
   const [a] = this.#files.splice(i, 1);
+  if (a?.thumbnail && typeof URL.revokeObjectURL === "function") {
+   URL.revokeObjectURL(a.thumbnail);
+   a.thumbnail = undefined;
+  }
   if (this.#failedPath === path) this.#failedPath = "";
   this.#notifiedByPath.delete(path);
   if (a) this.up.remove(a);
@@ -437,7 +446,17 @@ export class Composer {
  retry(path: string) { this.up.retry(path); }
  pause() { this.up.pause(); }
  resume() { this.up.resume(); }
- close() { this.#closed = true; this.#files = []; this.#notifiedByPath.clear(); this.up.close(); }
+ close() {
+  this.#closed = true;
+  if (typeof URL.revokeObjectURL === "function") {
+   for (const a of this.#files) {
+    if (a.thumbnail) { URL.revokeObjectURL(a.thumbnail); a.thumbnail = undefined; }
+   }
+  }
+  this.#files = [];
+  this.#notifiedByPath.clear();
+  this.up.close();
+ }
 
  snapshot(): ComposerState {
   const chips = this.#files.map(a => gramAttachment(a, chipStateFor(a, this.up.phase(a.path), this.#sending, this.#sendingPath, this.#failedPath)));

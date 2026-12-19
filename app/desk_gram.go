@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -159,6 +166,8 @@ type GramAttachment struct {
 	Determinate   bool    `json:"determinate"`
 	Indeterminate bool    `json:"indeterminate"`
 	Failed        bool    `json:"failed"`
+	// Thumbnail is an optional small data: URL preview for staged image attachments.
+	Thumbnail string `json:"thumbnail,omitempty"`
 }
 
 // GramSnapshot is Gram as the page draws it.
@@ -690,7 +699,83 @@ func gramChip(c gramstore.Chip) GramAttachment {
 		Path: c.Path, Name: c.Name, Mime: c.Mime, IsImage: c.IsImage, Size: c.Size,
 		State: string(c.State.Kind), Label: c.State.Label(c.Size), Fraction: f, Determinate: ok,
 		Indeterminate: c.State.Indeterminate(), Failed: c.State.Failed(),
+		Thumbnail: attachmentThumbnailDataURL(c.Path, c.Mime, c.IsImage, c.Size),
 	}
+}
+
+var (
+	attachmentThumbMu    sync.Mutex
+	attachmentThumbCache = map[string]string{}
+)
+
+const (
+	attachmentThumbMaxPx       = 160
+	attachmentThumbMaxFileSize = 25 << 20
+	attachmentThumbRawFallback = 512 << 10
+)
+
+func attachmentThumbnailDataURL(path, mime string, isImage bool, size int64) string {
+	if !isImage || path == "" || size <= 0 || size > attachmentThumbMaxFileSize {
+		return ""
+	}
+	baseMime := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	if strings.Contains(baseMime, "svg") {
+		return ""
+	}
+	key := fmt.Sprintf("%s\x00%d", path, size)
+	attachmentThumbMu.Lock()
+	if cached, ok := attachmentThumbCache[key]; ok {
+		attachmentThumbMu.Unlock()
+		return cached
+	}
+	attachmentThumbMu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > attachmentThumbMaxFileSize {
+		return ""
+	}
+
+	var dataURL string
+	if src, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		b := src.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w > 0 && h > 0 {
+			outW, outH := w, h
+			if w > attachmentThumbMaxPx || h > attachmentThumbMaxPx {
+				if w >= h {
+					outW = attachmentThumbMaxPx
+					outH = max(1, h*attachmentThumbMaxPx/w)
+				} else {
+					outH = attachmentThumbMaxPx
+					outW = max(1, w*attachmentThumbMaxPx/h)
+				}
+			}
+			dst := image.NewRGBA(image.Rect(0, 0, outW, outH))
+			for y := 0; y < outH; y++ {
+				sy := b.Min.Y + y*h/outH
+				for x := 0; x < outW; x++ {
+					sx := b.Min.X + x*w/outW
+					dst.Set(x, y, src.At(sx, sy))
+				}
+			}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err == nil {
+				dataURL = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+			}
+		}
+	} else if len(raw) <= attachmentThumbRawFallback && strings.HasPrefix(baseMime, "image/") {
+		dataURL = "data:" + baseMime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+	}
+
+	if dataURL != "" {
+		attachmentThumbMu.Lock()
+		if len(attachmentThumbCache) >= 64 {
+			clear(attachmentThumbCache)
+		}
+		attachmentThumbCache[key] = dataURL
+		attachmentThumbMu.Unlock()
+	}
+	return dataURL
 }
 
 // publishGramLocked sends g's snapshot: Desk.gram's to the page as
