@@ -15,22 +15,26 @@ import (
 )
 
 const (
-	chatMediaScheme     = "herdrup-media"
-	maxMediaEntries     = 64
-	mediaTokenByteCount = 16
+	chatMediaScheme            = "herdrup-media"
+	maxMediaEntries            = 64
+	mediaTokenByteCount        = 16
+	defaultMaxPinnedMediaBytes = gramstore.DefaultCacheBytes / 2
 )
 
 type mediaEntry struct {
-	path string
-	name string
-	mime string
-	gen  uint64
+	path   string
+	name   string
+	mime   string
+	size   int64
+	gen    uint64
+	pinned bool
 }
 
 type mediaRegistry struct {
-	mu      sync.Mutex
-	entries map[string]mediaEntry
-	order   []string
+	mu             sync.Mutex
+	entries        map[string]mediaEntry
+	order          []string
+	maxPinnedBytes int64
 }
 
 type previewCancelEntry struct {
@@ -57,11 +61,69 @@ func (d *Desk) isMediaDirPinned(dir string) bool {
 	d.media.mu.Lock()
 	defer d.media.mu.Unlock()
 	for _, entry := range d.media.entries {
-		if entry.gen == gen && strings.HasPrefix(filepath.Clean(entry.path), prefix) {
+		if entry.gen == gen && entry.pinned && strings.HasPrefix(filepath.Clean(entry.path), prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func (d *Desk) maxPinnedMediaBytesLocked() int64 {
+	if d.media.maxPinnedBytes > 0 {
+		return d.media.maxPinnedBytes
+	}
+	return defaultMaxPinnedMediaBytes
+}
+
+func (d *Desk) enforceMediaPinCapLocked(gen uint64) {
+	capBytes := d.maxPinnedMediaBytesLocked()
+	keptPaths := make(map[string]bool)
+	var pinnedBytes int64
+	for i := len(d.media.order) - 1; i >= 0; i-- {
+		tok := d.media.order[i]
+		entry, ok := d.media.entries[tok]
+		if !ok || !entry.pinned {
+			continue
+		}
+		if entry.gen != gen {
+			entry.pinned = false
+			d.media.entries[tok] = entry
+			continue
+		}
+		clean := filepath.Clean(entry.path)
+		if keptPaths[clean] {
+			continue
+		}
+		if entry.size >= 0 && pinnedBytes+entry.size <= capBytes {
+			keptPaths[clean] = true
+			pinnedBytes += entry.size
+			continue
+		}
+		entry.pinned = false
+		d.media.entries[tok] = entry
+	}
+}
+
+func (d *Desk) mediaPinnedBytes() int64 {
+	gen := d.gramCacheGen.Load()
+	d.media.mu.Lock()
+	defer d.media.mu.Unlock()
+	seen := make(map[string]bool)
+	var total int64
+	for _, entry := range d.media.entries {
+		if entry.gen != gen || !entry.pinned {
+			continue
+		}
+		clean := filepath.Clean(entry.path)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		if entry.size > 0 {
+			total += entry.size
+		}
+	}
+	return total
 }
 
 func (d *Desk) chatMediaPartialDir() string {
@@ -75,17 +137,32 @@ func mediaURLForToken(token string) string {
 	return chatMediaScheme + "://localhost/" + token
 }
 
-func (d *Desk) registerMediaFile(filePath, name, mime string) (string, error) {
+func mediaTokenFromURL(rawURL string) string {
+	for _, prefix := range []string{
+		chatMediaScheme + "://localhost/",
+		"http://" + chatMediaScheme + ".localhost/",
+	} {
+		if tok, ok := strings.CutPrefix(rawURL, prefix); ok && tok != "" && !strings.Contains(tok, "/") {
+			return tok
+		}
+	}
+	return ""
+}
+
+func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (string, error) {
 	var raw [mediaTokenByteCount]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(raw[:])
+	gen := d.gramCacheGen.Load()
 	entry := mediaEntry{
-		path: filePath,
-		name: name,
-		mime: mime,
-		gen:  d.gramCacheGen.Load(),
+		path:   filePath,
+		name:   name,
+		mime:   mime,
+		size:   size,
+		gen:    gen,
+		pinned: true,
 	}
 	d.media.mu.Lock()
 	if d.media.entries == nil {
@@ -98,8 +175,40 @@ func (d *Desk) registerMediaFile(filePath, name, mime string) (string, error) {
 		d.media.order = d.media.order[1:]
 		delete(d.media.entries, evict)
 	}
+	d.enforceMediaPinCapLocked(gen)
 	d.media.mu.Unlock()
 	return mediaURLForToken(token), nil
+}
+
+// ReleaseChatMedia unpins and removes local media URLs whose preview snapshot
+// or player has been closed or evicted so the LRU cache can reclaim their space.
+func (d *Desk) ReleaseChatMedia(mediaURLs []string) {
+	if len(mediaURLs) == 0 {
+		return
+	}
+	tokens := make(map[string]bool, len(mediaURLs))
+	for _, u := range mediaURLs {
+		if tok := mediaTokenFromURL(u); tok != "" {
+			tokens[tok] = true
+		}
+	}
+	if len(tokens) == 0 {
+		return
+	}
+	d.media.mu.Lock()
+	for tok := range tokens {
+		delete(d.media.entries, tok)
+	}
+	if len(d.media.order) > 0 {
+		kept := d.media.order[:0]
+		for _, tok := range d.media.order {
+			if !tokens[tok] {
+				kept = append(kept, tok)
+			}
+		}
+		d.media.order = kept
+	}
+	d.media.mu.Unlock()
 }
 
 func (d *Desk) clearMediaRegistry() {

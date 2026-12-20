@@ -639,69 +639,42 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 		name = "attachment"
 	}
 
-	emit := func(done, total uint64, state string) {
-		var label string
-		if total > 0 {
-			label = gramstore.DownloadedLabel(done, total)
-		}
-		emitChatFileProgress(ChatFileProgress{
-			Token: token,
-			Key:   messageID,
-			Done:  int64(done),
-			Total: int64(total),
-			State: state,
-			Label: label,
-		})
-	}
-
 	if kind == "media" {
 		if chunk.Size == 0 {
 			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
 		}
 		dlCtx, cancelDL := context.WithTimeout(reqCtx, chatMediaTimeout)
 		defer cancelDL()
-		emit(0, chunk.Size, "downloading")
+		emitChatFileProgressState(token, messageID, 0, int64(chunk.Size), "downloading")
 		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
-			emit(done, total, "downloading")
+			emitChatFileProgressState(token, messageID, int64(done), int64(total), "downloading")
 		})
 		if err != nil {
-			state := "failed"
-			if errors.Is(err, context.Canceled) {
-				state = "cancelled"
-			}
-			emit(0, chunk.Size, state)
-			if errors.Is(err, context.Canceled) {
-				return ChatFile{}, errors.New("File preview was cancelled.")
-			}
-			var api *bridge.APIError
-			if errors.As(err, &api) {
-				return ChatFile{}, errors.New(api.Message)
-			}
-			return ChatFile{}, err
+			return ChatFile{}, failGramPreviewProgress(token, messageID, chunk.Size, err)
 		}
 		if _, err := d.agentView(token); err != nil {
-			emit(chunk.Size, chunk.Size, "cancelled")
+			emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "cancelled")
 			return ChatFile{}, err
 		}
 		info, err := os.Stat(cachedPath)
 		if err != nil {
-			emit(chunk.Size, chunk.Size, "failed")
+			emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "failed")
 			return ChatFile{}, err
 		}
 		if info.Size() <= 0 {
-			emit(chunk.Size, chunk.Size, "failed")
+			emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "failed")
 			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
 		}
 		if uint64(info.Size()) > maxBytes {
-			emit(chunk.Size, chunk.Size, "failed")
+			emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "failed")
 			return ChatFile{}, chatFileTooLargeError(name, info.Size(), int64(maxBytes))
 		}
-		mediaURL, err := d.registerMediaFile(cachedPath, name, normMime)
+		mediaURL, err := d.registerMediaFile(cachedPath, name, normMime, info.Size())
 		if err != nil {
-			emit(chunk.Size, chunk.Size, "failed")
+			emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "failed")
 			return ChatFile{}, err
 		}
-		emit(uint64(info.Size()), uint64(info.Size()), "done")
+		emitChatFileProgressState(token, messageID, info.Size(), info.Size(), "done")
 		return ChatFile{
 			Name:     name,
 			Mime:     normMime,
@@ -716,26 +689,14 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	} else {
 		dlCtx, cancelDL := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
 		defer cancelDL()
-		emit(0, chunk.Size, "downloading")
+		emitChatFileProgressState(token, messageID, 0, int64(chunk.Size), "downloading")
 		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
-			emit(done, total, "downloading")
+			emitChatFileProgressState(token, messageID, int64(done), int64(total), "downloading")
 		})
 		if err != nil {
-			state := "failed"
-			if errors.Is(err, context.Canceled) {
-				state = "cancelled"
-			}
-			emit(0, chunk.Size, state)
-			if errors.Is(err, context.Canceled) {
-				return ChatFile{}, errors.New("File preview was cancelled.")
-			}
-			var api *bridge.APIError
-			if errors.As(err, &api) {
-				return ChatFile{}, errors.New(api.Message)
-			}
-			return ChatFile{}, err
+			return ChatFile{}, failGramPreviewProgress(token, messageID, chunk.Size, err)
 		}
-		emit(chunk.Size, chunk.Size, "done")
+		emitChatFileProgressState(token, messageID, int64(chunk.Size), int64(chunk.Size), "done")
 		data, err = os.ReadFile(cachedPath)
 		if err != nil {
 			return ChatFile{}, err
@@ -762,6 +723,22 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	}, nil
 }
 
+func failGramPreviewProgress(token, key string, total uint64, err error) error {
+	state := "failed"
+	if errors.Is(err, context.Canceled) {
+		state = "cancelled"
+	}
+	emitChatFileProgressState(token, key, 0, int64(total), state)
+	if errors.Is(err, context.Canceled) {
+		return errors.New("File preview was cancelled.")
+	}
+	var api *bridge.APIError
+	if errors.As(err, &api) {
+		return errors.New(api.Message)
+	}
+	return err
+}
+
 func (d *Desk) gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -782,7 +759,7 @@ func (d *Desk) gramPreviewFromFile(filePath, name, mime string) (ChatFile, error
 		if info.Size() == 0 {
 			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
 		}
-		mediaURL, err := d.registerMediaFile(filePath, cleanName, normMime)
+		mediaURL, err := d.registerMediaFile(filePath, cleanName, normMime, info.Size())
 		if err != nil {
 			return ChatFile{}, err
 		}

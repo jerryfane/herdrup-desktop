@@ -3266,6 +3266,13 @@ export const Desk = {
     return call("Desk.RecheckSettingsServerUpdate", token, lookAgain);
   },
   /**
+   * ReleaseChatMedia unpins and removes local media URLs whose preview snapshot
+   * or player has been closed or evicted so the LRU cache can reclaim their space.
+   */
+  releaseChatMedia(mediaURLs: string[]): Promise<void> {
+    return call("Desk.ReleaseChatMedia", mediaURLs);
+  },
+  /**
    * RemoveGuestDevice drops one device (its fingerprint, deviceID) from the
    * account-bound share guestID on machine (guest.remove_device); the person's
    * other devices keep it. A share herdr no longer has active (guest_not_found:

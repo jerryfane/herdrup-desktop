@@ -256,3 +256,113 @@ func TestChatFileMediaCacheReusesStableKeyAndPinsAgainstEviction(t *testing.T) {
 		t.Fatalf("expected unpinned cache to evict to 0 bytes, got %d", got)
 	}
 }
+
+func TestChatFileMediaCacheHitTransfersZeroPayloadBytes(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 0)
+	cwd := t.TempDir()
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 12288) // 192 KiB (> 2 chunks)
+	if err := os.WriteFile(filepath.Join(cwd, "hit.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+
+	if _, err := d.ChatFile(context.Background(), token, "hit.mp4"); err != nil {
+		t.Fatalf("initial ChatFile: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []ChatFileProgress
+	origEmit := emitChatFileProgress
+	emitChatFileProgress = func(p ChatFileProgress) {
+		mu.Lock()
+		events = append(events, p)
+		mu.Unlock()
+	}
+	t.Cleanup(func() { emitChatFileProgress = origEmit })
+
+	second, err := d.ChatFile(context.Background(), token, "hit.mp4")
+	if err != nil {
+		t.Fatalf("second ChatFile (cache hit): %v", err)
+	}
+	if second.Size != int64(len(payload)) || second.MediaURL == "" {
+		t.Fatalf("unexpected second ChatFile: %+v", second)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawDone bool
+	for _, ev := range events {
+		if ev.State == "downloading" && ev.Done > 0 {
+			t.Fatalf("cache hit transferred payload bytes: %+v", ev)
+		}
+		if ev.State == "done" && ev.Done == int64(len(payload)) {
+			sawDone = true
+		}
+	}
+	if !sawDone {
+		t.Fatalf("expected done progress event on cache hit, got %+v", events)
+	}
+}
+
+func TestMediaPinCapBoundsPinnedBytesAndReleasesOldestFirst(t *testing.T) {
+	d := &Desk{dir: t.TempDir()}
+	const chunkSize = 4 << 10
+	const pinCap = 8 << 10
+	d.media.maxPinnedBytes = pinCap
+
+	cache := d.chatMediaCache()
+	chunk := bytes.Repeat([]byte("M"), chunkSize)
+
+	var urls []string
+	var dirs []string
+	for i, id := range []string{"m1", "m2", "m3", "m4"} {
+		hit, ok := cache.StoreData(chunk, id, id+".mp4", "video/mp4")
+		if !ok {
+			t.Fatalf("StoreData(%s) failed", id)
+		}
+		// Ensure deterministic LRU order: m1 oldest .. m4 newest.
+		at := time.Unix(1000+int64(i)*10, 0)
+		_ = os.Chtimes(cache.Dir(id), at, at)
+
+		u, err := d.registerMediaFile(hit.Path, hit.Name, hit.Mime, hit.Size)
+		if err != nil {
+			t.Fatalf("registerMediaFile(%s): %v", id, err)
+		}
+		urls = append(urls, u)
+		dirs = append(dirs, cache.Dir(id))
+		if pinned := d.mediaPinnedBytes(); pinned > pinCap {
+			t.Fatalf("after registering %s, pinnedBytes=%d exceeds cap=%d", id, pinned, pinCap)
+		}
+	}
+
+	// Oldest two (m1, m2) must have been unpinned; newest two (m3, m4) stay pinned.
+	if d.isMediaDirPinned(dirs[0]) || d.isMediaDirPinned(dirs[1]) {
+		t.Fatalf("expected oldest dirs m1/m2 to be unpinned beyond cap")
+	}
+	if !d.isMediaDirPinned(dirs[2]) || !d.isMediaDirPinned(dirs[3]) {
+		t.Fatalf("expected newest dirs m3/m4 to stay pinned within cap")
+	}
+
+	// Evicting to pinCap removes the unpinned older files while keeping m3 and m4.
+	cache.Evict(pinCap)
+	if got := cache.TotalBytes(); got != pinCap {
+		t.Fatalf("TotalBytes after Evict(pinCap) = %d, want %d", got, pinCap)
+	}
+
+	// Explicit ReleaseChatMedia unpins m3 and m4 and invalidates their URLs.
+	d.ReleaseChatMedia([]string{urls[2], urls[3]})
+	if pinned := d.mediaPinnedBytes(); pinned != 0 {
+		t.Fatalf("pinnedBytes after ReleaseChatMedia = %d, want 0", pinned)
+	}
+	reqPath := urls[3][strings.LastIndex(urls[3], "/"):]
+	rec := httptest.NewRecorder()
+	d.mediaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after ReleaseChatMedia, got %d", rec.Code)
+	}
+	cache.Evict(1)
+	if got := cache.TotalBytes(); got != 0 {
+		t.Fatalf("expected 0 cached bytes after releasing all pins and evicting, got %d", got)
+	}
+}

@@ -81,8 +81,15 @@ import os, stat, sys
 def fail(reason):
     sys.exit("HERDR_ERR:" + reason)
 
-limit, cwd, request = sys.stdin.buffer.read().decode("utf-8").split("\n")[:3]
-limit = int(limit)
+inp = sys.stdin.buffer
+limit_line = inp.readline()
+cwd_line = inp.readline()
+req_line = inp.readline()
+if not limit_line.endswith(b"\n") or not cwd_line.endswith(b"\n") or not req_line.endswith(b"\n"):
+    fail("bad_input")
+limit = int(limit_line[:-1].decode("utf-8"))
+cwd = cwd_line[:-1].decode("utf-8")
+request = req_line[:-1].decode("utf-8")
 if cwd and not os.path.isdir(cwd):
     fail("invalid_cwd")
 root = os.path.realpath(cwd) if cwd else ""
@@ -118,6 +125,9 @@ try:
     out = sys.stdout.buffer
     out.write((root + "\n" + target + "\n" + str(size) + "\n" + str(info.st_mtime_ns) + "\n").encode("utf-8"))
     out.flush()
+    if inp.readline() != b"go\n":
+        os.close(fd)
+        sys.exit(0)
     sent = 0
     with os.fdopen(fd, "rb") as f:
         while True:
@@ -143,13 +153,14 @@ except OSError:
 
 // ReadFile reads one bounded regular file over the existing SSH connection.
 // Symlinks, non-regular files, and files exceeding maxBytes are rejected on the
-// remote host and again on the client side.
+// remote host and again on the client side. Files that grow or shrink mid-read
+// return the bytes actually read up to maxBytes.
 func (c *Client) ReadFile(ctx context.Context, cwd, reqPath string, maxBytes int64) (ReadFileResult, error) {
 	if maxBytes <= 0 || maxBytes > maxRemoteFileBytes {
 		maxBytes = maxRemoteFileBytes
 	}
 	var buf bytes.Buffer
-	meta, err := c.ReadFileTo(ctx, cwd, reqPath, maxBytes, &buf, nil)
+	meta, err := c.readFileTo(ctx, cwd, reqPath, maxBytes, &buf, false, nil, nil)
 	if err != nil {
 		return ReadFileResult{}, err
 	}
@@ -166,7 +177,15 @@ func (c *Client) ReadFile(ctx context.Context, cwd, reqPath string, maxBytes int
 
 // ReadFileTo streams one bounded regular file over SSH directly into dst in
 // chunks without holding the whole file in memory on either side.
-func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes int64, dst io.Writer, onProgress func(done, total int64)) (ReadFileMeta, error) {
+// When onHeader is non-nil, it is called after metadata (realpath, size, mtime)
+// arrives and before any payload bytes are transferred. Returning (false, nil)
+// stops cleanly with 0 payload bytes transferred; returning an error aborts with
+// that error.
+func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes int64, dst io.Writer, onHeader func(ReadFileMeta) (bool, error), onProgress func(done, total int64)) (ReadFileMeta, error) {
+	return c.readFileTo(ctx, cwd, reqPath, maxBytes, dst, true, onHeader, onProgress)
+}
+
+func (c *Client) readFileTo(ctx context.Context, cwd, reqPath string, maxBytes int64, dst io.Writer, exactSize bool, onHeader func(ReadFileMeta) (bool, error), onProgress func(done, total int64)) (ReadFileMeta, error) {
 	if ctx.Err() != nil {
 		return ReadFileMeta{}, Unsent(ctx, nil)
 	}
@@ -188,10 +207,25 @@ func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 		return ReadFileMeta{}, err
 	}
 	defer s.Close()
+	inClosed := false
+	closeIn := func() error {
+		if inClosed {
+			return nil
+		}
+		inClosed = true
+		return in.Close()
+	}
+	defer func() { _ = closeIn() }()
 
 	payload := strconv.FormatInt(maxBytes, 10) + "\n" + cwd + "\n" + reqPath + "\n"
+	if onHeader == nil {
+		payload += "go\n"
+	}
 	_, writeErr := io.WriteString(in, payload)
-	closeErr := in.Close()
+	var closeErr error
+	if onHeader == nil {
+		closeErr = closeIn()
+	}
 	if writeErr != nil {
 		if ctx.Err() != nil {
 			return ReadFileMeta{}, ctx.Err()
@@ -202,21 +236,29 @@ func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 		return ReadFileMeta{}, ctx.Err()
 	}
 
-	realCwd, err := readBoundedLine(s.r, maxHeaderLineBytes)
-	if err != nil {
-		return ReadFileMeta{}, finishReadFileErr(ctx, s, err, maxBytes)
+	readHeaderLine := func() (string, error) {
+		line, err := readBoundedLine(s.r, maxHeaderLineBytes)
+		if err != nil {
+			_ = closeIn()
+			return "", finishReadFileErr(ctx, s, err, maxBytes)
+		}
+		return line, nil
 	}
-	realTarget, err := readBoundedLine(s.r, maxHeaderLineBytes)
+	realCwd, err := readHeaderLine()
 	if err != nil {
-		return ReadFileMeta{}, finishReadFileErr(ctx, s, err, maxBytes)
+		return ReadFileMeta{}, err
 	}
-	sizeLine, err := readBoundedLine(s.r, maxHeaderLineBytes)
+	realTarget, err := readHeaderLine()
 	if err != nil {
-		return ReadFileMeta{}, finishReadFileErr(ctx, s, err, maxBytes)
+		return ReadFileMeta{}, err
 	}
-	mtimeLine, err := readBoundedLine(s.r, maxHeaderLineBytes)
+	sizeLine, err := readHeaderLine()
 	if err != nil {
-		return ReadFileMeta{}, finishReadFileErr(ctx, s, err, maxBytes)
+		return ReadFileMeta{}, err
+	}
+	mtimeLine, err := readHeaderLine()
+	if err != nil {
+		return ReadFileMeta{}, err
 	}
 	if !strings.HasPrefix(realTarget, "/") {
 		return ReadFileMeta{}, ErrFileInvalidPath
@@ -235,6 +277,49 @@ func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 	if expectedSize > maxBytes {
 		return ReadFileMeta{}, &FileTooLargeError{Size: expectedSize, Limit: maxBytes}
 	}
+
+	meta := ReadFileMeta{
+		RealPath:  realTarget,
+		RealCwd:   realCwd,
+		Size:      expectedSize,
+		ModTimeNs: modTimeNs,
+	}
+
+	if onHeader != nil {
+		cont, herr := onHeader(meta)
+		if herr != nil {
+			_ = closeIn()
+			return ReadFileMeta{}, herr
+		}
+		if !cont {
+			_ = closeIn()
+			if waitErr := s.sess.Wait(); waitErr != nil {
+				if ctx.Err() != nil {
+					return ReadFileMeta{}, ctx.Err()
+				}
+				if mapped := classifyReadFileStderr(s.stderr.String(), maxBytes); mapped != nil {
+					return ReadFileMeta{}, mapped
+				}
+				return ReadFileMeta{}, classifyExit(s.stderr.String(), waitErr)
+			}
+			if ctx.Err() != nil {
+				return ReadFileMeta{}, ctx.Err()
+			}
+			return meta, nil
+		}
+		_, writeErr = io.WriteString(in, "go\n")
+		closeErr = closeIn()
+		if writeErr != nil {
+			if ctx.Err() != nil {
+				return ReadFileMeta{}, ctx.Err()
+			}
+			return ReadFileMeta{}, fmt.Errorf("write remote file go signal: %w", writeErr)
+		}
+		if closeErr != nil && ctx.Err() != nil {
+			return ReadFileMeta{}, ctx.Err()
+		}
+	}
+
 	if onProgress != nil {
 		onProgress(0, expectedSize)
 	}
@@ -275,15 +360,11 @@ func (c *Client) ReadFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 	if ctx.Err() != nil {
 		return ReadFileMeta{}, ctx.Err()
 	}
-	if done != expectedSize {
+	if exactSize && done != expectedSize {
 		return ReadFileMeta{}, io.ErrUnexpectedEOF
 	}
-	return ReadFileMeta{
-		RealPath:  realTarget,
-		RealCwd:   realCwd,
-		Size:      done,
-		ModTimeNs: modTimeNs,
-	}, nil
+	meta.Size = done
+	return meta, nil
 }
 
 func readBoundedLine(r *bufio.Reader, limit int) (string, error) {

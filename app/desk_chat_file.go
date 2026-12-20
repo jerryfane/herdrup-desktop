@@ -46,6 +46,25 @@ var ChatFileProgressChanged = mygo.NewEvent[ChatFileProgress]("chat-file:progres
 
 var emitChatFileProgress = func(p ChatFileProgress) { _ = ChatFileProgressChanged.Broadcast(p) }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func emitChatFileProgressState(token, key string, done, total int64, state string) {
+	var label string
+	if total > 0 {
+		label = gramstore.DownloadedLabel(uint64(max(0, done)), uint64(total))
+	}
+	emitChatFileProgress(ChatFileProgress{
+		Token: token,
+		Key:   key,
+		Done:  done,
+		Total: total,
+		State: state,
+		Label: label,
+	})
+}
+
 // ChatFile is a bounded regular file read from the active agent's SSH host for
 // explicit owner-initiated preview in the native desktop ChatView sidebar.
 // Audio/video files stream to a disk cache and populate MediaURL instead of DataBase64.
@@ -130,101 +149,130 @@ func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client
 	defer cancelTimeout()
 
 	gen := d.gramCacheGen.Load()
-	if err := os.MkdirAll(d.chatMediaPartialDir(), 0o700); err != nil {
-		return ChatFile{}, fmt.Errorf("Could not prepare media cache: %w", err)
-	}
-	tmp, err := os.CreateTemp(d.chatMediaPartialDir(), "media-*")
-	if err != nil {
-		return ChatFile{}, fmt.Errorf("Could not create media cache file: %w", err)
-	}
+	cache := d.chatMediaCache()
+
+	var (
+		tmp           *os.File
+		cachedHit     gramstore.CachedFile
+		fromCache     bool
+		realSpec      chatFileSpec
+		cacheKey      string
+		headerErr     error
+		headerErrView bool
+		lastEmit      time.Time
+		lastDone      int64
+		totalBytes    int64
+	)
 	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
+		if tmp != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
 	}()
 
-	var lastEmit time.Time
-	var lastDone int64
-	emit := func(done, total int64, state string) {
-		var label string
-		if total > 0 {
-			label = gramstore.DownloadedLabel(uint64(max(0, done)), uint64(total))
-		}
-		emitChatFileProgress(ChatFileProgress{
-			Token: token,
-			Key:   filePath,
-			Done:  done,
-			Total: total,
-			State: state,
-			Label: label,
-		})
-	}
-	emit(0, 0, "downloading")
+	emitChatFileProgressState(token, filePath, 0, 0, "downloading")
 
-	meta, err := sshClient.ReadFileTo(reqCtx, spec.cwd, spec.reqPath, spec.maxBytes, tmp, func(done, total int64) {
+	meta, err := sshClient.ReadFileTo(reqCtx, spec.cwd, spec.reqPath, spec.maxBytes, writerFunc(func(p []byte) (int, error) {
+		return tmp.Write(p)
+	}), func(h bridge.ReadFileMeta) (bool, error) {
+		totalBytes = h.Size
+		if _, verr := d.agentView(token); verr != nil {
+			headerErr = verr
+			headerErrView = true
+			return false, verr
+		}
+		rs, verr := validateResolvedChatFile(h.RealPath, h.RealCwd, spec.isRelative)
+		if verr != nil {
+			headerErr = verr
+			return false, verr
+		}
+		if h.Size <= 0 {
+			headerErr = errors.New("Empty media file cannot be previewed.")
+			return false, headerErr
+		}
+		if h.Size > rs.maxBytes {
+			headerErr = chatFileTooLargeError(path.Base(h.RealPath), h.Size, rs.maxBytes)
+			return false, headerErr
+		}
+		realSpec = rs
+		cacheKey = chatMediaCacheKey(h.RealPath, h.ModTimeNs, h.Size)
+		if hit, ok := cache.Cached(cacheKey); ok {
+			cachedHit = hit
+			fromCache = true
+			return false, nil
+		}
+		if merr := os.MkdirAll(d.chatMediaPartialDir(), 0o700); merr != nil {
+			headerErr = fmt.Errorf("Could not prepare media cache: %w", merr)
+			return false, headerErr
+		}
+		f, cerr := os.CreateTemp(d.chatMediaPartialDir(), "media-*")
+		if cerr != nil {
+			headerErr = fmt.Errorf("Could not create media cache file: %w", cerr)
+			return false, headerErr
+		}
+		tmp = f
+		return true, nil
+	}, func(done, total int64) {
 		now := time.Now()
 		if done == 0 || done == total || done-lastDone >= 256<<10 || now.Sub(lastEmit) >= 50*time.Millisecond {
 			lastEmit = now
 			lastDone = done
-			emit(done, total, "downloading")
+			emitChatFileProgressState(token, filePath, done, total, "downloading")
 		}
 	})
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
+	if tmp != nil {
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
 	}
 	if err != nil {
 		state := "failed"
-		if errors.Is(err, context.Canceled) {
+		if headerErrView || errors.Is(err, context.Canceled) {
 			state = "cancelled"
 		}
-		emit(lastDone, meta.Size, state)
+		emitChatFileProgressState(token, filePath, lastDone, totalBytes, state)
+		if headerErr != nil {
+			return ChatFile{}, headerErr
+		}
 		return ChatFile{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
 	}
 
 	if _, err := d.agentView(token); err != nil {
-		emit(meta.Size, meta.Size, "cancelled")
+		emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "cancelled")
 		return ChatFile{}, err
-	}
-	realSpec, err := validateResolvedChatFile(meta.RealPath, meta.RealCwd, spec.isRelative)
-	if err != nil {
-		emit(meta.Size, meta.Size, "failed")
-		return ChatFile{}, err
-	}
-	if meta.Size <= 0 {
-		emit(meta.Size, meta.Size, "failed")
-		return ChatFile{}, errors.New("Empty media file cannot be previewed.")
-	}
-	if meta.Size > realSpec.maxBytes {
-		emit(meta.Size, meta.Size, "failed")
-		return ChatFile{}, chatFileTooLargeError(path.Base(meta.RealPath), meta.Size, realSpec.maxBytes)
 	}
 
 	name := path.Base(meta.RealPath)
-	cacheKey := chatMediaCacheKey(meta.RealPath, meta.ModTimeNs, meta.Size)
-	cache := d.chatMediaCache()
-	hit, ok := cache.Cached(cacheKey)
-	created := false
-	if !ok {
-		hit, ok = cache.StoreMoving(tmp.Name(), cacheKey, name, realSpec.mime)
-		created = ok
-	}
-	if d.gramCacheGen.Load() != gen {
-		if created {
-			cache.Remove(cacheKey)
+	if !fromCache {
+		hit, ok := cache.Cached(cacheKey)
+		created := false
+		if !ok {
+			hit, ok = cache.StoreMoving(tmp.Name(), cacheKey, name, realSpec.mime)
+			created = ok
 		}
-		emit(meta.Size, meta.Size, "cancelled")
+		if d.gramCacheGen.Load() != gen {
+			if created {
+				cache.Remove(cacheKey)
+			}
+			emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "cancelled")
+			return ChatFile{}, errNotConnected
+		}
+		if !ok {
+			emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "failed")
+			return ChatFile{}, errors.New("Could not cache media file for preview.")
+		}
+		cachedHit = hit
+	} else if d.gramCacheGen.Load() != gen {
+		emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "cancelled")
 		return ChatFile{}, errNotConnected
 	}
-	if !ok {
-		emit(meta.Size, meta.Size, "failed")
-		return ChatFile{}, errors.New("Could not cache media file for preview.")
-	}
 
-	mediaURL, err := d.registerMediaFile(hit.Path, name, realSpec.mime)
+	mediaURL, err := d.registerMediaFile(cachedHit.Path, name, realSpec.mime, meta.Size)
 	if err != nil {
-		emit(meta.Size, meta.Size, "failed")
+		emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "failed")
 		return ChatFile{}, err
 	}
-	emit(meta.Size, meta.Size, "done")
+	emitChatFileProgressState(token, filePath, meta.Size, meta.Size, "done")
 	return ChatFile{
 		Name:     name,
 		Mime:     realSpec.mime,

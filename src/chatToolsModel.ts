@@ -189,9 +189,19 @@ export class PreviewHistory {
   this.trail = this.trail.slice(Math.max(0, this.position - 30), this.position + 1);
   this.position = this.trail.push(snapshot) - 1;
  }
- record(path: string, file: PreviewFile, attachment?: AttachmentSource) {
+ mediaUrls(): string[] {
+  const urls = new Set<string>();
+  for (const s of this.versions) {
+   if (s.file.mediaUrl) urls.add(s.file.mediaUrl);
+  }
+  return [...urls];
+ }
+ record(path: string, file: PreviewFile, attachment?: AttachmentSource): string[] {
   const latest = this.latest(path);
-  if (latest && latest.file.dataBase64 === file.dataBase64 && latest.file.mediaUrl === file.mediaUrl) return this.visit(latest);
+  if (latest && latest.file.dataBase64 === file.dataBase64 && latest.file.mediaUrl === file.mediaUrl) {
+   this.visit(latest);
+   return [];
+  }
   const snapshot = { path, file, opened: Date.now(), attachment };
   this.versions.unshift(snapshot);
   this.visit(snapshot);
@@ -203,8 +213,14 @@ export class PreviewHistory {
     const expired = new Set(this.versions.splice(i));
     this.trail = this.trail.filter(s => !expired.has(s));
     this.position = this.trail.length - 1;
-    break;
+    const stillHeld = new Set(this.mediaUrls());
+    const released = new Set<string>();
+    for (const s of expired) {
+     if (s.file.mediaUrl && !stillHeld.has(s.file.mediaUrl)) released.add(s.file.mediaUrl);
+    }
+    return [...released];
    }
   }
+  return [];
  }
 }

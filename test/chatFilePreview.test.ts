@@ -71,3 +71,19 @@ test("PreviewHistory does not evict open tabs for large streamed mediaUrl entrie
  h.record("/work/demo.mp4", { name: "demo.mp4", mime: "video/mp4", dataBase64: "", mediaUrl: "herdrup-media://localhost/abc", size: 90 * 1024 * 1024 });
  expect(h.openDocuments().map(d => d.path)).toEqual(["/work/demo.mp4", "/work/notes.md"]);
 });
+
+test("PreviewHistory returns expired mediaUrls when history cap evicts old snapshots", () => {
+ const h = new PreviewHistory();
+ const released: string[] = [];
+ for (let i = 0; i < 18; i++) {
+  released.push(...h.record(`/work/clip-${i}.mp4`, {
+   name: `clip-${i}.mp4`,
+   mime: "video/mp4",
+   dataBase64: "",
+   mediaUrl: `herdrup-media://localhost/tok-${i}`,
+   size: 10 * 1024 * 1024,
+  }));
+ }
+ expect(released).toEqual(["herdrup-media://localhost/tok-0", "herdrup-media://localhost/tok-1"]);
+ expect(h.mediaUrls()).not.toContain("herdrup-media://localhost/tok-0");
+});

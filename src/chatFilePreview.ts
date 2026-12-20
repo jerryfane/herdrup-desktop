@@ -205,7 +205,7 @@ export class ChatFilePreview {
   if (kind === "image") {
    const stage = document.createElement("div"); stage.className = "cfp-image-stage";
    const image = document.createElement("img"); image.className = "cfp-image"; image.alt = file.name;
-   image.src = file.mediaUrl || `data:${file.mime};base64,${file.dataBase64}`;
+   image.src = `data:${file.mime};base64,${file.dataBase64}`;
    const sizeStr = formatBytes(file.size);
    image.onload = () => {
     if (image.naturalWidth > 0 && image.naturalHeight > 0) {

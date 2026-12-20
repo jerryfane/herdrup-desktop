@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { Desk, events } from "../src/mygo";
 
 const G = globalThis as {
  document?: unknown;
@@ -30,6 +31,11 @@ function findAll(root: unknown, selector: string): FakeElement[] {
 }
 
 let doc: FakeDocument;
+const origCancelPreview = Desk.cancelChatFilePreview;
+const origReleaseMedia = Desk.releaseChatMedia;
+const origProgressOn = events.chatFileProgress.on;
+let cancelCalls: Array<[string, string]> = [];
+let releaseCalls: string[][] = [];
 
 beforeEach(() => {
  doc = new FakeDocument();
@@ -50,10 +56,22 @@ beforeEach(() => {
   disconnect() {}
  };
  G.getComputedStyle = () => ({ getPropertyValue: () => "" });
+ cancelCalls = [];
+ releaseCalls = [];
+ Desk.cancelChatFilePreview = async (token: string, key: string) => {
+  cancelCalls.push([token, key]);
+ };
+ Desk.releaseChatMedia = async (urls: string[]) => {
+  releaseCalls.push(urls);
+ };
+ events.chatFileProgress.on = () => () => {};
 });
 
 afterEach(() => {
  Object.assign(G, saved);
+ Desk.cancelChatFilePreview = origCancelPreview;
+ Desk.releaseChatMedia = origReleaseMedia;
+ events.chatFileProgress.on = origProgressOn;
 });
 
 test("ChatTools hides browser bar for non-HTML files and shows open-document tabs + contextual footer", async () => {
@@ -198,49 +216,40 @@ test("ChatTools plays streamed mediaUrl directly and offers open/save on oversiz
 
 test("ChatTools skips explicit cancelChatFilePreview on same-key re-open but cancels a different key", async () => {
  const { ChatTools } = await import("../src/chatTools");
- const { Desk } = await import("../src/mygo");
- const deskAny = Desk as unknown as { cancelChatFilePreview?: (token: string, key: string) => Promise<void> };
- const origCancel = deskAny.cancelChatFilePreview;
- const cancelCalls: Array<[string, string]> = [];
- deskAny.cancelChatFilePreview = async (token: string, key: string) => {
-  cancelCalls.push([token, key]);
- };
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const resolvers: Array<() => void> = [];
+ const tools = new ChatTools({
+  changed() {},
+  read: path => new Promise(resolve => {
+   resolvers.push(() => resolve({
+    name: path.split("/").pop() ?? "file",
+    mime: "video/mp4",
+    size: 1024,
+    dataBase64: "",
+    mediaUrl: `herdrup-media://localhost/${path.split("/").pop()}`,
+   }));
+  }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
 
- try {
-  const root = document.createElement("div");
-  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
-  const termEl = document.createElement("div");
-  const resolvers: Array<() => void> = [];
-  const tools = new ChatTools({
-   changed() {},
-   read: path => new Promise(resolve => {
-    resolvers.push(() => resolve({
-     name: path.split("/").pop() ?? "file",
-     mime: "video/mp4",
-     size: 1024,
-     dataBase64: "",
-     mediaUrl: `herdrup-media://localhost/${path.split("/").pop()}`,
-    }));
-   }),
-   jump() {},
-   latest() {},
-   reuse() {},
-   earlier: async () => false,
-   terminalView: { element: termEl, selectTerminal: async () => {} } as never,
-  }, { token: "t1" } as never, root);
-  doc.body.append(tools.element as unknown as FakeElement);
+ const first = tools.read("/work/clip.mp4");
+ const second = tools.read("/work/clip.mp4");
+ expect(cancelCalls).toEqual([]);
 
-  const first = tools.read("/work/clip.mp4");
-  const second = tools.read("/work/clip.mp4");
-  expect(cancelCalls).toEqual([]);
+ const third = tools.read("/work/other.mp4");
+ expect(cancelCalls).toEqual([["t1", "/work/clip.mp4"]]);
 
-  const third = tools.read("/work/other.mp4");
-  expect(cancelCalls).toEqual([["t1", "/work/clip.mp4"]]);
-
-  for (const r of resolvers) r();
-  await Promise.all([first, second, third]);
-  tools.dispose();
- } finally {
-  deskAny.cancelChatFilePreview = origCancel;
- }
+ for (const r of resolvers) r();
+ await Promise.all([first, second, third]);
+ tools.dispose();
+ // Superseded loads (clip.mp4 x2) and disposed history (other.mp4) all release their media URLs.
+ expect(releaseCalls.flat()).toContain("herdrup-media://localhost/clip.mp4");
+ expect(releaseCalls.flat()).toContain("herdrup-media://localhost/other.mp4");
 });

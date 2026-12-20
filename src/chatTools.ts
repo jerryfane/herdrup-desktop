@@ -149,6 +149,7 @@ export class ChatTools {
  reset() {
   this.request++;
   this.cancelActiveLoad();
+  this.releaseMediaUrls(this.history.mediaUrls());
   this.history = new PreviewHistory();
   this.viewer.dispose();
   this.empty();
@@ -157,9 +158,15 @@ export class ChatTools {
  dispose() {
   this.request++;
   this.cancelActiveLoad();
+  this.releaseMediaUrls(this.history.mediaUrls());
+  this.history = new PreviewHistory();
   this.viewer.dispose();
   this.files.dispose(); this.prompts.hide(); this.prompts.reset();
   this.removeDivider();
+ }
+ private releaseMediaUrls(urls: string[]) {
+  if (urls.length === 0) return;
+  void Desk.releaseChatMedia(urls).catch(() => {});
  }
  private cancelActiveLoad(replacingKey?: string) {
   const active = this.activeLoad;
@@ -167,9 +174,7 @@ export class ChatTools {
   this.activeLoad = null;
   active.unsubscribe();
   if (replacingKey !== undefined && active.key === replacingKey) return;
-  if ("cancelChatFilePreview" in Desk && typeof Desk.cancelChatFilePreview === "function") {
-   try { void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {}); } catch { /* non-MyGo test env */ }
-  }
+  void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {});
  }
  private empty() {
   const blank = part("div", "tool-empty");
@@ -202,35 +207,32 @@ export class ChatTools {
   status.append(titleEl, progressBox, cancelBtn);
   this.preview.replaceChildren(status);
 
-  let unsubscribe = () => {};
-  if (typeof events?.chatFileProgress?.on === "function") {
-   try {
-    unsubscribe = events.chatFileProgress.on(ev => {
-     if (request !== this.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
-     if (ev.state === "downloading") {
-      progressBox.hidden = false;
-      if (ev.total > 0) {
-       const pct = Math.max(0, Math.min(100, Math.round((ev.done / ev.total) * 100)));
-       fill.style.width = `${pct}%`;
-       progressLabel.textContent = ev.label || `${pct}%`;
-      } else {
-       progressLabel.textContent = "Preparing…";
-      }
-     }
-    });
-   } catch {
-    unsubscribe = () => {};
+  const unsubscribe = events.chatFileProgress.on(ev => {
+   if (request !== this.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
+   if (ev.state === "downloading") {
+    progressBox.hidden = false;
+    if (ev.total > 0) {
+     const pct = Math.max(0, Math.min(100, Math.round((ev.done / ev.total) * 100)));
+     fill.style.width = `${pct}%`;
+     progressLabel.textContent = ev.label || `${pct}%`;
+    } else {
+     progressLabel.textContent = "Preparing…";
+    }
    }
-  }
+  });
   this.activeLoad = { key: loadKey, unsubscribe };
 
   try {
    const file = await (attachment ? attachment.load() : this.actions.read(path));
-   if (request !== this.request) return;
+   if (request !== this.request) {
+    if (file.mediaUrl) this.releaseMediaUrls([file.mediaUrl]);
+    return;
+   }
    this.activeLoad?.unsubscribe();
    this.activeLoad = null;
    // An attachment and a machine file can share a name; never reopen one as the other.
-   this.history.record(attachment ? `\0gram:${attachment.key}` : path, file, attachment);
+   const released = this.history.record(attachment ? `\0gram:${attachment.key}` : path, file, attachment);
+   this.releaseMediaUrls(released);
    this.renderPreview();
   } catch (error) {
    if (request !== this.request || cancelled) return;
