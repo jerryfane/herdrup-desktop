@@ -288,6 +288,9 @@ describe("web board and list row markers", () => {
       const ageEl = rowAge(awakeRow, now) as unknown as ReturnType<typeof makeEl>;
       expect(ageEl).not.toBeNull();
       expect(ageEl.textContent).toBe("18h");
+      // The icon draws through a short promise chain; let it settle while the stub document is
+      // still in place.
+      for (let i = 0; i < 8; i++) await Promise.resolve();
     } finally {
       (globalThis as unknown as { document: typeof prevDoc }).document = prevDoc;
       if (prevRatio === undefined) delete g.devicePixelRatio;
