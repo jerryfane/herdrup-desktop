@@ -11,7 +11,8 @@ export function symbol(name: string, size: number, weight: string): Promise<HTML
   let made = symbolCache.get(key);
   if (!made) {
     const scale = Math.min(3, Math.max(1, Math.round(devicePixelRatio)));
-    made = Symbols.image(name, size, weight, scale).then((img) => {
+    // Through a promise, so a bridge that throws at once fails like one that rejects.
+    made = Promise.resolve().then(() => Symbols.image(name, size, weight, scale)).then((img) => {
       const el = document.createElement("span");
       el.className = "sym";
       el.style.width = `${img.width}px`;

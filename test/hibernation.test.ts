@@ -216,7 +216,7 @@ describe("web board and list row markers", () => {
     expect("hibernatedSinceUnixMs" in awakeRow).toBe(false);
   });
 
-  test("rowMarkers renders neutral sleeping pill and rowAge omits 1d age while sleeping", async () => {
+  test("rowMarkers renders the sleeping moon icon, a failed wake keeps its pill, and rowAge counts sleep", async () => {
     const prevDoc = globalThis.document;
     const makeEl = (tag: string) => {
       const children: unknown[] = [];
@@ -234,9 +234,14 @@ describe("web board and list row markers", () => {
         setAttribute(k: string, v: string) { attrs.set(k, v); },
         getAttribute(k: string) { return attrs.get(k) ?? null; },
         append(...nodes: unknown[]) { children.push(...nodes); },
+        replaceChildren(...nodes: unknown[]) { children.splice(0, children.length, ...nodes); },
+        cloneNode() { return makeEl(tag); },
       };
     };
     (globalThis as unknown as { document: { createElement: typeof makeEl } }).document = { createElement: makeEl };
+    const g = globalThis as unknown as { devicePixelRatio?: number };
+    const prevRatio = g.devicePixelRatio;
+    g.devicePixelRatio = 2;
     try {
       const { rowAge, rowMarkers } = await import("../src/sessions");
       const now = new Date(2026, 11, 19, 10, 0, 0).getTime();
@@ -260,14 +265,20 @@ describe("web board and list row markers", () => {
       };
       const markers = rowMarkers(sleepingRow, now) as unknown as Array<ReturnType<typeof makeEl>>;
       expect(markers).toHaveLength(1);
-      expect(markers[0]!.className).toContain("marker sleeping");
+      expect(markers[0]!.className).toBe("sleeping-icon");
       expect(markers[0]!.dataset.testid).toBe("agent-row-sleeping-marker");
-      expect(markers[0]!.children).toHaveLength(2);
-      const labelSpan = markers[0]!.children[1] as ReturnType<typeof makeEl>;
-      expect(labelSpan.textContent).toBe("Sleeping");
+      expect(markers[0]!.textContent).toBe("");
       expect(markers[0]!.title).toContain("Sleeping · since");
+      expect(markers[0]!.getAttribute("aria-label")).toBe(markers[0]!.title);
 
-      // Next to the pill, the age is how long it has slept.
+      // A failed wake still says so in words.
+      const failed = rowMarkers({ ...sleepingRow, wakeError: "resume plan missing" }, now) as unknown as Array<ReturnType<typeof makeEl>>;
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.className).toContain("marker wake-failed");
+      expect(failed[0]!.textContent).toBe("Wake failed");
+      expect(failed[0]!.title).toBe("Wake failed: resume plan missing");
+
+      // Next to the icon, the age is how long it has slept.
       const sleptFor = { ...sleepingRow, statusSinceUnixMs: since - 3 * 24 * 3600_000 };
       expect((rowAge(sleptFor, now) as unknown as ReturnType<typeof makeEl>).textContent).toBe("18h");
 
@@ -277,8 +288,13 @@ describe("web board and list row markers", () => {
       const ageEl = rowAge(awakeRow, now) as unknown as ReturnType<typeof makeEl>;
       expect(ageEl).not.toBeNull();
       expect(ageEl.textContent).toBe("18h");
+      // The icon draws through a short promise chain; let it settle while the stub document is
+      // still in place.
+      for (let i = 0; i < 8; i++) await Promise.resolve();
     } finally {
       (globalThis as unknown as { document: typeof prevDoc }).document = prevDoc;
+      if (prevRatio === undefined) delete g.devicePixelRatio;
+      else g.devicePixelRatio = prevRatio;
     }
   });
 });

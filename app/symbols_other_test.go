@@ -51,6 +51,7 @@ var pageSymbols = []struct{ symbol, file string }{
 	{"tray.and.arrow.down", "regular/tray-arrow-down.svg"},
 	{"pause.fill", "fill/pause-fill.svg"},
 	{"folder", "regular/folder.svg"},
+	{"moon.zzz.fill", "fill/moon-stars-fill.svg"},
 }
 
 // svgOf decodes an Image data URL and reads its root attributes.

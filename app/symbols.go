@@ -146,6 +146,8 @@ var standIns = [...]standIn{
 	{"pause.fill", "pause", true},
 	// A shared folder (folder grant rows, a folder guest's home banner).
 	{"folder", "folder", false},
+	// A sleeping agent's row (herdrup App/HerdrApp.swift AgentSleepingIcon).
+	{"moon.zzz.fill", "moon-stars", true},
 }
 
 // sfMetric is how macOS lays out one stand-in's SF Symbol at each weight
