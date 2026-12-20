@@ -5652,7 +5652,11 @@ class Detail {
    cacheScope: this.target.machineID || this.token,
    canFetch: !guest && this.gitmootMessageShow,
    isGuest: guest,
-   fetchMessage: id => Desk.gitmootMessageShow(this.token, id),
+   fetchMessage: async id => {
+    const message = await Desk.gitmootMessageShow(this.token, id);
+    if (!message) throw new Error("The machine returned no message.");
+    return message;
+   },
    renderMarkdown: text => markdown(text),
    returnFocus: trigger,
    onClose: () => { if (this.noteSheet === dialog) this.noteSheet = null; },
