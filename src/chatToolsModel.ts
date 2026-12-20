@@ -34,8 +34,8 @@ export interface AttachmentSource {
 export interface Snapshot { path: string; file: PreviewFile; opened: number; attachment?: AttachmentSource }
 export type PreviewContentKind = "html" | "markdown" | "image" | "audio" | "video" | "code";
 
-const AUDIO_MIME_RE = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
-const VIDEO_MIME_RE = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+export const PLAYABLE_AUDIO_MIME_RE = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
+export const PLAYABLE_VIDEO_MIME_RE = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
 const IMAGE_MIME_RE = /^image\/(png|jpeg|gif|webp)$/;
 
 /** Classify a preview file MIME type so the tools panel shows browser chrome only for HTML. */
@@ -43,8 +43,8 @@ export function previewContentKind(mime: string): PreviewContentKind {
  if (mime === "text/html") return "html";
  if (mime === "text/markdown") return "markdown";
  if (IMAGE_MIME_RE.test(mime)) return "image";
- if (AUDIO_MIME_RE.test(mime)) return "audio";
- if (VIDEO_MIME_RE.test(mime)) return "video";
+ if (PLAYABLE_AUDIO_MIME_RE.test(mime)) return "audio";
+ if (PLAYABLE_VIDEO_MIME_RE.test(mime)) return "video";
  return "code";
 }
 

@@ -195,3 +195,52 @@ test("ChatTools plays streamed mediaUrl directly and offers open/save on oversiz
 
  tools.dispose();
 });
+
+test("ChatTools skips explicit cancelChatFilePreview on same-key re-open but cancels a different key", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { Desk } = await import("../src/mygo");
+ const deskAny = Desk as unknown as { cancelChatFilePreview?: (token: string, key: string) => Promise<void> };
+ const origCancel = deskAny.cancelChatFilePreview;
+ const cancelCalls: Array<[string, string]> = [];
+ deskAny.cancelChatFilePreview = async (token: string, key: string) => {
+  cancelCalls.push([token, key]);
+ };
+
+ try {
+  const root = document.createElement("div");
+  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+  const termEl = document.createElement("div");
+  const resolvers: Array<() => void> = [];
+  const tools = new ChatTools({
+   changed() {},
+   read: path => new Promise(resolve => {
+    resolvers.push(() => resolve({
+     name: path.split("/").pop() ?? "file",
+     mime: "video/mp4",
+     size: 1024,
+     dataBase64: "",
+     mediaUrl: `herdrup-media://localhost/${path.split("/").pop()}`,
+    }));
+   }),
+   jump() {},
+   latest() {},
+   reuse() {},
+   earlier: async () => false,
+   terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+  }, { token: "t1" } as never, root);
+  doc.body.append(tools.element as unknown as FakeElement);
+
+  const first = tools.read("/work/clip.mp4");
+  const second = tools.read("/work/clip.mp4");
+  expect(cancelCalls).toEqual([]);
+
+  const third = tools.read("/work/other.mp4");
+  expect(cancelCalls).toEqual([["t1", "/work/clip.mp4"]]);
+
+  for (const r of resolvers) r();
+  await Promise.all([first, second, third]);
+  tools.dispose();
+ } finally {
+  deskAny.cancelChatFilePreview = origCancel;
+ }
+});

@@ -45,7 +45,23 @@ type previewCancelRegistry struct {
 }
 
 func (d *Desk) chatMediaCache() gramstore.FileCache {
-	return gramstore.FileCache{Root: filepath.Join(d.gramCacheBase(), "chat-media")}
+	return gramstore.FileCache{
+		Root:    filepath.Join(d.gramCacheBase(), "chat-media"),
+		KeepDir: d.isMediaDirPinned,
+	}
+}
+
+func (d *Desk) isMediaDirPinned(dir string) bool {
+	prefix := filepath.Clean(dir) + string(filepath.Separator)
+	gen := d.gramCacheGen.Load()
+	d.media.mu.Lock()
+	defer d.media.mu.Unlock()
+	for _, entry := range d.media.entries {
+		if entry.gen == gen && strings.HasPrefix(filepath.Clean(entry.path), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Desk) chatMediaPartialDir() string {

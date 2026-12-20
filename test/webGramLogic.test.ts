@@ -83,6 +83,14 @@ test("a save streams where it can, else is held in memory only up to the cap, de
  expect(openPlan("clip.mp4", "video/mp4", 90 << 20)).toBe("video");
  expect(openPlan("clip.mp4", "video/mp4", (100 << 20) + 1)).toBe("save");
  expect(openPlan("voice.mp3", "audio/mpeg", 50 << 20)).toBe("audio");
+ expect(openPlan("clip.mov", "video/quicktime", 1024)).toBe("video");
+ expect(openPlan("voice.m4a", "audio/x-m4a", 1024)).toBe("audio");
+ expect(openPlan("clip.webm", "video/webm; codecs=vp9", 1024)).toBe("video");
+ expect(openPlan("raw.mp4", "application/octet-stream", 1024)).toBe("video");
+ expect(openPlan("movie.mkv", "video/x-matroska", 1024)).toBe("save");
+ expect(openPlan("clip.avi", "video/x-msvideo", 1024)).toBe("save");
+ expect(openPlan("track.wma", "audio/x-ms-wma", 1024)).toBe("save");
+ expect(openPlan("raw.mkv", "application/octet-stream", 1024)).toBe("save");
  expect(openPlan("a.svg", "image/svg+xml", 100)).toBe("save");
  expect(openPlan("run.sh", "text/x-sh", 100)).toBe("save");
  expect(openPlan("notes.txt", "text/plain", 100)).toBe("text");

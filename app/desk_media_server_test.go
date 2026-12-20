@@ -196,4 +196,63 @@ func TestGramAgentFilePreviewStreamsMediaAndServesRange(t *testing.T) {
 	if rec.Code != http.StatusPartialContent || !bytes.Equal(rec.Body.Bytes(), video[:32]) {
 		t.Fatalf("media range serve failed: code=%d body=%q", rec.Code, rec.Body.Bytes())
 	}
+
+	// Eviction must skip a Gram media file still referenced by a live MediaURL.
+	d.gramCache().Evict(1)
+	recAfterEvict := httptest.NewRecorder()
+	reqAfterEvict := httptest.NewRequest(http.MethodGet, reqPath, nil)
+	reqAfterEvict.Header.Set("Range", "bytes=32-63")
+	d.mediaHandler().ServeHTTP(recAfterEvict, reqAfterEvict)
+	if recAfterEvict.Code != http.StatusPartialContent || !bytes.Equal(recAfterEvict.Body.Bytes(), video[32:64]) {
+		t.Fatalf("gram media URL failed after cache Evict: code=%d body=%q", recAfterEvict.Code, recAfterEvict.Body.Bytes())
+	}
+}
+
+func TestChatFileMediaCacheReusesStableKeyAndPinsAgainstEviction(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 0)
+	cwd := t.TempDir()
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 4096) // 64 KiB
+	filePath := filepath.Join(cwd, "clip.mp4")
+	if err := os.WriteFile(filePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+
+	first, err := d.ChatFile(context.Background(), token, "clip.mp4")
+	if err != nil {
+		t.Fatalf("first ChatFile: %v", err)
+	}
+	second, err := d.ChatFile(context.Background(), token, "clip.mp4")
+	if err != nil {
+		t.Fatalf("second ChatFile: %v", err)
+	}
+
+	entries, err := os.ReadDir(d.chatMediaCache().Root)
+	if err != nil {
+		t.Fatalf("ReadDir chat-media: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 stable cache entry across identical re-opens, got %d", len(entries))
+	}
+
+	// Eviction must not delete files referenced by live media URLs.
+	d.chatMediaCache().Evict(1)
+	for _, url := range []string{first.MediaURL, second.MediaURL} {
+		reqPath := url[strings.LastIndex(url, "/"):]
+		req := httptest.NewRequest(http.MethodGet, reqPath, nil)
+		req.Header.Set("Range", "bytes=0-15")
+		rec := httptest.NewRecorder()
+		d.mediaHandler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusPartialContent || !bytes.Equal(rec.Body.Bytes(), payload[:16]) {
+			t.Fatalf("media URL %s failed after Evict: code=%d", url, rec.Code)
+		}
+	}
+
+	// Once unpinned (registry cleared), Evict reclaims the space.
+	d.clearMediaRegistry()
+	d.chatMediaCache().Evict(1)
+	if got := d.chatMediaCache().TotalBytes(); got != 0 {
+		t.Fatalf("expected unpinned cache to evict to 0 bytes, got %d", got)
+	}
 }

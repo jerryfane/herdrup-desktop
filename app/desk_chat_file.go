@@ -137,12 +137,9 @@ func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client
 	if err != nil {
 		return ChatFile{}, fmt.Errorf("Could not create media cache file: %w", err)
 	}
-	keepTmp := false
 	defer func() {
-		if !keepTmp {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
 	}()
 
 	var lastEmit time.Time
@@ -202,28 +199,27 @@ func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client
 	}
 
 	name := path.Base(meta.RealPath)
-	keyHash := sha256.Sum256([]byte(meta.RealPath + "\x00" + strconv.FormatInt(time.Now().UnixNano(), 36)))
-	cacheKey := "cwd-" + hex.EncodeToString(keyHash[:12])
+	cacheKey := chatMediaCacheKey(meta.RealPath, meta.ModTimeNs, meta.Size)
 	cache := d.chatMediaCache()
-	hit, ok := cache.StoreMoving(tmp.Name(), cacheKey, name, realSpec.mime)
+	hit, ok := cache.Cached(cacheKey)
+	created := false
+	if !ok {
+		hit, ok = cache.StoreMoving(tmp.Name(), cacheKey, name, realSpec.mime)
+		created = ok
+	}
 	if d.gramCacheGen.Load() != gen {
-		if ok {
+		if created {
 			cache.Remove(cacheKey)
 		}
 		emit(meta.Size, meta.Size, "cancelled")
 		return ChatFile{}, errNotConnected
 	}
-	servedPath := hit.Path
 	if !ok {
-		if _, err := os.Stat(tmp.Name()); err != nil {
-			emit(meta.Size, meta.Size, "failed")
-			return ChatFile{}, err
-		}
-		keepTmp = true
-		servedPath = tmp.Name()
+		emit(meta.Size, meta.Size, "failed")
+		return ChatFile{}, errors.New("Could not cache media file for preview.")
 	}
 
-	mediaURL, err := d.registerMediaFile(servedPath, name, realSpec.mime)
+	mediaURL, err := d.registerMediaFile(hit.Path, name, realSpec.mime)
 	if err != nil {
 		emit(meta.Size, meta.Size, "failed")
 		return ChatFile{}, err
@@ -235,6 +231,11 @@ func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client
 		Size:     meta.Size,
 		MediaURL: mediaURL,
 	}, nil
+}
+
+func chatMediaCacheKey(realPath string, modTimeNs, size int64) string {
+	sum := sha256.Sum256([]byte(realPath + "\x00" + strconv.FormatInt(modTimeNs, 10) + "\x00" + strconv.FormatInt(size, 10)))
+	return "cwd-" + hex.EncodeToString(sum[:16])
 }
 
 func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Context, string, error) {

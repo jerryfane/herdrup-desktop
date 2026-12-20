@@ -3,6 +3,7 @@
 // in-page preview of a picture or plain text; every blob: URL is revoked once used.
 
 import { MAX_FILE_BYTES, fromBase64 } from "./gramCompose";
+import { PLAYABLE_AUDIO_MIME_RE, PLAYABLE_VIDEO_MIME_RE } from "../chatToolsModel";
 
 /** gramPreviewMaxBytes (auto-fetched thumbnails) and gramChunkBytes (desk_gram_files.go:30-33). */
 export const PREVIEW_MAX_BYTES = 8 << 20;
@@ -71,8 +72,8 @@ export function openPlan(name: string, mime: string, size: number): "image" | "t
  const m = (mime.split(";")[0] ?? "").trim().toLowerCase();
  // SVG can carry script; it is saved, never drawn from a blob: in the page.
  if (m.startsWith("image/") && !m.includes("svg") && size <= IMAGE_PREVIEW_MAX_BYTES) return "image";
- if ((m.startsWith("audio/") || ((m === "" || m === "application/octet-stream") && AUDIO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "audio";
- if ((m.startsWith("video/") || ((m === "" || m === "application/octet-stream") && VIDEO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "video";
+ if ((PLAYABLE_AUDIO_MIME_RE.test(m) || ((m === "" || m === "application/octet-stream") && AUDIO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "audio";
+ if ((PLAYABLE_VIDEO_MIME_RE.test(m) || ((m === "" || m === "application/octet-stream") && VIDEO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "video";
  if ((m.startsWith("text/plain") || /\.(txt|log|md|csv|json)$/i.test(name)) && size <= TEXT_PREVIEW_MAX_BYTES) return "text";
  return "save";
 }

@@ -44,7 +44,10 @@ func (d *Desk) gramCacheBase() string {
 
 // gramCache is the download cache.
 func (d *Desk) gramCache() gramstore.FileCache {
-	return gramstore.FileCache{Root: filepath.Join(d.gramCacheBase(), "gram-downloads")}
+	return gramstore.FileCache{
+		Root:    filepath.Join(d.gramCacheBase(), "gram-downloads"),
+		KeepDir: d.isMediaDirPinned,
+	}
 }
 
 func (d *Desk) gramPartialDir() string { return filepath.Join(d.gramCacheBase(), "gram-partial") }

@@ -161,11 +161,12 @@ export class ChatTools {
   this.files.dispose(); this.prompts.hide(); this.prompts.reset();
   this.removeDivider();
  }
- private cancelActiveLoad() {
+ private cancelActiveLoad(replacingKey?: string) {
   const active = this.activeLoad;
   if (!active) return;
   this.activeLoad = null;
   active.unsubscribe();
+  if (replacingKey !== undefined && active.key === replacingKey) return;
   if ("cancelChatFilePreview" in Desk && typeof Desk.cancelChatFilePreview === "function") {
    try { void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {}); } catch { /* non-MyGo test env */ }
   }
@@ -176,9 +177,9 @@ export class ChatTools {
   this.preview.replaceChildren(blank);
  }
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
-  this.cancelActiveLoad();
-  const request = ++this.request;
   const loadKey = attachment ? attachment.key : path;
+  this.cancelActiveLoad(loadKey);
+  const request = ++this.request;
   this.open("preview", opts);
   const status = part("div", "tool-empty");
   status.setAttribute("role", "status");
