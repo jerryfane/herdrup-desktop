@@ -209,6 +209,15 @@ func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (
 
 var errGramFileData = errors.New("the server returned file data that could not be decoded")
 
+var errGramThumbnailTooLarge = errors.New("too large for a thumbnail")
+
+func gramThumbnailTooLargeError(name string) error {
+	if name != "" {
+		return fmt.Errorf("%s is %w", name, errGramThumbnailTooLarge)
+	}
+	return fmt.Errorf("attachment is %w", errGramThumbnailTooLarge)
+}
+
 func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key string, size uint64, f *gramFlight) {
 	progress := func(done uint64, state string) {
 		GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: size, State: state,
@@ -329,6 +338,156 @@ func gramReadChunks(ctx context.Context, chunk func(off uint64) (herdrapi.Respon
 		progress(done)
 		if done == size {
 			return c.Name, c.Mime, nil
+		}
+	}
+}
+
+// gramFetchPreview downloads an image attachment up to maxBytes into the
+// download cache. Unlike gramFetch, it enforces a hard byte cap and image
+// MIME check as chunks arrive so an oversized or non-image attachment is
+// aborted and discarded (no cache entry, partial deleted) without sharing
+// g.flights with uncapped full-file downloads.
+func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, maxBytes uint64) (path, name, mime string, err error) {
+	g := d.gramFor(l)
+	key := g.prefix + id
+	if hit, ok := d.gramCache().Cached(key); ok {
+		return hit.Path, hit.Name, hit.Mime, nil
+	}
+	if size > maxBytes {
+		return "", "", "", gramThumbnailTooLargeError("")
+	}
+	g.mu.Lock()
+	if g.link != l {
+		g.mu.Unlock()
+		return "", "", "", errNotConnected
+	}
+	dctx, epoch := g.ctx, g.epoch
+	g.mu.Unlock()
+
+	reqCtx, cancel := context.WithCancel(dctx)
+	defer cancel()
+	stopCancel := context.AfterFunc(ctx, cancel)
+	defer stopCancel()
+
+	resCh := make(chan gramFlight, 1)
+	if !l.work.Go(func() {
+		var res gramFlight
+		res.path, res.name, res.mime, res.err = d.gramDownloadPreview(reqCtx, l, epoch, id, key, size, maxBytes)
+		resCh <- res
+	}) {
+		return "", "", "", errNotConnected
+	}
+	select {
+	case res := <-resCh:
+		return res.path, res.name, res.mime, res.err
+	case <-ctx.Done():
+		cancel()
+		return "", "", "", ctx.Err()
+	}
+}
+
+func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64) (path, name, mime string, err error) {
+	if size > maxBytes {
+		return "", "", "", gramThumbnailTooLargeError("")
+	}
+	ec, err := d.gramEngine(l)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := os.MkdirAll(d.gramPartialDir(), 0o700); err != nil {
+		return "", "", "", err
+	}
+	tmp, err := os.CreateTemp(d.gramPartialDir(), "preview-*")
+	if err != nil {
+		return "", "", "", err
+	}
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	name, mime, err = gramReadPreviewChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
+		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: id, Offset: off})
+	}, size, maxBytes, tmp)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", name, mime, err
+	}
+	g := d.gramFor(l)
+	cache := d.gramCache()
+	hit, ok := cache.StoreMoving(tmp.Name(), key, name, mime)
+	g.mu.Lock()
+	stale := g.epoch != epoch
+	g.mu.Unlock()
+	if stale {
+		cache.Remove(key)
+		return "", "", "", errNotConnected
+	}
+	if ok {
+		return hit.Path, hit.Name, hit.Mime, nil
+	}
+	if _, err := os.Stat(tmp.Name()); err != nil {
+		return "", "", "", err
+	}
+	keepTmp = true
+	return tmp.Name(), name, mime, nil
+}
+
+// gramReadPreviewChunks streams an image attachment into w with a hard byte
+// cap of maxBytes, aborting on the first chunk if the MIME type is not an
+// image or the file exceeds maxBytes.
+func gramReadPreviewChunks(ctx context.Context, chunk func(off uint64) (herdrapi.ResponseResultGramFileChunk, error),
+	expected, maxBytes uint64, w io.Writer) (name, mime string, err error) {
+	if expected > gramstore.MaxFileBytes {
+		return "", "", errGramFileData
+	}
+	if expected > maxBytes {
+		return "", "", gramThumbnailTooLargeError("")
+	}
+	maxEncoded := (gramChunkBytes + 2) / 3 * 4
+	size := expected
+	known := expected > 0
+	var done uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+		c, err := chunk(done)
+		if err != nil {
+			return "", "", err
+		}
+		if c.Size > gramstore.MaxFileBytes || (known && c.Size != size) || c.Offset != done || len(c.DataBase64) > maxEncoded {
+			return "", "", errGramFileData
+		}
+		if done == 0 {
+			name, mime = c.Name, c.Mime
+			if !strings.HasPrefix(strings.ToLower(mime), "image/") {
+				return name, mime, fmt.Errorf("%s has no preview", name)
+			}
+		}
+		if c.Size > maxBytes {
+			return name, mime, gramThumbnailTooLargeError(name)
+		}
+		b, err := base64.StdEncoding.DecodeString(c.DataBase64)
+		if err != nil || (len(b) == 0 && c.Size != done) || len(b) > gramChunkBytes || uint64(len(b)) > c.Size-done {
+			return "", "", errGramFileData
+		}
+		if uint64(len(b)) > maxBytes-done {
+			return name, mime, gramThumbnailTooLargeError(name)
+		}
+		if !known {
+			size, known = c.Size, true
+		}
+		if _, err := w.Write(b); err != nil {
+			return "", "", err
+		}
+		done += uint64(len(b))
+		if done == size {
+			return name, mime, nil
 		}
 	}
 }
@@ -528,8 +687,11 @@ func (d *Desk) GramAttachmentImage(ctx context.Context, id string) (string, erro
 	} else {
 		metaName, metaMime, size, metaErr := d.gramFileMeta(l, id, key)
 		if metaErr == nil {
-			if !strings.HasPrefix(strings.ToLower(metaMime), "image/") || size > gramPreviewMaxBytes {
+			if !strings.HasPrefix(strings.ToLower(metaMime), "image/") {
 				return "", fmt.Errorf("%s has no preview", metaName)
+			}
+			if size > gramPreviewMaxBytes {
+				return "", gramThumbnailTooLargeError(metaName)
 			}
 			name, mime = metaName, metaMime
 		} else {
@@ -541,7 +703,7 @@ func (d *Desk) GramAttachmentImage(ctx context.Context, id string) (string, erro
 			return "", ctx.Err()
 		}
 		var fetchedName, fetchedMime string
-		path, fetchedName, fetchedMime, err = d.gramFetch(ctx, l, id, size)
+		path, fetchedName, fetchedMime, err = d.gramFetchPreview(ctx, l, id, size, gramPreviewMaxBytes)
 		<-g.slots
 		if err != nil {
 			return "", err
@@ -561,7 +723,7 @@ func (d *Desk) GramAttachmentImage(ctx context.Context, id string) (string, erro
 		return "", err
 	}
 	if info.Size() > gramPreviewMaxBytes {
-		return "", fmt.Errorf("%s has no preview", name)
+		return "", gramThumbnailTooLargeError(name)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

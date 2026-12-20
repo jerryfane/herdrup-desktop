@@ -320,6 +320,107 @@ func TestChatAttachmentOpensAMessageGramHasNotLoaded(t *testing.T) {
 	}
 }
 
+// Issue #1214: GramAttachmentImage must never download more than
+// gramPreviewMaxBytes for an automatic thumbnail, whether or not the message
+// is in the loaded Gram feed.
+func TestGramAttachmentImageCapsDownloadAndRefusesOversized(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	d := gramDeskFor(t, g)
+	ctx := context.Background()
+
+	// 20 MiB image/png NOT in the loaded Gram feed (GramRefresh not called).
+	const bigSize = 20 << 20
+	bigData := make([]byte, bigSize)
+	copy(bigData, []byte("\x89PNG\r\n\x1a\n"))
+	bigMsg := agentMsg("big-unloaded", "", false)
+	bigMsg.File = &herdrapi.GramFileInfo{Name: "shot.png", Mime: "image/png", Size: bigSize}
+	g.Add(bigMsg, bigData)
+
+	countChunks := func(id string) int {
+		n := 0
+		for _, c := range g.Calls() {
+			if c.Method != "gram.get_file_chunk" {
+				continue
+			}
+			var p herdrapi.GramGetFileChunkParams
+			if json.Unmarshal(c.Params, &p) == nil && p.ID == id {
+				n++
+			}
+		}
+		return n
+	}
+
+	if _, err := d.GramAttachmentImage(ctx, "big-unloaded"); err == nil {
+		t.Fatal("20 MiB unloaded image succeeded; want too-large error")
+	} else if !strings.Contains(err.Error(), "too large for a thumbnail") {
+		t.Fatalf("20 MiB unloaded image error = %q; want 'too large for a thumbnail'", err)
+	}
+	chunks := countChunks("big-unloaded")
+	if requested := uint64(chunks) * gramChunkBytes; requested > gramPreviewMaxBytes+gramChunkBytes {
+		t.Fatalf("20 MiB unloaded image requested %d chunks (%d bytes), want <= %d bytes",
+			chunks, requested, gramPreviewMaxBytes+gramChunkBytes)
+	}
+	if chunks > 1 {
+		t.Fatalf("20 MiB unloaded image requested %d chunks; want abort after first chunk", chunks)
+	}
+	if _, ok := d.gramCache().Cached("big-unloaded"); ok {
+		t.Fatal("20 MiB unloaded image was stored in the download cache")
+	}
+	if left, err := os.ReadDir(d.gramPartialDir()); err == nil && len(left) != 0 {
+		t.Fatalf("partial files left behind after oversized abort: %d", len(left))
+	}
+
+	// 20 MiB image/png IN the loaded Gram feed: refused before fetching any chunk.
+	inFeed := agentMsg("big-in-feed", "", false)
+	inFeed.File = &herdrapi.GramFileInfo{Name: "feed-shot.png", Mime: "image/png", Size: bigSize}
+	g.Add(inFeed, bigData)
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GramAttachmentImage(ctx, "big-in-feed"); err == nil {
+		t.Fatal("20 MiB in-feed image succeeded; want too-large error")
+	} else if !strings.Contains(err.Error(), "too large for a thumbnail") {
+		t.Fatalf("20 MiB in-feed image error = %q; want 'too large for a thumbnail'", err)
+	}
+	if got := countChunks("big-in-feed"); got != 0 {
+		t.Fatalf("20 MiB in-feed image requested %d chunks; want 0", got)
+	}
+	if _, ok := d.gramCache().Cached("big-in-feed"); ok {
+		t.Fatal("20 MiB in-feed image was stored in the download cache")
+	}
+
+	// Non-image attachment not in the loaded Gram feed: aborts after first chunk, not cached.
+	pdfData := bytes.Repeat([]byte("%PDF-1.4\n"), 200_000) // ~1.8 MB (> 1 chunk)
+	pdfMsg := agentMsg("doc-unloaded", "", false)
+	pdfMsg.File = &herdrapi.GramFileInfo{Name: "manual.pdf", Mime: "application/pdf", Size: uint64(len(pdfData))}
+	g.Add(pdfMsg, pdfData)
+	if _, err := d.GramAttachmentImage(ctx, "doc-unloaded"); err == nil {
+		t.Fatal("non-image unloaded attachment succeeded; want error")
+	}
+	if got := countChunks("doc-unloaded"); got > 1 {
+		t.Fatalf("non-image unloaded attachment requested %d chunks; want <= 1", got)
+	}
+	if _, ok := d.gramCache().Cached("doc-unloaded"); ok {
+		t.Fatal("non-image unloaded attachment was stored in the download cache")
+	}
+
+	// Valid small image/png not in the loaded Gram feed: succeeds and caches.
+	smallData := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0x42}, 1024)...)
+	smallMsg := agentMsg("small-unloaded", "", false)
+	smallMsg.File = &herdrapi.GramFileInfo{Name: "thumb.png", Mime: "image/png", Size: uint64(len(smallData))}
+	g.Add(smallMsg, smallData)
+	url, err := d.GramAttachmentImage(ctx, "small-unloaded")
+	if err != nil {
+		t.Fatalf("small unloaded image: %v", err)
+	}
+	if !strings.HasPrefix(url, "data:image/png;base64,") {
+		t.Fatalf("small unloaded image url = %q; want data:image/png;base64,...", url[:min(len(url), 40)])
+	}
+	if _, ok := d.gramCache().Cached("small-unloaded"); !ok {
+		t.Fatal("small unloaded image was not cached")
+	}
+}
+
 func TestGramStoreChangeDropsTheList(t *testing.T) {
 	g := fakeherdr.NewGram("store-1")
 	g.Add(agentMsg("a1", "first", true), nil)
