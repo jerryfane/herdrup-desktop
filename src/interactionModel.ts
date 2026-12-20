@@ -6,6 +6,8 @@ export interface Entry {
  kind: string; id: string; ts_ms: number; text?: string; body?: string; title?: string;
  intent?: string; detail?: string; tool?: string; status?: string; error?: string;
  source?: string; from?: string;
+ /** Gitmoot message IDs referenced by a note (herdr #943; absent on older servers). */
+ message_ids?: string[];
  /** A relay's way (chatRelay.ts): "to_topic" into the topic whose page shows it, "to_inbox" from
   *  a topic into the Inbox. */
  direction?: string;

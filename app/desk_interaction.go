@@ -67,6 +67,9 @@ type AgentView struct {
 	// TranscriptImages: the host serves `agent.transcript.image`
 	// (capabilities.transcript_images, herdr#896).
 	TranscriptImages bool `json:"transcriptImages,omitempty"`
+	// GitmootMessageShow: the host serves `gitmoot.message.show`
+	// (capabilities.gitmoot_message_show, herdr#943). Never true for guests.
+	GitmootMessageShow bool `json:"gitmootMessageShow,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -253,6 +256,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
+			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
 			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,
@@ -1289,4 +1293,62 @@ func (d *Desk) ChatMenu(ctx context.Context, id string, offersMarkdown bool) {
 		}})
 	}
 	mygo.NewMenu(items).Popup(mygo.CallerWindow(ctx))
+}
+
+// GitmootMessage is one full message returned by `gitmoot.message.show` (herdr#943).
+type GitmootMessage struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id,omitempty"`
+	ReplyTo   string `json:"reply_to,omitempty"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"created_at"`
+	Kind      string `json:"kind"`
+}
+
+// GitmootMessageShow fetches one full Gitmoot message by ID for an owner view
+// when the connected server advertises `capabilities.gitmoot_message_show`.
+// Shared guest views never call `gitmoot.message.show`.
+func (d *Desk) GitmootMessageShow(ctx context.Context, token, id string) (*GitmootMessage, error) {
+	v, err := d.agentView(token)
+	if err != nil {
+		return nil, err
+	}
+	if v.Guest {
+		return nil, errors.New("Full Gitmoot messages aren't available in shared views.")
+	}
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return nil, errors.New("invalid_params: missing message id")
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return nil, errors.New("invalid_params: message id must be digits")
+		}
+	}
+	ctx, cancel := viewRequest(ctx, v.ctx)
+	defer cancel()
+	if !v.client.SupportsGitmootMessageShow(ctx) {
+		return nil, errors.New("This server doesn't support loading full Gitmoot messages.")
+	}
+	res, err := v.client.GitmootMessageShow(ctx, herdrapi.GitmootMessageShowParams{ID: trimmed})
+	if err != nil {
+		return nil, err
+	}
+	out := &GitmootMessage{
+		ID:        string(res.ID),
+		From:      res.From,
+		To:        res.To,
+		Message:   res.Message,
+		CreatedAt: res.CreatedAt,
+		Kind:      res.Kind,
+	}
+	if res.ThreadID != nil && *res.ThreadID != "" {
+		out.ThreadID = string(*res.ThreadID)
+	}
+	if res.ReplyTo != nil && *res.ReplyTo != "" {
+		out.ReplyTo = string(*res.ReplyTo)
+	}
+	return out, nil
 }

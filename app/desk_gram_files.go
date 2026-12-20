@@ -511,6 +511,65 @@ func (d *Desk) GramImage(ctx context.Context, key string) (string, error) {
 	return "data:" + imageMime(mime) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
+// GramAttachmentImage returns a Chat attachment's picture as a data: URL
+// through the same authenticated Gram download cache as GramOpenAttachment.
+// Its message need not be in the loaded Gram feed. At most 8 MiB, fetched at
+// most two at a time.
+func (d *Desk) GramAttachmentImage(ctx context.Context, id string) (string, error) {
+	l, err := d.attachmentLink()
+	if err != nil {
+		return "", err
+	}
+	g := d.gramFor(l)
+	key := g.prefix + id
+	var path, name, mime string
+	if hit, ok := d.gramCache().Cached(key); ok {
+		path, name, mime = hit.Path, hit.Name, hit.Mime
+	} else {
+		metaName, metaMime, size, metaErr := d.gramFileMeta(l, id, key)
+		if metaErr == nil {
+			if !strings.HasPrefix(strings.ToLower(metaMime), "image/") || size > gramPreviewMaxBytes {
+				return "", fmt.Errorf("%s has no preview", metaName)
+			}
+			name, mime = metaName, metaMime
+		} else {
+			size = 0
+		}
+		select {
+		case g.slots <- struct{}{}:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		var fetchedName, fetchedMime string
+		path, fetchedName, fetchedMime, err = d.gramFetch(ctx, l, id, size)
+		<-g.slots
+		if err != nil {
+			return "", err
+		}
+		if fetchedName != "" {
+			name = fetchedName
+		}
+		if fetchedMime != "" {
+			mime = fetchedMime
+		}
+	}
+	if !strings.HasPrefix(strings.ToLower(mime), "image/") {
+		return "", fmt.Errorf("%s has no preview", name)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Size() > gramPreviewMaxBytes {
+		return "", fmt.Errorf("%s has no preview", name)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return "data:" + imageMime(mime) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
 // imageMime is mime as a data: URL may carry it: lower case, without
 // parameters, and only the characters a media type has.
 func imageMime(mime string) string {

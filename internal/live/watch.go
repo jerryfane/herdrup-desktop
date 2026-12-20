@@ -52,6 +52,8 @@ type Update struct {
 	TranscriptAgy bool
 	// TranscriptImages is capabilities.transcript_images from the same ping (herdr#896).
 	TranscriptImages bool
+	// GitmootMessageShow is capabilities.gitmoot_message_show from the same ping (herdr#943).
+	GitmootMessageShow bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
 	// PaneShowTool is capabilities.pane_show_tool from the same ping.
@@ -82,6 +84,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	}
 	transcriptAgy := c.CachedTranscriptAgy()
 	transcriptImages := c.CachedTranscriptImages()
+	gitmootMessageShow := c.CachedGitmootMessageShow()
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
@@ -118,7 +121,8 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			WakeFailed:       maps.Clone(wakeFailed),
 			Pong:             pong,
 			TranscriptAgy:    transcriptAgy,
-			TranscriptImages: transcriptImages,
+			TranscriptImages:   transcriptImages,
+			GitmootMessageShow: gitmootMessageShow,
 			GramReply:        gramReply,
 			PaneShowTool:     paneShowTool,
 			Live:             live,

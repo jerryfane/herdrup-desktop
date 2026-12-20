@@ -1,0 +1,267 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+ forgetGitmootMessages,
+ gitmootErrorReason,
+ openGitmootNoteSheet,
+ parseGitmootNote,
+ renderGitmootNoteCard,
+} from "../src/gitmootNote";
+import type { Entry } from "../src/interactionModel";
+import type { GitmootMessage } from "../src/mygo";
+import { FakeDocument } from "./fakeDom";
+
+const MULTI_BODY = [
+ "gitmoot reply event for org-reply:herdr-app: New inbox activity; gitmoot message inbox. 3 messages: 702409, 702411, 702424.",
+ "message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: FLEETUP: Both are rolled to 0.9.5-preview",
+ "message 702411 [message] thread 702411 from herdrup-ci; gitmoot message show 702411: herdrup-ci: profiled iphone-app (~31 min)",
+ "",
+ "Message IDs: 702409, 702411, 702424. Read with `gitmoot message show 702409`, `gitmoot message show 702411`, `gitmoot message show 702424`.",
+].join("\n");
+
+const SINGLE_BODY = [
+ "gitmoot reply event for org-reply:herdr-app: New inbox activity; message 702438 [message] thread 702411 from herdrup-ci; gitmoot message show 702438: herdrup-ci: design draft at /tmp/draft.md",
+ "",
+ "Message ID: 702438.",
+].join("\n");
+
+describe("parseGitmootNote", () => {
+ test("parses real multi-message wake body with org-reply recipient and trailing IDs", () => {
+  const parsed = parseGitmootNote({
+   title: "Gitmoot wake",
+   body: MULTI_BODY,
+   message_ids: ["702409", "702411", "702424"],
+  });
+  expect(parsed.parsed).toBe(true);
+  expect(parsed.to).toBe("herdr-app");
+  expect(parsed.messages).toEqual([
+   {
+    id: "702409",
+    kind: "message",
+    thread: "701636",
+    from: "fleetup",
+    excerpt: "FLEETUP: Both are rolled to 0.9.5-preview",
+   },
+   {
+    id: "702411",
+    kind: "message",
+    thread: "702411",
+    from: "herdrup-ci",
+    excerpt: "herdrup-ci: profiled iphone-app (~31 min)",
+   },
+   {
+    id: "702424",
+    kind: "message",
+    excerpt: "",
+   },
+  ]);
+  expect(parsed.senders).toBe("fleetup, herdrup-ci");
+  expect(parsed.kind).toBe("message");
+  expect(parsed.excerpt).toBe("herdrup-ci: profiled iphone-app (~31 min)");
+ });
+
+ test("parses real single-message wake body without message_ids field (older server)", () => {
+  const parsed = parseGitmootNote({
+   body: SINGLE_BODY,
+  });
+  expect(parsed.parsed).toBe(true);
+  expect(parsed.to).toBe("herdr-app");
+  expect(parsed.messages).toEqual([
+   {
+    id: "702438",
+    kind: "message",
+    thread: "702411",
+    from: "herdrup-ci",
+    excerpt: "herdrup-ci: design draft at /tmp/draft.md",
+   },
+  ]);
+  expect(parsed.senders).toBe("herdrup-ci");
+  expect(parsed.excerpt).toBe("herdrup-ci: design draft at /tmp/draft.md");
+ });
+
+ test("extracts recipient from awaited fact for <role>", () => {
+  const parsed = parseGitmootNote({
+   body: "awaited fact for desk-worker: message 702500 [reply] thread 702400 from jarvis; gitmoot message show 702500: JARVIS: ship it",
+  });
+  expect(parsed.to).toBe("desk-worker");
+  expect(parsed.messages[0]).toEqual({
+   id: "702500",
+   kind: "reply",
+   thread: "702400",
+   from: "jarvis",
+   excerpt: "JARVIS: ship it",
+  });
+ });
+
+ test("falls back to note title/from/body when nothing parses", () => {
+  const parsed = parseGitmootNote({
+   title: "Custom wake notice",
+   from: "jarvis",
+   body: "Plain text body without structured ids",
+  });
+  expect(parsed.parsed).toBe(false);
+  expect(parsed.to).toBeUndefined();
+  expect(parsed.messages).toEqual([]);
+  expect(parsed.senders).toBe("jarvis");
+  expect(parsed.excerpt).toBe("Custom wake notice");
+ });
+});
+
+describe("gitmootErrorReason", () => {
+ test("maps herdr error codes to plain-English explanations", () => {
+  expect(gitmootErrorReason(new Error("herdr: gitmoot_missing: not installed"))).toBe("Gitmoot is not installed on this host.");
+  expect(gitmootErrorReason(new Error("herdr: gitmoot_message_not_found: no row"))).toBe("This message was not found in Gitmoot.");
+  expect(gitmootErrorReason(new Error("herdr: invalid_params: bad id"))).toBe("Invalid message ID.");
+  expect(gitmootErrorReason(new Error("herdr: gitmoot_failed: exit 1"))).toBe("Gitmoot could not read this message.");
+ });
+});
+
+describe("8B Gitmoot card and sheet", () => {
+ const originalDocument = globalThis.document;
+ let doc: FakeDocument;
+
+ beforeEach(() => {
+  doc = new FakeDocument();
+  globalThis.document = doc as unknown as Document;
+  forgetGitmootMessages();
+ });
+ afterEach(() => {
+  forgetGitmootMessages();
+  globalThis.document = originalDocument;
+ });
+
+ const flush = () => Bun.sleep(5);
+ const allText = (node: { textContent?: string | null; children?: Iterable<unknown> }): string => {
+  const parts: string[] = [];
+  if (node.textContent) parts.push(node.textContent);
+  if (node.children) {
+   for (const child of node.children) parts.push(allText(child as { textContent?: string | null; children?: Iterable<unknown> }));
+  }
+  return parts.join(" ");
+ };
+ const renderMd = (text: string) => {
+  const div = document.createElement("div");
+  div.className = "chat-markdown";
+  div.textContent = text;
+  return div;
+ };
+
+ test("card renders compact 2-row summary and count badge without network calls", () => {
+  const entry: Entry = {
+   kind: "note",
+   id: "n1",
+   ts_ms: Date.UTC(2026, 11, 20, 14, 35, 0),
+   source: "gitmoot",
+   body: MULTI_BODY,
+   message_ids: ["702409", "702411", "702424"],
+  };
+  let opened = 0;
+  const icon = document.createElement("span");
+  const card = renderGitmootNoteCard(entry, () => { opened++; }, icon);
+  expect(card.querySelector(".chat-gm-from")?.textContent).toBe("fleetup, herdrup-ci");
+  expect(card.querySelector(".chat-gm-meta")?.textContent).toContain("→ herdr-app");
+  expect(card.querySelector(".chat-gm-line")?.textContent).toBe("herdrup-ci: profiled iphone-app (~31 min)");
+  expect(card.querySelector(".chat-gm-count")?.textContent).toBe("3");
+  card.click();
+  expect(opened).toBe(1);
+ });
+
+ test("capability gating and guest mode never call gitmoot.message.show and show fallback", async () => {
+  const entry: Entry = { kind: "note", id: "n2", ts_ms: 0, source: "gitmoot", body: SINGLE_BODY };
+  let calls = 0;
+  const fetchMessage = async () => { calls++; throw new Error("should not be called"); };
+
+  const oldServerDialog = openGitmootNoteSheet({
+   entry,
+   cacheScope: "m1",
+   canFetch: false,
+   isGuest: false,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+  expect(calls).toBe(0);
+  expect(allText(oldServerDialog)).toContain("herdrup-ci: design draft at /tmp/draft.md");
+  expect(allText(oldServerDialog)).toContain("does not support gitmoot.message.show");
+  oldServerDialog.remove();
+
+  const guestDialog = openGitmootNoteSheet({
+   entry,
+   cacheScope: "m1",
+   canFetch: true,
+   isGuest: true,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+  expect(calls).toBe(0);
+  expect(allText(guestDialog)).toContain("not available in shared views");
+  guestDialog.remove();
+ });
+
+ test("sheet fetches messages in parallel, renders full markdown, caches results, and shows per-message errors", async () => {
+  const entry: Entry = {
+   kind: "note",
+   id: "n3",
+   ts_ms: 0,
+   source: "gitmoot",
+   body: [
+    "gitmoot reply event for org-reply:herdr-app: New inbox activity; gitmoot message inbox. 2 messages: 702409, 702411.",
+    "message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: FLEETUP: Both are rolled to 0.9.5-preview",
+    "message 702411 [message] thread 702411 from herdrup-ci; gitmoot message show 702411: herdrup-ci: profiled iphone-app (~31 min)",
+    "",
+    "Message IDs: 702409, 702411.",
+   ].join("\n"),
+   message_ids: ["702409", "702411"],
+  };
+  const requested: string[] = [];
+  const fetchMessage = async (id: string): Promise<GitmootMessage> => {
+   requested.push(id);
+   if (id === "702409") {
+    return {
+     id: "702409",
+     thread_id: "701636",
+     reply_to: "702393",
+     from: "fleetup",
+     to: "herdr-app",
+     kind: "message",
+     created_at: "2026-12-20 14:33:11",
+     message: "FULL BODY 702409",
+    };
+   }
+   throw new Error("herdr: gitmoot_message_not_found: missing 702411");
+  };
+
+  const dialog = openGitmootNoteSheet({
+   entry,
+   cacheScope: "m1",
+   canFetch: true,
+   isGuest: false,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+
+  expect(requested).toEqual(["702409", "702411"]);
+  const items = [...dialog.querySelectorAll("article")];
+  expect(items.length).toBe(2);
+  expect(allText(items[0]!)).toContain("FULL BODY 702409");
+  expect(allText(items[0]!)).toContain("#702409 · thread #701636 · reply-to #702393");
+  expect(allText(items[1]!)).toContain("herdrup-ci: profiled iphone-app (~31 min)");
+  expect(allText(items[1]!)).toContain("This message was not found in Gitmoot.");
+  dialog.remove();
+
+  // Re-opening uses the session cache for 702409 and only retries the failed 702411.
+  requested.length = 0;
+  const dialog2 = openGitmootNoteSheet({
+   entry,
+   cacheScope: "m1",
+   canFetch: true,
+   isGuest: false,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+  expect(requested).toEqual(["702411"]);
+  dialog2.remove();
+ });
+});

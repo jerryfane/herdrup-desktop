@@ -99,6 +99,7 @@ type Client struct {
 	agentBackgroundWork bool // capabilities.agent_background_work, until the herdr schema pin carries it
 	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
 	transcriptImages    bool // capabilities.transcript_images, until the herdr schema pin carries it
+	gitmootMessageShow  bool // capabilities.gitmoot_message_show, until the herdr schema pin carries it
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 }
@@ -322,6 +323,29 @@ func (c *Client) SupportsTranscriptImages(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedTranscriptImages()
+}
+
+// CachedGitmootMessageShow reports whether the last successful Ping advertised
+// capabilities.gitmoot_message_show (herdr#943, not yet in the pinned schema).
+func (c *Client) CachedGitmootMessageShow() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.gitmootMessageShow
+}
+
+// SupportsGitmootMessageShow reports whether the server advertises
+// capabilities.gitmoot_message_show, probing with Ping once if not yet probed.
+func (c *Client) SupportsGitmootMessageShow(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.gitmootMessageShow
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedGitmootMessageShow()
 }
 
 // gate refuses m when its capability is known to be missing.
