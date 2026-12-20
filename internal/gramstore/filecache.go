@@ -48,6 +48,9 @@ type cacheMeta struct {
 type FileCache struct {
 	Root     string
 	MaxBytes int64
+	// KeepDir, when non-nil, reports whether an entry directory is pinned by a
+	// live consumer (such as a registered media URL) and must not be evicted.
+	KeepDir func(dir string) bool
 }
 
 func (c FileCache) max() int64 {
@@ -190,7 +193,7 @@ func (c FileCache) place(id, name, mime string, size int64, write func(dst strin
 	if err := os.Rename(tmp, filepath.Join(dir, metaName)); err != nil {
 		return fail()
 	}
-	c.Evict(c.max())
+	c.evict(c.max(), dir)
 	return CachedFile{Path: dst, Name: safe, Mime: mime, Size: size}, true
 }
 
@@ -250,6 +253,10 @@ func (c FileCache) TotalBytes() int64 {
 
 // Evict drops least recently used entries until the cache fits maxBytes.
 func (c FileCache) Evict(maxBytes int64) {
+	c.evict(maxBytes, "")
+}
+
+func (c FileCache) evict(maxBytes int64, justStoredDir string) {
 	all := c.entries()
 	var total int64
 	for _, e := range all {
@@ -262,6 +269,9 @@ func (c FileCache) Evict(maxBytes int64) {
 	for _, e := range all {
 		if total <= maxBytes {
 			break
+		}
+		if (justStoredDir != "" && e.dir == justStoredDir) || (c.KeepDir != nil && c.KeepDir(e.dir)) {
+			continue
 		}
 		_ = os.RemoveAll(e.dir)
 		total -= e.size

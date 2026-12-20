@@ -877,7 +877,7 @@ is not offered.
   changes it. The desktop moves it into the record.
 - The build is deterministic and writes `dist-web/manifest.json` (source commit, build command,
   SHA-256 of every file) for the relay's copy. No inline script and no `eval`: the relay sends
-  `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+  `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
   and `web/index.html` repeats it as a meta policy (without `frame-ancestors`).
 - The anonymous usage count is the desktop's (`src/web/usagePing.ts` follows `usage_ping.go`):
   once a UTC day, once the shell has drawn its first screen with Settings in reach (the shell's

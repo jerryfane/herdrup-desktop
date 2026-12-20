@@ -4,7 +4,7 @@ import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
 import { mountToolsDivider } from "./chatToolsDivider";
 import { PreviewHistory, previewContentKind, type AttachmentSource, type ChatToolName, type PaneToolRequest, type PreviewFile, type Snapshot } from "./chatToolsModel";
-import type { AgentView } from "./mygo";
+import { Desk, events, type AgentView } from "./mygo";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
 import "./chatTools.css";
@@ -61,8 +61,11 @@ export class ChatTools {
  private tab: Tab = "preview";
  private history = new PreviewHistory();
  private request = 0;
+ private readonly viewToken: string;
+ private activeLoad: { key: string; unsubscribe: () => void } | null = null;
 
  constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement) {
+  this.viewToken = view.token;
   this.element.setAttribute("aria-label", "Chat tools");
   this.element.hidden = true;
   this.element.append(this.header);
@@ -89,7 +92,7 @@ export class ChatTools {
    }
   });
   this.panels.terminal.append(actions.terminalView.element);
-  this.files = new ChatToolFiles(view, (key, name, load) => void this.read(name, { key, name, load }));
+  this.files = new ChatToolFiles(view, source => void this.read(source.name, source));
   this.prompts = new ChatToolPrompts({
    earlier: actions.earlier,
    jump: id => this.inChat(() => actions.jump(id)),
@@ -145,6 +148,8 @@ export class ChatTools {
  update(entries: readonly Entry[], more: boolean) { this.prompts.update(entries, more); }
  reset() {
   this.request++;
+  this.cancelActiveLoad();
+  this.releaseMediaUrls(this.history.mediaUrls());
   this.history = new PreviewHistory();
   this.viewer.dispose();
   this.empty();
@@ -152,9 +157,24 @@ export class ChatTools {
  }
  dispose() {
   this.request++;
+  this.cancelActiveLoad();
+  this.releaseMediaUrls(this.history.mediaUrls());
+  this.history = new PreviewHistory();
   this.viewer.dispose();
   this.files.dispose(); this.prompts.hide(); this.prompts.reset();
   this.removeDivider();
+ }
+ private releaseMediaUrls(urls: string[]) {
+  if (urls.length === 0) return;
+  void Desk.releaseChatMedia(urls).catch(() => {});
+ }
+ private cancelActiveLoad(replacingKey?: string) {
+  const active = this.activeLoad;
+  if (!active) return;
+  this.activeLoad = null;
+  active.unsubscribe();
+  if (replacingKey !== undefined && active.key === replacingKey) return;
+  void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {});
  }
  private empty() {
   const blank = part("div", "tool-empty");
@@ -162,25 +182,78 @@ export class ChatTools {
   this.preview.replaceChildren(blank);
  }
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
+  const loadKey = attachment ? attachment.key : path;
+  this.cancelActiveLoad(loadKey);
   const request = ++this.request;
   this.open("preview", opts);
-  const status = part("div", "tool-empty", `Opening ${nameOf(path)}…`);
+  const status = part("div", "tool-empty");
   status.setAttribute("role", "status");
+  const titleEl = part("span", "", `Opening ${nameOf(path)}…`);
+  const progressBox = part("div", "tool-progress");
+  progressBox.hidden = true;
+  const track = part("div", "tool-progress-track");
+  const fill = part("div", "tool-progress-fill");
+  track.append(fill);
+  const progressLabel = part("span", "tool-progress-label");
+  progressBox.append(track, progressLabel);
+  let cancelled = false;
+  const cancelBtn = action("Cancel", () => {
+   cancelled = true;
+   this.request++;
+   this.cancelActiveLoad();
+   if (this.history.current) this.renderPreview();
+   else this.empty();
+  }, "close");
+  status.append(titleEl, progressBox, cancelBtn);
   this.preview.replaceChildren(status);
+
+  const unsubscribe = events.chatFileProgress.on(ev => {
+   if (request !== this.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
+   if (ev.state === "downloading") {
+    progressBox.hidden = false;
+    if (ev.total > 0) {
+     const pct = Math.max(0, Math.min(100, Math.round((ev.done / ev.total) * 100)));
+     fill.style.width = `${pct}%`;
+     progressLabel.textContent = ev.label || `${pct}%`;
+    } else {
+     progressLabel.textContent = "Preparing…";
+    }
+   }
+  });
+  this.activeLoad = { key: loadKey, unsubscribe };
+
   try {
    const file = await (attachment ? attachment.load() : this.actions.read(path));
-   if (request !== this.request) return;
+   if (request !== this.request) {
+    if (file.mediaUrl) this.releaseMediaUrls([file.mediaUrl]);
+    return;
+   }
+   this.activeLoad?.unsubscribe();
+   this.activeLoad = null;
    // An attachment and a machine file can share a name; never reopen one as the other.
-   this.history.record(attachment ? `\0gram:${attachment.key}` : path, file, attachment);
+   const released = this.history.record(attachment ? `\0gram:${attachment.key}` : path, file, attachment);
+   this.releaseMediaUrls(released);
    this.renderPreview();
   } catch (error) {
-   if (request !== this.request) return;
-   status.replaceChildren(part("strong", "", path), part("span", "", errorText(error)), action("Try again", () => void this.read(path, attachment), "reload"), action("Browse files", () => this.open("files"), "files"));
-   if (this.history.current) status.append(action("Back to preview", () => this.renderPreview(), "back"));
+   if (request !== this.request || cancelled) return;
+   this.activeLoad?.unsubscribe();
+   this.activeLoad = null;
+   const errorNodes: HTMLElement[] = [part("strong", "", nameOf(path)), part("span", "", errorText(error))];
+   if (attachment?.open) {
+    errorNodes.push(action("Open with system viewer", () => void attachment.open!().catch(() => {}), "expand"));
+   }
+   if (attachment?.save) {
+    errorNodes.push(action("Save", () => void attachment.save!().catch(() => {}), "save"));
+   }
+   errorNodes.push(action("Try again", () => void this.read(path, attachment), "reload"));
+   errorNodes.push(action("Browse files", () => this.open("files"), "files"));
+   if (this.history.current) errorNodes.push(action("Back to preview", () => this.renderPreview(), "back"));
+   status.replaceChildren(...errorNodes);
   }
  }
  private visit(s: Snapshot) {
   this.request++;
+  this.cancelActiveLoad();
   this.history.visit(s);
   this.open("preview"); this.renderPreview();
  }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -20,13 +21,25 @@ import (
 )
 
 type execSSHServer struct {
-	ln     net.Listener
-	host   string
-	port   int
-	keyPEM []byte
-	pins   *bridge.FilePinStore
-	env    []string
-	delay  time.Duration
+	ln          net.Listener
+	host        string
+	port        int
+	keyPEM      []byte
+	pins        *bridge.FilePinStore
+	env         []string
+	delay       time.Duration
+	stdoutBytes atomic.Int64
+}
+
+type countingWriter struct {
+	w interface{ Write([]byte) (int, error) }
+	n *atomic.Int64
+}
+
+func (c countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 func startExecSSHServer(t *testing.T, env []string, delay time.Duration) *execSSHServer {
@@ -137,7 +150,7 @@ func (s *execSSHServer) serveConn(c net.Conn, cfg *ssh.ServerConfig) {
 					cmd.Env = s.env
 				}
 				cmd.Stdin = ch
-				cmd.Stdout = ch
+				cmd.Stdout = countingWriter{w: ch, n: &s.stdoutBytes}
 				cmd.Stderr = ch.Stderr()
 				err = cmd.Run()
 				cancel()
@@ -300,5 +313,145 @@ func TestReadFileCancellationAndTimeout(t *testing.T) {
 	defer cancelTimeout()
 	if _, err := c.ReadFile(timeoutCtx, root, "a.txt", 1024); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timeout err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestReadFileToStreamsProgressAndReportsSizeOnTooLarge(t *testing.T) {
+	srv := startExecSSHServer(t, nil, 0)
+	c := srv.dial(t)
+
+	root := t.TempDir()
+	// 200 KiB payload (> 3 chunks of 64 KiB) to verify multi-chunk streaming and progress.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 12800)
+	if err := os.WriteFile(filepath.Join(root, "clip.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	var progressCalls int
+	var lastDone, lastTotal int64
+	meta, err := c.ReadFileTo(context.Background(), root, "clip.mp4", 100<<20, &out, nil, func(done, total int64) {
+		progressCalls++
+		lastDone, lastTotal = done, total
+	})
+	if err != nil {
+		t.Fatalf("ReadFileTo error: %v", err)
+	}
+	if meta.Size != int64(len(payload)) || !bytes.Equal(out.Bytes(), payload) {
+		t.Fatalf("streamed bytes mismatch: meta=%+v got=%d want=%d", meta, out.Len(), len(payload))
+	}
+	if progressCalls < 2 || lastDone != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("unexpected progress: calls=%d last=(%d/%d)", progressCalls, lastDone, lastTotal)
+	}
+
+	// Over limit returns FileTooLargeError carrying the exact file size.
+	var empty bytes.Buffer
+	_, err = c.ReadFileTo(context.Background(), root, "clip.mp4", 1024, &empty, nil, nil)
+	var tooLarge *bridge.FileTooLargeError
+	if !errors.As(err, &tooLarge) || !errors.Is(err, bridge.ErrFileTooLarge) {
+		t.Fatalf("expected FileTooLargeError, got %v", err)
+	}
+	if tooLarge.Size != int64(len(payload)) || tooLarge.Limit != 1024 {
+		t.Fatalf("tooLarge = %+v, want Size=%d Limit=1024", tooLarge, len(payload))
+	}
+}
+
+func TestReadFileToHeaderCallbackSkipsPayloadTransfer(t *testing.T) {
+	srv := startExecSSHServer(t, nil, 0)
+	c := srv.dial(t)
+
+	root := t.TempDir()
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 16384) // 256 KiB
+	clipPath := filepath.Join(root, "cached.mp4")
+	if err := os.WriteFile(clipPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(clipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dst bytes.Buffer
+	var progressCalls int
+	var gotHeader bridge.ReadFileMeta
+	meta, err := c.ReadFileTo(context.Background(), root, "cached.mp4", 100<<20, &dst, func(h bridge.ReadFileMeta) (bool, error) {
+		gotHeader = h
+		return false, nil
+	}, func(_, _ int64) {
+		progressCalls++
+	})
+	if err != nil {
+		t.Fatalf("ReadFileTo skip error: %v", err)
+	}
+	wantPath := filepath.Join(realRoot, "cached.mp4")
+	if gotHeader.RealPath != wantPath || gotHeader.Size != int64(len(payload)) || gotHeader.ModTimeNs != info.ModTime().UnixNano() {
+		t.Fatalf("unexpected header: %+v", gotHeader)
+	}
+	if meta != gotHeader {
+		t.Fatalf("returned meta = %+v, want %+v", meta, gotHeader)
+	}
+	if dst.Len() != 0 {
+		t.Fatalf("expected 0 payload bytes written on header skip, got %d", dst.Len())
+	}
+	if progressCalls != 0 {
+		t.Fatalf("expected 0 progress callbacks on header skip, got %d", progressCalls)
+	}
+	if sent := srv.stdoutBytes.Load(); sent >= 1024 {
+		t.Fatalf("expected only header bytes over SSH on skip, got %d bytes", sent)
+	}
+}
+
+func TestReadFileAllowsGrowingFileMidRead(t *testing.T) {
+	srv := startExecSSHServer(t, nil, 0)
+	c := srv.dial(t)
+
+	root := t.TempDir()
+	logPath := filepath.Join(root, "build.log")
+	base := bytes.Repeat([]byte("log-line-0123456\n"), 64*1024) // ~1 MiB
+	if err := os.WriteFile(logPath, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		line := []byte("appended-line\n")
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = f.Write(line)
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-writerDone
+	}()
+
+	const limit = 2 << 20
+	for i := range 20 {
+		res, err := c.ReadFile(context.Background(), root, "build.log", limit)
+		if err != nil {
+			t.Fatalf("ReadFile growing log iteration %d failed: %v", i, err)
+		}
+		if len(res.Data) < len(base) || int64(len(res.Data)) > limit {
+			t.Fatalf("iteration %d: len(Data)=%d, want in [%d, %d]", i, len(res.Data), len(base), limit)
+		}
+		if !bytes.HasPrefix(res.Data, base[:64]) {
+			t.Fatalf("iteration %d: unexpected prefix %q", i, res.Data[:64])
+		}
 	}
 }

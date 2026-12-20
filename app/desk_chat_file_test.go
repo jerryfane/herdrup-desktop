@@ -248,7 +248,7 @@ func TestChatFileOwnerReadsRegularFilesAndImages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ChatFile(%q): %v", tc.req, err)
 		}
-		if got.Name != tc.wantName || got.Mime != tc.wantMime || got.Size != len(tc.wantBody) {
+		if got.Name != tc.wantName || got.Mime != tc.wantMime || got.Size != int64(len(tc.wantBody)) {
 			t.Fatalf("ChatFile(%q) meta = %+v, want name=%q mime=%q size=%d", tc.req, got, tc.wantName, tc.wantMime, len(tc.wantBody))
 		}
 		raw, err := base64.StdEncoding.DecodeString(got.DataBase64)

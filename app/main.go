@@ -51,6 +51,9 @@ func main() {
 		}
 	}
 	mygo.Bind(desk)
+	if err := mygo.Protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
+		log.Printf("chat media protocol: %v", err)
+	}
 	mygo.Bind(Symbols{})
 	dictation := &Dictation{voice: bindVoice(desk)}
 	mygo.Bind(dictation)

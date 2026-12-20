@@ -339,3 +339,39 @@ func TestCacheAFailedCommitGivesAMovedFileBack(t *testing.T) {
 		t.Fatalf("a failed entry was left: %v", err)
 	}
 }
+
+func TestCacheEvictSkipsPinnedAndJustStoredEntries(t *testing.T) {
+	c := newCache(t)
+	c.MaxBytes = 8 << 10
+	pinned := map[string]bool{}
+	c.KeepDir = func(dir string) bool { return pinned[dir] }
+
+	chunk := bytes.Repeat([]byte{0x44}, 4<<10)
+	c.StoreData(chunk, "one", "one.bin", "")
+	c.StoreData(chunk, "two", "two.bin", "")
+	pinned[c.Dir("one")] = true
+
+	// Make "one" oldest; storing "three" must evict unpinned "two" and keep pinned "one" and just-stored "three".
+	_ = os.Chtimes(c.Dir("one"), time.Unix(1000, 0), time.Unix(1000, 0))
+	_ = os.Chtimes(c.Dir("two"), time.Unix(2000, 0), time.Unix(2000, 0))
+	c.StoreData(chunk, "three", "three.bin", "")
+
+	if _, ok := c.Cached("one"); !ok {
+		t.Fatal("pinned entry was evicted")
+	}
+	if _, ok := c.Cached("two"); ok {
+		t.Fatal("unpinned entry was not evicted")
+	}
+	if _, ok := c.Cached("three"); !ok {
+		t.Fatal("just-stored entry was evicted")
+	}
+
+	// Even when all older entries are pinned and total exceeds MaxBytes, storing "four" must not evict "four" or pinned entries.
+	pinned[c.Dir("three")] = true
+	c.StoreData(chunk, "four", "four.bin", "")
+	for _, id := range []string{"one", "three", "four"} {
+		if _, ok := c.Cached(id); !ok {
+			t.Fatalf("entry %s was evicted despite pinning / just-stored", id)
+		}
+	}
+}

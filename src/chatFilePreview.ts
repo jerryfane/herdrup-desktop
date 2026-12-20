@@ -183,6 +183,7 @@ export class ChatFilePreview {
   this.element.replaceChildren();
  }
  private mediaSrc(file: PreviewFile): string {
+  if (file.mediaUrl) return file.mediaUrl;
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
    const blob = new Blob([decodeBase64Bytes(file.dataBase64)], { type: file.mime });
    this.mediaUrl = URL.createObjectURL(blob);

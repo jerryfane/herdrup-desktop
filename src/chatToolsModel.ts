@@ -23,13 +23,19 @@ export function toolPrompts(entries: readonly Entry[]): ToolPrompt[] {
  return prompts.reverse();
 }
 
-export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string }
-export interface AttachmentSource { key: string; name: string; load(): Promise<PreviewFile> }
+export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string; mediaUrl?: string }
+export interface AttachmentSource {
+ key: string;
+ name: string;
+ load(): Promise<PreviewFile>;
+ open?(): Promise<void>;
+ save?(): Promise<void>;
+}
 export interface Snapshot { path: string; file: PreviewFile; opened: number; attachment?: AttachmentSource }
 export type PreviewContentKind = "html" | "markdown" | "image" | "audio" | "video" | "code";
 
-const AUDIO_MIME_RE = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
-const VIDEO_MIME_RE = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+export const PLAYABLE_AUDIO_MIME_RE = /^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|flac|webm)$/;
+export const PLAYABLE_VIDEO_MIME_RE = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
 const IMAGE_MIME_RE = /^image\/(png|jpeg|gif|webp)$/;
 
 /** Classify a preview file MIME type so the tools panel shows browser chrome only for HTML. */
@@ -37,8 +43,8 @@ export function previewContentKind(mime: string): PreviewContentKind {
  if (mime === "text/html") return "html";
  if (mime === "text/markdown") return "markdown";
  if (IMAGE_MIME_RE.test(mime)) return "image";
- if (AUDIO_MIME_RE.test(mime)) return "audio";
- if (VIDEO_MIME_RE.test(mime)) return "video";
+ if (PLAYABLE_AUDIO_MIME_RE.test(mime)) return "audio";
+ if (PLAYABLE_VIDEO_MIME_RE.test(mime)) return "video";
  return "code";
 }
 
@@ -183,21 +189,38 @@ export class PreviewHistory {
   this.trail = this.trail.slice(Math.max(0, this.position - 30), this.position + 1);
   this.position = this.trail.push(snapshot) - 1;
  }
- record(path: string, file: PreviewFile, attachment?: AttachmentSource) {
+ mediaUrls(): string[] {
+  const urls = new Set<string>();
+  for (const s of this.versions) {
+   if (s.file.mediaUrl) urls.add(s.file.mediaUrl);
+  }
+  return [...urls];
+ }
+ record(path: string, file: PreviewFile, attachment?: AttachmentSource): string[] {
   const latest = this.latest(path);
-  if (latest && latest.file.dataBase64 === file.dataBase64) return this.visit(latest);
+  if (latest && latest.file.dataBase64 === file.dataBase64 && latest.file.mediaUrl === file.mediaUrl) {
+   this.visit(latest);
+   return [];
+  }
   const snapshot = { path, file, opened: Date.now(), attachment };
   this.versions.unshift(snapshot);
   this.visit(snapshot);
   let bytes = 0;
   for (const [i, version] of this.versions.entries()) {
-   bytes += version.file.size;
+   // Streamed media URLs live in the disk cache rather than JS heap memory.
+   bytes += version.file.mediaUrl && !version.file.dataBase64 ? 0 : version.file.size;
    if (i > 0 && (bytes > 32 * 1024 * 1024 || i >= 16)) {
     const expired = new Set(this.versions.splice(i));
     this.trail = this.trail.filter(s => !expired.has(s));
     this.position = this.trail.length - 1;
-    break;
+    const stillHeld = new Set(this.mediaUrls());
+    const released = new Set<string>();
+    for (const s of expired) {
+     if (s.file.mediaUrl && !stillHeld.has(s.file.mediaUrl)) released.add(s.file.mediaUrl);
+    }
+    return [...released];
    }
   }
+  return [];
  }
 }
