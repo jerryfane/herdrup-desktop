@@ -1445,6 +1445,7 @@ export function createGuestDesk(env: DeskEnv) {
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
+    ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
     ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
    };
   },
@@ -1503,6 +1504,41 @@ export function createGuestDesk(env: DeskEnv) {
    if (subagent !== "") baseParams.subagent = subagent;
    if (review !== "") baseParams.review = review;
    return downloadReplyImage(offset => imageChunk(v, baseParams, offset, signal));
+  },
+
+  async gitmootMessageShow(token: string, id: string) {
+   const v = viewOf(token);
+   if (!v.active.owner) {
+    throw new Error("Full Gitmoot messages aren't available in shared views.");
+   }
+   const trimmed = id.trim();
+   if (!/^\d+$/.test(trimmed)) {
+    throw new Error("invalid_params: message id must be digits");
+   }
+   const signal = within(v);
+   if (!await v.active.client.supports("gitmoot_message_show", signal)) {
+    throw new Error("This server doesn't support loading full Gitmoot messages.");
+   }
+   const raw = await v.active.client.call<{
+    id: string | number;
+    thread_id?: string | number | null;
+    reply_to?: string | number | null;
+    from?: string;
+    to?: string;
+    message?: string;
+    created_at?: string;
+    kind?: string;
+   }>("gitmoot.message.show", { id: trimmed }, "gitmoot_message", "gitmoot_message_show", signal);
+   return {
+    id: String(raw.id),
+    ...(raw.thread_id != null && String(raw.thread_id) !== "" ? { thread_id: String(raw.thread_id) } : {}),
+    ...(raw.reply_to != null && String(raw.reply_to) !== "" ? { reply_to: String(raw.reply_to) } : {}),
+    from: raw.from ?? "",
+    to: raw.to ?? "",
+    message: raw.message ?? "",
+    created_at: raw.created_at ?? "",
+    kind: raw.kind ?? "message",
+   };
   },
 
   async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {

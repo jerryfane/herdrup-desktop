@@ -66,8 +66,8 @@ import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.s
 import { errorText } from "./errors";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
-import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
-import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
+import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
+import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools } from "./chatTools";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
@@ -140,39 +140,6 @@ function disclosures(node: HTMLElement): HTMLDetailsElement[] {
 function disclosureKey(d: HTMLDetailsElement, rowID: string, index: number): string {
  return d.dataset.id ?? `${rowID}#${index}`;
 }
-/** ChatAttachmentBundle (App/ChatAttachments.swift): "N attachments", folded under a prompt's
- *  caption; each file opens by its Gram message id (Desk.gramOpenAttachment: Gram's download
- *  cache and the system's app for it, whether or not Gram has loaded that message), and herdr
- *  decides whether this reader may fetch it. */
-function attachmentBundle(files: PromptFile[]): HTMLElement {
- const bundle = el("details", "chat-attachments");
- const summary = el("summary", "chat-attachments-summary");
- summary.append(chatGlyph("paperclip", 14), el("span", "chat-attachments-count", `${files.length} attachment${files.length === 1 ? "" : "s"}`), chatGlyph("chevron.down", 11));
- const status = el("p", "chat-attachments-status"); status.hidden = true; status.setAttribute("role", "status");
- const list = el("div", "chat-attachments-files");
- let opening = false;
- for (const file of files) {
-  const row = el("button", "chat-attachment"); row.type = "button";
-  // A send still on its way has no Gram id yet: shown, not openable ("Upload not complete").
-  const ready = file.messageID !== "";
-  row.title = ready ? `Open ${file.name}` : "Upload not complete";
-  const trailing = ready ? [chatGlyph("arrow.down.circle", 16, arrowCircleDownIcon)] : [];
-  trailing[0]?.classList.add("chat-attachment-open");
-  row.append(file.isImage ? chatGlyph("photo", 20) : chatGlyph("doc", 20, fileTextIcon), el("span", "chat-attachment-name", file.name), ...trailing);
-  row.disabled = !ready; row.dataset.ready = String(ready);
-  row.onclick = () => {
-   if (opening || !ready) return;
-   opening = true; status.hidden = true; row.setAttribute("aria-busy", "true");
-   for (const other of list.querySelectorAll("button")) other.disabled = true;
-   void Desk.gramOpenAttachment(file.messageID)
-    .catch(error => { status.textContent = `Couldn't open the file: ${errorText(error)}`; status.hidden = false; })
-    .finally(() => { opening = false; row.removeAttribute("aria-busy"); for (const other of list.querySelectorAll<HTMLButtonElement>("button")) other.disabled = other.dataset.ready !== "true"; });
-  };
-  list.append(row);
- }
- bundle.append(summary, list, status);
- return bundle;
-}
 let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
@@ -222,7 +189,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.stateChanged.on(state => {
   // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); toolRouter.clear(); }
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;
@@ -514,6 +481,8 @@ class Detail {
  ownerOriginMarked = false;
  /** Host serves `agent.transcript.image` (`capabilities.transcript_images`, herdr#896). */
  transcriptImages = false;
+ /** Host serves `gitmoot.message.show` (`capabilities.gitmoot_message_show`, herdr#943). Never true for guests. */
+ gitmootMessageShow = false;
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -1968,6 +1937,7 @@ class Detail {
      this.findMatches.push(...hits.map(hit => hit.marks));
     }
    }
+   syncAttachmentStripFind(this.transcript);
    this.promptLayoutDirty = true;
    this.fitPromptBubbles();
   }
@@ -3597,6 +3567,7 @@ class Detail {
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
   this.transcriptImages = !!view.transcriptImages || !!chat?.transcriptImages;
+  this.gitmootMessageShow = !!view.gitmootMessageShow || !!chat?.gitmootMessageShow;
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
@@ -4420,9 +4391,8 @@ class Detail {
    bubble.append(el("span", "chat-user-content", message.text)); node.append(bubble);
    this.promptLayoutDirty = true;
   }
-  // Its files, folded as they will be once sent; they open from the chat once the transcript
-  // shows the prompt with their Gram ids.
-  if (message.files.length) node.append(attachmentBundle(message.files.map(file => ({ ...file, messageID: "" }))));
+  // Its files, rendered as the 7B strip (pending until their Gram ids land in the transcript).
+  if (message.files.length) node.append(this.renderSentAttachments(message.files.map(file => ({ ...file, messageID: "" }))));
   const line = el("span", "chat-send-receipt", receipt);
   line.setAttribute("role", "status");
   node.append(line);
@@ -5639,12 +5609,18 @@ class Detail {
   }, { once:true });
   refresh(); dialog.showModal();
  }
+ private renderSentAttachments(files: PromptFile[]): HTMLElement {
+  return renderAttachmentStrip(files, {
+   cacheScope: this.target.machineID || this.token,
+   loadImage: id => Desk.gramAttachmentImage(id),
+   openFile: id => Desk.gramOpenAttachment(id),
+  });
+ }
+ private isSharedGuest(): boolean {
+  return !!this.view?.guest && !opensOwnerDetails(true, this.ownerScope);
+ }
  renderNote(entry: Entry): HTMLElement {
   const style = noteStyles[entry.source ?? "other"] ?? noteStyles.other!;
-  const title = (entry.title ?? "") + (entry.from ? ` · from ${entry.from}` : "");
-  const card = button("", () => this.openNote(entry, title, style.label));
-  card.className = "chat-message chat-note";
-  card.setAttribute("aria-label", `${style.label} note: ${entry.title ?? ""}`);
   const icon = el("span", "chat-note-icon"); icon.setAttribute("aria-hidden", "true");
   if (appleSymbols() || !style.icon) {
    void symbol(style.symbol, 14, "medium").then(glyph => icon.append(glyph));
@@ -5652,12 +5628,40 @@ class Detail {
    const glyph = el("span", "chat-note-glyph");
    glyph.style.setProperty("--note-icon", `url("${style.icon}")`); icon.append(glyph);
   }
+  if (entry.source === "gitmoot") {
+   let card: HTMLButtonElement;
+   card = renderGitmootNoteCard(entry, () => this.openGitmootNote(entry, card), icon);
+   return card;
+  }
+  const title = (entry.title ?? "") + (entry.from ? ` · from ${entry.from}` : "");
+  const card = button("", () => this.openNote(entry, title, style.label));
+  card.className = "chat-message chat-note";
+  card.setAttribute("aria-label", `${style.label} note: ${entry.title ?? ""}`);
   let kicker = style.label.toUpperCase();
   if (entry.ts_ms > 0) kicker += " · " + new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }).toUpperCase();
   const lines = el("span", "chat-note-lines");
   lines.append(el("span", "chat-note-kicker", kicker), el("span", "chat-note-title", title));
   const chevron = el("span", "chat-note-chevron", "›"); chevron.setAttribute("aria-hidden", "true");
   card.append(icon, lines, chevron); return card;
+ }
+ openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
+  this.noteSheet?.close();
+  const guest = this.isSharedGuest();
+  const dialog = openGitmootNoteSheet({
+   entry,
+   cacheScope: this.target.machineID || this.token,
+   canFetch: !guest && this.gitmootMessageShow,
+   isGuest: guest,
+   fetchMessage: async id => {
+    const message = await Desk.gitmootMessageShow(this.token, id);
+    if (!message) throw new Error("The machine returned no message.");
+    return message;
+   },
+   renderMarkdown: text => markdown(text),
+   returnFocus: trigger,
+   onClose: () => { if (this.noteSheet === dialog) this.noteSheet = null; },
+  });
+  this.noteSheet = dialog;
  }
  openNote(entry: Entry, title: string, source: string) {
   this.noteSheet?.close();
@@ -5791,7 +5795,7 @@ class Detail {
      bubble.append(el("span", "chat-user-content", caption)); article.append(bubble);
      this.promptLayoutDirty = true;
     }
-    if (sent) { article.append(attachmentBundle(sent.files)); copied = caption; }
+    if (sent) { article.append(this.renderSentAttachments(sent.files)); copied = caption; }
    }
    else {
     article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));

@@ -1908,6 +1908,39 @@ export const gramDesk: Partial<DeskFns> = {
   catch (error) { throw error instanceof FileTooLarge ? new Error("it is too large to preview here") : error; }
  },
 
+ /** GramAttachmentImage: a Chat image attachment as a data: URL, whether or not Gram has loaded
+  *  its message, cached per session and fetched at most two at a time (<= 8 MiB). */
+ async gramAttachmentImage(key: string) {
+  const state = stateForKey(key);
+  const link = gramLinkFor(state);
+  let image = state.images.get(key);
+  if (!image) {
+   image = (async () => {
+    while (state.imageSlots === 0) await sleep(WAIT_STEP_MS, state.life.signal);
+    state.imageSlots--;
+    try {
+     let f: WireFile | null = null, first: FileChunk | undefined;
+     try { f = fileMeta(key, state); } catch { /* not in loaded feed: probe first chunk */ }
+     if (!f) {
+      first = await chunkOf(link, own(key), state.life.signal)(0);
+      f = { name: first.name, mime: first.mime, size: first.size, sha256: first.sha256 };
+     }
+     if (!f.mime.toLowerCase().startsWith("image/") || f.size > PREVIEW_MAX_BYTES) {
+      throw new Error(`${f.name} has no preview`);
+     }
+     let blob: Blob;
+     try { blob = await fetchBlob(link, key, f.size, state.life.signal, PREVIEW_MAX_BYTES, first, state); }
+     catch (error) { throw error instanceof FileTooLarge ? new Error(`${f.name} has no preview`) : error; }
+     const bytes = new Uint8Array(await blob.arrayBuffer());
+     return "data:" + imageMime(blob.type.startsWith("image/") ? blob.type : f.mime) + ";base64," + toBase64(bytes);
+    } finally { state.imageSlots++; }
+   })();
+   state.images.set(key, image);
+   image.catch(() => state.images.delete(key));
+  }
+  return image;
+ },
+
  async gramCopyText(text: string) { await navigator.clipboard.writeText(text); },
 
  async gramSaved() { return g.owner ? savedView(g).shown : guestSnapshot().saved; },

@@ -817,6 +817,7 @@ type GuestChat struct {
 	// guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	TranscriptImages      bool `json:"transcriptImages,omitempty"`
+	GitmootMessageShow    bool `json:"gitmootMessageShow,omitempty"`
 	PaneShowTool          bool `json:"paneShowTool,omitempty"`
 }
 

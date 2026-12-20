@@ -347,6 +347,11 @@ export interface AgentView {
    */
   transcriptImages?: boolean;
   /**
+   * GitmootMessageShow: the host serves `gitmoot.message.show`
+   * (capabilities.gitmoot_message_show, herdr#943). Never true for guests.
+   */
+  gitmootMessageShow?: boolean;
+  /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
    * without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -726,6 +731,18 @@ export interface FolderShare {
   machine: string;
 }
 
+/** GitmootMessage is one full message returned by `gitmoot.message.show` (herdr#943). */
+export interface GitmootMessage {
+  id: string;
+  thread_id?: string;
+  reply_to?: string;
+  from: string;
+  to: string;
+  message: string;
+  created_at: string;
+  kind: string;
+}
+
 /**
  * GramAgent is an agent that has written in Gram, for the @ list and the
  * agents sheet.
@@ -999,6 +1016,7 @@ export interface GuestChat {
    */
   transcriptOwnerOrigin?: boolean;
   transcriptImages?: boolean;
+  gitmootMessageShow?: boolean;
   paneShowTool?: boolean;
 }
 
@@ -2672,6 +2690,14 @@ export const Desk = {
     return call("Desk.GetShareUsageCount");
   },
   /**
+   * GitmootMessageShow fetches one full Gitmoot message by ID for an owner view
+   * when the connected server advertises `capabilities.gitmoot_message_show`.
+   * Shared guest views never call `gitmoot.message.show`.
+   */
+  gitmootMessageShow(token: string, id: string): Promise<GitmootMessage | null> {
+    return call("Desk.GitmootMessageShow", token, id);
+  },
+  /**
    * GramAgentFileOpen opens a Gram attachment for the active agent view with the
    * system opener, reusing the Gram download cache while keeping errors local to
    * the caller (never mutating Gram's banner). Programs and scripts stay save-only.
@@ -2710,6 +2736,15 @@ export const Desk = {
   /** GramAttachFiles stages native dropped files through the existing uploader. */
   gramAttachFiles(paths: string[]): Promise<string[]> {
     return call("Desk.GramAttachFiles", paths);
+  },
+  /**
+   * GramAttachmentImage returns a Chat attachment's picture as a data: URL
+   * through the same authenticated Gram download cache as GramOpenAttachment.
+   * Its message need not be in the loaded Gram feed. At most 8 MiB, fetched at
+   * most two at a time.
+   */
+  gramAttachmentImage(id: string): Promise<string> {
+    return call("Desk.GramAttachmentImage", id);
   },
   /**
    * GramCancelAttachment removes an attached file: its upload stops, and one

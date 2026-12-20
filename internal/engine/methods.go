@@ -25,6 +25,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			AgentBackgroundWork bool `json:"agent_background_work"`
 			GuestFolderShare    bool `json:"guest_folder_share"`
 			TranscriptImages    bool `json:"transcript_images"`
+			GitmootMessageShow  bool `json:"gitmoot_message_show"`
 			PaneShowTool        bool `json:"pane_show_tool"`
 			PaneHibernation     bool `json:"pane_hibernation"`
 		} `json:"capabilities"`
@@ -37,6 +38,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.transcriptImages = extra.Capabilities.TranscriptImages
+	c.gitmootMessageShow = extra.Capabilities.GitmootMessageShow
 	c.paneShowTool = extra.Capabilities.PaneShowTool
 	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mu.Unlock()
@@ -719,6 +721,24 @@ func (c *Client) AgentTranscriptImageChunk(ctx context.Context, p herdrapi.Agent
 	}
 	if out.Type != "transcript_image_chunk" {
 		return zero, fmt.Errorf("engine: agent.transcript.image unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// GitmootMessageShow calls `gitmoot.message.show` (`herdr#943`, capability
+// `gitmoot_message_show`) to fetch one full gitmoot message by numeric ID.
+func (c *Client) GitmootMessageShow(ctx context.Context, p herdrapi.GitmootMessageShowParams) (herdrapi.ResponseResultGitmootMessage, error) {
+	var zero herdrapi.ResponseResultGitmootMessage
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "gitmoot.message.show", p, &raw); err != nil {
+		return zero, c.mapError("gitmoot.message.show", err)
+	}
+	var out herdrapi.ResponseResultGitmootMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "gitmoot.message.show", Err: err}
+	}
+	if out.Type != "gitmoot_message" {
+		return zero, fmt.Errorf("engine: gitmoot.message.show unexpected result type %q", out.Type)
 	}
 	return out, nil
 }
