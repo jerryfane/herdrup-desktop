@@ -3,33 +3,69 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 const (
 	maxChatFilePathBytes  = 4096
-	maxChatTextFileBytes  = 2 << 20  // 2 MiB for text/source/HTML/Markdown
-	maxChatImageFileBytes = 10 << 20 // 10 MiB for PNG/WebP/JPEG/GIF
-	maxChatMediaFileBytes = 25 << 20 // 25 MiB for audio/video media playback
+	maxChatTextFileBytes  = 2 << 20                // 2 MiB for text/source/HTML/Markdown
+	maxChatImageFileBytes = 10 << 20               // 10 MiB for PNG/WebP/JPEG/GIF (uncompressed decode limit)
+	maxChatMediaFileBytes = gramstore.MaxFileBytes // 100 MiB for streamed audio/video media playback
 	chatFileTimeout       = 15 * time.Second
+	chatMediaTimeout      = 3 * time.Minute
 )
+
+// ChatFileProgress carries chunked download progress for a ChatTools file or
+// Gram attachment preview.
+type ChatFileProgress struct {
+	Token string `json:"token"`
+	Key   string `json:"key"`
+	Done  int64  `json:"done"`
+	Total int64  `json:"total"`
+	State string `json:"state"`
+	Label string `json:"label"`
+}
+
+// ChatFileProgressChanged broadcasts progress while a large preview streams to disk.
+var ChatFileProgressChanged = mygo.NewEvent[ChatFileProgress]("chat-file:progress")
+
+var emitChatFileProgress = func(p ChatFileProgress) { _ = ChatFileProgressChanged.Broadcast(p) }
 
 // ChatFile is a bounded regular file read from the active agent's SSH host for
 // explicit owner-initiated preview in the native desktop ChatView sidebar.
+// Audio/video files stream to a disk cache and populate MediaURL instead of DataBase64.
 type ChatFile struct {
 	Name       string `json:"name"`
 	Mime       string `json:"mime"`
-	Size       int    `json:"size"`
+	Size       int64  `json:"size"`
 	DataBase64 string `json:"dataBase64"`
+	MediaURL   string `json:"mediaUrl,omitempty"`
+}
+
+func chatFileTooLargeError(name string, size, limit int64) error {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "File"
+	}
+	if size > 0 {
+		return fmt.Errorf("%s (%s) exceeds the %s preview limit.", clean, gramstore.DisplaySize(uint64(size)), gramstore.DisplaySize(uint64(limit)))
+	}
+	return fmt.Errorf("%s exceeds the %s preview limit.", clean, gramstore.DisplaySize(uint64(limit)))
 }
 
 // ChatFile reads one bounded regular file referenced in chat from the active
@@ -49,12 +85,20 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 
 	reqCtx, cancelView := viewRequest(ctx, viewCtx)
 	defer cancelView()
+	reqCtx, cancelReq := context.WithCancel(reqCtx)
+	defer cancelReq()
+	defer d.trackPreviewCancel(token, filePath, cancelReq)()
+
+	if spec.kind == chatFileKindMedia {
+		return d.streamChatMediaFile(reqCtx, sshClient, token, filePath, spec)
+	}
+
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
 	defer cancelTimeout()
 
 	res, err := sshClient.ReadFile(reqCtx, spec.cwd, spec.reqPath, spec.maxBytes)
 	if err != nil {
-		return ChatFile{}, mapChatFileReadError(err)
+		return ChatFile{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
 	}
 
 	// Ensure the view did not close or switch while the remote read was in flight.
@@ -67,7 +111,7 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 		return ChatFile{}, err
 	}
 	if int64(len(res.Data)) > realSpec.maxBytes {
-		return ChatFile{}, errors.New("File exceeds the preview size limit.")
+		return ChatFile{}, chatFileTooLargeError(path.Base(res.RealPath), int64(len(res.Data)), realSpec.maxBytes)
 	}
 	if err := validateChatFileContent(res.Data, realSpec.mime, realSpec.kind); err != nil {
 		return ChatFile{}, err
@@ -76,8 +120,120 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 	return ChatFile{
 		Name:       path.Base(res.RealPath),
 		Mime:       realSpec.mime,
-		Size:       len(res.Data),
+		Size:       int64(len(res.Data)),
 		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+	}, nil
+}
+
+func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client, token, filePath string, spec chatFileSpec) (ChatFile, error) {
+	reqCtx, cancelTimeout := context.WithTimeout(ctx, chatMediaTimeout)
+	defer cancelTimeout()
+
+	gen := d.gramCacheGen.Load()
+	if err := os.MkdirAll(d.chatMediaPartialDir(), 0o700); err != nil {
+		return ChatFile{}, fmt.Errorf("Could not prepare media cache: %w", err)
+	}
+	tmp, err := os.CreateTemp(d.chatMediaPartialDir(), "media-*")
+	if err != nil {
+		return ChatFile{}, fmt.Errorf("Could not create media cache file: %w", err)
+	}
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	var lastEmit time.Time
+	var lastDone int64
+	emit := func(done, total int64, state string) {
+		var label string
+		if total > 0 {
+			label = gramstore.DownloadedLabel(uint64(max(0, done)), uint64(total))
+		}
+		emitChatFileProgress(ChatFileProgress{
+			Token: token,
+			Key:   filePath,
+			Done:  done,
+			Total: total,
+			State: state,
+			Label: label,
+		})
+	}
+	emit(0, 0, "downloading")
+
+	meta, err := sshClient.ReadFileTo(reqCtx, spec.cwd, spec.reqPath, spec.maxBytes, tmp, func(done, total int64) {
+		now := time.Now()
+		if done == 0 || done == total || done-lastDone >= 256<<10 || now.Sub(lastEmit) >= 50*time.Millisecond {
+			lastEmit = now
+			lastDone = done
+			emit(done, total, "downloading")
+		}
+	})
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		state := "failed"
+		if errors.Is(err, context.Canceled) {
+			state = "cancelled"
+		}
+		emit(lastDone, meta.Size, state)
+		return ChatFile{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+
+	if _, err := d.agentView(token); err != nil {
+		emit(meta.Size, meta.Size, "cancelled")
+		return ChatFile{}, err
+	}
+	realSpec, err := validateResolvedChatFile(meta.RealPath, meta.RealCwd, spec.isRelative)
+	if err != nil {
+		emit(meta.Size, meta.Size, "failed")
+		return ChatFile{}, err
+	}
+	if meta.Size <= 0 {
+		emit(meta.Size, meta.Size, "failed")
+		return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+	}
+	if meta.Size > realSpec.maxBytes {
+		emit(meta.Size, meta.Size, "failed")
+		return ChatFile{}, chatFileTooLargeError(path.Base(meta.RealPath), meta.Size, realSpec.maxBytes)
+	}
+
+	name := path.Base(meta.RealPath)
+	keyHash := sha256.Sum256([]byte(meta.RealPath + "\x00" + strconv.FormatInt(time.Now().UnixNano(), 36)))
+	cacheKey := "cwd-" + hex.EncodeToString(keyHash[:12])
+	cache := d.chatMediaCache()
+	hit, ok := cache.StoreMoving(tmp.Name(), cacheKey, name, realSpec.mime)
+	if d.gramCacheGen.Load() != gen {
+		if ok {
+			cache.Remove(cacheKey)
+		}
+		emit(meta.Size, meta.Size, "cancelled")
+		return ChatFile{}, errNotConnected
+	}
+	servedPath := hit.Path
+	if !ok {
+		if _, err := os.Stat(tmp.Name()); err != nil {
+			emit(meta.Size, meta.Size, "failed")
+			return ChatFile{}, err
+		}
+		keepTmp = true
+		servedPath = tmp.Name()
+	}
+
+	mediaURL, err := d.registerMediaFile(servedPath, name, realSpec.mime)
+	if err != nil {
+		emit(meta.Size, meta.Size, "failed")
+		return ChatFile{}, err
+	}
+	emit(meta.Size, meta.Size, "done")
+	return ChatFile{
+		Name:     name,
+		Mime:     realSpec.mime,
+		Size:     meta.Size,
+		MediaURL: mediaURL,
 	}, nil
 }
 
@@ -549,7 +705,8 @@ func validateChatFileContent(data []byte, mime string, kind chatFileKind) error 
 	}
 }
 
-func mapChatFileReadError(err error) error {
+func mapChatFileReadError(err error, name string, limit int64) error {
+	var tooLarge *bridge.FileTooLargeError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("Timed out reading the file from the remote host.")
@@ -561,8 +718,10 @@ func mapChatFileReadError(err error) error {
 		return errors.New("Symbolic links cannot be previewed.")
 	case errors.Is(err, bridge.ErrFileNotRegular):
 		return errors.New("Only regular files can be previewed.")
+	case errors.As(err, &tooLarge):
+		return chatFileTooLargeError(name, tooLarge.Size, limit)
 	case errors.Is(err, bridge.ErrFileTooLarge):
-		return errors.New("File exceeds the preview size limit.")
+		return chatFileTooLargeError(name, 0, limit)
 	case errors.Is(err, bridge.ErrFilePermission):
 		return errors.New("Permission denied reading this file on the remote host.")
 	case errors.Is(err, bridge.ErrFileInvalidCwd):

@@ -16,7 +16,7 @@ import {
  type Attachment, apiCode, type BatchRoute, Composer, displaySize, ERR_SENDING, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
 } from "./gramCompose";
 import { sleep } from "../webguest/abort";
-import { BLOB_SAVE_MAX_BYTES, type FileChunk, FileTooLarge, imageMime, openPlan, PREVIEW_MAX_BYTES, readChunks, savePlan, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
+import { BLOB_SAVE_MAX_BYTES, type FileChunk, FileTooLarge, IMAGE_PREVIEW_MAX_BYTES, imageMime, MEDIA_PREVIEW_MAX_BYTES, openPlan, PREVIEW_MAX_BYTES, readChunks, savePlan, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
 import { acceptAnswer, AGENT_TO_OWNER, badgeCount, type GramInfo, GRAM_MAX_REFRESH_LIMIT, GRAM_PAGE_SIZE, guestGramPage, type GuestGramPage, Inbox, isUnread, owe, ownerAnswer, ownerInfo, type OwnerGramList, type OwnerGramMessage, projectGuestPage, type Recovery, type WireFile, type WriteMark } from "./gramInbox";
 import { agentName } from "../gramText";
 import { expireSaved, ownerAgents, ownerSavedCopies, type OwnerSavedGram, senderMachine, senderName, withSaved } from "./gramOwner";
@@ -1360,16 +1360,24 @@ function fileMeta(key: string, state: State = stateForKey(key)): WireFile {
 /** The whole file in memory, with download events (gramDownload, under the key the page asked
  *  with); a file over maxSize (a preview's cap) stops at the first chunk with FileTooLarge.
  *  `first`: offset 0, already read. */
-async function fetchBlob(link: WebLink, key: string, size: number, signal?: AbortSignal, maxSize?: number, first?: FileChunk, state: State = stateForKey(key)): Promise<Blob> {
+async function fetchBlob(link: WebLink, key: string, size: number, signal?: AbortSignal, maxSize?: number, first?: FileChunk, state: State = stateForKey(key), onProgress?: (done: number, total: number) => void): Promise<Blob> {
  const parts: Uint8Array<ArrayBuffer>[] = [];
- const progress = (done: number, st: string) => emit("gramDownload", { id: shownKey(key, state), done, size, state: st, label: displaySize(Math.min(done, size)) + " of " + displaySize(size) });
+ let total = size;
+ const progress = (done: number, st: string) => {
+  emit("gramDownload", { id: shownKey(key, state), done, size: total, state: st, label: displaySize(Math.min(done, total)) + " of " + displaySize(total) });
+  if (st === "downloading") onProgress?.(done, total);
+ };
  const read = chunkOf(link, own(key), signal);
  progress(0, "downloading");
  try {
-  const { mime } = await readChunks(offset => offset === 0 && first ? Promise.resolve(first) : read(offset), size, p => { parts.push(p); }, done => progress(done, "downloading"), signal, maxSize);
-  progress(size, "done");
+  const { mime } = await readChunks(async offset => {
+   const c = offset === 0 && first ? first : await read(offset);
+   if (total === 0 && c.size > 0) total = c.size;
+   return c;
+  }, size, p => { parts.push(p); }, done => progress(done, "downloading"), signal, maxSize);
+  progress(total, "done");
   return new Blob(parts, { type: mime });
- } catch (error) { progress(size, "failed"); throw error; }
+ } catch (error) { progress(total, "failed"); throw error; }
 }
 
 /** gramFileError. */
@@ -1425,18 +1433,30 @@ async function writeFile(link: WebLink, key: string, f: WireFile, saveMaxBytes =
  } catch (error) { progress(f.size, "failed"); await out.abort().catch(() => undefined); throw error; }
 }
 
-/** An in-page preview: a picture or plain text, never run; Escape or a click closes it. */
-function preview(blob: Blob, kind: "image" | "text", name: string) {
+/** An in-page preview: a picture, plain text, or audio/video, never run; Escape or backdrop click closes it. */
+function preview(blob: Blob, kind: "image" | "text" | "audio" | "video", name: string) {
  const dialog = document.createElement("dialog");
  dialog.setAttribute("aria-label", name);
  dialog.style.cssText = "max-width:90vw;max-height:90vh;padding:var(--space-stack-medium);background:var(--color-surface-raised);color:var(--color-text);border:1px solid var(--color-hairline)";
- const url = kind === "image" ? URL.createObjectURL(blob) : "";
+ const url = kind === "text" ? "" : URL.createObjectURL(blob);
  const done = () => { if (url) URL.revokeObjectURL(url); dialog.remove(); };
  if (kind === "image") {
   const img = document.createElement("img");
   img.alt = name; img.src = url;
   img.style.cssText = "max-width:85vw;max-height:80vh;display:block";
   dialog.append(img);
+ } else if (kind === "audio") {
+  const audio = document.createElement("audio");
+  audio.controls = true; audio.preload = "metadata"; audio.src = url;
+  audio.setAttribute("aria-label", name);
+  audio.style.cssText = "width:min(420px,80vw);display:block";
+  dialog.append(audio);
+ } else if (kind === "video") {
+  const video = document.createElement("video");
+  video.controls = true; video.playsInline = true; video.preload = "metadata"; video.src = url;
+  video.setAttribute("aria-label", name);
+  video.style.cssText = "max-width:85vw;max-height:80vh;display:block";
+  dialog.append(video);
  } else {
   const pre = document.createElement("pre");
   pre.style.cssText = "white-space:pre-wrap;max-height:80vh;overflow:auto;margin:0";
@@ -1444,9 +1464,76 @@ function preview(blob: Blob, kind: "image" | "text", name: string) {
   dialog.append(pre);
  }
  dialog.addEventListener("close", done, { once: true });
- dialog.addEventListener("click", () => dialog.close());
+ dialog.addEventListener("click", event => { if (event.target === dialog || kind === "image") dialog.close(); });
  document.body.append(dialog);
  dialog.showModal();
+}
+
+/** Streams an audio/video file into a Blob with an in-page progress bar and Cancel button,
+ *  then plays it from an object URL (revoked on close). */
+async function previewMediaWithProgress(link: WebLink, key: string, f: WireFile, kind: "audio" | "video", first: FileChunk | undefined, state: State): Promise<void> {
+ const dialog = document.createElement("dialog");
+ dialog.setAttribute("aria-label", f.name);
+ dialog.style.cssText = "max-width:90vw;max-height:90vh;padding:var(--space-stack-medium);background:var(--color-surface-raised);color:var(--color-text);border:1px solid var(--color-hairline)";
+ const wrap = document.createElement("div");
+ wrap.style.cssText = "display:flex;flex-direction:column;gap:var(--space-stack-small);min-width:min(280px,80vw)";
+ const title = document.createElement("strong");
+ title.textContent = `Loading ${f.name}…`;
+ const progress = document.createElement("progress");
+ progress.max = f.size > 0 ? f.size : 1;
+ progress.value = 0;
+ progress.style.cssText = "width:100%";
+ const label = document.createElement("span");
+ label.style.cssText = "color:var(--color-text-dim);font:400 12px/1.3 var(--font-machine)";
+ label.textContent = f.size > 0 ? `0 B of ${displaySize(f.size)}` : "Preparing…";
+ const cancelBtn = document.createElement("button");
+ cancelBtn.type = "button";
+ cancelBtn.textContent = "Cancel";
+ const controller = new AbortController();
+ const onParentAbort = () => controller.abort();
+ state.life.signal.addEventListener("abort", onParentAbort, { once: true });
+ let objectUrl = "";
+ const cleanup = () => {
+  state.life.signal.removeEventListener("abort", onParentAbort);
+  controller.abort();
+  if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ""; }
+  dialog.remove();
+ };
+ cancelBtn.onclick = () => dialog.close();
+ dialog.addEventListener("close", cleanup, { once: true });
+ wrap.append(title, progress, label, cancelBtn);
+ dialog.append(wrap);
+ document.body.append(dialog);
+ dialog.showModal();
+ try {
+  const blob = await fetchBlob(link, key, f.size, controller.signal, MEDIA_PREVIEW_MAX_BYTES, first, state, (done, total) => {
+   if (total > 0) {
+    progress.max = total;
+    progress.value = Math.min(done, total);
+    label.textContent = `${displaySize(Math.min(done, total))} of ${displaySize(total)}`;
+   }
+  });
+  if (controller.signal.aborted) return;
+  objectUrl = URL.createObjectURL(blob);
+  if (kind === "audio") {
+   const audio = document.createElement("audio");
+   audio.controls = true; audio.preload = "metadata"; audio.src = objectUrl;
+   audio.setAttribute("aria-label", f.name);
+   audio.style.cssText = "width:min(420px,80vw);display:block";
+   dialog.replaceChildren(audio);
+  } else {
+   const video = document.createElement("video");
+   video.controls = true; video.playsInline = true; video.preload = "metadata"; video.src = objectUrl;
+   video.setAttribute("aria-label", f.name);
+   video.style.cssText = "max-width:85vw;max-height:80vh;display:block";
+   dialog.replaceChildren(video);
+  }
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+ } catch (error) {
+  dialog.close();
+  if (controller.signal.aborted && !state.life.signal.aborted) return;
+  throw error;
+ }
 }
 
 // ---- Saved Grams (per guest, in this browser; the owner's one list, as the desktop's
@@ -1869,7 +1956,7 @@ export const gramDesk: Partial<DeskFns> = {
 
  async gramSaveFile(key: string) { await saveFile(key); },
 
- /** GramOpenFile: a picture or plain text previews in the page; anything else is saved. */
+ /** GramOpenFile: a picture, plain text, or audio/video previews in the page; anything else is saved. */
  async gramOpenFile(key: string) {
   const state = stateForKey(key);
   const link = gramLinkFor(state);
@@ -1877,9 +1964,15 @@ export const gramDesk: Partial<DeskFns> = {
   try { f = fileMeta(key, state); } catch (error) { note(fileError("open", error), state); throw error; }
   const kind = openPlan(f.name, f.mime, f.size);
   if (kind === "save") { await saveFile(key); return; }
-  try { preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, undefined, state), kind, f.name); }
+  try {
+   if (kind === "audio" || kind === "video") {
+    await previewMediaWithProgress(link, key, f, kind, undefined, state);
+    return;
+   }
+   preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? IMAGE_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, undefined, state), kind, f.name);
+  }
   catch (error) {
-   note(error instanceof FileTooLarge ? "Couldn't open the file: it is too large to preview here. Save it instead." : fileError("open", error), state);
+   note(error instanceof FileTooLarge ? `Couldn't open ${f.name} (${displaySize(error.size)}): it is too large to preview here. Save it instead.` : fileError("open", error), state);
    throw error;
   }
  },
@@ -1904,8 +1997,14 @@ export const gramDesk: Partial<DeskFns> = {
    downloadBlob(await fetchBlob(link, key, f.size, state.life.signal, undefined, first, state), f.name);
    return;
   }
-  try { preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, first, state), kind, f.name); }
-  catch (error) { throw error instanceof FileTooLarge ? new Error("it is too large to preview here") : error; }
+  try {
+   if (kind === "audio" || kind === "video") {
+    await previewMediaWithProgress(link, key, f, kind, first, state);
+    return;
+   }
+   preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? IMAGE_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, first, state), kind, f.name);
+  }
+  catch (error) { throw error instanceof FileTooLarge ? new Error(`${f.name} (${displaySize(error.size)}) is too large to preview here`) : error; }
  },
 
  async gramCopyText(text: string) { await navigator.clipboard.writeText(text); },

@@ -183,6 +183,7 @@ export class ChatFilePreview {
   this.element.replaceChildren();
  }
  private mediaSrc(file: PreviewFile): string {
+  if (file.mediaUrl) return file.mediaUrl;
   if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
    const blob = new Blob([decodeBase64Bytes(file.dataBase64)], { type: file.mime });
    this.mediaUrl = URL.createObjectURL(blob);
@@ -204,7 +205,7 @@ export class ChatFilePreview {
   if (kind === "image") {
    const stage = document.createElement("div"); stage.className = "cfp-image-stage";
    const image = document.createElement("img"); image.className = "cfp-image"; image.alt = file.name;
-   image.src = `data:${file.mime};base64,${file.dataBase64}`;
+   image.src = file.mediaUrl || `data:${file.mime};base64,${file.dataBase64}`;
    const sizeStr = formatBytes(file.size);
    image.onload = () => {
     if (image.naturalWidth > 0 && image.naturalHeight > 0) {

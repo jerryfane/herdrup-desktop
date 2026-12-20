@@ -558,12 +558,27 @@ export interface ChatDismissReply {
 /**
  * ChatFile is a bounded regular file read from the active agent's SSH host for
  * explicit owner-initiated preview in the native desktop ChatView sidebar.
+ * Audio/video files stream to a disk cache and populate MediaURL instead of DataBase64.
  */
 export interface ChatFile {
   name: string;
   mime: string;
   size: number;
   dataBase64: string;
+  mediaUrl?: string;
+}
+
+/**
+ * ChatFileProgress carries chunked download progress for a ChatTools file or
+ * Gram attachment preview.
+ */
+export interface ChatFileProgress {
+  token: string;
+  key: string;
+  done: number;
+  total: number;
+  state: string;
+  label: string;
 }
 
 /** ChatMenuChoice identifies a snapshot of a message, not a mutable transcript row. */
@@ -748,7 +763,7 @@ export interface GramAgentFile {
   createdUnixMs: number;
   fromAgent: boolean;
   expired?: boolean;
-  /** PreviewKind is "image", "text" or "none": what a card sample and in-pane preview can draw. */
+  /** PreviewKind is "image", "text", "media" or "none": what a card sample and in-pane preview can draw. */
   previewKind: string;
   previewable: boolean;
   /** Openable reports whether the file may be handed to the system opener (false for programs/scripts). */
@@ -2451,6 +2466,13 @@ export const Desk = {
   board(): Promise<BoardUpdate | null> {
     return call("Desk.Board");
   },
+  /**
+   * CancelChatFilePreview cancels an in-flight chat file or Gram attachment preview
+   * download for the given agent view token and file key, deleting any partial file.
+   */
+  cancelChatFilePreview(token: string, key: string): Promise<void> {
+    return call("Desk.CancelChatFilePreview", token, key);
+  },
   chatAnswer(token: string, askID: string, option: string): Promise<ChatAnswerReply> {
     return call("Desk.ChatAnswer", token, askID, option);
   },
@@ -2682,6 +2704,7 @@ export const Desk = {
   /**
    * GramAgentFilePreview loads a bounded previewable Gram attachment for ChatFilePreview
    * through herdr's gram.get_file_chunk API (never raw remote file paths).
+   * Audio/video files stream into the disk download cache and return a range-capable MediaURL.
    */
   gramAgentFilePreview(token: string, messageID: string): Promise<ChatFile> {
     return call("Desk.GramAgentFilePreview", token, messageID);
@@ -3959,6 +3982,8 @@ export const events = {
   agentActionRequested: event<AgentAction>("agentActionRequested"),
   /** PaneActionChosen is a ••• item the page carries out. */
   paneActionChosen: event<PaneAction>("paneActionChosen"),
+  /** ChatFileProgressChanged broadcasts progress while a large preview streams to disk. */
+  chatFileProgress: event<ChatFileProgress>("chat-file:progress"),
   /** GramChanged is sent with the snapshot whenever Gram changes. */
   gramChanged: event<GramSnapshot>("gram:changed"),
   /**

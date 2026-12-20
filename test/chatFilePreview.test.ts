@@ -64,3 +64,10 @@ test("PreviewHistory.openDocuments returns latest snapshot per unique path in re
  expect(docs.map(d => d.path)).toEqual(["/work/notes.md", "/work/app.html"]);
  expect(docs[0]?.file.dataBase64).toBe(btoa("v2"));
 });
+
+test("PreviewHistory does not evict open tabs for large streamed mediaUrl entries", () => {
+ const h = new PreviewHistory();
+ h.record("/work/notes.md", { name: "notes.md", mime: "text/markdown", dataBase64: btoa("keep"), size: 4 });
+ h.record("/work/demo.mp4", { name: "demo.mp4", mime: "video/mp4", dataBase64: "", mediaUrl: "herdrup-media://localhost/abc", size: 90 * 1024 * 1024 });
+ expect(h.openDocuments().map(d => d.path)).toEqual(["/work/demo.mp4", "/work/notes.md"]);
+});

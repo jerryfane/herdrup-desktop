@@ -23,8 +23,14 @@ export function toolPrompts(entries: readonly Entry[]): ToolPrompt[] {
  return prompts.reverse();
 }
 
-export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string }
-export interface AttachmentSource { key: string; name: string; load(): Promise<PreviewFile> }
+export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string; mediaUrl?: string }
+export interface AttachmentSource {
+ key: string;
+ name: string;
+ load(): Promise<PreviewFile>;
+ open?(): Promise<void>;
+ save?(): Promise<void>;
+}
 export interface Snapshot { path: string; file: PreviewFile; opened: number; attachment?: AttachmentSource }
 export type PreviewContentKind = "html" | "markdown" | "image" | "audio" | "video" | "code";
 
@@ -185,13 +191,14 @@ export class PreviewHistory {
  }
  record(path: string, file: PreviewFile, attachment?: AttachmentSource) {
   const latest = this.latest(path);
-  if (latest && latest.file.dataBase64 === file.dataBase64) return this.visit(latest);
+  if (latest && latest.file.dataBase64 === file.dataBase64 && latest.file.mediaUrl === file.mediaUrl) return this.visit(latest);
   const snapshot = { path, file, opened: Date.now(), attachment };
   this.versions.unshift(snapshot);
   this.visit(snapshot);
   let bytes = 0;
   for (const [i, version] of this.versions.entries()) {
-   bytes += version.file.size;
+   // Streamed media URLs live in the disk cache rather than JS heap memory.
+   bytes += version.file.mediaUrl && !version.file.dataBase64 ? 0 : version.file.size;
    if (i > 0 && (bytes > 32 * 1024 * 1024 || i >= 16)) {
     const expired = new Set(this.versions.splice(i));
     this.trail = this.trail.filter(s => !expired.has(s));

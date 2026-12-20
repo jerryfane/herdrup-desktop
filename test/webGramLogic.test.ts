@@ -78,6 +78,11 @@ test("a save streams where it can, else is held in memory only up to the cap, de
  expect(savePlan(BLOB_SAVE_MAX_BYTES + 1, false).kind).toBe("too-large");
  expect(savePlan(11, false, 10).kind).toBe("too-large");
  expect(openPlan("a.png", "image/png", 100)).toBe("image");
+ expect(openPlan("a.png", "image/png", 10 << 20)).toBe("image");
+ expect(openPlan("a.png", "image/png", (10 << 20) + 1)).toBe("save");
+ expect(openPlan("clip.mp4", "video/mp4", 90 << 20)).toBe("video");
+ expect(openPlan("clip.mp4", "video/mp4", (100 << 20) + 1)).toBe("save");
+ expect(openPlan("voice.mp3", "audio/mpeg", 50 << 20)).toBe("audio");
  expect(openPlan("a.svg", "image/svg+xml", 100)).toBe("save");
  expect(openPlan("run.sh", "text/x-sh", 100)).toBe("save");
  expect(openPlan("notes.txt", "text/plain", 100)).toBe("text");

@@ -40,7 +40,7 @@ type GramAgentFile struct {
 	CreatedUnixMs uint64 `json:"createdUnixMs"`
 	FromAgent     bool   `json:"fromAgent"`
 	Expired       bool   `json:"expired,omitempty"`
-	// PreviewKind is "image", "text" or "none": what a card sample and in-pane preview can draw.
+	// PreviewKind is "image", "text", "media" or "none": what a card sample and in-pane preview can draw.
 	PreviewKind string `json:"previewKind"`
 	Previewable bool   `json:"previewable"`
 	// Openable reports whether the file may be handed to the system opener (false for programs/scripts).
@@ -126,27 +126,41 @@ func normalizeGramMime(mime string) string {
 }
 
 // classifyGramAttachment returns the normalized MIME for ChatFilePreview,
-// max preview size in bytes, preview kind ("image" | "text" | "none"), and
+// max preview size in bytes, preview kind ("image" | "text" | "media" | "none"), and
 // whether the file is supported for in-pane preview at all.
 func classifyGramAttachment(name, rawMime string) (normMime string, maxBytes uint64, kind string, supported bool) {
 	mime := normalizeGramMime(rawMime)
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		return mime, gramPreviewMaxBytes, "image", true
+		return mime, maxChatImageFileBytes, "image", true
 	case "image/jpg":
-		return "image/jpeg", gramPreviewMaxBytes, "image", true
+		return "image/jpeg", maxChatImageFileBytes, "image", true
+	case "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "audio/aac", "audio/flac", "audio/webm":
+		return mime, maxChatMediaFileBytes, "media", true
+	case "audio/mp3":
+		return "audio/mpeg", maxChatMediaFileBytes, "media", true
+	case "audio/x-wav":
+		return "audio/wav", maxChatMediaFileBytes, "media", true
+	case "audio/x-m4a":
+		return "audio/mp4", maxChatMediaFileBytes, "media", true
+	case "video/mp4", "video/webm", "video/ogg", "video/quicktime":
+		return mime, maxChatMediaFileBytes, "media", true
+	case "video/x-m4v":
+		return "video/mp4", maxChatMediaFileBytes, "media", true
 	}
 	if classifiedMime, limit, fileKind, ok := classifyChatFileType(name); ok {
 		switch fileKind {
 		case chatFileKindImage:
 			// Only treat as image if MIME is not contradicting (e.g. allow empty/generic/image/*).
 			if mime == "" || mime == "application/octet-stream" || strings.HasPrefix(mime, "image/") {
-				return classifiedMime, gramPreviewMaxBytes, "image", true
+				return classifiedMime, maxChatImageFileBytes, "image", true
 			}
 		case chatFileKindText:
 			return classifiedMime, uint64(limit), "text", true
 		case chatFileKindMedia:
-			// Gram attachment cards only preview images and text; never classify media as an <img>.
+			if mime == "" || mime == "application/octet-stream" || strings.HasPrefix(mime, "audio/") || strings.HasPrefix(mime, "video/") {
+				return classifiedMime, maxChatMediaFileBytes, "media", true
+			}
 		}
 	}
 	switch {
@@ -464,7 +478,7 @@ func (d *Desk) GramAgentFileSample(ctx context.Context, token, messageID string)
 		return GramAgentFileSample{}, err
 	}
 	normMime, maxBytes, kind, supported := classifyGramAttachment(chunk.Name, chunk.Mime)
-	if !supported || chunk.Size > maxBytes {
+	if !supported || kind == "media" || chunk.Size > maxBytes || (kind == "image" && chunk.Size > gramPreviewMaxBytes) {
 		return GramAgentFileSample{Kind: "none"}, nil
 	}
 
@@ -519,7 +533,7 @@ func gramSampleFromFile(filePath, name, mime string) (GramAgentFileSample, error
 		return GramAgentFileSample{Kind: "none"}, err
 	}
 	normMime, maxBytes, kind, supported := classifyGramAttachment(name, mime)
-	if !supported || info.Size() < 0 || uint64(info.Size()) > maxBytes {
+	if !supported || kind == "media" || info.Size() < 0 || uint64(info.Size()) > maxBytes || (kind == "image" && uint64(info.Size()) > gramPreviewMaxBytes) {
 		return GramAgentFileSample{Kind: "none"}, nil
 	}
 	switch kind {
@@ -557,6 +571,7 @@ func gramSampleFromFile(filePath, name, mime string) (GramAgentFileSample, error
 
 // GramAgentFilePreview loads a bounded previewable Gram attachment for ChatFilePreview
 // through herdr's gram.get_file_chunk API (never raw remote file paths).
+// Audio/video files stream into the disk download cache and return a range-capable MediaURL.
 func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string) (ChatFile, error) {
 	if strings.TrimSpace(messageID) == "" {
 		return ChatFile{}, errors.New("Invalid attachment id.")
@@ -572,14 +587,15 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 
 	reqCtx, cancelView := viewRequest(ctx, v.ctx)
 	defer cancelView()
-	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
-	defer cancelTimeout()
+	reqCtx, cancelReq := context.WithCancel(reqCtx)
+	defer cancelReq()
+	defer d.trackPreviewCancel(token, messageID, cancelReq)()
 
 	g := d.gramFor(l)
 	key := g.prefix + messageID
 
 	if hit, ok := d.gramCache().Cached(key); ok {
-		cf, err := gramPreviewFromFile(hit.Path, hit.Name, hit.Mime)
+		cf, err := d.gramPreviewFromFile(hit.Path, hit.Name, hit.Mime)
 		if err != nil {
 			return ChatFile{}, err
 		}
@@ -593,8 +609,13 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	if err != nil {
 		return ChatFile{}, err
 	}
-	chunk, err := ec.GramGetFileChunk(reqCtx, herdrapi.GramGetFileChunkParams{ID: messageID, Offset: 0})
+	probeCtx, cancelProbe := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
+	chunk, err := ec.GramGetFileChunk(probeCtx, herdrapi.GramGetFileChunkParams{ID: messageID, Offset: 0})
+	cancelProbe()
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ChatFile{}, errors.New("File preview was cancelled.")
+		}
 		var api *bridge.APIError
 		if errors.As(err, &api) {
 			return ChatFile{}, errors.New(api.Message)
@@ -610,28 +631,118 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 		return ChatFile{}, errors.New("This file type is not supported for preview.")
 	}
 	if chunk.Size > maxBytes {
-		return ChatFile{}, errors.New("File exceeds the preview size limit.")
+		return ChatFile{}, chatFileTooLargeError(chunk.Name, int64(chunk.Size), int64(maxBytes))
 	}
 
-	var data []byte
-	if uint64(len(firstBytes)) >= chunk.Size {
-		data = firstBytes
-	} else {
-		cachedPath, _, _, err := d.gramFetch(reqCtx, l, messageID, chunk.Size)
+	name := strings.TrimSpace(chunk.Name)
+	if name == "" {
+		name = "attachment"
+	}
+
+	emit := func(done, total uint64, state string) {
+		var label string
+		if total > 0 {
+			label = gramstore.DownloadedLabel(done, total)
+		}
+		emitChatFileProgress(ChatFileProgress{
+			Token: token,
+			Key:   messageID,
+			Done:  int64(done),
+			Total: int64(total),
+			State: state,
+			Label: label,
+		})
+	}
+
+	if kind == "media" {
+		if chunk.Size == 0 {
+			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+		}
+		dlCtx, cancelDL := context.WithTimeout(reqCtx, chatMediaTimeout)
+		defer cancelDL()
+		emit(0, chunk.Size, "downloading")
+		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
+			emit(done, total, "downloading")
+		})
 		if err != nil {
+			state := "failed"
+			if errors.Is(err, context.Canceled) {
+				state = "cancelled"
+			}
+			emit(0, chunk.Size, state)
+			if errors.Is(err, context.Canceled) {
+				return ChatFile{}, errors.New("File preview was cancelled.")
+			}
 			var api *bridge.APIError
 			if errors.As(err, &api) {
 				return ChatFile{}, errors.New(api.Message)
 			}
 			return ChatFile{}, err
 		}
+		if _, err := d.agentView(token); err != nil {
+			emit(chunk.Size, chunk.Size, "cancelled")
+			return ChatFile{}, err
+		}
+		info, err := os.Stat(cachedPath)
+		if err != nil {
+			emit(chunk.Size, chunk.Size, "failed")
+			return ChatFile{}, err
+		}
+		if info.Size() <= 0 {
+			emit(chunk.Size, chunk.Size, "failed")
+			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+		}
+		if uint64(info.Size()) > maxBytes {
+			emit(chunk.Size, chunk.Size, "failed")
+			return ChatFile{}, chatFileTooLargeError(name, info.Size(), int64(maxBytes))
+		}
+		mediaURL, err := d.registerMediaFile(cachedPath, name, normMime)
+		if err != nil {
+			emit(chunk.Size, chunk.Size, "failed")
+			return ChatFile{}, err
+		}
+		emit(uint64(info.Size()), uint64(info.Size()), "done")
+		return ChatFile{
+			Name:     name,
+			Mime:     normMime,
+			Size:     info.Size(),
+			MediaURL: mediaURL,
+		}, nil
+	}
+
+	var data []byte
+	if uint64(len(firstBytes)) >= chunk.Size {
+		data = firstBytes
+	} else {
+		dlCtx, cancelDL := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
+		defer cancelDL()
+		emit(0, chunk.Size, "downloading")
+		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
+			emit(done, total, "downloading")
+		})
+		if err != nil {
+			state := "failed"
+			if errors.Is(err, context.Canceled) {
+				state = "cancelled"
+			}
+			emit(0, chunk.Size, state)
+			if errors.Is(err, context.Canceled) {
+				return ChatFile{}, errors.New("File preview was cancelled.")
+			}
+			var api *bridge.APIError
+			if errors.As(err, &api) {
+				return ChatFile{}, errors.New(api.Message)
+			}
+			return ChatFile{}, err
+		}
+		emit(chunk.Size, chunk.Size, "done")
 		data, err = os.ReadFile(cachedPath)
 		if err != nil {
 			return ChatFile{}, err
 		}
 	}
 	if uint64(len(data)) > maxBytes {
-		return ChatFile{}, errors.New("File exceeds the preview size limit.")
+		return ChatFile{}, chatFileTooLargeError(name, int64(len(data)), int64(maxBytes))
 	}
 	fileKind := chatFileKindText
 	if kind == "image" {
@@ -643,19 +754,15 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	if _, err := d.agentView(token); err != nil {
 		return ChatFile{}, err
 	}
-	name := strings.TrimSpace(chunk.Name)
-	if name == "" {
-		name = "attachment"
-	}
 	return ChatFile{
 		Name:       name,
 		Mime:       normMime,
-		Size:       len(data),
+		Size:       int64(len(data)),
 		DataBase64: base64.StdEncoding.EncodeToString(data),
 	}, nil
 }
 
-func gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
+func (d *Desk) gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return ChatFile{}, err
@@ -664,8 +771,27 @@ func gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
 	if !supported {
 		return ChatFile{}, errors.New("This file type is not supported for preview.")
 	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "attachment"
+	}
 	if info.Size() < 0 || uint64(info.Size()) > maxBytes {
-		return ChatFile{}, errors.New("File exceeds the preview size limit.")
+		return ChatFile{}, chatFileTooLargeError(cleanName, info.Size(), int64(maxBytes))
+	}
+	if kind == "media" {
+		if info.Size() == 0 {
+			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+		}
+		mediaURL, err := d.registerMediaFile(filePath, cleanName, normMime)
+		if err != nil {
+			return ChatFile{}, err
+		}
+		return ChatFile{
+			Name:     cleanName,
+			Mime:     normMime,
+			Size:     info.Size(),
+			MediaURL: mediaURL,
+		}, nil
 	}
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -678,14 +804,10 @@ func gramPreviewFromFile(filePath, name, mime string) (ChatFile, error) {
 	if err := validateChatFileContent(data, normMime, fileKind); err != nil {
 		return ChatFile{}, err
 	}
-	cleanName := strings.TrimSpace(name)
-	if cleanName == "" {
-		cleanName = "attachment"
-	}
 	return ChatFile{
 		Name:       cleanName,
 		Mime:       normMime,
-		Size:       len(data),
+		Size:       int64(len(data)),
 		DataBase64: base64.StdEncoding.EncodeToString(data),
 	}, nil
 }

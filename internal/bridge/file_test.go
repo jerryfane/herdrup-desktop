@@ -302,3 +302,43 @@ func TestReadFileCancellationAndTimeout(t *testing.T) {
 		t.Fatalf("timeout err = %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestReadFileToStreamsProgressAndReportsSizeOnTooLarge(t *testing.T) {
+	srv := startExecSSHServer(t, nil, 0)
+	c := srv.dial(t)
+
+	root := t.TempDir()
+	// 200 KiB payload (> 3 chunks of 64 KiB) to verify multi-chunk streaming and progress.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 12800)
+	if err := os.WriteFile(filepath.Join(root, "clip.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	var progressCalls int
+	var lastDone, lastTotal int64
+	meta, err := c.ReadFileTo(context.Background(), root, "clip.mp4", 100<<20, &out, func(done, total int64) {
+		progressCalls++
+		lastDone, lastTotal = done, total
+	})
+	if err != nil {
+		t.Fatalf("ReadFileTo error: %v", err)
+	}
+	if meta.Size != int64(len(payload)) || !bytes.Equal(out.Bytes(), payload) {
+		t.Fatalf("streamed bytes mismatch: meta=%+v got=%d want=%d", meta, out.Len(), len(payload))
+	}
+	if progressCalls < 2 || lastDone != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("unexpected progress: calls=%d last=(%d/%d)", progressCalls, lastDone, lastTotal)
+	}
+
+	// Over limit returns FileTooLargeError carrying the exact file size.
+	var empty bytes.Buffer
+	_, err = c.ReadFileTo(context.Background(), root, "clip.mp4", 1024, &empty, nil)
+	var tooLarge *bridge.FileTooLargeError
+	if !errors.As(err, &tooLarge) || !errors.Is(err, bridge.ErrFileTooLarge) {
+		t.Fatalf("expected FileTooLargeError, got %v", err)
+	}
+	if tooLarge.Size != int64(len(payload)) || tooLarge.Limit != 1024 {
+		t.Fatalf("tooLarge = %+v, want Size=%d Limit=1024", tooLarge, len(payload))
+	}
+}

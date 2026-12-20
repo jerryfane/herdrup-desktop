@@ -1,5 +1,5 @@
 import { Desk, type AgentView, type GramAgentFile, type GramAgentFileSample } from "./mygo";
-import type { PreviewFile } from "./chatToolsModel";
+import type { AttachmentSource } from "./chatToolsModel";
 import { errorText } from "./errors";
 import "./chatToolFiles.css";
 
@@ -57,7 +57,7 @@ function directionLabel(item: GramAgentFile): string {
 }
 
 function sampleFallbackIcon(item: GramAgentFile): string {
- if (item.previewKind === "image") return "preview";
+ if (item.previewKind === "image" || item.previewKind === "media") return "preview";
  if (item.previewKind === "text") return "document";
  return "attachment";
 }
@@ -115,7 +115,7 @@ export class ChatToolFiles {
 
  constructor(
   private readonly view: AgentView,
-  private readonly preview: (key: string, name: string, load: () => Promise<PreviewFile>) => void,
+  private readonly preview: (source: AttachmentSource) => void,
  ) {
   const toolbar = part("div", "tool-search-row ctf-toolbar");
   this.searchInput.type = "search";
@@ -395,7 +395,7 @@ export class ChatToolFiles {
    main.setAttribute("aria-label", `Preview ${item.name}`);
    main.onclick = () => {
     this.clearBanner();
-    this.preview(item.id, item.name, () => Desk.gramAgentFilePreview(this.view.token, item.id));
+    this.preview(this.attachmentSource(item));
    };
    main.append(prevBox, meta);
    tile.append(main);
@@ -450,7 +450,7 @@ export class ChatToolFiles {
    main.setAttribute("aria-label", `Preview ${item.name}`);
    main.onclick = () => {
     this.clearBanner();
-    this.preview(item.id, item.name, () => Desk.gramAgentFilePreview(this.view.token, item.id));
+    this.preview(this.attachmentSource(item));
    };
    main.append(badge, info);
    row.append(main);
@@ -474,6 +474,16 @@ export class ChatToolFiles {
   }
 
   return row;
+ }
+
+ private attachmentSource(item: GramAgentFile): AttachmentSource {
+  return {
+   key: item.id,
+   name: item.name,
+   load: () => Desk.gramAgentFilePreview(this.view.token, item.id),
+   open: item.openable ? () => Desk.gramAgentFileOpen(this.view.token, item.id) : undefined,
+   save: () => Desk.gramAgentFileSave(this.view.token, item.id, item.name),
+  };
  }
 
  private makeActionButton(label: string, icon: string, run: () => Promise<void>, busyLabel: string, compact = false): HTMLButtonElement {

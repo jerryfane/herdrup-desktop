@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -76,6 +77,7 @@ func (d *Desk) gramClaimCache(owner string) gramDiscard {
 func (d *Desk) gramDetachCache() gramDiscard {
 	base := d.gramCacheBase()
 	d.gramDisown()
+	d.clearMediaRegistry()
 	// An earlier run's, left by a crash between the move and the delete.
 	c := gramDiscard{d: d, moved: entriesNamed(base, "gram-discarded-", ""), gen: d.gramCacheGen.Add(1)}
 	rename := d.gramRename
@@ -83,7 +85,7 @@ func (d *Desk) gramDetachCache() gramDiscard {
 		rename = os.Rename
 	}
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatUint(gramDetaches.Add(1), 36)
-	for _, p := range []string{d.gramCache().Root, d.gramPartialDir()} {
+	for _, p := range []string{d.gramCache().Root, d.gramPartialDir(), d.chatMediaCache().Root, d.chatMediaPartialDir()} {
 		to := filepath.Join(base, "gram-discarded-"+stamp+"-"+filepath.Base(p))
 		switch err := rename(p, to); {
 		case err == nil:
@@ -165,11 +167,14 @@ func (d *Desk) gramFileMeta(l *link, id, key string) (name, mime string, size ui
 }
 
 type gramFlight struct {
-	done chan struct{}
-	path string
-	name string
-	mime string
-	err  error
+	done      chan struct{}
+	cancel    context.CancelFunc
+	waiters   int
+	listeners []func(done, total uint64)
+	path      string
+	name      string
+	mime      string
+	err       error
 }
 
 // gramFetch returns a local path holding the file of l's message id, and the
@@ -178,6 +183,10 @@ type gramFlight struct {
 // tells it. The cache, the flight and the progress events use the id the
 // page knows (a shared agent's "<grant>\x1f<id>").
 func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (path, name, mime string, err error) {
+	return d.gramFetchWithProgress(ctx, l, id, size, nil)
+}
+
+func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, size uint64, onProgress func(done, total uint64)) (path, name, mime string, err error) {
 	g := d.gramFor(l)
 	key := g.prefix + id
 	if hit, ok := d.gramCache().Cached(key); ok {
@@ -190,19 +199,33 @@ func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (
 	}
 	f := g.flights[key]
 	if f == nil {
-		f = &gramFlight{done: make(chan struct{})}
-		dctx, epoch := g.ctx, g.epoch
+		dctx, cancel := context.WithCancel(g.ctx)
+		f = &gramFlight{done: make(chan struct{}), cancel: cancel}
+		epoch := g.epoch
 		if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, f) }) {
+			cancel()
 			g.mu.Unlock()
 			return "", "", "", errNotConnected
 		}
 		g.flights[key] = f
+	}
+	f.waiters++
+	if onProgress != nil {
+		f.listeners = append(f.listeners, onProgress)
 	}
 	g.mu.Unlock()
 	select {
 	case <-f.done:
 		return f.path, f.name, f.mime, f.err
 	case <-ctx.Done():
+		g.mu.Lock()
+		f.waiters--
+		shouldCancel := f.waiters <= 0 && g.flights[key] == f
+		cancel := f.cancel
+		g.mu.Unlock()
+		if shouldCancel && cancel != nil {
+			cancel()
+		}
 		return "", "", "", ctx.Err()
 	}
 }
@@ -210,11 +233,27 @@ func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (
 var errGramFileData = errors.New("the server returned file data that could not be decoded")
 
 func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key string, size uint64, f *gramFlight) {
-	progress := func(done uint64, state string) {
-		GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: size, State: state,
-			Label: gramstore.DownloadedLabel(done, size)})
+	total := size
+	progress := func(done, tot uint64, state string) {
+		if tot > 0 {
+			total = tot
+		}
+		GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
+			Label: gramstore.DownloadedLabel(done, total)})
+		if state == "downloading" {
+			g := d.gramFor(l)
+			g.mu.Lock()
+			listeners := slices.Clone(f.listeners)
+			g.mu.Unlock()
+			for _, fn := range listeners {
+				fn(done, total)
+			}
+		}
 	}
 	finish := func() {
+		if f.cancel != nil {
+			f.cancel()
+		}
 		g := d.gramFor(l)
 		g.mu.Lock()
 		if g.flights[key] == f {
@@ -226,7 +265,7 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		if f.err != nil {
 			state = "failed"
 		}
-		progress(size, state)
+		progress(total, total, state)
 	}
 	defer finish()
 	if size > gramstore.MaxFileBytes {
@@ -254,10 +293,10 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 			os.Remove(tmp.Name())
 		}
 	}()
-	progress(0, "downloading")
+	progress(0, total, "downloading")
 	name, mime, err := gramReadChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
 		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: id, Offset: off})
-	}, size, tmp, func(done uint64) { progress(done, "downloading") })
+	}, size, tmp, func(done, tot uint64) { progress(done, tot, "downloading") })
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -296,7 +335,7 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 // piece (the first piece's when none is listed), exact offsets, at most
 // 512 KiB a piece and never past the size.
 func gramReadChunks(ctx context.Context, chunk func(off uint64) (herdrapi.ResponseResultGramFileChunk, error),
-	expected uint64, w io.Writer, progress func(done uint64)) (name, mime string, err error) {
+	expected uint64, w io.Writer, progress func(done, total uint64)) (name, mime string, err error) {
 	if expected > gramstore.MaxFileBytes {
 		return "", "", errGramFileData
 	}
@@ -326,7 +365,7 @@ func gramReadChunks(ctx context.Context, chunk func(off uint64) (herdrapi.Respon
 			return "", "", err
 		}
 		done += uint64(len(b))
-		progress(done)
+		progress(done, size)
 		if done == size {
 			return c.Name, c.Mime, nil
 		}

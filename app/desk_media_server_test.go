@@ -1,0 +1,199 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
+)
+
+func TestChatFileStreamsMediaServesRangesAndInvalidatesOnDetach(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 0)
+
+	cwd := t.TempDir()
+	// 180 KiB payload (> 2 stream chunks of 64 KiB).
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 11520)
+	if err := os.WriteFile(filepath.Join(cwd, "demo.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+
+	var mu sync.Mutex
+	var events []ChatFileProgress
+	origEmit := emitChatFileProgress
+	emitChatFileProgress = func(p ChatFileProgress) {
+		mu.Lock()
+		events = append(events, p)
+		mu.Unlock()
+	}
+	t.Cleanup(func() { emitChatFileProgress = origEmit })
+
+	got, err := d.ChatFile(context.Background(), token, "demo.mp4")
+	if err != nil {
+		t.Fatalf("ChatFile(demo.mp4): %v", err)
+	}
+	if got.Name != "demo.mp4" || got.Mime != "video/mp4" || got.Size != int64(len(payload)) {
+		t.Fatalf("unexpected ChatFile meta: %+v", got)
+	}
+	if got.DataBase64 != "" {
+		t.Fatalf("expected empty DataBase64 for streamed media, got %d bytes", len(got.DataBase64))
+	}
+	if got.MediaURL == "" {
+		t.Fatal("expected non-empty MediaURL for streamed media")
+	}
+
+	mu.Lock()
+	evCount := len(events)
+	var sawDownloading, sawDone bool
+	for _, ev := range events {
+		if ev.Token == token && ev.Key == "demo.mp4" {
+			if ev.State == "downloading" {
+				sawDownloading = true
+			}
+			if ev.State == "done" && ev.Done == int64(len(payload)) {
+				sawDone = true
+			}
+		}
+	}
+	mu.Unlock()
+	if evCount < 2 || !sawDownloading || !sawDone {
+		t.Fatalf("expected downloading + done progress events, got count=%d downloading=%v done=%v", evCount, sawDownloading, sawDone)
+	}
+
+	// Serve Range request (206 Partial Content) from the local media handler.
+	reqPath := got.MediaURL[strings.LastIndex(got.MediaURL, "/"):]
+	req := httptest.NewRequest(http.MethodGet, reqPath, nil)
+	req.Header.Set("Range", "bytes=16-47")
+	rec := httptest.NewRecorder()
+	d.mediaHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range status = %d, want 206", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("Content-Type = %q, want video/mp4", ct)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), payload[16:48]) {
+		t.Fatalf("range body mismatch: got %q want %q", rec.Body.Bytes(), payload[16:48])
+	}
+
+	// Partial directory must have no leftover temp files.
+	if entries, err := os.ReadDir(d.chatMediaPartialDir()); err == nil && len(entries) != 0 {
+		t.Fatalf("expected empty partial dir after completion, got %d files", len(entries))
+	}
+
+	// Connection change / detach must immediately invalidate the media URL.
+	discard := d.gramDetachCache()
+	discard.drop()
+	rec2 := httptest.NewRecorder()
+	d.mediaHandler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, reqPath, nil))
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after detach, got %d", rec2.Code)
+	}
+}
+
+func TestChatFileCancelDeletesPartialMediaFile(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 300*time.Millisecond)
+
+	cwd := t.TempDir()
+	payload := bytes.Repeat([]byte("a"), 128<<10)
+	if err := os.WriteFile(filepath.Join(cwd, "slow.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.ChatFile(context.Background(), token, "slow.mp4")
+		done <- err
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	d.CancelChatFilePreview(token, "slow.mp4")
+
+	err := <-done
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cancel") {
+		t.Fatalf("expected cancel error, got %v", err)
+	}
+	if entries, err := os.ReadDir(d.chatMediaPartialDir()); err == nil && len(entries) != 0 {
+		t.Fatalf("expected partial media file to be deleted on cancel, found %d entries", len(entries))
+	}
+}
+
+func TestChatFileOversizedErrorNamesSize(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 0)
+	cwd := t.TempDir()
+	over := bytes.Repeat([]byte("x"), maxChatTextFileBytes+2048)
+	if err := os.WriteFile(filepath.Join(cwd, "huge.txt"), over, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+	_, err := d.ChatFile(context.Background(), token, "huge.txt")
+	if err == nil {
+		t.Fatal("expected oversized error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "huge.txt") || !strings.Contains(msg, "2.0 MB") {
+		t.Fatalf("expected error to name file and size, got %q", msg)
+	}
+}
+
+func TestGramAgentFilePreviewStreamsMediaAndServesRange(t *testing.T) {
+	g := fakeherdr.NewGram("store-media")
+	now := uint64(time.Now().UnixMilli())
+	// 600 KiB video (> 1 Gram chunk of 512 KiB).
+	video := bytes.Repeat([]byte("VIDEO-FRAME-DATA"), 38400)
+	g.Add(herdrapi.GramMessageInfo{
+		ID: "f-vid", Direction: herdrapi.GramDirectionAgentToOwner, From: "alpha", CreatedUnixMs: now,
+		File: &herdrapi.GramFileInfo{Name: "capture.mp4", Mime: "video/mp4", Size: uint64(len(video))},
+	}, video)
+
+	d := gramDeskFor(t, g)
+	mountTestAgents(t, d, []herdrapi.AgentInfo{{PaneID: "%1", Name: strPtr("alpha")}})
+	view := openTestAgentView(t, d, "%1", "tok-media")
+	ctx := context.Background()
+
+	page, err := d.GramAgentFiles(ctx, view.Token, "", 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].PreviewKind != "media" || !page.Items[0].Previewable {
+		t.Fatalf("unexpected media item listing: %+v", page.Items)
+	}
+
+	// Sample must never auto-download video.
+	sample, err := d.GramAgentFileSample(ctx, view.Token, "f-vid")
+	if err != nil || sample.Kind != "none" {
+		t.Fatalf("media sample = %+v, err=%v; want none", sample, err)
+	}
+
+	cf, err := d.GramAgentFilePreview(ctx, view.Token, "f-vid")
+	if err != nil {
+		t.Fatalf("GramAgentFilePreview(f-vid): %v", err)
+	}
+	if cf.Name != "capture.mp4" || cf.Mime != "video/mp4" || cf.Size != int64(len(video)) {
+		t.Fatalf("unexpected ChatFile: %+v", cf)
+	}
+	if cf.DataBase64 != "" || cf.MediaURL == "" {
+		t.Fatalf("expected MediaURL without DataBase64, got base64=%d url=%q", len(cf.DataBase64), cf.MediaURL)
+	}
+
+	reqPath := cf.MediaURL[strings.LastIndex(cf.MediaURL, "/"):]
+	req := httptest.NewRequest(http.MethodGet, reqPath, nil)
+	req.Header.Set("Range", "bytes=0-31")
+	rec := httptest.NewRecorder()
+	d.mediaHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent || !bytes.Equal(rec.Body.Bytes(), video[:32]) {
+		t.Fatalf("media range serve failed: code=%d body=%q", rec.Code, rec.Body.Bytes())
+	}
+}

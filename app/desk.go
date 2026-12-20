@@ -370,6 +370,10 @@ type Desk struct {
 	savedOnce sync.Once
 	// cacheDir holds downloaded Gram files; "" is <dir>/cache.
 	cacheDir string
+	// media serves cached audio/video preview files over the herdrup-media:// scheme.
+	media mediaRegistry
+	// previewCancels tracks in-flight preview downloads so the UI can cancel them.
+	previewCancels previewCancelRegistry
 	// The system's file dialogs, opener and clipboard (mygo), replaced in
 	// tests.
 	openDialog     func(ctx context.Context) ([]string, error)

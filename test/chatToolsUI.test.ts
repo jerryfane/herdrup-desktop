@@ -146,3 +146,52 @@ test("ChatToolFiles defaults to Grid view and toggles cleanly to List view", asy
 
  files.dispose();
 });
+
+test("ChatTools plays streamed mediaUrl directly and offers open/save on oversized attachment error", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const tools = new ChatTools({
+  changed() {},
+  read: async () => ({
+   name: "clip.mp4",
+   mime: "video/mp4",
+   size: 64 * 1024 * 1024,
+   dataBase64: "",
+   mediaUrl: "herdrup-media://localhost/deadbeef",
+  }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ await tools.read("/work/clip.mp4");
+ const previewPane = findAll(tools.element, "section[aria-label=\"Preview\"]")[0]!;
+ const video = findAll(previewPane, "video")[0] as unknown as { src?: string } | undefined;
+ expect(video?.src).toBe("herdrup-media://localhost/deadbeef");
+
+ let opened = false;
+ let saved = false;
+ await tools.read("huge.mp4", {
+  key: "g-99",
+  name: "huge.mp4",
+  load: async () => { throw new Error("huge.mp4 (120.0 MB) exceeds the 100.0 MB preview limit."); },
+  open: async () => { opened = true; },
+  save: async () => { saved = true; },
+ });
+ const btns = findAll(previewPane, "button");
+ const openBtn = btns.find(b => b.querySelector(".tool-label")?.textContent === "Open with system viewer");
+ const saveBtn = btns.find(b => b.querySelector(".tool-label")?.textContent === "Save");
+ expect(openBtn).toBeDefined();
+ expect(saveBtn).toBeDefined();
+ openBtn?.click();
+ saveBtn?.click();
+ expect(opened).toBe(true);
+ expect(saved).toBe(true);
+
+ tools.dispose();
+});

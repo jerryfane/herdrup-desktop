@@ -4,8 +4,12 @@
 
 import { MAX_FILE_BYTES, fromBase64 } from "./gramCompose";
 
-/** gramPreviewMaxBytes and gramChunkBytes (desk_gram_files.go:30-33). */
+/** gramPreviewMaxBytes (auto-fetched thumbnails) and gramChunkBytes (desk_gram_files.go:30-33). */
 export const PREVIEW_MAX_BYTES = 8 << 20;
+/** Explicit image preview cap (matches desktop maxChatImageFileBytes; un-downsampled decode limit). */
+export const IMAGE_PREVIEW_MAX_BYTES = 10 << 20;
+/** Explicit audio/video preview cap in the browser (matches Gram's 100 MiB limit). */
+export const MEDIA_PREVIEW_MAX_BYTES = MAX_FILE_BYTES;
 export const DOWNLOAD_CHUNK_BYTES = 512 << 10;
 /** The largest file saved without the File System Access API: the browser holds the whole file in
  *  memory first. Asked before the download starts. */
@@ -59,11 +63,16 @@ export function savePlan(size: number, canStream: boolean, cap = BLOB_SAVE_MAX_B
  return { kind: "blob" };
 }
 
+const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac|flac)$/i;
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
+
 /** What open does in the browser: a preview in the page, else a save. */
-export function openPlan(name: string, mime: string, size: number): "image" | "text" | "save" {
- const m = mime.toLowerCase();
+export function openPlan(name: string, mime: string, size: number): "image" | "text" | "audio" | "video" | "save" {
+ const m = (mime.split(";")[0] ?? "").trim().toLowerCase();
  // SVG can carry script; it is saved, never drawn from a blob: in the page.
- if (m.startsWith("image/") && !m.includes("svg") && size <= PREVIEW_MAX_BYTES) return "image";
+ if (m.startsWith("image/") && !m.includes("svg") && size <= IMAGE_PREVIEW_MAX_BYTES) return "image";
+ if ((m.startsWith("audio/") || ((m === "" || m === "application/octet-stream") && AUDIO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "audio";
+ if ((m.startsWith("video/") || ((m === "" || m === "application/octet-stream") && VIDEO_EXT_RE.test(name))) && size <= MEDIA_PREVIEW_MAX_BYTES) return "video";
  if ((m.startsWith("text/plain") || /\.(txt|log|md|csv|json)$/i.test(name)) && size <= TEXT_PREVIEW_MAX_BYTES) return "text";
  return "save";
 }

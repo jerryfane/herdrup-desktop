@@ -275,7 +275,7 @@ func TestGramAgentFileSamplePreviewOpenAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cf.Name != "shot.png" || cf.Mime != "image/png" || cf.Size != len(png) {
+	if cf.Name != "shot.png" || cf.Mime != "image/png" || cf.Size != int64(len(png)) {
 		t.Fatalf("unexpected ChatFile preview: %+v", cf)
 	}
 
@@ -309,17 +309,17 @@ func TestGramAgentFileSamplePreviewOpenAndSave(t *testing.T) {
 
 func TestClassifyGramAttachmentNeverClassifiesMediaAsImage(t *testing.T) {
 	cases := []struct {
-		name      string
-		rawMime   string
-		wantKind  string
-		wantSup   bool
+		name     string
+		rawMime  string
+		wantKind string
+		wantSup  bool
 	}{
-		{name: "clip.mp3", rawMime: "", wantKind: "none", wantSup: false},
-		{name: "clip.mp3", rawMime: "application/octet-stream", wantKind: "none", wantSup: false},
-		{name: "clip.mp3", rawMime: "audio/mpeg", wantKind: "none", wantSup: false},
-		{name: "clip.mp4", rawMime: "", wantKind: "none", wantSup: false},
-		{name: "clip.mp4", rawMime: "application/octet-stream", wantKind: "none", wantSup: false},
-		{name: "clip.mp4", rawMime: "video/mp4", wantKind: "none", wantSup: false},
+		{name: "clip.mp3", rawMime: "", wantKind: "media", wantSup: true},
+		{name: "clip.mp3", rawMime: "application/octet-stream", wantKind: "media", wantSup: true},
+		{name: "clip.mp3", rawMime: "audio/mpeg", wantKind: "media", wantSup: true},
+		{name: "clip.mp4", rawMime: "", wantKind: "media", wantSup: true},
+		{name: "clip.mp4", rawMime: "application/octet-stream", wantKind: "media", wantSup: true},
+		{name: "clip.mp4", rawMime: "video/mp4", wantKind: "media", wantSup: true},
 		{name: "photo.png", rawMime: "", wantKind: "image", wantSup: true},
 		{name: "photo.png", rawMime: "application/octet-stream", wantKind: "image", wantSup: true},
 		{name: "notes.md", rawMime: "", wantKind: "text", wantSup: true},
