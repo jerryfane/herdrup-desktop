@@ -116,6 +116,29 @@ describe("7B chatAttachmentStrip", () => {
   expect(openedFiles).toEqual(["gram-bad"]);
  });
 
+ test("oversized image thumbnail ('too large for a thumbnail') degrades to a neutral file tile", async () => {
+  const openedFiles: string[] = [];
+  const strip = renderAttachmentStrip(
+   [{ name: "shot.png", isImage: true, messageID: "gram-big" }],
+   {
+    cacheScope: "m1",
+    loadImage: async () => { throw new Error("shot.png is too large for a thumbnail"); },
+    openFile: async id => { openedFiles.push(id); },
+   },
+  );
+  await flush();
+
+  const tile = strip.querySelector<HTMLButtonElement>(".chat-att-file")!;
+  expect(tile).toBeTruthy();
+  expect(tile.dataset.state).toBe("fallback");
+  expect(tile.querySelector(".chat-att-ext")?.textContent).toBe("PNG");
+  expect(tile.querySelector(".chat-att-name")?.textContent).toBe("shot.png");
+
+  tile.click();
+  await flush();
+  expect(openedFiles).toEqual(["gram-big"]);
+ });
+
  test("syncAttachmentStripFind expands collapsed strip when overflow item matches search and collapses after", () => {
   const transcript = document.createElement("div");
   const files: PromptFile[] = [
