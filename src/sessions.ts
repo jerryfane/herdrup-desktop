@@ -3,7 +3,7 @@
 // under the top bar (App/NeedsYouPill.swift) and the card's markers, age and
 // account line (App/HerdrApp.swift card() and rowMarkers()).
 import { Desk, events, type Row, type SessionPill } from "./mygo";
-import { initialHibernationState, sleepingStatusLabel } from "./hibernation";
+import { sleepingIcon } from "./sleepingIcon";
 import { accountLabel, needsYouText, timeInState, waitingOutOfSight } from "./listExtras";
 import { motionMode, reconcileChildren, setPillVisible } from "./motion";
 import { deskOffers, parts } from "./shellModel";
@@ -154,7 +154,7 @@ export function renderSessionPills() {
 
 // ---- The card's extras ----
 
-/** rowMarkers: "no account", "stale", then sleeping state pill, after the name and star. */
+/** rowMarkers: "no account", "stale", then the sleeping state, after the name and star. */
 export function rowMarkers(r: Row, nowUnixMs = Date.now()): HTMLElement[] {
   const out: HTMLElement[] = [];
   if (r.noAccount) out.push(el("span", "marker no-account t-marker-pill", "no account"));
@@ -165,25 +165,21 @@ export function rowMarkers(r: Row, nowUnixMs = Date.now()): HTMLElement[] {
     out.push(m);
   }
   if (r.hibernated) {
-    // The pill stays short ("Sleeping" / "Wake failed") so the row never truncates it; the
-    // full "Sleeping · since <time>" is its tooltip and the ChatView header.
-    const label = sleepingStatusLabel(
-      initialHibernationState(r.hibernated, r.hibernatedSinceUnixMs, r.wakeError),
-      new Date(nowUnixMs),
-    ) ?? "Sleeping";
-    const m = el("span", "marker sleeping t-marker-pill");
-    m.dataset.testid = "agent-row-sleeping-marker";
-    m.title = r.wakeError ? `Wake failed: ${r.wakeError}` : label;
-    const dot = el("span", "marker-dot");
-    dot.setAttribute("aria-hidden", "true");
-    m.append(dot, el("span", "", r.wakeError ? "Wake failed" : "Sleeping"));
-    out.push(m);
+    if (r.wakeError) {
+      // A failed wake needs its words on the row: a short pill, the error in its tooltip.
+      const m = el("span", "marker wake-failed t-marker-pill", "Wake failed");
+      m.dataset.testid = "agent-row-sleeping-marker";
+      m.title = `Wake failed: ${r.wakeError}`;
+      out.push(m);
+    } else {
+      out.push(sleepingIcon(r.hibernatedSinceUnixMs, new Date(nowUnixMs)));
+    }
   }
   return out;
 }
 
 /** How long the agent has been in its state, at the end of the name line; while sleeping,
- *  how long it has slept (next to the "Sleeping" pill). */
+ *  how long it has slept. */
 export function rowAge(r: Row, nowUnixMs: number): HTMLElement | null {
   const age = timeInState(r.hibernated ? r.hibernatedSinceUnixMs : r.statusSinceUnixMs, nowUnixMs);
   return age === null ? null : el("span", "age t-row-age", age);
