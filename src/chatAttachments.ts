@@ -32,7 +32,10 @@ export interface ParsedPrompt { caption: string; files: PromptFile[] }
 /** GramAttachmentPrompt.parse: only a complete envelope paneAttachmentPrompt writes, so a
  *  prompt that merely looks like one, or one edited, stays ordinary text. Nothing in it is run:
  *  only the message ids are used, and herdr still decides who may fetch each file. */
-export function parseAttachmentPrompt(prompt: string): ParsedPrompt | null {
+export function parseAttachmentPrompt(text: string): ParsedPrompt | null {
+ // An agent's transcript may keep whitespace the terminal added after the envelope (omp
+ // recorded a 9-file batch as "….png.] "); it is not part of it (herdrup GramAttachmentPrompt.parse).
+ const prompt = text.trimEnd();
  if (!prompt.endsWith(".]")) return null;
  let caption: string, reference: string;
  const boundary = prompt.lastIndexOf("\n\n[");
