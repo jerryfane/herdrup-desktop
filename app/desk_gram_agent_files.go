@@ -258,17 +258,32 @@ func buildGramAgentFile(m herdrapi.GramMessageInfo) (GramAgentFile, bool) {
 
 // GramAgentFiles lists Gram file attachments sent by or to the active agent view,
 // paginating gram.list independently without mutating the Gram inbox or marking read.
+// Guests are served when the server advertises `guest_tools` and `share_gram` is enabled.
 func (d *Desk) GramAgentFiles(ctx context.Context, token, beforeID string, limit int) (GramAgentFilesPage, error) {
 	v, err := d.agentView(token)
 	if err != nil {
 		return GramAgentFilesPage{}, err
 	}
-	if v.Guest || v.PlainTerminal {
+	if v.PlainTerminal {
 		return GramAgentFilesPage{}, errors.New("Chat files require an owner agent view.")
 	}
 	l := v.at.link
 	if l == nil {
 		return GramAgentFilesPage{}, errNotConnected
+	}
+
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
+	defer cancelTimeout()
+
+	if v.Guest {
+		if v.client == nil || !v.client.SupportsGuestTools(reqCtx) {
+			return GramAgentFilesPage{}, errors.New("Chat files require an owner agent view.")
+		}
+		if l.guest == nil || !l.guest.Features().Gram {
+			return GramAgentFilesPage{Items: []GramAgentFile{}, Unavailable: "Gram is not enabled for this shared agent."}, nil
+		}
 	}
 	target := v.gramTarget
 	if limit <= 0 {
@@ -277,11 +292,6 @@ func (d *Desk) GramAgentFiles(ctx context.Context, token, beforeID string, limit
 	if limit > gramAgentFilesMaxLimit {
 		limit = gramAgentFilesMaxLimit
 	}
-
-	reqCtx, cancelView := viewRequest(ctx, v.ctx)
-	defer cancelView()
-	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
-	defer cancelTimeout()
 
 	items := []GramAgentFile{}
 	cursor := strings.TrimSpace(beforeID)
@@ -313,7 +323,7 @@ func (d *Desk) GramAgentFiles(ctx context.Context, token, beforeID string, limit
 			if m.File == nil && m.ExpiredFile == nil {
 				continue
 			}
-			if !gramMessageMatchesAgent(m, target) {
+			if !(v.Guest && !v.folderMember && target.routingName == "") && !gramMessageMatchesAgent(m, target) {
 				continue
 			}
 			item, ok := buildGramAgentFile(m)
@@ -450,8 +460,7 @@ func (d *Desk) GramAgentFileSample(ctx context.Context, token, messageID string)
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, gramAgentSampleTimeout)
 	defer cancelTimeout()
 
-	g := d.gramFor(l)
-	key := g.prefix + messageID
+	key := d.gramAgentCacheKey(l, messageID)
 
 	// Fast path: already in local Gram download cache.
 	if hit, ok := d.gramCache().Cached(key); ok {
@@ -497,12 +506,13 @@ func (d *Desk) GramAgentFileSample(ctx context.Context, token, messageID string)
 		if uint64(len(firstBytes)) >= chunk.Size {
 			data = firstBytes
 		} else {
+			g := d.gramFor(l)
 			select {
 			case g.slots <- struct{}{}:
 			case <-reqCtx.Done():
 				return GramAgentFileSample{}, reqCtx.Err()
 			}
-			cachedPath, _, _, fetchErr := d.gramFetch(reqCtx, l, messageID, chunk.Size)
+			cachedPath, _, _, fetchErr := d.gramAgentFetchFile(reqCtx, l, messageID, nil)
 			<-g.slots
 			if fetchErr != nil {
 				return GramAgentFileSample{}, fetchErr
@@ -591,8 +601,7 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	defer cancelReq()
 	defer d.trackPreviewCancel(token, messageID, cancelReq)()
 
-	g := d.gramFor(l)
-	key := g.prefix + messageID
+	key := d.gramAgentCacheKey(l, messageID)
 
 	if hit, ok := d.gramCache().Cached(key); ok {
 		cf, err := d.gramPreviewFromFile(hit.Path, hit.Name, hit.Mime)
@@ -646,7 +655,7 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 		dlCtx, cancelDL := context.WithTimeout(reqCtx, chatMediaTimeout)
 		defer cancelDL()
 		emitChatFileProgressState(token, messageID, 0, int64(chunk.Size), "downloading")
-		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
+		cachedPath, _, _, err := d.gramAgentFetchFile(dlCtx, l, messageID, func(done, total uint64) {
 			emitChatFileProgressState(token, messageID, int64(done), int64(total), "downloading")
 		})
 		if err != nil {
@@ -690,7 +699,7 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 		dlCtx, cancelDL := context.WithTimeout(reqCtx, gramAgentFilesTimeout)
 		defer cancelDL()
 		emitChatFileProgressState(token, messageID, 0, int64(chunk.Size), "downloading")
-		cachedPath, _, _, err := d.gramFetchWithProgress(dlCtx, l, messageID, chunk.Size, func(done, total uint64) {
+		cachedPath, _, _, err := d.gramAgentFetchFile(dlCtx, l, messageID, func(done, total uint64) {
 			emitChatFileProgressState(token, messageID, int64(done), int64(total), "downloading")
 		})
 		if err != nil {
@@ -807,15 +816,14 @@ func (d *Desk) GramAgentFileOpen(ctx context.Context, token, messageID string) e
 	reqCtx, cancelView := viewRequest(ctx, v.ctx)
 	defer cancelView()
 
-	g := d.gramFor(l)
-	key := g.prefix + messageID
+	key := d.gramAgentCacheKey(l, messageID)
 	if hit, ok := d.gramCache().Cached(key); ok {
 		if !gramstore.Openable(hit.Name) {
 			return errSaveOnly
 		}
 		return d.openPath(hit.Path)
 	}
-	cachedPath, name, _, err := d.gramFetch(reqCtx, l, messageID, 0)
+	cachedPath, name, _, err := d.gramAgentFetchFile(reqCtx, l, messageID, nil)
 	if err != nil {
 		var api *bridge.APIError
 		if errors.As(err, &api) {
@@ -846,8 +854,7 @@ func (d *Desk) GramAgentFileSave(ctx context.Context, token, messageID, fallback
 	reqCtx, cancelView := viewRequest(ctx, v.ctx)
 	defer cancelView()
 
-	g := d.gramFor(l)
-	key := g.prefix + messageID
+	key := d.gramAgentCacheKey(l, messageID)
 	name := strings.TrimSpace(fallbackName)
 	if hit, ok := d.gramCache().Cached(key); ok && strings.TrimSpace(hit.Name) != "" {
 		name = hit.Name
@@ -871,7 +878,7 @@ func (d *Desk) GramAgentFileSave(ctx context.Context, token, messageID, fallback
 	if err != nil || dest == "" {
 		return err
 	}
-	src, _, _, err := d.gramFetch(reqCtx, l, messageID, 0)
+	src, _, _, err := d.gramAgentFetchFile(reqCtx, l, messageID, nil)
 	if err != nil {
 		var api *bridge.APIError
 		if errors.As(err, &api) {
@@ -880,4 +887,67 @@ func (d *Desk) GramAgentFileSave(ctx context.Context, token, messageID, fallback
 		return err
 	}
 	return copyFileAtomic(src, dest)
+}
+
+func (d *Desk) gramAgentCacheKey(l *link, messageID string) string {
+	g := d.gramFor(l)
+	if g.prefix != "" {
+		return g.prefix + messageID
+	}
+	if l != nil && l.guest != nil && l.grantID != "" {
+		return l.grantID + guestGramSep + messageID
+	}
+	return messageID
+}
+
+func (d *Desk) gramAgentFetchFile(ctx context.Context, l *link, messageID string, onProgress func(done, total uint64)) (string, string, string, error) {
+	g := d.gramFor(l)
+	g.mu.Lock()
+	linked := g.link == l
+	g.mu.Unlock()
+	if linked {
+		return d.gramFetchWithProgress(ctx, l, messageID, 0, onProgress)
+	}
+	key := d.gramAgentCacheKey(l, messageID)
+	cache := d.gramCache()
+	if hit, ok := cache.Cached(key); ok {
+		return hit.Path, hit.Name, hit.Mime, nil
+	}
+	ec, err := d.gramEngine(l)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := os.MkdirAll(d.chatMediaPartialDir(), 0o700); err != nil {
+		return "", "", "", err
+	}
+	tmp, err := os.CreateTemp(d.chatMediaPartialDir(), "gram-agent-*")
+	if err != nil {
+		return "", "", "", err
+	}
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	progress := onProgress
+	if progress == nil {
+		progress = func(uint64, uint64) {}
+	}
+	name, mime, err := gramReadChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
+		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: messageID, Offset: off})
+	}, 0, tmp, progress)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", "", "", err
+	}
+	hit, ok := cache.StoreMoving(tmp.Name(), key, name, mime)
+	if !ok {
+		return "", "", "", errors.New("Could not cache attachment.")
+	}
+	keepTmp = true
+	return hit.Path, hit.Name, hit.Mime, nil
 }

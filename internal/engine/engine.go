@@ -101,6 +101,8 @@ type Client struct {
 	transcriptImages    bool // capabilities.transcript_images, until the herdr schema pin carries it
 	gitmootMessageShow  bool // capabilities.gitmoot_message_show, until the herdr schema pin carries it
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
+	guestTools          bool // capabilities.guest_tools, until the herdr schema pin carries it
+	fsReadFile          bool // capabilities.fs_read_file, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 	mcpGrants           bool // capabilities.mcp_grants, until the herdr schema pin carries it
 }
@@ -309,6 +311,52 @@ func (c *Client) CachedPaneShowTool() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.paneShowTool
+}
+
+// CachedGuestTools reports whether the last successful Ping advertised
+// capabilities.guest_tools (not yet in the pinned schema).
+func (c *Client) CachedGuestTools() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.guestTools
+}
+
+// CachedFsReadFile reports whether the last successful Ping advertised
+// capabilities.fs_read_file (not yet in the pinned schema).
+func (c *Client) CachedFsReadFile() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.fsReadFile
+}
+
+// SupportsGuestTools reports whether the server advertises
+// capabilities.guest_tools, probing with Ping once if not yet probed.
+func (c *Client) SupportsGuestTools(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.guestTools
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedGuestTools()
+}
+
+// SupportsFsReadFile reports whether the server advertises
+// capabilities.fs_read_file, probing with Ping once if not yet probed.
+func (c *Client) SupportsFsReadFile(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.fsReadFile
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedFsReadFile()
 }
 
 // SupportsTranscriptImages reports whether the server advertises

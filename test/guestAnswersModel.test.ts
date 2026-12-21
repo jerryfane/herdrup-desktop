@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canAnswer, chooser, guestQuestion, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
 
 // herdrup f2df68b ChatView.swift (ChatAskCard) and GuestPaneView.swift (noteRow, showsMenuKeys).
 const single = (answerable: boolean, options = ["Yes", "No"], multi = false) =>
@@ -71,6 +71,13 @@ describe("web owner terminal", () => {
     expect(opensOwnerDetails(true, "chat")).toBe(true);
     expect(opensOwnerDetails(true, "terminal")).toBe(true);
     expect(opensOwnerDetails(true, undefined)).toBe(false);
+  });
+
+  test("per-agent details open for guests only when guest_tools is advertised", () => {
+    expect(opensAgentDetails(false, undefined, false)).toBe(true);
+    expect(opensAgentDetails(true, "chat", false)).toBe(true);
+    expect(opensAgentDetails(true, undefined, false)).toBe(false);
+    expect(opensAgentDetails(true, undefined, true)).toBe(true);
   });
 });
 

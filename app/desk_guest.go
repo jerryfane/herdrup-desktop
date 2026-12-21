@@ -819,6 +819,8 @@ type GuestChat struct {
 	TranscriptImages      bool `json:"transcriptImages,omitempty"`
 	GitmootMessageShow    bool `json:"gitmootMessageShow,omitempty"`
 	PaneShowTool          bool `json:"paneShowTool,omitempty"`
+	GuestTools            bool `json:"guestTools,omitempty"`
+	FsReadFile            bool `json:"fsReadFile,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
@@ -840,6 +842,8 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 		TopicTranscriptUnsupported: err == nil && caps != nil && caps.AgentTopics && !caps.AgentTranscriptTopic,
 		TranscriptImages:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptImages(),
 		PaneShowTool:               err == nil && v.client.CachedPaneShowTool(),
+		GuestTools:                 err == nil && v.client.CachedGuestTools(),
+		FsReadFile:                 err == nil && v.client.CachedFsReadFile(),
 	}, err
 }
 
@@ -897,7 +901,7 @@ func (d *Desk) paneRecipient(v *interaction) (string, error) {
 		return "", ErrSessionChanged
 	}
 	if v.at.link.guest != nil {
-		if !v.at.link.guest.Features().Gram {
+		if !v.at.link.guest.Features().Gram && (v.client == nil || !v.client.CachedGuestTools()) {
 			return "", errors.New("The owner has not shared this agent's Gram or attachments")
 		}
 		// A single-agent share's gate takes only its agent's name; a

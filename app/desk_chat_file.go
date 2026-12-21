@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -88,14 +89,27 @@ func chatFileTooLargeError(name string, size, limit int64) error {
 }
 
 // ChatFile reads one bounded regular file referenced in chat from the active
-// owner agent's already-established SSH connection. Guests, federated peer
-// agents, URLs, symlinks, dotfiles, secrets, and unsupported file types are
-// refused.
+// owner agent's already-established SSH connection, or for a guest when the
+// server advertises `guest_tools` and `fs_read_file`, through `fs.read_file`
+// scoped to the granted agent's working directory (with `gram.get_file_chunk`
+// fallback for Gram attachment download paths when `share_gram` is enabled).
+// Federated peer agents, URLs, symlinks, dotfiles, secrets, and unsupported
+// file types are refused.
 func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, error) {
-	sshClient, viewCtx, cwd, err := d.prepareChatFileCall(token)
+	v, l, cwd, err := d.chatFileView(token)
 	if err != nil {
 		return ChatFile{}, err
 	}
+	if v.Guest || l.guest != nil {
+		return d.guestChatFile(ctx, v, l, token, cwd, filePath)
+	}
+	if l.client == nil {
+		return ChatFile{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	if !v.guestShare.own {
+		return ChatFile{}, errors.New("File preview is not available for federated peer agents.")
+	}
+	sshClient, viewCtx := l.client, v.ctx
 
 	spec, err := validateChatFileRequest(filePath, cwd)
 	if err != nil {
@@ -286,7 +300,7 @@ func chatMediaCacheKey(realPath string, modTimeNs, size int64) string {
 	return "cwd-" + hex.EncodeToString(sum[:16])
 }
 
-func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Context, string, error) {
+func (d *Desk) chatFileView(token string) (*interaction, *link, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := d.interaction
@@ -294,11 +308,8 @@ func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Contex
 		return nil, nil, "", errors.New("agent view changed; request was not sent")
 	}
 	l := d.link
-	if v.Guest || l == nil || l.guest != nil || l.client == nil {
+	if l == nil {
 		return nil, nil, "", errors.New("File preview is only available for your own SSH connections.")
-	}
-	if !v.guestShare.own {
-		return nil, nil, "", errors.New("File preview is not available for federated peer agents.")
 	}
 	cwd := v.cwd
 	if i := slices.IndexFunc(l.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == v.PaneID }); i >= 0 {
@@ -306,7 +317,195 @@ func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Contex
 			cwd = *l.agents[i].Cwd
 		}
 	}
-	return l.client, v.ctx, cwd, nil
+	return v, l, cwd, nil
+}
+
+func (d *Desk) guestChatFile(ctx context.Context, v *interaction, l *link, token, cwd, filePath string) (ChatFile, error) {
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	reqCtx, cancelReq := context.WithCancel(reqCtx)
+	defer cancelReq()
+	defer d.trackPreviewCancel(token, filePath, cancelReq)()
+
+	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
+		return ChatFile{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	spec, err := validateChatFileRequestWithOptions(filePath, cwd, false)
+	if err != nil {
+		return ChatFile{}, err
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return ChatFile{}, err
+	}
+
+	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+
+	maxBytes := uint64(spec.maxBytes)
+	res, err := v.client.FsReadFile(readCtx, engine.FsReadFileParams{
+		Path:     spec.reqPath,
+		Target:   &target,
+		MaxBytes: &maxBytes,
+	})
+	if err != nil {
+		var api *bridge.APIError
+		if errors.As(err, &api) && (api.Code == "not_found" || api.Code == "guest_forbidden") {
+			if msgID := gramDownloadMessageID(filePath); msgID != "" && l.guest != nil && l.guest.Features().Gram {
+				return d.guestGramDownloadPreview(reqCtx, l, token, msgID)
+			}
+		}
+		return ChatFile{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	if _, err := d.agentView(token); err != nil {
+		return ChatFile{}, err
+	}
+	data, err := base64.StdEncoding.DecodeString(res.DataBase64)
+	if err != nil {
+		return ChatFile{}, errors.New("Could not decode file payload from server.")
+	}
+	if int64(len(data)) > spec.maxBytes {
+		return ChatFile{}, chatFileTooLargeError(path.Base(spec.reqPath), int64(len(data)), spec.maxBytes)
+	}
+	if spec.kind == chatFileKindMedia {
+		if len(data) == 0 {
+			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+		}
+	} else if err := validateChatFileContent(data, spec.mime, spec.kind); err != nil {
+		return ChatFile{}, err
+	}
+	name := strings.TrimSpace(res.Name)
+	if name == "" {
+		name = path.Base(spec.reqPath)
+	}
+	return ChatFile{
+		Name:       name,
+		Mime:       spec.mime,
+		Size:       int64(len(data)),
+		DataBase64: res.DataBase64,
+	}, nil
+}
+
+func gramDownloadMessageID(rawPath string) string {
+	var stem string
+	switch {
+	case strings.HasPrefix(rawPath, "/tmp/herdr-photo-"):
+		stem = strings.TrimPrefix(rawPath, "/tmp/herdr-photo-")
+	case strings.HasPrefix(rawPath, "/tmp/herdr-file-"):
+		stem = strings.TrimPrefix(rawPath, "/tmp/herdr-file-")
+	default:
+		return ""
+	}
+	id := stem
+	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+		ext := stem[dot+1:]
+		if ext == "" {
+			return ""
+		}
+		for i := 0; i < len(ext); i++ {
+			b := ext[i]
+			if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+				return ""
+			}
+		}
+		id = stem[:dot]
+	}
+	if !strings.HasPrefix(id, "gram-") || len(id) <= 5 {
+		return ""
+	}
+	for i := 0; i < len(id); i++ {
+		b := id[i]
+		if !(b == '-' || b == '_' || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')) {
+			return ""
+		}
+	}
+	return id
+}
+
+func mapFsReadFileError(err error, name string, limit int64) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("Timed out reading the file from the remote host.")
+	}
+	if errors.Is(err, context.Canceled) {
+		return errors.New("File preview was cancelled.")
+	}
+	var api *bridge.APIError
+	if errors.As(err, &api) {
+		switch api.Code {
+		case "not_found":
+			return errors.New("File not found on the remote host.")
+		case "guest_forbidden", "permission_denied":
+			return errors.New("Permission denied reading this file on the remote host.")
+		case "file_too_large":
+			return chatFileTooLargeError(name, 0, limit)
+		case "not_a_file":
+			return errors.New("Only regular files can be previewed.")
+		case "invalid_params":
+			return errors.New("Invalid file path.")
+		default:
+			if api.Message != "" {
+				return errors.New(api.Message)
+			}
+		}
+	}
+	return fmt.Errorf("Could not read file: %w", err)
+}
+
+func (d *Desk) guestGramDownloadPreview(ctx context.Context, l *link, token, messageID string) (ChatFile, error) {
+	ec, err := d.gramEngine(l)
+	if err != nil {
+		return ChatFile{}, err
+	}
+	readCtx, cancelTimeout := context.WithTimeout(ctx, chatFileTimeout)
+	defer cancelTimeout()
+	var buf bytes.Buffer
+	name, mime, err := gramReadChunks(readCtx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
+		return ec.GramGetFileChunk(readCtx, herdrapi.GramGetFileChunkParams{ID: messageID, Offset: off})
+	}, 0, &buf, func(uint64, uint64) {})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ChatFile{}, errors.New("File preview was cancelled.")
+		}
+		var api *bridge.APIError
+		if errors.As(err, &api) && api.Message != "" {
+			return ChatFile{}, errors.New(api.Message)
+		}
+		return ChatFile{}, err
+	}
+	if _, err := d.agentView(token); err != nil {
+		return ChatFile{}, err
+	}
+	normMime, maxBytes, kind, supported := classifyGramAttachment(name, mime)
+	if !supported {
+		return ChatFile{}, errors.New("This file type is not supported for preview.")
+	}
+	data := buf.Bytes()
+	if uint64(len(data)) > maxBytes {
+		return ChatFile{}, chatFileTooLargeError(name, int64(len(data)), int64(maxBytes))
+	}
+	if kind == "media" {
+		if len(data) == 0 {
+			return ChatFile{}, errors.New("Empty media file cannot be previewed.")
+		}
+	} else {
+		fileKind := chatFileKindText
+		if kind == "image" {
+			fileKind = chatFileKindImage
+		}
+		if err := validateChatFileContent(data, normMime, fileKind); err != nil {
+			return ChatFile{}, err
+		}
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "attachment"
+	}
+	return ChatFile{
+		Name:       cleanName,
+		Mime:       normMime,
+		Size:       int64(len(data)),
+		DataBase64: base64.StdEncoding.EncodeToString(data),
+	}, nil
 }
 
 type chatFileKind string
@@ -327,6 +526,10 @@ type chatFileSpec struct {
 }
 
 func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
+	return validateChatFileRequestWithOptions(rawPath, rawCwd, true)
+}
+
+func validateChatFileRequestWithOptions(rawPath, rawCwd string, requireLocalCwd bool) (chatFileSpec, error) {
 	if rawPath == "" || strings.TrimSpace(rawPath) == "" || len(rawPath) > maxChatFilePathBytes {
 		return chatFileSpec{}, errors.New("Invalid file path.")
 	}
@@ -365,7 +568,7 @@ func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 		}
 		cleanCwd = path.Clean(rawCwd)
 	}
-	if isRelative && cleanCwd == "" {
+	if isRelative && requireLocalCwd && cleanCwd == "" {
 		return chatFileSpec{}, errors.New("Agent working directory is unavailable for relative paths.")
 	}
 
