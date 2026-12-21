@@ -415,7 +415,7 @@ func (m *multiChannel) readLoop(r *bufio.Reader) {
 			if errors.Is(err, io.EOF) {
 				waitErr := m.sess.Wait()
 				if waitErr == nil && m.stderr.String() == "" {
-					err = errChannelClosed
+					err = ErrChannelClosed
 				} else {
 					err = classifyExit(m.stderr.String(), waitErr)
 				}
@@ -758,6 +758,6 @@ func (m *multiChannel) alive() bool {
 }
 
 func (m *multiChannel) close() {
-	m.fail(errChannelClosed)
+	m.fail(ErrChannelClosed)
 	m.sess.Close()
 }

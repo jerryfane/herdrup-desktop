@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -224,6 +225,9 @@ func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, si
 		g.mu.Lock()
 		f.waiters--
 		shouldCancel := f.waiters <= 0 && g.flights[key] == f
+		if shouldCancel {
+			delete(g.flights, key)
+		}
 		cancel := f.cancel
 		g.mu.Unlock()
 		if shouldCancel && cancel != nil {
@@ -541,7 +545,33 @@ func gramFileError(verb string, err error) string {
 	if errors.As(err, &api) {
 		return fmt.Sprintf("Couldn't %s the file: %s", verb, api.Message)
 	}
+	if reason := gramTransportReason(err); reason != "" {
+		return fmt.Sprintf("Couldn't %s the file: %s.", verb, reason)
+	}
 	return fmt.Sprintf("Couldn't %s the file.", verb)
+}
+
+func gramTransportReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var (
+		netErr net.Error
+		opErr  *net.OpError
+	)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return "the machine stopped answering"
+	case errors.Is(err, errNotConnected),
+		errors.Is(err, bridge.ErrChannelClosed),
+		errors.Is(err, bridge.ErrNotSent) && !errors.Is(err, context.Canceled) && !errors.Is(err, bridge.ErrRequestTooLarge),
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, net.ErrClosed),
+		errors.As(err, &opErr):
+		return "the connection dropped"
+	}
+	return ""
 }
 
 func (d *Desk) gramNote(l *link, text string) {
@@ -562,21 +592,28 @@ func (d *Desk) GramOpenFile(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	name, _, size, err := d.gramFileMeta(l, id, key)
-	if err != nil {
-		d.gramNote(l, gramFileError("open", err))
-		return err
-	}
-	if !gramstore.Openable(name) {
+	name, _, size, metaErr := d.gramFileMeta(l, id, key)
+	if metaErr == nil && !gramstore.Openable(name) {
 		err := fmt.Errorf("%s is a program or script: save it to open it", name)
 		d.gramNote(l, "Couldn't open the file: programs and scripts can only be saved.")
 		return err
 	}
-	path, _, _, err := d.gramFetch(ctx, l, id, size)
-	if err == nil {
-		err = d.openPath(path)
+	if metaErr != nil {
+		size = 0
 	}
+	path, fetchedName, _, err := d.gramFetch(ctx, l, id, size)
 	if err != nil {
+		log.Printf("gram open %s: %v", key, err)
+		d.gramNote(l, gramFileError("open", err))
+		return err
+	}
+	if !gramstore.Openable(fetchedName) {
+		err := fmt.Errorf("%s is a program or script: save it to open it", fetchedName)
+		d.gramNote(l, "Couldn't open the file: programs and scripts can only be saved.")
+		return err
+	}
+	if err := d.openPath(path); err != nil {
+		log.Printf("gram open %s: %v", key, err)
 		d.gramNote(l, gramFileError("open", err))
 		return err
 	}
@@ -626,20 +663,28 @@ func (d *Desk) GramSaveFile(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	name, _, size, err := d.gramFileMeta(l, id, key)
-	if err != nil {
-		d.gramNote(l, gramFileError("save", err))
-		return err
+	name, _, size, metaErr := d.gramFileMeta(l, id, key)
+	var src string
+	if metaErr != nil {
+		src, name, _, err = d.gramFetch(ctx, l, id, 0)
+		if err != nil {
+			log.Printf("gram save %s: %v", key, err)
+			d.gramNote(l, gramFileError("save", err))
+			return err
+		}
 	}
 	dest, err := d.saveDialog(ctx, gramstore.SafeFileName(name))
 	if err != nil || dest == "" {
 		return err
 	}
-	src, _, _, err := d.gramFetch(ctx, l, id, size)
+	if src == "" {
+		src, _, _, err = d.gramFetch(ctx, l, id, size)
+	}
 	if err == nil {
 		err = copyFileAtomic(src, dest)
 	}
 	if err != nil {
+		log.Printf("gram save %s: %v", key, err)
 		d.gramNote(l, gramFileError("save", err))
 		return err
 	}
