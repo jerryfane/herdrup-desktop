@@ -46,6 +46,19 @@ func Diff(old, new []byte) []byte {
 			if length == oldScore && length != 0 || length > oldScore+8 {
 				break
 			}
+			// If lastOffset already matches nearly all of a long match
+			// (at most 8 mismatches), skip past it instead of rescanning
+			// byte-by-byte in O(length^2).
+			if length >= 16 {
+				if scan+length >= len(new) {
+					scan = len(new)
+					length = 0
+					oldScore = 0
+				} else {
+					oldScore = length
+				}
+				break
+			}
 			if scan+lastOffset < len(old) && old[scan+lastOffset] == new[scan] {
 				oldScore--
 			}
@@ -125,19 +138,29 @@ func Diff(old, new []byte) []byte {
 // binary search of the suffix array of old.
 func search(sa []int32, old, b []byte) (length, pos int) {
 	lo, hi := 0, len(sa)-1
+	lcpLo := matchLen(old[sa[lo]:], b)
+	lcpHi := matchLen(old[sa[hi]:], b)
 	for hi-lo >= 2 {
 		mid := lo + (hi-lo)/2
-		if bytes.Compare(old[sa[mid]:], b) < 0 {
-			lo = mid
+		skip := min(lcpLo, lcpHi)
+		m := old[sa[mid]:]
+		k := skip + matchLen(m[skip:], b[skip:])
+		less := false
+		if k < len(m) && k < len(b) {
+			less = m[k] < b[k]
 		} else {
-			hi = mid
+			less = len(m) < len(b)
+		}
+		if less {
+			lo, lcpLo = mid, k
+		} else {
+			hi, lcpHi = mid, k
 		}
 	}
-	x, y := matchLen(old[sa[lo]:], b), matchLen(old[sa[hi]:], b)
-	if x > y {
-		return x, int(sa[lo])
+	if lcpLo > lcpHi {
+		return lcpLo, int(sa[lo])
 	}
-	return y, int(sa[hi])
+	return lcpHi, int(sa[hi])
 }
 
 func matchLen(a, b []byte) int {

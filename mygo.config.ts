@@ -55,13 +55,15 @@ export default defineConfig(({ command }) => ({
   // Signed updates from this repository's releases, which the app checks,
   // previews included (desk_updates_app.go). mygo build rejects updates
   // without a public key, so there are none until it is known.
-  // No delta updates: mygo's bsdiff did not finish the macOS universal binary
-  // of preview.10 -> preview.11 in 30 min (release run 42460926389, twice;
-  // over 15 min locally, while preview.9 -> preview.10 took 1m16s), so the
-  // release never published. Updates download the whole archive, as before
-  // preview.10.
+  // Delta updates use our patched linear-time SA-IS + bounded-scan bsdiff
+  // (third_party/mygo/bsdiff-linear.patch, built via third_party/mygo/build-cli.ts
+  // in release.yml), fixing the O(n^2) qsufsort/search stall on macOS universal
+  // binaries while keeping the wire format byte-identical for existing apps.
+  // `third_party/mygo/delta-prerelease-bases.patch` also includes the highest-version
+  // prerelease alongside the latest stable release as delta bases so preview-to-preview
+  // and preview-to-stable updates get deltas within `deltas: 2`.
   updates: updatePublicKey
-    ? { publicKey: updatePublicKey, github: "jerryfane/herdrup-desktop", deltas: 0 }
+    ? { publicKey: updatePublicKey, github: "jerryfane/herdrup-desktop", deltas: 2 }
     : undefined,
   linux: {
     maintainer: "Jerry Fane <jerryfane@users.noreply.github.com>",

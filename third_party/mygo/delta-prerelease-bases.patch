@@ -1,0 +1,177 @@
+--- a/cmd/mygo/updates.go
++++ b/cmd/mygo/updates.go
+@@ -273,14 +273,14 @@
+ 	return info.Size(), update.Sign(key, sum.Sum(nil)), nil
+ }
+ 
+-// writeDeltas makes delta updates to the app of target in stage from the
+-// n versions before it, as Sparkle does: the version of the published
+-// manifest of target and those it lists as previous, whose archives it
+-// downloads. It adds them to m, with the archives the next version makes
++// writeDeltas makes delta updates to the app of target in stage from up to
++// n versions before it: the published stable manifest, the highest-version
++// release including prereleases when it differs, and the previous archives
++// they list. It adds them to m, with the archives the next version makes
+ // deltas from, and returns the files written. Deltas only save downloads,
+ // so a version without one is skipped with a message.
+ func writeDeltas(c *Config, key ed25519.PrivateKey, stage, target string, entries []string, m *update.Manifest, n int) ([]string, error) {
+-	published, err := fetchManifest(c.updateFeed(target))
++	published, err := fetchManifests(c.updateFeed(target))
+ 	if err != nil {
+ 		if errors.Is(err, errNotPublished) {
+ 			logf("No delta updates for %s: no version is published yet", target)
+@@ -289,17 +289,17 @@
+ 		}
+ 		return nil, nil
+ 	}
+-	var bases []update.Archive
+-	for _, a := range append([]update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature}}, published.Previous...) {
+-		if update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
+-			bases = append(bases, a)
+-		}
+-	}
++	bases := selectDeltaBases(c.Version, published, n)
+ 	if len(bases) == 0 {
+-		logf("No delta updates for %s: the published version is %s", target, published.Version)
++		var versions []string
++		for _, p := range published {
++			if !slices.Contains(versions, p.Version) {
++				versions = append(versions, p.Version)
++			}
++		}
++		logf("No delta updates for %s: the published version is %s", target, strings.Join(versions, ", "))
+ 		return nil, nil
+ 	}
+-	bases = bases[:min(len(bases), n)]
+ 	m.Previous = bases[:min(len(bases), n-1)]
+ 
+ 	work, err := os.MkdirTemp("", "mygo-delta-")
+@@ -374,21 +374,62 @@
+ 
+ var errNotPublished = errors.New("not published")
+ 
+-// fetchManifest downloads a published manifest, from its feed.
+-func fetchManifest(feed string) (*update.Manifest, error) {
+-	u, err := update.ResolveFeed(context.Background(), feed, func(_ context.Context, u string) (io.ReadCloser, error) {
+-		resp, err := updateGet(u, 30*time.Second)
+-		if err != nil {
+-			return nil, err
++// selectDeltaBases picks up to n distinct archives older than currentVersion
++// from the published manifests. Each manifest's own archive is selected before
++// Previous entries so that with n >= 2 both the newest prerelease and the
++// latest stable release receive deltas; within each tier and in the returned
++// slice, newer versions come first.
++func selectDeltaBases(currentVersion string, published []*update.Manifest, n int) []update.Archive {
++	if n <= 0 {
++		return nil
++	}
++	var primary, previous []update.Archive
++	for _, p := range published {
++		if p == nil {
++			continue
+ 		}
+-		return resp.Body, nil
+-	})
+-	if errors.Is(err, update.ErrNotPublished) {
+-		return nil, errNotPublished
++		primary = append(primary, update.Archive{
++			Version:   p.Version,
++			URL:       p.URL,
++			Size:      p.Size,
++			Signature: p.Signature,
++		})
++		previous = append(previous, p.Previous...)
++	}
++	byNewest := func(a, b update.Archive) int {
++		return update.Compare(b.Version, a.Version)
+ 	}
++	slices.SortStableFunc(primary, byNewest)
++	slices.SortStableFunc(previous, byNewest)
++	var bases []update.Archive
++	for _, tier := range [][]update.Archive{primary, previous} {
++		for _, a := range tier {
++			if a.Version == "" || update.Compare(a.Version, currentVersion) >= 0 {
++				continue
++			}
++			if slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
++				continue
++			}
++			bases = append(bases, a)
++			if len(bases) == n {
++				slices.SortStableFunc(bases, byNewest)
++				return bases
++			}
++		}
++	}
++	slices.SortStableFunc(bases, byNewest)
++	return bases
++}
++
++func updateGetter(_ context.Context, u string) (io.ReadCloser, error) {
++	resp, err := updateGet(u, 30*time.Second)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	return resp.Body, nil
++}
++
++func fetchManifestURL(u string) (*update.Manifest, error) {
+ 	resp, err := updateGet(u, 30*time.Second)
+ 	if err != nil {
+ 		return nil, err
+@@ -401,6 +442,55 @@
+ 	return &m, nil
+ }
+ 
++// fetchManifests downloads the published stable manifest from feed and, when
++// it resolves to a different URL, the manifest of the highest-version release
++// including prereleases.
++func fetchManifests(feed string) ([]*update.Manifest, error) {
++	ctx := context.Background()
++	var urls []string
++	var firstErr error
++	recordErr := func(err error) {
++		if errors.Is(err, update.ErrNotPublished) {
++			err = errNotPublished
++		}
++		if firstErr == nil || (errors.Is(firstErr, errNotPublished) && !errors.Is(err, errNotPublished)) {
++			firstErr = err
++		}
++	}
++	for _, resolve := range []func(context.Context, string, update.Getter) (string, error){
++		update.ResolveFeed,
++		update.ResolvePrereleaseFeed,
++	} {
++		u, err := resolve(ctx, feed, updateGetter)
++		if err != nil {
++			recordErr(err)
++			continue
++		}
++		if !slices.Contains(urls, u) {
++			urls = append(urls, u)
++		}
++	}
++	var manifests []*update.Manifest
++	for _, u := range urls {
++		m, err := fetchManifestURL(u)
++		if err != nil {
++			recordErr(err)
++			continue
++		}
++		manifests = append(manifests, m)
++	}
++	if len(manifests) == 0 {
++		if firstErr == nil {
++			return nil, errNotPublished
++		}
++		return nil, firstErr
++	}
++	if firstErr != nil && !errors.Is(firstErr, errNotPublished) {
++		warnf("Could not read one update feed for %s: %v", feed, firstErr)
++	}
++	return manifests, nil
++}
++
+ // fetchSigned downloads a file of an update to path and checks its size
+ // and signature.
+ func fetchSigned(u string, size int64, signature string, pub ed25519.PublicKey, path string) error {
