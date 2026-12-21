@@ -16,9 +16,11 @@ import usersIcon from "../third_party/phosphor/web/users.svg?url";
 /** How a row opens its share: a grant this device holds, or a synced share it doesn't yet. */
 export type ShareOpen = { kind: "grant"; id: string } | { kind: "synced"; id: string };
 
-/** One share on a machine: its agent, how its row opens it, and, for a grant whose account write
- *  is still owed or was turned down, how it stands (accountShareWords), shown muted on its row. */
-export interface SharedGrant { agent: string; open: ShareOpen; pending?: string }
+/** One share on a machine: its agent (or folder title), how its row opens it, and, for a grant whose
+ *  account write is still owed or was turned down, how it stands (accountShareWords), shown muted on
+ *  its row. Local folder grants carry isFolder and folderID so the guest sidebar draws them as
+ *  folders rather than plain agents even while another share on the same machine is active. */
+export interface SharedGrant { agent: string; open: ShareOpen; pending?: string; isFolder?: boolean; folderID?: string }
 
 /** One machine of SHARED WITH YOU: its name, whose it is, the agents shared on it, and each share
  *  on it, held here first, each opening on its own. */
@@ -34,8 +36,13 @@ export const addsDevice = (m: Pick<SharedMachine, "grants">) => m.grants.some(g 
  *  pending words; a confirmed one needs none. */
 export function sharedMachines(grants: readonly Access[], synced: readonly SyncedShare[]): SharedMachine[] {
  const byHost = new Map<string, SharedMachine>();
- const add = (hostID: string, machine: string, owner: string, agent: string, open: ShareOpen, pending: string | null = null) => {
-  const share: SharedGrant = pending === null ? { agent, open } : { agent, open, pending };
+ const add = (hostID: string, machine: string, owner: string, agent: string, open: ShareOpen, pending: string | null = null, folderID?: string) => {
+  const share: SharedGrant = {
+   agent,
+   open,
+   ...(pending === null ? {} : { pending }),
+   ...(folderID ? { isFolder: true, folderID } : {}),
+  };
   const had = byHost.get(hostID);
   if (had === undefined) { byHost.set(hostID, { hostID, machine, owner, agents: agent ? [agent] : [], grants: [share] }); return; }
   if (agent && !had.agents.includes(agent)) had.agents.push(agent);
@@ -44,7 +51,8 @@ export function sharedMachines(grants: readonly Access[], synced: readonly Synce
  const held = new Set<string>();
  for (const g of grants) {
   held.add(grantKey(g));
-  add(g.endpoint.hostID, g.machineLabel || g.agentName, g.ownerName, g.agentName, { kind: "grant", id: grantKey(g) }, g.accountShare === "confirmed" ? null : accountShareWords(g));
+  const title = g.folderID ? (g.folderName || g.agentName || g.folderID) : g.agentName;
+  add(g.endpoint.hostID, g.machineLabel || title, g.ownerName, title, { kind: "grant", id: grantKey(g) }, g.accountShare === "confirmed" ? null : accountShareWords(g), g.folderID);
  }
  for (const s of synced) {
   if (held.has(s.id)) continue;
