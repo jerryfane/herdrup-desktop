@@ -1,10 +1,22 @@
-import { Desk } from "./mygo";
-import type { MCPConfig } from "./mygo";
+import { Desk, events } from "./mygo";
+import type { MCPConfig, MCPConnection, MCPConnectionMachine } from "./mygo";
+import { errorText } from "./errors";
+import {
+  MCP_REMOTE_URL,
+  formatConnectionMachines,
+  formatEndReason,
+  formatRelativeTime,
+  sortConnections,
+} from "./mcpConnectModel";
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls = "",
+  text = "",
+): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
-  node.className = cls;
-  node.textContent = text;
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;
   return node;
 }
 
@@ -17,21 +29,82 @@ function group(heading: string, rows: HTMLElement[]): HTMLElement {
   return section;
 }
 
-/** Settings -> MCP: shows the ready-to-copy MCP configuration snippet for
- *  the bundled herdrup-mcp binary so coding agents can talk to your own
- *  machines and the guest agents shared with you. */
+export interface McpSettingsApi {
+  mcpConfig(): Promise<MCPConfig>;
+  accountState(): Promise<{ signedIn: boolean }>;
+  mcpConnectionsOffered(): Promise<boolean>;
+  mcpConnectionsList(): Promise<MCPConnection[]>;
+  mcpConnectionRename(cid: string, label: string): Promise<void>;
+  mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void>;
+  copyText(text: string): Promise<void>;
+  onAccountChanged?(cb: (signedIn: boolean) => void): () => void;
+}
+
+const defaultApi: McpSettingsApi = {
+  mcpConfig: () => Desk.mcpConfig(),
+  accountState: () => Desk.accountState(),
+  mcpConnectionsOffered: () => Desk.mcpConnectionsOffered(),
+  mcpConnectionsList: () => Desk.mcpConnectionsList(),
+  mcpConnectionRename: (cid, label) => Desk.mcpConnectionRename(cid, label),
+  mcpConnectionRevoke: (cid, machines) => Desk.mcpConnectionRevoke(cid, machines),
+  copyText: text => Desk.gramCopyText(text),
+  onAccountChanged: cb => events.accountChanged.on(s => cb(s.signedIn === true)),
+};
+
+/** Settings -> MCP: remote "Connect an AI app" (gated on mcp_connections +
+ *  signed-in account) above the local bundled herdrup-mcp snippet. */
 export class McpSettings {
   readonly root = el("div", "settings-mcp");
+  private readonly remoteContainer = el("div", "settings-mcp-remote");
+  private readonly connectionsBox = el("div", "settings-mcp-connections");
+  private readonly copyRemoteBtn: HTMLButtonElement;
   private readonly code = el("pre", "settings-mcp-code", "");
   private readonly binaryNote = el("p", "settings-voice-footer", "");
   private readonly copyConfigBtn: HTMLButtonElement;
   private readonly copyPathBtn: HTMLButtonElement;
   private current: MCPConfig | null = null;
+  private connections: MCPConnection[] = [];
+  private editingCid: string | null = null;
+  private busyCid: string | null = null;
   private readonly report: (error: unknown) => void;
+  private readonly api: McpSettingsApi;
 
-  constructor(report: (error: unknown) => void) {
+  constructor(report: (error: unknown) => void, api: McpSettingsApi = defaultApi) {
     this.report = report;
+    this.api = api;
 
+    // Remote AI app section (above local snippet; hidden until feature + signed-in).
+    const urlRow = el("div", "settings-mcp-url-row");
+    const urlText = el("code", "settings-mcp-url", MCP_REMOTE_URL);
+    this.copyRemoteBtn = el("button", "settings-mcp-inline-btn", "Copy");
+    this.copyRemoteBtn.type = "button";
+    this.copyRemoteBtn.onclick = () => {
+      void this.api.copyText(MCP_REMOTE_URL).then(() => {
+        this.copyRemoteBtn.textContent = "Copied";
+        window.setTimeout(() => {
+          this.copyRemoteBtn.textContent = "Copy";
+        }, 2000);
+      }).catch(this.report);
+    };
+    urlRow.append(urlText, this.copyRemoteBtn);
+
+    const howTo = el(
+      "p",
+      "settings-mcp-howto",
+      "Add as a custom connector in Claude or ChatGPT, then approve in HerdrUp when asked.",
+    );
+
+    const remoteGroup = group("CONNECT AN AI APP", [urlRow, howTo]);
+    const connsSection = el("section", "settings-section");
+    connsSection.append(
+      el("h2", "settings-section-label", "CONNECTED AI APPS"),
+      this.connectionsBox,
+    );
+
+    this.remoteContainer.append(remoteGroup, connsSection);
+    this.remoteContainer.hidden = true;
+
+    // Existing local bundled herdrup-mcp snippet.
     const intro = el(
       "p",
       "settings-latency-hint",
@@ -45,9 +118,11 @@ export class McpSettings {
     this.copyConfigBtn.type = "button";
     this.copyConfigBtn.onclick = () => {
       if (!this.current) return;
-      void Desk.gramCopyText(this.current.configJson).then(() => {
+      void this.api.copyText(this.current.configJson).then(() => {
         this.copyConfigBtn.textContent = "Copied";
-        window.setTimeout(() => { this.copyConfigBtn.textContent = "Copy MCP config"; }, 2000);
+        window.setTimeout(() => {
+          this.copyConfigBtn.textContent = "Copy MCP config";
+        }, 2000);
       }).catch(this.report);
     };
 
@@ -55,23 +130,203 @@ export class McpSettings {
     this.copyPathBtn.type = "button";
     this.copyPathBtn.onclick = () => {
       if (!this.current) return;
-      void Desk.gramCopyText(this.current.binaryPath).then(() => {
+      void this.api.copyText(this.current.binaryPath).then(() => {
         this.copyPathBtn.textContent = "Copied";
-        window.setTimeout(() => { this.copyPathBtn.textContent = "Copy binary path"; }, 2000);
+        window.setTimeout(() => {
+          this.copyPathBtn.textContent = "Copy binary path";
+        }, 2000);
       }).catch(this.report);
     };
 
     this.binaryNote.hidden = true;
     this.root.append(
+      this.remoteContainer,
       intro,
       group("MCP CONFIGURATION", [codeWrap, this.copyConfigBtn, this.copyPathBtn]),
       this.binaryNote,
     );
+
+    this.api.onAccountChanged?.(() => {
+      void this.refreshRemote();
+    });
+  }
+
+  private renderConnections(problem = ""): void {
+    const box = el("div", "settings-group");
+    if (problem) {
+      box.append(el("div", "settings-mcp-conn-empty", problem));
+      this.connectionsBox.replaceChildren(box);
+      return;
+    }
+    const sorted = sortConnections(this.connections);
+    if (sorted.length === 0) {
+      box.append(el("div", "settings-mcp-conn-empty", "No AI apps connected yet."));
+      this.connectionsBox.replaceChildren(box);
+      return;
+    }
+
+    const now = Date.now();
+    for (const conn of sorted) {
+      const ended = conn.ended_ms != null;
+      const busy = this.busyCid === conn.cid;
+      const row = el("div", "settings-mcp-conn-row");
+
+      const main = el("div", "settings-mcp-conn-main");
+      const top = el("div", "settings-mcp-conn-top");
+
+      if (this.editingCid === conn.cid) {
+        const input = el("input", "settings-mcp-rename-input");
+        input.type = "text";
+        input.value = conn.label;
+        input.maxLength = 64;
+        input.disabled = busy;
+
+        const saveBtn = el("button", "settings-mcp-inline-btn", busy ? "Saving…" : "Save");
+        saveBtn.type = "button";
+        saveBtn.disabled = busy;
+        const cancelBtn = el("button", "settings-mcp-inline-btn", "Cancel");
+        cancelBtn.type = "button";
+        cancelBtn.disabled = busy;
+
+        const commit = async () => {
+          const next = input.value.trim();
+          if (!next) return;
+          this.busyCid = conn.cid;
+          this.renderConnections();
+          try {
+            await this.api.mcpConnectionRename(conn.cid, next);
+            this.editingCid = null;
+            this.busyCid = null;
+            await this.refreshConnections();
+          } catch (error) {
+            this.busyCid = null;
+            this.report(error);
+            this.renderConnections();
+          }
+        };
+        saveBtn.onclick = () => {
+          void commit();
+        };
+        cancelBtn.onclick = () => {
+          this.editingCid = null;
+          this.renderConnections();
+        };
+        input.onkeydown = e => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void commit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            this.editingCid = null;
+            this.renderConnections();
+          }
+        };
+
+        const editRow = el("div", "settings-mcp-rename-row");
+        editRow.append(input, saveBtn, cancelBtn);
+        main.append(editRow);
+      } else {
+        const title = el("span", "settings-mcp-conn-label", conn.label);
+        top.append(title);
+        if (conn.client_name && conn.client_name !== conn.label) {
+          top.append(el("span", "settings-mcp-conn-client", conn.client_name));
+        }
+
+        const pill = el("span", "settings-mcp-pill");
+        const dot = el(
+          "span",
+          `settings-mcp-pill-dot ${ended ? "ended" : "active"}`,
+        );
+        dot.setAttribute("aria-hidden", "true");
+        pill.append(
+          dot,
+          document.createTextNode(ended ? formatEndReason(conn.end_reason) : "Active"),
+        );
+        top.append(pill);
+        main.append(top);
+      }
+
+      const metaParts = [
+        formatConnectionMachines(conn.machines),
+        ended
+          ? `Ended ${formatRelativeTime(conn.ended_ms ?? conn.last_used_ms, now)}`
+          : `Last used ${formatRelativeTime(conn.last_used_ms || conn.created_ms, now)}`,
+      ];
+      main.append(el("div", "settings-mcp-conn-meta", metaParts.join(" · ")));
+
+      const actions = el("div", "settings-mcp-conn-actions");
+      if (this.editingCid !== conn.cid) {
+        if (!ended) {
+          const renameBtn = el("button", "settings-mcp-inline-btn", "Rename");
+          renameBtn.type = "button";
+          renameBtn.disabled = busy;
+          renameBtn.onclick = () => {
+            this.editingCid = conn.cid;
+            this.renderConnections();
+          };
+          actions.append(renameBtn);
+        }
+
+        const revokeBtn = el(
+          "button",
+          "settings-mcp-inline-btn danger",
+          busy ? "Revoking…" : ended ? "Remove" : "Revoke",
+        );
+        revokeBtn.type = "button";
+        revokeBtn.disabled = busy;
+        revokeBtn.onclick = () => {
+          void this.revokeConnection(conn);
+        };
+        actions.append(revokeBtn);
+      }
+
+      row.append(main, actions);
+      box.append(row);
+    }
+    this.connectionsBox.replaceChildren(box);
+  }
+
+  private async revokeConnection(conn: MCPConnection): Promise<void> {
+    this.busyCid = conn.cid;
+    this.renderConnections();
+    try {
+      await this.api.mcpConnectionRevoke(conn.cid, conn.machines);
+      this.busyCid = null;
+      if (this.editingCid === conn.cid) this.editingCid = null;
+      await this.refreshConnections();
+    } catch (error) {
+      this.busyCid = null;
+      this.report(error);
+      this.renderConnections();
+    }
+  }
+
+  private async refreshConnections(): Promise<void> {
+    try {
+      this.connections = await this.api.mcpConnectionsList();
+      this.renderConnections();
+    } catch (error) {
+      this.renderConnections(`Couldn't load connections: ${errorText(error)}`);
+    }
+  }
+
+  async refreshRemote(): Promise<void> {
+    try {
+      const [acct, offered] = await Promise.all([
+        this.api.accountState(),
+        this.api.mcpConnectionsOffered().catch(() => false),
+      ]);
+      const show = acct.signedIn === true && offered === true;
+      this.remoteContainer.hidden = !show;
+      if (!show) return;
+      await this.refreshConnections();
+    } catch {
+      this.remoteContainer.hidden = true;
+    }
   }
 
   async refresh(): Promise<void> {
-    try {
-      const cfg = await Desk.mcpConfig();
+    const localPromise = this.api.mcpConfig().then(cfg => {
       this.current = cfg;
       this.code.textContent = cfg.configJson;
       if (!cfg.binaryPresent) {
@@ -80,8 +335,8 @@ export class McpSettings {
       } else {
         this.binaryNote.hidden = true;
       }
-    } catch (error) {
-      this.report(error);
-    }
+    }).catch(this.report);
+
+    await Promise.all([localPromise, this.refreshRemote()]);
   }
 }

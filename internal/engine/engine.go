@@ -102,6 +102,7 @@ type Client struct {
 	gitmootMessageShow  bool // capabilities.gitmoot_message_show, until the herdr schema pin carries it
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
+	mcpGrants           bool // capabilities.mcp_grants, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -346,6 +347,29 @@ func (c *Client) SupportsGitmootMessageShow(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedGitmootMessageShow()
+}
+
+// CachedMCPGrants reports whether the last successful Ping advertised
+// capabilities.mcp_grants (not yet in the pinned schema).
+func (c *Client) CachedMCPGrants() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.mcpGrants
+}
+
+// SupportsMCPGrants reports whether the server advertises
+// capabilities.mcp_grants, probing with Ping once if not yet probed.
+func (c *Client) SupportsMCPGrants(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.mcpGrants
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedMCPGrants()
 }
 
 // gate refuses m when its capability is known to be missing.

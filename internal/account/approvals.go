@@ -92,6 +92,19 @@ type Statement struct {
 // browser approvals (herdrup #792).
 const WebApproveFeature = "web_approve"
 
+// MCPConnectionsFeature is the /v1/health feature that says the account
+// service and MCP gateway support remote AI app connections (MCP Design A).
+const MCPConnectionsFeature = "mcp_connections"
+
+// MCPConnectionsOffered reports whether /v1/health lists mcp_connections.
+func (c *Client) MCPConnectionsOffered(ctx context.Context) (bool, error) {
+	features, err := c.healthFeatures(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(features, MCPConnectionsFeature), nil
+}
+
 // ApprovalsOffered reads /v1/health once for both kinds of approval
 // request: browsers' (web_approve) and new devices' (pair_v1).
 func (c *Client) ApprovalsOffered(ctx context.Context) (browsers, pairs bool, err error) {

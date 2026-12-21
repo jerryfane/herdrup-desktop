@@ -31,6 +31,7 @@ import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, 
 import { initStarAsk } from "./starAsk";
 import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
+import { initMcpConnect } from "./mcpConnect";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, updateRowAvatar } from "./faces";
@@ -1221,6 +1222,7 @@ async function init(rendered: () => void) {
   const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
+  initMcpConnect(() => openSettingsPage("herdrupAccount"));
   hostsReady = true;
   // Compact layout: a page opened pushes over the index. Which tab holds Settings follows the
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar

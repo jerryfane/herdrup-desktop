@@ -1,0 +1,179 @@
+/* "Connect <AI app>?" approval sheet (mcpConnect.ts).
+   Neutral cards and hairlines only — no coloured stripes or panel tints. */
+dialog.overlay-dialog.mcp-connect {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+}
+dialog.overlay-dialog.mcp-connect > .overlay-dialog-panel {
+  display: block;
+  padding-bottom: 16px;
+}
+dialog.overlay-dialog.mcp-connect h2 {
+  margin: 0 0 6px;
+  font: 600 19px var(--font-app);
+  text-align: center;
+  color: var(--color-text);
+}
+.mcp-connect-host {
+  margin: 0 0 16px;
+  text-align: center;
+  color: var(--color-text-dim);
+  font: 400 13px/1.4 var(--font-app);
+}
+.mcp-connect-host code {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: 500 12.5px var(--font-machine);
+}
+.mcp-connect-lead {
+  margin: 0 0 16px;
+  color: var(--color-text-dim);
+  font: 400 14px/1.45 var(--font-app);
+  text-align: center;
+}
+.mcp-connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mcp-connect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-connect-field-label {
+  color: var(--color-text-dim);
+  font: 500 12.5px/1.3 var(--font-app);
+}
+.mcp-connect-code-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-ground);
+  color: var(--color-text);
+  font: 500 18px/1.2 var(--font-machine);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.mcp-connect-code-input:focus {
+  outline: 2px solid var(--color-brand);
+  outline-offset: -1px;
+}
+.mcp-connect-text-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-ground);
+  color: var(--color-text);
+  font: 400 14px/1.35 var(--font-app);
+}
+.mcp-connect-text-input:focus {
+  outline: 2px solid var(--color-brand);
+  outline-offset: -1px;
+}
+.mcp-connect-hint {
+  margin: 0;
+  color: var(--color-text-faint);
+  font: 400 12px/1.4 var(--font-app);
+}
+.mcp-connect-machines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.mcp-connect-machine {
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.mcp-connect-machine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-hairline-quiet);
+  color: var(--color-text-dim);
+  font: 500 12.5px/1.3 var(--font-app);
+}
+.mcp-connect-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font: 400 13.5px/1.35 var(--font-app);
+  color: var(--color-text);
+}
+.mcp-connect-agent + .mcp-connect-agent {
+  border-top: 1px solid var(--color-hairline-quiet);
+}
+.mcp-connect-agent input[type="checkbox"] {
+  flex: none;
+  accent-color: var(--color-text);
+}
+.mcp-connect-agent-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.mcp-connect-agent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-connect-agent-sub {
+  color: var(--color-text-faint);
+  font: 400 12px/1.3 var(--font-app);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-connect-empty {
+  padding: 12px;
+  color: var(--color-text-faint);
+  font: 400 13px/1.4 var(--font-app);
+  text-align: center;
+}
+.mcp-connect-note {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  color: var(--color-text-dim);
+  font: 400 12.5px/1.45 var(--font-app);
+}
+.mcp-connect-problem {
+  margin: 0;
+  color: var(--color-text);
+  font: 500 13px/1.4 var(--font-app);
+  text-align: center;
+}
+.mcp-connect-problem[hidden] {
+  display: none;
+}
+dialog.overlay-dialog.mcp-connect .buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-stack-medium);
+  margin: 18px calc(-1 * var(--space-row-lead)) 0;
+  padding: 16px var(--space-row-lead) 0;
+  border-top: 1px solid var(--color-hairline);
+}
+dialog.overlay-dialog.mcp-connect .buttons button {
+  flex: 1;
+}
