@@ -107,7 +107,11 @@
 .guest-leave-note { margin-top: 10px; text-align: center; }
 /* Leave share (64-72): the large destructive capsule (buttons.css), full width. */
 .guest-leave { display: flex; align-items: center; justify-content: center; width: calc(100% - 32px); margin: 30px 16px 0; }
-/* A folder share's head over its agents (guestHome.ts): the folder glyph, its name, the count. The
- * name and the count (two type sizes) share a baseline; the glyph centres on the line. */
+/* A folder share's row and indented members in the guest sidebar (guestHome.ts): neutral surface
+ * tile for the folder glyph, rotated chevron when expanded, indented member rows beneath. */
+.guest-folder-tile { display: grid; place-items: center; background: var(--color-surface-raised); color: var(--color-text-dim); }
+.guest-folder-row .chev { transition: transform 160ms ease; }
+.guest-folder-row .chev.open { transform: rotate(90deg); }
+.guest-folder-member { padding-left: calc(var(--space-row-lead, 16px) + 22px); }
 .guest-folder-banner { display: flex; align-items: baseline; gap: var(--space-stack-small); padding: var(--space-stack-small) var(--space-row-trail) var(--space-stack-tight); color: var(--color-text-dim); }
 .guest-folder-banner > :first-child { align-self: center; flex: none; }

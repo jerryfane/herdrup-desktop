@@ -1,4 +1,5 @@
-import { Desk, type AgentTarget, type BoardUpdate, type ConnState, type Row } from "./mygo";
+import { Desk, events, type AgentTarget, type BoardUpdate, type ConnState, type GuestRosterShare, type GuestRosterSnapshot, type Row } from "./mygo";
+import { deskOffers } from "./shellModel";
 import type { ShareSettings } from "./settings";
 import { node } from "./guestAccept";
 import { paintShape } from "./continuous";
@@ -11,7 +12,7 @@ import { grantKey } from "./grantKey";
 import { removeChatMachine } from "./chatMemory";
 import { webGuest } from "./platform";
 import { errorText } from "./errors";
-import { openShared, type SharedMachine, type ShareOpen } from "./sharedWithYou";
+import { openShared, type SharedGrant, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
 import { dialogShell, footerButton } from "./overlay";
 import { rosterSkeleton } from "./skeleton";
@@ -28,26 +29,32 @@ type GuestState = NonNullable<ConnState["guest"]>;
 export function combinedGuestMachines(active: GuestState["access"], shares: readonly SharedMachine[]): SharedMachine[] {
  const activeID = grantKey(active);
  const activeHost = active.endpoint.hostID;
+ const activeTitle = shareDisplayTitle(active);
+ const activeFolder = active.folderID ? { isFolder: true as const, folderID: active.folderID } : {};
  const byHost = new Map<string, SharedMachine>();
  for (const m of shares) {
   byHost.set(m.hostID, { ...m, agents: [...m.agents], grants: m.grants.map(g => ({ ...g })) });
  }
  const existing = byHost.get(activeHost);
- const activeLabel = active.machineLabel || active.agentName;
+ const activeLabel = active.machineLabel || activeTitle;
  if (existing === undefined) {
   byHost.set(activeHost, {
    hostID: activeHost,
    machine: activeLabel,
    owner: active.ownerName,
-   agents: active.agentName ? [active.agentName] : [],
-   grants: [{ agent: active.agentName, open: { kind: "grant", id: activeID } }],
+   agents: activeTitle ? [activeTitle] : [],
+   grants: [{ agent: activeTitle, open: { kind: "grant", id: activeID }, ...activeFolder }],
   });
  } else {
   if (activeLabel) existing.machine = activeLabel;
   if (active.ownerName) existing.owner = active.ownerName;
-  if (!existing.grants.some(g => g.open.id === activeID)) {
-   existing.grants.unshift({ agent: active.agentName, open: { kind: "grant", id: activeID } });
-   if (active.agentName && !existing.agents.includes(active.agentName)) existing.agents.unshift(active.agentName);
+  const match = existing.grants.find(g => g.open.id === activeID);
+  if (!match) {
+   existing.grants.unshift({ agent: activeTitle, open: { kind: "grant", id: activeID }, ...activeFolder });
+   if (activeTitle && !existing.agents.includes(activeTitle)) existing.agents.unshift(activeTitle);
+  } else {
+   if (activeTitle) match.agent = activeTitle;
+   if (active.folderID) { match.isFolder = true; match.folderID = active.folderID; }
   }
  }
  // Keep sibling order deterministic across switches (grant store lists the last-opened grant first).
@@ -92,7 +99,7 @@ export interface GuestHomeDeps {
  * top bar and glass tab bar (main.ts buildTopBar/buildTabBar) frame it, this draws the
  * list under the bar, and Settings (App/GuestSettingsView.swift) in the detail column. */
 export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: GuestHomeDeps, callbacks: {
- hosts(): void; open(target: AgentTarget): void; switchShare?: (open: ShareOpen) => Promise<void>;
+ hosts(): void; open(target: AgentTarget): void; switchShare?: (open: ShareOpen, paneID?: string) => Promise<void>;
 }, options: { settings: boolean; account?: () => HTMLElement | null; shared?: () => HTMLElement | null; invalidateChat?: boolean } = { settings: true }) {
  const navigation = node("section", "guest-navigation"); navigation.hidden = true;
  const settings = node("section", "guest-settings settings-detail"); settings.hidden = true;
@@ -102,16 +109,18 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  let allShares: readonly SharedMachine[] = [];
  let switchingID: string | null = null;
  let switchError = "";
+ const folderOpenState = new Map<string, boolean>();
  let lastArgs: Parameters<typeof update> | null = null;
  const rerender = () => { if (lastArgs) update(...lastArgs); };
- const runSwitch = (open: ShareOpen) => {
+ /** Switches the open share to open, then opens its agent paneID (its first without one). */
+ const runSwitch = (open: ShareOpen, paneID?: string) => {
   if (switchingID !== null) return;
   switchingID = open.id;
   switchError = "";
   last = "";
   rerender();
-  const action = callbacks.switchShare ?? openShared;
-  void action(open).catch(err => {
+  const switched = callbacks.switchShare ? callbacks.switchShare(open, paneID) : openShared(open);
+  void switched.catch(err => {
    switchError = errorText(err);
   }).finally(() => {
    if (switchingID === open.id) switchingID = null;
@@ -119,6 +128,32 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    rerender();
   });
  };
+
+ // herdrup's SharedMachineHomeView lists every share on a machine live, not only the open one:
+ // Go lists the shares this device holds in the background while the Agents list shows
+ // (desk_guest_roster.go), at most once per poll each, and stops once it is hidden. The browser
+ // guest's Desk has no roster (deskOffers): its other shares stay plain rows.
+ const roster = new Map<string, GuestRosterShare>();
+ const rosterOffered = deskOffers("guestRosterWatch", "guestRosterState");
+ let watching = "[]";
+ const takeRoster = (snapshot: GuestRosterSnapshot | undefined) => {
+  roster.clear();
+  for (const share of snapshot?.shares ?? []) roster.set(share.id, share);
+  last = "";
+  rerender();
+ };
+ const watchRoster = (ids: string[]) => {
+  const key = JSON.stringify(ids);
+  if (!rosterOffered || key === watching) return;
+  watching = key;
+  void Desk.guestRosterWatch(ids).catch(() => { watching = ""; });
+ };
+ if (rosterOffered) {
+  events.guestRosterChanged.on(takeRoster);
+  void Desk.guestRosterState().then(takeRoster).catch(() => undefined);
+  // A hidden window shows no list: Go stops listing until it shows again.
+  document.addEventListener("visibilitychange", rerender);
+ }
 
  /** The share removed (Leave, or Remove once access is lost): forget it and go back to
   * the machine list (GuestHomeView.swift 360-363). The confirmationDialog is an alert dialog
@@ -153,9 +188,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   * agent reads "<kind> · <archived note>"; with no listed agent, or one the host says isn't running
   * (availability "paused"), it reads "Agent unavailable" with the avatar dimmed and no badge
   * (235-245, 255). `archivedNote` is undefined for a live agent (rowStatus.ts guestRowLine). */
- function agentRow(name: string, row: Row | undefined, archivedNote: string | undefined, running: boolean, selected: boolean, open: (() => void) | null) {
-  const item = node("div", "row guest-agent-row" + (running && row?.badge === "waiting" ? " waiting" : "") + (row && running ? "" : " unavailable") + (selected ? " selected" : ""));
-  item.dataset.testid = "guest-agent-row";
+ function agentRow(name: string, row: Row | undefined, archivedNote: string | undefined, running: boolean, selected: boolean, open: (() => void) | null, member = false) {
+  const item = node("div", "row guest-agent-row" + (member ? " guest-folder-member" : "") + (running && row?.badge === "waiting" ? " waiting" : "") + (row && running ? "" : " unavailable") + (selected ? " selected" : ""));
+  item.dataset.testid = member ? "guest-folder-member" : "guest-agent-row";
   item.setAttribute("role", "button");
   item.setAttribute("aria-current", String(selected));
   item.setAttribute("aria-disabled", String(!open));
@@ -194,9 +229,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   return item;
  }
 
- function inactiveShareRow(name: string, open: ShareOpen, pending: string | undefined, switching: boolean) {
-  const item = node("div", "row guest-agent-row" + (switching ? " unavailable" : ""));
-  item.dataset.testid = "guest-agent-row";
+ function inactiveShareRow(name: string, open: ShareOpen, pending: string | undefined, switching: boolean, isFolder = false) {
+  const item = node("div", "row guest-agent-row" + (isFolder ? " guest-folder-row" : "") + (switching ? " unavailable" : ""));
+  item.dataset.testid = isFolder ? "guest-folder-row" : "guest-agent-row";
   item.dataset.shareId = open.id;
   item.setAttribute("role", "button");
   item.setAttribute("aria-current", "false");
@@ -207,16 +242,87 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    item.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); runSwitch(open); } };
   }
   const face = node("div", "avatar");
-  const tile = node("div", `tile tint-${nameTintIndex(name)}`);
-  tile.append(node("span", "initial", avatarInitial(name)));
-  face.append(tile);
+  if (isFolder) {
+   const tile = node("div", "tile guest-folder-tile");
+   void deps.symbol("folder", 18, "medium").then(s => tile.append(s));
+   face.append(tile);
+  } else {
+   const tile = node("div", `tile tint-${nameTintIndex(name)}`);
+   tile.append(node("span", "initial", avatarInitial(name)));
+   face.append(tile);
+  }
   face.setAttribute("aria-hidden", "true");
   const text = node("div", "text"), line1 = node("div", "line1"), chev = node("span", "chev");
   chev.setAttribute("aria-hidden", "true");
   void deps.symbol("chevron.right", 12, "semibold").then(s => chev.append(s));
   line1.append(node("span", "name t-row-name", name), node("span", "spacer"), chev);
-  const meta = switching ? "Connecting…" : pending ?? (open.kind === "synced" ? "From your account" : "Shared agent");
+  const defaultMeta = isFolder ? "Shared folder" : (open.kind === "synced" ? "From your account" : "Shared agent");
+  const meta = switching ? "Connecting…" : pending ?? defaultMeta;
   text.append(line1, node("div", "preview t-row-preview", meta));
+  item.append(face, text);
+  return item;
+ }
+
+ /** A share other than the open one, as Go last listed it in the background: its agent row, or
+  *  its folder's disclosure row over its members, each opening that agent in its share (the
+  *  share switches first). Until it is listed, while switching to it, or once it can't be
+  *  listed, the plain share row, saying why. */
+ async function backgroundShare(g: SharedGrant, fallback: string, switching: boolean): Promise<HTMLElement[]> {
+  const live = g.open.kind === "grant" ? roster.get(g.open.id) : undefined;
+  const name = g.agent || fallback;
+  if (switching || !live?.board || live.phase === "error") {
+   const failed = live?.phase === "error"
+    ? (live.availability === "lost" ? "Access removed" : live.availability === "offline" ? "Machine offline" : "Can't connect")
+    : undefined;
+   return [inactiveShareRow(name, g.open, g.pending ?? failed, switching, Boolean(g.isFolder || live?.folder))];
+  }
+  const board = live.board;
+  const rows = [...board.sections.flatMap(s => s.rows), ...board.archived];
+  const archivedIDs = new Set(board.archived.map(r => r.id));
+  if (!live.folder) {
+   const row = rows[0];
+   const note = row && archivedIDs.has(row.id) ? row.archivedNote ?? "" : undefined;
+   return [agentRow(name, row, note, live.availability !== "paused", false, () => runSwitch(g.open, row?.id))];
+  }
+  const title = live.folderName || name;
+  if (live.availability === "deleted") return [inactiveShareRow(title, g.open, "Folder deleted", false, true)];
+  const paused = new Set(live.pausedPanes ?? []);
+  const key = g.open.id, expanded = folderOpenState.get(key) ?? true;
+  const waiting = rows.filter(r => !paused.has(r.id) && !archivedIDs.has(r.id) && r.badge === "waiting").length;
+  const head = await activeFolderRow(title, expanded, rows.length, waiting, () => {
+   folderOpenState.set(key, !expanded);
+   last = "";
+   rerender();
+  });
+  if (!expanded) return [head];
+  return [head, ...rows.map(member => {
+   const archived = archivedIDs.has(member.id);
+   return agentRow(member.name || member.id, member, archived ? member.archivedNote ?? "" : undefined, !paused.has(member.id) && !archived, false, () => runSwitch(g.open, member.id), true);
+  })];
+ }
+
+ /** An active folder share's disclosure row (GuestHomeView.swift folderShareRow): folder icon,
+  *  name, live member summary, and chevron that expands or collapses its indented member rows. */
+ async function activeFolderRow(title: string, expanded: boolean, memberCount: number, waitingCount: number, toggle: () => void) {
+  const item = node("div", "row guest-agent-row guest-folder-row" + (waitingCount > 0 ? " waiting" : ""));
+  item.dataset.testid = "guest-folder-header";
+  item.setAttribute("role", "button");
+  item.setAttribute("aria-expanded", String(expanded));
+  item.tabIndex = 0;
+  item.onclick = toggle;
+  item.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } };
+  const face = node("div", "avatar");
+  const tile = node("div", "tile guest-folder-tile");
+  tile.append(await deps.symbol("folder", 18, "medium"));
+  face.append(tile);
+  face.setAttribute("aria-hidden", "true");
+  const text = node("div", "text"), line1 = node("div", "line1"), chev = node("span", "chev" + (expanded ? " open" : ""));
+  chev.setAttribute("aria-hidden", "true");
+  chev.append(await deps.symbol("chevron.right", 12, "semibold"));
+  line1.append(node("span", "name t-row-name", title), node("span", "spacer"), chev);
+  const count = `${memberCount} agent${memberCount === 1 ? "" : "s"}`;
+  const summary = waitingCount > 0 ? `${count} · ${waitingCount} waiting` : count;
+  text.append(line1, node("div", "preview t-row-preview", summary));
   item.append(face, text);
   return item;
  }
@@ -224,12 +330,15 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  function update(state: ConnState, latest: BoardUpdate | null, selected: "agents" | "settings", visible: boolean, openPane: string | null) {
   lastArgs = [state, latest, selected, visible, openPane];
   navigation.hidden = !visible || selected !== "agents"; settings.hidden = !options.settings || !visible || selected !== "settings";
-  if (!visible || !state.guest) { last = ""; return; }
+  if (!visible || !state.guest) { watchRoster([]); last = ""; return; }
   const guest = state.guest, access = guest.access;
   const id = grantKey(access);
   const isFolder = Boolean(access.folderID || guest.features.folder);
   const displayTitle = shareDisplayTitle(access);
   const machines = combinedGuestMachines(access, allShares);
+  watchRoster(selected === "agents" && !document.hidden
+   ? machines.flatMap(m => m.grants).filter(g => g.open.kind === "grant" && g.open.id !== id).map(g => g.open.id)
+   : []);
   // Only this share's board (desk_guest.go publishes it as "guest:<id>"): an owner
   // board still held from before the switch must never show here.
   const board = latest?.machineID === `guest:${id}` ? latest : null;
@@ -241,8 +350,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const pausedSet = new Set(guest.pausedPanes ?? []);
   // A live agent has no archive note; an archived one has its note ("" without one).
   const archivedNote = section ? undefined : row?.archivedNote ?? "";
+  const folderExpanded = isFolder ? (folderOpenState.get(id) ?? true) : false;
   // The account panel's presence too: the service's answer can come after Settings was drawn.
-  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError]);
+  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, folderExpanded, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError, [...roster.values()], [...folderOpenState]]);
   if (signature === last) return; last = signature;
   const version = ++generation;
   void (async () => {
@@ -267,22 +377,29 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
      const remove = node("button", "guest-destructive button-secondary", "Remove share"); remove.type = "button";
      remove.onclick = () => confirmLeave(`Remove ${access.machineLabel}?`, `${access.ownerName} deleted folder ${displayTitle}.`, "Remove share", id);
      activeNodes = [await message("exclamationmark.triangle", `${displayTitle} was deleted`, `${access.ownerName} deleted this folder, so its agents are no longer shared.`, remove)];
-    } else if (folderRows.length === 0) {
-     activeNodes = [await message("tray", `No agents in ${displayTitle} yet`, `Agents ${access.ownerName} adds to this folder will show up here automatically.`)];
     } else {
-     const folderHead = node("div", "guest-folder-banner");
-     folderHead.dataset.testid = "guest-folder-header";
-     folderHead.append(await deps.symbol("folder", 14, "medium"), node("span", "t-row-name", displayTitle), node("span", "t-row-preview", ` · ${folderRows.length} agent${folderRows.length === 1 ? "" : "s"}`));
      const archivedIDs = new Set(board.board.archived.map(r => r.id));
-     activeNodes = [
-      folderHead,
-      ...folderRows.map(member => {
-       const isArchived = archivedIDs.has(member.id);
-       const running = !pausedSet.has(member.id) && !isArchived;
-       const open = () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: member.id });
-       return agentRow(member.name || member.id, member, isArchived ? (member.archivedNote ?? "") : undefined, running, openPane === member.id, open);
-      }),
-     ];
+     const waitingCount = folderRows.filter(member => !pausedSet.has(member.id) && !archivedIDs.has(member.id) && member.badge === "waiting").length;
+     const folderHead = await activeFolderRow(displayTitle, folderExpanded, folderRows.length, waitingCount, () => {
+      folderOpenState.set(id, !folderExpanded);
+      last = "";
+      rerender();
+     });
+     if (!folderExpanded) {
+      activeNodes = [folderHead];
+     } else if (folderRows.length === 0) {
+      activeNodes = [folderHead, await message("tray", `No agents in ${displayTitle} yet`, `Agents ${access.ownerName} adds to this folder will show up here automatically.`)];
+     } else {
+      activeNodes = [
+       folderHead,
+       ...folderRows.map(member => {
+        const isArchived = archivedIDs.has(member.id);
+        const running = !pausedSet.has(member.id) && !isArchived;
+        const open = () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: member.id });
+        return agentRow(member.name || member.id, member, isArchived ? (member.archivedNote ?? "") : undefined, running, openPane === member.id, open, true);
+       }),
+      ];
+     }
     }
    } else {
     const open = row ? () => callbacks.open({ machineID: board.machineID, session: board.session, paneID: row.id }) : null;
@@ -292,13 +409,16 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    const reconnecting = guest.availability === "reconnecting" && board ? node("p", "guest-home-note", `${RELAY_RECONNECTING} ${state.message}`) : null;
    reconnecting?.setAttribute("role", "status");
    const parts: HTMLElement[] = [];
-   machines.forEach((m, machineIndex) => {
+   for (const [machineIndex, m] of machines.entries()) {
     const header = node("header", "guest-home-header" + (machineIndex > 0 ? " guest-home-header-other" : ""));
     const title = node("h2", "", m.machine);
     if (machineIndex === 0) title.dataset.testid = "guest-home-title";
+    const hasFolders = (machineIndex === 0 && isFolder) || m.grants.some(g => g.isFolder);
     const countLabel = isFolder && machineIndex === 0 && m.grants.length === 1
      ? `Folder · ${folderRows.length} agent${folderRows.length === 1 ? "" : "s"}`
-     : `${m.grants.length} agent${m.grants.length === 1 ? "" : "s"}`;
+     : hasFolders
+      ? `${m.grants.length} share${m.grants.length === 1 ? "" : "s"}`
+      : `${m.grants.length} agent${m.grants.length === 1 ? "" : "s"}`;
     header.append(title, node("p", "", m.owner ? `Shared by ${m.owner} · ${countLabel}` : countLabel));
     parts.push(header);
     for (const g of m.grants) {
@@ -306,10 +426,10 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
       parts.push(...activeNodes);
       if (reconnecting) parts.push(reconnecting);
      } else {
-      parts.push(inactiveShareRow(g.agent || m.machine, g.open, g.pending, switchingID === g.open.id));
+      parts.push(...await backgroundShare(g, m.machine, switchingID === g.open.id));
      }
     }
-   });
+   }
    if (switchError) {
     const err = node("p", "guest-switch-error", switchError);
     err.setAttribute("role", "alert");

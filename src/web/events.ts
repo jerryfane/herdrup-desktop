@@ -97,6 +97,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  dictationChanged: event("dictationChanged"),
  agentOpen: event("agentOpen"),
  guestGramChanged: event("guestGramChanged"),
+ guestRosterChanged: event("guestRosterChanged"),
  // Prompt history (promptLogDesk.ts) has no prompt_log.changed stream on the owner link: the page
  // never emits it, and promptLog.ts polls.
  promptLogChanged: event("promptLogChanged"),

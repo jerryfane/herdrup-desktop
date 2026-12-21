@@ -214,6 +214,9 @@ func (s *GuestShares) serve(w http.ResponseWriter, req *http.Request) {
 	}
 	index, admitted := r.admit()
 	if !admitted {
+		// Accepted only to know the grant: refused as the relay refuses an
+		// upgrade it accepted, with close code 4429.
+		_ = socket.Close(4429, "rate_limited")
 		return
 	}
 	end, stop := context.WithCancel(req.Context())
