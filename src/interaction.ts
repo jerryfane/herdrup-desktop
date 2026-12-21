@@ -329,7 +329,6 @@ export function interactionBoard(board: BoardUpdate | null) {
     }
    }
   }
-  current.refreshToolTerminals();
  }
 }
 /** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
@@ -371,12 +370,15 @@ export function fillComposer(target: AgentTarget, text: string, send: boolean): 
  if (filled.send) void page.sendPrompt();
  return true;
 }
-export function savedTerminalChanged(target: AgentTarget, label: string | null) {
- current?.handleSavedToolTerminalChanged(target, label);
+export function terminalChanged(target: AgentTarget, label: string | null) {
+ current?.handleToolTerminalChanged(target, label);
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
  if (label === null) { closeInteraction(); document.getElementById("select")!.hidden = false; return; }
  current.title.textContent = label;
  if (current.view) { current.view.name = label; current.view.heading = label; }
+}
+export function terminalsListUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string }[]; supported: boolean; error: unknown | null }) {
+ current?.handleToolTerminalsUpdated(scope, snapshot);
 }
 /** Window for counting consecutive stream auto-reconnects before falling back to manual Refresh. */
 const STREAM_RECONNECT_WINDOW_MS = 30_000;
@@ -2555,11 +2557,11 @@ class Detail {
  handleToolTerminalEvent(event: TerminalEvent) {
   this.toolTerminals?.handleTerminalEvent(event);
  }
- handleSavedToolTerminalChanged(target: AgentTarget, label: string | null) {
-  this.toolTerminals?.onSavedTerminalChanged(target, label);
+ handleToolTerminalChanged(target: AgentTarget, label: string | null) {
+  this.toolTerminals?.onTerminalChanged(target, label);
  }
- refreshToolTerminals() {
-  this.toolTerminals?.onBoardChanged();
+ handleToolTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string }[]; supported: boolean; error: unknown | null }) {
+  this.toolTerminals?.onTerminalsUpdated(scope, snapshot);
  }
  private toolTerminalCapabilities() {
   // A federated pane belongs to another daemon, not this connection's shell registry.

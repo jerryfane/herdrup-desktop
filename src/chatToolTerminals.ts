@@ -107,6 +107,7 @@ export class ChatToolTerminals {
  private visible = false;
  private creating = false;
  private disposed = false;
+ private serverSupported = true;
  private listSeq = 0;
  private copyTimer: ReturnType<typeof setTimeout> | undefined;
  private globalNotice: { text: string; isError: boolean; canRetry?: () => void } | null = null;
@@ -234,9 +235,14 @@ export class ChatToolTerminals {
   if (!wasList && this.visible) void this.refreshTerminals();
  }
 
- onBoardChanged() {
-  if (this.disposed || !this.visible || !this.caps.canList) return;
-  void this.refreshTerminals();
+ onTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: TerminalPane[]; supported: boolean; error: unknown | null }) {
+  if (this.disposed || !this.caps.canList) return;
+  if (scope.machineID !== this.options.target.machineID || normSession(scope.session) !== normSession(this.options.target.session)) return;
+  if (snapshot.error !== null) {
+   if (this.visible) this.showGlobalNotice(`Couldn't load terminals: ${errorText(snapshot.error)}`, true, () => void this.refreshTerminals());
+   return;
+  }
+  this.applyListedTerminals(snapshot.panes, snapshot.supported);
  }
 
  applyFontSize(size: number) {
@@ -249,7 +255,7 @@ export class ChatToolTerminals {
   }
  }
 
- onSavedTerminalChanged(target: AgentTarget, label: string | null) {
+ onTerminalChanged(target: AgentTarget, label: string | null) {
   if (this.disposed) return;
   if (target.machineID !== this.options.target.machineID || normSession(target.session) !== normSession(this.options.target.session)) return;
   if (label === null) {
@@ -274,35 +280,52 @@ export class ChatToolTerminals {
   if (updated) this.renderTabs();
  }
 
+ private applyListedTerminals(listed: TerminalPane[], supported: boolean) {
+  this.serverSupported = supported;
+  if (!supported) {
+   this.teardownAllShellRuntimes();
+   this.shells = [];
+   const wasShell = !this.isAgentSelected;
+   this.selectedKey = AGENT_KEY;
+   this.syncCapabilitiesUI();
+   this.renderTabs();
+   this.syncSelectionUI();
+   if (wasShell) this.options.onActiveChange();
+   return;
+  }
+  this.syncCapabilitiesUI();
+  const seen = new Set<string>();
+  this.shells = listed.filter(entry => {
+   if (!entry.paneID || entry.paneID === this.options.agentPaneID || seen.has(entry.paneID)) return false;
+   seen.add(entry.paneID);
+   this.transientShells.delete(entry.paneID);
+   return true;
+  });
+  for (const [paneID, entry] of this.transientShells) {
+   if (!seen.has(paneID) && paneID !== this.options.agentPaneID) {
+    seen.add(paneID);
+    this.shells.push(entry);
+   }
+  }
+  if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
+   this.teardownShellRuntime(this.selectedKey);
+   this.selectedKey = AGENT_KEY;
+   this.renderTabs();
+   this.syncSelectionUI();
+   this.options.onActiveChange();
+   return;
+  }
+  this.renderTabs();
+  this.syncSelectionUI();
+ }
+
  async refreshTerminals(): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
   const seq = ++this.listSeq;
   try {
    const listed = await Desk.terminals(this.options.target.machineID, this.options.target.session);
    if (this.disposed || seq !== this.listSeq || !this.caps.canList) return;
-   const seen = new Set<string>();
-   this.shells = listed.filter(entry => {
-    if (!entry.paneID || entry.paneID === this.options.agentPaneID || seen.has(entry.paneID)) return false;
-    seen.add(entry.paneID);
-    this.transientShells.delete(entry.paneID);
-    return true;
-   });
-   for (const [paneID, entry] of this.transientShells) {
-    if (!seen.has(paneID) && paneID !== this.options.agentPaneID) {
-     seen.add(paneID);
-     this.shells.push(entry);
-    }
-   }
-   if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
-    this.teardownShellRuntime(this.selectedKey);
-    this.selectedKey = AGENT_KEY;
-    this.renderTabs();
-    this.syncSelectionUI();
-    this.options.onActiveChange();
-    return;
-   }
-   this.renderTabs();
-   this.syncSelectionUI();
+   this.applyListedTerminals(listed.panes, listed.supported);
   } catch (error) {
    if (this.disposed || seq !== this.listSeq) return;
    this.showGlobalNotice(`Couldn't load terminals: ${errorText(error)}`, true, () => void this.refreshTerminals());
@@ -360,7 +383,7 @@ export class ChatToolTerminals {
    if (this.disposed) return;
   }
   if (!this.shells.some(s => s.paneID === targetID)) {
-   const entry: TerminalPane = { paneID: targetID, terminalID: targetID, label: targetID, workspaceID: "", tabID: "" };
+   const entry: TerminalPane = { paneID: targetID, label: targetID };
    this.transientShells.set(targetID, entry);
    this.shells = [...this.shells, entry];
   }
@@ -711,8 +734,9 @@ export class ChatToolTerminals {
  }
 
  private syncCapabilitiesUI() {
-  this.addButton.hidden = !this.caps.canCreate;
-  this.addButton.disabled = this.creating || !this.caps.canCreate;
+  const canCreate = this.caps.canCreate && this.serverSupported;
+  this.addButton.hidden = !canCreate;
+  this.addButton.disabled = this.creating || !canCreate;
   this.addButton.setAttribute("aria-busy", String(this.creating));
  }
 

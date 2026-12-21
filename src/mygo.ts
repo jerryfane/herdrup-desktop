@@ -2164,13 +2164,20 @@ export interface TerminalHistoryPage {
   unavailable?: string;
 }
 
+/**
+ * TerminalList is the plain-shell panes on a session and whether the server
+ * supports pane.list. When Supported is false, callers hide terminal listing
+ * and creation.
+ */
+export interface TerminalList {
+  panes: TerminalPane[];
+  supported: boolean;
+}
+
 /** TerminalPane is a plain shell pane on the connected herdr session, read from pane.list. */
 export interface TerminalPane {
   paneID: string;
-  terminalID: string;
   label: string;
-  workspaceID: string;
-  tabID: string;
 }
 
 /**
@@ -3823,7 +3830,7 @@ export const Desk = {
   terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {
     return call("Desk.TerminalSize", token, streamID, cols, rows);
   },
-  terminals(machineID: string, session: string): Promise<TerminalPane[]> {
+  terminals(machineID: string, session: string): Promise<TerminalList> {
     return call("Desk.Terminals", machineID, session);
   },
   testNotification(): Promise<void> {

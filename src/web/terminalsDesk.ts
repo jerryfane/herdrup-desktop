@@ -2,8 +2,8 @@
 // herdr pane.list, plus pane.rename and pane.close. Opening one is desk.ts openTerminalView;
 // creating one is createDesk.ts.
 
-import type { AgentTarget, Desk as GoDesk, TerminalPane } from "../mygo";
-import { plainTerminalPanes, type RawPaneInfo } from "../terminalListModel";
+import type { AgentTarget, Desk as GoDesk, TerminalList, TerminalPane } from "../mygo";
+import { isPlainTerminalPane, plainTerminalPanes, type RawPaneInfo } from "../terminalListModel";
 import { ErrUnsupported } from "./engine";
 import { boardLink, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 
@@ -82,7 +82,7 @@ async function migrateLegacyWebTerminals(link: OwnerLink, panes: RawPaneInfo[]):
         const savedLabel = typeof entry?.label === "string" ? entry.label.trim() : "";
         if (!paneID || !savedLabel) continue;
         const pane = byID.get(paneID);
-        if (!pane) continue;
+        if (!pane || !isPlainTerminalPane(pane)) continue;
         if (typeof pane.label === "string" && pane.label.trim() !== "") continue;
         try {
           await ownerCall("pane.rename", { pane_id: paneID, label: savedLabel }, "pane_info", { link });
@@ -113,21 +113,23 @@ async function migrateLegacyWebTerminals(link: OwnerLink, panes: RawPaneInfo[]):
 }
 
 export const terminalsDesk = {
-  async terminals(machineID: string, session: string): Promise<TerminalPane[]> {
+  async terminals(machineID: string, session: string): Promise<TerminalList> {
     const link = boardLink(machineID, session);
     const panes = await listSessionPanes(link);
-    if (panes === null) return [];
+    if (panes === null) return { panes: [], supported: false };
     await migrateLegacyWebTerminals(link, panes);
-    return plainTerminalPanes(panes);
+    return { panes: plainTerminalPanes(panes), supported: true };
   },
   async renameTerminal(target: AgentTarget, label: string): Promise<void> {
     label = label.trim();
     if (label === "") throw new Error("terminal label is empty");
     const link = boardLink(target.machineID, target.session);
+    await findSessionTerminal(link, target.paneID);
     await ownerCall("pane.rename", { pane_id: target.paneID, label }, "pane_info", { link });
   },
   async closeTerminal(target: AgentTarget): Promise<void> {
     const link = boardLink(target.machineID, target.session);
+    await findSessionTerminal(link, target.paneID);
     await ownerCall("pane.close", { pane_id: target.paneID }, "ok", { link });
   },
 } satisfies Partial<DeskFns>;

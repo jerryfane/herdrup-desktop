@@ -16,6 +16,8 @@ const globals = globalThis as unknown as Record<string, unknown>;
 const saved = { mygo: globals.mygo, document: globals.document, CSS: globals.CSS, getComputedStyle: globals.getComputedStyle };
 let handlers: Record<string, Handler> = {};
 let terminalRows: typeof Terminals.terminalRows;
+let refreshTerminals: typeof Terminals.refreshTerminals;
+let resetTerminalsCache: typeof Terminals.resetTerminalsCache;
 /** Computed transforms by element (none when absent): a reorder animation's current offset. */
 const transforms = new WeakMap<object, string>();
 
@@ -24,7 +26,7 @@ beforeAll(async () => {
   globals.document = new FakeDocument();
   globals.CSS = { escape: (value: string) => value };
   globals.getComputedStyle = (node: object) => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px", transform: transforms.get(node) ?? "none" });
-  ({ terminalRows } = await importPage(() => import("../src/terminals")));
+  ({ terminalRows, refreshTerminals, resetTerminalsCache } = await importPage(() => import("../src/terminals")));
 });
 afterAll(() => {
   for (const dialog of (globals.document as FakeDocument).body.all().filter(n => n.tagName === "dialog")) dialog.close();
@@ -39,7 +41,7 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 const SCOPE = { machineID: "dev@box:22", session: "" };
-const terminal = (paneID: string, label: string): TerminalPane => ({ paneID, terminalID: paneID, label, workspaceID: "w1", tabID: "t1" });
+const terminal = (paneID: string, label: string): TerminalPane => ({ paneID, label });
 
 /** The roster (main.ts #roster: the search field above #rows) with a collapsed "Idle"
  *  disclosure when asked and the saved terminals' section matching `query`, drawn again on every
@@ -56,15 +58,13 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: TerminalPan
   roster.append(search, rows);
   doc.body.append(roster);
   if (o.view) { const { top, bottom } = o.view; Object.assign(roster, { getBoundingClientRect: () => ({ left: 0, right: 300, top, bottom, width: 300, height: bottom - top }) }); }
+  resetTerminalsCache();
   let list = o.list ?? [terminal("p1", "deploy-shell"), terminal("p2", "logs")];
-  // Held lists: the next `holds` reads wait until released, oldest first.
+  // Held draws: the next `holds` draws wait until released, oldest first.
   let holds = 0;
   const waiting: (() => void)[] = [];
   handlers = {
-    "Desk.Terminals": async () => {
-      if (holds > 0) { holds--; const held = Promise.withResolvers<void>(); waiting.push(held.resolve); await held.promise; }
-      return list;
-    },
+    "Desk.Terminals": async () => ({ panes: list, supported: true }),
     "Desk.RenameTerminal": o.rename ?? ((target: { paneID: string }, label: string) => { list = list.map(t => t.paneID === target.paneID ? { ...t, label } : t); }),
     "Desk.CloseTerminal": o.close ?? ((target: { paneID: string }) => { list = list.filter(t => t.paneID !== target.paneID); }),
   };
@@ -83,6 +83,7 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: TerminalPan
   });
   const draw = async () => {
     const at = ++generation;
+    if (holds > 0) { holds--; const held = Promise.withResolvers<void>(); waiting.push(held.resolve); await held.promise; }
     const section = await terminalRows(SCOPE, o.query ?? "", symbol, draw, focus.request) as unknown as FakeElement | null;
     if (at !== generation) return;
     focus.replacing();
@@ -93,6 +94,7 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: TerminalPan
     nav.settle();
     focus.commit(at);
   };
+  await refreshTerminals(SCOPE, { force: true });
   await draw();
   const row = (paneID: string) => doc.querySelector(`.saved-terminal-row[data-id="${paneID}"]`);
   const opener = row("p1")!;
@@ -112,7 +114,7 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: TerminalPan
     waiting: () => waiting.length,
     release() { waiting.shift()!(); },
     /** The terminal closed elsewhere: the next read leaves it out. */
-    drop(paneID: string) { list = list.filter(t => t.paneID !== paneID); },
+    drop(paneID: string) { list = list.filter(t => t.paneID !== paneID); void refreshTerminals(SCOPE, { force: true }); },
     /** A press and release on the scrim: the dialog's ::backdrop, outside its box. */
     scrim() { dialog.dispatchEvent(at("pointerdown")); dialog.dispatchEvent(at("click")); },
     /** Esc: the dialog's cancel, which closes it unless a listener prevents it. */
@@ -318,4 +320,26 @@ test("a refused close gives the controls back and puts the focus on Cancel", asy
   expect(m.dialog.querySelectorAll("button").every(b => !b.disabled)).toBe(true);
   expect(m.doc.activeElement).toBe(m.button("Cancel"));
   expect(m.confirm.text()).toContain("machine offline");
+});
+
+test("roster redraws reuse cached terminals without calling Desk.Terminals on every redraw", async () => {
+  resetTerminalsCache();
+  const doc = new FakeDocument();
+  globals.document = doc;
+  let calls = 0;
+  handlers = {
+    "Desk.Terminals": async () => {
+      calls++;
+      return { panes: [terminal("p1", "deploy-shell"), terminal("p2", "logs")], supported: true };
+    },
+  };
+  const symbol = async () => doc.createElement("span") as unknown as HTMLElement;
+  await refreshTerminals(SCOPE, { listedAt: "t1" });
+  const all = await terminalRows(SCOPE, "", symbol, async () => {}, () => {});
+  const dep = await terminalRows(SCOPE, "dep", symbol, async () => {}, () => {});
+  const log = await terminalRows(SCOPE, "log", symbol, async () => {}, () => {});
+  expect(all).not.toBeNull();
+  expect(dep).not.toBeNull();
+  expect(log).not.toBeNull();
+  expect(calls).toBe(1);
 });

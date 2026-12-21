@@ -1,15 +1,35 @@
 import { Desk, events, type AgentTarget, type BoardUpdate, type TerminalPane } from "./mygo";
-import { savedTerminalChanged, selectInteraction } from "./interaction";
+import { terminalChanged, selectInteraction } from "./interaction";
 import "./terminals.css";
 import { errorText } from "./errors";
 import { deskOffers, ownerWrites } from "./shellModel";
 import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
-import { actionAsk, confirmCopy, escapeStep, manageOffer, type TerminalAction } from "./terminalManageModel";
+import { confirmCopy, escapeStep } from "./terminalManageModel";
+import { TerminalListCache, type TerminalCacheChange, type TerminalCacheSnapshot } from "./terminalListModel";
 
 type Scope = Pick<BoardUpdate, "machineID" | "session">;
 type SymbolRenderer = (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const session = (value: string) => value === "default" ? "" : value;
+const cache = new TerminalListCache((machineID, ses) => Desk.terminals(machineID, ses));
+
+export function terminalsSupported(scope: Scope | null | undefined): boolean {
+  return deskOffers("terminals") && cache.isSupported(scope);
+}
+
+export function refreshTerminals(scope: Scope, opts?: { listedAt?: string; force?: boolean }): Promise<TerminalCacheSnapshot | undefined> {
+  if (!deskOffers("terminals")) return Promise.resolve(undefined);
+  return cache.refresh(scope, opts);
+}
+
+export function onTerminalsChanged(listener: (change: TerminalCacheChange) => void): () => void {
+  return cache.onChange(listener);
+}
+
+export function resetTerminalsCache(): void {
+  cache.clear();
+}
+
 let active: { scope: Scope; writes: boolean; close(): void } | null = null;
 events.boardChanged.on(board => { if (active && (active.scope.machineID !== board.machineID || session(active.scope.session) !== session(board.session))) active.close(); });
 // Renaming and closing write on the machine: a web owner's link may only under a terminal-scope
@@ -18,6 +38,7 @@ events.boardChanged.on(board => { if (active && (active.scope.machineID !== boar
 let writes = ownerWrites({}), machine = "";
 events.stateChanged.on(state => {
   writes = ownerWrites(state); machine = state.machine;
+  if (state.phase !== "connected") cache.clear();
   if (active && (state.phase !== "connected" || active.writes !== writes)) active.close();
 });
 // The machine Manage terminal names: the boot state's (main.ts reads it with Desk.state()), then each change.
@@ -25,14 +46,21 @@ void Desk.state().then(state => { machine ||= state.machine; }).catch(() => {});
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
 function button(text: string, action: () => void) { const node = el("button", "", text); node.type = "button"; node.onclick = action; return node; }
 
-/** The plain shell terminals' rows for the roster (main.ts renderRows): `redraw` draws the roster
- *  again, `focusPane` has it give the focus to a pane's row once drawn (rosterFocus.ts). */
+/** The plain shell terminals' rows for the roster (main.ts renderRows), read from the per-scope
+ *  cache so redraws never wait on a machine round trip: `redraw` draws the roster again,
+ *  `focusPane` has it give the focus to a pane's row once drawn (rosterFocus.ts). */
 export async function terminalRows(scope: Scope, query: string, symbol: SymbolRenderer, redraw: () => Promise<void>, focusPane: (paneID: string, trigger: HTMLElement) => void): Promise<HTMLElement | null> {
   // The browser lists terminals once its terminals group is registered (shellModel.ts).
   if (!deskOffers("terminals")) return null;
-  const listed = await Desk.terminals(scope.machineID, scope.session);
+  const entry = cache.peek(scope);
+  if (!entry) {
+    void refreshTerminals(scope);
+    return null;
+  }
+  if (entry.error !== null) throw entry.error;
+  if (!entry.supported) return null;
   const needle = query.trim().toLocaleLowerCase();
-  const entries = listed.filter(entry => !needle || entry.label.toLocaleLowerCase().includes(needle));
+  const entries = entry.panes.filter(item => !needle || item.label.toLocaleLowerCase().includes(needle));
   if (!entries.length) return null;
   const section = el("section", "saved-terminals"), heading = el("h2", "saved-terminals-heading", "Terminals");
   section.append(heading);
@@ -69,8 +97,6 @@ export async function terminalRows(scope: Scope, query: string, symbol: SymbolRe
  *  into a confirm (Cancel, then the violet action); Esc goes back. */
 function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLElement, redraw: () => Promise<void>, focusPane: (paneID: string, trigger: HTMLElement) => void) {
   active?.close();
-  const offer = manageOffer(writes);
-  if (!offer.rename && !offer.actions.length) return;
   let disposed = false, busy = false, changed = false, step: "form" | "confirm" = "form";
   const where = machine || "this machine";
   const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}.`, form: true, cls: "terminal-manage-dialog" });
@@ -79,11 +105,11 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
   const input = el("input"); input.id = "terminal-manage-name"; input.value = terminal.label;
   input.autocomplete = "off"; input.spellcheck = false; input.setAttribute("autocapitalize", "off");
   const field = formField("Name", input, "Shown in the Agents list.");
-  if (offer.rename) shell.add(field.root);
-  const asks = offer.actions.map(action => footerButton(actionAsk(action), "ghost", () => ask(action)));
-  if (asks.length) asks.at(-1)!.classList.add("terminal-manage-start");
-  shell.footer.append(...asks);
-  if (offer.rename) { const save = el("button", "button-filled", "Save"); save.type = "submit"; shell.footer.append(save); }
+  shell.add(field.root);
+  const closeAsk = footerButton("Close terminal…", "ghost", () => ask());
+  closeAsk.classList.add("terminal-manage-start");
+  const save = el("button", "button-filled", "Save"); save.type = "submit";
+  shell.footer.append(closeAsk, save);
 
   // The confirm, in the same box: the alert layout (no X), Cancel first and focused.
   const confirm = el("div", "terminal-manage-confirm"); confirm.hidden = true;
@@ -97,8 +123,8 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
     dialog.setAttribute("aria-labelledby", title.id);
     if (desc) dialog.setAttribute("aria-describedby", desc.id); else dialog.removeAttribute("aria-describedby");
   };
-  function ask(action: TerminalAction) {
-    const copy = confirmCopy(action, terminal.label, where);
+  function ask() {
+    const copy = confirmCopy(terminal.label, where);
     cTitle.textContent = copy.title; cText.textContent = copy.message; go.textContent = copy.go;
     go.onclick = () => { void perform(() => Desk.closeTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; cancel.focus(); }); };
     step = "confirm"; status.hidden = true; form.hidden = true; x.hidden = true; confirm.hidden = false;
@@ -108,7 +134,7 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
   function back() {
     step = "form"; confirm.hidden = true; form.hidden = false; x.hidden = false;
     dialog.removeAttribute("role"); labelled(shell.title, shell.description);
-    asks[0]!.focus();
+    closeAsk.focus();
   }
   const working = (on: boolean) => {
     busy = on; input.disabled = on;
@@ -121,7 +147,8 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
     working(true);
     try {
       await work(); if (disposed) return;
-      changed = true; savedTerminalChanged(target, nextLabel);
+      changed = true; terminalChanged(target, nextLabel);
+      await refreshTerminals(target, { force: true });
       await redraw(); if (!disposed) dialog.close();
     } catch (error) { if (!disposed) { working(false); report(error); } }
   }
@@ -149,6 +176,6 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
   }, { once: true });
   // The scrim closes the form, never the confirm (an alert dialog asks for an explicit choice)
   // nor a change on its way, which finishes in the dialog.
-  shell.show({ initial: offer.rename ? input : asks[0], trigger: row, dismissible: () => step === "form" && !busy });
-  if (offer.rename) input.select();
+  shell.show({ initial: input, trigger: row, dismissible: () => step === "form" && !busy });
+  input.select();
 }

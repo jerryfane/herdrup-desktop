@@ -1,6 +1,6 @@
 // desk_create.go and internal/engine/create.go for the browser's owner link: New agent (agent.kinds,
 // fs.list_dir, then pane.split → agent.start, closing the new pane when the start is refused) and
-// New terminal (pane.split, then saved in terminalsDesk.ts). One creation at a time, as Go's Desk:
+// New terminal (pane.list check, pane.split, then pane.rename; listed in terminalsDesk.ts). One creation at a time, as Go's Desk:
 // opened on the owner link's board, it ends when closed, when another opens, or with the link.
 // herdr allows these methods to a terminal-scope owner link only (herdr#510); the shell offers
 // New agent and New terminal only there (main.ts ownerWrites).
@@ -13,7 +13,7 @@ import { pathBase, type AgentInfo } from "./board";
 import { ErrUnsupported, ResultTagError } from "./engine";
 import { boardLink, CLOSING_WAIT_MS, currentOwnerLink, onLinkClosing, ownerCall, OwnerRefusedError, ownerSplit, type OwnerLink } from "./ownerLink";
 import type { StartWatch } from "./startedAgents";
-import { nextFreeTerminalLabel, terminalDisplayLabel } from "../terminalListModel";
+import { nextFreeTerminalLabel, terminalDisplayLabel, type RawPaneInfo } from "../terminalListModel";
 import { listSessionPanes } from "./terminalsDesk";
 
 type DeskFns = typeof GoDesk;
@@ -61,10 +61,10 @@ class EmptyPane {
  /** Settles once the last start's outcome is classified (startOut set). */
  #starting: Promise<void> = Promise.resolve();
  #cleanup: Promise<unknown> | null = null;
- /** The one decision on the pane between its cleanup and a save (createTerminal): "closing" from
-  *  the moment its cleanup begins (the pane closes, and nothing keeps it after, a split answered
-  *  later included), "kept" once a save's record was written (the cleanup leaves it). Whichever
-  *  comes first stands. */
+ /** The one decision on the pane between its cleanup and keeping it (createTerminal): "closing"
+  *  from the moment its cleanup begins (the pane closes, and nothing keeps it after, a split
+  *  answered later included), "kept" once createTerminal claims the live pane (the cleanup leaves
+  *  it). Whichever comes first stands. */
  #claim: "closing" | "kept" | null = null;
  readonly #off: () => void;
 
@@ -80,12 +80,10 @@ class EmptyPane {
   if (end.aborted) ended();
  }
 
- /** The creation or its link ended: the pane closes, and a save keeps nothing (persistAndKeep). */
+ /** The creation or its link ended: the pane closes, and createTerminal will not keep it. */
  get taken(): boolean { return this.#claim === "closing"; }
 
- /** A save's record was written: the pane is kept (its cleanup leaves it). persistAndKeep checks
-  *  taken, writes and keeps in one synchronous step under the terminal store's lock; a write
-  *  storage refused throws first, so the cleanup still closes the pane. */
+ /** Claims the live pane for the caller so cleanup will leave it open. */
  keep() { this.#claim = "kept"; }
 
  /** desk_create.go cleanupCreatedPane, once, whoever asks: unless a save kept the pane, it is
@@ -396,6 +394,18 @@ export const createDesk = {
   try {
    if (v.used) throw new Error("this creation request was already sent; inspect its result before creating another");
    v.used = true;
+   let existing: RawPaneInfo[] = [];
+   try {
+    const listed = await listSessionPanes(v.link, v.signal);
+    if (listed === null) {
+     v.used = false;
+     return { phase: "failed", message: "This machine's herdr does not support listing terminals." };
+    }
+    existing = listed;
+   } catch (error) {
+    if (notMutated(error)) { v.used = false; return { phase: "failed", message: text(error) }; }
+    console.warn("new terminal: pane.list for next label:", error);
+   }
    const pane = new EmptyPane(v.link, v.signal, () => splitPane(v, ""));
    try {
     await pane.made;
@@ -403,15 +413,14 @@ export const createDesk = {
     if (notMutated(error)) { v.used = false; return { phase: "failed", message: text(error) }; }
     return { phase: "uncertain", message: "The new-terminal result is unknown. Inspect the original machine before creating another: " + text(error) };
    }
-   if (pane.taken) return { phase: "failed", message: CHANGED };
+   if (pane.taken) {
+    const lost = "The new terminal was cancelled because the connection or session changed.";
+    const failure = await pane.cleanup();
+    if (failure !== null) return { phase: "uncertain", message: `${lost} Could not close its pane ${pane.id}: ${text(failure)}` };
+    return { phase: "failed", message: `${lost} Its pane was closed.` };
+   }
    pane.keep();
    pane.release();
-   let existing: import("../terminalListModel").RawPaneInfo[] = [];
-   try {
-    existing = (await listSessionPanes(v.link, v.signal)) ?? [];
-   } catch (error) {
-    console.warn("new terminal: pane.list for next label:", error);
-   }
    const nextLabel = nextFreeTerminalLabel(existing);
    let label = "Terminal";
    try {
@@ -420,16 +429,9 @@ export const createDesk = {
    } catch (error) {
     console.warn(`new terminal: labelling pane ${pane.id} as ${nextLabel}:`, error);
    }
-   const matched = existing.find(p => p.pane_id === pane.id);
    return {
     phase: "started",
-    terminal: {
-     paneID: pane.id,
-     terminalID: matched?.terminal_id ?? pane.id,
-     label,
-     workspaceID: matched?.workspace_id ?? "",
-     tabID: matched?.tab_id ?? "",
-    },
+    terminal: { paneID: pane.id, label },
     message: "",
    };
   } finally { v.busy = false; }

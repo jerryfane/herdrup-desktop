@@ -38,16 +38,19 @@ func TestTerminalsListsOnlyPlainShellsInServerOrderWithLabelFallback(t *testing.
 		t.Fatal(err)
 	}
 	want := []TerminalPane{
-		{PaneID: "p-shell-2", TerminalID: "t2", Label: "Build logs", WorkspaceID: "w1", TabID: "tab1"},
-		{PaneID: "p-shell-1", TerminalID: "t1", Label: "Terminal", WorkspaceID: "w2", TabID: "tab2"},
-		{PaneID: "p-shell-blank", TerminalID: "t3", Label: "Terminal", WorkspaceID: "w2", TabID: "tab3"},
+		{PaneID: "p-shell-2", Label: "Build logs"},
+		{PaneID: "p-shell-1", Label: "Terminal"},
+		{PaneID: "p-shell-blank", Label: "Terminal"},
 	}
-	if len(got) != len(want) {
-		t.Fatalf("got %d terminals %+v, want %d %+v", len(got), got, len(want), want)
+	if !got.Supported {
+		t.Fatalf("expected supported=true, got %+v", got)
+	}
+	if len(got.Panes) != len(want) {
+		t.Fatalf("got %d terminals %+v, want %d %+v", len(got.Panes), got.Panes, len(want), want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("terminal[%d] = %+v, want %+v", i, got[i], want[i])
+		if got.Panes[i] != want[i] {
+			t.Fatalf("terminal[%d] = %+v, want %+v", i, got.Panes[i], want[i])
 		}
 	}
 
@@ -90,8 +93,8 @@ func TestTerminalsHidesListWhenPaneListUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unsupported pane.list returned error: %v", err)
 	}
-	if len(got) != 0 {
-		t.Fatalf("expected empty list on unsupported server, got %+v", got)
+	if got.Supported || len(got.Panes) != 0 {
+		t.Fatalf("expected unsupported empty list on unsupported server, got %+v", got)
 	}
 }
 
@@ -239,7 +242,7 @@ func TestLegacyTerminalsMigrationRenamesOnlyEmptyLabelLivePanesThenDropsStore(t 
 	if len(renames) != 2 || renames[0] != "p-empty=Build logs" || renames[1] != "p-fail=Failing Name" {
 		t.Fatalf("unexpected migration renames: %v", renames)
 	}
-	if len(got) != 3 || got[0].Label != "Build logs" || got[1].Label != "Server Name" || got[2].Label != "Terminal" {
+	if len(got.Panes) != 3 || got.Panes[0].Label != "Build logs" || got.Panes[1].Label != "Server Name" || got.Panes[2].Label != "Terminal" {
 		t.Fatalf("unexpected terminals after migration: %+v", got)
 	}
 	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
@@ -252,6 +255,131 @@ func TestLegacyTerminalsMigrationRenamesOnlyEmptyLabelLivePanesThenDropsStore(t 
 	}
 	if len(renames) != 2 {
 		t.Fatalf("migration retried on second load: %v", renames)
+	}
+}
+
+func TestCreateTerminalRefusesWhenPaneListUnsupported(t *testing.T) {
+	splitCalls := 0
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.list":
+				return nil, &fakeherdr.APIError{Code: "unknown_method", Message: "unknown method pane.list"}
+			case "pane.split":
+				splitCalls++
+				return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": "p-orphan"}}, nil
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	if err := d.OpenCreation(board.MachineID, board.Session, "c-unsupported"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.CreateTerminal(context.Background(), "c-unsupported")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Phase != "failed" {
+		t.Fatalf("expected failed phase when pane.list unsupported, got %+v", res)
+	}
+	if splitCalls != 0 {
+		t.Fatalf("expected 0 pane.split calls when pane.list unsupported, got %d", splitCalls)
+	}
+}
+
+func TestRenameAndCloseTerminalRejectAgentPane(t *testing.T) {
+	var mutated []string
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.list":
+				return map[string]any{
+					"type": "pane_list",
+					"panes": []any{
+						map[string]any{"pane_id": "p-shell", "label": "Shell", "agent_status": "unknown", "focused": false, "revision": 1},
+						map[string]any{"pane_id": "p-agent", "label": "Claude", "agent": "claude", "agent_status": "idle", "focused": false, "revision": 1},
+					},
+				}, nil
+			case "pane.rename":
+				mutated = append(mutated, "rename")
+				return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": "p-agent"}}, nil
+			case "pane.close":
+				mutated = append(mutated, "close")
+				return map[string]any{"type": "ok"}, nil
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	agentTarget := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: "p-agent"}
+	if err := d.RenameTerminal(context.Background(), agentTarget, "Hijacked"); err == nil {
+		t.Fatal("RenameTerminal accepted an agent pane")
+	}
+	if err := d.CloseTerminal(context.Background(), agentTarget); err == nil {
+		t.Fatal("CloseTerminal accepted an agent pane")
+	}
+	if len(mutated) != 0 {
+		t.Fatalf("agent pane received mutations %v", mutated)
+	}
+}
+
+func TestLegacyTerminalsMigrationSkipsAgentPanes(t *testing.T) {
+	var renames []string
+	panes := []map[string]any{
+		{"pane_id": "p-shell", "agent_status": "unknown", "focused": false, "revision": 1},
+		{"pane_id": "p-agent", "agent": "claude", "agent_status": "idle", "focused": false, "revision": 1},
+	}
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.list":
+				out := make([]any, len(panes))
+				for i, p := range panes {
+					out[i] = p
+				}
+				return map[string]any{"type": "pane_list", "panes": out}, nil
+			case "pane.rename":
+				var p struct {
+					PaneID string `json:"pane_id"`
+					Label  string `json:"label"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				renames = append(renames, p.PaneID+"="+p.Label)
+				return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": p.PaneID, "label": p.Label}}, nil
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	scope := terminalScope(board.MachineID, board.Session)
+	raw, err := json.Marshal(map[string][]legacySavedTerminal{
+		scope: {
+			{PaneID: "p-shell", Label: "Build logs"},
+			{PaneID: "p-agent", Label: "Terminal 1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.dir, "terminals.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.Terminals(context.Background(), board.MachineID, board.Session); err != nil {
+		t.Fatal(err)
+	}
+	if len(renames) != 1 || renames[0] != "p-shell=Build logs" {
+		t.Fatalf("expected only plain shell to be migrated, got renames=%v", renames)
 	}
 }
 
@@ -273,7 +401,7 @@ func TestTerminalRenameCloseAndWriteAuthority(t *testing.T) {
 		t.Fatal("plain terminal started an agent")
 	}
 	listed, err := d.Terminals(context.Background(), target.MachineID, target.Session)
-	if err != nil || len(listed) != 1 || listed[0].Label != "Build logs" || listed[0].PaneID != target.PaneID {
+	if err != nil || !listed.Supported || len(listed.Panes) != 1 || listed.Panes[0].Label != "Build logs" || listed.Panes[0].PaneID != target.PaneID {
 		t.Fatalf("listed: %+v %v", listed, err)
 	}
 	if _, err := d.OpenTerminalView(context.Background(), target, "shell"); err != nil {
@@ -286,7 +414,7 @@ func TestTerminalRenameCloseAndWriteAuthority(t *testing.T) {
 		t.Fatal("closed terminal retained write authority")
 	}
 	after, err := d.Terminals(context.Background(), target.MachineID, target.Session)
-	if err != nil || len(after) != 0 {
+	if err != nil || len(after.Panes) != 0 {
 		t.Fatalf("closed pane still listed: %+v %v", after, err)
 	}
 }
@@ -339,7 +467,7 @@ func TestPlainTerminalWritesWithoutSubmittingAndSurfacesErrors(t *testing.T) {
 		t.Fatal("rename refusal was hidden")
 	}
 	unchanged, err := d.Terminals(context.Background(), target.MachineID, target.Session)
-	if err != nil || len(unchanged) != 1 || unchanged[0].Label != "Terminal" {
+	if err != nil || len(unchanged.Panes) != 1 || unchanged.Panes[0].Label != "Terminal" {
 		t.Fatalf("refused rename changed label: %+v %v", unchanged, err)
 	}
 	receipt, err := d.ChatPrompt(context.Background(), "shell", "printf hello")
@@ -358,7 +486,7 @@ func TestPlainTerminalWritesWithoutSubmittingAndSurfacesErrors(t *testing.T) {
 		t.Fatal("unexpected close reply accepted")
 	}
 	stillThere, err := d.Terminals(context.Background(), target.MachineID, target.Session)
-	if err != nil || len(stillThere) != 1 || stillThere[0].PaneID != target.PaneID {
+	if err != nil || len(stillThere.Panes) != 1 || stillThere.Panes[0].PaneID != target.PaneID {
 		t.Fatalf("failed close dropped pane from server list: %+v %v", stillThere, err)
 	}
 }

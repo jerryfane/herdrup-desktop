@@ -294,19 +294,29 @@ test("terminals lists only plain shell panes in server order with label fallback
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`;
  try {
-  expect(await terminalsDesk.terminals(machineID, "")).toEqual([
-   { paneID: "p-b", terminalID: "t-b", label: "Build logs", workspaceID: "w1", tabID: "tab1" },
-   { paneID: "p-a", terminalID: "t-1", label: "Terminal", workspaceID: "w2", tabID: "tab2" },
-   { paneID: "p-blank", terminalID: "t-2", label: "Terminal", workspaceID: "w2", tabID: "tab3" },
-  ]);
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual({
+   panes: [
+    { paneID: "p-b", label: "Build logs" },
+    { paneID: "p-a", label: "Terminal" },
+    { paneID: "p-blank", label: "Terminal" },
+   ],
+   supported: true,
+  });
   // Any listed plain shell can be opened.
   const view = await desk.openTerminalView({ machineID, session: "", paneID: "p-a" }, "term-1");
   expect(view).toMatchObject({ paneID: "p-a", heading: "Terminal", plainTerminal: true, group: "terminal" });
-  // Agent panes and unknown panes cannot be opened as plain terminals.
+  // Agent panes and unknown panes cannot be opened, renamed, or closed as plain terminals.
   expect(String(await desk.openTerminalView({ machineID, session: "", paneID: "p-agent" }, "term-2").catch(e => e))).toContain("not found");
-  // Older servers without pane.list hide the terminal list cleanly.
+  expect(String(await terminalsDesk.renameTerminal({ machineID, session: "", paneID: "p-agent" }, "Hijack").catch(e => e))).toContain("not found");
+  expect(String(await terminalsDesk.closeTerminal({ machineID, session: "", paneID: "p-agent" }).catch(e => e))).toContain("not found");
+  expect(h.called("pane.rename")).toHaveLength(0);
+  expect(h.called("pane.close")).toHaveLength(0);
+  // Older servers without pane.list hide the terminal list and refuse create cleanly.
   unsupported = true;
-  expect(await terminalsDesk.terminals(machineID, "")).toEqual([]);
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual({ panes: [], supported: false });
+  await createDesk.openCreation(machineID, "", "t-unsupported");
+  expect((await createDesk.createTerminal("t-unsupported")).phase).toBe("failed");
+  expect(h.called("pane.split")).toHaveLength(0);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -354,9 +364,9 @@ test("a new terminal splits a pane, renames to lowest free Terminal N, opens, re
   const view = await desk.openTerminalView(target, "term-1");
   expect(view).toMatchObject({ paneID: "p7", heading: "Terminal 2", plainTerminal: true, group: "terminal" });
   await terminalsDesk.renameTerminal(target, "  build  ");
-  expect((await terminalsDesk.terminals(machineID, "")).find(t => t.paneID === "p7")?.label).toBe("build");
+  expect((await terminalsDesk.terminals(machineID, "")).panes.find(t => t.paneID === "p7")?.label).toBe("build");
   await terminalsDesk.closeTerminal(target);
-  expect((await terminalsDesk.terminals(machineID, "")).find(t => t.paneID === "p7")).toBeUndefined();
+  expect((await terminalsDesk.terminals(machineID, "")).panes.find(t => t.paneID === "p7")).toBeUndefined();
   // When rename fails on create, the pane is kept and displays as "Terminal".
   failRename = true;
   await createDesk.openCreation(machineID, "", "t2");
@@ -403,7 +413,7 @@ test("legacy localStorage terminals migrate once to empty-label live panes and t
    { pane_id: "p-empty", label: "Build logs" },
    { pane_id: "p-fail", label: "Failing Name" },
   ]);
-  expect(first.map(t => [t.paneID, t.label])).toEqual([
+  expect(first.panes.map(t => [t.paneID, t.label])).toEqual([
    ["p-empty", "Build logs"],
    ["p-labeled", "Server Name"],
    ["p-fail", "Terminal"],
@@ -964,7 +974,7 @@ test("a chat-scope link doesn't open a shell: herdr neither streams nor writes i
  const machineID = `owner:${h.relay.hostID}`;
  try {
   expect(String(await desk.openTerminalView({ machineID, session: "", paneID: "p7" }, "term-1").catch(e => e))).toContain(OWNER_REFUSED);
-  expect(await terminalsDesk.terminals(machineID, "")).toEqual([]);
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual({ panes: [], supported: false });
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -1166,6 +1176,42 @@ for (const [how, end] of [
   } finally { await createDesk.closeCreation("t2"); desk.disconnectOwner(); h.relay.stop(); }
  });
 }
+
+test("a New terminal whose sheet ends while split is out awaits cleanup and reports closed or uncertain", async () => {
+ const asked1 = Promise.withResolvers<void>(), reply1 = Promise.withResolvers<Answer>();
+ const h1 = host({
+  answers: req => req.method === "pane.split" ? (asked1.resolve(), reply1.promise) : req.method === "pane.close" ? ok({ type: "ok" }) : undefined,
+ });
+ const desk1 = await connected(h1.relay);
+ try {
+  await createDesk.openCreation(`owner:${h1.relay.hostID}`, "", "t1");
+  const creating = createDesk.createTerminal("t1");
+  await asked1.promise;
+  await createDesk.closeCreation("t1");
+  reply1.resolve(split("p7"));
+  const res = await creating;
+  expect(res.phase).toBe("failed");
+  expect(res.message).not.toContain("request was not sent");
+  expect(res.message).toContain("Its pane was closed.");
+  expect(h1.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p7" }]);
+ } finally { desk1.disconnectOwner(); h1.relay.stop(); }
+
+ const asked2 = Promise.withResolvers<void>(), reply2 = Promise.withResolvers<Answer>();
+ const h2 = host({
+  answers: req => req.method === "pane.split" ? (asked2.resolve(), reply2.promise) : req.method === "pane.close" ? fail("pane_not_found") : undefined,
+ });
+ const desk2 = await connected(h2.relay);
+ try {
+  await createDesk.openCreation(`owner:${h2.relay.hostID}`, "", "t2");
+  const creating = createDesk.createTerminal("t2");
+  await asked2.promise;
+  await createDesk.closeCreation("t2");
+  reply2.resolve(split("p7"));
+  const res = await creating;
+  expect(res.phase).toBe("uncertain");
+  expect(res.message).toContain("Could not close its pane p7");
+ } finally { desk2.disconnectOwner(); h2.relay.stop(); }
+});
 
 test("a link that ends after New agent's split went out still hears its answer and closes the pane it made; no start is sent", async () => {
  const { h, asked, closed, answer } = heldSplitHost();

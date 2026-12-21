@@ -116,14 +116,14 @@ describe("ChatToolTerminals", () => {
  });
 
  test("lists scoped terminals, creates multiple shells, copies active pane ID, and isolates input per pane without duplicate streams or destroying shells", async () => {
-  const existing: TerminalPane[] = [{ paneID: "pane-existing", terminalID: "pane-existing", label: "Build", workspaceID: "w1", tabID: "t1" }];
+  const existing: TerminalPane[] = [{ paneID: "pane-existing", label: "Build" }];
   let nextPane = 2;
   handlers = {
-   "Desk.Terminals": () => [...existing],
+   "Desk.Terminals": () => ({ panes: [...existing], supported: true }),
    "Desk.OpenCreation": () => ({ machineID: "m1", session: "", host: "m1", hosts: [], agents: [], defaultAgent: "", recentDirs: [] }),
    "Desk.CreateTerminal": () => {
     const id = `pane-new-${nextPane++}`;
-    const terminal: TerminalPane = { paneID: id, terminalID: id, label: `Terminal ${nextPane - 1}`, workspaceID: "w1", tabID: "t1" };
+    const terminal: TerminalPane = { paneID: id, label: `Terminal ${nextPane - 1}` };
     existing.push(terminal);
     return { phase: "started", terminal, message: "" };
    },
@@ -247,7 +247,7 @@ describe("ChatToolTerminals", () => {
 
  test("surfaces creation failure inline and enforces auth/capability downgrade", async () => {
   handlers = {
-   "Desk.Terminals": () => [{ paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" }],
+   "Desk.Terminals": () => ({ panes: [{ paneID: "pane-s1", label: "Shell 1" }], supported: true }),
    "Desk.OpenCreation": () => ({ machineID: "m1", session: "", host: "m1", hosts: [], agents: [], defaultAgent: "", recentDirs: [] }),
    "Desk.CreateTerminal": () => ({ phase: "failed", message: "pane.split refused by host" }),
    "Desk.CloseCreation": () => undefined,
@@ -310,10 +310,13 @@ describe("ChatToolTerminals", () => {
 
  test("routes stream frames strictly by viewToken+streamID, reconnects active shell cleanly, and handles external rename/forget", async () => {
   handlers = {
-   "Desk.Terminals": () => [
-    { paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" },
-    { paneID: "pane-s2", terminalID: "pane-s2", label: "Shell 2", workspaceID: "w1", tabID: "t1" },
-   ],
+   "Desk.Terminals": () => ({
+    panes: [
+     { paneID: "pane-s1", label: "Shell 1" },
+     { paneID: "pane-s2", label: "Shell 2" },
+    ],
+    supported: true,
+   }),
    "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
     token,
     paneID: (target as { paneID: string }).paneID,
@@ -377,12 +380,12 @@ describe("ChatToolTerminals", () => {
   expect(startsAfter[2]!.args[0]).toBe(tok2);
   expect(startsAfter[2]!.args[1]).not.toBe(stream2);
 
-  // External rename updates tab label; external forget (null) removes tab and falls back to Agent.
-  ctrl.onSavedTerminalChanged({ machineID: "m1", session: "", paneID: "pane-s1" }, "Logs");
+  // External rename updates tab label; external close (null) removes tab and falls back to Agent.
+  ctrl.onTerminalChanged({ machineID: "m1", session: "", paneID: "pane-s1" }, "Logs");
   const labels = () => (ctrl.element as unknown as FakeElement).all().filter(n => n.className === "ctt-tab-label").map(n => n.textContent);
   expect(labels()).toEqual(["Agent", "Logs", "Shell 2"]);
 
-  ctrl.onSavedTerminalChanged({ machineID: "m1", session: "", paneID: "pane-s2" }, null);
+  ctrl.onTerminalChanged({ machineID: "m1", session: "", paneID: "pane-s2" }, null);
   expect(ctrl.isAgentSelected).toBe(true);
   expect(labels()).toEqual(["Agent", "Logs"]);
   expect(calls.filter(c => c.method === "Desk.CloseTerminal").length).toBe(0);
@@ -392,10 +395,13 @@ describe("ChatToolTerminals", () => {
 
  test("request-driven terminal open ({ focus: false }) never steals focus on mount, stream ready, or setVisible", async () => {
   handlers = {
-   "Desk.Terminals": () => [
-    { paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" },
-    { paneID: "pane-s2", terminalID: "pane-s2", label: "Shell 2", workspaceID: "w1", tabID: "t1" },
-   ],
+   "Desk.Terminals": () => ({
+    panes: [
+     { paneID: "pane-s1", label: "Shell 1" },
+     { paneID: "pane-s2", label: "Shell 2" },
+    ],
+    supported: true,
+   }),
    "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
     token,
     paneID: (target as { paneID: string }).paneID,
