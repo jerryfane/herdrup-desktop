@@ -118,6 +118,10 @@ jobs:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           # Only these builds send usage pings and crash reports (app/usage_ping.go release).
           MYGO_LDFLAGS: -X main.release=1
+          # mygo build finds the newest preview to make deltas from through the
+          # GitHub API; unauthenticated, shared runners hit its rate limit and
+          # the preview delta is dropped with only a warning.
+          GH_TOKEN: ${{ github.token }}
         run: bun run build -- -platform "${{ matrix.platform }}"
       # The disk image is checked here rather than in a job of its own, to
       # hold one shared Mac instead of two.
