@@ -1141,6 +1141,47 @@ export interface GuestMenuKeyReply {
   ownerAnswers?: boolean;
 }
 
+/** GuestRosterShare is one background share's latest listing. */
+export interface GuestRosterShare {
+  /** ID is the grant's id (guest.Access.ID). */
+  id: string;
+  /**
+   * Phase is "loading" until the share is first listed, then "listed",
+   * or "error" while it can't be (Message says why).
+   */
+  phase: string;
+  /**
+   * Availability is GuestConnection.Availability's: "offline", "lost",
+   * "reconnecting" (the relay's 429; the last board stays), "paused" (a
+   * single agent not running or not listed), "deleted" (a folder share's
+   * folder), or "".
+   */
+  availability?: string;
+  message?: string;
+  /**
+   * Folder is a dynamic folder share (`herdr#870`), FolderName its
+   * folder's name as last listed.
+   */
+  folder?: boolean;
+  folderName?: string;
+  /**
+   * Board is the share's agents as last listed: its one agent, or a
+   * folder's members. Absent until the first listing.
+   */
+  board?: Board;
+  /** PausedPanes are the folder members herdr marks guest_running=false. */
+  pausedPanes?: string[];
+  listedAt?: string;
+}
+
+/**
+ * GuestRosterSnapshot is every share the guest home watches, in the order
+ * it named them.
+ */
+export interface GuestRosterSnapshot {
+  shares: GuestRosterShare[];
+}
+
 /**
  * GuestShareDetails describes the agent selected when this view was opened.
  * Routing stays in Go; the page cannot supply a different pane or machine.
@@ -2993,6 +3034,18 @@ export const Desk = {
   guestMenuKey(token: string, key: string): Promise<GuestMenuKeyReply> {
     return call("Desk.GuestMenuKey", token, key);
   },
+  /** GuestRosterState returns the watched shares' latest listings. */
+  guestRosterState(): Promise<GuestRosterSnapshot> {
+    return call("Desk.GuestRosterState");
+  },
+  /**
+   * GuestRosterWatch lists the named shares live while the guest home shows
+   * them (ids: grant ids; none stops every listing). A share this device
+   * doesn't hold, and the open share, are never listed here.
+   */
+  guestRosterWatch(ids: string[]): Promise<void> {
+    return call("Desk.GuestRosterWatch", ids);
+  },
   guestShareDetails(token: string): Promise<GuestShareDetails> {
     return call("Desk.GuestShareDetails", token);
   },
@@ -4050,6 +4103,7 @@ export const events = {
   folderShareRequested: event<FolderShare>("folder-share:requested"),
   guestInvitationOpened: event<boolean>("guest-invitation:opened"),
   guestGramChanged: event<GuestGramSnapshot>("guest-gram:changed"),
+  guestRosterChanged: event<GuestRosterSnapshot>("guest-roster:changed"),
   terminalChanged: event<TerminalEvent>("terminal:changed"),
   chatMenu: event<ChatMenuChoice>("chat:menu"),
   paneAttachments: event<PaneAttachments>("pane:attachments"),

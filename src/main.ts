@@ -159,6 +159,9 @@ let guestHome: ReturnType<typeof initGuestHome> | null = null;
 let guestTab: "agents" | "gram" | "settings" = "agents";
 let accountSignedIn = false;
 let autoOpenShareID: string | null = null;
+// The agent to open once autoOpenShareID's board comes (a folder member chosen in the guest
+// home); null opens its first.
+let autoOpenPaneID: string | null = null;
 let sharedVersion = 0;
 async function refreshShared() {
   const at = ++sharedVersion;
@@ -186,7 +189,7 @@ const guestActions = {
       void Desk.sharedConnections().then(grants => {
         const next = grants[0];
         if (next) {
-          autoOpenShareID = grantKey(next);
+          autoOpenShareID = grantKey(next); autoOpenPaneID = null;
           void Desk.connectGuest(autoOpenShareID).catch(() => location.reload());
           void refreshShared();
         } else {
@@ -198,9 +201,10 @@ const guestActions = {
     choosingHost = true; render();
   },
   open: (target: AgentTarget) => { guestTab = "agents"; void selectInteraction(target).then(render); },
-  switchShare: async (open: ShareOpen) => {
+  switchShare: async (open: ShareOpen, paneID?: string) => {
     closeWriter(); closeInteraction();
     autoOpenShareID = open.id;
+    autoOpenPaneID = paneID ?? null;
     guestTab = "agents";
     await openShared(open);
     void refreshShared();
@@ -986,9 +990,10 @@ function adoptBoard(b: BoardUpdate | null) {
 events.boardChanged.on((b) => {
   adoptBoard(b);
   if (autoOpenShareID !== null && b.machineID === `guest:${autoOpenShareID}`) {
-    const first = b.board.sections.find(sec => sec.rows.length > 0)?.rows[0] ?? b.board.archived[0];
+    const rows = [...b.board.sections.flatMap(sec => sec.rows), ...b.board.archived];
+    const first = rows.find(r => r.id === autoOpenPaneID) ?? rows[0];
     if (first) {
-      autoOpenShareID = null;
+      autoOpenShareID = null; autoOpenPaneID = null;
       guestActions.open({ machineID: b.machineID, session: b.session, paneID: first.id });
       return;
     }

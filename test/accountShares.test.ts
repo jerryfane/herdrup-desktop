@@ -892,3 +892,68 @@ test("an active folder share in guestHome renders a collapsible folder row with 
  await settle();
  expect(sidebar.all().filter(n => n.dataset?.testid === "guest-folder-member").length).toBe(2);
 });
+
+test("the guest home lists every other share on the machine live: its status, a folder's members, and a member opens in its share", async () => {
+ const { doc, calls, emit } = bridge({ "Desk.GuestRosterState": { shares: [] } });
+ const sidebar = doc.createElement("div"), detail = doc.createElement("div");
+ doc.body.append(sidebar, detail);
+ const switched: string[] = [];
+ const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
+  symbol: async () => doc.createElement("span") as unknown as HTMLElement,
+  rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
+  placeInitials: async () => {},
+ }, {
+  hosts() {},
+  open() {},
+  switchShare: async (open, paneID) => { switched.push(`${open.kind}:${open.id}:${paneID ?? ""}`); },
+ }, { settings: false });
+ const noted = grant("H1", "g1", "noted", "Jerry", "hetzner", true);
+ const aiBros: Access = { ...grant("H1", "g2", "AI Bros", "Jerry", "hetzner", true), agentTarget: "", folderID: "fld_aibros", folderName: "AI Bros" };
+ const gw = grant("H1", "g3", "gw", "Jerry", "hetzner", true);
+ const ledger = grant("H1", "g4", "ledger", "Jerry", "hetzner", true);
+ home.setShares(sharedMachines([noted, aiBros, gw, ledger], []));
+ const guest = { access: noted, features: {} as Features, fingerprint: "AB:CD", availability: "" };
+ const board = {
+  machineID: "guest:H1/g1", session: "default",
+  board: { total: 1, needsYou: 0, sections: [{ key: "idle", label: "Idle", agentCount: 1, rows: [{ id: "p1", name: "noted", agent: "omp", badge: "", preview: "" }] }], archived: [] },
+ };
+ const state = { phase: "connected", message: "", machine: "hetzner", herdr: "", live: true, guest };
+ home.update(state, board as never, "agents", true, null);
+ await settle();
+ // Go lists every other share this device holds while the list shows; never the open one.
+ const watched = calls.filter(c => c[0] === "Desk.GuestRosterWatch");
+ expect(watched.length).toBe(1);
+ expect([...(watched[0]![1] as string[])].sort()).toEqual(["H1/g2", "H1/g3", "H1/g4"]);
+ const rows = (name: string) => sidebar.all().filter(n => n.dataset?.testid === name);
+ expect(rows("guest-folder-member").length).toBe(0);
+
+ const listed = (id: string, rowsOf: object[], extra: object = {}) => ({ id, phase: "listed", board: { total: rowsOf.length, needsYou: 0, sections: [{ key: "all", label: "", agentCount: rowsOf.length, rows: rowsOf }], archived: [] }, ...extra });
+ emit("guest-roster:changed", { shares: [
+  listed("H1/g3", [{ id: "p-gw", name: "gw", agent: "omp", badge: "working", preview: "" }]),
+  listed("H1/g2", [{ id: "p-alpha", name: "alpha", agent: "omp", badge: "waiting", preview: "" }, { id: "p-beta", name: "beta", agent: "claude", badge: "", preview: "" }], { folder: true, folderName: "AI Bros" }),
+  { id: "H1/g4", phase: "error", availability: "lost", message: "revoked" },
+ ] });
+ await settle();
+ // The inactive single share reads live, as the open one does.
+ const gwRow = rows("guest-agent-row").find(n => shown(n).includes("gw"))!;
+ expect(shown(gwRow)).toContain("omp · Working");
+ expect(shown(gwRow)).not.toContain("Shared agent");
+ // The folder share expands to its live members, its header counting the waiting one.
+ const header = rows("guest-folder-header");
+ expect(header.length).toBe(1);
+ expect(shown(header[0]!)).toContain("2 agents · 1 waiting");
+ const members = rows("guest-folder-member");
+ expect(members.map(m => shown(m).join(" "))).toEqual([expect.stringContaining("alpha"), expect.stringContaining("beta")]);
+ expect(shown(members[0]!)).toContain("omp · Needs you");
+ // A share that can't be listed says why.
+ expect(shown(rows("guest-agent-row").find(n => shown(n).includes("ledger"))!)).toContain("Access removed");
+ // A member opens in its share: the share switches, then that agent opens.
+ members[1]!.click();
+ await settle();
+ expect(switched).toEqual(["grant:H1/g2:p-beta"]);
+
+ // Hidden, Go stops listing.
+ home.update(state, board as never, "agents", false, null);
+ await settle();
+ expect(calls.filter(c => c[0] === "Desk.GuestRosterWatch").at(-1)).toEqual(["Desk.GuestRosterWatch", []]);
+});

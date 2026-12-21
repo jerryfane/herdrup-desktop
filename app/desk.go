@@ -354,6 +354,11 @@ type Desk struct {
 	// shared agent found to share Gram is set up, before its Gram exists; tests
 	// hold that moment open. Never changed once a hub runs.
 	guestGramSettingUp func(grant string)
+	// guestRosterWant is the shares whose agents the guest home lists live
+	// beside the open one (GuestRosterWatch, desk_guest_roster.go), kept
+	// across hubs; guestRosterMu guards it.
+	guestRosterMu   sync.Mutex
+	guestRosterWant []string
 	// gramListed, when set before the first head load, runs as each head
 	// load's list is answered (or fails), before saved copies' files expire
 	// by it; tests hold that moment open.

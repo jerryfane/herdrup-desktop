@@ -87,6 +87,10 @@ type guestGramHub struct {
 	// observations (beginFolderRoster): the sequence of the last request
 	// sent, and of the last answer applied.
 	rosterSent, rosterApplied map[string]uint64
+	// liveShares and liveOrder are the background listings of the shares
+	// the guest home shows (desk_guest_roster.go), in the order asked.
+	liveShares map[string]*rosterWatch
+	liveOrder  []string
 }
 
 // folderRosterRequest is one membership request of a folder grant
@@ -159,7 +163,7 @@ func (d *Desk) installGuestGram() *guestGramHub {
 	if h == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{},
-			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
+			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}, liveShares: map[string]*rosterWatch{}}
 		d.guestGram.Store(h)
 	}
 	return h
@@ -171,6 +175,7 @@ func (d *Desk) detachGuestGram() *guestGramHub {
 	h := d.guestGram.Swap(nil)
 	if h != nil {
 		GuestGramChanged.Broadcast(GuestGramSnapshot{Grants: []GuestGramState{}})
+		GuestRosterChanged.Broadcast(GuestRosterSnapshot{Shares: []GuestRosterShare{}})
 	}
 	return h
 }
@@ -261,6 +266,9 @@ func (h *guestGramHub) sync() {
 		}
 	}
 	h.publish()
+	// A share saved since the guest home asked is listed now; a forgotten
+	// one's listing ends with its link.
+	h.reconcileRoster()
 }
 
 // run reads one shared agent: an agent list says whether its owner shares
