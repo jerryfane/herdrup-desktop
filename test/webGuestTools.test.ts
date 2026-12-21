@@ -10,9 +10,9 @@ const access: GuestAccess = {
  endpoint: { relay: "wss://relay.invalid", hostID: "h", hostPublicKey: new Uint8Array(32) }, acceptedAt: "2026-11-03T00:00:00Z",
 } as GuestAccess;
 
-function fakeLink(gram: boolean, handle: (method: string, params: Record<string, unknown>) => unknown): WebLink {
+function fakeLink(gram: boolean, handle: (method: string, params: Record<string, unknown>) => unknown, linkAccess: GuestAccess = access): WebLink {
  return {
-  access,
+  access: linkAccess,
   features: () => ({ gram, push: false }),
   call: async <T>(method: string, params?: unknown) => handle(method, (params ?? {}) as Record<string, unknown>) as T,
   stream: () => { throw new Error("no streams"); },
@@ -91,7 +91,7 @@ test("web guest paneAttachFiles works without share_gram only when guestTools is
  await expect(gramDesk.paneAttachFiles!("tok-a-on", paths)).resolves.toBeUndefined();
 });
 
-test("web gramAgentFiles filters by full sender identity and lists nothing when agent has no listed name", async () => {
+test("web folder guest gramAgentFiles filters by full sender identity and lists nothing when agent has no listed name", async () => {
  const file = { name: "note.txt", mime: "text/plain", size: 5, sha256: "" };
  const messages = [
   { id: "gram-local", direction: "agent_to_owner", from: "docs", created_unix_ms: 1_700_000_000_006, file },
@@ -106,7 +106,7 @@ test("web gramAgentFiles filters by full sender identity and lists nothing when 
   throw new Error("unexpected " + method);
  };
  const ac = new AbortController();
- setLink(fakeLink(true, handle));
+ setLink(fakeLink(true, handle, { ...access, folderID: "f1" } as GuestAccess));
 
  // 1. Unnamed agent: lists nothing rather than everything.
  setSharedAgents([{ pane_id: "p1", name: "", terminal_id: "t1" }]);
@@ -119,4 +119,24 @@ test("web gramAgentFiles filters by full sender identity and lists nothing when 
  setView({ token: "tok-named", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
  const named = await gramDesk.gramAgentFiles!("tok-named", "", 24);
  expect(named.items.map(i => i.id)).toEqual(["gram-local", "gram-to-empty-grabbed"]);
+});
+
+test("web single-agent guest gramAgentFiles lists the guest's own uploads, which herdr projects without a recipient", async () => {
+ const file = { name: "note.txt", mime: "text/plain", size: 5, sha256: "" };
+ const messages = [
+  { id: "gram-from-agent", direction: "agent_to_owner", from: "docs", created_unix_ms: 1_700_000_000_002, file },
+  { id: "gram-guest-upload", direction: "owner_to_agent", from: "visitor", created_unix_ms: 1_700_000_000_001, file },
+ ];
+ const handle = (method: string) => {
+  if (method === "gram.list") return { messages, has_more: false };
+  throw new Error("unexpected " + method);
+ };
+ const ac = new AbortController();
+ setLink(fakeLink(true, handle));
+ for (const name of ["docs", ""]) {
+  setSharedAgents([{ pane_id: "p1", name, terminal_id: "t1" }]);
+  setView({ token: `tok-single-${name}`, paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
+  const page = await gramDesk.gramAgentFiles!(`tok-single-${name}`, "", 24);
+  expect(page.items.map(i => i.id)).toEqual(["gram-from-agent", "gram-guest-upload"]);
+ }
 });

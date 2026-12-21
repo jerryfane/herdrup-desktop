@@ -2138,7 +2138,10 @@ export const gramDesk: Partial<DeskFns> = {
    v.memberTerminal !== undefined ? a.terminal_id === v.memberTerminal : a.pane_id === v.paneID
   );
   const targetName = (listedAgent?.name ?? "").trim();
-  if (!targetName) {
+  // A single-agent guest link's gram.list is already this agent's thread (herdr's guest
+  // projection), and it carries no recipient, so the guest's own uploads have no `to` to match.
+  const singleAgentGuest = !isOwner && !link.access.folderID && v.memberTerminal === undefined;
+  if (!singleAgentGuest && !targetName) {
    if (!beforeID) v.gramAttachments = new Set();
    return { items: [], hasMore: false };
   }
@@ -2170,7 +2173,7 @@ export const gramDesk: Partial<DeskFns> = {
     const m = rawMessages[i]!;
     const info = m.file ?? m.expired_file;
     if (!info) continue;
-    if (!webGramMessageMatchesAgent(m, target)) continue;
+    if (!singleAgentGuest && !webGramMessageMatchesAgent(m, target)) continue;
     const built = buildWebGramAgentFile(m.id, m.direction === AGENT_TO_OWNER, m.created_unix_ms ?? 0, info, !m.file && !!m.expired_file);
     items.push(built);
     if (items.length >= pageLimit) {
