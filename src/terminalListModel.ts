@@ -1,13 +1,10 @@
 // Shared server-backed terminal list logic for desktop and web: plain shell pane filtering,
-// display label fallback, and lowest free "Terminal N" naming from pane.list.
+// display label fallback, lowest free "Terminal N" naming from pane.list, and per-scope caching.
 
-import type { TerminalPane } from "./mygo";
+import type { TerminalList, TerminalPane } from "./mygo";
 
 export interface RawPaneInfo {
   pane_id?: string | null;
-  terminal_id?: string | null;
-  workspace_id?: string | null;
-  tab_id?: string | null;
   label?: string | null;
   agent?: string | null;
   agent_session?: {
@@ -16,6 +13,25 @@ export interface RawPaneInfo {
     source?: string | null;
     value?: string | null;
   } | null;
+}
+
+export interface TerminalScope {
+  machineID: string;
+  session: string;
+}
+
+export interface TerminalCacheSnapshot {
+  panes: TerminalPane[];
+  supported: boolean;
+  loaded: boolean;
+  error: unknown | null;
+}
+
+export interface TerminalCacheChange {
+  scope: TerminalScope;
+  snapshot: TerminalCacheSnapshot;
+  supportedChanged: boolean;
+  listChanged: boolean;
 }
 
 export function isPlainTerminalPane(pane: RawPaneInfo): boolean {
@@ -41,10 +57,7 @@ export function plainTerminalPanes(panes: readonly RawPaneInfo[]): TerminalPane[
     if (!isPlainTerminalPane(pane)) continue;
     result.push({
       paneID: pane.pane_id!,
-      terminalID: pane.terminal_id ?? "",
       label: terminalDisplayLabel(pane.label),
-      workspaceID: pane.workspace_id ?? "",
-      tabID: pane.tab_id ?? "",
     });
   }
   return result;
@@ -61,4 +74,109 @@ export function nextFreeTerminalLabel(panes: readonly RawPaneInfo[]): string {
   let n = 1;
   while (used.has(n)) n++;
   return `Terminal ${n}`;
+}
+
+function normSession(value: string): string {
+  return value === "default" ? "" : value;
+}
+
+export function terminalScopeKey(scope: TerminalScope): string {
+  return `${scope.machineID}\0${normSession(scope.session)}`;
+}
+
+function panesEqual(a: readonly TerminalPane[], b: readonly TerminalPane[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.paneID !== b[i]!.paneID || a[i]!.label !== b[i]!.label) return false;
+  }
+  return true;
+}
+
+interface CacheEntry extends TerminalCacheSnapshot {
+  lastListedAt: string;
+  inflight: Promise<TerminalCacheSnapshot> | null;
+  gen: number;
+}
+
+/** Per-scope cache of server-backed plain shell terminals, refreshed on agent-list updates
+ *  (listedAt changes) and invalidated after create/rename/close so roster redraws never wait
+ *  on a machine round trip. */
+export class TerminalListCache {
+  private readonly entries = new Map<string, CacheEntry>();
+  private readonly listeners = new Set<(change: TerminalCacheChange) => void>();
+
+  constructor(private readonly fetchList: (machineID: string, session: string) => Promise<TerminalList>) {}
+
+  peek(scope: TerminalScope): TerminalCacheSnapshot | undefined {
+    return this.entries.get(terminalScopeKey(scope));
+  }
+
+  isSupported(scope: TerminalScope | null | undefined): boolean {
+    if (!scope) return false;
+    return this.entries.get(terminalScopeKey(scope))?.supported === true;
+  }
+
+  onChange(listener: (change: TerminalCacheChange) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  invalidate(scope: TerminalScope): void {
+    const entry = this.entries.get(terminalScopeKey(scope));
+    if (entry) entry.lastListedAt = "";
+  }
+
+  clear(): void {
+    for (const entry of this.entries.values()) entry.gen++;
+    this.entries.clear();
+  }
+
+  async refresh(scope: TerminalScope, opts: { listedAt?: string; force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
+    const key = terminalScopeKey(scope);
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = { panes: [], supported: false, loaded: false, error: null, lastListedAt: "", inflight: null, gen: 0 };
+      this.entries.set(key, entry);
+    }
+    const listedAt = opts.listedAt ?? "";
+    if (!opts.force) {
+      if (listedAt !== "" && entry.loaded && entry.error === null && entry.lastListedAt === listedAt) {
+        return entry;
+      }
+      if (entry.inflight) return entry.inflight;
+    }
+    const gen = ++entry.gen;
+    const run = (async (): Promise<TerminalCacheSnapshot> => {
+      const prevPanes = entry.panes;
+      const prevSupported = entry.supported;
+      const prevError = entry.error;
+      const wasLoaded = entry.loaded;
+      try {
+        const result = await this.fetchList(scope.machineID, scope.session);
+        if (entry.gen !== gen || this.entries.get(key) !== entry) return entry;
+        entry.panes = result.supported ? result.panes : [];
+        entry.supported = result.supported;
+        entry.loaded = true;
+        entry.error = null;
+        if (listedAt !== "") entry.lastListedAt = listedAt;
+      } catch (error) {
+        if (entry.gen !== gen || this.entries.get(key) !== entry) return entry;
+        entry.loaded = true;
+        entry.error = error;
+      }
+      const supportedChanged = !wasLoaded || prevSupported !== entry.supported;
+      const listChanged = !wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported;
+      if (supportedChanged || listChanged) {
+        const snapshot: TerminalCacheSnapshot = { panes: entry.panes, supported: entry.supported, loaded: entry.loaded, error: entry.error };
+        for (const listener of this.listeners) {
+          listener({ scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged });
+        }
+      }
+      return entry;
+    })().finally(() => {
+      if (entry.inflight === run) entry.inflight = null;
+    });
+    entry.inflight = run;
+    return run;
+  }
 }

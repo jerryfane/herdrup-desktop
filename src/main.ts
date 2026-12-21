@@ -16,7 +16,7 @@ import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAg
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
 import { initVoiceKey } from "./voiceKey";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
@@ -24,7 +24,7 @@ import { closeWriter } from "./composer";
 import { onTextSizeChanged } from "./textSize";
 import { initSidebarRail } from "./sidebar";
 import { showNewAgent, showNewTerminal } from "./create";
-import { terminalRows } from "./terminals";
+import { onTerminalsChanged, refreshTerminals, terminalRows, terminalsSupported } from "./terminals";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
@@ -310,11 +310,18 @@ async function buildTopBar() {
     }
     // New agent and New terminal create on the machine: a web owner's need the creation methods
     // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
-    if (!guestView && selectedTab === "agents" && deskOffers("openCreation", "createAgent", "createTerminal") && ownerWrites(state)) {
-      const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session, machine: state.machine }); });
-      const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, renderRows); });
-      creates = [terminal, add];
-      actionNodes.push(terminal, add);
+    // New terminal also requires pane.list support on the connected herdr.
+    if (!guestView && selectedTab === "agents" && ownerWrites(state)) {
+      if (deskOffers("openCreation", "createTerminal") && board && terminalsSupported(board)) {
+        const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, async () => { await refreshTerminals({ machineID: board!.machineID, session: board!.session }, { force: true }); await renderRows(); }); });
+        creates.push(terminal);
+        actionNodes.push(terminal);
+      }
+      if (deskOffers("openCreation", "createAgent")) {
+        const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session, machine: state.machine }); });
+        creates.push(add);
+        actionNodes.push(add);
+      }
     }
   }
   // Prompt history's clock, the owner's only (it shows once the connected herdr answers).
@@ -987,7 +994,14 @@ function adoptBoard(b: BoardUpdate | null) {
   board = b;
   expireSwitchToast();
   interactionBoard(b);
+  void refreshTerminals({ machineID: b.machineID, session: b.session }, { listedAt: b.listedAt });
 }
+onTerminalsChanged(({ scope, snapshot, supportedChanged, listChanged }) => {
+  terminalsListUpdated(scope, snapshot);
+  if (!board || board.machineID !== scope.machineID || (board.session === "default" ? "" : board.session) !== scope.session) return;
+  if (supportedChanged) void buildTopBar();
+  if (listChanged) void renderRows();
+});
 events.boardChanged.on((b) => {
   adoptBoard(b);
   if (autoOpenShareID !== null && b.machineID === `guest:${autoOpenShareID}`) {

@@ -18,11 +18,16 @@ import (
 
 // TerminalPane is a plain shell pane on the connected herdr session, read from pane.list.
 type TerminalPane struct {
-	PaneID      string `json:"paneID"`
-	TerminalID  string `json:"terminalID"`
-	Label       string `json:"label"`
-	WorkspaceID string `json:"workspaceID"`
-	TabID       string `json:"tabID"`
+	PaneID string `json:"paneID"`
+	Label  string `json:"label"`
+}
+
+// TerminalList is the plain-shell panes on a session and whether the server
+// supports pane.list. When Supported is false, callers hide terminal listing
+// and creation.
+type TerminalList struct {
+	Panes     []TerminalPane `json:"panes"`
+	Supported bool           `json:"supported"`
 }
 
 type TerminalCreationResult struct {
@@ -69,11 +74,8 @@ func terminalPaneLabel(label *string) string {
 
 func terminalPaneFromInfo(p herdrapi.PaneInfo) TerminalPane {
 	return TerminalPane{
-		PaneID:      p.PaneID,
-		TerminalID:  p.TerminalID,
-		Label:       terminalPaneLabel(p.Label),
-		WorkspaceID: p.WorkspaceID,
-		TabID:       p.TabID,
+		PaneID: p.PaneID,
+		Label:  terminalPaneLabel(p.Label),
 	}
 }
 
@@ -158,7 +160,7 @@ func (d *Desk) migrateLegacyTerminals(ctx context.Context, client *engine.Client
 			continue
 		}
 		idx, ok := byID[entry.PaneID]
-		if !ok {
+		if !ok || !isPlainTerminalPane(panes[idx]) {
 			continue
 		}
 		if panes[idx].Label != nil && strings.TrimSpace(*panes[idx].Label) != "" {
@@ -211,15 +213,28 @@ func (d *Desk) terminalClient(target AgentTarget) (*engine.Client, boardSession,
 	return client, at, nil
 }
 
-func (d *Desk) Terminals(ctx context.Context, machineID, session string) ([]TerminalPane, error) {
+func (d *Desk) findPlainTerminal(ctx context.Context, client *engine.Client, paneID string) (TerminalPane, error) {
+	listed, err := client.PaneList(ctx)
+	if err != nil {
+		return TerminalPane{}, err
+	}
+	for _, term := range plainTerminalPanes(listed.Panes) {
+		if term.PaneID == paneID {
+			return term, nil
+		}
+	}
+	return TerminalPane{}, errors.New("terminal pane not found")
+}
+
+func (d *Desk) Terminals(ctx context.Context, machineID, session string) (TerminalList, error) {
 	client, at, err := d.terminalClient(AgentTarget{MachineID: machineID, Session: session})
 	if err != nil {
-		return nil, err
+		return TerminalList{}, err
 	}
 	d.mu.Lock()
 	if !d.currentLocked(at) {
 		d.mu.Unlock()
-		return nil, ErrSessionChanged
+		return TerminalList{}, ErrSessionChanged
 	}
 	lifetime := at.link.lifetime()
 	d.mu.Unlock()
@@ -230,12 +245,12 @@ func (d *Desk) Terminals(ctx context.Context, machineID, session string) ([]Term
 	if err != nil {
 		var unsupported *engine.ErrUnsupported
 		if errors.As(err, &unsupported) {
-			return []TerminalPane{}, nil
+			return TerminalList{Panes: []TerminalPane{}, Supported: false}, nil
 		}
-		return nil, err
+		return TerminalList{}, err
 	}
 	d.migrateLegacyTerminals(ctx, client, terminalScope(machineID, session), listed.Panes)
-	return plainTerminalPanes(listed.Panes), nil
+	return TerminalList{Panes: plainTerminalPanes(listed.Panes), Supported: true}, nil
 }
 
 func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreationResult, error) {
@@ -256,6 +271,17 @@ func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreati
 		return TerminalCreationResult{}, err
 	}
 	v.used = true
+	var existing []herdrapi.PaneInfo
+	if listed, listErr := v.client.PaneList(ctx); listErr == nil {
+		existing = listed.Panes
+	} else {
+		var unsupported *engine.ErrUnsupported
+		if errors.As(listErr, &unsupported) {
+			v.used = false
+			return TerminalCreationResult{Phase: "failed", Message: listErr.Error()}, nil
+		}
+		log.Printf("create terminal: pane.list for next label: %v", listErr)
+	}
 	pane, err := v.client.SplitPane(ctx, nil)
 	if err != nil {
 		var api *bridge.APIError
@@ -265,12 +291,6 @@ func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreati
 			return TerminalCreationResult{Phase: "failed", Message: err.Error()}, nil
 		}
 		return TerminalCreationResult{Phase: "uncertain", Message: "The new-terminal result is unknown. Inspect the original machine before creating another: " + err.Error()}, nil
-	}
-	var existing []herdrapi.PaneInfo
-	if listed, listErr := v.client.PaneList(ctx); listErr == nil {
-		existing = listed.Panes
-	} else {
-		log.Printf("create terminal: pane.list for next label: %v", listErr)
 	}
 	label := nextFreeTerminalLabel(existing)
 	if renameErr := v.client.PaneRename(ctx, pane.PaneID, label); renameErr != nil {
@@ -302,20 +322,9 @@ func (d *Desk) OpenTerminalView(ctx context.Context, target AgentTarget, token s
 	reqCtx, reqCancel := viewRequest(ctx, lifetime)
 	defer reqCancel()
 
-	listed, err := client.PaneList(reqCtx)
+	found, err := d.findPlainTerminal(reqCtx, client, target.PaneID)
 	if err != nil {
 		return AgentView{}, err
-	}
-	var found *TerminalPane
-	for _, term := range plainTerminalPanes(listed.Panes) {
-		if term.PaneID == target.PaneID {
-			t := term
-			found = &t
-			break
-		}
-	}
-	if found == nil {
-		return AgentView{}, errors.New("terminal pane not found")
 	}
 
 	d.mu.Lock()
@@ -350,6 +359,9 @@ func (d *Desk) RenameTerminal(ctx context.Context, target AgentTarget, label str
 	d.mu.Unlock()
 	ctx, cancel := viewRequest(ctx, lifetime)
 	defer cancel()
+	if _, err := d.findPlainTerminal(ctx, client, target.PaneID); err != nil {
+		return err
+	}
 	return client.PaneRename(ctx, target.PaneID, label)
 }
 
@@ -367,6 +379,9 @@ func (d *Desk) CloseTerminal(ctx context.Context, target AgentTarget) error {
 	d.mu.Unlock()
 	ctx, cancel := viewRequest(ctx, lifetime)
 	defer cancel()
+	if _, err := d.findPlainTerminal(ctx, client, target.PaneID); err != nil {
+		return err
+	}
 	if err := client.PaneClose(ctx, target.PaneID); err != nil {
 		return err
 	}
