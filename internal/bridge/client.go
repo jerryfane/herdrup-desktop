@@ -22,8 +22,10 @@ const (
 	defaultCallTimeout    = 60 * time.Second
 	// openPingTimeout bounds the opening ping of a --multi channel. A herdr
 	// without --multi exits instead of answering.
-	openPingTimeout   = 10 * time.Second
-	keepAliveInterval = 10 * time.Second
+	openPingTimeout    = 10 * time.Second
+	keepAliveInterval  = 15 * time.Second
+	keepAliveTimeout   = 10 * time.Second
+	keepAliveMaxMissed = 2
 	// MaxReplyLineBytes bounds one reply line. agent.list on a busy machine runs
 	// to megabytes; anything near this is a broken stream.
 	MaxReplyLineBytes = 64 << 20
@@ -77,7 +79,9 @@ func (e *APIError) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-var errChannelClosed = errors.New("herdr api-bridge channel closed")
+// ErrChannelClosed is returned when an api-bridge channel closes before
+// answering.
+var ErrChannelClosed = errors.New("herdr api-bridge channel closed")
 
 // ErrNotSent means a request was not written, so herdr cannot have it: on
 // the --multi channel, Call then sends it down the per-request path
@@ -121,10 +125,11 @@ type Client struct {
 
 // conn is the state every session view of one SSH connection shares.
 type conn struct {
-	ssh  *ssh.Client
-	seq  atomic.Uint64
-	done chan struct{}
-	pool pool
+	ssh         *ssh.Client
+	seq         atomic.Uint64
+	done        chan struct{}
+	pool        pool
+	lastInbound *atomic.Int64
 	// hostKey is the key the server proved it holds in the first
 	// handshake, after it matched the pin kept under hostAddr (the exact
 	// "host:port" dialled), or was pinned there. A rekey never changes it.
@@ -170,7 +175,10 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	var first sync.Once
 	var hostKey ssh.PublicKey
 	var hostAddr string
-	sc, chans, reqs, err := ssh.NewClientConn(tcp, addr, &ssh.ClientConfig{
+	lastInbound := new(atomic.Int64)
+	lastInbound.Store(time.Now().UnixNano())
+	tracked := &activityConn{Conn: tcp, lastInbound: lastInbound, now: time.Now}
+	sc, chans, reqs, err := ssh.NewClientConn(tracked, addr, &ssh.ClientConfig{
 		User: cfg.User,
 		Auth: auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
@@ -188,11 +196,12 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	_ = tcp.SetDeadline(time.Time{})
 	c := &Client{cfg: cfg, conn: &conn{
-		ssh:      ssh.NewClient(sc, chans, reqs),
-		hostKey:  hostKey,
-		hostAddr: hostAddr,
-		done:     make(chan struct{}),
-		pool:     pool{openRetryAfter: defaultOpenRetryAfter},
+		ssh:         ssh.NewClient(sc, chans, reqs),
+		hostKey:     hostKey,
+		hostAddr:    hostAddr,
+		done:        make(chan struct{}),
+		pool:        pool{openRetryAfter: defaultOpenRetryAfter},
+		lastInbound: lastInbound,
 	}}
 	go func() {
 		_ = c.ssh.Wait()
@@ -232,32 +241,143 @@ func authMethods(cfg Config) ([]ssh.AuthMethod, error) {
 	return nil, errors.New("bridge: a private key or a password is required")
 }
 
+// activityConn wraps a net.Conn and records the time of the most recent
+// inbound read so keepAlive can skip or defer probing while data is arriving.
+type activityConn struct {
+	net.Conn
+	lastInbound *atomic.Int64
+	now         func() time.Time
+}
+
+func (a *activityConn) Read(p []byte) (int, error) {
+	n, err := a.Conn.Read(p)
+	if n > 0 {
+		a.lastInbound.Store(a.now().UnixNano())
+	}
+	return n, err
+}
+
+type keepAliveHooks struct {
+	interval    time.Duration
+	timeout     time.Duration
+	maxMissed   int
+	now         func() time.Time
+	newTicker   func(time.Duration) (<-chan time.Time, func())
+	after       func(time.Duration) <-chan time.Time
+	sendProbe   func() error
+	closeConn   func()
+	lastInbound func() time.Time
+	done        <-chan struct{}
+}
+
 // keepAlive closes the connection when the server stops answering, so a
-// dead network shows up instead of hanging.
+// dead network shows up instead of hanging. Active inbound traffic defers
+// probing, and consecutive missed probes are required before closing so a
+// saturated download does not trip a false disconnect.
 func (c *conn) keepAlive() {
-	t := time.NewTicker(keepAliveInterval)
-	defer t.Stop()
+	runKeepAlive(keepAliveHooks{
+		interval:  keepAliveInterval,
+		timeout:   keepAliveTimeout,
+		maxMissed: keepAliveMaxMissed,
+		now:       time.Now,
+		newTicker: func(d time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTicker(d)
+			return t.C, t.Stop
+		},
+		after: time.After,
+		sendProbe: func() error {
+			_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
+			return err
+		},
+		closeConn: func() { _ = c.ssh.Close() },
+		lastInbound: func() time.Time {
+			return time.Unix(0, c.lastInbound.Load())
+		},
+		done: c.done,
+	})
+}
+
+func runKeepAlive(h keepAliveHooks) {
+	ticks, stop := h.newTicker(h.interval)
+	defer stop()
+
+	hasRecentInbound := func() bool {
+		return h.now().Sub(h.lastInbound()) < h.interval
+	}
+
+	var inFlight chan error
+	missed := 0
 	for {
 		select {
-		case <-c.done:
+		case <-h.done:
 			return
-		case <-t.C:
-		}
-		answered := make(chan error, 1)
-		go func() {
-			_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
-			answered <- err
-		}()
-		select {
-		case err := <-answered:
+		case err := <-inFlight:
+			inFlight = nil
 			if err != nil {
-				c.ssh.Close()
+				h.closeConn()
 				return
 			}
-		case <-time.After(keepAliveInterval / 2):
-			c.ssh.Close()
-			return
-		case <-c.done:
+			missed = 0
+			continue
+		case <-ticks:
+		}
+
+		if inFlight != nil {
+			select {
+			case err := <-inFlight:
+				inFlight = nil
+				if err != nil {
+					h.closeConn()
+					return
+				}
+				missed = 0
+			default:
+			}
+		}
+
+		if hasRecentInbound() {
+			missed = 0
+			continue
+		}
+
+		if inFlight == nil {
+			ch := make(chan error, 1)
+			inFlight = ch
+			go func() {
+				ch <- h.sendProbe()
+			}()
+		}
+
+		select {
+		case err := <-inFlight:
+			inFlight = nil
+			if err != nil {
+				h.closeConn()
+				return
+			}
+			missed = 0
+		case <-h.after(h.timeout):
+			select {
+			case err := <-inFlight:
+				inFlight = nil
+				if err != nil {
+					h.closeConn()
+					return
+				}
+				missed = 0
+				continue
+			default:
+			}
+			if hasRecentInbound() {
+				missed = 0
+				continue
+			}
+			missed++
+			if missed >= h.maxMissed {
+				h.closeConn()
+				return
+			}
+		case <-h.done:
 			return
 		}
 	}
