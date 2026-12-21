@@ -17,7 +17,7 @@ export function terminalsSupported(scope: Scope | null | undefined): boolean {
   return deskOffers("terminals") && cache.isSupported(scope);
 }
 
-export function refreshTerminals(scope: Scope, opts?: { board?: object; force?: boolean }): Promise<TerminalCacheSnapshot | undefined> {
+export function refreshTerminals(scope: Scope, opts?: { force?: boolean }): Promise<TerminalCacheSnapshot | undefined> {
   if (!deskOffers("terminals")) return Promise.resolve(undefined);
   return cache.refresh(scope, opts);
 }

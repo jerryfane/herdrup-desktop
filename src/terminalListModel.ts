@@ -93,23 +93,30 @@ function panesEqual(a: readonly TerminalPane[], b: readonly TerminalPane[]): boo
 }
 
 interface CacheEntry extends TerminalCacheSnapshot {
-  /** The board update the cached list was fetched for. */
-  lastBoard: object | undefined;
-  /** The board update the running fetch is for. */
-  inflightBoard: object | undefined;
+  /** The fetch loop running for this scope, if any. */
   inflight: Promise<TerminalCacheSnapshot> | null;
+  /** A refresh arrived while the loop was fetching: fetch once more when it ends. */
+  dirty: boolean;
+  /** That refresh was forced (create/rename/close): rerun without the gap. */
+  dirtyForced: boolean;
+  /** When the last fetch started (ms). */
+  lastStart: number;
   gen: number;
 }
 
-/** Per-scope cache of server-backed plain shell terminals, refreshed once per agent-list update
- *  and invalidated after create/rename/close so roster redraws never wait on a machine round
- *  trip. Updates are told apart by identity, not by their listedAt: listedAt has whole seconds,
- *  so two updates in one second (a relist after pane_created right after a live patch) share it. */
+/** Per-scope cache of server-backed plain shell terminals, so roster redraws never wait on a
+ *  machine round trip. Every agent-list update asks for a refresh; one pane.list runs at a time
+ *  per scope, and updates that arrive meanwhile fold into one more fetch after it, at most one
+ *  per minGapMs. Each answer is applied in order, so bursts of updates still show the list.
+ *  create/rename/close force a refresh, which skips the gap. */
 export class TerminalListCache {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly listeners = new Set<(change: TerminalCacheChange) => void>();
 
-  constructor(private readonly fetchList: (machineID: string, session: string) => Promise<TerminalList>) {}
+  constructor(
+    private readonly fetchList: (machineID: string, session: string) => Promise<TerminalList>,
+    private readonly minGapMs = 1000,
+  ) {}
 
   peek(scope: TerminalScope): TerminalCacheSnapshot | undefined {
     return this.entries.get(terminalScopeKey(scope));
@@ -125,66 +132,72 @@ export class TerminalListCache {
     return () => { this.listeners.delete(listener); };
   }
 
-  invalidate(scope: TerminalScope): void {
-    const entry = this.entries.get(terminalScopeKey(scope));
-    if (entry) entry.lastBoard = undefined;
-  }
-
   clear(): void {
     for (const entry of this.entries.values()) entry.gen++;
     this.entries.clear();
   }
 
-  /** Refreshes scope's list for board, a board update: once per update, joining a fetch already
-   *  running for the same one. A newer update starts its own fetch, and the older fetch's answer
-   *  is dropped, since it may predate the change the newer update reports. */
-  async refresh(scope: TerminalScope, opts: { board?: object; force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
+  /** Asks for scope's list to be fetched again. The returned promise settles once a fetch that
+   *  started after this call has been applied (or the cache was cleared meanwhile). */
+  refresh(scope: TerminalScope, opts: { force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
     const key = terminalScopeKey(scope);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { panes: [], supported: false, loaded: false, error: null, lastBoard: undefined, inflightBoard: undefined, inflight: null, gen: 0 };
+      entry = { panes: [], supported: false, loaded: false, error: null, inflight: null, dirty: false, dirtyForced: false, lastStart: 0, gen: 0 };
       this.entries.set(key, entry);
     }
-    const board = opts.board;
-    if (!opts.force) {
-      if (board !== undefined && entry.loaded && entry.error === null && entry.lastBoard === board) {
-        return entry;
-      }
-      if (entry.inflight && (board === undefined || entry.inflightBoard === board)) return entry.inflight;
+    if (entry.inflight) {
+      entry.dirty = true;
+      entry.dirtyForced ||= !!opts.force;
+      return entry.inflight;
     }
-    const gen = ++entry.gen;
-    entry.inflightBoard = board;
+    const current = entry;
+    const gen = current.gen;
+    const live = () => current.gen === gen && this.entries.get(key) === current;
     const run = (async (): Promise<TerminalCacheSnapshot> => {
-      const prevPanes = entry.panes;
-      const prevSupported = entry.supported;
-      const prevError = entry.error;
-      const wasLoaded = entry.loaded;
-      try {
-        const result = await this.fetchList(scope.machineID, scope.session);
-        if (entry.gen !== gen || this.entries.get(key) !== entry) return entry;
-        entry.panes = result.supported ? result.panes : [];
-        entry.supported = result.supported;
-        entry.loaded = true;
-        entry.error = null;
-        if (board !== undefined) entry.lastBoard = board;
-      } catch (error) {
-        if (entry.gen !== gen || this.entries.get(key) !== entry) return entry;
-        entry.loaded = true;
-        entry.error = error;
+      let forced = !!opts.force;
+      for (;;) {
+        const wait = forced ? 0 : current.lastStart + this.minGapMs - Date.now();
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+        if (!live()) return current;
+        current.dirty = false;
+        current.dirtyForced = false;
+        current.lastStart = Date.now();
+        await this.fetchOnce(scope, current, live);
+        if (!live() || !current.dirty) return current;
+        forced = current.dirtyForced;
       }
-      const supportedChanged = !wasLoaded || prevSupported !== entry.supported;
-      const listChanged = !wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported;
-      if (supportedChanged || listChanged) {
-        const snapshot: TerminalCacheSnapshot = { panes: entry.panes, supported: entry.supported, loaded: entry.loaded, error: entry.error };
-        for (const listener of this.listeners) {
-          listener({ scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged });
-        }
-      }
-      return entry;
     })().finally(() => {
-      if (entry.inflight === run) entry.inflight = null;
+      if (current.inflight === run) current.inflight = null;
     });
-    entry.inflight = run;
+    current.inflight = run;
     return run;
+  }
+
+  private async fetchOnce(scope: TerminalScope, entry: CacheEntry, live: () => boolean): Promise<void> {
+    const prevPanes = entry.panes;
+    const prevSupported = entry.supported;
+    const prevError = entry.error;
+    const wasLoaded = entry.loaded;
+    try {
+      const result = await this.fetchList(scope.machineID, scope.session);
+      if (!live()) return;
+      entry.panes = result.supported ? result.panes : [];
+      entry.supported = result.supported;
+      entry.loaded = true;
+      entry.error = null;
+    } catch (error) {
+      if (!live()) return;
+      entry.loaded = true;
+      entry.error = error;
+    }
+    const supportedChanged = !wasLoaded || prevSupported !== entry.supported;
+    const listChanged = !wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported;
+    if (supportedChanged || listChanged) {
+      const snapshot: TerminalCacheSnapshot = { panes: entry.panes, supported: entry.supported, loaded: entry.loaded, error: entry.error };
+      for (const listener of this.listeners) {
+        listener({ scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged });
+      }
+    }
   }
 }
