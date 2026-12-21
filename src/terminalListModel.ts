@@ -92,13 +92,20 @@ function panesEqual(a: readonly TerminalPane[], b: readonly TerminalPane[]): boo
   return true;
 }
 
+interface PendingFetch {
+  promise: Promise<TerminalCacheSnapshot>;
+  resolve: (snapshot: TerminalCacheSnapshot) => void;
+}
+
 interface CacheEntry extends TerminalCacheSnapshot {
-  /** The fetch loop running for this scope, if any. */
-  inflight: Promise<TerminalCacheSnapshot> | null;
-  /** A refresh arrived while the loop was fetching: fetch once more when it ends. */
-  dirty: boolean;
-  /** That refresh was forced (create/rename/close): rerun without the gap. */
-  dirtyForced: boolean;
+  /** The refreshes asked for since the last fetch started; the next fetch settles them. */
+  next: PendingFetch | null;
+  /** One of them was forced (create/rename/close): fetch without the gap. */
+  nextForced: boolean;
+  /** Whether the fetch loop runs for this scope. */
+  looping: boolean;
+  /** Ends the loop's gap sleep early, for a forced refresh. */
+  wake: (() => void) | null;
   /** When the last fetch started (ms). */
   lastStart: number;
   gen: number;
@@ -137,41 +144,60 @@ export class TerminalListCache {
     this.entries.clear();
   }
 
-  /** Asks for scope's list to be fetched again. The returned promise settles once a fetch that
-   *  started after this call has been applied (or the cache was cleared meanwhile). */
+  /** Asks for scope's list to be fetched again. The returned promise settles once the first
+   *  fetch that starts after this call has been applied (or the cache was cleared meanwhile),
+   *  never later, however many refreshes follow. */
   refresh(scope: TerminalScope, opts: { force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
     const key = terminalScopeKey(scope);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { panes: [], supported: false, loaded: false, error: null, inflight: null, dirty: false, dirtyForced: false, lastStart: 0, gen: 0 };
+      entry = { panes: [], supported: false, loaded: false, error: null, next: null, nextForced: false, looping: false, wake: null, lastStart: 0, gen: 0 };
       this.entries.set(key, entry);
     }
-    if (entry.inflight) {
-      entry.dirty = true;
-      entry.dirtyForced ||= !!opts.force;
-      return entry.inflight;
+    if (!entry.next) {
+      let resolve!: (snapshot: TerminalCacheSnapshot) => void;
+      const promise = new Promise<TerminalCacheSnapshot>(r => { resolve = r; });
+      entry.next = { promise, resolve };
     }
-    const current = entry;
-    const gen = current.gen;
-    const live = () => current.gen === gen && this.entries.get(key) === current;
-    const run = (async (): Promise<TerminalCacheSnapshot> => {
-      let forced = !!opts.force;
-      for (;;) {
-        const wait = forced ? 0 : current.lastStart + this.minGapMs - Date.now();
-        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-        if (!live()) return current;
-        current.dirty = false;
-        current.dirtyForced = false;
-        current.lastStart = Date.now();
-        await this.fetchOnce(scope, current, live);
-        if (!live() || !current.dirty) return current;
-        forced = current.dirtyForced;
+    const { promise } = entry.next;
+    if (opts.force) {
+      entry.nextForced = true;
+      entry.wake?.();
+    }
+    if (!entry.looping) void this.fetchLoop(key, scope, entry);
+    return promise;
+  }
+
+  /** Fetches while refreshes are pending: one pane.list at a time, at most one per minGapMs
+   *  unless forced. Each fetch settles the refreshes asked for before it started. */
+  private async fetchLoop(key: string, scope: TerminalScope, entry: CacheEntry): Promise<void> {
+    const gen = entry.gen;
+    const live = () => entry.gen === gen && this.entries.get(key) === entry;
+    entry.looping = true;
+    try {
+      while (entry.next && live()) {
+        const wait = entry.nextForced ? 0 : entry.lastStart + this.minGapMs - Date.now();
+        if (wait > 0) {
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, wait);
+            entry.wake = () => { clearTimeout(timer); resolve(); };
+          });
+          entry.wake = null;
+          if (!live()) break;
+        }
+        const batch = entry.next;
+        entry.next = null;
+        entry.nextForced = false;
+        entry.lastStart = Date.now();
+        await this.fetchOnce(scope, entry, live);
+        batch.resolve(entry);
       }
-    })().finally(() => {
-      if (current.inflight === run) current.inflight = null;
-    });
-    current.inflight = run;
-    return run;
+    } finally {
+      entry.looping = false;
+      // Cleared meanwhile: settle what is left; a refresh on the new entry fetches anew.
+      entry.next?.resolve(entry);
+      entry.next = null;
+    }
   }
 
   private async fetchOnce(scope: TerminalScope, entry: CacheEntry, live: () => boolean): Promise<void> {
