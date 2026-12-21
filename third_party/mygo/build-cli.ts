@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import upstream from "./upstream.json";
@@ -26,6 +26,17 @@ if (source.Sum !== upstream.sum || !source.Dir || (source.Origin?.Hash && source
   throw new Error("Downloaded MyGo source does not match the reviewed upstream base");
 }
 
+// The Go module cache is read-only, and cp keeps its modes: open the copy up so
+// the patched files can replace their originals and the folder can be removed.
+async function makeWritable(dir: string): Promise<void> {
+  await chmod(dir, 0o755);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await makeWritable(path);
+    else if (entry.isFile()) await chmod(path, 0o644);
+  }
+}
+
 const work = await mkdtemp(join(tmpdir(), "mygo-cli-build-"));
 try {
   // Copy only what cmd/mygo needs from the verified upstream module cache.
@@ -48,6 +59,7 @@ try {
     await mkdir(dirname(dst), { recursive: true });
     await cp(join(source.Dir, rel), dst, { recursive: true });
   }
+  await makeWritable(work);
   for (const file of ["suffix.go", "bsdiff.go"]) {
     await copyFile(join(vendoredUpdate, file), join(work, "internal/update", file));
   }
