@@ -21,8 +21,13 @@ const G = globalThis as { document?: unknown; window?: unknown; ResizeObserver?:
 const savedDoc = G.document;
 const savedWin = G.window;
 const savedRO = G.ResizeObserver;
+/** The fake documents this file installed. Their toasts keep a 5 s dismiss timer that reads
+ *  `document`; emptying each body disconnects them, so the timer returns early instead of
+ *  throwing in whichever test file runs 5 s later. */
+const installedDocs: FakeDocument[] = [];
 
 afterEach(() => {
+  for (const doc of installedDocs.splice(0)) doc.body.replaceChildren();
   G.document = savedDoc;
   G.window = savedWin;
   G.ResizeObserver = savedRO;
@@ -30,6 +35,7 @@ afterEach(() => {
 
 function installFakeDom(): FakeDocument {
   const doc = new FakeDocument();
+  installedDocs.push(doc);
   G.document = doc;
   G.window = { setTimeout, clearTimeout, matchMedia: () => ({ matches: false }) };
   G.ResizeObserver = class {
