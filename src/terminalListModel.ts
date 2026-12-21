@@ -93,14 +93,18 @@ function panesEqual(a: readonly TerminalPane[], b: readonly TerminalPane[]): boo
 }
 
 interface CacheEntry extends TerminalCacheSnapshot {
-  lastListedAt: string;
+  /** The board update the cached list was fetched for. */
+  lastBoard: object | undefined;
+  /** The board update the running fetch is for. */
+  inflightBoard: object | undefined;
   inflight: Promise<TerminalCacheSnapshot> | null;
   gen: number;
 }
 
-/** Per-scope cache of server-backed plain shell terminals, refreshed on agent-list updates
- *  (listedAt changes) and invalidated after create/rename/close so roster redraws never wait
- *  on a machine round trip. */
+/** Per-scope cache of server-backed plain shell terminals, refreshed once per agent-list update
+ *  and invalidated after create/rename/close so roster redraws never wait on a machine round
+ *  trip. Updates are told apart by identity, not by their listedAt: listedAt has whole seconds,
+ *  so two updates in one second (a relist after pane_created right after a live patch) share it. */
 export class TerminalListCache {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly listeners = new Set<(change: TerminalCacheChange) => void>();
@@ -123,7 +127,7 @@ export class TerminalListCache {
 
   invalidate(scope: TerminalScope): void {
     const entry = this.entries.get(terminalScopeKey(scope));
-    if (entry) entry.lastListedAt = "";
+    if (entry) entry.lastBoard = undefined;
   }
 
   clear(): void {
@@ -131,21 +135,25 @@ export class TerminalListCache {
     this.entries.clear();
   }
 
-  async refresh(scope: TerminalScope, opts: { listedAt?: string; force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
+  /** Refreshes scope's list for board, a board update: once per update, joining a fetch already
+   *  running for the same one. A newer update starts its own fetch, and the older fetch's answer
+   *  is dropped, since it may predate the change the newer update reports. */
+  async refresh(scope: TerminalScope, opts: { board?: object; force?: boolean } = {}): Promise<TerminalCacheSnapshot> {
     const key = terminalScopeKey(scope);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { panes: [], supported: false, loaded: false, error: null, lastListedAt: "", inflight: null, gen: 0 };
+      entry = { panes: [], supported: false, loaded: false, error: null, lastBoard: undefined, inflightBoard: undefined, inflight: null, gen: 0 };
       this.entries.set(key, entry);
     }
-    const listedAt = opts.listedAt ?? "";
+    const board = opts.board;
     if (!opts.force) {
-      if (listedAt !== "" && entry.loaded && entry.error === null && entry.lastListedAt === listedAt) {
+      if (board !== undefined && entry.loaded && entry.error === null && entry.lastBoard === board) {
         return entry;
       }
-      if (entry.inflight) return entry.inflight;
+      if (entry.inflight && (board === undefined || entry.inflightBoard === board)) return entry.inflight;
     }
     const gen = ++entry.gen;
+    entry.inflightBoard = board;
     const run = (async (): Promise<TerminalCacheSnapshot> => {
       const prevPanes = entry.panes;
       const prevSupported = entry.supported;
@@ -158,7 +166,7 @@ export class TerminalListCache {
         entry.supported = result.supported;
         entry.loaded = true;
         entry.error = null;
-        if (listedAt !== "") entry.lastListedAt = listedAt;
+        if (board !== undefined) entry.lastBoard = board;
       } catch (error) {
         if (entry.gen !== gen || this.entries.get(key) !== entry) return entry;
         entry.loaded = true;

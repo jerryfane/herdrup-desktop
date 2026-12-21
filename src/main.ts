@@ -994,7 +994,7 @@ function adoptBoard(b: BoardUpdate | null) {
   board = b;
   expireSwitchToast();
   interactionBoard(b);
-  void refreshTerminals({ machineID: b.machineID, session: b.session }, { listedAt: b.listedAt });
+  void refreshTerminals({ machineID: b.machineID, session: b.session }, { board: b });
 }
 onTerminalsChanged(({ scope, snapshot, supportedChanged, listChanged }) => {
   terminalsListUpdated(scope, snapshot);
