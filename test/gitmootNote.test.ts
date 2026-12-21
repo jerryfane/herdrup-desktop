@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
  forgetGitmootMessages,
+ formatGitmootMessageTime,
  gitmootErrorReason,
  openGitmootNoteSheet,
  parseGitmootNote,
  renderGitmootNoteCard,
 } from "../src/gitmootNote";
-import type { Entry } from "../src/interactionModel";
+import { chatDayLabel, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 import { FakeDocument } from "./fakeDom";
 
@@ -103,6 +104,64 @@ describe("parseGitmootNote", () => {
   expect(parsed.messages).toEqual([]);
   expect(parsed.senders).toBe("jarvis");
   expect(parsed.excerpt).toBe("Custom wake notice");
+ });
+});
+
+describe("formatGitmootMessageTime", () => {
+ const now = new Date(2026, 11, 21, 12, 0, 0);
+ const toIso = (d: Date) => d.toISOString().replace(".000Z", "Z");
+ const toSqliteUtc = (d: Date) => toIso(d).replace("T", " ").replace("Z", "");
+
+ test("formats today as time only and other days as day + time with full timestamp tooltip", () => {
+  const today = new Date(2026, 11, 21, 9, 24, 15);
+  const todayIso = toIso(today);
+  expect(formatGitmootMessageTime(todayIso, undefined, now, "en-GB")).toEqual({
+   label: "9:24",
+   title: todayIso,
+  });
+  expect(formatGitmootMessageTime(todayIso, undefined, now, "en-US")).toEqual({
+   label: "9:24 AM",
+   title: todayIso,
+  });
+
+  const yesterday = new Date(2026, 11, 20, 14, 33, 11);
+  const yesterdaySqlite = toSqliteUtc(yesterday);
+  expect(formatGitmootMessageTime(yesterdaySqlite, undefined, now, "en-GB")).toEqual({
+   label: "Yesterday, 14:33",
+   title: yesterdaySqlite,
+  });
+
+  const earlierThisYear = new Date(2026, 11, 10, 8, 5, 0);
+  const earlierIso = toIso(earlierThisYear);
+  expect(formatGitmootMessageTime(earlierIso, undefined, now, "en-US")).toEqual({
+   label: "Dec 10, 8:05 AM",
+   title: earlierIso,
+  });
+
+  const priorYear = new Date(2025, 9, 28, 16, 12, 0);
+  const priorIso = toIso(priorYear);
+  expect(formatGitmootMessageTime(priorIso, undefined, now, "en-US")).toEqual({
+   label: "Oct 28, 2025, 4:12 PM",
+   title: priorIso,
+  });
+ });
+
+ test("falls back to entry ts_ms when created_at is absent or unparseable", () => {
+  const fallback = new Date(2026, 11, 20, 15, 45, 0);
+  const fallbackIso = toIso(fallback);
+  expect(formatGitmootMessageTime(undefined, fallback.getTime(), now, "en-GB")).toEqual({
+   label: "Yesterday, 15:45",
+   title: fallbackIso,
+  });
+  expect(formatGitmootMessageTime("not-a-date", fallback.getTime(), now, "en-GB")).toEqual({
+   label: "Yesterday, 15:45",
+   title: fallbackIso,
+  });
+  expect(formatGitmootMessageTime("not-a-date", 0, now, "en-GB")).toEqual({
+   label: "not-a-date",
+   title: "not-a-date",
+  });
+  expect(formatGitmootMessageTime(undefined, 0, now, "en-GB")).toBeNull();
  });
 });
 
@@ -263,5 +322,111 @@ describe("8B Gitmoot card and sheet", () => {
   await flush();
   expect(requested).toEqual(["702411"]);
   dialog2.remove();
+ });
+
+ test("sheet formats received time like chat labels with full timestamp tooltip and falls back to entry ts_ms", async () => {
+  const now = new Date();
+  const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 24, 15);
+  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 14, 33, 11);
+  const olderDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 10, 8, 5, 0);
+
+  const todayIso = todayDate.toISOString().replace(".000Z", "Z");
+  const yesterdaySqlite = yesterdayDate.toISOString().replace("T", " ").replace(".000Z", "");
+  const fallbackMs = olderDate.getTime();
+
+  const expectedLabel = (ms: number) => {
+   const { day, time } = chatDayLabel(ms, now);
+   return day === "Today" ? time : `${day}, ${time}`;
+  };
+
+  const entry: Entry = {
+   kind: "note",
+   id: "n-time",
+   ts_ms: fallbackMs,
+   source: "gitmoot",
+   body: [
+    "gitmoot reply event for org-reply:herdr-app: New inbox activity; gitmoot message inbox. 3 messages: 702409, 702411, 702424.",
+    "message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: Today message",
+    "message 702411 [message] thread 702411 from herdrup-ci; gitmoot message show 702411: Yesterday message",
+    "message 702424 [message] thread 702424 from jarvis; gitmoot message show 702424: Fallback message",
+    "",
+    "Message IDs: 702409, 702411, 702424.",
+   ].join("\n"),
+   message_ids: ["702409", "702411", "702424"],
+  };
+
+  const fetchMessage = async (id: string): Promise<GitmootMessage> => {
+   if (id === "702409") {
+    return {
+     id: "702409",
+     from: "fleetup",
+     to: "herdr-app",
+     kind: "message",
+     created_at: todayIso,
+     message: "Body today",
+    };
+   }
+   if (id === "702411") {
+    return {
+     id: "702411",
+     from: "herdrup-ci",
+     to: "herdr-app",
+     kind: "message",
+     created_at: yesterdaySqlite,
+     message: "Body yesterday",
+    };
+   }
+   throw new Error("herdr: gitmoot_message_not_found: missing 702424");
+  };
+
+  const dialog = openGitmootNoteSheet({
+   entry,
+   cacheScope: "m-time",
+   canFetch: true,
+   isGuest: false,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+
+  const items = [...dialog.querySelectorAll("article")];
+  expect(items.length).toBe(3);
+
+  const time0 = items[0]!.querySelector(".chat-gm-item-time") as HTMLElement | null;
+  expect(time0?.textContent).toBe(expectedLabel(todayDate.getTime()));
+  expect(time0?.textContent).not.toContain("T");
+  expect(time0?.title).toBe(todayIso);
+
+  const time1 = items[1]!.querySelector(".chat-gm-item-time") as HTMLElement | null;
+  expect(time1?.textContent).toBe(expectedLabel(yesterdayDate.getTime()));
+  expect(time1?.title).toBe(yesterdaySqlite);
+
+  const time2 = items[2]!.querySelector(".chat-gm-item-time") as HTMLElement | null;
+  expect(time2?.textContent).toBe(expectedLabel(fallbackMs));
+  expect(time2?.title).toBe(olderDate.toISOString().replace(".000Z", "Z"));
+
+  dialog.remove();
+
+  // Unparsed fallback note (count === 0) also shows the note entry's ts_ms time.
+  const unparsedDialog = openGitmootNoteSheet({
+   entry: {
+    kind: "note",
+    id: "n-unparsed",
+    ts_ms: fallbackMs,
+    source: "gitmoot",
+    from: "jarvis",
+    body: "Plain unparsed gitmoot body",
+   },
+   cacheScope: "m-time",
+   canFetch: false,
+   isGuest: false,
+   fetchMessage,
+   renderMarkdown: renderMd,
+  });
+  await flush();
+  const unparsedTime = unparsedDialog.querySelector(".chat-gm-item-time") as HTMLElement | null;
+  expect(unparsedTime?.textContent).toBe(expectedLabel(fallbackMs));
+  expect(unparsedTime?.title).toBe(olderDate.toISOString().replace(".000Z", "Z"));
+  unparsedDialog.remove();
  });
 });
