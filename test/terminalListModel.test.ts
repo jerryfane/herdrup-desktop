@@ -77,4 +77,32 @@ test("TerminalListCache spaces board-driven reruns by minGapMs but not forced on
   expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(290);
   await cache.refresh(scope, { force: true });
   expect(starts[2]! - starts[1]!).toBeLessThan(250);
+
+  // A forced refresh that arrives while the loop sleeps out the gap wakes it.
+  const sleeping = cache.refresh(scope);
+  await Bun.sleep(20);
+  const forcedAt = Date.now();
+  await Promise.all([sleeping, cache.refresh(scope, { force: true })]);
+  expect(starts.length).toBe(4);
+  expect(starts[3]! - forcedAt).toBeLessThan(200);
+});
+
+test("TerminalListCache settles a refresh after the first fetch that starts after it, even while updates keep coming (#1251)", async () => {
+  const answers: (() => void)[] = [];
+  const cache = new TerminalListCache(() => new Promise(resolve => {
+    answers.push(() => resolve({ panes: [], supported: true }));
+  }), 0);
+  const scope = { machineID: "m1", session: "" };
+  void cache.refresh(scope);
+  let forcedDone = false;
+  void cache.refresh(scope, { force: true }).then(() => { forcedDone = true; });
+  answers[0]!();
+  await Bun.sleep(0);
+  expect(answers.length).toBe(2);
+  void cache.refresh(scope);
+  answers[1]!();
+  await Bun.sleep(0);
+  expect(forcedDone).toBe(true);
+  expect(answers.length).toBe(3);
+  answers[2]!();
 });
