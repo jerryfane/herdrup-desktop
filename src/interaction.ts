@@ -22,6 +22,7 @@ import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { ChatListenPlayer, createListenButton } from "./chatListenPlayer";
 import { initReplyListenerSettings, replyListener } from "./replyListener";
+import { canListenInEnvironment } from "./browserSpeech";
 import { markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
@@ -3455,7 +3456,7 @@ class Detail {
   this.relayout = layout;
   this.listenPlayer?.dispose();
   this.offListenSettings?.();
-  if (!webGuest) {
+  if (canListenInEnvironment()) {
    initReplyListenerSettings();
    const syncListenEnabled = (enabled: boolean) => {
     this.body.dataset.listenEnabled = enabled ? "true" : "false";
@@ -5820,7 +5821,7 @@ class Detail {
    else {
     article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));
     const replyText = (entry.text ?? "").trim();
-    if (!webGuest && replyText) {
+    if (canListenInEnvironment() && replyText) {
      const replyActions = el("div", "chat-reply-actions");
      replyActions.append(createListenButton(() => replyListener.listen(entry.id, entry.text ?? "")));
      article.append(replyActions);

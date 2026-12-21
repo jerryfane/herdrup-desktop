@@ -3,7 +3,7 @@ import { composerGlyph } from "./composer";
 import "./dictation.css";
 import { errorText } from "./errors";
 import { motionMode } from "./motion";
-import { webGuest } from "./platform";
+import { canDictateInEnvironment } from "./browserSpeech";
 import { replyListener } from "./replyListener";
 
 /** Smooths incoming 10fps dictation bar levels at 60fps via exponential decay; snaps directly
@@ -115,8 +115,9 @@ export class ComposerDictation {
       else if (this.engine === "openrouter" && this.finishing && !this.command) this.cancel();
       else this.stop();
     };
-    // Dictation is the app's bundled recognizer: the browser guest has none.
-    this.button.hidden = webGuest;
+    // Desktop uses the bundled recognizer; the browser uses Web Speech API when available
+    // (hidden in browsers without SpeechRecognition, such as Firefox).
+    this.button.hidden = !canDictateInEnvironment();
     this.strip.className = "composer-recording";
     this.strip.setAttribute("aria-label", "Recording");
     this.strip.setAttribute("role", "status");

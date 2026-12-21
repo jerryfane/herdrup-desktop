@@ -153,7 +153,9 @@ func TestPaneMenu(t *testing.T) {
 		{"muted, no avatars", PaneMenuOptions{PaneID: "p", CanShare: true, HasSelection: true}, true, false, true,
 			[]string{"Copy screen", "Copy recent output", "Copy selection", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Share with someone", "Unmute notifications", "Close agent"}},
 		{"guest", PaneMenuOptions{PaneID: "p"}, false, false, false,
-			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—"}},
+			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Mute notifications"}},
+		{"guest muted", PaneMenuOptions{PaneID: "p"}, false, false, true,
+			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Unmute notifications"}},
 	} {
 		if got := menuLabels(paneMenu(tc.o, tc.owner, tc.canEditAvatar, tc.muted)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q\nwant %q", tc.name, got, tc.want)
@@ -241,6 +243,33 @@ func TestPaneMuteIsKeptWithThePreferences(t *testing.T) {
 	}
 	if newDesk(dir).PaneMuted("w1:p1") {
 		t.Error("unmute not kept")
+	}
+}
+
+func TestGuestShareMuteSilencesShareNotifications(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	shareKey := "guest:host1:grant1"
+	if err := d.SetPaneMuted(shareKey, true); err != nil {
+		t.Fatal(err)
+	}
+	again := newDesk(dir)
+	if !again.PaneMuted(shareKey) || again.PaneMuted("guest:host1:other") {
+		t.Fatal("guest share mute not persisted per share")
+	}
+	a := attention{agent: claudeAgent(), target: AgentTarget{MachineID: shareKey, PaneID: "w1:p9"}, kind: "needsInput"}
+	if _, ok := again.agentNotification(a); ok {
+		t.Error("a muted guest share was notified")
+	}
+	other := attention{agent: claudeAgent(), target: AgentTarget{MachineID: "guest:host1:other", PaneID: "w1:p9"}, kind: "needsInput"}
+	if options, ok := again.agentNotification(other); !ok || options.Title == "" {
+		t.Errorf("unmuted sibling share should still notify: %+v, %v", options, ok)
+	}
+	if err := again.SetPaneMuted(shareKey, false); err != nil {
+		t.Fatal(err)
+	}
+	if options, ok := again.agentNotification(a); !ok || options.Title == "" {
+		t.Errorf("unmuted guest share should notify: %+v, %v", options, ok)
 	}
 }
 

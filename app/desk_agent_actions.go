@@ -335,14 +335,14 @@ func paneMenu(o PaneMenuOptions, owner, canEditAvatar, muted bool) []menuEntry {
 	if canEditAvatar {
 		out = append(out, menuEntry{Label: "Avatar…", Icon: "person.crop.circle", Pane: pane("avatar")})
 	}
-	if !owner {
-		return out
-	}
-	// HerdrApp.swift:6256-6261.
+	// HerdrApp.swift:6256-6261: both owners (per pane) and guests (per share) can mute notifications.
 	if muted {
 		out = append(out, menuEntry{Label: "Unmute notifications", Icon: "bell", Pane: pane("unmute")})
 	} else {
 		out = append(out, menuEntry{Label: "Mute notifications", Icon: "bell.slash", Pane: pane("mute")})
+	}
+	if !owner {
+		return out
 	}
 	// HerdrApp.swift:6262-6269.
 	return append(out, menuEntry{Label: "Close agent", Icon: "xmark.circle", Pane: pane("close")})
@@ -389,8 +389,12 @@ func (d *Desk) PaneMenu(ctx context.Context, o PaneMenuOptions) bool {
 	}
 	owner := l.guest == nil
 	canEditAvatar := owner && !o.Plain && herdrapi.CapabilityAgentAvatar.Supported(l.caps)
+	muteKey := o.PaneID
+	if !owner && l.grantID != "" {
+		muteKey = "guest:" + l.grantID
+	}
 	d.mu.Unlock()
-	return d.popup(ctx, l, nil, paneMenu(o, owner, canEditAvatar, d.PaneMuted(o.PaneID)))
+	return d.popup(ctx, l, nil, paneMenu(o, owner, canEditAvatar, d.keyMuted(muteKey)))
 }
 
 // chooseAgentAction carries out a row menu item: every one in the page's
@@ -407,7 +411,11 @@ func (d *Desk) chooseAgentAction(_ *link, a AgentAction) {
 func (d *Desk) choosePaneAction(l *link, p PaneAction) {
 	switch p.Action {
 	case "mute", "unmute":
-		if err := d.SetPaneMuted(p.PaneID, p.Action == "mute"); err != nil {
+		muteKey := p.PaneID
+		if l != nil && l.guest != nil && l.grantID != "" {
+			muteKey = "guest:" + l.grantID
+		}
+		if err := d.SetPaneMuted(muteKey, p.Action == "mute"); err != nil {
 			d.AlertAgentFailure("Couldn't change notifications", err.Error())
 			return
 		}
