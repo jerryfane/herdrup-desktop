@@ -189,12 +189,15 @@ export class TerminalListCache {
         entry.next = null;
         entry.nextForced = false;
         entry.lastStart = Date.now();
-        await this.fetchOnce(scope, entry, live);
-        batch.resolve(entry);
+        try {
+          await this.fetchOnce(scope, entry, live);
+        } finally {
+          batch.resolve(entry);
+        }
       }
     } finally {
       entry.looping = false;
-      // Cleared meanwhile: settle what is left; a refresh on the new entry fetches anew.
+      // Cleared meanwhile (or the loop failed): settle what is left; the next refresh starts a new loop.
       entry.next?.resolve(entry);
       entry.next = null;
     }
@@ -221,8 +224,14 @@ export class TerminalListCache {
     const listChanged = !wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported;
     if (supportedChanged || listChanged) {
       const snapshot: TerminalCacheSnapshot = { panes: entry.panes, supported: entry.supported, loaded: entry.loaded, error: entry.error };
+      const change: TerminalCacheChange = { scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged };
       for (const listener of this.listeners) {
-        listener({ scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged });
+        // One failing listener must not keep the others, or the refreshes waiting on this fetch, from their answer.
+        try {
+          listener(change);
+        } catch (error) {
+          console.error("terminal list listener failed", error);
+        }
       }
     }
   }
