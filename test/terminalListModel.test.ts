@@ -30,52 +30,51 @@ test("nextFreeTerminalLabel picks the lowest free Terminal N across all pane lab
   expect(nextFreeTerminalLabel([{ pane_id: "p1", label: "Terminal 1" }, { pane_id: "p2", label: "Terminal 2" }])).toBe("Terminal 3");
 });
 
-test("TerminalListCache fetches once per board update and refreshes on a new update or force", async () => {
+test("TerminalListCache refetches on every refresh, including two updates in the same second (#1243)", async () => {
   let calls = 0;
   let serverPanes = [{ paneID: "p1", label: "Terminal 1" }];
   const cache = new TerminalListCache(async () => {
     calls++;
     return { panes: serverPanes, supported: true };
-  });
+  }, 0);
   const scope = { machineID: "m1", session: "" };
-  const b1 = { listedAt: "t1" };
-  await cache.refresh(scope, { board: b1 });
-  await cache.refresh(scope, { board: b1 });
-  expect(calls).toBe(1);
+  await cache.refresh(scope);
   expect(cache.isSupported(scope)).toBe(true);
-
   serverPanes = [{ paneID: "p1", label: "Terminal 1" }, { paneID: "p2", label: "From other device" }];
-  const b2 = { listedAt: "t2" };
-  await cache.refresh(scope, { board: b2 });
+  await cache.refresh(scope);
   expect(calls).toBe(2);
   expect(cache.peek(scope)?.panes).toEqual(serverPanes);
-
-  await cache.refresh(scope, { board: b2, force: true });
-  expect(calls).toBe(3);
 });
 
-test("TerminalListCache refetches for a second board update in the same second (#1243)", async () => {
-  let serverPanes = [{ paneID: "p1", label: "Terminal 1" }];
-  const cache = new TerminalListCache(async () => ({ panes: serverPanes, supported: true }));
-  const scope = { machineID: "m1", session: "" };
-  await cache.refresh(scope, { board: { listedAt: "2026-12-21T17:00:00Z" } });
-  serverPanes = [{ paneID: "p1", label: "Terminal 1" }, { paneID: "p2", label: "Terminal 2" }];
-  await cache.refresh(scope, { board: { listedAt: "2026-12-21T17:00:00Z" } });
-  expect(cache.peek(scope)?.panes).toEqual(serverPanes);
-});
-
-test("TerminalListCache: a board update during a running fetch gets its own fetch and the newer answer wins", async () => {
+test("TerminalListCache runs one fetch at a time and folds a burst into one rerun whose answer is applied (#1246)", async () => {
   const answers: ((panes: { paneID: string; label: string }[]) => void)[] = [];
   const cache = new TerminalListCache(() => new Promise(resolve => {
     answers.push(panes => resolve({ panes, supported: true }));
-  }));
+  }), 0);
   const scope = { machineID: "m1", session: "" };
-  const first = cache.refresh(scope, { board: { n: 1 } });
-  const second = cache.refresh(scope, { board: { n: 2 } });
+  const first = cache.refresh(scope);
+  const burst = [cache.refresh(scope), cache.refresh(scope), cache.refresh(scope)];
+  expect(answers.length).toBe(1);
+  answers[0]!([{ paneID: "p1", label: "Terminal 1" }]);
+  await Bun.sleep(0);
+  expect(cache.peek(scope)?.panes.map(p => p.paneID)).toEqual(["p1"]);
   expect(answers.length).toBe(2);
   answers[1]!([{ paneID: "p1", label: "Terminal 1" }, { paneID: "p2", label: "Terminal 2" }]);
-  await second;
-  answers[0]!([{ paneID: "p1", label: "Terminal 1" }]);
-  await first;
+  await Promise.all([first, ...burst]);
+  expect(answers.length).toBe(2);
   expect(cache.peek(scope)?.panes.map(p => p.paneID)).toEqual(["p1", "p2"]);
+});
+
+test("TerminalListCache spaces board-driven reruns by minGapMs but not forced ones", async () => {
+  const starts: number[] = [];
+  const cache = new TerminalListCache(async () => {
+    starts.push(Date.now());
+    return { panes: [], supported: true };
+  }, 300);
+  const scope = { machineID: "m1", session: "" };
+  await cache.refresh(scope);
+  await cache.refresh(scope);
+  expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(290);
+  await cache.refresh(scope, { force: true });
+  expect(starts[2]! - starts[1]!).toBeLessThan(250);
 });
