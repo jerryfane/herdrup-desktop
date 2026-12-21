@@ -1222,7 +1222,7 @@ async function init(rendered: () => void) {
   const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
-  initMcpConnect(() => openSettingsPage("herdrupAccount"));
+  initMcpConnect(() => openSettingsPage("herdrupAccount"), () => settings?.refreshMcp());
   hostsReady = true;
   // Compact layout: a page opened pushes over the index. Which tab holds Settings follows the
   // connection, not the bar last drawn: from the host chooser over a share there is no guest bar

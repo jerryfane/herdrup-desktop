@@ -732,6 +732,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   return {
     /** Shows one page of Settings (the update notification's and the tray's App updates). */
     openPage(next: Page) { choose(next); },
+    /** Refreshes the remote MCP connections list after an AI app is approved. */
+    refreshMcp() { void mcp?.refreshRemote(); },
     /** Preserves an OAuth return problem for HerdrUp account settings across background reads. */
     setAccountProblem(problem: string) { herdrupAccount.setReturnProblem(problem); },
     /** `nextShare`: the Settings of a device viewing a share (main.ts, guest mode), the app's

@@ -14,6 +14,7 @@ import { webGuest } from "./platform";
 import {
   agentSelectionKey,
   canApproveMcp,
+  normalizeHumanCode,
   selectionPayload,
   wrongCodeMessage,
 } from "./mcpConnectModel";
@@ -55,12 +56,12 @@ const defaultApi: McpConnectApi = {
 let activeDialog: HTMLDialogElement | null = null;
 
 /** Initializes the herdrup://mcp-connect deep link listener (desktop only). */
-export function initMcpConnect(openSignIn: () => void): void {
+export function initMcpConnect(openSignIn: () => void, onApproved?: () => void): void {
   if (webGuest) return;
   async function openPending(): Promise<void> {
     try {
       const link = await Desk.takeMCPConnectLink();
-      if (link) void showMcpConnectSheet(link, openSignIn);
+      if (link) void showMcpConnectSheet(link, openSignIn, defaultApi, onApproved);
     } catch (error) {
       showToast({ title: errorText(error), tone: "died", urgent: true });
     }
@@ -314,7 +315,7 @@ export async function showMcpConnectSheet(
       const res = await api.approve(
         req.gateway,
         req.requestId,
-        codeInput.value.trim(),
+        normalizeHumanCode(codeInput.value),
         labelInput.value.trim(),
         req.devicePub,
         selections,
@@ -333,7 +334,8 @@ export async function showMcpConnectSheet(
           ended = true;
           denyBtn.textContent = "Close";
         }
-        setProblem(wrongCodeMessage(left));
+        const msg = wrongCodeMessage(left);
+        setProblem(res.problem ? `${msg} (${res.problem})` : msg);
         syncButtons();
         if (!ended) {
           codeInput.focus();

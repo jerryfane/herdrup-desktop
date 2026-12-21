@@ -5,7 +5,6 @@ import type {
   MCPConnectionMachine,
 } from "./mygo";
 
-export const MCP_GATEWAY_ORIGIN = "https://mcp.herdrup.app";
 export const MCP_REMOTE_URL = "https://mcp.herdrup.app/mcp";
 
 const HUMAN_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/;

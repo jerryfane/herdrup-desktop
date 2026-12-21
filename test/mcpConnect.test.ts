@@ -17,19 +17,25 @@ import { showMcpConnectSheet, type McpConnectApi } from "../src/mcpConnect";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 import type { MCPConnectMachineAgents, MCPConnection } from "../src/mygo";
 
-const G = globalThis as { document?: unknown; window?: unknown };
+const G = globalThis as { document?: unknown; window?: unknown; ResizeObserver?: unknown };
 const savedDoc = G.document;
 const savedWin = G.window;
+const savedRO = G.ResizeObserver;
 
 afterEach(() => {
   G.document = savedDoc;
   G.window = savedWin;
+  G.ResizeObserver = savedRO;
 });
 
 function installFakeDom(): FakeDocument {
   const doc = new FakeDocument();
   G.document = doc;
-  G.window = { setTimeout, clearTimeout };
+  G.window = { setTimeout, clearTimeout, matchMedia: () => ({ matches: false }) };
+  G.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
   return doc;
 }
 
@@ -215,8 +221,15 @@ test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open o
   signInBtn.onclick?.({} as MouseEvent);
   expect(signInOpened).toBe(true);
 
-  // Signed in + wrong_code keeps sheet open with attempts left.
-  let approveCalls = 0;
+  // Signed in + wrong_code keeps sheet open with attempts left, sends normalized code,
+  // and surfaces any rollback cleanup warning.
+  const sentCodes: string[] = [];
+  let approveOutcome: { approved: boolean; wrongCode?: boolean; attemptsLeft?: number; problem?: string } = {
+    approved: false,
+    wrongCode: true,
+    attemptsLeft: 4,
+    problem: "cleanup failed: couldn't revoke grant g1 on Work Mac (dropped)",
+  };
   const signedInApi: McpConnectApi = {
     accountState: async () => ({ signedIn: true }),
     getRequest: async () => ({
@@ -234,17 +247,19 @@ test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open o
         agents: [{ terminalId: "t1", name: "Builder", agent: "omp" }],
       },
     ],
-    approve: async () => {
-      approveCalls++;
-      return { approved: false, wrongCode: true, attemptsLeft: 4 };
+    approve: async (_g, _r, code) => {
+      sentCodes.push(code);
+      return approveOutcome;
     },
     deny: async () => {},
   };
 
+  let onApprovedCount = 0;
   const dlg2 = (await showMcpConnectSheet(
     { gateway: "https://mcp.herdrup.app", requestId: "req-2" },
     () => {},
     signedInApi,
+    () => { onApprovedCount++; },
   )) as unknown as FakeElement;
   expect(allText(dlg2)).toContain("Connect Claude?");
   expect(allText(dlg2)).toContain("claude.ai");
@@ -258,8 +273,8 @@ test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open o
   expect(checkbox.checked).toBe(false);
   expect(approveBtn.disabled).toBe(true);
 
-  // Type valid 8-char code and tick agent -> Approve enabled.
-  codeInput.value = "ABCD-2345";
+  // Type lowercase code with dash and tick agent -> Approve enabled and sends normalized form.
+  codeInput.value = "abcd-2345";
   codeInput.oninput?.({} as Event);
   checkbox.checked = true;
   checkbox.onchange?.({} as Event);
@@ -267,6 +282,17 @@ test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open o
 
   approveBtn.onclick?.({} as MouseEvent);
   await new Promise(r => setTimeout(r, 10));
-  expect(approveCalls).toBe(1);
+  expect(sentCodes).toEqual(["ABCD2345"]);
   expect(allText(dlg2)).toContain("Wrong code. 4 attempts left.");
+  expect(allText(dlg2)).toContain("couldn't revoke grant g1 on Work Mac");
+  expect(onApprovedCount).toBe(0);
+
+  // Next attempt succeeds with spaced lowercase code -> sends normalized code and invokes onApproved.
+  approveOutcome = { approved: true };
+  codeInput.value = "wxyz 6789";
+  codeInput.oninput?.({} as Event);
+  approveBtn.onclick?.({} as MouseEvent);
+  await new Promise(r => setTimeout(r, 10));
+  expect(sentCodes).toEqual(["ABCD2345", "WXYZ6789"]);
+  expect(onApprovedCount).toBe(1);
 });

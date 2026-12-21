@@ -30,6 +30,7 @@ type fakeMCPTransport struct {
 	created     []herdrapi.McpGrantCreateParams
 	revoked     []string
 	activeGrant map[string]bool
+	revokeErr   error
 	onCall      func(method string)
 }
 
@@ -76,6 +77,9 @@ func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, ou
 			Agents:      p.Agents,
 		}
 	case "mcp.grant.revoke":
+		if f.revokeErr != nil {
+			return f.revokeErr
+		}
 		raw, _ := json.Marshal(params)
 		var p herdrapi.McpGrantRevokeParams
 		_ = json.Unmarshal(raw, &p)
@@ -452,5 +456,161 @@ func TestMCPConnectListAgentsFiltersCapabilityAnd401Refreshes(t *testing.T) {
 	}
 	if len(conns) != 1 || conns[0].CID != "c1" || attempts != 2 || *refreshes != 2 {
 		t.Fatalf("expected 401 refresh retry: conns=%+v attempts=%d refreshes=%d", conns, attempts, *refreshes)
+	}
+}
+
+func TestMCPConnectRevokeSkipsDeleteWhenMachineUnreachableAndRetries(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m2 := Machine{Nickname: "Linux Box", Host: "linux.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	tr1 := &fakeMCPTransport{
+		mcpGrants:   true,
+		hostID:      "host-1",
+		activeGrant: map[string]bool{"grant-1": true},
+	}
+	tr2 := &fakeMCPTransport{
+		mcpGrants:   true,
+		hostID:      "host-2",
+		activeGrant: map[string]bool{"grant-2": true},
+	}
+
+	var mu sync.Mutex
+	m2Reachable := false
+	deleteCalls := 0
+
+	transports := map[string]*fakeMCPTransport{
+		machineID(m1): tr1,
+		machineID(m2): tr2,
+	}
+	d, _ := setupMCPTestDesk(t, []Machine{m1, m2}, transports, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/v1/mcp/connections/cid-retry" {
+			mu.Lock()
+			deleteCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(404)
+	})
+	origClientFor := d.mcpClientFor
+	d.mcpClientFor = func(ctx context.Context, m Machine) (*engine.Client, func(), error) {
+		mu.Lock()
+		ok2 := m2Reachable
+		mu.Unlock()
+		if machineID(m) == machineID(m2) && !ok2 {
+			return nil, nil, fmt.Errorf("ssh dial timeout")
+		}
+		return origClientFor(ctx, m)
+	}
+
+	connMachines := []MCPConnectionMachine{
+		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "grant-1", AgentCount: 1},
+		{HostID: "host-2", MachineLabel: "Linux Box", GrantID: "grant-2", AgentCount: 1},
+	}
+
+	// Attempt 1: m2 is unreachable -> error names Linux Box, NO DELETE sent.
+	err := d.MCPConnectionRevoke(context.Background(), "cid-retry", connMachines)
+	if err == nil {
+		t.Fatal("expected error when Linux Box is unreachable, got nil")
+	}
+	if !strings.Contains(err.Error(), "Linux Box") {
+		t.Fatalf("expected error to name Linux Box, got: %v", err)
+	}
+	if deleteCalls != 0 {
+		t.Fatalf("expected 0 DELETE calls while machine unreachable, got %d", deleteCalls)
+	}
+
+	// Attempt 2: m2 becomes reachable -> m1 already revoked (mcp_grant_not_found counts as success),
+	// m2 revokes grant-2, then DELETE succeeds.
+	mu.Lock()
+	m2Reachable = true
+	mu.Unlock()
+
+	if err := d.MCPConnectionRevoke(context.Background(), "cid-retry", connMachines); err != nil {
+		t.Fatalf("retry revoke failed: %v", err)
+	}
+	if deleteCalls != 1 {
+		t.Fatalf("expected 1 DELETE call after retry succeeded, got %d", deleteCalls)
+	}
+	if len(tr2.revoked) != 1 || tr2.revoked[0] != "grant-2" {
+		t.Fatalf("expected grant-2 revoked on retry, got %v", tr2.revoked)
+	}
+}
+
+func TestMCPConnectApproveRollbackFailureReported(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		nodePub:   testNodePub(1),
+		relayURL:  "https://guest.herdrup.app",
+		revokeErr: fmt.Errorf("ssh session dropped"),
+	}
+
+	mode := "wrong_code"
+	d, _ := setupMCPTestDesk(t, []Machine{m1}, map[string]*fakeMCPTransport{machineID(m1): tr1}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if mode == "wrong_code" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"wrong_code","attempts_left":4}`))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	})
+
+	// Case 1: wrong_code with rollback failure surfaces machine + grant in Problem.
+	res, err := d.MCPConnectApprove(context.Background(), "https://mcp.herdrup.app", "req-rb1", "ABCD2345", "Claude", testNodePub(99), []MCPConnectSelection{
+		{MachineID: machineID(m1), Agents: []string{"term-1"}},
+	})
+	if err != nil {
+		t.Fatalf("wrong_code should return structured result: %v", err)
+	}
+	if !res.WrongCode || !strings.Contains(res.Problem, "Work Mac") || !strings.Contains(res.Problem, "grant-host-1-1") {
+		t.Fatalf("expected rollback warning naming Work Mac and grant-host-1-1, got: %+v", res)
+	}
+
+	// Case 2: 500 error with rollback failure folds machine + grant into returned error.
+	mode = "500"
+	_, err = d.MCPConnectApprove(context.Background(), "https://mcp.herdrup.app", "req-rb2", "ABCD2345", "Claude", testNodePub(99), []MCPConnectSelection{
+		{MachineID: machineID(m1), Agents: []string{"term-1"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Work Mac") || !strings.Contains(err.Error(), "grant-host-1-2") {
+		t.Fatalf("expected error naming Work Mac and grant-host-1-2, got: %v", err)
+	}
+}
+
+func TestMCPConnectConsistentMachineLabel(t *testing.T) {
+	longNick := "My Very Long Production Workstation Name Exceeding Share Limit"
+	m1 := Machine{Nickname: longNick, Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		nodePub:   testNodePub(1),
+		relayURL:  "https://guest.herdrup.app",
+		agents:    []herdrapi.AgentInfo{{TerminalID: "term-1", PaneID: "p1"}},
+	}
+
+	var gotApprove struct {
+		Machines []mcpApproveMachinePayload `json:"machines"`
+	}
+	d, _ := setupMCPTestDesk(t, []Machine{m1}, map[string]*fakeMCPTransport{machineID(m1): tr1}, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotApprove)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	listed, err := d.MCPConnectListAgents(context.Background())
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list agents: %v, %+v", err, listed)
+	}
+	_, err = d.MCPConnectApprove(context.Background(), "https://mcp.herdrup.app", "req-lbl", "ABCD2345", "Claude", testNodePub(99), []MCPConnectSelection{
+		{MachineID: machineID(m1), Agents: []string{"term-1"}},
+	})
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if listed[0].MachineLabel != longNick || gotApprove.Machines[0].MachineLabel != listed[0].MachineLabel {
+		t.Fatalf("label mismatch: list=%q approve=%q", listed[0].MachineLabel, gotApprove.Machines[0].MachineLabel)
 	}
 }

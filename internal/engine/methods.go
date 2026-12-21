@@ -762,40 +762,6 @@ func (c *Client) MCPGrantCreate(ctx context.Context, p herdrapi.McpGrantCreatePa
 	return out, nil
 }
 
-// MCPGrantUpdate calls `mcp.grant.update` (capability `mcp_grants`).
-func (c *Client) MCPGrantUpdate(ctx context.Context, p herdrapi.McpGrantUpdateParams) (herdrapi.ResponseResultMcpGrantUpdated, error) {
-	var zero herdrapi.ResponseResultMcpGrantUpdated
-	var raw json.RawMessage
-	if err := c.t.Call(ctx, "mcp.grant.update", p, &raw); err != nil {
-		return zero, c.mapError("mcp.grant.update", err)
-	}
-	var out herdrapi.ResponseResultMcpGrantUpdated
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return zero, &DecodeError{Method: "mcp.grant.update", Err: err}
-	}
-	if out.Type != "mcp_grant_updated" {
-		return zero, fmt.Errorf("engine: mcp.grant.update unexpected result type %q", out.Type)
-	}
-	return out, nil
-}
-
-// MCPGrantList calls `mcp.grant.list` (capability `mcp_grants`).
-func (c *Client) MCPGrantList(ctx context.Context, p herdrapi.McpGrantListParams) (herdrapi.ResponseResultMcpGrantList, error) {
-	var zero herdrapi.ResponseResultMcpGrantList
-	var raw json.RawMessage
-	if err := c.t.Call(ctx, "mcp.grant.list", p, &raw); err != nil {
-		return zero, c.mapError("mcp.grant.list", err)
-	}
-	var out herdrapi.ResponseResultMcpGrantList
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return zero, &DecodeError{Method: "mcp.grant.list", Err: err}
-	}
-	if out.Type != "mcp_grant_list" {
-		return zero, fmt.Errorf("engine: mcp.grant.list unexpected result type %q", out.Type)
-	}
-	return out, nil
-}
-
 // MCPGrantRevoke calls `mcp.grant.revoke` (capability `mcp_grants`).
 func (c *Client) MCPGrantRevoke(ctx context.Context, p herdrapi.McpGrantRevokeParams) (herdrapi.ResponseResultMcpGrantRevoked, error) {
 	var zero herdrapi.ResponseResultMcpGrantRevoked

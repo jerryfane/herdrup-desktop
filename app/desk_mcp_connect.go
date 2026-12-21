@@ -369,20 +369,11 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 	if err != nil {
 		return nil, err
 	}
-	d.mu.Lock()
-	connected := ""
-	if d.link != nil && d.link.client != nil && d.link.guest == nil {
-		connected = d.link.id
-	}
-	d.mu.Unlock()
 
 	results := make([]*MCPConnectMachineAgents, len(st.Machines))
 	var wg sync.WaitGroup
 	for i, m := range st.Machines {
 		id := machineID(m)
-		if d.mcpClientFor == nil && m.KeyPath == "" && id != connected {
-			continue
-		}
 		wg.Add(1)
 		go func(idx int, mach Machine, machID string) {
 			defer wg.Done()
@@ -390,6 +381,9 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 			defer cancel()
 			client, done, err := d.mcpClient(cctx, mach)
 			if err != nil {
+				if !errors.Is(err, errNeedsKey) {
+					log.Printf("mcp-connect: list agents on %s: %v", machineLabel(mach), err)
+				}
 				return
 			}
 			defer done()
@@ -454,29 +448,54 @@ type createdMCPGrant struct {
 	grantID string
 }
 
-func (d *Desk) revokeCreatedMCPGrants(ctx context.Context, created []createdMCPGrant) {
+func (d *Desk) revokeCreatedMCPGrants(ctx context.Context, created []createdMCPGrant) error {
 	if len(created) == 0 {
-		return
+		return nil
 	}
+	errs := make([]error, len(created))
 	var wg sync.WaitGroup
-	for _, g := range created {
+	for i, g := range created {
 		wg.Add(1)
-		go func(cg createdMCPGrant) {
+		go func(idx int, cg createdMCPGrant) {
 			defer wg.Done()
+			label := machineLabel(cg.machine)
 			rctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
 			defer cancel()
 			client, done, err := d.mcpClient(rctx, cg.machine)
 			if err != nil {
-				log.Printf("mcp-connect: rollback dial %s: %v", machineLabel(cg.machine), err)
+				log.Printf("mcp-connect: rollback dial %s: %v", label, err)
+				errs[idx] = fmt.Errorf("couldn't revoke grant %s on %s (%v)", cg.grantID, label, err)
 				return
 			}
 			defer done()
 			if _, err := client.MCPGrantRevoke(rctx, herdrapi.McpGrantRevokeParams{GrantID: cg.grantID}); err != nil {
-				log.Printf("mcp-connect: rollback revoke %s on %s: %v", cg.grantID, machineLabel(cg.machine), err)
+				var api *bridge.APIError
+				if errors.As(err, &api) && api.Code == "mcp_grant_not_found" {
+					return
+				}
+				log.Printf("mcp-connect: rollback revoke %s on %s: %v", cg.grantID, label, err)
+				errs[idx] = fmt.Errorf("couldn't revoke grant %s on %s (%v)", cg.grantID, label, err)
 			}
-		}(g)
+		}(i, g)
 	}
 	wg.Wait()
+	var failed []string
+	for _, err := range errs {
+		if err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cleanup failed: %s", strings.Join(failed, "; "))
+}
+
+func wrapMCPRollbackErr(err, rollbackErr error) error {
+	if rollbackErr == nil {
+		return err
+	}
+	return fmt.Errorf("%w (%v)", err, rollbackErr)
 }
 
 type mcpApproveMachinePayload struct {
@@ -560,11 +579,7 @@ func (d *Desk) MCPConnectApprove(
 			continue
 		}
 		seenMachines[sel.MachineID] = true
-		mLabel := inviteLabel(m)
-		if mLabel == "" {
-			mLabel = "Machine"
-		}
-		chosen = append(chosen, chosenMachine{machine: m, id: sel.MachineID, label: mLabel, targets: targets})
+		chosen = append(chosen, chosenMachine{machine: m, id: sel.MachineID, label: machineLabel(m), targets: targets})
 	}
 	if len(chosen) == 0 {
 		return MCPConnectApproveResult{}, errors.New("Select at least one agent to share.")
@@ -581,14 +596,14 @@ func (d *Desk) MCPConnectApprove(
 		client, done, dialErr := d.mcpClient(cctx, ch.machine)
 		if dialErr != nil {
 			cancel()
-			d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, fmt.Errorf("couldn't reach %s: %w", ch.label, dialErr)
+			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
+			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("couldn't reach %s: %w", ch.label, dialErr), rbErr)
 		}
 		if !client.SupportsMCPGrants(cctx) {
 			done()
 			cancel()
-			d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, fmt.Errorf("%s does not support MCP grants; update herdr", ch.label)
+			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
+			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("%s does not support MCP grants; update herdr", ch.label), rbErr)
 		}
 		res, createErr := client.MCPGrantCreate(cctx, herdrapi.McpGrantCreateParams{
 			Label:        label,
@@ -599,8 +614,8 @@ func (d *Desk) MCPConnectApprove(
 		done()
 		cancel()
 		if createErr != nil {
-			d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, fmt.Errorf("couldn't create grant on %s: %w", ch.label, createErr)
+			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
+			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("couldn't create grant on %s: %w", ch.label, createErr), rbErr)
 		}
 		created = append(created, createdMCPGrant{machine: ch.machine, grantID: res.GrantID})
 		d.rememberMCPHostMachine(res.HostID, ch.id)
@@ -632,15 +647,15 @@ func (d *Desk) MCPConnectApprove(
 	defer cancel()
 	status, raw, err := d.mcpGatewayDo(gctx, gw, http.MethodPost, "/v1/mcp/requests/"+url.PathEscape(requestID)+"/approve", approveBody)
 	if err != nil {
-		d.revokeCreatedMCPGrants(context.Background(), created)
-		return MCPConnectApproveResult{}, err
+		rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
+		return MCPConnectApproveResult{}, wrapMCPRollbackErr(err, rbErr)
 	}
 	if status == http.StatusOK {
 		return MCPConnectApproveResult{Approved: true}, nil
 	}
 
 	// Any non-200 outcome did not approve the request; revoke created grants.
-	d.revokeCreatedMCPGrants(context.Background(), created)
+	rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
 
 	if status == http.StatusForbidden {
 		var wrong struct {
@@ -648,23 +663,31 @@ func (d *Desk) MCPConnectApprove(
 			AttemptsLeft int    `json:"attempts_left"`
 		}
 		if json.Unmarshal(raw, &wrong) == nil && wrong.Error == "wrong_code" {
-			return MCPConnectApproveResult{
+			res := MCPConnectApproveResult{
 				WrongCode:    true,
 				AttemptsLeft: wrong.AttemptsLeft,
 				Denied:       wrong.AttemptsLeft <= 0,
-			}, nil
+			}
+			if rbErr != nil {
+				res.Problem = rbErr.Error()
+			}
+			return res, nil
 		}
 	}
 	if status == http.StatusConflict {
+		problem := "This connection request is no longer pending."
+		if rbErr != nil {
+			problem = fmt.Sprintf("%s (%v)", problem, rbErr)
+		}
 		return MCPConnectApproveResult{
 			NotPending: true,
-			Problem:    "This connection request is no longer pending.",
+			Problem:    problem,
 		}, nil
 	}
 	if status == http.StatusBadRequest {
-		return MCPConnectApproveResult{}, errors.New("Check the code and try again.")
+		return MCPConnectApproveResult{}, wrapMCPRollbackErr(errors.New("Check the code and try again."), rbErr)
 	}
-	return MCPConnectApproveResult{}, mcpGatewayError(status, raw)
+	return MCPConnectApproveResult{}, wrapMCPRollbackErr(mcpGatewayError(status, raw), rbErr)
 }
 
 // MCPConnectDeny denies a pending MCP OAuth request.
@@ -732,64 +755,90 @@ func (d *Desk) MCPConnectionRename(ctx context.Context, cid, label string) error
 	return nil
 }
 
-// revokeGrantOnMachines revokes grantID on the owning machine (using cached
-// host_id -> machineID when known, otherwise scanning reachable owner machines).
-func (d *Desk) revokeGrantOnMachines(ctx context.Context, hostID, grantID string, saved []Machine, connectedID string) {
-	if grantID == "" {
-		return
+type mcpGrantRevokeOutcome int
+
+const (
+	mcpGrantRevokeFailed mcpGrantRevokeOutcome = iota
+	mcpGrantRevoked
+	mcpGrantNotFound
+)
+
+// revokeGrantOnMachines revokes gm.GrantID on its owning machine (using cached
+// host_id -> machineID when known, otherwise scanning saved owner machines).
+// Returns nil only when the grant was revoked or confirmed absent
+// (mcp_grant_not_found) on its owner machine.
+func (d *Desk) revokeGrantOnMachines(ctx context.Context, gm MCPConnectionMachine, saved []Machine) error {
+	if gm.GrantID == "" {
+		return nil
 	}
-	tryMachine := func(m Machine) bool {
+	displayName := strings.TrimSpace(gm.MachineLabel)
+	if displayName == "" {
+		displayName = gm.HostID
+	}
+	if displayName == "" {
+		displayName = "machine"
+	}
+
+	tryMachine := func(m Machine) (mcpGrantRevokeOutcome, error) {
 		cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
 		defer cancel()
 		client, done, err := d.mcpClient(cctx, m)
 		if err != nil {
-			return false
+			return mcpGrantRevokeFailed, err
 		}
 		defer done()
 		if !client.SupportsMCPGrants(cctx) {
-			return false
+			return mcpGrantRevokeFailed, errors.New("does not support MCP grants")
 		}
-		_, err = client.MCPGrantRevoke(cctx, herdrapi.McpGrantRevokeParams{GrantID: grantID})
+		_, err = client.MCPGrantRevoke(cctx, herdrapi.McpGrantRevokeParams{GrantID: gm.GrantID})
 		if err == nil {
-			d.rememberMCPHostMachine(hostID, machineID(m))
-			return true
+			d.rememberMCPHostMachine(gm.HostID, machineID(m))
+			return mcpGrantRevoked, nil
 		}
 		var api *bridge.APIError
 		if errors.As(err, &api) && api.Code == "mcp_grant_not_found" {
-			return false
+			return mcpGrantNotFound, nil
 		}
-		log.Printf("mcp-connect: revoke %s on %s: %v", grantID, machineLabel(m), err)
-		return false
+		log.Printf("mcp-connect: revoke %s on %s: %v", gm.GrantID, machineLabel(m), err)
+		return mcpGrantRevokeFailed, err
 	}
 
-	tried := ""
-	if cachedID := d.lookupMCPHostMachine(hostID); cachedID != "" {
+	if cachedID := d.lookupMCPHostMachine(gm.HostID); cachedID != "" {
 		for _, m := range saved {
 			if machineID(m) == cachedID {
-				tried = cachedID
-				if tryMachine(m) {
-					return
+				outcome, err := tryMachine(m)
+				if outcome == mcpGrantRevoked || outcome == mcpGrantNotFound {
+					return nil
 				}
-				break
+				return fmt.Errorf("%s (%v)", machineLabel(m), err)
 			}
 		}
 	}
+
+	if len(saved) == 0 {
+		return fmt.Errorf("%s (no saved machine available)", displayName)
+	}
+
+	var failed []string
 	for _, m := range saved {
-		id := machineID(m)
-		if id == tried {
-			continue
+		outcome, err := tryMachine(m)
+		if outcome == mcpGrantRevoked {
+			return nil
 		}
-		if d.mcpClientFor == nil && m.KeyPath == "" && id != connectedID {
-			continue
-		}
-		if tryMachine(m) {
-			return
+		if outcome == mcpGrantRevokeFailed {
+			failed = append(failed, fmt.Sprintf("%s (%v)", machineLabel(m), err))
 		}
 	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s (%s)", displayName, strings.Join(failed, "; "))
 }
 
 // MCPConnectionRevoke revokes each machine's herdr MCP grant first, then
-// deletes the connection on the MCP gateway.
+// deletes the connection on the MCP gateway. If any machine's grant cannot be
+// revoked or confirmed absent, it returns an error naming the machine(s) and
+// skips the gateway DELETE so the user can retry.
 func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []MCPConnectionMachine) error {
 	cid = strings.TrimSpace(cid)
 	if !mcpIDPattern.MatchString(cid) {
@@ -802,16 +851,16 @@ func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []M
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	connected := ""
-	if d.link != nil && d.link.client != nil && d.link.guest == nil {
-		connected = d.link.id
-	}
-	d.mu.Unlock()
 
 	// Revoke herdr grants on each machine BEFORE deleting on the gateway.
+	var failed []string
 	for _, gm := range machines {
-		d.revokeGrantOnMachines(ctx, gm.HostID, gm.GrantID, st.Machines, connected)
+		if err := d.revokeGrantOnMachines(ctx, gm, st.Machines); err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("couldn't revoke access on %s; connection was kept so you can retry", strings.Join(failed, "; "))
 	}
 
 	gctx, cancel := context.WithTimeout(ctx, 20*time.Second)
