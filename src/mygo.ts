@@ -1033,6 +1033,8 @@ export interface GuestChat {
   transcriptImages?: boolean;
   gitmootMessageShow?: boolean;
   paneShowTool?: boolean;
+  guestTools?: boolean;
+  fsReadFile?: boolean;
 }
 
 export interface GuestConnection {
@@ -2623,9 +2625,12 @@ export const Desk = {
   },
   /**
    * ChatFile reads one bounded regular file referenced in chat from the active
-   * owner agent's already-established SSH connection. Guests, federated peer
-   * agents, URLs, symlinks, dotfiles, secrets, and unsupported file types are
-   * refused.
+   * owner agent's already-established SSH connection, or for a guest when the
+   * server advertises `guest_tools` and `fs_read_file`, through `fs.read_file`
+   * scoped to the granted agent's working directory (with `gram.get_file_chunk`
+   * fallback for Gram attachment download paths when `share_gram` is enabled).
+   * Federated peer agents, URLs, symlinks, dotfiles, secrets, and unsupported
+   * file types are refused.
    */
   chatFile(token: string, filePath: string): Promise<ChatFile> {
     return call("Desk.ChatFile", token, filePath);
@@ -2864,6 +2869,7 @@ export const Desk = {
   /**
    * GramAgentFiles lists Gram file attachments sent by or to the active agent view,
    * paginating gram.list independently without mutating the Gram inbox or marking read.
+   * Guests are served when the server advertises `guest_tools` and `share_gram` is enabled.
    */
   gramAgentFiles(token: string, beforeID: string, limit: number): Promise<GramAgentFilesPage> {
     return call("Desk.GramAgentFiles", token, beforeID, limit);

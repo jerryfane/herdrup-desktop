@@ -20,6 +20,8 @@ export interface GuestView {
   *  ("" when its listing had none); undefined for the owner and a single-agent guest. Every write
   *  and read of the agent names it (viewTarget), as herdr resolves a folder grant's target by it. */
  memberTerminal?: string;
+ /** Server advertised `capabilities.guest_tools` for this guest view (set by guestChatAvailable). */
+ guestTools?: boolean;
 }
 
 /** desk_interaction.go errNoMemberTerminal. */

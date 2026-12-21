@@ -89,6 +89,13 @@ export function opensOwnerDetails(guest: boolean, ownerScope: string | undefined
  return !guest || ownerScope !== undefined;
 }
 
+/** Whether the viewer opens per-agent detail surfaces (per-agent prompt history, subagent / review
+ *  / CI detail sheets): owners (desktop or web owner link), plus guests when the server advertises
+ *  `capabilities.guest_tools`. */
+export function opensAgentDetails(guest: boolean, ownerScope: string | undefined, guestTools: boolean): boolean {
+ return opensOwnerDetails(guest, ownerScope) || guestTools;
+}
+
 /** A refused terminal size the page answers by keeping the host's grid (GuestPaneView
  *  onResizeRefused): a guest's (guest_forbidden), or a web owner's scope's (owner_forbidden). */
 export function refusesResize(message: string): boolean {

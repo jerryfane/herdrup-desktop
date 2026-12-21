@@ -29,7 +29,7 @@ import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciC
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
@@ -202,7 +202,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   current.applyTerminalTyping(typesInTerminal(view, state.guest));
   // A web owner's plain terminal is no agent: no Gram with it (desk.ts openTerminalView).
   view.guestGram = !current.plainTerminal && !!state.guest?.features.gram;
-  current.attach.hidden = !view.guestGram;
+  current.syncAttachButton();
   if (current.guestGramButton) current.guestGramButton.hidden = !view.guestGram;
   if (current.guestModes) current.guestModes.hidden = !current.guestChat && !view.guestGram;
   // The relay refuses this network's connects for now (429): the page stays and says so until
@@ -1613,7 +1613,7 @@ class Detail {
    // A failed check (null) is no answer: Refresh asks again (#584).
    const chat = chatHarness(view.harness) && view.guest ? await Desk.guestChatAvailable(this.token).catch(() => null) : undefined;
    if (this.disposed) return;
-   this.attach.hidden = view.guest && !view.guestGram;
+   this.syncAttachButton();
    if (view.guest) {
     const connection = (await Desk.state().catch(() => null))?.guest;
     this.guestPaused = guestPausedPage(connection?.availability, view.name);
@@ -1638,6 +1638,18 @@ class Detail {
  /** Whether this view has owner detail scope (desktop owner OR approved browser owner link). */
  private hasOwnerDetails(): boolean {
   return opensOwnerDetails(!!this.view?.guest, this.ownerScope);
+ }
+ /** Whether the server advertised `capabilities.guest_tools` for this guest view. */
+ private guestTools = false;
+ /** Whether this view opens per-agent details (prompt history, subagent / review / CI sheets):
+  *  owners always, and guests when the server advertises `guest_tools`. */
+ private opensAgentDetails(): boolean {
+  return opensAgentDetails(!!this.view?.guest, this.ownerScope, this.guestTools);
+ }
+ /** Shows the composer paperclip for owners, for guests with `guest_tools`, or on older servers
+  *  when `share_gram` is enabled. Plain terminals never attach files. */
+ syncAttachButton() {
+  this.attach.hidden = this.plainTerminal || (!!this.view?.guest && !this.view.guestGram && !this.guestTools);
  }
  /** A renewal admitted the owner under another scope: what the earlier grant refused (the
   *  terminal size, resizeRefused) is asked again under this one, at once. */
@@ -1953,7 +1965,7 @@ class Detail {
  }
  private syncAgentPromptHistoryButton() {
   if (!this.agentPromptHistoryButton) return;
-  const show = this.chatAvailable && opensOwnerDetails(!!this.view?.guest, this.ownerScope);
+  const show = this.chatAvailable && this.opensAgentDetails();
   this.agentPromptHistoryButton.hidden = !show;
   if (!show) {
    this.agentPromptHistoryDialog?.close();
@@ -1966,7 +1978,7 @@ class Detail {
   *  kicks off a newest-page transcript read so the popover shows live loading/retry states. */
  private openAgentPromptHistory(anchor: HTMLElement, keyboard = false) {
   this.agentPromptHistoryDialog?.close();
-  if (this.disposed || !this.chatAvailable || !opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
+  if (this.disposed || !this.chatAvailable || !this.opensAgentDetails()) return;
   if ((this.chat === null || this.chatRestart) && this.chatReading === null) {
    this.chatFailed = false;
    this.chatInitialRetrying = false;
@@ -2679,8 +2691,8 @@ class Detail {
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
-   renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic),
-   renderCiChecks: (checks, container, topic, checkingIds) => this.renderCiChecks(checks, container, opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic, checkingIds),
+   renderReviews: (reviews, container, topic) => this.renderReviews(reviews, container, this.opensAgentDetails(), topic),
+   renderCiChecks: (checks, container, topic, checkingIds) => this.renderCiChecks(checks, container, this.opensAgentDetails(), topic, checkingIds),
    patchMountedCiChecks: (checks, container, topic, checkingIds) => this.patchMountedCiChecks(checks, container, topic, checkingIds),
    renderOutgoing: message => this.renderOutgoing(message),
    // The sidebar's own header (hide) and a topic's "Topics" (show) ask the page, which owns it.
@@ -3562,6 +3574,8 @@ class Detail {
   this.chatUnknown = chat === null;
   const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
   this.chatAvailable = chatAvailable;
+  this.guestTools = !!chat?.guestTools;
+  this.syncAttachButton();
   this.syncAgentPromptHistoryButton();
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
@@ -3571,7 +3585,7 @@ class Detail {
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
-  if (chatAvailable && !this.plainTerminal && ((!view.guest && !webGuest) || !!chat?.paneShowTool)) {
+  if (chatAvailable && !this.plainTerminal && ((!view.guest && !webGuest) || !!chat?.paneShowTool || !!chat?.guestTools)) {
    this.ensureToolsToggle();
   }
   modes.hidden = !chatAvailable && !view.guestGram;
@@ -4294,7 +4308,7 @@ class Detail {
   if (reviews.length) nodes.push(this.renderReviews(reviews));
   const ciChecks = this.chat?.ci_checks ?? [];
   const ciSnap = this.coldCiSnapshot();
-  const ciCard = this.renderCiChecks(ciChecks, this.transcript, opensOwnerDetails(!!this.view?.guest, this.ownerScope), "", ciSnap.checkingIds);
+  const ciCard = this.renderCiChecks(ciChecks, this.transcript, this.opensAgentDetails(), "", ciSnap.checkingIds);
   if (ciCard) nodes.push(ciCard);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   const working = this.renderWorking();
@@ -4542,7 +4556,7 @@ class Detail {
   *  that conversation read-only; a guest's rows do not open (herdr refuses them), nor a topic's
   *  (opens false: herdr reads a subagent beside the Inbox's session only). The card stays attached
   *  in its container while its subagents are unchanged, so a poll keeps a focused row focused. */
- renderSubagents(agents: TranscriptSubagent[], container: HTMLElement = this.transcript, opens = !this.view?.guest): HTMLElement {
+ renderSubagents(agents: TranscriptSubagent[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails()): HTMLElement {
   if (agents.some(agent => agent.status === "running")) this.subagentTick ??= window.setInterval(() => this.tickSubagents(), 1000);
   const signature = JSON.stringify([agents, opens]);
   const previous = container.querySelector<HTMLElement>(".chat-subagents");
@@ -4620,7 +4634,7 @@ class Detail {
   *  finished ones folded into one line. A row with a transcript opens that review's conversation
   *  read-only, in the Inbox or in the topic (`topic`) it was requested from, for the owner (on
   *  the desktop or an owner link, opensOwnerDetails); a share's rows do not open. */
- renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic = ""): HTMLElement {
+ renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails(), topic = ""): HTMLElement {
   if (reviews.some(review => !reviewIsFinished(review))) this.reviewTick ??= window.setInterval(() => this.tickReviews(), 1000);
   const signature = JSON.stringify([reviews, opens, topic]);
   const previous = container.querySelector<HTMLElement>(".chat-reviews");
@@ -4761,7 +4775,7 @@ class Detail {
   *  into a disclosure row below; clicking an owner row opens the CI checks detail sheet. Patches
   *  the mounted card and row buttons in place across status and provisional-checking transitions so
   *  keyboard focus on a CI row is never dropped. */
- renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = opensOwnerDetails(!!this.view?.guest, this.ownerScope), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
+ renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails(), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
   const previous = container.querySelector<HTMLElement>(".chat-ci");
   const existing = previous ? this.ciCards.get(previous) : undefined;
   if (checks.length && existing && existing.opens === opens && existing.topic === topic) {
@@ -4940,7 +4954,7 @@ class Detail {
   *  safe https://github.com/... links. Live transcript polls update the sheet in place without
   *  stealing scroll position or keyboard focus. Owner only (opensOwnerDetails). */
  openCiCheck(initial: TranscriptCiCheck, topic = "", trigger?: HTMLElement | null, initialChecking = false) {
-  if (!opensOwnerDetails(!!this.view?.guest, this.ownerScope)) return;
+  if (!this.opensAgentDetails()) return;
   this.subagentSheet?.close();
   this.ciSheet?.dialog.close();
   const dialog = el("dialog", "subagent-sheet ci-sheet");

@@ -53,6 +53,13 @@ type GuestRelay struct {
 	// guest Gram methods (gram.list's guest projection, gram.mark_read,
 	// gram.post to the granted agent, uploads and file chunks).
 	Gram bool
+	// GuestTools advertises capabilities.guest_tools, fs_read_file,
+	// pane_show_tool, agent_transcript_review, agent_transcript_ci, serves
+	// fs.read_file from FsFiles, and allows gram.upload_chunk/discard/post
+	// without Gram (matching herdr guest_gate.rs).
+	GuestTools bool
+	// FsFiles maps requested paths to file bytes for guest fs.read_file.
+	FsFiles map[string][]byte
 	// OnRequest hears every guest request's method as it arrives, refused
 	// ones included.
 	OnRequest func(method string)
@@ -731,7 +738,7 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		return m
 	}
 	r.mu.Lock()
-	paused, gram, terminalID, agentName := r.paused, r.Gram, r.TerminalID, r.AgentName
+	paused, gram, guestTools, fsFiles, terminalID, agentName := r.paused, r.Gram, r.GuestTools, r.FsFiles, r.TerminalID, r.AgentName
 	r.mu.Unlock()
 	agent, found := r.granted(terminalID)
 	live := found && !paused
@@ -740,8 +747,36 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		return target == terminalID || target == agentName || (live && target == pane)
 	}
 	switch req.Method {
+	case "fs.read_file":
+		if !guestTools {
+			refuse("guest_forbidden")
+			return
+		}
+		if paused {
+			refuse("guest_paused")
+			return
+		}
+		m := params()
+		reqPath, _ := m["path"].(string)
+		data, ok := fsFiles[reqPath]
+		if !ok {
+			write(nil, &APIError{Code: "not_found", Message: "file not found"})
+			return
+		}
+		name := reqPath
+		if slash := strings.LastIndex(name, "/"); slash >= 0 {
+			name = name[slash+1:]
+		}
+		write(map[string]any{
+			"type":        "file_read",
+			"path":        reqPath,
+			"name":        name,
+			"size":        len(data),
+			"data_base64": base64.StdEncoding.EncodeToString(data),
+		}, nil)
 	case "gram.list", "gram.mark_read", "gram.post", "gram.upload_chunk", "gram.upload.discard", "gram.get_file_chunk":
-		if !gram {
+		uploadOrPost := req.Method == "gram.post" || req.Method == "gram.upload_chunk" || req.Method == "gram.upload.discard"
+		if !gram && !(guestTools && uploadOrPost) {
 			refuse("guest_forbidden")
 			return
 		}
@@ -788,8 +823,15 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		write(map[string]any{"messages": messages, "has_more": result["has_more"] == true}, nil)
 	case "ping":
 		// project_pong (guest_gate.rs:421-435): only what the gate serves.
-		write(map[string]any{"type": "pong", "version": "fake", "protocol": 22,
-			"capabilities": map[string]bool{"agent_transcript": true, "agent_avatar": true, "agent_topics": true, "agent_transcript_topic": true, "agent_topic_suggestions": true}}, nil)
+		caps := map[string]bool{"agent_transcript": true, "agent_avatar": true, "agent_topics": true, "agent_transcript_topic": true, "agent_topic_suggestions": true}
+		if guestTools {
+			caps["guest_tools"] = true
+			caps["fs_read_file"] = true
+			caps["pane_show_tool"] = true
+			caps["agent_transcript_review"] = true
+			caps["agent_transcript_ci"] = true
+		}
+		write(map[string]any{"type": "pong", "version": "fake", "protocol": 22, "capabilities": caps}, nil)
 	case "agent.list":
 		agents := []any{}
 		if live {

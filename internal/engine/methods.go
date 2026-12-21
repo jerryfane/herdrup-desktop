@@ -27,6 +27,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			TranscriptImages    bool `json:"transcript_images"`
 			GitmootMessageShow  bool `json:"gitmoot_message_show"`
 			PaneShowTool        bool `json:"pane_show_tool"`
+			GuestTools          bool `json:"guest_tools"`
+			FsReadFile          bool `json:"fs_read_file"`
 			PaneHibernation     bool `json:"pane_hibernation"`
 			MCPGrants           bool `json:"mcp_grants"`
 		} `json:"capabilities"`
@@ -41,6 +43,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.transcriptImages = extra.Capabilities.TranscriptImages
 	c.gitmootMessageShow = extra.Capabilities.GitmootMessageShow
 	c.paneShowTool = extra.Capabilities.PaneShowTool
+	c.guestTools = extra.Capabilities.GuestTools
+	c.fsReadFile = extra.Capabilities.FsReadFile
 	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mcpGrants = extra.Capabilities.MCPGrants
 	c.mu.Unlock()
@@ -775,6 +779,40 @@ func (c *Client) MCPGrantRevoke(ctx context.Context, p herdrapi.McpGrantRevokePa
 	}
 	if out.Type != "mcp_grant_revoked" {
 		return zero, fmt.Errorf("engine: mcp.grant.revoke unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// FsReadFileParams are the parameters for `fs.read_file` (capability `fs_read_file`).
+type FsReadFileParams struct {
+	Path     string  `json:"path"`
+	Target   *string `json:"target,omitempty"`
+	MaxBytes *uint64 `json:"max_bytes,omitempty"`
+}
+
+// FsReadFileResult is the `file_read` result of `fs.read_file`.
+type FsReadFileResult struct {
+	Type       string `json:"type"`
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	Size       uint64 `json:"size"`
+	DataBase64 string `json:"data_base64"`
+}
+
+// FsReadFile calls `fs.read_file` (capability `fs_read_file`) to read one bounded
+// regular file scoped to the granted agent's working directory.
+func (c *Client) FsReadFile(ctx context.Context, p FsReadFileParams) (FsReadFileResult, error) {
+	var zero FsReadFileResult
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "fs.read_file", p, &raw); err != nil {
+		return zero, c.mapError("fs.read_file", err)
+	}
+	var out FsReadFileResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "fs.read_file", Err: err}
+	}
+	if out.Type != "file_read" {
+		return zero, fmt.Errorf("engine: fs.read_file unexpected result type %q", out.Type)
 	}
 	return out, nil
 }

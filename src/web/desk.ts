@@ -38,6 +38,8 @@ import { decodePaneToolRequest } from "../chatToolsModel";
 import { removeChatMachine, withoutIdleChatClear } from "../chatMemory";
 import { confirmGuestList, type ConfirmedGuestList } from "./guestList";
 import { beginFolderMembersList, folderMembersListed, panePromptAttachments } from "./gram";
+import { displaySize, fromBase64, toBase64 } from "./gramCompose";
+import { type FileChunk, IMAGE_PREVIEW_MAX_BYTES, MEDIA_PREVIEW_MAX_BYTES, readChunks, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
 import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, viewTarget, type GuestView } from "./view";
@@ -1438,6 +1440,7 @@ export function createGuestDesk(env: DeskEnv) {
    const v = viewOf(token);
    const pong = await v.active.client.ping(within(v));
    const caps = pong.capabilities;
+   agentView(token).guestTools = caps?.guest_tools === true;
    return {
     available: caps?.agent_transcript === true,
     ownerOrigin: !!v.active.owner && caps?.[OWNER_BROWSER_ORIGIN] === true,
@@ -1447,6 +1450,8 @@ export function createGuestDesk(env: DeskEnv) {
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
     ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
     ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
+    ...(caps?.guest_tools === true ? { guestTools: true } : {}),
+    ...(caps?.fs_read_file === true ? { fsReadFile: true } : {}),
    };
   },
 
@@ -1456,8 +1461,47 @@ export function createGuestDesk(env: DeskEnv) {
    return transcript(token, subagent === "" ? { kind: "inbox" } : { kind: "subagent", subagent }, after, before, heldFrom);
   },
 
-  async chatFile(_token: string, _filePath: string): Promise<ChatFile> {
-   throw new Error("File preview is only available in the native desktop app.");
+  async chatFile(token: string, filePath: string): Promise<ChatFile> {
+   const v = viewOf(token);
+   const signal = within(v);
+   const pong = await v.active.client.ping(signal);
+   const caps = pong.capabilities;
+   const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
+   if (!allowed) {
+    throw new Error("File preview is only available in the native desktop app.");
+   }
+   const spec = validateWebChatFilePath(filePath);
+   let res: { path: string; name: string; size: number; data_base64: string };
+   try {
+    res = await v.active.client.call<typeof res>(
+     "fs.read_file",
+     { path: spec.reqPath, target: viewTarget(v), max_bytes: spec.maxBytes },
+     "file_read",
+     "fs_read_file",
+     signal,
+    );
+   } catch (error) {
+    if (error instanceof HerdrAPIError && (error.code === "not_found" || error.code === "guest_forbidden")) {
+     const msgID = webGramDownloadMessageID(filePath);
+     if (msgID && v.active.link.features().gram) {
+      return await webGramDownloadPreview(v.active.link, msgID, signal);
+     }
+    }
+    throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
+   }
+   viewOf(token);
+   const bytes = fromBase64(res.data_base64);
+   if (!bytes) throw new Error("Could not decode file payload from server.");
+   if (bytes.length > spec.maxBytes) {
+    throw new Error(`${pathBase(spec.reqPath)} (${displaySize(bytes.length)}) exceeds the ${displaySize(spec.maxBytes)} preview limit.`);
+   }
+   validateWebChatFileBytes(bytes, spec.mime, spec.kind);
+   return {
+    name: res.name?.trim() || pathBase(spec.reqPath),
+    mime: spec.mime,
+    size: bytes.length,
+    dataBase64: res.data_base64,
+   };
   },
 
   async chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {
@@ -2244,4 +2288,145 @@ export function browserEnv(): DeskEnv {
   grants: new IndexedDBGrantStore(),
   owner: localOwnerHint,
  };
+}
+
+type WebChatFileKind = "text" | "image" | "media";
+
+const WEB_TEXT_EXT: Record<string, string> = {
+ ".md": "text/markdown", ".markdown": "text/markdown", ".mdx": "text/markdown",
+ ".html": "text/html", ".htm": "text/html",
+ ".txt": "text/plain", ".log": "text/plain", ".diff": "text/plain", ".patch": "text/plain",
+ ".csv": "text/csv", ".tsv": "text/tab-separated-values",
+ ".json": "application/json", ".jsonc": "application/json", ".jsonl": "application/json",
+ ".yaml": "text/yaml", ".yml": "text/yaml", ".toml": "application/toml", ".xml": "application/xml",
+ ".ini": "text/plain", ".cfg": "text/plain", ".conf": "text/plain", ".sql": "text/plain",
+ ".graphql": "text/plain", ".gql": "text/plain", ".proto": "text/plain",
+ ".css": "text/css", ".scss": "text/css", ".sass": "text/css", ".less": "text/css",
+ ".js": "text/javascript", ".mjs": "text/javascript", ".cjs": "text/javascript", ".jsx": "text/javascript",
+ ".ts": "text/typescript", ".mts": "text/typescript", ".cts": "text/typescript", ".tsx": "text/typescript",
+ ".go": "text/plain", ".rs": "text/plain", ".py": "text/plain", ".rb": "text/plain",
+ ".java": "text/plain", ".kt": "text/plain", ".kts": "text/plain", ".swift": "text/plain",
+ ".c": "text/plain", ".h": "text/plain", ".cc": "text/plain", ".cpp": "text/plain", ".hpp": "text/plain",
+ ".sh": "text/plain", ".bash": "text/plain", ".zsh": "text/plain", ".fish": "text/plain",
+ ".dockerfile": "text/plain", ".makefile": "text/plain",
+};
+const WEB_TEXT_NAMES = new Set(["Makefile", "Dockerfile", "Justfile", "Containerfile", "README", "LICENSE", "CHANGELOG", "NOTICE", "COPYING"]);
+const WEB_IMAGE_EXT: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const WEB_MEDIA_EXT: Record<string, string> = {
+ ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
+ ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4",
+};
+const WEB_BLOCKED_PREFIXES = ["/etc", "/proc", "/sys", "/dev", "/boot", "/sbin", "/usr/sbin", "/run", "/var/log", "/var/run", "/var/spool", "/var/lib", "/private/etc", "/private/var/db", "/private/var/log", "/System", "/Library"];
+const WEB_SECRET_NAMES = new Set(["authorized_keys", "known_hosts", "netrc", "_netrc", "pgpass", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", "secrets", "master.key", "credentials.json", "service-account.json"]);
+
+function classifyWebChatFile(filePath: string): { mime: string; maxBytes: number; kind: WebChatFileKind } | null {
+ const base = pathBase(filePath);
+ const dot = base.lastIndexOf(".");
+ const ext = dot > 0 ? base.slice(dot).toLowerCase() : "";
+ if (ext && WEB_TEXT_EXT[ext]) return { mime: WEB_TEXT_EXT[ext]!, maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" };
+ if (ext && WEB_IMAGE_EXT[ext]) return { mime: WEB_IMAGE_EXT[ext]!, maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image" };
+ if (ext && WEB_MEDIA_EXT[ext]) return { mime: WEB_MEDIA_EXT[ext]!, maxBytes: MEDIA_PREVIEW_MAX_BYTES, kind: "media" };
+ if (WEB_TEXT_NAMES.has(base)) return { mime: "text/plain", maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" };
+ return null;
+}
+
+function validateWebChatFilePath(rawPath: string): { reqPath: string; mime: string; maxBytes: number; kind: WebChatFileKind } {
+ if (!rawPath || !rawPath.trim() || rawPath.length > 4096) throw new Error("Invalid file path.");
+ for (let i = 0; i < rawPath.length; i++) {
+  const code = rawPath.charCodeAt(i);
+  if (code < 0x20 || code === 0x7f) throw new Error("Invalid file path.");
+ }
+ const lower = rawPath.toLowerCase();
+ if (rawPath.includes("://") || lower.startsWith("data:") || lower.startsWith("mailto:") || lower.startsWith("javascript:")) {
+  throw new Error("URLs cannot be opened as files.");
+ }
+ if (rawPath === "~" || rawPath.startsWith("~/")) throw new Error("Home-relative paths are not supported; use a workspace or absolute path.");
+ if (rawPath.endsWith("/")) throw new Error("Only regular files can be previewed.");
+ const segments = rawPath.split("/");
+ if (segments.includes("..")) throw new Error("Path traversal is not allowed.");
+ const reqPath = rawPath.replace(/\/+/g, "/").replace(/^\.\//, "");
+ if (!reqPath || reqPath === "." || reqPath === "/") throw new Error("Invalid file path.");
+ const base = pathBase(reqPath);
+ if (WEB_SECRET_NAMES.has(base.toLowerCase()) || base.toLowerCase().startsWith(".env") || /\.(pem|key|p12|pfx|kdbx)$/i.test(base)) {
+  throw new Error("Sensitive or secret files cannot be previewed.");
+ }
+ if (segments.some(s => s.length > 1 && s.startsWith("."))) throw new Error("Hidden files and dotfiles cannot be previewed.");
+ if (reqPath.startsWith("/") && WEB_BLOCKED_PREFIXES.some(p => reqPath === p || reqPath.startsWith(p + "/"))) {
+  throw new Error("System files outside the workspace cannot be previewed.");
+ }
+ const info = classifyWebChatFile(reqPath);
+ if (!info) throw new Error("This file type is not supported for preview.");
+ return { reqPath, ...info };
+}
+
+function validateWebChatFileBytes(bytes: Uint8Array, mime: string, kind: WebChatFileKind): void {
+ if (kind === "media") {
+  if (bytes.length === 0) throw new Error("Empty media file cannot be previewed.");
+  return;
+ }
+ if (kind === "text") {
+  if (bytes.includes(0)) throw new Error("Binary files cannot be previewed as text.");
+  return;
+ }
+ if (mime === "image/png" && !(bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)) {
+  throw new Error("File content does not match PNG image format.");
+ }
+ if (mime === "image/jpeg" && !(bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)) {
+  throw new Error("File content does not match JPEG image format.");
+ }
+ if (mime === "image/gif" && !(bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46)) {
+  throw new Error("File content does not match GIF image format.");
+ }
+ if (mime === "image/webp" && !(bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50)) {
+  throw new Error("File content does not match WebP image format.");
+ }
+}
+
+function webGramDownloadMessageID(rawPath: string): string | null {
+ let stem = "";
+ if (rawPath.startsWith("/tmp/herdr-photo-")) stem = rawPath.slice("/tmp/herdr-photo-".length);
+ else if (rawPath.startsWith("/tmp/herdr-file-")) stem = rawPath.slice("/tmp/herdr-file-".length);
+ else return null;
+ const dot = stem.indexOf(".");
+ const id = dot >= 0 ? stem.slice(0, dot) : stem;
+ if (dot >= 0 && !/^[A-Za-z0-9]+$/.test(stem.slice(dot + 1))) return null;
+ return /^gram-[A-Za-z0-9_-]+$/.test(id) ? id : null;
+}
+
+function mapWebFsReadFileError(error: unknown, name: string, limit: number): Error {
+ if (error instanceof HerdrAPIError) {
+  switch (error.code) {
+   case "not_found": return new Error("File not found on the remote host.");
+   case "guest_forbidden":
+   case "permission_denied": return new Error("Permission denied reading this file on the remote host.");
+   case "file_too_large": return new Error(`${name} exceeds the ${displaySize(limit)} preview limit.`);
+   case "not_a_file": return new Error("Only regular files can be previewed.");
+   case "invalid_params": return new Error("Invalid file path.");
+   default: return new Error(error.apiMessage || error.message);
+  }
+ }
+ return error instanceof Error ? error : new Error(String(error));
+}
+
+async function webGramDownloadPreview(link: WebLink, messageID: string, signal: AbortSignal): Promise<ChatFile> {
+ const parts: Uint8Array[] = [];
+ let total = 0;
+ const { name, mime } = await readChunks(
+  offset => link.call<FileChunk>("gram.get_file_chunk", { id: messageID, offset }, signal),
+  0,
+  piece => { parts.push(piece); total += piece.length; },
+  () => {},
+  signal,
+  MEDIA_PREVIEW_MAX_BYTES,
+ );
+ const bytes = new Uint8Array(total);
+ let offset = 0;
+ for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+ const info = classifyWebChatFile(name) ?? (mime.startsWith("text/") ? { mime: mime.split(";")[0]!.trim(), maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" as const } : null);
+ if (!info) throw new Error("This file type is not supported for preview.");
+ if (bytes.length > info.maxBytes) {
+  throw new Error(`${name} (${displaySize(bytes.length)}) exceeds the ${displaySize(info.maxBytes)} preview limit.`);
+ }
+ validateWebChatFileBytes(bytes, info.mime, info.kind);
+ return { name: name.trim() || "attachment", mime: info.mime, size: bytes.length, dataBase64: toBase64(bytes) };
 }

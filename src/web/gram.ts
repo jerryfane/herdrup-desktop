@@ -6,14 +6,14 @@
 // the list, the chat and Gram share the relay's 30 connects a minute).
 
 import { grantKey } from "../grantKey";
-import type { Desk as GoDesk, GramAgent, GramFile, GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState, SavedGram } from "../mygo";
+import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState, SavedGram } from "../mygo";
 import type { Access as TransportAccess } from "../webguest/transport";
 import { emit } from "./events";
 import { fileForPath, forgetFile, pickFiles, registerFiles } from "./files";
-import { currentLink, onLinkChanged, onLinkUpdated, type WebLink } from "./link";
+import { currentLink, currentOwnerLink, onLinkChanged, onLinkUpdated, type WebLink } from "./link";
 import { agentView, sharedAgents, sharedAgentsRev, type GuestView } from "./view";
 import {
- type Attachment, apiCode, type BatchRoute, Composer, displaySize, ERR_SENDING, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
+ type Attachment, apiCode, type BatchRoute, Composer, displaySize, ERR_SENDING, fromBase64, MAX_FILE_BYTES, safeFileName, SendError, skipNote, toBase64, uploadBlob,
 } from "./gramCompose";
 import { sleep } from "../webguest/abort";
 import { BLOB_SAVE_MAX_BYTES, type FileChunk, FileTooLarge, IMAGE_PREVIEW_MAX_BYTES, imageMime, MEDIA_PREVIEW_MAX_BYTES, openPlan, PREVIEW_MAX_BYTES, readChunks, savePlan, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
@@ -1214,7 +1214,7 @@ function sharedAgentName(expectedRev?: number): string {
 function paneRecipient(v: GuestView): { link: WebLink; recipient: string } {
  const link = currentLink();
  if (!link || v.signal.aborted) throw new Error("agent view changed; request was not sent");
- if (!link.features().gram) throw new Error("The owner has not shared this agent's Gram or attachments");
+ if (!link.features().gram && !v.guestTools) throw new Error("The owner has not shared this agent's Gram or attachments");
  let recipient = "";
  if (link.access.folderID || v.memberTerminal !== undefined) {
   const member = v.memberTerminal ?? "";
@@ -2119,7 +2119,211 @@ export const gramDesk: Partial<DeskFns> = {
  },
 
  async paneRetryAttachment(token: string, path: string) { paneComposer(agentView(token)).retry(path); },
+
+ async gramAgentFiles(token: string, beforeID: string, limit: number): Promise<GramAgentFilesPage> {
+  const v = agentView(token);
+  const link = currentLink();
+  if (!link) throw new Error(NOT_CONNECTED);
+  const isOwner = !!currentOwnerLink();
+  if (!isOwner && !v.guestTools) throw new Error("Chat files require an owner agent view.");
+  if (!isOwner && !link.features().gram) {
+   return { items: [], hasMore: false, unavailable: "Gram is not enabled for this shared agent." };
+  }
+  const pageLimit = Math.min(60, Math.max(1, limit || 24));
+  const items: GramAgentFile[] = [];
+  let cursor = beforeID.trim();
+  let hasMore = false;
+  let nextCursor = "";
+  const listedAgent = sharedAgents().find(a =>
+   v.memberTerminal !== undefined ? a.terminal_id === v.memberTerminal : a.pane_id === v.paneID
+  );
+  const targetName = (listedAgent?.name ?? "").trim();
+  const singleAgentGuest = !isOwner && !link.access.folderID && v.memberTerminal === undefined;
+
+  for (let pageNum = 0; pageNum < 4; pageNum++) {
+   const params: Record<string, unknown> = { limit: 100 };
+   if (cursor) params.before_id = cursor;
+   let rawMessages: Array<{ id: string; direction: string; from?: string; to?: string | null; grabbed_by?: string | null; created_unix_ms?: number; file?: WireFile | null; expired_file?: { name: string; mime: string; size: number } | null }> = [];
+   let pageHasMore = false;
+   try {
+    const res = await link.call<{ messages?: typeof rawMessages; has_more?: boolean }>("gram.list", params, v.signal);
+    rawMessages = res.messages ?? [];
+    pageHasMore = !!res.has_more;
+   } catch (error) {
+    if (error instanceof HerdrAPIError && error.code === "gram_unavailable") {
+     return { items: [], hasMore: false, unavailable: NOT_DEPLOYED };
+    }
+    throw error;
+   }
+   if (rawMessages.length === 0) { hasMore = false; nextCursor = ""; break; }
+   let filled = false;
+   for (let i = 0; i < rawMessages.length; i++) {
+    const m = rawMessages[i]!;
+    const info = m.file ?? m.expired_file;
+    if (!info) continue;
+    if (!singleAgentGuest && targetName) {
+     const sender = m.direction === AGENT_TO_OWNER ? (m.from ?? "").trim() : ((m.to ?? m.grabbed_by ?? "").trim());
+     if (sender !== targetName && sender !== v.paneID && agentName(sender) !== targetName) continue;
+    }
+    const built = buildWebGramAgentFile(m.id, m.direction === AGENT_TO_OWNER, m.created_unix_ms ?? 0, info, !m.file && !!m.expired_file);
+    items.push(built);
+    if (items.length >= pageLimit) {
+     hasMore = i + 1 < rawMessages.length || pageHasMore;
+     if (hasMore) nextCursor = m.id;
+     filled = true;
+     break;
+    }
+   }
+   if (filled) break;
+   const lastID = rawMessages[rawMessages.length - 1]!.id;
+   if (!pageHasMore || !lastID || lastID === cursor) { hasMore = false; nextCursor = ""; break; }
+   cursor = lastID;
+   hasMore = true;
+   nextCursor = lastID;
+  }
+  agentView(token);
+  let allowed = webAgentFilesAllowed.get(token);
+  if (!beforeID || !allowed) {
+   allowed = new Set();
+   webAgentFilesAllowed.set(token, allowed);
+  }
+  for (const item of items) if (!item.expired) allowed.add(item.id);
+  return { items, ...(nextCursor ? { nextCursor } : {}), hasMore };
+ },
+
+ async gramAgentFileSample(token: string, messageID: string): Promise<GramAgentFileSample> {
+  if (!messageID.trim()) return { kind: "none" };
+  const { v, link } = webAgentFileScope(token, messageID);
+  const first = await chunkOf(link, messageID, v.signal)(0);
+  const firstBytes = fromBase64(first.data_base64);
+  if (!firstBytes) return { kind: "none" };
+  const kind = classifyWebGramAttachment(first.name, first.mime);
+  if (!kind.supported || kind.kind === "media" || first.size > kind.maxBytes || (kind.kind === "image" && first.size > PREVIEW_MAX_BYTES)) {
+   return { kind: "none" };
+  }
+  if (kind.kind === "text") {
+   const snippet = extractWebTextSnippet(firstBytes);
+   return snippet ? { kind: "text", text: snippet } : { kind: "none" };
+  }
+  let bytes: Uint8Array = firstBytes;
+  if (firstBytes.length < first.size) {
+   bytes = await readAllWebGramChunks(link, messageID, first, first.size, v.signal);
+  }
+  return { kind: "image", dataUrl: `data:${imageMime(kind.mime)};base64,${toBase64(bytes)}` };
+ },
+
+ async gramAgentFilePreview(token: string, messageID: string): Promise<ChatFile> {
+  if (!messageID.trim()) throw new Error("Invalid attachment id.");
+  const { v, link } = webAgentFileScope(token, messageID);
+  const first = await chunkOf(link, messageID, v.signal)(0);
+  const kind = classifyWebGramAttachment(first.name, first.mime);
+  if (!kind.supported) throw new Error("This file type is not supported for preview.");
+  if (first.size > kind.maxBytes) {
+   throw new Error(`${first.name || "File"} (${displaySize(first.size)}) exceeds the ${displaySize(kind.maxBytes)} preview limit.`);
+  }
+  const bytes = await readAllWebGramChunks(link, messageID, first, kind.maxBytes, v.signal);
+  agentView(token);
+  if (kind.kind === "media" && bytes.length === 0) throw new Error("Empty media file cannot be previewed.");
+  if (kind.kind === "text" && bytes.includes(0)) throw new Error("Binary files cannot be previewed as text.");
+  return { name: first.name.trim() || "attachment", mime: kind.mime, size: bytes.length, dataBase64: toBase64(bytes) };
+ },
+
+ async gramAgentFileOpen(token: string, messageID: string): Promise<void> {
+  if (!messageID.trim()) throw new Error("Invalid attachment id.");
+  const { v, link } = webAgentFileScope(token, messageID);
+  const first = await chunkOf(link, messageID, v.signal)(0);
+  const bytes = await readAllWebGramChunks(link, messageID, first, MAX_FILE_BYTES, v.signal);
+  downloadBlob(new Blob([bytes], { type: first.mime || "application/octet-stream" }), safeFileName(first.name || "attachment"));
+ },
+
+ async gramAgentFileSave(token: string, messageID: string, fallbackName: string): Promise<void> {
+  if (!messageID.trim()) throw new Error("Invalid attachment id.");
+  const { v, link } = webAgentFileScope(token, messageID);
+  const first = await chunkOf(link, messageID, v.signal)(0);
+  const bytes = await readAllWebGramChunks(link, messageID, first, MAX_FILE_BYTES, v.signal);
+  downloadBlob(new Blob([bytes], { type: first.mime || "application/octet-stream" }), safeFileName(first.name || fallbackName || "attachment"));
+ },
 };
+
+const webAgentFilesAllowed = new Map<string, Set<string>>();
+
+function webAgentFileScope(token: string, messageID: string): { v: GuestView; link: WebLink } {
+ const v = agentView(token);
+ const link = currentLink();
+ if (!link) throw new Error(NOT_CONNECTED);
+ if (!webAgentFilesAllowed.get(token)?.has(messageID)) {
+  throw new Error("This file is not in this agent’s shared files.");
+ }
+ return { v, link };
+}
+
+function classifyWebGramAttachment(name: string, mime: string): { mime: string; maxBytes: number; kind: "text" | "image" | "media" | "none"; supported: boolean } {
+ const baseMime = (mime.split(";")[0] ?? "").trim().toLowerCase();
+ const ext = name.includes(".") ? "." + name.split(".").pop()!.toLowerCase() : "";
+ if (baseMime === "image/png" || ext === ".png") return { mime: "image/png", maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image", supported: true };
+ if (baseMime === "image/jpeg" || ext === ".jpg" || ext === ".jpeg") return { mime: "image/jpeg", maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image", supported: true };
+ if (baseMime === "image/gif" || ext === ".gif") return { mime: "image/gif", maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image", supported: true };
+ if (baseMime === "image/webp" || ext === ".webp") return { mime: "image/webp", maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image", supported: true };
+ if (baseMime.startsWith("audio/") || baseMime.startsWith("video/") || /\.(mp3|wav|ogg|m4a|aac|flac|mp4|webm|mov|m4v)$/.test(ext)) {
+  return { mime: baseMime || "application/octet-stream", maxBytes: MEDIA_PREVIEW_MAX_BYTES, kind: "media", supported: true };
+ }
+ if (baseMime.startsWith("text/") || baseMime === "application/json" || /\.(md|markdown|txt|log|json|yaml|yml|toml|xml|csv|tsv|html|htm|css|js|ts|tsx|jsx|go|rs|py|sh)$/.test(ext)) {
+  return { mime: baseMime || "text/plain", maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text", supported: true };
+ }
+ return { mime: baseMime || "application/octet-stream", maxBytes: 0, kind: "none", supported: false };
+}
+
+function buildWebGramAgentFile(id: string, fromAgent: boolean, createdUnixMs: number, info: { name: string; mime: string; size: number }, expired: boolean): GramAgentFile {
+ const name = safeFileName(info.name || "attachment");
+ const cls = classifyWebGramAttachment(name, info.mime);
+ const previewable = !expired && cls.supported && info.size <= cls.maxBytes;
+ const ext = name.includes(".") ? name.split(".").pop()!.toUpperCase() : "";
+ const typeLabel = ext || (cls.kind === "image" ? "Image" : cls.kind === "text" ? "Text" : "File");
+ return {
+  id,
+  name,
+  mime: previewable ? cls.mime : (info.mime || "application/octet-stream"),
+  size: info.size,
+  sizeLabel: displaySize(info.size),
+  typeLabel,
+  createdUnixMs,
+  fromAgent,
+  ...(expired ? { expired: true } : {}),
+  previewKind: previewable ? cls.kind : "none",
+  previewable,
+  openable: !expired,
+ };
+}
+
+function extractWebTextSnippet(bytes: Uint8Array): string {
+ const slice = bytes.subarray(0, 4096);
+ if (slice.includes(0)) return "";
+ const text = new TextDecoder("utf-8", { fatal: false }).decode(slice).replace(/\r\n?/g, "\n").trimStart();
+ if (!text) return "";
+ const lines = text.split("\n").slice(0, 6).join("\n").trim();
+ return lines.length > 360 ? lines.slice(0, 360).trimEnd() + "…" : lines;
+}
+
+async function readAllWebGramChunks(link: WebLink, messageID: string, first: FileChunk, maxSize: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+ const parts: Uint8Array<ArrayBuffer>[] = [];
+ let total = 0;
+ let usedFirst = false;
+ await readChunks(
+  async offset => {
+   if (offset === 0 && !usedFirst) { usedFirst = true; return first; }
+   return await chunkOf(link, messageID, signal)(offset);
+  },
+  first.size,
+  piece => { parts.push(piece); total += piece.length; },
+  () => {},
+  signal,
+  maxSize,
+ );
+ const out = new Uint8Array(total);
+ let off = 0;
+ for (const part of parts) { out.set(part, off); off += part.length; }
+ return out;
+}
 
 /** For tests: the save path with another in-memory cap, pending-notification poll cadence, and reply probe barrier. */
 export const testing = {
