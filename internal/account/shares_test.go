@@ -59,3 +59,69 @@ func TestTheMirrorFoldsShares(t *testing.T) {
 		t.Fatalf("after the delete: %+v, %v", m.Shares, gone.Shares)
 	}
 }
+
+func TestShareBodyOptionalFolderMetadata(t *testing.T) {
+	host, guest := "AAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBA"
+	pub := make([]byte, 32)
+	id := ShareID(host, guest)
+
+	// Empty folder fields are omitted from JSON and old records stay valid.
+	plain, ok := NewShareBody("https://relay.example", host, pub, guest, "docs", "Jerry", "studio")
+	if !ok {
+		t.Fatal("plain NewShareBody failed")
+	}
+	rawPlain, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawPlain), "folder_id") || strings.Contains(string(rawPlain), "folder_name") {
+		t.Fatalf("plain share marshaled folder fields: %s", rawPlain)
+	}
+	if !ValidShare(id, plain) {
+		t.Fatal("plain share without folder fields must stay valid")
+	}
+
+	// Folder metadata is included when set and round-trips through Mirror.Apply.
+	folder := plain.WithFolder("fld_lenscale", "lenscale")
+	if folder.FolderID != "fld_lenscale" || folder.FolderName != "lenscale" || !ValidShare(id, folder) {
+		t.Fatalf("folder body = %+v, valid = %v", folder, ValidShare(id, folder))
+	}
+	rawFolder, err := json.Marshal(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(rawFolder, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["folder_id"] != "fld_lenscale" || fields["folder_name"] != "lenscale" {
+		t.Fatalf("marshaled folder fields = %v", fields)
+	}
+	m, _ := Mirror{}.Apply(Pull{Rev: 2, Full: true, Items: []Item{
+		{Collection: "shares", ID: id, Rev: 1, Body: rawFolder},
+	}})
+	if len(m.Shares) != 1 || m.Shares[0].Body != folder {
+		t.Fatalf("mirror shares = %+v, want %+v", m.Shares, folder)
+	}
+
+	// Blank or invalid folder_id omits both folder fields; over-length folder_name is omitted.
+	if got := plain.WithFolder("   ", "lenscale"); got.FolderID != "" || got.FolderName != "" {
+		t.Fatalf("blank folder_id kept fields: %+v", got)
+	}
+	if got := plain.WithFolder(strings.Repeat("a", maxShareFolderID+1), "lenscale"); got.FolderID != "" || got.FolderName != "" {
+		t.Fatalf("over-length folder_id kept fields: %+v", got)
+	}
+	if got := plain.WithFolder("fld_1", strings.Repeat("x", maxShareFolderName+1)); got.FolderID != "fld_1" || got.FolderName != "" {
+		t.Fatalf("over-length folder_name: %+v", got)
+	}
+	bad := plain
+	bad.FolderID = "fld\x07"
+	if ValidShare(id, bad) {
+		t.Fatal("ValidShare accepted control char in folder_id")
+	}
+	bad = plain
+	bad.FolderName = strings.Repeat("x", maxShareFolderName+1)
+	if ValidShare(id, bad) {
+		t.Fatal("ValidShare accepted over-length folder_name")
+	}
+}

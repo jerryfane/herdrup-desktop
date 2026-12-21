@@ -18,8 +18,9 @@ export type ShareOpen = { kind: "grant"; id: string } | { kind: "synced"; id: st
 
 /** One share on a machine: its agent (or folder title), how its row opens it, and, for a grant whose
  *  account write is still owed or was turned down, how it stands (accountShareWords), shown muted on
- *  its row. Local folder grants carry isFolder and folderID so the guest sidebar draws them as
- *  folders rather than plain agents even while another share on the same machine is active. */
+ *  its row. Folder grants and synced folder shares carry isFolder and folderID so the guest sidebar
+ *  draws them as folders rather than plain agents even while unopened or while another share on the
+ *  same machine is active. */
 export interface SharedGrant { agent: string; open: ShareOpen; pending?: string; isFolder?: boolean; folderID?: string }
 
 /** One machine of SHARED WITH YOU: its name, whose it is, the agents shared on it, and each share
@@ -56,9 +57,11 @@ export function sharedMachines(grants: readonly Access[], synced: readonly Synce
  }
  for (const s of synced) {
   if (held.has(s.id)) continue;
+  const folderID = s.folderID?.trim() ? s.folderID : undefined;
+  const title = folderID ? (s.folderName || s.agentName || folderID) : s.agentName;
   // A synced share this device holds but didn't list: its grant opens it.
-  if (s.local) { add(s.hostID, s.machineLabel || s.agentName, s.ownerName, s.agentName, { kind: "grant", id: s.id }); continue; }
-  add(s.hostID, s.machineLabel || s.agentName, s.ownerName, s.agentName, { kind: "synced", id: s.id });
+  if (s.local) { add(s.hostID, s.machineLabel || title, s.ownerName, title, { kind: "grant", id: s.id }, null, folderID); continue; }
+  add(s.hostID, s.machineLabel || title, s.ownerName, title, { kind: "synced", id: s.id }, null, folderID);
  }
  // Held here first: a machine's one row, or its first agent row, is the grant before any synced share.
  for (const m of byHost.values()) m.grants.sort((a, b) => Number(a.open.kind === "synced") - Number(b.open.kind === "synced"));

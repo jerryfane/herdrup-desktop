@@ -836,6 +836,56 @@ test("sharedMachines and guestHome render an inactive folder share as a folder r
  expect(switched).toEqual(["grant:H1/g2"]);
 });
 
+test("an unopened synced folder share renders as a folder row with folderName and Shared folder, and opens as synced", async () => {
+ const { doc } = bridge({});
+ const sidebar = doc.createElement("div"), detail = doc.createElement("div");
+ doc.body.append(sidebar, detail);
+ const switched: string[] = [];
+ const symbols: string[] = [];
+ const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
+  symbol: async name => { symbols.push(name); return doc.createElement("span") as unknown as HTMLElement; },
+  rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
+  placeInitials: async () => {},
+ }, {
+  hosts() {},
+  open() {},
+  switchShare: async open => { switched.push(`${open.kind}:${open.id}`); },
+ }, { settings: false });
+ const noted = grant("H1", "g1", "noted", "Jerry", "hetzner", true);
+ const syncedFolder: SyncedShare = { ...share("H1", "g2", "legacy-title", "Jerry", "hetzner", false), folderID: "fld_aibros", folderName: "AI Bros" };
+ const syncedAgent = share("H1", "g3", "plain-agent", "Jerry", "hetzner", false);
+ const shares = sharedMachines([noted], [syncedFolder, syncedAgent]);
+ const folderGrant = shares[0]!.grants.find(g => g.open.id === "H1/g2");
+ expect(folderGrant).toEqual({ agent: "AI Bros", open: { kind: "synced", id: "H1/g2" }, isFolder: true, folderID: "fld_aibros" });
+ const agentGrant = shares[0]!.grants.find(g => g.open.id === "H1/g3");
+ expect(agentGrant).toEqual({ agent: "plain-agent", open: { kind: "synced", id: "H1/g3" } });
+ home.setShares(shares);
+ const guest = { access: noted, features: {} as Features, fingerprint: "AB:CD", availability: "" };
+ const board = {
+  machineID: "guest:H1/g1",
+  session: "default",
+  board: {
+   total: 1, needsYou: 0, sections: [{ key: "idle", label: "Idle", agentCount: 1, rows: [{ id: "p1", name: "noted", agent: "omp", badge: "", preview: "" }] }], archived: [],
+  },
+ };
+ home.update({ phase: "connected", message: "", machine: "hetzner", herdr: "", live: true, guest }, board as never, "agents", true, null);
+ await settle();
+ const folderRow = sidebar.all().find(n => n.dataset?.testid === "guest-folder-row" && n.dataset?.shareId === "H1/g2");
+ expect(folderRow).toBeDefined();
+ expect(folderRow!.all().some(n => n.className.includes("guest-folder-tile"))).toBe(true);
+ expect(shown(folderRow!)).toContain("AI Bros");
+ expect(shown(folderRow!)).toContain("Shared folder");
+ expect(shown(folderRow!)).not.toContain("From your account");
+ expect(symbols).toContain("folder");
+ const agentRow = sidebar.all().find(n => n.dataset?.testid === "guest-agent-row" && n.dataset?.shareId === "H1/g3");
+ expect(agentRow).toBeDefined();
+ expect(shown(agentRow!)).toContain("plain-agent");
+ expect(shown(agentRow!)).toContain("From your account");
+ folderRow!.click();
+ await settle();
+ expect(switched).toEqual(["synced:H1/g2"]);
+});
+
 test("an active folder share in guestHome renders a collapsible folder row with live member agents and opens the chosen member", async () => {
  const { doc } = bridge({});
  const sidebar = doc.createElement("div"), detail = doc.createElement("div");

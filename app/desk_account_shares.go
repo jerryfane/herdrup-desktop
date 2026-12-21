@@ -38,6 +38,8 @@ type SyncedShare struct {
 	OwnerName    string `json:"ownerName"`
 	MachineLabel string `json:"machineLabel"`
 	ShareGram    bool   `json:"shareGram"`
+	FolderID     string `json:"folderID,omitempty"`
+	FolderName   string `json:"folderName,omitempty"`
 	// Local says this device holds the grant.
 	Local bool `json:"local"`
 }
@@ -521,7 +523,8 @@ func syncedSharesOf(acct string, state syncState, grants []guest.Access, gone ma
 	out := []SyncedShare{}
 	add := func(id string, b account.ShareBody) {
 		out = append(out, SyncedShare{ID: id, Relay: b.Relay, HostID: b.HostID, NodePub: b.NodePub, GuestID: b.GuestID, AgentName: b.AgentName,
-			OwnerName: b.OwnerName, MachineLabel: b.MachineLabel, ShareGram: b.ShareGram != nil && *b.ShareGram, Local: held[id]})
+			OwnerName: b.OwnerName, MachineLabel: b.MachineLabel, ShareGram: b.ShareGram != nil && *b.ShareGram,
+			FolderID: b.FolderID, FolderName: b.FolderName, Local: held[id]})
 	}
 	listed := map[string]bool{}
 	if state.AccountID == acct {
@@ -825,6 +828,9 @@ func shareBodyOf(a guest.Access) (account.ShareBody, error) {
 	if !ok {
 		return account.ShareBody{}, errors.New("this share's address can't be kept on a HerdrUp account")
 	}
+	if a.FolderID != "" {
+		b = b.WithFolder(a.FolderID, a.FolderName)
+	}
 	return b, nil
 }
 
@@ -1075,6 +1081,7 @@ func (d *Desk) openSyncedShare(ctx context.Context, acct, id string) (guest.Acce
 		return guest.Access{}, err
 	}
 	share := guest.Access{GuestID: body.GuestID, MachineLabel: body.MachineLabel, OwnerName: body.OwnerName, AgentName: body.AgentName,
+		FolderID: body.FolderID, FolderName: body.FolderName,
 		Endpoint: guest.Endpoint{Relay: body.Relay, HostID: body.HostID, HostPublicKey: pub}}
 	access, err := guest.Open(ctx, share, identity, time.Now(), d.guestStatements())
 	if err != nil {

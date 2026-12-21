@@ -61,6 +61,8 @@ export interface ShareBody {
  owner_name?: string;
  machine_label?: string;
  share_gram?: boolean;
+ folder_id?: string;
+ folder_name?: string;
 }
 
 /** How writing a share to the account went (ShareSync.add), as the service told it:
@@ -240,7 +242,7 @@ const NOT_AFTER_MS = 2 * ROUND_MS;
 const SYNC_EVERY_MS = 15 * 60_000;
 
 /** The most code points of each label the service keeps (sync.ts SCHEMAS.shares). */
-const MAX_AGENT_NAME = 128, MAX_OWNER_NAME = 64, MAX_MACHINE_LABEL = 128;
+const MAX_AGENT_NAME = 128, MAX_OWNER_NAME = 64, MAX_MACHINE_LABEL = 128, MAX_FOLDER_ID = 128, MAX_FOLDER_NAME = 128;
 
 /** Whether the service stores text as a label of at most max code points (sync.ts text()):
  *  well-formed, with no control character. An invite's labels are capped in graphemes, which
@@ -252,10 +254,14 @@ const storable = (text: string, max: number) => text.isWellFormed() && !/\p{Cc}/
  *  the service wouldn't store is left out: it would refuse the whole item. */
 export function shareBody(access: Access): ShareBody {
  const body: ShareBody = { relay: access.endpoint.relay.replace(/\/+$/, ""), host_id: access.endpoint.hostID, node_pub: toB64url(access.endpoint.hostPublicKey), guest_id: access.guestID };
- const displayTitle = access.folderName || access.agentName;
+ const displayTitle = access.folderName || access.agentName || access.folderID || "";
  if (displayTitle && storable(displayTitle, MAX_AGENT_NAME)) body.agent_name = displayTitle;
  if (access.ownerName && storable(access.ownerName, MAX_OWNER_NAME)) body.owner_name = access.ownerName;
  if (access.machineLabel && storable(access.machineLabel, MAX_MACHINE_LABEL)) body.machine_label = access.machineLabel;
+ if (access.folderID && access.folderID.trim() !== "" && storable(access.folderID, MAX_FOLDER_ID)) {
+  body.folder_id = access.folderID;
+  if (access.folderName && access.folderName.trim() !== "" && storable(access.folderName, MAX_FOLDER_NAME)) body.folder_name = access.folderName;
+ }
  return body;
 }
 
