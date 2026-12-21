@@ -1613,7 +1613,8 @@ class Detail {
    this.hibernation = initialHibernationState(view.hibernated, view.hibernatedSinceUnixMs, view.wakeError);
    this.renderSleepingBanner();
    this.updateStatus(view.group, view.status, view.statusSinceUnixMs);
-   void Desk.paneMuted(view.paneID).then(muted => this.showMuted(muted), () => undefined);
+   const muteKey = this.target.machineID.startsWith("guest:") ? this.target.machineID : view.paneID;
+   void Desk.paneMuted(muteKey).then(muted => this.showMuted(muted), () => undefined);
    // A failed check (null) is no answer: Refresh asks again (#584).
    const chat = chatHarness(view.harness) && view.guest ? await Desk.guestChatAvailable(this.token).catch(() => null) : undefined;
    if (this.disposed) return;

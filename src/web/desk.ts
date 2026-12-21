@@ -301,9 +301,10 @@ export function sharedConnectionsOf(held: Access[]): PageAccess[] {
  return held.map(g => pageAccess({ ...g, machineLabel: latest.get(g.endpoint.hostID)?.machineLabel ?? g.machineLabel }));
 }
 
-/** paneMenu (desk_agent_actions.go:267-303) in the browser: an owner's or guest's agent (muted not
- *  null) has Mute or Unmute notifications (this browser's); Share with someone, Avatar… and Close
- *  agent are shown only when the link may write them (owner.avatar, owner.close, o.canShare). */
+/** paneMenu (desk_agent_actions.go:267-303) in the browser: a guest's has no share, avatar, mute or
+ *  close; an owner's agent (muted not null) has Share with someone when the page offers it, then
+ *  Avatar… and Close agent when the link may write them (owner.avatar, owner.close), with Mute or
+ *  Unmute notifications (this browser's) between them. */
 export function webPaneMenu(o: PaneMenuOptions, muted: boolean | null, owner = { avatar: false, close: false }): (MenuEntry & { action?: PaneSheetAction | PanePlainAction })[] {
  const entries: (MenuEntry & { action?: PaneSheetAction | PanePlainAction })[] = [
   { label: "Copy screen", action: "copy-screen" },
@@ -1318,22 +1319,12 @@ export function createGuestDesk(env: DeskEnv) {
   async activateAgent(target: AgentTarget): Promise<void> {
    if (!active || !onBoard(active.id, target.machineID, target.session)) throw new Error("agent belongs to another connection or session");
   },
-  // desk_notifications.go PaneMuted / SetPaneMuted: an owner's per machine, or a guest's per share, on this browser.
+  // desk_notifications.go PaneMuted / SetPaneMuted: an owner's, per machine on this browser.
   async paneMuted(paneID: string): Promise<boolean> {
-   if (paneID.startsWith("guest:")) return mutedPanes.get("guest").includes(paneID);
-   if (active?.id.startsWith("guest:")) return mutedPanes.get("guest").includes(active.id);
    const hostID = active?.owner?.hostID;
    return hostID !== undefined && mutedPanes.get(hostID).includes(paneID);
   },
   async setPaneMuted(paneID: string, muted: boolean): Promise<void> {
-   if (paneID.startsWith("guest:")) {
-    await mutedPanes.set("guest", paneID, muted);
-    return;
-   }
-   if (active?.id.startsWith("guest:")) {
-    await mutedPanes.set("guest", active.id, muted);
-    return;
-   }
    const hostID = active?.owner?.hostID;
    if (hostID === undefined || paneID === "") return;
    await mutedPanes.set(hostID, paneID, muted);
@@ -1909,7 +1900,7 @@ export function createGuestDesk(env: DeskEnv) {
    // have admitted it under chat meanwhile), and drops them if that changes before the choice.
    const writes = () => !!l.owner && l.transport.scope === "terminal";
    const pong = writes() && !o.plain ? await l.client.ping(l.life.signal).catch(() => null) : null;
-   const muted = l.owner || l.id.startsWith("guest:") ? await desk.paneMuted(o.paneID) : null;
+   const muted = l.owner ? await desk.paneMuted(o.paneID) : null;
    if (!still()) return false;
    // A federated peer's agent is not this link's to share (PEER_NOT_SHARED): no Share, as on a
    // guest's page.

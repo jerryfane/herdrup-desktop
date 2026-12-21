@@ -303,13 +303,29 @@ func (d *Desk) SetPaneMuted(paneID string, muted bool) error {
 	return nil
 }
 
-func (d *Desk) activeGuestMuteKey() string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.link != nil && d.link.guest != nil && d.link.grantID != "" {
-		return "guest:" + d.link.grantID
+// guestMuteKey returns the per-share mute key ("guest:<grantID>") for a guest
+// link, or "" for an owner link. Active guest links carry "guest:<id>" in l.id;
+// guest-gram hub links carry "guest-gram:<id>" with l.grantID set.
+func (l *link) guestMuteKey() string {
+	if l == nil || l.guest == nil {
+		return ""
+	}
+	if strings.HasPrefix(l.id, "guest:") {
+		return l.id
+	}
+	if l.grantID != "" {
+		return "guest:" + l.grantID
 	}
 	return ""
+}
+
+// muteKey returns the mute-store key for a pane on l: the share key for a
+// guest link, or paneID for an owner link.
+func (l *link) muteKey(paneID string) string {
+	if key := l.guestMuteKey(); key != "" {
+		return key
+	}
+	return paneID
 }
 
 func (d *Desk) keyMuted(key string) bool {
@@ -325,19 +341,11 @@ func (d *Desk) keyMuted(key string) bool {
 	return n.muted[key]
 }
 
-// PaneMuted reports whether a pane's (or active guest share's) notifications are
-// off (herdrup MuteStore.isMuted, App/PushCenter.swift:116). An unreadable
+// PaneMuted reports whether a pane's or guest share's notifications are off
+// (herdrup MuteStore.isMuted, App/PushCenter.swift:116). An unreadable
 // notifications.json mutes nothing.
 func (d *Desk) PaneMuted(paneID string) bool {
-	if d.keyMuted(paneID) {
-		return true
-	}
-	if !strings.HasPrefix(paneID, "guest:") {
-		if shareKey := d.activeGuestMuteKey(); shareKey != "" && d.keyMuted(shareKey) {
-			return true
-		}
-	}
-	return false
+	return d.keyMuted(paneID)
 }
 
 // The unread poll can expose old messages again after newer ones are read.
@@ -345,6 +353,17 @@ func (d *Desk) PaneMuted(paneID string) bool {
 // retain IDs at the boundary because multiple messages may share a millisecond.
 // g.mu is held. Native delivery runs outside that lock.
 func (d *Desk) gramNotificationsLocked(g *gramDesk, messages []herdrapi.GramMessageInfo) {
+	for _, options := range d.pendingGramNotificationsLocked(g, messages) {
+		options := options
+		go func() {
+			if err := d.deliverNotification("gram", options); err != nil {
+				log.Printf("Gram notification: %v", err)
+			}
+		}()
+	}
+}
+
+func (d *Desk) pendingGramNotificationsLocked(g *gramDesk, messages []herdrapi.GramMessageInfo) []mygo.NotificationOptions {
 	newest := g.notificationNewest
 	for _, m := range messages {
 		newest = max(newest, m.CreatedUnixMs)
@@ -353,20 +372,21 @@ func (d *Desk) gramNotificationsLocked(g *gramDesk, messages []herdrapi.GramMess
 	if ids == nil || newest > g.notificationNewest {
 		ids = map[string]bool{}
 	}
-	shareMuted := g.machine != "" && d.keyMuted(g.machine)
+	muteKey := g.machine
+	if key := g.link.guestMuteKey(); key != "" {
+		muteKey = key
+	}
+	shareMuted := muteKey != "" && d.keyMuted(muteKey)
+	var out []mygo.NotificationOptions
 	for _, m := range messages {
 		fresh := m.CreatedUnixMs > g.notificationNewest || (m.CreatedUnixMs == g.notificationNewest && !g.notificationIDs[m.ID])
 		if !shareMuted && g.notificationBaseline && !g.visible && fresh && gramstore.IsUnread(m) && m.Direction == herdrapi.GramDirectionAgentToOwner {
-			options := mygo.NotificationOptions{ID: "gram:" + g.machine + ":" + g.prefix + m.ID, Title: gramstore.SenderName(m), Body: m.Text}
-			go func() {
-				if err := d.deliverNotification("gram", options); err != nil {
-					log.Printf("Gram notification: %v", err)
-				}
-			}()
+			out = append(out, mygo.NotificationOptions{ID: "gram:" + g.machine + ":" + g.prefix + m.ID, Title: gramstore.SenderName(m), Body: m.Text})
 		}
 		if m.CreatedUnixMs == newest {
 			ids[m.ID] = true
 		}
 	}
 	g.notificationBaseline, g.notificationNewest, g.notificationIDs = true, newest, ids
+	return out
 }

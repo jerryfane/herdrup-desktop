@@ -11,6 +11,7 @@ import {
 } from "../src/browserSpeech";
 import { ReplyListener, type ListenBackend, type ListenSpeechBackend } from "../src/replyListener";
 import { createBrowserDictation, formatBrowserDictationError } from "../src/web/dictation";
+import { dictationButtonTitle, WEB_DICTATION_DISCLOSURE } from "../src/dictation";
 import {
   filterGuestFolderRows,
   guestShareMuteKey,
@@ -208,6 +209,10 @@ describe("B. Browser Dictation gate and SpeechRecognition implementation", () =>
     // unsupported browser rejects
     const unsupported = createBrowserDictation(() => {}, {});
     await expect(unsupported.start("tok-3", "en", { activeAgent: "", topic: "", terms: [] })).rejects.toThrow(/isn't supported/);
+
+    // web build disclosure tooltip on mic button; empty on desktop
+    expect(dictationButtonTitle(true)).toBe(WEB_DICTATION_DISCLOSURE);
+    expect(dictationButtonTitle(false)).toBe("");
   });
 });
 
@@ -346,6 +351,24 @@ describe("C. Guest home search and per-share mute", () => {
       await new Promise(r => setTimeout(r, 10));
       expect(storedMuted).toBe(false);
       expect(muteCalls.some(c => c.method === "Desk.SetPaneMuted" && c.args[0] === guestShareMuteKey(shareID) && c.args[1] === false)).toBe(true);
+
+      // Web build hides the per-share Mute notifications toggle (nothing reads it in the browser)
+      const webDetail = doc.createElement("main");
+      doc.body.append(webDetail);
+      const webHome = initGuestHome(
+        sidebar as unknown as HTMLElement,
+        webDetail as unknown as HTMLElement,
+        {
+          symbol: async () => doc.createElement("span") as unknown as HTMLElement,
+          rowAvatar: () => doc.createElement("div") as unknown as HTMLElement,
+          placeInitials: async () => {},
+        },
+        { hosts: () => {}, open: () => {} },
+        { settings: true, invalidateChat: false, muteToggle: false },
+      );
+      webHome.update(state, board, "settings", true, null);
+      await new Promise(r => setTimeout(r, 10));
+      expect(webDetail.all().find(n => n.dataset.testid === "guest-mute-toggle")).toBeUndefined();
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete G[k];
@@ -354,7 +377,7 @@ describe("C. Guest home search and per-share mute", () => {
     }
   });
 
-  test("web Desk persists per-share guest mute preference and webPaneMenu shows Mute/Unmute without owner-only actions", async () => {
+  test("web Desk hides guest mute in paneMenu and does not persist guest mute keys", async () => {
     const store = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -369,25 +392,17 @@ describe("C. Guest home search and per-share mute", () => {
     });
 
     const shareA = guestShareMuteKey("h1\0g1");
-    const shareB = guestShareMuteKey("h1\0g2");
-
     expect(await desk.paneMuted(shareA)).toBe(false);
     await desk.setPaneMuted(shareA, true);
-    expect(await desk.paneMuted(shareA)).toBe(true);
-    expect(await desk.paneMuted(shareB)).toBe(false);
-
-    await desk.setPaneMuted(shareA, false);
     expect(await desk.paneMuted(shareA)).toBe(false);
 
-    // Guest pane menu: Mute/Unmute shown, Share/Avatar/Close hidden
-    const guestMenuUnmuted = webPaneMenu({ paneID: "p1", plain: false, hasSelection: false, canShare: false }, false, { avatar: false, close: false });
-    const labelsUnmuted = guestMenuUnmuted.map(e => e.label);
-    expect(labelsUnmuted).toContain("Mute notifications");
-    expect(labelsUnmuted).not.toContain("Share with someone");
-    expect(labelsUnmuted).not.toContain("Avatar…");
-    expect(labelsUnmuted).not.toContain("Close agent");
-
-    const guestMenuMuted = webPaneMenu({ paneID: "p1", plain: false, hasSelection: false, canShare: false }, true, { avatar: false, close: false });
-    expect(guestMenuMuted.map(e => e.label)).toContain("Unmute notifications");
+    // Web guest pane menu (muted === null): hides Mute/Unmute and owner-only actions
+    const guestMenu = webPaneMenu({ paneID: "p1", plain: false, hasSelection: false, canShare: false }, null, { avatar: false, close: false });
+    const labels = guestMenu.map(e => e.label);
+    expect(labels).not.toContain("Mute notifications");
+    expect(labels).not.toContain("Unmute notifications");
+    expect(labels).not.toContain("Share with someone");
+    expect(labels).not.toContain("Avatar…");
+    expect(labels).not.toContain("Close agent");
   });
 });

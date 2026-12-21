@@ -119,7 +119,7 @@ export interface GuestHomeDeps {
  * list under the bar, and Settings (App/GuestSettingsView.swift) in the detail column. */
 export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: GuestHomeDeps, callbacks: {
  hosts(): void; open(target: AgentTarget): void; switchShare?: (open: ShareOpen, paneID?: string) => Promise<void>;
-}, options: { settings: boolean; account?: () => HTMLElement | null; shared?: () => HTMLElement | null; invalidateChat?: boolean } = { settings: true }) {
+}, options: { settings: boolean; account?: () => HTMLElement | null; shared?: () => HTMLElement | null; invalidateChat?: boolean; muteToggle?: boolean } = { settings: true }) {
  const navigation = node("section", "guest-navigation"); navigation.hidden = true;
  const settings = node("section", "guest-settings settings-detail"); settings.hidden = true;
  // Where the owner's roster sits: between the top bar and the sidebar's foot (the tab bar).
@@ -537,32 +537,39 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const shared = node("dl", "guest-card guest-settings-card");
   const targetTitle = shareDisplayTitle(access);
   shared.append(keyValue("Machine", access.machineLabel), keyValue("Shared by", access.ownerName), keyValue(access.folderID ? "Folder" : "Agent", targetTitle, !access.folderID), keyValue("You appear as", access.guestName, true));
-  const muteKey = guestShareMuteKey(id);
-  const notifications = node("div", "settings-group");
-  const muteRow = node("label", "settings-row settings-notification-toggle");
-  const muteInput = node("input", "settings-switch");
-  muteInput.type = "checkbox";
-  muteInput.setAttribute("role", "switch");
-  muteInput.setAttribute("aria-label", "Mute notifications");
-  muteInput.dataset.testid = "guest-mute-toggle";
-  muteInput.disabled = true;
-  muteRow.append(node("span", "settings-row-label", "Mute notifications"), muteInput);
-  notifications.append(muteRow);
-  void Desk.paneMuted(muteKey).then(muted => {
-   muteInput.checked = muted;
-   muteInput.disabled = false;
-  }, () => {
-   muteInput.disabled = false;
-  });
-  muteInput.onchange = () => {
-   const next = muteInput.checked;
+  const notificationPart: HTMLElement[] = [];
+  if (options.muteToggle ?? !webGuest) {
+   const muteKey = guestShareMuteKey(id);
+   const notifications = node("div", "settings-group");
+   const muteRow = node("label", "settings-row settings-notification-toggle");
+   const muteInput = node("input", "settings-switch");
+   muteInput.type = "checkbox";
+   muteInput.setAttribute("role", "switch");
+   muteInput.setAttribute("aria-label", "Mute notifications");
+   muteInput.dataset.testid = "guest-mute-toggle";
    muteInput.disabled = true;
-   void Desk.setPaneMuted(muteKey, next).catch(() => {
-    muteInput.checked = !next;
-   }).finally(() => {
+   muteRow.append(node("span", "settings-row-label", "Mute notifications"), muteInput);
+   notifications.append(muteRow);
+   void Desk.paneMuted(muteKey).then(muted => {
+    muteInput.checked = muted;
+    muteInput.disabled = false;
+   }, () => {
     muteInput.disabled = false;
    });
-  };
+   muteInput.onchange = () => {
+    const next = muteInput.checked;
+    muteInput.disabled = true;
+    void Desk.setPaneMuted(muteKey, next).catch(() => {
+     muteInput.checked = !next;
+    }).finally(() => {
+     muteInput.disabled = false;
+    });
+   };
+   notificationPart.push(
+    node("h3", "guest-settings-section", "Notifications"), notifications,
+    node("p", "guest-settings-note", "Silence notifications from this share on this device."),
+   );
+  }
   const device = node("div", "guest-card guest-settings-card guest-device-key");
   const fingerprint = node("span", "", guest.fingerprint || "Unavailable"); fingerprint.dataset.testid = "guest-settings-fingerprint";
   device.append(node("span", "", "Device key"), fingerprint);
@@ -570,8 +577,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const words = leaveWords(access);
   leave.onclick = () => confirmLeave(words.title, words.message, "Leave share", id);
   return [node("h3", "guest-settings-section", "Shared with you"), shared,
-   node("h3", "guest-settings-section", "Notifications"), notifications,
-   node("p", "guest-settings-note", "Silence notifications from this share on this device."),
+   ...notificationPart,
    node("h3", "guest-settings-section", "This device"), device,
    node("p", "guest-settings-note", `${access.ownerName} sees the same key next to your name, so you can compare them.`), leave,
    node("p", "guest-settings-note guest-leave-note", words.note)];
