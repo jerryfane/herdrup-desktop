@@ -1,5 +1,5 @@
 import { errorText, herdrErrorCode } from "./errors";
-import type { Entry } from "./interactionModel";
+import { chatDayLabel, type Entry } from "./interactionModel";
 import type { GitmootMessage } from "./mygo";
 
 export interface ParsedGitmootMessage {
@@ -205,6 +205,53 @@ export function forgetGitmootMessages() {
  sessionCache.clear();
 }
 
+const SQLITE_UTC_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+export interface FormattedGitmootTime {
+ label: string;
+ title: string;
+}
+
+/** Parses a Gitmoot `created_at` timestamp (RFC3339 or SQLite UTC `YYYY-MM-DD HH:MM:SS`) to epoch ms. */
+export function parseGitmootTimestamp(raw?: string): number | null {
+ const trimmed = raw?.trim();
+ if (!trimmed) return null;
+ const normalized = SQLITE_UTC_RE.test(trimmed) ? `${trimmed.replace(" ", "T")}Z` : trimmed;
+ const ms = Date.parse(normalized);
+ return Number.isFinite(ms) ? ms : null;
+}
+
+/** Formats a Gitmoot message timestamp like Chat's `chatDayLabel` (today: time only;
+ *  other days: `<day>, <time>`) with the full timestamp as a tooltip. Falls back to
+ *  `fallbackTsMs` (the note entry's `ts_ms`) when `createdAt` is absent or unparseable. */
+export function formatGitmootMessageTime(
+ createdAt: string | undefined,
+ fallbackTsMs: number | undefined,
+ now: Date = new Date(),
+ locale?: string,
+): FormattedGitmootTime | null {
+ const trimmed = createdAt?.trim() ?? "";
+ const parsedMs = parseGitmootTimestamp(trimmed);
+ if (parsedMs !== null) {
+  const { day, time } = chatDayLabel(parsedMs, now, locale);
+  return {
+   label: day === "Today" ? time : `${day}, ${time}`,
+   title: trimmed,
+  };
+ }
+ if (typeof fallbackTsMs === "number" && Number.isFinite(fallbackTsMs) && fallbackTsMs > 0) {
+  const { day, time } = chatDayLabel(fallbackTsMs, now, locale);
+  return {
+   label: day === "Today" ? time : `${day}, ${time}`,
+   title: new Date(fallbackTsMs).toISOString().replace(".000Z", "Z"),
+  };
+ }
+ if (trimmed) {
+  return { label: trimmed, title: trimmed };
+ }
+ return null;
+}
+
 function formatCardTime(tsMs: number): string {
  if (!tsMs || tsMs <= 0) return "";
  return new Date(tsMs).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -292,6 +339,8 @@ export interface GitmootSheetOptions {
  renderMarkdown: (text: string) => HTMLElement;
  returnFocus?: HTMLElement | null;
  onClose?: () => void;
+ now?: Date;
+ locale?: string;
 }
 
 /** 8B stacked thread sheet: stacks all referenced Gitmoot messages chronologically with
@@ -357,11 +406,31 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
   opts.onClose?.();
  }, { once: true });
 
- const fallbackTime = formatCardTime(opts.entry.ts_ms);
+ const now = opts.now ?? new Date();
+ const fallbackTime = formatGitmootMessageTime(undefined, opts.entry.ts_ms, now, opts.locale);
+ const setTime = (el: HTMLElement, formatted: FormattedGitmootTime | null) => {
+  el.textContent = formatted?.label ?? "";
+  el.title = formatted?.title ?? "";
+ };
 
  if (count === 0) {
   const fallback = document.createElement("article");
   fallback.className = "chat-gm-item";
+  if (fallbackTime) {
+   const itemHead = document.createElement("div");
+   itemHead.className = "chat-gm-item-head";
+   const metaGroup = document.createElement("div");
+   metaGroup.className = "chat-gm-item-meta";
+   const fromEl = document.createElement("strong");
+   fromEl.className = "chat-gm-item-from";
+   fromEl.textContent = parsed.senders || "Gitmoot";
+   metaGroup.append(fromEl);
+   const timeEl = document.createElement("time");
+   timeEl.className = "chat-gm-item-time";
+   setTime(timeEl, fallbackTime);
+   itemHead.append(metaGroup, timeEl);
+   fallback.append(itemHead);
+  }
   const body = document.createElement("div");
   body.className = "chat-gm-item-body";
   body.append(opts.renderMarkdown(opts.entry.body || opts.entry.title || ""));
@@ -393,9 +462,9 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
 
    metaGroup.append(fromEl, kindPill, idPill);
 
-   const timeEl = document.createElement("span");
+   const timeEl = document.createElement("time");
    timeEl.className = "chat-gm-item-time";
-   timeEl.textContent = fallbackTime;
+   setTime(timeEl, fallbackTime);
 
    itemHead.append(metaGroup, timeEl);
 
@@ -410,7 +479,7 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
     if (full.from) fromEl.textContent = full.from;
     if (full.kind) kindPill.textContent = full.kind;
     idPill.textContent = metaPillText(full.id || msg.id, full.thread_id || msg.thread, full.reply_to);
-    if (full.created_at) timeEl.textContent = full.created_at;
+    setTime(timeEl, formatGitmootMessageTime(full.created_at, opts.entry.ts_ms, now, opts.locale));
     if (full.to && subtitle.hidden) {
      subtitle.textContent = `to ${full.to}`;
      subtitle.hidden = false;
@@ -421,6 +490,7 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
    };
 
    const applyFallback = (reason: string) => {
+    setTime(timeEl, fallbackTime);
     if (msg.excerpt) {
      bodyEl.replaceChildren(opts.renderMarkdown(msg.excerpt));
     } else {
