@@ -3196,7 +3196,9 @@ export const Desk = {
   },
   /**
    * MCPConnectionRevoke revokes each machine's herdr MCP grant first, then
-   * deletes the connection on the MCP gateway.
+   * deletes the connection on the MCP gateway. If any machine's grant cannot be
+   * revoked or confirmed absent, it returns an error naming the machine(s) and
+   * skips the gateway DELETE so the user can retry.
    */
   mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void> {
     return call("Desk.MCPConnectionRevoke", cid, machines);
