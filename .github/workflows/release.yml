@@ -104,6 +104,13 @@ jobs:
         env:
           HERDRUP_MCP_RESOURCES: ${{ runner.temp }}/mcp-resources
         run: bun scripts/buildMcp.ts "${{ matrix.platform }}"
+      # Build the patched mygo CLI (linear-time SA-IS + bounded-scan bsdiff) so
+      # delta generation does not stall on the macOS universal binaries.
+      - name: Build patched mygo CLI
+        run: |
+          cli="$RUNNER_TEMP/mygo-cli${{ matrix.name == 'Windows' && '.exe' || '' }}"
+          bun run third_party/mygo/build-cli.ts "$cli"
+          echo "MYGO_CLI_BINARY=$cli" >> "$GITHUB_ENV"
       # The secret signs app updates; it is empty, and mygo build makes no
       # update files but the Linux archive, until the owner sets it.
       - name: Build

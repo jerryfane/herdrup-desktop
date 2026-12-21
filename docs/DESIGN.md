@@ -1085,7 +1085,7 @@ guest invite page's Get HerdrUp for desktop, which opens `releases/latest`, alwa
 stable release, and installed apps take previews only with Get previews on. Run on demand
 (`gh workflow run release.yml --ref <branch>`), the workflow builds and checks the same files and
 keeps them as artifacts of the run, with no release. With [signed app updates](#signing-app-updates),
-each platform's update archive and `update-<platform>.json` go on the release too.
+each platform's update archive, deltas and `update-<platform>.json` go on the release too.
 
 ### Signing app updates
 
@@ -1108,7 +1108,8 @@ const updatePublicKey = process.env.HERDRUP_UPDATE_PUBLIC_KEY ?? "";
 ```
 
 The release workflow passes the secret to `mygo build`, which signs each platform's archive
-(`herdrup-<version>-<platform>.tar.gz`, now also for macOS and Windows), and the manifest
+(`herdrup-<version>-<platform>.tar.gz`, now also for macOS and Windows), writes delta updates from
+the last two published releases (`deltas: 2` in `mygo.config.ts`), and writes the manifest
 `update-<platform>.json`, which the
 workflow attaches to the release with the installers. Apps read the manifests of the latest release,
 or with Get previews on of the release of the highest version, previews included, through the
@@ -1117,9 +1118,11 @@ still succeeds (mygo warns that it signs nothing), but its release has no manife
 update to. Release notes in the app come from a `## <version>` section of `CHANGELOG.md` when that
 file exists (it must then have one for every released version); without it the app links to the
 GitHub release. `HERDRUP_UPDATE_PUBLIC_KEY` overrides the key for local test builds.
-Delta updates are off (`deltas: 0` in `mygo.config.ts`): mygo's bsdiff did not finish the macOS
-universal binary from preview.10 to preview.11 within the 30-minute build limit, so that release
-never published. Updates download the whole archive.
+Delta updates were previously disabled because mygo's upstream `qsufsort` and bsdiff scan loop
+had quadratic blowups on macOS universal binaries; `third_party/mygo/bsdiff-linear.patch` replaces
+them with linear-time SA-IS and an LCP-accelerated bounded scan while keeping the delta wire format
+unchanged so already-installed apps apply the deltas directly, and `release.yml` builds the patched
+`mygo` CLI via `third_party/mygo/build-cli.ts`.
 
 ### Signing macOS builds
 
