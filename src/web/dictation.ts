@@ -1,6 +1,7 @@
 // Browser dictation via the Web Speech API (SpeechRecognition / webkitSpeechRecognition).
 // Matches Go's Dictation RPC shape and emits dictationChanged events so ComposerDictation
-// keeps the exact same controls and states as desktop without sending audio to any new service.
+// keeps the exact same controls and states as desktop. Browser implementations may send
+// captured audio to the browser maker's speech service (e.g. Google in Chrome, Apple in Safari).
 
 import type { Dictation as GoDictation, DictationEvent, DictationResult, DictationVocabulary } from "../mygo";
 import {

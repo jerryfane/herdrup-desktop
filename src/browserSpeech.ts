@@ -65,10 +65,7 @@ export function browserListenSupported(win?: unknown): boolean {
   if (!target || !target.speechSynthesis || typeof target.speechSynthesis.speak !== "function") {
     return false;
   }
-  const utteranceCtor =
-    target.SpeechSynthesisUtterance ??
-    (win === undefined && typeof SpeechSynthesisUtterance !== "undefined" ? SpeechSynthesisUtterance : undefined);
-  return typeof utteranceCtor === "function";
+  return typeof target.SpeechSynthesisUtterance === "function";
 }
 
 /** Returns the browser's SpeechRecognition constructor (standard or webkit-prefixed), or null. */

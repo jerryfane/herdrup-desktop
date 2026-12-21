@@ -389,10 +389,7 @@ func (d *Desk) PaneMenu(ctx context.Context, o PaneMenuOptions) bool {
 	}
 	owner := l.guest == nil
 	canEditAvatar := owner && !o.Plain && herdrapi.CapabilityAgentAvatar.Supported(l.caps)
-	muteKey := o.PaneID
-	if !owner && l.grantID != "" {
-		muteKey = "guest:" + l.grantID
-	}
+	muteKey := l.muteKey(o.PaneID)
 	d.mu.Unlock()
 	return d.popup(ctx, l, nil, paneMenu(o, owner, canEditAvatar, d.keyMuted(muteKey)))
 }
@@ -411,10 +408,7 @@ func (d *Desk) chooseAgentAction(_ *link, a AgentAction) {
 func (d *Desk) choosePaneAction(l *link, p PaneAction) {
 	switch p.Action {
 	case "mute", "unmute":
-		muteKey := p.PaneID
-		if l != nil && l.guest != nil && l.grantID != "" {
-			muteKey = "guest:" + l.grantID
-		}
+		muteKey := l.muteKey(p.PaneID)
 		if err := d.SetPaneMuted(muteKey, p.Action == "mute"); err != nil {
 			d.AlertAgentFailure("Couldn't change notifications", err.Error())
 			return

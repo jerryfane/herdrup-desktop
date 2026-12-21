@@ -10,6 +10,7 @@
 
 import type { Desk as GoDesk, Dictation as GoDictation, Voice as GoVoice, VoiceKey as GoVoiceKey, VoiceSettings } from "../mygo";
 import { browserListenSupported } from "../browserSpeech";
+import { DEFAULT_LISTEN_VOICE } from "../replyListener";
 import { createBrowserDictation } from "./dictation";
 import { emit } from "./events";
 import { browserEnv, createGuestDesk } from "./desk";
@@ -100,7 +101,7 @@ function webVoiceSettings(speed = readWebListenSpeed()): VoiceSettings {
   keyLabel: "",
   keyStore: "",
   listenEnabled: browserListenSupported(),
-  listenVoice: "af_heart",
+  listenVoice: DEFAULT_LISTEN_VOICE,
   listenSpeed: speed,
   error: "",
  };
@@ -111,7 +112,6 @@ export const Voice: typeof GoVoice = {
  setEngine: noVoice, setModel: noVoice, setDictionary: noVoice,
  setListenEnabled: noVoice, setListenVoice: noVoice,
  setListenSpeed: async (speed: number) => webVoiceSettings(writeWebListenSpeed(speed)),
- prepareListen: async () => ({ audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true }),
- cancelListen: async () => {},
+ prepareListen: noVoice, cancelListen: noVoice,
  saveKey: noVoice, clearKey: noVoice,
 };

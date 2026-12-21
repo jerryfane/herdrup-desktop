@@ -4,7 +4,14 @@ import "./dictation.css";
 import { errorText } from "./errors";
 import { motionMode } from "./motion";
 import { canDictateInEnvironment } from "./browserSpeech";
+import { webGuest } from "./platform";
 import { replyListener } from "./replyListener";
+
+export const WEB_DICTATION_DISCLOSURE = "Your browser's speech service turns your voice into text; audio may be sent to the browser maker.";
+
+export function dictationButtonTitle(isWebGuest = webGuest): string {
+  return isWebGuest ? WEB_DICTATION_DISCLOSURE : "";
+}
 
 /** Smooths incoming 10fps dictation bar levels at 60fps via exponential decay; snaps directly
  *  under reduced motion or `.holds-still`. */
@@ -118,6 +125,8 @@ export class ComposerDictation {
     // Desktop uses the bundled recognizer; the browser uses Web Speech API when available
     // (hidden in browsers without SpeechRecognition, such as Firefox).
     this.button.hidden = !canDictateInEnvironment();
+    const title = dictationButtonTitle();
+    if (title) this.button.title = title;
     this.strip.className = "composer-recording";
     this.strip.setAttribute("aria-label", "Recording");
     this.strip.setAttribute("role", "status");

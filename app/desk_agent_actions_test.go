@@ -12,6 +12,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -270,6 +271,72 @@ func TestGuestShareMuteSilencesShareNotifications(t *testing.T) {
 	}
 	if options, ok := again.agentNotification(a); !ok || options.Title == "" {
 		t.Errorf("unmuted guest share should notify: %+v, %v", options, ok)
+	}
+}
+
+func TestGuestShareMuteSilencesGramNotifications(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	grantID := "host1:grant1"
+	shareKey := "guest:" + grantID
+	// Guest-gram hub links carry id "guest-gram:<grantID>" and g.machine is
+	// the share's machine label, while Settings/pane menu mute by "guest:<grantID>".
+	guestLink := &link{
+		id:         "guest-gram:" + grantID,
+		grantID:    grantID,
+		shareLabel: "Work Mac",
+		guest:      &guest.Transport{},
+	}
+	g := &gramDesk{
+		link:                 guestLink,
+		machine:              guestLink.shareLabel,
+		prefix:               grantID + guestGramSep,
+		notificationBaseline: true,
+		notificationNewest:   100,
+	}
+	msg := func(id string, ts uint64) herdrapi.GramMessageInfo {
+		return herdrapi.GramMessageInfo{
+			ID:            id,
+			Text:          "hello from guest",
+			Direction:     herdrapi.GramDirectionAgentToOwner,
+			CreatedUnixMs: ts,
+		}
+	}
+
+	// Muted guest share delivers no Gram notification.
+	if err := d.SetPaneMuted(shareKey, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.pendingGramNotificationsLocked(g, []herdrapi.GramMessageInfo{msg("m1", 200)}); len(got) != 0 {
+		t.Fatalf("muted guest share delivered %d Gram notifications, want 0: %+v", len(got), got)
+	}
+
+	// Unmuted guest share delivers Gram notifications.
+	if err := d.SetPaneMuted(shareKey, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.pendingGramNotificationsLocked(g, []herdrapi.GramMessageInfo{msg("m2", 300)}); len(got) != 1 {
+		t.Fatalf("unmuted guest share delivered %d Gram notifications, want 1: %+v", len(got), got)
+	}
+
+	// Owner machine mute still works.
+	ownerG := &gramDesk{
+		link:                 &link{id: "m1"},
+		machine:              "work.local",
+		notificationBaseline: true,
+		notificationNewest:   100,
+	}
+	if err := d.SetPaneMuted("work.local", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.pendingGramNotificationsLocked(ownerG, []herdrapi.GramMessageInfo{msg("m3", 200)}); len(got) != 0 {
+		t.Fatalf("muted owner machine delivered %d Gram notifications, want 0: %+v", len(got), got)
+	}
+	if err := d.SetPaneMuted("work.local", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.pendingGramNotificationsLocked(ownerG, []herdrapi.GramMessageInfo{msg("m4", 300)}); len(got) != 1 {
+		t.Fatalf("unmuted owner machine delivered %d Gram notifications, want 1: %+v", len(got), got)
 	}
 }
 

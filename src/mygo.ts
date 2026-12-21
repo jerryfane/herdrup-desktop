@@ -3398,8 +3398,8 @@ export const Desk = {
     return call("Desk.PaneMenu", o);
   },
   /**
-   * PaneMuted reports whether a pane's (or active guest share's) notifications are
-   * off (herdrup MuteStore.isMuted, App/PushCenter.swift:116). An unreadable
+   * PaneMuted reports whether a pane's or guest share's notifications are off
+   * (herdrup MuteStore.isMuted, App/PushCenter.swift:116). An unreadable
    * notifications.json mutes nothing.
    */
   paneMuted(paneID: string): Promise<boolean> {
