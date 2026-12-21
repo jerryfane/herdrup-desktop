@@ -820,7 +820,6 @@ type GuestChat struct {
 	GitmootMessageShow    bool `json:"gitmootMessageShow,omitempty"`
 	PaneShowTool          bool `json:"paneShowTool,omitempty"`
 	GuestTools            bool `json:"guestTools,omitempty"`
-	FsReadFile            bool `json:"fsReadFile,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
@@ -843,7 +842,6 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 		TranscriptImages:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptImages(),
 		PaneShowTool:               err == nil && v.client.CachedPaneShowTool(),
 		GuestTools:                 err == nil && v.client.CachedGuestTools(),
-		FsReadFile:                 err == nil && v.client.CachedFsReadFile(),
 	}, err
 }
 

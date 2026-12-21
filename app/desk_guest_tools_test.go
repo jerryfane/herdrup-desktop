@@ -83,8 +83,8 @@ func TestGuestChatFileRequiresGuestToolsAndReadsViaFsReadFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GuestChatAvailable(off): %v", err)
 	}
-	if chatOff.GuestTools || chatOff.FsReadFile {
-		t.Fatalf("older server advertised guestTools=%v fsReadFile=%v, want false/false", chatOff.GuestTools, chatOff.FsReadFile)
+	if chatOff.GuestTools {
+		t.Fatalf("older server advertised guestTools=%v, want false", chatOff.GuestTools)
 	}
 	if _, err := dOff.ChatFile(ctx, viewOff.Token, "README.md"); err == nil {
 		t.Fatal("expected ChatFile to fail when guest_tools is not advertised")
@@ -107,8 +107,8 @@ func TestGuestChatFileRequiresGuestToolsAndReadsViaFsReadFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GuestChatAvailable(on): %v", err)
 	}
-	if !chatOn.GuestTools || !chatOn.FsReadFile {
-		t.Fatalf("expected guestTools=true fsReadFile=true, got %+v", chatOn)
+	if !chatOn.GuestTools {
+		t.Fatalf("expected guestTools=true, got %+v", chatOn)
 	}
 	cf, err := dOn.ChatFile(ctx, viewOn.Token, "README.md")
 	if err != nil {
@@ -202,5 +202,40 @@ func TestGuestPaneAttachmentsAllowedWithoutShareGramWhenGuestToolsAdvertised(t *
 	}
 	if err := dOn.PaneAttachFiles(viewOn.Token, []string{tmpFile}); err != nil {
 		t.Fatalf("PaneAttachFiles(on, no share_gram): %v", err)
+	}
+}
+
+func TestGuestGramAgentFileSaveEmptyFallsBackToTempFile(t *testing.T) {
+	ctx := context.Background()
+	g := fakeherdr.NewGram("store-gt-empty")
+	g.Add(herdrapi.GramMessageInfo{
+		ID:            "gram-empty",
+		Direction:     herdrapi.GramDirectionAgentToOwner,
+		From:          "docs",
+		Text:          "empty",
+		CreatedUnixMs: uint64(time.Now().UnixMilli()),
+		File:          &herdrapi.GramFileInfo{Name: "empty.txt", Mime: "text/plain", Size: 0},
+	}, []byte{})
+
+	d, view := connectGuestToolsDesk(t, true, true, nil, g)
+	page, err := d.GramAgentFiles(ctx, view.Token, "", 24)
+	if err != nil {
+		t.Fatalf("GramAgentFiles: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != "gram-empty" {
+		t.Fatalf("unexpected items: %+v", page.Items)
+	}
+
+	dest := filepath.Join(t.TempDir(), "empty.txt")
+	d.saveDialog = func(_ context.Context, _ string) (string, error) { return dest, nil }
+	if err := d.GramAgentFileSave(ctx, view.Token, "gram-empty", "empty.txt"); err != nil {
+		t.Fatalf("GramAgentFileSave(0-byte): %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("ReadFile(saved): %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("saved len = %d, want 0", len(got))
 	}
 }

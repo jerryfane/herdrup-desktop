@@ -5,7 +5,7 @@ import type { GuestShareDetails } from "../mygo";
 
 /** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo): terminal_id is a
  *  folder share member's identity, a pane id only where it shows. */
-export interface ListedAgent { pane_id: string; name?: string | null; terminal_id?: string }
+export interface ListedAgent { pane_id: string; name?: string | null; terminal_id?: string; machine_id?: string | null; machine_label?: string | null }
 
 export interface GuestView {
  token: string;
@@ -22,6 +22,8 @@ export interface GuestView {
  memberTerminal?: string;
  /** Server advertised `capabilities.guest_tools` for this guest view (set by guestChatAvailable). */
  guestTools?: boolean;
+ /** Non-expired Gram attachment message IDs listed for this view (interaction.gramAttachments). */
+ gramAttachments?: Set<string>;
 }
 
 /** desk_interaction.go errNoMemberTerminal. */

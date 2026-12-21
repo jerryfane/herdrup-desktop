@@ -115,6 +115,9 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 	if err != nil {
 		return ChatFile{}, err
 	}
+	if spec.isRelative && spec.cwd == "" {
+		return ChatFile{}, errors.New("Agent working directory is unavailable for relative paths.")
+	}
 
 	reqCtx, cancelView := viewRequest(ctx, viewCtx)
 	defer cancelView()
@@ -330,7 +333,7 @@ func (d *Desk) guestChatFile(ctx context.Context, v *interaction, l *link, token
 	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
 		return ChatFile{}, errors.New("File preview is only available for your own SSH connections.")
 	}
-	spec, err := validateChatFileRequestWithOptions(filePath, cwd, false)
+	spec, err := validateChatFileRequest(filePath, cwd)
 	if err != nil {
 		return ChatFile{}, err
 	}
@@ -526,10 +529,6 @@ type chatFileSpec struct {
 }
 
 func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
-	return validateChatFileRequestWithOptions(rawPath, rawCwd, true)
-}
-
-func validateChatFileRequestWithOptions(rawPath, rawCwd string, requireLocalCwd bool) (chatFileSpec, error) {
 	if rawPath == "" || strings.TrimSpace(rawPath) == "" || len(rawPath) > maxChatFilePathBytes {
 		return chatFileSpec{}, errors.New("Invalid file path.")
 	}
@@ -567,9 +566,6 @@ func validateChatFileRequestWithOptions(rawPath, rawCwd string, requireLocalCwd 
 			return chatFileSpec{}, errors.New("Agent working directory is invalid.")
 		}
 		cleanCwd = path.Clean(rawCwd)
-	}
-	if isRelative && requireLocalCwd && cleanCwd == "" {
-		return chatFileSpec{}, errors.New("Agent working directory is unavailable for relative paths.")
 	}
 
 	mime, maxBytes, kind, ok := classifyChatFileType(cleanReq)

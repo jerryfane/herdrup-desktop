@@ -90,3 +90,33 @@ test("web guest paneAttachFiles works without share_gram only when guestTools is
  setView({ token: "tok-a-on", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
  await expect(gramDesk.paneAttachFiles!("tok-a-on", paths)).resolves.toBeUndefined();
 });
+
+test("web gramAgentFiles filters by full sender identity and lists nothing when agent has no listed name", async () => {
+ const file = { name: "note.txt", mime: "text/plain", size: 5, sha256: "" };
+ const messages = [
+  { id: "gram-local", direction: "agent_to_owner", from: "docs", created_unix_ms: 1_700_000_000_006, file },
+  { id: "gram-fed-slash", direction: "agent_to_owner", from: "peer/docs", created_unix_ms: 1_700_000_000_005, file },
+  { id: "gram-fed-label", direction: "agent_to_owner", from: "docs", machine_label: "peer", created_unix_ms: 1_700_000_000_004, file },
+  { id: "gram-other", direction: "agent_to_owner", from: "other", created_unix_ms: 1_700_000_000_003, file },
+  { id: "gram-to-empty-grabbed", direction: "owner_to_agent", from: "owner", to: "", grabbed_by: "docs", created_unix_ms: 1_700_000_000_002, file },
+  { id: "gram-to-fed", direction: "owner_to_agent", from: "owner", to: "peer/docs", created_unix_ms: 1_700_000_000_001, file },
+ ];
+ const handle = (method: string) => {
+  if (method === "gram.list") return { messages, has_more: false };
+  throw new Error("unexpected " + method);
+ };
+ const ac = new AbortController();
+ setLink(fakeLink(true, handle));
+
+ // 1. Unnamed agent: lists nothing rather than everything.
+ setSharedAgents([{ pane_id: "p1", name: "", terminal_id: "t1" }]);
+ setView({ token: "tok-unnamed", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
+ const unnamed = await gramDesk.gramAgentFiles!("tok-unnamed", "", 24);
+ expect(unnamed.items).toEqual([]);
+
+ // 2. Named local agent: only exact local conversation matches (rejects federated peer/docs, machine_label, other; falls through empty to -> grabbed_by).
+ setSharedAgents([{ pane_id: "p1", name: "docs", terminal_id: "t1" }]);
+ setView({ token: "tok-named", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
+ const named = await gramDesk.gramAgentFiles!("tok-named", "", 24);
+ expect(named.items.map(i => i.id)).toEqual(["gram-local", "gram-to-empty-grabbed"]);
+});
