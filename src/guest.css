@@ -42,6 +42,10 @@
   font-family: var(--font-app);
 }
 .guest-navigation::-webkit-scrollbar { display: none; }
+.sidebar.search-open .guest-navigation {
+  padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
+  scroll-padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
+}
 /* sharedBy (GuestHomeView.swift 180-194): the machine in app 20 bold, tracking -0.2, over
    "Shared by <owner> · 1 agent" in app 14 textDim, 2 apart; 20 sides, 4 above, 10 below. */
 .guest-home-header { display: flex; flex-direction: column; gap: 2px; padding: 4px 20px 10px; }

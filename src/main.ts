@@ -237,7 +237,9 @@ let topBarGeneration = 0;
 let agentSearchOpen = false;
 let agentSearchButton: HTMLButtonElement | null = null;
 function agentSearchAvailable(): boolean {
-  return !!board && !guestBar && tab === "agents" && !choosingHost && !$("roster").hidden;
+  if (choosingHost) return false;
+  if (guestBar) return guestBar.tab === "agents";
+  return !!board && tab === "agents" && !$("roster").hidden;
 }
 function syncAgentSearchVisibility() {
   const available = agentSearchAvailable();
@@ -253,8 +255,8 @@ function syncAgentSearchVisibility() {
   }
 }
 function syncNeedsYou(): Promise<void> {
-  const needsYou = agentSearchAvailable() && !agentSearchOpen && searchInput.value === ""
-    ? (board!.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? [])
+  const needsYou = !guestBar && !!board && agentSearchAvailable() && !agentSearchOpen && searchInput.value === ""
+    ? (board.board.sections.find((s: Section) => s.key === "needsYou")?.rows ?? [])
     : [];
   const waitingRows = [...rowsEl.querySelectorAll<HTMLElement>('[data-section="needsYou"]')];
   const last = waitingRows[waitingRows.length - 1];
@@ -269,8 +271,12 @@ function toggleAgentSearch(open?: boolean) {
   agentSearchOpen = next;
   if (!next && hadQuery) searchInput.value = "";
   syncAgentSearchVisibility();
-  if (!next && hadQuery) void renderRows();
-  else void syncNeedsYou();
+  if (guestBar) {
+    guestHome?.setQuery(searchInput.value);
+  } else {
+    if (!next && hadQuery) void renderRows();
+    else void syncNeedsYou();
+  }
   if (next) searchInput.focus();
   else if (hadFocus && agentSearchButton && !agentSearchButton.hidden) agentSearchButton.focus();
 }
@@ -303,7 +309,7 @@ async function buildTopBar() {
     hide.classList.add("sidebar-hide-slot");
     hide.setAttribute("aria-expanded", String(!document.body.classList.contains("sidebar-minimized")));
     actionNodes = [hide];
-    if (!guestView && selectedTab === "agents") {
+    if (selectedTab === "agents") {
       searchToggle = await barSlot("magnifyingglass", "Search agents", () => toggleAgentSearch());
       searchToggle.setAttribute("aria-pressed", String(agentSearchOpen || searchInput.value !== ""));
       actionNodes.push(searchToggle);
@@ -955,8 +961,13 @@ function render() {
 // ---- Wiring ----
 
 
-searchInput.addEventListener("input", () => { syncAgentSearchVisibility(); void renderRows(); });
-wireSearch(searchField, searchInput, "Search agents", () => { syncAgentSearchVisibility(); void renderRows(); }, () => toggleAgentSearch(false));
+const applyAgentSearchInput = () => {
+  syncAgentSearchVisibility();
+  if (guestBar) guestHome?.setQuery(searchInput.value);
+  else void renderRows();
+};
+searchInput.addEventListener("input", applyAgentSearchInput);
+wireSearch(searchField, searchInput, "Search agents", applyAgentSearchInput, () => toggleAgentSearch(false));
 
 
 // The shared agent page's Gram button: the guest's Gram with that agent selected (#697).

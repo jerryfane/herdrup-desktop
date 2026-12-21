@@ -8,6 +8,7 @@
 // window.speechSynthesis for free on-device.
 
 import { Voice, events, type ListenAudio, type ListenRequest, type VoiceSettings } from "./mygo";
+import { browserListenSupported } from "./browserSpeech";
 import { errorText } from "./errors";
 import { webGuest } from "./platform";
 import { spokenPlainTextFromMarkdown } from "./replyPlainText";
@@ -300,11 +301,24 @@ export class ReplyListener {
   private speechLength = 0;
   private listeners = new Set<(snap: ReplyListenerSnapshot) => void>();
 
+  private speechBackend: ListenSpeechBackend | null | undefined;
+  private readonly deviceVoiceOnly: boolean;
+
   constructor(
     private readonly backend: ListenBackend,
     private readonly audioFactory: ListenAudioFactory = defaultAudioFactory,
-    private readonly speech: ListenSpeechBackend | null = defaultSpeechBackend(),
-  ) {}
+    speech?: ListenSpeechBackend | null,
+    options?: { deviceVoiceOnly?: boolean },
+  ) {
+    this.speechBackend = speech;
+    this.deviceVoiceOnly = options?.deviceVoiceOnly ?? false;
+  }
+
+  private resolveSpeech(): ListenSpeechBackend | null {
+    if (this.speechBackend !== undefined) return this.speechBackend;
+    this.speechBackend = defaultSpeechBackend();
+    return this.speechBackend;
+  }
 
   snapshot(): ReplyListenerSnapshot {
     return {
@@ -367,6 +381,13 @@ export class ReplyListener {
     this.scannedDuration = 0;
     this.usingDeviceVoice = false;
 
+    if (this.deviceVoiceOnly) {
+      // Browser build has no Go/OpenRouter synthesis backend: start speechSynthesis
+      // synchronously inside the user's click gesture so Safari/Chrome allow playback.
+      this.startDeviceVoice(trimmed, attempt);
+      return;
+    }
+
     const voice = this.voice;
     const cacheKey = `${id}\0${trimmed}\0${voice}`;
     const cached = this.cacheGet(cacheKey);
@@ -424,8 +445,8 @@ export class ReplyListener {
     if (this.audio) {
       this.audio.pause();
       this.syncAudioProgress();
-    } else if (this.usingDeviceVoice && this.speech) {
-      this.speech.pause();
+    } else if (this.usingDeviceVoice) {
+      this.resolveSpeech()?.pause();
     }
     this.phase = "paused";
     this.emit();
@@ -447,10 +468,13 @@ export class ReplyListener {
       }
       this.phase = "playing";
       this.emit();
-    } else if (this.usingDeviceVoice && this.speech) {
-      this.speech.resume();
-      this.phase = "playing";
-      this.emit();
+    } else if (this.usingDeviceVoice) {
+      const speech = this.resolveSpeech();
+      if (speech) {
+        speech.resume();
+        this.phase = "playing";
+        this.emit();
+      }
     }
   }
 
@@ -533,8 +557,8 @@ export class ReplyListener {
   }
 
   private playBytes(bytes: Uint8Array, mimeType: string, scannedDuration: number, attempt: number) {
-    if (this.usingDeviceVoice && this.speech) {
-      this.speech.cancel();
+    if (this.usingDeviceVoice) {
+      this.resolveSpeech()?.cancel();
     }
     this.speechLength = 0;
 
@@ -615,7 +639,8 @@ export class ReplyListener {
       this.fail("There is nothing to read in this reply.", attempt);
       return;
     }
-    if (!this.speech) {
+    const speech = this.resolveSpeech();
+    if (!speech) {
       this.fail("Device voice isn't available on this computer.", attempt);
       return;
     }
@@ -628,7 +653,7 @@ export class ReplyListener {
     this.phase = "playing";
     this.emit();
 
-    this.speech.speak(spoken, this.speed, {
+    speech.speak(spoken, this.speed, {
       onProgress: spokenChars => {
         if (this.generation !== attempt || this.phase !== "playing" || !this.usingDeviceVoice) return;
         this.progress = Math.min(1, Math.max(0, spokenChars / this.speechLength));
@@ -664,8 +689,8 @@ export class ReplyListener {
       this.audio.dispose();
       this.audio = null;
     }
-    if (this.usingDeviceVoice && this.speech) {
-      this.speech.cancel();
+    if (this.usingDeviceVoice) {
+      this.resolveSpeech()?.cancel();
     }
     this.speechLength = 0;
   }
@@ -693,14 +718,21 @@ export const replyListener = new ReplyListener({
   prepareListen: req => Voice.prepareListen(req),
   cancelListen: token => Voice.cancelListen(token),
   setListenSpeed: speed => Voice.setListenSpeed(speed),
-});
+}, defaultAudioFactory, undefined, { deviceVoiceOnly: webGuest });
 
 let settingsWired = false;
 
-/** Loads initial Listen settings from Go and subscribes to voiceSettingsChanged. Safe to call repeatedly. */
+/** Loads initial Listen settings from Go (or browser speechSynthesis in web builds) and subscribes to voiceSettingsChanged. Safe to call repeatedly. */
 export function initReplyListenerSettings() {
-  if (settingsWired || webGuest) return;
+  if (settingsWired) return;
   settingsWired = true;
+  if (webGuest) {
+    replyListener.applySettings({
+      listenEnabled: browserListenSupported(),
+      listenVoice: DEFAULT_LISTEN_VOICE,
+      listenSpeed: DEFAULT_LISTEN_SPEED,
+    });
+  }
   events.voiceSettingsChanged.on(next => replyListener.applySettings(next));
   void Voice.settings().then(
     settings => replyListener.applySettings(settings),

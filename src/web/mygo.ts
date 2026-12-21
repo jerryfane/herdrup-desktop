@@ -8,7 +8,10 @@
 // A new group: a module whose object `satisfies Partial<DeskFns>`,
 // calling herdr through ownerLink.ts, spread into `implemented`.
 
-import type { Desk as GoDesk, Dictation as GoDictation, Voice as GoVoice, VoiceKey as GoVoiceKey } from "../mygo";
+import type { Desk as GoDesk, Dictation as GoDictation, Voice as GoVoice, VoiceKey as GoVoiceKey, VoiceSettings } from "../mygo";
+import { browserListenSupported } from "../browserSpeech";
+import { createBrowserDictation } from "./dictation";
+import { emit } from "./events";
 import { browserEnv, createGuestDesk } from "./desk";
 import { gramDesk, guestGramDesk, setGuestGramSource } from "./gram";
 import { browserAccountHere, browserAccountPage, createAccountDesk } from "./accountDesk";
@@ -61,12 +64,8 @@ export const Desk = new Proxy(implemented, {
  get: (target, key) => (typeof key === "string" && key in target ? target[key as keyof DeskFns] : notAvailable),
 }) as DeskFns;
 
-/** No dictation in the browser (dictation.ts hides the microphone in this build). */
-export const Dictation: typeof GoDictation = {
- start: () => Promise.reject(new Error("Dictation isn't available in the browser.")),
- finish: async () => ({ text: "", final: false }),
- stop: async () => {},
-};
+/** Browser dictation via Web Speech API SpeechRecognition (dictation.ts hides the microphone when unsupported). */
+export const Dictation: typeof GoDictation = createBrowserDictation(event => emit("dictationChanged", event));
 
 /** No global voice key in the browser (settings.ts shows no row for it; its press never comes). */
 const noVoiceKey = () => Promise.reject(new Error("The voice key isn't available in the browser."));
@@ -75,10 +74,44 @@ export const VoiceKey: typeof GoVoiceKey = {
  setShortcut: noVoiceKey, shortcutSettings: noVoiceKey, showIsland: noVoiceKey, showMain: noVoiceKey,
 };
 
-/** No voice settings in the browser (settings.ts shows no Voice page in this build). */
+/** Browser Listen-to-replies uses the browser's speechSynthesis with a locally persisted speed.
+ *  Other voice settings (OpenRouter API key, Kokoro voices) remain desktop-only. */
+const WEB_LISTEN_SPEED_KEY = "herdrup.web.listenSpeed";
+function readWebListenSpeed(): number {
+ try {
+  const raw = typeof localStorage !== "undefined" ? localStorage.getItem(WEB_LISTEN_SPEED_KEY) : null;
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1.0;
+ } catch {
+  return 1.0;
+ }
+}
+function writeWebListenSpeed(speed: number): number {
+ const value = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+ try { if (typeof localStorage !== "undefined") localStorage.setItem(WEB_LISTEN_SPEED_KEY, String(value)); } catch {}
+ return value;
+}
+function webVoiceSettings(speed = readWebListenSpeed()): VoiceSettings {
+ return {
+  engine: "on_device",
+  model: "",
+  dictionary: "",
+  keySaved: false,
+  keyLabel: "",
+  keyStore: "",
+  listenEnabled: browserListenSupported(),
+  listenVoice: "af_heart",
+  listenSpeed: speed,
+  error: "",
+ };
+}
 const noVoice = () => Promise.reject(new Error("Voice settings aren't available in the browser."));
 export const Voice: typeof GoVoice = {
- settings: noVoice, setEngine: noVoice, setModel: noVoice, setDictionary: noVoice,
- setListenEnabled: noVoice, setListenVoice: noVoice, setListenSpeed: noVoice,
- prepareListen: noVoice, cancelListen: noVoice, saveKey: noVoice, clearKey: noVoice,
+ settings: async () => webVoiceSettings(),
+ setEngine: noVoice, setModel: noVoice, setDictionary: noVoice,
+ setListenEnabled: noVoice, setListenVoice: noVoice,
+ setListenSpeed: async (speed: number) => webVoiceSettings(writeWebListenSpeed(speed)),
+ prepareListen: async () => ({ audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true }),
+ cancelListen: async () => {},
+ saveKey: noVoice, clearKey: noVoice,
 };
