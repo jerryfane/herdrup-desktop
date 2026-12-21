@@ -329,6 +329,7 @@ export function interactionBoard(board: BoardUpdate | null) {
     }
    }
   }
+  current.refreshToolTerminals();
  }
 }
 /** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
@@ -2545,10 +2546,13 @@ class Detail {
  handleSavedToolTerminalChanged(target: AgentTarget, label: string | null) {
   this.toolTerminals?.onSavedTerminalChanged(target, label);
  }
+ refreshToolTerminals() {
+  this.toolTerminals?.onBoardChanged();
+ }
  private toolTerminalCapabilities() {
   // A federated pane belongs to another daemon, not this connection's shell registry.
   const canList = !this.plainTerminal && !!this.view && !this.view.guest && !this.view.paneID.includes("/")
-   && this.terminalTyping && deskOffers("savedTerminals", "openTerminalView");
+   && this.terminalTyping && deskOffers("terminals", "openTerminalView");
   const canCreate = canList && deskOffers("openCreation", "createTerminal", "closeCreation");
   return { canType: this.terminalTyping, canList, canCreate };
  }

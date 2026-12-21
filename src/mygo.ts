@@ -2018,17 +2018,6 @@ export interface SavedPrompt {
   text: string;
 }
 
-/**
- * SavedTerminal is device-local metadata. Plain shells do not appear in
- * agent.list; their pane identities must survive closing and reopening the app.
- */
-export interface SavedTerminal {
-  id: string;
-  paneID: string;
-  label: string;
-  createdUnixMs: number;
-}
-
 /** Section is one group of rows. */
 export interface Section {
   key: string;
@@ -2147,7 +2136,7 @@ export interface SyncedShare {
 
 export interface TerminalCreationResult {
   phase: string;
-  terminal?: SavedTerminal;
+  terminal?: TerminalPane;
   message: string;
 }
 
@@ -2171,6 +2160,15 @@ export interface TerminalEvent {
 export interface TerminalHistoryPage {
   page?: ResponseResultPaneHistory;
   unavailable?: string;
+}
+
+/** TerminalPane is a plain shell pane on the connected herdr session, read from pane.list. */
+export interface TerminalPane {
+  paneID: string;
+  terminalID: string;
+  label: string;
+  workspaceID: string;
+  tabID: string;
 }
 
 /**
@@ -2801,9 +2799,6 @@ export const Desk = {
    */
   forgetGuestConnection(id: string): Promise<void> {
     return call("Desk.ForgetGuestConnection", id);
-  },
-  forgetTerminal(target: AgentTarget): Promise<void> {
-    return call("Desk.ForgetTerminal", target);
   },
   /**
    * GetAppPreviews reports the "Get previews" switch of App updates: whether
@@ -3579,9 +3574,6 @@ export const Desk = {
   savedPrompts(): Promise<SavedPrompt[]> {
     return call("Desk.SavedPrompts");
   },
-  savedTerminals(machineID: string, session: string): Promise<SavedTerminal[]> {
-    return call("Desk.SavedTerminals", machineID, session);
-  },
   /**
    * SearchBoard is the board for a sidebar search: the agents query matches,
    * every folder open, no empty folders (herdrup rosterLayout). Nil before
@@ -3824,6 +3816,9 @@ export const Desk = {
   },
   terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {
     return call("Desk.TerminalSize", token, streamID, cols, rows);
+  },
+  terminals(machineID: string, session: string): Promise<TerminalPane[]> {
+    return call("Desk.Terminals", machineID, session);
   },
   testNotification(): Promise<void> {
     return call("Desk.TestNotification");

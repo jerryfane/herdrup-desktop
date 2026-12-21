@@ -14,11 +14,12 @@ import { currentOwnerLink, linkClosing, onBoard, OWNER_REFUSED, OwnerRefusedErro
 import { createDesk, ShellStartingError, startAgentWhenShellReady, type Clock, type PaneProcessInfo, type ShellReadyOps } from "../src/web/createDesk";
 import { renameField } from "../src/agentActionsModel";
 import { StartedAgents } from "../src/web/startedAgents";
-import { nextTerminalLabel, persistAndKeep, SAVED_TERMINALS_KEY, terminalsDesk } from "../src/web/terminalsDesk";
+import { nextFreeTerminalLabel } from "../src/terminalListModel";
+import { SAVED_TERMINALS_KEY, terminalsDesk } from "../src/web/terminalsDesk";
 import { ErrUnsupported, GuestClient, ResultTagError } from "../src/web/engine";
 import { setLink, type WebLink } from "../src/web/link";
 import type { AgentInfo } from "../src/web/board";
-import type { BoardUpdate, SavedTerminal } from "../src/mygo";
+import type { BoardUpdate } from "../src/mygo";
 import { startRelay, type HostConn, type HostSession, type TestRelay } from "./webguestResponder";
 import { GuestTransport } from "../src/webguest/transport";
 
@@ -45,6 +46,7 @@ function host(script: {
 }) {
  const calls: Request[] = [];
  const conns = new Set<HostConn>();
+ const splitPanes = new Map<string, { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string; label?: string }>();
  let listing: (() => void) | null = null, ending: (() => void) | null = null;
  const relay = startRelay({
   ...(script.admit ? { admit: script.admit } : {}),
@@ -60,10 +62,24 @@ function host(script: {
     const req = JSON.parse(line) as Request;
     calls.push(req);
     if (req.method === "agent.list") { listing?.(); listing = null; }
+    const scripted = script.answers?.(req);
     const reply = req.method === "agent.list" ? ok({ type: "agent_list", agents: script.agents?.() ?? [{ pane_id: "p1", name: "herdr-app", agent: "claude" }] })
      : req.method === "ping" ? ok({ type: "pong", version: "0.9.0", capabilities: {} })
-     : script.answers?.(req) ?? fail("owner_forbidden");
+     : scripted !== undefined ? scripted
+     : req.method === "pane.list" ? ok({ type: "pane_list", panes: [...splitPanes.values()] })
+     : fail("owner_forbidden");
     void Promise.resolve(reply).then(async r => {
+     if ("result" in r && r.result && typeof r.result === "object") {
+      const res = r.result as { type?: string; pane?: { pane_id?: string; label?: string } };
+      if (req.method === "pane.split" && res.type === "pane_info" && res.pane?.pane_id) {
+       splitPanes.set(res.pane.pane_id, { pane_id: res.pane.pane_id, terminal_id: res.pane.pane_id, workspace_id: "w1", tab_id: "t1", ...(res.pane.label ? { label: res.pane.label } : {}) });
+      } else if (req.method === "pane.rename" && res.type === "pane_info" && typeof req.params.pane_id === "string") {
+       const existing = splitPanes.get(req.params.pane_id);
+       if (existing && typeof req.params.label === "string") existing.label = req.params.label;
+      } else if (req.method === "pane.close" && res.type === "ok" && typeof req.params.pane_id === "string") {
+       splitPanes.delete(req.params.pane_id);
+      }
+     }
      let tail = "";
      if (req.method === script.endAfter) {
       const others = [...conns].filter(c => c !== conn);
@@ -96,14 +112,20 @@ async function connected(relay: TestRelay, now?: () => number) {
  return desk;
 }
 
-// localStorage for the saved terminals (Bun has none): a Map, removed after each test.
+// localStorage for legacy terminal migration (Bun has none): a Map, removed after each test.
 let kept: Map<string, string>;
 beforeEach(() => {
  kept = new Map();
- Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); } } });
+ Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+   getItem: (k: string) => kept.get(k) ?? null,
+   setItem: (k: string, v: string) => { kept.set(k, v); },
+   removeItem: (k: string) => { kept.delete(k); },
+  },
+ });
 });
 afterEach(() => { Reflect.deleteProperty(globalThis, "localStorage"); });
-const savedOn = (hostID: string) => (JSON.parse(kept.get(SAVED_TERMINALS_KEY) ?? "{}") as Record<string, SavedTerminal[]>)[hostID] ?? [];
 
 const split = (pane: string) => ok({ type: "pane_info", pane: { pane_id: pane } });
 const started = (pane: string, name: string) => ok({ type: "agent_started", agent: { pane_id: pane, name, agent: "omp" }, argv: [] });
@@ -121,11 +143,11 @@ test("an agent's name from its folder is the name Rename would save: İstanbul s
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
-test("a new terminal takes the lowest Terminal number no saved label uses", () => {
- const t = (label: string): SavedTerminal => ({ id: label, paneID: label, label, createdUnixMs: 0 });
- expect(nextTerminalLabel([])).toBe("Terminal 1");
- expect(nextTerminalLabel([t("Terminal 1"), t("Terminal 3"), t("Terminal 0"), t("Terminal x")])).toBe("Terminal 2");
- expect(nextTerminalLabel([t("Terminal 1"), t("Terminal +2")])).toBe("Terminal 3");
+test("a new terminal takes the lowest Terminal number no server pane label uses", () => {
+ const p = (label: string) => ({ pane_id: label, label });
+ expect(nextFreeTerminalLabel([])).toBe("Terminal 1");
+ expect(nextFreeTerminalLabel([p("Terminal 1"), p("Terminal 3"), p("Terminal 0"), p("Terminal x")])).toBe("Terminal 2");
+ expect(nextFreeTerminalLabel([p("Terminal 1"), p("Terminal +2")])).toBe("Terminal 3");
 });
 
 // ---- agent.start's shell-rc retry ----
@@ -249,184 +271,151 @@ test("a probe or pause that fails after a busy answer keeps the pane known empty
  expect(await startAgentWhenShellReady(opsOver(out), new AbortController().signal, fakeClock()).catch(e => e)).toBe(lost);
 });
 
-// ---- New terminal and the saved terminals ----
+// ---- New terminal and server-backed terminals ----
 
-test("a link that ends while the new terminal's save waits for its lock closes the pane, and the save writes nothing", async () => {
- const closeAsked = Promise.withResolvers<void>();
- const h = host({ answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.close" ? (closeAsked.resolve(), ok({ type: "ok" })) : undefined });
+test("terminals lists only plain shell panes in server order with label fallback and hides list when pane.list is unsupported", async () => {
+ let unsupported = false;
+ const h = host({
+  answers: req => {
+   if (req.method !== "pane.list") return undefined;
+   if (unsupported) return fail("unknown_method");
+   return ok({
+    type: "pane_list",
+    panes: [
+     { pane_id: "p-b", terminal_id: "t-b", workspace_id: "w1", tab_id: "tab1", label: "Build logs" },
+     { pane_id: "p-agent", terminal_id: "t-a", workspace_id: "w1", tab_id: "tab1", label: "Claude", agent: "claude" },
+     { pane_id: "p-sess", terminal_id: "t-s", workspace_id: "w1", tab_id: "tab1", label: "Sess", agent_session: { agent: "codex", kind: "id", source: "cli", value: "123" } },
+     { pane_id: "p-a", terminal_id: "t-1", workspace_id: "w2", tab_id: "tab2" },
+     { pane_id: "p-blank", terminal_id: "t-2", workspace_id: "w2", tab_id: "tab3", label: "   " },
+    ],
+   });
+  },
+ });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`;
- // Another tab holds the saved terminals' lock (Web Locks) until the link has ended.
- const lockAsked = Promise.withResolvers<void>(), lockFree = Promise.withResolvers<void>();
- Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: { request: async <T,>(_name: string, granted: () => Promise<T>) => { lockAsked.resolve(); await lockFree.promise; return granted(); } } });
  try {
-  await createDesk.openCreation(machineID, "", "t1");
-  const creating = createDesk.createTerminal("t1");
-  await lockAsked.promise; // the split answered: the save waits for the lock
-  desk.disconnectOwner();
-  await closeAsked.promise; // the link's end closed the pane
-  lockFree.resolve();
-  const result = await creating;
-  expect(result).toEqual({ phase: "failed", message: "The new terminal wasn't saved on this device: the creation or its connection ended first. Its pane was closed." });
-  expect(savedOn(h.relay.hostID)).toEqual([]);
-  expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p7" }]);
- } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); lockFree.resolve(); desk.disconnectOwner(); h.relay.stop(); }
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual([
+   { paneID: "p-b", terminalID: "t-b", label: "Build logs", workspaceID: "w1", tabID: "tab1" },
+   { paneID: "p-a", terminalID: "t-1", label: "Terminal", workspaceID: "w2", tabID: "tab2" },
+   { paneID: "p-blank", terminalID: "t-2", label: "Terminal", workspaceID: "w2", tabID: "tab3" },
+  ]);
+  // Any listed plain shell can be opened.
+  const view = await desk.openTerminalView({ machineID, session: "", paneID: "p-a" }, "term-1");
+  expect(view).toMatchObject({ paneID: "p-a", heading: "Terminal", plainTerminal: true, group: "terminal" });
+  // Agent panes and unknown panes cannot be opened as plain terminals.
+  expect(String(await desk.openTerminalView({ machineID, session: "", paneID: "p-agent" }, "term-2").catch(e => e))).toContain("not found");
+  // Older servers without pane.list hide the terminal list cleanly.
+  unsupported = true;
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual([]);
+ } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
-test("a new terminal whose save storage refuses, the link ending before the save's failure is handled, is closed by the link's end", async () => {
- const h = host({ answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.close" ? ok({ type: "ok" }) : undefined });
- const desk = await connected(h.relay);
- const machineID = `owner:${h.relay.hostID}`;
- // A full quota: every write throws.
- Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => { throw new DOMException("quota", "QuotaExceededError"); } } });
- // The lock runs the save and, as its refused write comes back, the owner leaves: the link ends
- // before createTerminal hears the failure.
- let leftOnce = false;
- Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: { request: async <T,>(_name: string, granted: () => Promise<T>) => {
-  try { return await granted(); } finally { if (!leftOnce) { leftOnce = true; desk.disconnectOwner(); } }
- } } });
- try {
-  await createDesk.openCreation(machineID, "", "t1");
-  const result = await createDesk.createTerminal("t1");
-  expect(result).toEqual({ phase: "failed", message: "The new terminal wasn't saved on this device: quota. Its pane was closed." });
-  expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p7" }]);
- } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); desk.disconnectOwner(); h.relay.stop(); }
-});
-
-test("a new terminal whose record was written before the link ends keeps its pane: the link's end leaves it", async () => {
- const h = host({ answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.close" ? ok({ type: "ok" }) : undefined });
- const desk = await connected(h.relay);
- const machineID = `owner:${h.relay.hostID}`;
- // The record is written (and the pane kept) under the lock, which is let go only after the owner
- // left: the link's end runs before addTerminal returns.
- const written = Promise.withResolvers<void>(), letGo = Promise.withResolvers<void>();
- Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: { request: async <T,>(_name: string, granted: () => Promise<T>) => {
-  const value = await granted();
-  written.resolve();
-  await letGo.promise;
-  return value;
- } } });
- try {
-  await createDesk.openCreation(machineID, "", "t1");
-  // What the link is asked to do, sent or not (its connection goes as the link ends).
-  const client = currentOwnerLink()!.client, call = client.call.bind(client), asked: string[] = [];
-  client.call = ((method: string, ...rest: unknown[]) => { asked.push(method); return (call as (...a: unknown[]) => unknown)(method, ...rest); }) as typeof client.call;
-  const creating = createDesk.createTerminal("t1");
-  await written.promise;
-  desk.disconnectOwner();
-  // The link's end has its turn before createTerminal hears the record was written.
-  await new Promise<void>((done) => setImmediate(done));
-  letGo.resolve();
-  expect((await creating).phase).toBe("started");
-  // The link's end decided at once (kept): it asks for no close.
-  await new Promise<void>((done) => setImmediate(done));
-  expect(savedOn(h.relay.hostID).map(e => e.paneID)).toEqual(["p7"]);
-  expect(asked.filter(m => m === "pane.close")).toEqual([]);
- } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); desk.disconnectOwner(); h.relay.stop(); }
-});
-
-test("a new terminal splits a pane, is saved for its machine, opens as a plain terminal, renames and closes on the machine", async () => {
- const h = host({ answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.rename" ? split("p7") : req.method === "pane.close" ? ok({ type: "ok" }) : undefined });
+test("a new terminal splits a pane, renames to lowest free Terminal N, opens, renames and closes on the machine", async () => {
+ const panes: { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string; label?: string; agent?: string }[] = [
+  { pane_id: "p1", terminal_id: "p1", workspace_id: "w1", tab_id: "t1", label: "Terminal 1" },
+  { pane_id: "p3", terminal_id: "p3", workspace_id: "w1", tab_id: "t1", label: "Terminal 3", agent: "claude" },
+ ];
+ let failRename = false;
+ let next = 7;
+ const h = host({
+  answers: req => {
+   if (req.method === "pane.split") {
+    const id = `p${next++}`;
+    const pane = { pane_id: id, terminal_id: id, workspace_id: "w1", tab_id: "t1" };
+    panes.push(pane);
+    return ok({ type: "pane_info", pane });
+   }
+   if (req.method === "pane.list") return ok({ type: "pane_list", panes });
+   if (req.method === "pane.rename") {
+    if (failRename) return fail("permission_denied");
+    const pane = panes.find(p => p.pane_id === req.params.pane_id);
+    if (!pane) return fail("pane_not_found");
+    pane.label = String(req.params.label ?? "");
+    return ok({ type: "pane_info", pane });
+   }
+   if (req.method === "pane.close") {
+    const idx = panes.findIndex(p => p.pane_id === req.params.pane_id);
+    if (idx < 0) return fail("pane_not_found");
+    panes.splice(idx, 1);
+    return ok({ type: "ok" });
+   }
+   return undefined;
+  },
+ });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`, target = { machineID, session: "", paneID: "p7" };
  try {
   await createDesk.openCreation(machineID, "", "t1");
   const result = await createDesk.createTerminal("t1");
   expect(result.phase).toBe("started");
-  expect(result.terminal?.label).toBe("Terminal 1");
+  expect(result.terminal?.label).toBe("Terminal 2");
   expect(h.called("pane.split")[0]!.params).toEqual({ direction: "down", focus: true });
-  expect(await terminalsDesk.savedTerminals(machineID, "")).toEqual([result.terminal!]);
-  expect(savedOn(h.relay.hostID)).toEqual([result.terminal!]);
+  expect(h.called("pane.rename")[0]!.params).toEqual({ pane_id: "p7", label: "Terminal 2" });
   const view = await desk.openTerminalView(target, "term-1");
-  expect(view).toMatchObject({ paneID: "p7", heading: "Terminal 1", plainTerminal: true, group: "terminal" });
+  expect(view).toMatchObject({ paneID: "p7", heading: "Terminal 2", plainTerminal: true, group: "terminal" });
   await terminalsDesk.renameTerminal(target, "  build  ");
-  expect(h.called("pane.rename")[0]!.params).toEqual({ pane_id: "p7", label: "build" });
-  expect((await terminalsDesk.savedTerminals(machineID, ""))[0]!.label).toBe("build");
+  expect((await terminalsDesk.terminals(machineID, "")).find(t => t.paneID === "p7")?.label).toBe("build");
   await terminalsDesk.closeTerminal(target);
-  expect(h.called("pane.close")[0]!.params).toEqual({ pane_id: "p7" });
-  expect(await terminalsDesk.savedTerminals(machineID, "")).toEqual([]);
+  expect((await terminalsDesk.terminals(machineID, "")).find(t => t.paneID === "p7")).toBeUndefined();
+  // When rename fails on create, the pane is kept and displays as "Terminal".
+  failRename = true;
+  await createDesk.openCreation(machineID, "", "t2");
+  const fallback = await createDesk.createTerminal("t2");
+  expect(fallback.phase).toBe("started");
+  expect(fallback.terminal?.label).toBe("Terminal");
   // Another machine's board never reads this one's.
-  expect(String(await terminalsDesk.savedTerminals("owner:other", "").catch(e => e))).toContain("session changed");
+  expect(String(await terminalsDesk.terminals("owner:other", "").catch(e => e))).toContain("session changed");
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
-/** A FIFO Web Locks fake: one holder per name, the others waiting their turn. */
-function fifoLocks() {
- const queues = new Map<string, Promise<void>>();
- return { request: async <T,>(name: string, run: () => Promise<T>): Promise<T> => {
-  const before = queues.get(name) ?? Promise.resolve();
-  const mine = Promise.withResolvers<void>();
-  queues.set(name, before.then(() => mine.promise));
-  await before;
-  try { return await run(); } finally { mine.resolve(); }
- } };
-}
-
-for (const locks of ["Web Locks", "no Web Locks"] as const) {
- test(`renames of one terminal run one at a time (${locks}): answered out of order, the saved label is still the machine's; another pane's rename doesn't wait`, async () => {
-  // The host applies each rename as it comes; the first one's answer waits until released.
-  let hostLabel = "", held: (() => void) | null = null;
-  const firstAsked = Promise.withResolvers<void>();
-  const h = host({ answers: req => {
-   if (req.method !== "pane.rename") return undefined;
-   const { pane_id, label } = req.params as { pane_id: string; label: string };
-   if (pane_id === "p7") hostLabel = label;
-   const answer = ok({ type: "pane_info", pane: { pane_id, label } });
-   if (label !== "first") return answer;
-   firstAsked.resolve();
-   return new Promise<Answer>((done) => { held = () => done(answer); });
-  } });
-  const desk = await connected(h.relay);
-  const machineID = `owner:${h.relay.hostID}`, t7 = { machineID, session: "", paneID: "p7" }, t8 = { machineID, session: "", paneID: "p8" };
-  kept.set(SAVED_TERMINALS_KEY, JSON.stringify({ [h.relay.hostID]: [{ id: "a", paneID: "p7", label: "Terminal 1", createdUnixMs: 1 }, { id: "b", paneID: "p8", label: "Terminal 2", createdUnixMs: 2 }] }));
-  if (locks === "Web Locks") Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: fifoLocks() });
-  try {
-   const first = terminalsDesk.renameTerminal(t7, "first");
-   await firstAsked.promise;
-   const second = terminalsDesk.renameTerminal(t7, "second");
-   await terminalsDesk.renameTerminal(t8, "other");
-   expect(h.called("pane.rename").map(c => (c.params as { label: string }).label)).toEqual(["first", "other"]);
-   held!();
-   await Promise.all([first, second]);
-   expect([hostLabel, savedOn(h.relay.hostID).map(e => e.label)]).toEqual(["second", ["second", "other"]]);
-  } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); desk.disconnectOwner(); h.relay.stop(); }
+test("legacy localStorage terminals migrate once to empty-label live panes and the store is deleted", async () => {
+ const panes: { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string; label?: string }[] = [
+  { pane_id: "p-empty", terminal_id: "t1", workspace_id: "w1", tab_id: "tab1" },
+  { pane_id: "p-labeled", terminal_id: "t2", workspace_id: "w1", tab_id: "tab1", label: "Server Name" },
+  { pane_id: "p-fail", terminal_id: "t3", workspace_id: "w1", tab_id: "tab1" },
+ ];
+ const h = host({
+  answers: req => {
+   if (req.method === "pane.list") return ok({ type: "pane_list", panes });
+   if (req.method === "pane.rename") {
+    if (req.params.pane_id === "p-fail") return fail("permission_denied");
+    const pane = panes.find(p => p.pane_id === req.params.pane_id);
+    if (!pane) return fail("pane_not_found");
+    pane.label = String(req.params.label ?? "");
+    return ok({ type: "pane_info", pane });
+   }
+   return undefined;
+  },
  });
-}
+ const desk = await connected(h.relay);
+ const machineID = `owner:${h.relay.hostID}`;
+ kept.set(SAVED_TERMINALS_KEY, JSON.stringify({
+  [h.relay.hostID]: [
+   { id: "1", paneID: "p-empty", label: "Build logs", createdUnixMs: 1 },
+   { id: "2", paneID: "p-labeled", label: "Local Name", createdUnixMs: 2 },
+   { id: "3", paneID: "p-gone", label: "Dead Shell", createdUnixMs: 3 },
+   { id: "4", paneID: "p-fail", label: "Failing Name", createdUnixMs: 4 },
+  ],
+ }));
+ try {
+  const first = await terminalsDesk.terminals(machineID, "");
+  expect(h.called("pane.rename").map(c => c.params)).toEqual([
+   { pane_id: "p-empty", label: "Build logs" },
+   { pane_id: "p-fail", label: "Failing Name" },
+  ]);
+  expect(first.map(t => [t.paneID, t.label])).toEqual([
+   ["p-empty", "Build logs"],
+   ["p-labeled", "Server Name"],
+   ["p-fail", "Terminal"],
+  ]);
+  expect(kept.has(SAVED_TERMINALS_KEY)).toBe(false);
+  // Second load does not retry migration.
+  await terminalsDesk.terminals(machineID, "");
+  expect(h.called("pane.rename")).toHaveLength(2);
+ } finally { desk.disconnectOwner(); h.relay.stop(); }
+});
 
-for (const locks of ["Web Locks", "no Web Locks"] as const) {
- test(`a rename waiting its turn while the terminal is forgotten sends nothing; a rename after a failed one still runs (${locks})`, async () => {
-  let held: (() => void) | null = null;
-  const firstAsked = Promise.withResolvers<void>();
-  const h = host({ answers: req => {
-   if (req.method !== "pane.rename") return undefined;
-   const { pane_id, label } = req.params as { pane_id: string; label: string };
-   const answer = ok({ type: "pane_info", pane: { pane_id, label } });
-   if (label !== "first") return answer;
-   firstAsked.resolve();
-   return new Promise<Answer>((done) => { held = () => done(answer); });
-  } });
-  const desk = await connected(h.relay);
-  const machineID = `owner:${h.relay.hostID}`, t7 = { machineID, session: "", paneID: "p7" };
-  const saved = JSON.stringify({ [h.relay.hostID]: [{ id: "a", paneID: "p7", label: "Terminal 1", createdUnixMs: 1 }] });
-  kept.set(SAVED_TERMINALS_KEY, saved);
-  if (locks === "Web Locks") Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: fifoLocks() });
-  try {
-   const first = terminalsDesk.renameTerminal(t7, "first").catch(e => e);
-   await firstAsked.promise;
-   const second = terminalsDesk.renameTerminal(t7, "second").catch(e => e);
-   await terminalsDesk.forgetTerminal(t7);
-   held!();
-   expect(String(await first)).toContain("no longer saved");
-   expect(String(await second)).toContain("no longer saved");
-   expect(h.called("pane.rename").map(c => (c.params as { label: string }).label)).toEqual(["first"]);
-   kept.set(SAVED_TERMINALS_KEY, saved);
-   await terminalsDesk.renameTerminal(t7, "third");
-   expect([h.called("pane.rename").map(c => (c.params as { label: string }).label), savedOn(h.relay.hostID).map(e => e.label)]).toEqual([["first", "third"], ["third"]]);
-  } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); desk.disconnectOwner(); h.relay.stop(); }
- });
-}
-
-test("a close the machine refuses keeps the terminal saved; forgetting drops it without closing", async () => {
+test("closeTerminal surfaces machine errors directly", async () => {
  const h = host({ answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.close" ? fail("pane_not_found") : undefined });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`, target = { machineID, session: "", paneID: "p7" };
@@ -434,26 +423,7 @@ test("a close the machine refuses keeps the terminal saved; forgetting drops it 
   await createDesk.openCreation(machineID, "", "t1");
   await createDesk.createTerminal("t1");
   expect(String(await terminalsDesk.closeTerminal(target).catch(e => e))).toContain("pane_not_found");
-  expect((await terminalsDesk.savedTerminals(machineID, "")).map(t => t.paneID)).toEqual(["p7"]);
-  await terminalsDesk.forgetTerminal(target);
-  expect(await terminalsDesk.savedTerminals(machineID, "")).toEqual([]);
   expect(h.called("pane.close")).toHaveLength(1);
- } finally { desk.disconnectOwner(); h.relay.stop(); }
-});
-
-test("a new terminal this browser can't keep closes its new pane again; a pane that won't close says so, not as an agent", async () => {
- let closes: Answer = ok({ type: "ok" }), pane = 7;
- const h = host({ answers: req => req.method === "pane.split" ? split(`p${pane++}`) : req.method === "pane.close" ? closes : undefined });
- const desk = await connected(h.relay);
- const machineID = `owner:${h.relay.hostID}`;
- try {
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => { throw new Error("quota"); } } });
-  await createDesk.openCreation(machineID, "", "t1");
-  expect(await createDesk.createTerminal("t1")).toEqual({ phase: "failed", message: "The new terminal wasn't saved on this device: quota. Its pane was closed." });
-  expect(h.called("pane.close")[0]!.params).toEqual({ pane_id: "p7" });
-  closes = fail("pane_busy");
-  const uncertain = await createDesk.createTerminal("t1");
-  expect(uncertain).toEqual({ phase: "uncertain", message: "The new terminal wasn't saved on this device: quota. Could not close its pane p8: herdr: pane_busy: pane busy" });
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -614,34 +584,6 @@ test("started agents: only provisional ones open; a pane the roster had during t
  fresh.watch().started(p9);
  expect(fresh.refused("p9", "agent_not_found")).toBe(true);
  expect(fresh.get("p9")).toBeUndefined();
-});
-
-test("a saved terminal's change fails, keeping nothing (the pane neither), when storage refuses the write, can't read the value, or the lock is refused", async () => {
- let keeps = 0;
- const owner = { taken: false, keep: () => { keeps++; } };
- const add = (pane: string) => persistAndKeep(owner, "h1", { id: "t-" + pane, paneID: pane, createdUnixMs: 1 });
- expect((await add("p1")).label).toBe("Terminal 1");
- expect([savedOn("h1").map(e => e.paneID), keeps]).toEqual([["p1"], 1]);
- // A full quota: the write throws, before the pane is kept.
- Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: () => { throw new DOMException("quota", "QuotaExceededError"); } } });
- expect(String(await add("p2").catch(e => e))).toContain("quota");
- expect([savedOn("h1").map(e => e.paneID), keeps]).toEqual([["p1"], 1]);
- Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); } } });
- // A pane its creation or link took back: nothing written, nothing kept.
- const taken = { taken: true, keep: () => { keeps++; } };
- expect(String(await persistAndKeep(taken, "h1", { id: "t-p5", paneID: "p5", createdUnixMs: 1 }).catch(e => e))).toContain("ended first");
- expect([savedOn("h1").map(e => e.paneID), keeps]).toEqual([["p1"], 1]);
- // Another version's value, not records by machine: never written over.
- kept.set(SAVED_TERMINALS_KEY, "[1,2]");
- expect(String(await add("p3").catch(e => e))).toContain("can't be read");
- expect([kept.get(SAVED_TERMINALS_KEY), keeps]).toEqual(["[1,2]", 1]);
- kept.delete(SAVED_TERMINALS_KEY);
- // The lock refused: nothing runs.
- Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: { request: () => Promise.reject(new DOMException("denied", "SecurityError")) } });
- try {
-  expect(String(await add("p4").catch(e => e))).toContain("refused its lock");
-  expect([kept.has(SAVED_TERMINALS_KEY), keeps]).toEqual([false, 1]);
- } finally { Reflect.deleteProperty(globalThis.navigator, "locks"); }
 });
 
 test("a closed creation sends nothing", async () => {
@@ -987,7 +929,7 @@ test.each([
 
 test("a bracketed write that never left the page is not-sent with its own reason: the draft comes back, nothing written", async () => {
  let refuse = false;
- const h = host({ endAfter: "pane.split", admit: () => refuse ? new Response('{"error":"rate_limited"}', { status: 429, headers: { "X-Herdr-Guest-Error": "rate_limited" } }) : undefined,
+ const h = host({ endAfter: "pane.list", admit: () => refuse ? new Response('{"error":"rate_limited"}', { status: 429, headers: { "X-Herdr-Guest-Error": "rate_limited" } }) : undefined,
   answers: req => req.method === "pane.split" ? split("p7") : req.method === "pane.send_bracketed_text" ? ok({ type: "ok" }) : undefined });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`;
@@ -995,7 +937,7 @@ test("a bracketed write that never left the page is not-sent with its own reason
   await createDesk.openCreation(machineID, "", "t1");
   await createDesk.createTerminal("t1");
   await desk.openTerminalView({ machineID, session: "", paneID: "p7" }, "term-1");
-  // pane.split spent its session: the write needs a connect, and the relay refuses it.
+  // pane.list spent its session: the write needs a connect, and the relay refuses it.
   refuse = true;
   const refused = await desk.chatPrompt("term-1", "echo one\necho two").catch(e => e);
   expect(refused).toBeInstanceOf(NotSentError);
@@ -1016,16 +958,13 @@ test("any other failure after a bracketed write went is as today's: a failure he
  }
 });
 
-test("a chat-scope link doesn't open a saved shell: herdr neither streams nor writes it there", async () => {
- const h = host({ scope: "chat" });
+test("a chat-scope link doesn't open a shell: herdr neither streams nor writes it there", async () => {
+ const h = host({ scope: "chat", answers: req => req.method === "pane.list" ? fail("owner_forbidden") : undefined });
  const desk = await connected(h.relay);
  const machineID = `owner:${h.relay.hostID}`;
  try {
-  kept.set(SAVED_TERMINALS_KEY, JSON.stringify({ [h.relay.hostID]: [{ id: "t", paneID: "p7", label: "Terminal 1", createdUnixMs: 0 }] }));
   expect(String(await desk.openTerminalView({ machineID, session: "", paneID: "p7" }, "term-1").catch(e => e))).toContain(OWNER_REFUSED);
-  // This device's record can still go.
-  await terminalsDesk.forgetTerminal({ machineID, session: "", paneID: "p7" });
-  expect(await terminalsDesk.savedTerminals(machineID, "")).toEqual([]);
+  expect(await terminalsDesk.terminals(machineID, "")).toEqual([]);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -1193,7 +1132,7 @@ function heldSplitHost() {
 }
 
 test("a link that ends after New terminal's split went out still hears its answer and closes the pane it made", async () => {
- const { h, asked, answer } = heldSplitHost();
+ const { h, asked, closed, answer } = heldSplitHost();
  const desk = await connected(h.relay);
  try {
   await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "t1");
@@ -1201,9 +1140,9 @@ test("a link that ends after New terminal's split went out still hears its answe
   await asked;
   desk.disconnectOwner();
   answer();
-  expect(await creating).toEqual({ phase: "failed", message: "The new terminal wasn't saved on this device: the creation or its connection ended first. Its pane was closed." });
+  expect((await creating).phase).toBe("failed");
+  await closed;
   expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p7" }]);
-  expect(savedOn(h.relay.hostID)).toEqual([]);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
@@ -1211,8 +1150,8 @@ for (const [how, end] of [
  ["the sheet closes", () => createDesk.closeCreation("t1")],
  ["another sheet opens", (machineID: string) => createDesk.openCreation(machineID, "", "t2")],
 ] as const) {
- test(`a New terminal whose sheet ends (${how}) while its split is out saves nothing: the split's answer is heard and its pane closed`, async () => {
-  const { h, asked, answer } = heldSplitHost();
+ test(`a New terminal whose sheet ends (${how}) while its split is out closes its pane`, async () => {
+  const { h, asked, closed, answer } = heldSplitHost();
   const desk = await connected(h.relay);
   const machineID = `owner:${h.relay.hostID}`;
   try {
@@ -1221,9 +1160,9 @@ for (const [how, end] of [
    await asked;
    await end(machineID);
    answer();
-   expect(await creating).toEqual({ phase: "failed", message: "The new terminal wasn't saved on this device: the creation or its connection ended first. Its pane was closed." });
+   expect((await creating).phase).toBe("failed");
+   await closed;
    expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p7" }]);
-   expect(savedOn(h.relay.hostID)).toEqual([]);
   } finally { await createDesk.closeCreation("t2"); desk.disconnectOwner(); h.relay.stop(); }
  });
 }
@@ -1413,10 +1352,10 @@ test("a shell write the relay refused before it went out fails (the page keeps t
  let refuse = false;
  const h = host({
   admit: () => refuse ? new Response(null, { status: 429 }) : undefined,
-  // Every connection ends after the split; the relay refuses the next connect: the write's.
-  endAfter: "pane.split",
+  // Every connection ends after openTerminalView's pane.list; the relay refuses the next connect: the write's.
+  endAfter: "pane.list",
   answers: req => {
-   if (req.method === "pane.split") { refuse = true; return split("p7"); }
+   if (req.method === "pane.split") return split("p7");
    return req.method === "pane.send_text" ? ok({ type: "ok" }) : undefined;
   },
  });
@@ -1426,6 +1365,7 @@ test("a shell write the relay refused before it went out fails (the page keeps t
   await createDesk.openCreation(machineID, "", "t1");
   expect((await createDesk.createTerminal("t1")).phase).toBe("started");
   await desk.openTerminalView({ machineID, session: "", paneID: "p7" }, "term-1");
+  refuse = true;
   expect(await desk.chatPrompt("term-1", "make test").catch(e => e)).toBeInstanceOf(NotSentError);
   expect(h.called("pane.send_text")).toHaveLength(0);
  } finally { desk.disconnectOwner(); h.relay.stop(); }

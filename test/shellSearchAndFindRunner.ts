@@ -313,7 +313,7 @@ Object.assign(globalThis, {
           ],
         }),
         "Desk.SavedPrompts": () => [],
-        "Desk.SavedTerminals": () => [],
+        "Desk.Terminals": () => [],
         "Desk.ReportPageError": () => undefined,
       };
       const fn = answers[method];

@@ -327,8 +327,8 @@ type Desk struct {
 	interaction   *interaction
 	toolTerminals map[string]*interaction
 	settings      *settingsSession
-	creation      *creationSession
-	terminals     *terminalStore
+	creation       *creationSession
+	terminalsMigMu sync.Mutex
 	updates       map[string]*serverUpdate
 	appUpdates    *appUpdates // the app's own updates (desk_updates_app.go)
 	// onBoard observes boards for the CI smoke capture.
@@ -710,7 +710,6 @@ func newDesk(dir string) *Desk {
 	d := &Desk{
 		dir: dir, state: ConnState{Phase: "idle"},
 		openFolders: &openFolders{path: filepath.Join(dir, "open-folders.json")},
-		terminals:   &terminalStore{path: filepath.Join(dir, "terminals.json")},
 		guestStore:  guest.NewStore(filepath.Join(dir, "shared-connections.json")),
 		guestClock:  guest.SystemClock,
 		pins:        bridge.NewFilePinStore(filepath.Join(dir, "host-keys.json")),

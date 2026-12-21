@@ -12,6 +12,7 @@ import (
 type Creation struct {
 	mu        sync.Mutex
 	panes     map[string]map[string]any
+	order     []string
 	starts    map[string]int
 	next      int
 	calls     []string
@@ -68,9 +69,18 @@ func (c *Creation) Handle(method string, raw json.RawMessage) (any, *APIError, b
 		if p.Cwd != nil {
 			cwd = *p.Cwd
 		}
-		pane := map[string]any{"pane_id": id, "cwd": cwd, "agent_status": "idle", "focused": true, "tab_id": "creation", "terminal_id": id, "revision": 1, "width": 80, "height": 24}
+		pane := map[string]any{"pane_id": id, "cwd": cwd, "agent_status": "idle", "focused": true, "workspace_id": "creation", "tab_id": "creation", "terminal_id": id, "revision": 1, "width": 80, "height": 24}
 		c.panes[id] = pane
+		c.order = append(c.order, id)
 		return map[string]any{"type": "pane_info", "pane": pane}, nil, true
+	case "pane.list":
+		panes := make([]any, 0, len(c.order))
+		for _, id := range c.order {
+			if pane := c.panes[id]; pane != nil {
+				panes = append(panes, pane)
+			}
+		}
+		return map[string]any{"type": "pane_list", "panes": panes}, nil, true
 	case "pane.process_info":
 		if c.panes[p.PaneID] == nil {
 			return nil, &APIError{Code: "not_found", Message: "pane is closed"}, true
@@ -106,6 +116,12 @@ func (c *Creation) Handle(method string, raw json.RawMessage) (any, *APIError, b
 			return nil, &APIError{Code: "agent_running", Message: "refusing to close a started agent"}, true
 		}
 		delete(c.panes, p.PaneID)
+		for i, id := range c.order {
+			if id == p.PaneID {
+				c.order = append(c.order[:i], c.order[i+1:]...)
+				break
+			}
+		}
 		return map[string]any{"type": "ok"}, nil, true
 	case "fixture.creation.state":
 		panes := make([]string, 0, len(c.panes))

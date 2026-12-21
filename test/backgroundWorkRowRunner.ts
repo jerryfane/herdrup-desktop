@@ -401,7 +401,7 @@ Object.assign(globalThis, {
         "Desk.GramState": () => ({ phase: "ready", unreadCount: 0, draftPosted: 0, messages: [], attachments: [], agents: [], saved: [] }),
         "Desk.GramThreads": () => ({ threads: [], unread: 0 }),
         "Desk.SavedPrompts": () => [],
-        "Desk.SavedTerminals": () => [],
+        "Desk.Terminals": () => [],
         "Desk.ReportPageError": () => undefined,
       };
       const fn = answers[method];

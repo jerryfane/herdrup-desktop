@@ -670,7 +670,7 @@ async function renderRows() {
       const terminals = await terminalRows(scope, query, symbol, renderRows, paneFocus.request);
       if (terminals) prepared.push({ kind: "node", node: terminals });
     } catch (error) {
-      prepared.push({ kind: "node", node: el("p", "empty-line t-empty", `Saved terminals: ${errorText(error)}`) });
+      prepared.push({ kind: "node", node: el("p", "empty-line t-empty", `Terminals: ${errorText(error)}`) });
     }
   }
   if (generation !== rowsGeneration) return; // a newer render won

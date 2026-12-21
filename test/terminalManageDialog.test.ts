@@ -9,7 +9,7 @@ import { importPage } from "./importPage";
 import { rovingList } from "../src/listNav";
 import { rosterFocus } from "../src/rosterFocus";
 import type * as Terminals from "../src/terminals";
-import type { SavedTerminal } from "../src/mygo";
+import type { TerminalPane } from "../src/mygo";
 
 type Handler = (...args: unknown[]) => unknown;
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -39,7 +39,7 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 const SCOPE = { machineID: "dev@box:22", session: "" };
-const terminal = (paneID: string, label: string): SavedTerminal => ({ id: paneID, paneID, label, createdUnixMs: 0 });
+const terminal = (paneID: string, label: string): TerminalPane => ({ paneID, terminalID: paneID, label, workspaceID: "w1", tabID: "t1" });
 
 /** The roster (main.ts #roster: the search field above #rows) with a collapsed "Idle"
  *  disclosure when asked and the saved terminals' section matching `query`, drawn again on every
@@ -47,7 +47,7 @@ const terminal = (paneID: string, label: string): SavedTerminal => ({ id: paneID
  *  settles the Tab stop and commits the focus restore (rosterFocus.ts). `view` is the roster's
  *  visible box (every fake row's box is at 0). `animate` runs on every drawn roster before the
  *  commit, as main.ts applyFlip does. Manage terminal opens from the first row's options. */
-async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTerminal[]; query?: string; idle?: boolean; view?: { top: number; bottom: number }; animate?: (rows: FakeElement) => void } = {}) {
+async function manage(o: { rename?: Handler; close?: Handler; list?: TerminalPane[]; query?: string; idle?: boolean; view?: { top: number; bottom: number }; animate?: (rows: FakeElement) => void } = {}) {
   const doc = new FakeDocument();
   globals.document = doc;
   const roster = doc.createElement("div"); roster.id = "roster";
@@ -61,7 +61,7 @@ async function manage(o: { rename?: Handler; close?: Handler; list?: SavedTermin
   let holds = 0;
   const waiting: (() => void)[] = [];
   handlers = {
-    "Desk.SavedTerminals": async () => {
+    "Desk.Terminals": async () => {
       if (holds > 0) { holds--; const held = Promise.withResolvers<void>(); waiting.push(held.resolve); await held.promise; }
       return list;
     },
@@ -285,7 +285,7 @@ test("the scrim leaves the confirm open while Escape and Cancel go back to the f
   m.escape();
   expect(m.dialog.open).toBe(true);
   expect(m.confirm.hidden).toBe(true);
-  m.press("Forget…");
+  m.press("Close terminal…");
   m.scrim();
   expect(m.confirm.hidden).toBe(false);
   m.press("Cancel");

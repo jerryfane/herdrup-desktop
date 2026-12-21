@@ -2,7 +2,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import terminalTheme from "../third_party/herdrup/terminal-theme.json";
-import { Desk, type AgentTarget, type SavedTerminal, type TerminalEvent } from "./mygo";
+import { Desk, type AgentTarget, type TerminalEvent, type TerminalPane } from "./mygo";
 import { bytes, MAX_TERMINAL_INPUT_BYTES, TerminalSequence } from "./interactionModel";
 import { errorText } from "./errors";
 import { HISTORY_ROWS } from "./terminalHistory";
@@ -99,8 +99,8 @@ export class ChatToolTerminals {
  private readonly noticeDismiss = el("button", "ctt-notice-action", "Dismiss");
  private readonly stage = el("div", "ctt-stage");
 
- private shells: SavedTerminal[] = [];
- private readonly transientShells = new Map<string, SavedTerminal>();
+ private shells: TerminalPane[] = [];
+ private readonly transientShells = new Map<string, TerminalPane>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
  private selectionWantsFocus = true;
@@ -195,7 +195,7 @@ export class ChatToolTerminals {
   }
   if (opts.focus === false) this.selectionWantsFocus = false;
   const wantFocus = changed && opts.focus !== false && this.selectionWantsFocus;
-  if (changed && this.caps.canList) void this.refreshSavedTerminals();
+  if (changed && this.caps.canList) void this.refreshTerminals();
   if (!this.isAgentSelected) {
    const runtime = this.runtimes.get(this.selectedKey);
    if (runtime) {
@@ -231,7 +231,12 @@ export class ChatToolTerminals {
    return;
   }
   this.syncCapabilitiesUI();
-  if (!wasList && this.visible) void this.refreshSavedTerminals();
+  if (!wasList && this.visible) void this.refreshTerminals();
+ }
+
+ onBoardChanged() {
+  if (this.disposed || !this.visible || !this.caps.canList) return;
+  void this.refreshTerminals();
  }
 
  applyFontSize(size: number) {
@@ -269,14 +274,14 @@ export class ChatToolTerminals {
   if (updated) this.renderTabs();
  }
 
- async refreshSavedTerminals(): Promise<void> {
+ async refreshTerminals(): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
   const seq = ++this.listSeq;
   try {
-   const saved = await Desk.savedTerminals(this.options.target.machineID, this.options.target.session);
+   const listed = await Desk.terminals(this.options.target.machineID, this.options.target.session);
    if (this.disposed || seq !== this.listSeq || !this.caps.canList) return;
    const seen = new Set<string>();
-   this.shells = saved.filter(entry => {
+   this.shells = listed.filter(entry => {
     if (!entry.paneID || entry.paneID === this.options.agentPaneID || seen.has(entry.paneID)) return false;
     seen.add(entry.paneID);
     this.transientShells.delete(entry.paneID);
@@ -300,7 +305,7 @@ export class ChatToolTerminals {
    this.syncSelectionUI();
   } catch (error) {
    if (this.disposed || seq !== this.listSeq) return;
-   this.showGlobalNotice(`Couldn't load terminals: ${errorText(error)}`, true, () => void this.refreshSavedTerminals());
+   this.showGlobalNotice(`Couldn't load terminals: ${errorText(error)}`, true, () => void this.refreshTerminals());
   }
  }
 
@@ -351,11 +356,11 @@ export class ChatToolTerminals {
    return;
   }
   if (!this.shells.some(s => s.paneID === targetID)) {
-   await this.refreshSavedTerminals();
+   await this.refreshTerminals();
    if (this.disposed) return;
   }
   if (!this.shells.some(s => s.paneID === targetID)) {
-   const entry: SavedTerminal = { id: targetID, paneID: targetID, label: targetID, createdUnixMs: Date.now() };
+   const entry: TerminalPane = { paneID: targetID, terminalID: targetID, label: targetID, workspaceID: "", tabID: "" };
    this.transientShells.set(targetID, entry);
    this.shells = [...this.shells, entry];
   }

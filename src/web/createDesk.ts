@@ -13,7 +13,8 @@ import { pathBase, type AgentInfo } from "./board";
 import { ErrUnsupported, ResultTagError } from "./engine";
 import { boardLink, CLOSING_WAIT_MS, currentOwnerLink, onLinkClosing, ownerCall, OwnerRefusedError, ownerSplit, type OwnerLink } from "./ownerLink";
 import type { StartWatch } from "./startedAgents";
-import { persistAndKeep, TerminalNotKeptError } from "./terminalsDesk";
+import { nextFreeTerminalLabel, terminalDisplayLabel } from "../terminalListModel";
+import { listSessionPanes } from "./terminalsDesk";
 
 type DeskFns = typeof GoDesk;
 
@@ -402,21 +403,35 @@ export const createDesk = {
     if (notMutated(error)) { v.used = false; return { phase: "failed", message: text(error) }; }
     return { phase: "uncertain", message: "The new-terminal result is unknown. Inspect the original machine before creating another: " + text(error) };
    }
+   if (pane.taken) return { phase: "failed", message: CHANGED };
+   pane.keep();
+   pane.release();
+   let existing: import("../terminalListModel").RawPaneInfo[] = [];
    try {
-    // Kept in the creation's machine even if the link changed while the split was pending, unless
-    // the creation or its link ended first (TerminalNotKeptError: the pane closes, nothing is saved).
-    const id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
-    const terminal = await persistAndKeep(pane, v.host, { id, paneID: pane.id, createdUnixMs: Date.now() });
-    pane.release();
-    return { phase: "started", terminal, message: "" };
+    existing = (await listSessionPanes(v.link, v.signal)) ?? [];
    } catch (error) {
-    // The save's failure says what was lost; the close's outcome is said here, once.
-    const lost = `The new terminal wasn't saved on this device: ${text(error)}.`;
-    const failure = await pane.cleanup();
-    if (failure !== null) return { phase: "uncertain", message: `${lost} Could not close its pane ${pane.id}: ${text(failure)}` };
-    if (!(error instanceof TerminalNotKeptError)) v.used = false;
-    return { phase: "failed", message: `${lost} Its pane was closed.` };
+    console.warn("new terminal: pane.list for next label:", error);
    }
+   const nextLabel = nextFreeTerminalLabel(existing);
+   let label = "Terminal";
+   try {
+    const renamed = await call<{ pane?: { label?: string | null } }>(v, "pane.rename", { pane_id: pane.id, label: nextLabel }, "pane_info");
+    label = terminalDisplayLabel(renamed.pane?.label ?? nextLabel);
+   } catch (error) {
+    console.warn(`new terminal: labelling pane ${pane.id} as ${nextLabel}:`, error);
+   }
+   const matched = existing.find(p => p.pane_id === pane.id);
+   return {
+    phase: "started",
+    terminal: {
+     paneID: pane.id,
+     terminalID: matched?.terminal_id ?? pane.id,
+     label,
+     workspaceID: matched?.workspace_id ?? "",
+     tabID: matched?.tab_id ?? "",
+    },
+    message: "",
+   };
   } finally { v.busy = false; }
  },
 } satisfies Partial<DeskFns>;
