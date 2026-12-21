@@ -2138,12 +2138,24 @@ export const gramDesk: Partial<DeskFns> = {
    v.memberTerminal !== undefined ? a.terminal_id === v.memberTerminal : a.pane_id === v.paneID
   );
   const targetName = (listedAgent?.name ?? "").trim();
+  // A single-agent guest link's gram.list is already this agent's thread (herdr's guest
+  // projection), and it carries no recipient, so the guest's own uploads have no `to` to match.
   const singleAgentGuest = !isOwner && !link.access.folderID && v.memberTerminal === undefined;
+  if (!singleAgentGuest && !targetName) {
+   if (!beforeID) v.gramAttachments = new Set();
+   return { items: [], hasMore: false };
+  }
+  const target: WebGramAgentTarget = {
+   routingName: targetName,
+   machineID: (listedAgent?.machine_id ?? "").trim(),
+   machineLabel: (listedAgent?.machine_label ?? "").trim(),
+   pane: v.paneID.trim(),
+  };
 
   for (let pageNum = 0; pageNum < 4; pageNum++) {
    const params: Record<string, unknown> = { limit: 100 };
    if (cursor) params.before_id = cursor;
-   let rawMessages: Array<{ id: string; direction: string; from?: string; to?: string | null; grabbed_by?: string | null; created_unix_ms?: number; file?: WireFile | null; expired_file?: { name: string; mime: string; size: number } | null }> = [];
+   let rawMessages: Array<{ id: string; direction: string; from?: string; to?: string | null; grabbed_by?: string | null; machine_label?: string | null; created_unix_ms?: number; file?: WireFile | null; expired_file?: { name: string; mime: string; size: number } | null }> = [];
    let pageHasMore = false;
    try {
     const res = await link.call<{ messages?: typeof rawMessages; has_more?: boolean }>("gram.list", params, v.signal);
@@ -2161,10 +2173,7 @@ export const gramDesk: Partial<DeskFns> = {
     const m = rawMessages[i]!;
     const info = m.file ?? m.expired_file;
     if (!info) continue;
-    if (!singleAgentGuest && targetName) {
-     const sender = m.direction === AGENT_TO_OWNER ? (m.from ?? "").trim() : ((m.to ?? m.grabbed_by ?? "").trim());
-     if (sender !== targetName && sender !== v.paneID && agentName(sender) !== targetName) continue;
-    }
+    if (!singleAgentGuest && !webGramMessageMatchesAgent(m, target)) continue;
     const built = buildWebGramAgentFile(m.id, m.direction === AGENT_TO_OWNER, m.created_unix_ms ?? 0, info, !m.file && !!m.expired_file);
     items.push(built);
     if (items.length >= pageLimit) {
@@ -2181,13 +2190,11 @@ export const gramDesk: Partial<DeskFns> = {
    hasMore = true;
    nextCursor = lastID;
   }
-  agentView(token);
-  let allowed = webAgentFilesAllowed.get(token);
-  if (!beforeID || !allowed) {
-   allowed = new Set();
-   webAgentFilesAllowed.set(token, allowed);
+  const current = agentView(token);
+  if (!beforeID || !current.gramAttachments) {
+   current.gramAttachments = new Set();
   }
-  for (const item of items) if (!item.expired) allowed.add(item.id);
+  for (const item of items) if (!item.expired) current.gramAttachments.add(item.id);
   return { items, ...(nextCursor ? { nextCursor } : {}), hasMore };
  },
 
@@ -2245,13 +2252,59 @@ export const gramDesk: Partial<DeskFns> = {
  },
 };
 
-const webAgentFilesAllowed = new Map<string, Set<string>>();
+interface WebGramAgentTarget {
+ routingName: string;
+ machineID: string;
+ machineLabel: string;
+ pane: string;
+}
+
+const OWNER_TO_AGENT = "owner_to_agent";
+
+/** Mirrors app/desk_gram_agent_files.go gramNameMatchesTarget. */
+function webGramNameMatchesTarget(raw: string, msgMachineLabel: string, target: WebGramAgentTarget): boolean {
+ const candidate = raw.trim();
+ if (!candidate) return false;
+ if (!target.machineID) {
+  if (msgMachineLabel.trim() !== "") return false;
+  return candidate === target.routingName || (target.pane !== "" && candidate === target.pane);
+ }
+ const slash = candidate.indexOf("/");
+ if (slash <= 0) return false;
+ const prefix = candidate.slice(0, slash);
+ const bare = agentName(candidate);
+ if (bare !== agentName(target.routingName) && (target.pane === "" || bare !== agentName(target.pane))) {
+  return false;
+ }
+ if (prefix === target.machineID) return true;
+ if (target.machineLabel !== "" && prefix === target.machineLabel) return true;
+ if (msgMachineLabel.trim() !== "" && target.machineLabel !== "" && msgMachineLabel.trim() === target.machineLabel) return true;
+ return false;
+}
+
+/** Mirrors app/desk_gram_agent_files.go gramMessageMatchesAgent. */
+function webGramMessageMatchesAgent(
+ m: { direction: string; from?: string; to?: string | null; grabbed_by?: string | null; machine_label?: string | null },
+ target: WebGramAgentTarget,
+): boolean {
+ if (m.direction === AGENT_TO_OWNER) {
+  return webGramNameMatchesTarget(m.from ?? "", m.machine_label ?? "", target);
+ }
+ if (m.direction === OWNER_TO_AGENT) {
+  const to = (m.to ?? "").trim();
+  if (to !== "") return webGramNameMatchesTarget(to, "", target);
+  const grabbed = (m.grabbed_by ?? "").trim();
+  if (grabbed !== "") return webGramNameMatchesTarget(grabbed, "", target);
+  return false;
+ }
+ return false;
+}
 
 function webAgentFileScope(token: string, messageID: string): { v: GuestView; link: WebLink } {
  const v = agentView(token);
  const link = currentLink();
  if (!link) throw new Error(NOT_CONNECTED);
- if (!webAgentFilesAllowed.get(token)?.has(messageID)) {
+ if (!v.gramAttachments?.has(messageID)) {
   throw new Error("This file is not in this agent’s shared files.");
  }
  return { v, link };

@@ -1034,7 +1034,6 @@ export interface GuestChat {
   gitmootMessageShow?: boolean;
   paneShowTool?: boolean;
   guestTools?: boolean;
-  fsReadFile?: boolean;
 }
 
 export interface GuestConnection {

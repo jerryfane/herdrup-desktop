@@ -986,7 +986,12 @@ export function createGuestDesk(env: DeskEnv) {
     publish("connected", "", availability);
     if (signal.aborted || active !== l) return;
     l.agents = agents;
-    setSharedAgents(agents.map((a) => ({ pane_id: a.pane_id ?? "", name: a.name ?? null })), 0);
+    setSharedAgents(agents.map((a) => ({
+     pane_id: a.pane_id ?? "",
+     name: a.name ?? null,
+     ...(a.machine_id ? { machine_id: a.machine_id } : {}),
+     ...(a.machine_label ? { machine_label: a.machine_label } : {}),
+    })), 0);
     l.listedAt = goTime(new Date(now())).replace(/\.\d+Z$/, "Z");
     publishBoard(l);
     // desk_groups.go: a list reads the folder document again, at most once a minute.
@@ -1460,7 +1465,6 @@ export function createGuestDesk(env: DeskEnv) {
     ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
     ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
     ...(caps?.guest_tools === true ? { guestTools: true } : {}),
-    ...(caps?.fs_read_file === true ? { fsReadFile: true } : {}),
    };
   },
 

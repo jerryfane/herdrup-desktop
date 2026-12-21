@@ -944,10 +944,15 @@ func (d *Desk) gramAgentFetchFile(ctx context.Context, l *link, messageID string
 	if err := tmp.Close(); err != nil {
 		return "", "", "", err
 	}
-	hit, ok := cache.StoreMoving(tmp.Name(), key, name, mime)
-	if !ok {
-		return "", "", "", errors.New("Could not cache attachment.")
+	if hit, ok := cache.StoreMoving(tmp.Name(), key, name, mime); ok {
+		keepTmp = true
+		return hit.Path, hit.Name, hit.Mime, nil
+	}
+	// Not cached (an empty file, or the cache could not commit it, which
+	// gives the download back): use the downloaded temp file directly.
+	if _, err := os.Stat(tmp.Name()); err != nil {
+		return "", "", "", err
 	}
 	keepTmp = true
-	return hit.Path, hit.Name, hit.Mime, nil
+	return tmp.Name(), name, mime, nil
 }
