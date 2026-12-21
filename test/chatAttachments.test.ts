@@ -27,6 +27,16 @@ test("one photo or one file, with no caption, keeps its download identity", () =
   .toEqual({ caption: "", files: [{ name: "Photo.png", isImage: true, messageID: "gram-1a1d4a7c56e-ac950-10" }] });
 });
 
+test("whitespace the agent's transcript kept after the envelope is not part of it", () => {
+ // The owner's 9 pasted screenshots (2026-12-21): omp recorded the prompt with a trailing space,
+ // so the chat showed the raw download commands instead of the thumbnails.
+ const files = Array.from({ length: 9 }, (_, i) => ({ name: "Pasted file.png", isImage: true, messageID: `gram-1a299108187-3111de-3${i}` }));
+ const caption = "What s up with these ugly trees?";
+ for (const tail of [" ", "\n", " \n "]) {
+  expect(parseAttachmentPrompt(paneAttachmentPrompt(caption, files) + tail)).toEqual({ caption, files });
+ }
+});
+
 test("an edited envelope, or ordinary download instructions, stay visible as text", () => {
  const wire = paneAttachmentPrompt("Read this", [{ name: "report.txt", isImage: false, messageID: "gram-report" }]);
  for (const text of [
