@@ -87,6 +87,23 @@ test("TerminalListCache spaces board-driven reruns by minGapMs but not forced on
   expect(starts[3]! - forcedAt).toBeLessThan(200);
 });
 
+test("TerminalListCache settles refreshes and tells later listeners when a listener throws (#1255)", async () => {
+  const cache = new TerminalListCache(async () => ({ panes: [{ paneID: "p1", label: "Terminal 1" }], supported: true }), 0);
+  const scope = { machineID: "m1", session: "" };
+  const seen: string[] = [];
+  cache.onChange(() => { throw new Error("listener broke"); });
+  cache.onChange(change => { seen.push(change.snapshot.panes.map(p => p.paneID).join(",")); });
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const snapshot = await Promise.race([cache.refresh(scope, { force: true }), Bun.sleep(500).then(() => "pending")]);
+    expect(snapshot).not.toBe("pending");
+  } finally {
+    console.error = origError;
+  }
+  expect(seen).toEqual(["p1"]);
+});
+
 test("TerminalListCache settles a refresh after the first fetch that starts after it, even while updates keep coming (#1251)", async () => {
   const answers: (() => void)[] = [];
   const cache = new TerminalListCache(() => new Promise(resolve => {
