@@ -1122,7 +1122,10 @@ Delta updates were previously disabled because mygo's upstream `qsufsort` and bs
 had quadratic blowups on macOS universal binaries; `third_party/mygo/bsdiff-linear.patch` replaces
 them with linear-time SA-IS and an LCP-accelerated bounded scan while keeping the delta wire format
 unchanged so already-installed apps apply the deltas directly, and `release.yml` builds the patched
-`mygo` CLI via `third_party/mygo/build-cli.ts`.
+`mygo` CLI via `third_party/mygo/build-cli.ts`. `build-cli.ts` also applies
+`third_party/mygo/delta-prerelease-bases.patch` so `mygo build` generates deltas against both the
+latest stable release and the highest-version prerelease (within `deltas: 2`) instead of only
+GitHub's latest non-prerelease.
 
 ### Signing macOS builds
 
