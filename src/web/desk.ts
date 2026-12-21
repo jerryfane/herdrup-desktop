@@ -27,9 +27,9 @@ import { closeSettings, notifyLinkUpdated, openSettings, setLink, transportLink,
 import { showMenu, type MenuEntry } from "../menu";
 import { IndexedDBGrantStore, localOwnerHint, machineLists, type GrantStore, type MachineLists, type OwnerHint } from "./storage";
 import { OwnerGroups } from "./groups";
-import { currentOwnerLink, linkClosing, onBoard, OwnerRefusedError, SESSION_CHANGED, settingsLink, settingsPing, settingsScope, type OwnerLink } from "./ownerLink";
+import { boardLink, currentOwnerLink, linkClosing, onBoard, OwnerRefusedError, SESSION_CHANGED, settingsLink, settingsPing, settingsScope, type OwnerLink } from "./ownerLink";
 import { closeAgent, selectSheet } from "./agentActionsDesk";
-import { findTerminal } from "./terminalsDesk";
+import { findSessionTerminal } from "./terminalsDesk";
 import { StartedAgents } from "./startedAgents";
 import { boundShareStatements } from "./statements";
 import type { AcceptedAccess, RemoteShare, SharesChange, ShareSync } from "./shares";
@@ -1393,23 +1393,23 @@ export function createGuestDesk(env: DeskEnv) {
    const l = active;
    if (!l?.owner) throw new Error("not connected");
    if (!onBoard(l.id, target.machineID, target.session)) throw new Error(SESSION_CHANGED);
-   // herdr's owner gate streams and writes a plain shell under a terminal-scope grant only; the
-   // page offers the shell there only (terminals.ts), Forget everywhere.
+   // herdr's owner gate streams and writes a plain shell under a terminal-scope grant only.
    if (l.transport.scope !== "terminal") throw new OwnerRefusedError("pane.stream");
-   const saved = findTerminal(l.owner.hostID, target.paneID);
-   const view: AgentView = { token, paneID: saved.paneID, name: saved.label, harness: "", heading: saved.label, group: "terminal", status: "Terminal",
+   const term = await findSessionTerminal(boardLink(target.machineID, target.session), target.paneID);
+   if (active !== l) throw new Error(SESSION_CHANGED);
+   const view: AgentView = { token, paneID: term.paneID, name: term.label, harness: "", heading: term.label, group: "terminal", status: "Terminal",
     guest: true, guestGram: false, askForm: false, topicSessions: [], plainTerminal: true };
    if (token.startsWith(TOOL_TERMINAL_TOKEN_PREFIX)) {
     const prev = toolTerminals.get(token);
     if (prev) prev.life.abort(new Error("agent view changed; request was not sent"));
     const life = new AbortController();
-    const v: MountedView = { token, paneID: view.paneID, signal: life.signal, active: l, view, shareDetails: { agentName: saved.label, machineLabel: linkShareLabel(l) }, life, sending: false, terminal: null,
+    const v: MountedView = { token, paneID: view.paneID, signal: life.signal, active: l, view, shareDetails: { agentName: term.label, machineLabel: linkShareLabel(l) }, life, sending: false, terminal: null,
      topics: { last: { token, topics: [], offered: false, loaded: false, suggestions: [], suggestionsServed: false, requestedMs: 0 }, reading: null, again: false, shown: false, inbox: false, settled: false, retries: 0, next: null, nextAt: 0, asOf: 0 } };
     l.life.signal.addEventListener("abort", () => { toolTerminals.delete(token); life.abort(); }, { once: true });
     toolTerminals.set(token, v);
     return view;
    }
-   mountView(l, view, { agentName: saved.label, machineLabel: linkShareLabel(l) }, "");
+   mountView(l, view, { agentName: term.label, machineLabel: linkShareLabel(l) }, "");
    return view;
   },
 

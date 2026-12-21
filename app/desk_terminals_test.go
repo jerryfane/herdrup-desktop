@@ -11,7 +11,251 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 )
 
-func TestSavedTerminalSurvivesReopenWithoutCrossingScope(t *testing.T) {
+func TestTerminalsListsOnlyPlainShellsInServerOrderWithLabelFallback(t *testing.T) {
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "pane.list" {
+				return map[string]any{
+					"type": "pane_list",
+					"panes": []any{
+						map[string]any{"pane_id": "p-shell-2", "terminal_id": "t2", "workspace_id": "w1", "tab_id": "tab1", "label": "Build logs", "agent_status": "unknown", "focused": false, "revision": 1},
+						map[string]any{"pane_id": "p-agent", "terminal_id": "t-agent", "workspace_id": "w1", "tab_id": "tab1", "label": "Claude", "agent": "claude", "agent_status": "idle", "focused": false, "revision": 1},
+						map[string]any{"pane_id": "p-session", "terminal_id": "t-sess", "workspace_id": "w1", "tab_id": "tab1", "label": "Session only", "agent_session": map[string]any{"agent": "codex", "kind": "id", "source": "cli", "value": "abc"}, "agent_status": "idle", "focused": false, "revision": 1},
+						map[string]any{"pane_id": "p-shell-1", "terminal_id": "t1", "workspace_id": "w2", "tab_id": "tab2", "agent_status": "unknown", "focused": true, "revision": 2},
+						map[string]any{"pane_id": "p-shell-blank", "terminal_id": "t3", "workspace_id": "w2", "tab_id": "tab3", "label": "   ", "agent_status": "unknown", "focused": false, "revision": 3},
+					},
+				}, nil
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	got, err := d.Terminals(context.Background(), board.MachineID, board.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TerminalPane{
+		{PaneID: "p-shell-2", TerminalID: "t2", Label: "Build logs", WorkspaceID: "w1", TabID: "tab1"},
+		{PaneID: "p-shell-1", TerminalID: "t1", Label: "Terminal", WorkspaceID: "w2", TabID: "tab2"},
+		{PaneID: "p-shell-blank", TerminalID: "t3", Label: "Terminal", WorkspaceID: "w2", TabID: "tab3"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d terminals %+v, want %d %+v", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("terminal[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	// Any listed plain-shell pane can be opened without local registration.
+	target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: "p-shell-1"}
+	view, err := d.OpenTerminalView(context.Background(), target, "shell")
+	if err != nil {
+		t.Fatalf("open listed shell: %v", err)
+	}
+	if view.Name != "Terminal" || view.Heading != "Terminal" || view.PaneID != "p-shell-1" {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+	// #531: the page reads topicSessions' length; null kept the terminal from opening.
+	if raw, _ := json.Marshal(view); !strings.Contains(string(raw), `"topicSessions":[]`) {
+		t.Fatalf("a terminal's view must carry an empty topic list: %s", raw)
+	}
+
+	// Agent panes and unknown panes cannot be opened as plain terminals.
+	for _, bad := range []string{"p-agent", "p-session", "no-such-pane"} {
+		if _, err := d.OpenTerminalView(context.Background(), AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: bad}, "bad"); err == nil {
+			t.Fatalf("opened non-terminal pane %q", bad)
+		}
+	}
+}
+
+func TestTerminalsHidesListWhenPaneListUnsupported(t *testing.T) {
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "pane.list" {
+				return nil, &fakeherdr.APIError{Code: "unknown_method", Message: "unknown method pane.list"}
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	got, err := d.Terminals(context.Background(), board.MachineID, board.Session)
+	if err != nil {
+		t.Fatalf("unsupported pane.list returned error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected empty list on unsupported server, got %+v", got)
+	}
+}
+
+func TestCreateTerminalUsesLowestFreeServerLabelAndKeepsPaneOnRenameFailure(t *testing.T) {
+	var renames []string
+	failRename := false
+	panes := []map[string]any{
+		{"pane_id": "p1", "terminal_id": "t1", "workspace_id": "w1", "tab_id": "tab1", "label": "Terminal 1", "agent_status": "unknown", "focused": false, "revision": 1},
+		{"pane_id": "p3", "terminal_id": "t3", "workspace_id": "w1", "tab_id": "tab1", "label": "Terminal 3", "agent": "claude", "agent_status": "idle", "focused": false, "revision": 1},
+	}
+	nextID := 10
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.split":
+				nextID++
+				id := "p-new-" + string(rune('0'+nextID-10))
+				pane := map[string]any{"pane_id": id, "terminal_id": id, "workspace_id": "w1", "tab_id": "tab1", "agent_status": "unknown", "focused": true, "revision": 1}
+				panes = append(panes, pane)
+				return map[string]any{"type": "pane_info", "pane": pane}, nil
+			case "pane.list":
+				out := make([]any, len(panes))
+				for i, p := range panes {
+					out[i] = p
+				}
+				return map[string]any{"type": "pane_list", "panes": out}, nil
+			case "pane.rename":
+				var p struct {
+					PaneID string `json:"pane_id"`
+					Label  string `json:"label"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				renames = append(renames, p.PaneID+"="+p.Label)
+				if failRename {
+					return nil, &fakeherdr.APIError{Code: "permission_denied", Message: "rename refused"}
+				}
+				for _, pane := range panes {
+					if pane["pane_id"] == p.PaneID {
+						pane["label"] = p.Label
+						return map[string]any{"type": "pane_info", "pane": pane}, nil
+					}
+				}
+				return nil, &fakeherdr.APIError{Code: "not_found", Message: "missing"}
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	if err := d.OpenCreation(board.MachineID, board.Session, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := d.CreateTerminal(context.Background(), "c1")
+	if err != nil || r1.Phase != "started" || r1.Terminal == nil {
+		t.Fatalf("create 1: %+v %v", r1, err)
+	}
+	if r1.Terminal.Label != "Terminal 2" {
+		t.Fatalf("expected lowest free label Terminal 2, got %q (renames=%v)", r1.Terminal.Label, renames)
+	}
+	d.CloseCreation("c1")
+
+	// Next create should pick Terminal 4 (1, 2, 3 are taken; 3 is on an agent pane).
+	// When rename fails, the pane is kept and displays as "Terminal".
+	failRename = true
+	if err := d.OpenCreation(board.MachineID, board.Session, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := d.CreateTerminal(context.Background(), "c2")
+	if err != nil || r2.Phase != "started" || r2.Terminal == nil {
+		t.Fatalf("create 2: %+v %v", r2, err)
+	}
+	if r2.Terminal.Label != "Terminal" {
+		t.Fatalf("expected fallback label Terminal on rename failure, got %q", r2.Terminal.Label)
+	}
+	if len(renames) != 2 || !strings.HasSuffix(renames[1], "=Terminal 4") {
+		t.Fatalf("expected rename attempt to Terminal 4, got %v", renames)
+	}
+}
+
+func TestLegacyTerminalsMigrationRenamesOnlyEmptyLabelLivePanesThenDropsStore(t *testing.T) {
+	var renames []string
+	panes := []map[string]any{
+		{"pane_id": "p-empty", "terminal_id": "t1", "workspace_id": "w1", "tab_id": "tab1", "agent_status": "unknown", "focused": false, "revision": 1},
+		{"pane_id": "p-labeled", "terminal_id": "t2", "workspace_id": "w1", "tab_id": "tab1", "label": "Server Name", "agent_status": "unknown", "focused": false, "revision": 1},
+		{"pane_id": "p-fail", "terminal_id": "t3", "workspace_id": "w1", "tab_id": "tab1", "agent_status": "unknown", "focused": false, "revision": 1},
+	}
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.list":
+				out := make([]any, len(panes))
+				for i, p := range panes {
+					out[i] = p
+				}
+				return map[string]any{"type": "pane_list", "panes": out}, nil
+			case "pane.rename":
+				var p struct {
+					PaneID string `json:"pane_id"`
+					Label  string `json:"label"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				renames = append(renames, p.PaneID+"="+p.Label)
+				if p.PaneID == "p-fail" {
+					return nil, &fakeherdr.APIError{Code: "permission_denied", Message: "cannot rename"}
+				}
+				for _, pane := range panes {
+					if pane["pane_id"] == p.PaneID {
+						pane["label"] = p.Label
+						return map[string]any{"type": "pane_info", "pane": pane}, nil
+					}
+				}
+				return nil, &fakeherdr.APIError{Code: "not_found", Message: "missing"}
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+
+	board := d.Board()
+	scope := terminalScope(board.MachineID, board.Session)
+	legacy := map[string][]legacySavedTerminal{
+		scope: {
+			{PaneID: "p-empty", Label: "Build logs"},
+			{PaneID: "p-labeled", Label: "Old Local Name"},
+			{PaneID: "p-gone", Label: "Dead Shell"},
+			{PaneID: "p-fail", Label: "Failing Name"},
+		},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(d.dir, "terminals.json")
+	if err := os.WriteFile(legacyPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.Terminals(context.Background(), board.MachineID, board.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(renames) != 2 || renames[0] != "p-empty=Build logs" || renames[1] != "p-fail=Failing Name" {
+		t.Fatalf("unexpected migration renames: %v", renames)
+	}
+	if len(got) != 3 || got[0].Label != "Build logs" || got[1].Label != "Server Name" || got[2].Label != "Terminal" {
+		t.Fatalf("unexpected terminals after migration: %+v", got)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy terminals.json to be deleted, stat err=%v", err)
+	}
+
+	// Second call must not retry migration.
+	if _, err := d.Terminals(context.Background(), board.MachineID, board.Session); err != nil {
+		t.Fatal(err)
+	}
+	if len(renames) != 2 {
+		t.Fatalf("migration retried on second load: %v", renames)
+	}
+}
+
+func TestTerminalRenameCloseAndWriteAuthority(t *testing.T) {
 	d, fixture, starts := creationDesk(t, false)
 	result, err := d.CreateTerminal(context.Background(), "create")
 	if err != nil || result.Phase != "started" || result.Terminal == nil {
@@ -25,75 +269,29 @@ func TestSavedTerminalSurvivesReopenWithoutCrossingScope(t *testing.T) {
 	if labels := creationState(t, fixture)["labels"].(map[string]string); labels[target.PaneID] != "Build logs" {
 		t.Fatalf("pane name did not reach daemon: %+v", labels)
 	}
-	reopened := newDesk(d.dir)
-	saved, err := reopened.terminals.list(terminalScope(target.MachineID, target.Session))
-	if err != nil || len(saved) != 1 || saved[0].Label != "Build logs" || saved[0].PaneID != target.PaneID {
-		t.Fatalf("reopened: %+v %v", saved, err)
-	}
-	for _, scope := range []string{terminalScope("another-host", target.Session), terminalScope(target.MachineID, "another-session")} {
-		rows, err := reopened.terminals.list(scope)
-		if err != nil || len(rows) != 0 {
-			t.Fatalf("cross-scope saved terminal: %+v %v", rows, err)
-		}
-	}
 	if starts.Load() != 0 {
 		t.Fatal("plain terminal started an agent")
 	}
-	view, err := d.OpenTerminalView(target, "shell")
-	if err != nil {
+	listed, err := d.Terminals(context.Background(), target.MachineID, target.Session)
+	if err != nil || len(listed) != 1 || listed[0].Label != "Build logs" || listed[0].PaneID != target.PaneID {
+		t.Fatalf("listed: %+v %v", listed, err)
+	}
+	if _, err := d.OpenTerminalView(context.Background(), target, "shell"); err != nil {
 		t.Fatal(err)
 	}
-	// #531: the page reads topicSessions' length; null kept the saved terminal from opening.
-	if raw, _ := json.Marshal(view); !strings.Contains(string(raw), `"topicSessions":[]`) {
-		t.Fatalf("a saved terminal's view must carry an empty topic list: %s", raw)
-	}
-	forged := target
-	forged.PaneID = "not-saved"
-	if _, err := d.OpenTerminalView(forged, "forged"); err == nil {
-		t.Fatal("opened unsaved pane")
-	}
-	if err := d.ForgetTerminal(target); err != nil {
+	if err := d.CloseTerminal(context.Background(), target); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.ChatPrompt(context.Background(), "shell", "must not reach forgotten pane"); err == nil {
-		t.Fatal("forgotten terminal retained write authority")
+	if _, err := d.ChatPrompt(context.Background(), "shell", "must not reach closed pane"); err == nil {
+		t.Fatal("closed terminal retained write authority")
 	}
-	if state := creationState(t, fixture); len(state["panes"].([]string)) != 1 || strings.Contains(state["calls"].(string), "pane.close") {
-		t.Fatalf("forget closed remote shell: %+v", state)
+	after, err := d.Terminals(context.Background(), target.MachineID, target.Session)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("closed pane still listed: %+v %v", after, err)
 	}
 }
 
-func TestTerminalPersistenceFailureClosesOnlyNewPane(t *testing.T) {
-	d, fixture, _ := creationDesk(t, false)
-	scope := terminalScope(d.Board().MachineID, d.Board().Session)
-	if _, err := d.terminals.list(scope); err != nil {
-		t.Fatal(err)
-	}
-	original := d.terminals.path
-	blocker := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blocker, []byte("block"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	d.terminals.path = filepath.Join(blocker, "terminals.json")
-	failed, err := d.CreateTerminal(context.Background(), "create")
-	if err != nil || failed.Phase != "failed" {
-		t.Fatalf("save failure: %+v %v", failed, err)
-	}
-	if state := creationState(t, fixture); len(state["panes"].([]string)) != 0 {
-		t.Fatalf("failed save leaked pane: %+v", state)
-	}
-	d.terminals.path = original
-	result, err := d.CreateTerminal(context.Background(), "create")
-	if err != nil || result.Phase != "started" || result.Terminal == nil {
-		t.Fatalf("retry: %+v %v", result, err)
-	}
-	saved, err := d.terminals.list(scope)
-	if err != nil || len(saved) != 1 || saved[0].PaneID != result.Terminal.PaneID {
-		t.Fatalf("failed save polluted records: %+v %v", saved, err)
-	}
-}
-
-func TestPlainTerminalWritesWithoutSubmittingAndRetainsUncertainClose(t *testing.T) {
+func TestPlainTerminalWritesWithoutSubmittingAndSurfacesErrors(t *testing.T) {
 	fixture := fakeherdr.NewCreation(nil)
 	writes := make(chan string, 4)
 	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
@@ -121,6 +319,7 @@ func TestPlainTerminalWritesWithoutSubmittingAndRetainsUncertainClose(t *testing
 			return previous(method, raw)
 		}
 	})
+	t.Cleanup(d.Disconnect)
 	board := d.Board()
 	if err := d.OpenCreation(board.MachineID, board.Session, "terminal"); err != nil {
 		t.Fatal(err)
@@ -129,16 +328,19 @@ func TestPlainTerminalWritesWithoutSubmittingAndRetainsUncertainClose(t *testing
 	if err != nil || result.Terminal == nil {
 		t.Fatalf("create: %+v %v", result, err)
 	}
+	if result.Terminal.Label != "Terminal" {
+		t.Fatalf("expected fallback label on refused rename during create, got %q", result.Terminal.Label)
+	}
 	target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: result.Terminal.PaneID}
-	if _, err := d.OpenTerminalView(target, "shell"); err != nil {
+	if _, err := d.OpenTerminalView(context.Background(), target, "shell"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.RenameTerminal(context.Background(), target, "Not saved"); err == nil {
 		t.Fatal("rename refusal was hidden")
 	}
-	unchanged, err := d.SavedTerminals(target.MachineID, target.Session)
-	if err != nil || len(unchanged) != 1 || unchanged[0].Label != result.Terminal.Label {
-		t.Fatalf("refused rename changed saved name: %+v %v", unchanged, err)
+	unchanged, err := d.Terminals(context.Background(), target.MachineID, target.Session)
+	if err != nil || len(unchanged) != 1 || unchanged[0].Label != "Terminal" {
+		t.Fatalf("refused rename changed label: %+v %v", unchanged, err)
 	}
 	receipt, err := d.ChatPrompt(context.Background(), "shell", "printf hello")
 	if err != nil || !strings.Contains(receipt, `"delivery":"written"`) {
@@ -155,9 +357,9 @@ func TestPlainTerminalWritesWithoutSubmittingAndRetainsUncertainClose(t *testing
 	if err := d.CloseTerminal(context.Background(), target); err == nil {
 		t.Fatal("unexpected close reply accepted")
 	}
-	saved, err := d.SavedTerminals(target.MachineID, target.Session)
-	if err != nil || len(saved) != 1 || saved[0].PaneID != target.PaneID {
-		t.Fatalf("uncertain close lost handle: %+v %v", saved, err)
+	stillThere, err := d.Terminals(context.Background(), target.MachineID, target.Session)
+	if err != nil || len(stillThere) != 1 || stillThere[0].PaneID != target.PaneID {
+		t.Fatalf("failed close dropped pane from server list: %+v %v", stillThere, err)
 	}
 }
 
@@ -175,7 +377,6 @@ func TestTerminalCreationRejectsClosedScope(t *testing.T) {
 func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	d, _, _ := creationDesk(t, false)
 	board := d.Board()
-	// Create two real shell panes in the same scope.
 	r1, err := d.CreateTerminal(context.Background(), "create")
 	if err != nil || r1.Phase != "started" || r1.Terminal == nil {
 		t.Fatalf("create 1: %+v %v", r1, err)
@@ -190,32 +391,28 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	}
 	d.CloseCreation("create2")
 
-	// Mount a primary view first (simulating the open agent view).
 	primaryTarget := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r1.Terminal.PaneID}
-	if _, err := d.OpenTerminalView(primaryTarget, "primary-view"); err != nil {
+	if _, err := d.OpenTerminalView(context.Background(), primaryTarget, "primary-view"); err != nil {
 		t.Fatalf("open primary: %v", err)
 	}
 
-	// Open two auxiliary tool-terminal views alongside the primary view.
 	t1Target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r1.Terminal.PaneID}
 	t2Target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r2.Terminal.PaneID}
 	toolTok1 := toolTerminalTokenPrefix + "one"
 	toolTok2 := toolTerminalTokenPrefix + "two"
 
-	v1, err := d.OpenTerminalView(t1Target, toolTok1)
+	v1, err := d.OpenTerminalView(context.Background(), t1Target, toolTok1)
 	if err != nil || v1.PaneID != r1.Terminal.PaneID {
 		t.Fatalf("open tool 1: %+v %v", v1, err)
 	}
-	v2, err := d.OpenTerminalView(t2Target, toolTok2)
+	v2, err := d.OpenTerminalView(context.Background(), t2Target, toolTok2)
 	if err != nil || v2.PaneID != r2.Terminal.PaneID {
 		t.Fatalf("open tool 2: %+v %v", v2, err)
 	}
 
-	// Primary view must still be alive and resolvable.
 	if _, err := d.agentView("primary-view"); err != nil {
 		t.Fatalf("primary view was replaced by tool terminals: %v", err)
 	}
-	// Both tool views must resolve through terminalView with their own pane IDs.
 	tv1, err := d.terminalView(toolTok1)
 	if err != nil || tv1.PaneID != r1.Terminal.PaneID {
 		t.Fatalf("terminalView 1: %v %+v", err, tv1)
@@ -225,7 +422,6 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 		t.Fatalf("terminalView 2: %v %+v", err, tv2)
 	}
 
-	// Closing one tool terminal leaves primary and the other tool terminal intact.
 	d.CloseAgentView(toolTok1)
 	if _, err := d.terminalView(toolTok1); err == nil {
 		t.Fatal("closed tool 1 still resolved")
@@ -237,7 +433,6 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 		t.Fatalf("closing tool 1 broke primary view: %v", err)
 	}
 
-	// Closing primary view cleans up remaining tool terminals.
 	d.CloseAgentView("primary-view")
 	if _, err := d.terminalView(toolTok2); err == nil {
 		t.Fatal("tool 2 survived primary view close")

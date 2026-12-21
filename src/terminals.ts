@@ -1,4 +1,4 @@
-import { Desk, events, type AgentTarget, type BoardUpdate, type SavedTerminal } from "./mygo";
+import { Desk, events, type AgentTarget, type BoardUpdate, type TerminalPane } from "./mygo";
 import { savedTerminalChanged, selectInteraction } from "./interaction";
 import "./terminals.css";
 import { errorText } from "./errors";
@@ -13,8 +13,8 @@ const session = (value: string) => value === "default" ? "" : value;
 let active: { scope: Scope; writes: boolean; close(): void } | null = null;
 events.boardChanged.on(board => { if (active && (active.scope.machineID !== board.machineID || session(active.scope.session) !== session(board.session))) active.close(); });
 // Renaming and closing write on the machine: a web owner's link may only under a terminal-scope
-// grant (shellModel.ts ownerWrites); forgetting stays on this device. A sheet built for other
-// writes than the connection now has closes, its confirmation too.
+// grant (shellModel.ts ownerWrites). A sheet built for other writes than the connection now has
+// closes, its confirmation too.
 let writes = ownerWrites({}), machine = "";
 events.stateChanged.on(state => {
   writes = ownerWrites(state); machine = state.machine;
@@ -25,14 +25,14 @@ void Desk.state().then(state => { machine ||= state.machine; }).catch(() => {});
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; }
 function button(text: string, action: () => void) { const node = el("button", "", text); node.type = "button"; node.onclick = action; return node; }
 
-/** The saved terminals' rows for the roster (main.ts renderRows): `redraw` draws the roster
+/** The plain shell terminals' rows for the roster (main.ts renderRows): `redraw` draws the roster
  *  again, `focusPane` has it give the focus to a pane's row once drawn (rosterFocus.ts). */
 export async function terminalRows(scope: Scope, query: string, symbol: SymbolRenderer, redraw: () => Promise<void>, focusPane: (paneID: string, trigger: HTMLElement) => void): Promise<HTMLElement | null> {
-  // The browser lists saved terminals once its terminals group is registered (shellModel.ts).
-  if (!deskOffers("savedTerminals")) return null;
-  const saved = await Desk.savedTerminals(scope.machineID, scope.session);
+  // The browser lists terminals once its terminals group is registered (shellModel.ts).
+  if (!deskOffers("terminals")) return null;
+  const listed = await Desk.terminals(scope.machineID, scope.session);
   const needle = query.trim().toLocaleLowerCase();
-  const entries = saved.filter(entry => !needle || entry.label.toLocaleLowerCase().includes(needle));
+  const entries = listed.filter(entry => !needle || entry.label.toLocaleLowerCase().includes(needle));
   if (!entries.length) return null;
   const section = el("section", "saved-terminals"), heading = el("h2", "saved-terminals-heading", "Terminals");
   section.append(heading);
@@ -43,32 +43,37 @@ export async function terminalRows(scope: Scope, query: string, symbol: SymbolRe
     const icon = el("span", "saved-terminal-icon"); icon.setAttribute("aria-hidden", "true"); icon.append(await symbol("terminal", 17, "semibold"));
     const label = el("span", "saved-terminal-label t-card-title", entry.label);
     const text = el("span", "saved-terminal-text"); text.append(label, el("span", "saved-terminal-kind t-card-subtitle", "shell"));
-    const manage = () => manageTerminal(target, entry, row, redraw, focusPane);
-    // The shell opens where the connection may stream and write it (ownerWrites, as Rename and
-    // Close); elsewhere the row offers what this device can do: Forget.
-    const open = writes ? () => { void selectInteraction(target, undefined, true).then(() => { document.getElementById("select")!.hidden = true; }).catch(error => { label.textContent = `${entry.label}: ${errorText(error)}`; }); } : manage;
-    const options = button("…", manage); options.setAttribute("aria-label", `${entry.label} options`);
-    options.onclick = event => { event.stopPropagation(); manage(); };
-    row.onclick = open;
+    const manage = () => { if (writes) manageTerminal(target, entry, row, redraw, focusPane); };
+    const open = writes ? () => { void selectInteraction(target, undefined, true).then(() => { document.getElementById("select")!.hidden = true; }).catch(error => { label.textContent = `${entry.label}: ${errorText(error)}`; }); } : undefined;
+    row.onclick = open ?? null;
     row.onkeydown = event => {
       if (event.target !== row) return;
-      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
-      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); manage(); }
+      if (open && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); open(); }
+      if (writes && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) { event.preventDefault(); manage(); }
     };
-    row.oncontextmenu = event => { event.preventDefault(); manage(); };
-    row.append(icon, text, options); section.append(row);
+    if (writes) {
+      row.oncontextmenu = event => { event.preventDefault(); manage(); };
+      const options = button("…", manage); options.setAttribute("aria-label", `${entry.label} options`);
+      options.onclick = event => { event.stopPropagation(); manage(); };
+      row.append(icon, text, options);
+    } else {
+      row.append(icon, text);
+    }
+    section.append(row);
   }
   return section;
 }
 
 /** Manage terminal, a dialog (overlay.ts) as Rename agent: the Name field, quiet "Close
- *  terminal…" and "Forget…" at the footer's start, the one violet Save at its end. Close or
- *  Forget turns the same box into a confirm (Cancel, then the violet action); Esc goes back. */
-function manageTerminal(target: AgentTarget, terminal: SavedTerminal, row: HTMLElement, redraw: () => Promise<void>, focusPane: (paneID: string, trigger: HTMLElement) => void) {
+ *  terminal…" at the footer's start, the one violet Save at its end. Close turns the same box
+ *  into a confirm (Cancel, then the violet action); Esc goes back. */
+function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLElement, redraw: () => Promise<void>, focusPane: (paneID: string, trigger: HTMLElement) => void) {
   active?.close();
+  const offer = manageOffer(writes);
+  if (!offer.rename && !offer.actions.length) return;
   let disposed = false, busy = false, changed = false, step: "form" | "confirm" = "form";
-  const offer = manageOffer(writes), where = machine || "this machine";
-  const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}, saved on this device.`, form: true, cls: "terminal-manage-dialog" });
+  const where = machine || "this machine";
+  const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}.`, form: true, cls: "terminal-manage-dialog" });
   const { dialog } = shell, form = shell.form!;
   const x = dialog.querySelector<HTMLButtonElement>(".dialog-close")!;
   const input = el("input"); input.id = "terminal-manage-name"; input.value = terminal.label;
@@ -76,7 +81,7 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, row: HTMLE
   const field = formField("Name", input, "Shown in the Agents list.");
   if (offer.rename) shell.add(field.root);
   const asks = offer.actions.map(action => footerButton(actionAsk(action), "ghost", () => ask(action)));
-  asks.at(-1)!.classList.add("terminal-manage-start");
+  if (asks.length) asks.at(-1)!.classList.add("terminal-manage-start");
   shell.footer.append(...asks);
   if (offer.rename) { const save = el("button", "button-filled", "Save"); save.type = "submit"; shell.footer.append(save); }
 
@@ -95,7 +100,7 @@ function manageTerminal(target: AgentTarget, terminal: SavedTerminal, row: HTMLE
   function ask(action: TerminalAction) {
     const copy = confirmCopy(action, terminal.label, where);
     cTitle.textContent = copy.title; cText.textContent = copy.message; go.textContent = copy.go;
-    go.onclick = () => { void perform(() => action === "close" ? Desk.closeTerminal(target) : Desk.forgetTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; cancel.focus(); }); };
+    go.onclick = () => { void perform(() => Desk.closeTerminal(target), null, error => { status.textContent = errorText(error); status.hidden = false; cancel.focus(); }); };
     step = "confirm"; status.hidden = true; form.hidden = true; x.hidden = true; confirm.hidden = false;
     dialog.setAttribute("role", "alertdialog"); labelled(cTitle, cText);
     cancel.focus();

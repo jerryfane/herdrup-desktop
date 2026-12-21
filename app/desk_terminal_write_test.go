@@ -199,7 +199,7 @@ func terminalDesk(t *testing.T, serve func(next func(string, json.RawMessage) (a
 		t.Fatalf("create: %+v %v", result, err)
 	}
 	target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: result.Terminal.PaneID}
-	if _, err := d.OpenTerminalView(target, "shell"); err != nil {
+	if _, err := d.OpenTerminalView(context.Background(), target, "shell"); err != nil {
 		t.Fatal(err)
 	}
 	return d, target.PaneID

@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as ChatToolTerminalsMod from "../src/chatToolTerminals";
-import type { SavedTerminal } from "../src/mygo";
+import type { TerminalPane } from "../src/mygo";
 
 type Handler = (...args: unknown[]) => unknown;
 const G = globalThis as Record<string, unknown>;
@@ -116,14 +116,14 @@ describe("ChatToolTerminals", () => {
  });
 
  test("lists scoped terminals, creates multiple shells, copies active pane ID, and isolates input per pane without duplicate streams or destroying shells", async () => {
-  const existing: SavedTerminal[] = [{ id: "s1", paneID: "pane-existing", label: "Build", createdUnixMs: 1 }];
+  const existing: TerminalPane[] = [{ paneID: "pane-existing", terminalID: "pane-existing", label: "Build", workspaceID: "w1", tabID: "t1" }];
   let nextPane = 2;
   handlers = {
-   "Desk.SavedTerminals": () => [...existing],
+   "Desk.Terminals": () => [...existing],
    "Desk.OpenCreation": () => ({ machineID: "m1", session: "", host: "m1", hosts: [], agents: [], defaultAgent: "", recentDirs: [] }),
    "Desk.CreateTerminal": () => {
     const id = `pane-new-${nextPane++}`;
-    const terminal: SavedTerminal = { id, paneID: id, label: `Terminal ${nextPane - 1}`, createdUnixMs: nextPane };
+    const terminal: TerminalPane = { paneID: id, terminalID: id, label: `Terminal ${nextPane - 1}`, workspaceID: "w1", tabID: "t1" };
     existing.push(terminal);
     return { phase: "started", terminal, message: "" };
    },
@@ -247,7 +247,7 @@ describe("ChatToolTerminals", () => {
 
  test("surfaces creation failure inline and enforces auth/capability downgrade", async () => {
   handlers = {
-   "Desk.SavedTerminals": () => [{ id: "s1", paneID: "pane-s1", label: "Shell 1", createdUnixMs: 1 }],
+   "Desk.Terminals": () => [{ paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" }],
    "Desk.OpenCreation": () => ({ machineID: "m1", session: "", host: "m1", hosts: [], agents: [], defaultAgent: "", recentDirs: [] }),
    "Desk.CreateTerminal": () => ({ phase: "failed", message: "pane.split refused by host" }),
    "Desk.CloseCreation": () => undefined,
@@ -310,9 +310,9 @@ describe("ChatToolTerminals", () => {
 
  test("routes stream frames strictly by viewToken+streamID, reconnects active shell cleanly, and handles external rename/forget", async () => {
   handlers = {
-   "Desk.SavedTerminals": () => [
-    { id: "s1", paneID: "pane-s1", label: "Shell 1", createdUnixMs: 1 },
-    { id: "s2", paneID: "pane-s2", label: "Shell 2", createdUnixMs: 2 },
+   "Desk.Terminals": () => [
+    { paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" },
+    { paneID: "pane-s2", terminalID: "pane-s2", label: "Shell 2", workspaceID: "w1", tabID: "t1" },
    ],
    "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
     token,
@@ -392,9 +392,9 @@ describe("ChatToolTerminals", () => {
 
  test("request-driven terminal open ({ focus: false }) never steals focus on mount, stream ready, or setVisible", async () => {
   handlers = {
-   "Desk.SavedTerminals": () => [
-    { id: "s1", paneID: "pane-s1", label: "Shell 1", createdUnixMs: 1 },
-    { id: "s2", paneID: "pane-s2", label: "Shell 2", createdUnixMs: 2 },
+   "Desk.Terminals": () => [
+    { paneID: "pane-s1", terminalID: "pane-s1", label: "Shell 1", workspaceID: "w1", tabID: "t1" },
+    { paneID: "pane-s2", terminalID: "pane-s2", label: "Shell 2", workspaceID: "w1", tabID: "t1" },
    ],
    "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
     token,

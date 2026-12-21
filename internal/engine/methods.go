@@ -340,6 +340,10 @@ func (c *Client) BackgroundPane(ctx context.Context) (string, error) {
 	return result.Pane.PaneID, err
 }
 
+func (c *Client) PaneList(ctx context.Context) (herdrapi.ResponseResultPaneList, error) {
+	return call[herdrapi.ResponseResultPaneList](ctx, c, "pane.list", herdrapi.PaneListParams{})
+}
+
 func (c *Client) PaneClose(ctx context.Context, pane string) error {
 	_, err := c.do(ctx, "pane.close", herdrapi.PaneTarget{PaneID: pane})
 	return err

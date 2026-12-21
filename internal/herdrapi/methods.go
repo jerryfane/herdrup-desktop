@@ -197,6 +197,7 @@ var Methods = []Method{
 	// session_transfer.rs:533 (confirm).
 	{Name: "agent.transfer_session", Params: typeOf[AgentTransferSessionParams](), Results: []Result{result[ResponseResultAgentInfo]("agent_info")}, Capability: CapabilityAgentSessionTransfer},
 	{Name: "pane.split", Params: typeOf[PaneSplitParams](), Results: []Result{result[ResponseResultPaneInfo]("pane_info")}},
+	{Name: "pane.list", Params: typeOf[PaneListParams](), Results: []Result{result[ResponseResultPaneList]("pane_list")}},
 	{Name: "agent.kinds", Params: typeOf[EmptyParams](), Results: []Result{result[ResponseResultAgentKinds]("agent_kinds")}},
 	{Name: "agent.start", Params: typeOf[AgentStartParams](), Results: []Result{result[ResponseResultAgentStarted]("agent_started")}},
 	{Name: "pane.process_info", Params: typeOf[PaneProcessInfoParams](), Results: []Result{result[ResponseResultPaneProcessInfo]("pane_process_info")}},
