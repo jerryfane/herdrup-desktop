@@ -74,6 +74,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  folderShareRequested: event("folderShareRequested"),
  guestInvitationOpened: event("guestInvitationOpened"),
  pairingLinkOpened: event("pairingLinkOpened"),
+ mcpConnectLinkOpened: event("mcpConnectLinkOpened"),
  terminalChanged: event("terminalChanged"),
  chatMenu: event("chatMenu"),
  chatFileProgress: event("chatFileProgress"),

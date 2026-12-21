@@ -68,7 +68,7 @@ func main() {
 	voiceKey := newVoiceKey(dir, pageURL+"voice-island.html", func() *mygo.Window { return win })
 	mygo.Bind(voiceKey)
 	mygo.App.OnOpenURL(func(url string) {
-		if (desk.queueGuestInvitation(url) || desk.queuePairingLink(url) || desk.queueAccountLink(url)) && win != nil {
+		if (desk.queueGuestInvitation(url) || desk.queuePairingLink(url) || desk.queueAccountLink(url) || desk.queueMCPConnectLink(url)) && win != nil {
 			showWindow(win)
 		}
 	})

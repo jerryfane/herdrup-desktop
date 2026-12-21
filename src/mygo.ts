@@ -1234,6 +1234,77 @@ export interface MCPConfig {
   configJson: string;
 }
 
+/** MCPConnectAgent is one active agent selectable for an MCP connection. */
+export interface MCPConnectAgent {
+  terminalId: string;
+  name: string;
+  title?: string;
+  agent?: string;
+  agentSession?: string;
+}
+
+/** MCPConnectApproveResult is the structured outcome of approving a request. */
+export interface MCPConnectApproveResult {
+  approved: boolean;
+  wrongCode?: boolean;
+  attemptsLeft?: number;
+  denied?: boolean;
+  notPending?: boolean;
+  problem?: string;
+}
+
+/** MCPConnectLink is a parsed herdrup://mcp-connect deep link. */
+export interface MCPConnectLink {
+  gateway: string;
+  requestId: string;
+}
+
+/**
+ * MCPConnectMachineAgents groups selectable agents under one owner machine
+ * advertising capabilities.mcp_grants.
+ */
+export interface MCPConnectMachineAgents {
+  machineId: string;
+  machineLabel: string;
+  agents: MCPConnectAgent[];
+}
+
+/** MCPConnectRequest is the pending OAuth request returned by GET /v1/mcp/requests/:id. */
+export interface MCPConnectRequest {
+  gateway: string;
+  requestId: string;
+  clientName: string;
+  redirectHost: string;
+  devicePub: string;
+  expiresMs: number;
+}
+
+/** MCPConnectSelection is the set of terminal IDs chosen on one saved machine. */
+export interface MCPConnectSelection {
+  machineId: string;
+  agents: string[];
+}
+
+/** MCPConnection is one AI app connection from GET /v1/mcp/connections. */
+export interface MCPConnection {
+  cid: string;
+  label: string;
+  client_name: string;
+  machines: MCPConnectionMachine[];
+  created_ms: number;
+  last_used_ms: number;
+  ended_ms?: number;
+  end_reason?: string;
+}
+
+/** MCPConnectionMachine is one machine entry on a gateway connection. */
+export interface MCPConnectionMachine {
+  host_id: string;
+  machine_label: string;
+  grant_id: string;
+  agent_count: number;
+}
+
 /**
  * Machine is a saved connection. It holds no secret: the key stays in its
  * file and a password is never written down.
@@ -3095,6 +3166,54 @@ export const Desk = {
   mcpConfig(): Promise<MCPConfig> {
     return call("Desk.MCPConfig");
   },
+  /**
+   * MCPConnectApprove creates per-machine MCP grants for the selected agents and
+   * submits the approval to the MCP gateway. On any approval failure (wrong code,
+   * 409 not_pending, or network/server error), all grants created in this call
+   * are revoked so nothing dangles.
+   */
+  mcpConnectApprove(gateway: string, requestID: string, code: string, label: string, devicePub: string, selections: MCPConnectSelection[]): Promise<MCPConnectApproveResult> {
+    return call("Desk.MCPConnectApprove", gateway, requestID, code, label, devicePub, selections);
+  },
+  /** MCPConnectDeny denies a pending MCP OAuth request. */
+  mcpConnectDeny(gateway: string, requestID: string): Promise<void> {
+    return call("Desk.MCPConnectDeny", gateway, requestID);
+  },
+  /** MCPConnectGetRequest fetches details of a pending MCP OAuth request. */
+  mcpConnectGetRequest(gateway: string, requestID: string): Promise<MCPConnectRequest> {
+    return call("Desk.MCPConnectGetRequest", gateway, requestID);
+  },
+  /**
+   * MCPConnectListAgents lists active agents grouped by owner saved machines that
+   * advertise capabilities.mcp_grants.
+   */
+  mcpConnectListAgents(): Promise<MCPConnectMachineAgents[]> {
+    return call("Desk.MCPConnectListAgents");
+  },
+  /** MCPConnectionRename updates the display label of a gateway connection. */
+  mcpConnectionRename(cid: string, label: string): Promise<void> {
+    return call("Desk.MCPConnectionRename", cid, label);
+  },
+  /**
+   * MCPConnectionRevoke revokes each machine's herdr MCP grant first, then
+   * deletes the connection on the MCP gateway. If any machine's grant cannot be
+   * revoked or confirmed absent, it returns an error naming the machine(s) and
+   * skips the gateway DELETE so the user can retry.
+   */
+  mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void> {
+    return call("Desk.MCPConnectionRevoke", cid, machines);
+  },
+  /** MCPConnectionsList lists the signed-in account's remote AI app connections. */
+  mcpConnectionsList(): Promise<MCPConnection[]> {
+    return call("Desk.MCPConnectionsList");
+  },
+  /**
+   * MCPConnectionsOffered reports whether AccountService /v1/health advertises
+   * the mcp_connections feature.
+   */
+  mcpConnectionsOffered(): Promise<boolean> {
+    return call("Desk.MCPConnectionsOffered");
+  },
   /** Machine returns the active saved machine, if any. */
   machine(): Promise<Machine | null> {
     return call("Desk.Machine");
@@ -3675,6 +3794,10 @@ export const Desk = {
   takeGuestInvitation(): Promise<string> {
     return call("Desk.TakeGuestInvitation");
   },
+  /** TakeMCPConnectLink hands a queued herdrup://mcp-connect link to the page once. */
+  takeMCPConnectLink(): Promise<MCPConnectLink | null> {
+    return call("Desk.TakeMCPConnectLink");
+  },
   /**
    * TakePairingLink hands the page the link the system opened as an offer to
    * confirm; nil when there is none. Each take gets a new id, so only the sheet
@@ -4107,6 +4230,11 @@ export const events = {
   terminalChanged: event<TerminalEvent>("terminal:changed"),
   chatMenu: event<ChatMenuChoice>("chat:menu"),
   paneAttachments: event<PaneAttachments>("pane:attachments"),
+  /**
+   * MCPConnectLinkOpened is sent when the system opens a herdrup://mcp-connect
+   * link; the page calls TakeMCPConnectLink to open the approval sheet.
+   */
+  mcpConnectLinkOpened: event<boolean>("mcp-connect-link:opened"),
   pairApproveUpdate: event<PairApproveUpdate>("pair-approve:update"),
   pairApproveProgress: event<PairApproveProgress>("pair-approve:progress"),
   /**

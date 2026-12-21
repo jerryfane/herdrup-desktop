@@ -533,6 +533,21 @@ func (c *Client) AccessToken(ctx context.Context) (string, error) {
 	return c.access, nil
 }
 
+// InvalidateAccessToken drops a cached access token if it is still current,
+// so the next AccessToken call refreshes from the account service. Callers
+// that talk to another service sharing the account bearer (such as the MCP
+// gateway) use this on a 401 before retrying once.
+func (c *Client) InvalidateAccessToken(token string) {
+	if token == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.access == token {
+		c.access = ""
+	}
+	c.mu.Unlock()
+}
+
 // refresh rotates the session once. It runs on its own context, so a
 // caller that gives up does not abandon a rotation the service already made:
 // its new refresh token is kept either way. When a cross-process lock path is

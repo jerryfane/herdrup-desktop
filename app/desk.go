@@ -310,6 +310,13 @@ type Desk struct {
 	// pairingLink is a herdrup://pair# link the system opened, until it is
 	// paired or discarded (desk_pairing.go); its token never leaves Go.
 	pairingLink pairingLink
+	// pendingMCPConnect is a herdrup://mcp-connect link the system opened,
+	// until the page takes it (desk_mcp_connect.go).
+	pendingMCPConnect *mcpConnectPending
+	// mcpHostMachines remembers host_id -> saved machineID for revoking MCP grants.
+	mcpHostMachines map[string]string
+	// mcpClientFor overrides ownerClient in tests for MCP grant RPCs.
+	mcpClientFor func(ctx context.Context, m Machine) (*engine.Client, func(), error)
 	state       ConnState
 	board       *BoardUpdate
 	// peers are the federation peers of board's agents.
