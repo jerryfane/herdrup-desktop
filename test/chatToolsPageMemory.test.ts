@@ -1,0 +1,557 @@
+import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+setDefaultTimeout(20_000);
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { FakeDocument, FakeElement } from "./fakeDom";
+import { importPage } from "./importPage";
+import type * as Interaction from "../src/interaction";
+import * as chatMarkdown from "../src/chatMarkdown";
+import type { AgentTarget, TerminalPane } from "../src/mygo";
+
+mock.module("../src/chatMarkdown", () => ({
+ ...chatMarkdown,
+ markdown: (text: string) => {
+  const body = document.createElement("div");
+  body.className = "chat-markdown";
+  body.textContent = text;
+  return body;
+ },
+}));
+
+const doc = new FakeDocument();
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+let calls: { method: string; args: unknown[] }[] = [];
+let answers: Record<string, (...args: unknown[]) => unknown> = {};
+let eventHandlers = new Map<string, Set<(payload: unknown) => void>>();
+let pageMod: typeof Interaction;
+let toolsOverlayCSS = "";
+let detailWidthPx = 1200;
+let realOpen: typeof Terminal.prototype.open;
+let realDispose: typeof Terminal.prototype.dispose;
+let realFocus: typeof Terminal.prototype.focus;
+let realWrite: typeof Terminal.prototype.write;
+let realFit: typeof FitAddon.prototype.fit;
+let terminalFocusCount = 0;
+
+async function settle() {
+ for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+function emitEvent(name: string, payload: unknown) {
+ for (const cb of eventHandlers.get(name) ?? []) cb(payload);
+}
+
+function findAll(root: FakeElement, selector: string): FakeElement[] {
+ return root.all().filter(n => n !== root && n.matches(selector));
+}
+
+beforeAll(async () => {
+ (doc as unknown as { createDocumentFragment(): FakeElement }).createDocumentFragment = () => new FakeElement("#fragment", doc);
+const origCreate = doc.createElement.bind(doc);
+ doc.createElement = (tag: string) => {
+  const node = origCreate(tag);
+  (node as unknown as { cloneNode: () => FakeElement }).cloneNode = () => {
+   const copy = origCreate(tag);
+   copy.className = node.className;
+   return copy;
+  };
+  const classes = () => new Set(node.className.split(" ").filter(Boolean));
+  (node as unknown as { classList: Record<string, unknown> }).classList = {
+   add: (...names: string[]) => {
+    const s = classes();
+    for (const n of names) s.add(n);
+    node.className = [...s].join(" ");
+   },
+   remove: (...names: string[]) => {
+    const s = classes();
+    for (const n of names) s.delete(n);
+    node.className = [...s].join(" ");
+   },
+   toggle: (name: string, force?: boolean) => {
+    const s = classes();
+    const on = force === undefined ? !s.has(name) : force;
+    if (on) s.add(name); else s.delete(name);
+    node.className = [...s].join(" ");
+    return on;
+   },
+   contains: (name: string) => classes().has(name),
+  };
+  (node.style as unknown as { removeProperty?: (k: string) => void }).removeProperty = () => {};
+  const origRemove = node.remove.bind(node);
+  node.remove = () => {
+   origRemove();
+   if (doc.activeElement && !doc.activeElement.connected()) doc.activeElement = doc.body;
+  };
+  return node;
+ };
+
+ const globals: Record<string, unknown> = {
+  document: doc,
+  HTMLElement: FakeElement,
+  HTMLButtonElement: FakeElement,
+  HTMLDetailsElement: class {},
+  HTMLInputElement: FakeElement,
+  Node: FakeElement,
+  window: Object.assign(doc.defaultView, {
+   setTimeout,
+   clearTimeout,
+   setInterval,
+   clearInterval,
+   devicePixelRatio: 1,
+   innerWidth: 1200,
+   innerHeight: 800,
+  }),
+  innerWidth: 1200,
+  innerHeight: 800,
+  devicePixelRatio: 1,
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  getComputedStyle: (el?: unknown) => ({
+   getPropertyValue: (name: string) => {
+    if (name === "--tools-overlay" && (el as FakeElement | undefined)?.className?.includes("chat-tools")) {
+     return toolsOverlayCSS;
+    }
+    return "";
+   },
+  }),
+  CSS: { escape: (text: string) => text },
+  matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  requestAnimationFrame: (run: () => void) => setImmediate(() => run(performance.now())),
+  cancelAnimationFrame: (id: ReturnType<typeof setImmediate>) => clearImmediate(id),
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  mygo: {
+   call: async (method: string, ...args: unknown[]) => {
+    calls.push({ method, args });
+    return answers[method]?.(...args);
+   },
+   on: (name: string, cb: (payload: unknown) => void) => {
+    let set = eventHandlers.get(name);
+    if (!set) { set = new Set(); eventHandlers.set(name, set); }
+    set.add(cb);
+    return () => { set?.delete(cb); };
+   },
+   once: () => () => {},
+  },
+ };
+ for (const [k, v] of Object.entries(globals)) {
+  saved[k] = G[k];
+  G[k] = v;
+ }
+
+ realOpen = Terminal.prototype.open;
+ realDispose = Terminal.prototype.dispose;
+ realFocus = Terminal.prototype.focus;
+ realWrite = Terminal.prototype.write;
+ realFit = FitAddon.prototype.fit;
+
+ Terminal.prototype.open = function (this: Terminal, parent: HTMLElement) {
+  const fake = parent as unknown as FakeElement;
+  fake.clientWidth = 600;
+  fake.clientHeight = 320;
+  const xterm = doc.createElement("div");
+  xterm.className = "xterm";
+  const screen = doc.createElement("div");
+  screen.className = "xterm-screen";
+  xterm.append(screen);
+  fake.append(xterm);
+  Object.defineProperty(this, "element", { configurable: true, value: xterm });
+  Object.defineProperty(this, "onData", {
+   configurable: true,
+   value: () => ({ dispose: () => {} }),
+  });
+ };
+ Terminal.prototype.dispose = function () {};
+ Terminal.prototype.focus = function () { terminalFocusCount++; };
+ Terminal.prototype.write = function () {};
+ FitAddon.prototype.fit = function () {};
+
+ pageMod = await importPage(() => import("../src/interaction"));
+ const detail = doc.createElement("div");
+ doc.body.append(detail);
+ pageMod.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
+});
+
+afterAll(() => {
+ pageMod?.closeInteraction();
+ Terminal.prototype.open = realOpen;
+ Terminal.prototype.dispose = realDispose;
+ Terminal.prototype.focus = realFocus;
+ Terminal.prototype.write = realWrite;
+ Terminal.prototype.write = realWrite;
+ FitAddon.prototype.fit = realFit;
+ for (const [k, v] of Object.entries(saved)) {
+  if (v === undefined) delete G[k];
+  else G[k] = v;
+ }
+});
+
+function setupHandlers(opts: {
+ terminals?: () => { panes: TerminalPane[]; supported: boolean } | Promise<{ panes: TerminalPane[]; supported: boolean }>;
+ files?: Record<string, { name: string; mime: string; size: number; dataBase64: string }>;
+} = {}) {
+ answers = {
+  "Desk.AccountState": () => ({ signedIn: false }),
+  "Desk.OpenAgentView": (target: unknown, token: unknown) => {
+   const t = target as AgentTarget;
+   return {
+    token,
+    paneID: t.paneID,
+    name: `agent-${t.paneID}`,
+    harness: "omp",
+    heading: `agent-${t.paneID}`,
+    group: "idle",
+    status: "Idle",
+    guest: false,
+    guestGram: false,
+    plainTerminal: false,
+    askForm: false,
+    topicSessions: [],
+   };
+  },
+  "Desk.OpenTerminalView": (target: unknown, token: unknown) => {
+   const t = target as AgentTarget;
+   return {
+    token,
+    paneID: t.paneID,
+    name: `shell-${t.paneID}`,
+    heading: `shell-${t.paneID}`,
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    plainTerminal: true,
+    askForm: false,
+    topicSessions: [],
+   };
+  },
+  "Desk.CloseAgentView": () => undefined,
+  "Desk.StartTerminal": () => undefined,
+  "Desk.StopTerminal": () => undefined,
+  "Desk.TerminalInput": () => undefined,
+  "Desk.TerminalSize": () => undefined,
+  "Desk.Terminals": () => opts.terminals ? opts.terminals() : { panes: [{ paneID: "pane-s1", label: "Build" }], supported: true },
+  "Desk.ChatFile": (_token: unknown, path: unknown) => {
+   const p = String(path);
+   const f = opts.files?.[p];
+   if (!f) throw new Error(`missing ${p}`);
+   return f;
+  },
+  "Desk.ChatTranscript": () => JSON.stringify({
+   after: "a1",
+   session_id: "s1",
+   entries: [
+    { id: "u1", kind: "user", text: "Hello", ts_ms: 1_700_000_000_000, origin: "mine" },
+    { id: "r1", kind: "reply", text: "Hi there", ts_ms: 1_700_000_001_000 },
+   ],
+  }),
+  "Desk.TopicsAvailable": () => false,
+  "Desk.PaneMuted": () => false,
+  "Desk.SavedPrompts": () => [],
+  "Voice.Settings": () => ({ listenEnabled: false, listenVoice: "", listenSpeed: 1 }),
+  "Desk.ComposerAttachments": () => ({ chips: [] }),
+ };
+}
+
+beforeEach(() => {
+ pageMod.closeInteraction();
+ emitEvent("state:changed", { phase: "idle" });
+ calls = [];
+ terminalFocusCount = 0;
+ toolsOverlayCSS = "";
+ detailWidthPx = 1200;
+ const agentDetail = doc.body.all().find(n => n.className.includes("agent-detail"));
+ if (agentDetail) agentDetail.clientWidth = detailWidthPx;
+});
+
+function agentDetailEl(): FakeElement {
+ return doc.body.all().find(n => n.className.includes("agent-detail"))!;
+}
+
+function toolsEl(): FakeElement | undefined {
+ return agentDetailEl().all().find(n => n.className.includes("chat-tools"));
+}
+
+function toolsToggleBtn(): FakeElement {
+ return agentDetailEl().all().find(n => n.className.includes("tools-toggle"))!;
+}
+
+function toolTabBtn(name: string): FakeElement {
+ return toolsEl()!.all().find(n => n.dataset.tool === name)!;
+}
+
+function terminalTabBtn(key: string): FakeElement | undefined {
+ return toolsEl()?.all().find(n => n.getAttribute("role") === "tab" && n.dataset.terminalKey === key);
+}
+
+test("A -> B -> A keeps right toolbar open on Terminal tab with the same shell, without stealing focus or sending input", async () => {
+ setupHandlers();
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+
+ // Open toolbar, switch to Terminal, select shell pane-s1.
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("pane-s1")!.getAttribute("aria-selected")).toBe("true");
+
+ // Switch to B: toolbar stays closed on B.
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+
+ // Prepare to check focus and sends on returning to A.
+ const sendsBefore = calls.filter(c => c.method === "Desk.TerminalInput" || c.method === "Desk.SendPrompt").length;
+ terminalFocusCount = 0;
+
+ // Switch back to A: toolbar is open again on Terminal tab with pane-s1 selected.
+ await pageMod.selectInteraction(agentA);
+ await settle();
+
+ expect(toolsEl()).toBeDefined();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
+ expect(terminalFocusCount).toBe(0);
+ expect(calls.filter(c => c.method === "Desk.TerminalInput" || c.method === "Desk.SendPrompt").length).toBe(sendsBefore);
+});
+
+test("user close (X) forgets toolbar; Chat -> Terminal -> Chat preserves it", async () => {
+ setupHandlers();
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("prompts").click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+
+ // Switch Chat -> Terminal -> Chat on A: toolbar hides then reopens on Prompts.
+ const termModeBtn = agentDetailEl().all().find(b => b.tagName === "button" && b.textContent === "Terminal")!;
+ const chatModeBtn = agentDetailEl().all().find(b => b.tagName === "button" && b.textContent === "Chat")!;
+ termModeBtn.click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(true);
+ chatModeBtn.click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("prompts").getAttribute("aria-pressed")).toBe("true");
+
+ // Close with X -> switch A -> B -> A -> stays closed.
+ const closeBtn = toolsEl()!.all().find(n => n.getAttribute("aria-label") === "Close chat tools")!;
+ closeBtn.click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(true);
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+});
+
+test("gone shell falls back quietly to Agent terminal and keeps toolbar open; list failure preserves choice", async () => {
+ let mode: "with_shell" | "fail" | "without_shell" = "with_shell";
+ setupHandlers({
+  terminals: () => {
+   if (mode === "fail") throw new Error("network down");
+   if (mode === "without_shell") return { panes: [], supported: true };
+   return { panes: [{ paneID: "pane-s1", label: "Build" }], supported: true };
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+
+ // List fails when returning to A: choice must NOT be dropped.
+ mode = "fail";
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+
+ // List succeeds on next visit: pane-s1 is still restored!
+ mode = "with_shell";
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
+
+ // Now shell is gone: falls back quietly to Agent, toolbar stays open, no error notice.
+ mode = "without_shell";
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
+ const notice = toolsEl()!.all().find(n => n.className === "ctt-notice");
+ expect(notice?.hidden).toBe(true);
+});
+
+test("phone-width screen restores nothing visible, but remembers terminal for when opened", async () => {
+ setupHandlers();
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+
+ // Switch to B, then narrow to phone width, then return to A.
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ toolsOverlayCSS = "1";
+ agentDetailEl().clientWidth = 390;
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ // Nothing visible restored over chat.
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+
+ // Opening the toolbar manually restores Terminal tab with pane-s1.
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
+});
+
+test("ChatToolRouter agent request wins over restored tab", async () => {
+ setupHandlers({
+  files: {
+   "/work/report.md": { name: "report.md", mime: "text/markdown", size: 12, dataBase64: btoa("# Report\n") },
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+
+ // Switch to B, emit pane.tool_requested for A to show /work/report.md, switch back to A.
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ emitEvent("pane:tool-requested", {
+  machineID: "m1",
+  session: "",
+  paneID: "pane-a",
+  tool: "preview",
+  path: "/work/report.md",
+  requestedAtMs: 100,
+ });
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/report.md")).toBe(true);
+});
+
+test("same paneID on two machines never mixes, and gone agents are pruned by board update", async () => {
+ setupHandlers();
+ const m1p1: AgentTarget = { machineID: "m1", session: "", paneID: "p1" };
+ const m2p1: AgentTarget = { machineID: "m2", session: "", paneID: "p1" };
+
+ await pageMod.selectInteraction(m1p1);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("files").click();
+ await settle();
+
+ // Same paneID on m2 starts closed.
+ await pageMod.selectInteraction(m2p1);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+
+ // Returning to m1/p1 before pruning restores Files tab.
+ await pageMod.selectInteraction(m1p1);
+ await settle();
+ expect(toolsEl()?.hidden).toBe(false);
+ expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
+
+ // Switch away, then board update for m1 without p1 forgets m1/p1.
+ await pageMod.selectInteraction(m2p1);
+ await settle();
+ pageMod.interactionBoard({
+  machineID: "m1",
+  session: "",
+  board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p-other" }] }] },
+ } as never);
+
+ await pageMod.selectInteraction(m1p1);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+});
+
+test("Preview tab restores open machine file via Desk.ChatFile, and skips restoring empty Preview", async () => {
+ setupHandlers({
+  files: {
+   "/work/notes.md": { name: "notes.md", mime: "text/markdown", size: 11, dataBase64: btoa("# Notes\n") },
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ // Empty preview on A -> B -> A stays closed.
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+
+ // Machine file preview via link/router on A -> B -> A restores /work/notes.md.
+ emitEvent("pane:tool-requested", {
+  machineID: "m1",
+  session: "",
+  paneID: "pane-a",
+  tool: "preview",
+  path: "/work/notes.md",
+  requestedAtMs: 50,
+ });
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ calls = [];
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
+});

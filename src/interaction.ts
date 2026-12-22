@@ -71,6 +71,7 @@ import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind 
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools } from "./chatTools";
+import { ChatToolsMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import { linkChatFiles } from "./chatFiles";
@@ -145,6 +146,7 @@ let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
 const toolRouter = new ChatToolRouter();
+const toolMemory = new ChatToolsMemory();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -190,7 +192,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.stateChanged.on(state => {
   // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
  // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); }
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); toolMemory.clear(); }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;
@@ -313,6 +315,13 @@ function boardActivity(board: BoardUpdate | null, target: AgentTarget): string {
 }
 export function interactionBoard(board: BoardUpdate | null) {
  lastBoard = board;
+ if (board) {
+  const live = new Set<string>();
+  for (const section of board.board.sections) {
+   for (const row of section.rows) live.add(row.id);
+  }
+  toolMemory.prune({ machineID: board.machineID, session: board.session }, live);
+ }
  if (current && (!board || board.machineID !== current.target.machineID || (board.session === "default" ? "" : board.session) !== current.target.session)) closeInteraction();
  if (current?.view && board) {
   for (const section of board.board.sections) {
@@ -2601,8 +2610,15 @@ class Detail {
   this.syncOverlayInert();
   this.shownChanged();
  }
+ private toolsWouldOverlay(tools?: ChatTools): boolean {
+  if (tools?.wouldOverlay) return true;
+  const width = root?.clientWidth ?? 0;
+  return width > 0 && width <= 839;
+ }
  private chatTools() {
   if (this.tools) return this.tools;
+  const key = this.agentToolKey();
+  const saved = key ? toolMemory.get(key) : undefined;
   const caps = this.toolTerminalCapabilities();
   const toolTerminals = this.toolTerminals = new ChatToolTerminals({
    target: this.target,
@@ -2614,12 +2630,18 @@ class Detail {
    reconnectAgent: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
    expandAgent: () => void this.chooseMode("terminal"),
    onActiveChange: (opts) => { this.placeTerminal(opts); this.renderStatus(); this.relayout(); },
+   onSelectionChange: terminalID => { const k = this.agentToolKey(); if (k) toolMemory.rememberTerminal(k, terminalID); },
    onOpenExternalURL: uri => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); },
   });
+  if (saved?.terminalID) toolTerminals.restoreTerminal(saved.terminalID);
   const tools = this.tools = new ChatTools({
    changed: (opts) => {
     const focus = opts?.focus !== false && !this.suppressToolFocus;
     const open = !tools.element.hidden;
+    if (open) {
+     const k = this.agentToolKey();
+     if (k) toolMemory.rememberOpen(k, tools.activeTab);
+    }
     if (open && this.sidebar) void this.setSidebar(false);
     this.toolsToggle?.setAttribute("aria-expanded", String(open));
     toolTerminals.setVisible(tools.docked, { focus });
@@ -2627,8 +2649,10 @@ class Detail {
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
-    if (!open && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
+    if (!open && focus && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
+   closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
+   previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
    read: path => Desk.chatFile(this.token, path),
    jump: id => void this.jumpToPromptFromHistory(id),
    latest: () => { this.promptSeek.cancel(); this.closeFind(); this.glideChatToLatest(); },
@@ -2645,6 +2669,7 @@ class Detail {
    },
    terminalView: toolTerminals,
   }, this.view!, root);
+  if (saved) tools.prime(saved.tab, saved.previewPath);
   this.modeResize?.observe(tools.element);
   tools.update(this.entries, this.paging);
   return tools;
@@ -2682,7 +2707,34 @@ class Detail {
   const key = this.agentToolKey();
   if (!key) return;
   const pending = toolRouter.take(key);
-  if (pending) this.applyToolRequest(pending);
+  if (pending) {
+   this.applyToolRequest(pending);
+   return;
+  }
+  this.restoreRememberedTools(key);
+ }
+ private restoreRememberedTools(key: string) {
+  if (!this.toolsToggle || this.sidebar || !this.isChatOnScreen()) return;
+  if (this.tools && !this.tools.element.hidden) return;
+  const plan = toolMemory.planRestore(key, {
+   hasPendingRequest: false,
+   narrow: this.toolsWouldOverlay(this.tools),
+  });
+  if (plan.kind !== "open") return;
+  this.suppressToolFocus = true;
+  try {
+   const tools = this.chatTools();
+   if (this.toolsWouldOverlay(tools)) return;
+   if (plan.tab === "preview") {
+    if (!plan.previewPath) return;
+    if (tools.hasPreviewPath(plan.previewPath)) tools.openTool("preview", { focus: false });
+    else void tools.read(plan.previewPath, undefined, { focus: false });
+    return;
+   }
+   tools.openTool(plan.tab, { focus: false });
+  } finally {
+   this.suppressToolFocus = false;
+  }
  }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
  topicsAvailable(): boolean { return topicsShown(this.topicsCapable, this.topicsOffer, !!this.view?.topicSessions?.length); }
@@ -2765,7 +2817,7 @@ class Detail {
   if (this.topicOpen === covering) return;
   this.topicOpen = covering;
   if (this.toolsToggle) this.toolsToggle.hidden = covering || this.mode !== "chat";
-  if (covering) this.tools?.close();
+  if (covering) this.tools?.hide();
   if (covering) this.body.dataset.topic = "open"; else delete this.body.dataset.topic;
   if (covering && this.findOpen) this.toggleFind(false);
   if (this.findToggle) this.findToggle.hidden = covering;
@@ -2873,7 +2925,7 @@ class Detail {
   if (mode !== "chat") { this.promptSeek.cancel(); this.beginChatNav(); }
   this.mode = mode; this.sidebar = sidebar;
   if (this.toolsToggle) this.toolsToggle.hidden = mode !== "chat" || this.topicOpen;
-  if (mode !== "chat" || sidebar) this.tools?.close();
+  if (mode !== "chat" || sidebar) this.tools?.hide();
   if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
