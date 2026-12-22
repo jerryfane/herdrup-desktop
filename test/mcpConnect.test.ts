@@ -147,6 +147,8 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
 
   let signedIn = false;
   let offered = true;
+  let offeredError: Error | null = null;
+  let accountChangedCb: ((signedIn: boolean) => void) | null = null;
   let conns: MCPConnection[] = [
     {
       cid: "c1",
@@ -159,11 +161,15 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
   ];
   const renamed: Array<{ cid: string; label: string }> = [];
   const revoked: Array<{ cid: string; grants: string[] }> = [];
+  let openedAccount = 0;
 
   const api: McpSettingsApi = {
     mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
     accountState: async () => ({ signedIn }),
-    mcpConnectionsOffered: async () => offered,
+    mcpConnectionsOffered: async () => {
+      if (offeredError) throw offeredError;
+      return offered;
+    },
     mcpConnectionsList: async () => conns,
     mcpConnectionRename: async (cid, label) => {
       renamed.push({ cid, label });
@@ -174,35 +180,149 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
       conns = conns.filter(c => c.cid !== cid);
     },
     copyText: async () => {},
+    onAccountChanged: cb => {
+      accountChangedCb = cb;
+      return () => { accountChangedCb = null; };
+    },
   };
 
-  const settings = new McpSettings(() => {}, api);
+  const settings = new McpSettings(() => {}, api, () => { openedAccount++; });
   const root = settings.root as unknown as FakeElement;
 
-  // Signed out: remote section stays hidden even if feature is offered.
+  // Local config intro clarifies it is for apps on this computer and reaches all saved machines.
+  const rootText = allText(root);
+  expect(rootText).toContain("apps running on this computer");
+  expect(rootText).toContain("all your saved machines");
+
+  // Signed out + offered: shows CONNECT AN AI APP with sign-in hint & button, no URL or connections.
   await settings.refresh();
   const remote = findAll(root, el => el.className === "settings-mcp-remote")[0]!;
-  expect(remote.hidden).toBe(true);
+  expect(remote.hidden).toBe(false);
+  expect(allText(remote)).toContain("CONNECT AN AI APP");
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
+  expect(allText(remote)).not.toContain("CONNECTED AI APPS");
+  expect(allText(remote)).not.toContain("Claude Desktop");
 
-  // Signed in but feature absent: still hidden.
-  signedIn = true;
+  const signInBtn = findAll(remote, el => el.tagName.toLowerCase() === "button" && el.textContent === "Sign in")[0]!;
+  signInBtn.onclick?.({} as MouseEvent);
+  expect(openedAccount).toBe(1);
+
+  // Offered check fails (offline): shows unreachable message with Retry, recovers on Retry.
+  offeredError = new Error("offline");
+  await settings.refreshRemote();
+  expect(remote.hidden).toBe(false);
+  expect(allText(remote)).toContain("Couldn't reach HerdrUp");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
+  const retryBtn = findAll(remote, el => el.tagName.toLowerCase() === "button" && el.textContent === "Retry")[0]!;
+  offeredError = null;
+  retryBtn.onclick?.({} as MouseEvent);
+  await new Promise(r => setTimeout(r, 10));
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+
+  // Feature absent: stays hidden whether signed out or signed in.
   offered = false;
   await settings.refresh();
   expect(remote.hidden).toBe(true);
-
-  // Signed in + feature offered: visible with URL and connection row.
-  offered = true;
+  signedIn = true;
   await settings.refresh();
+  expect(remote.hidden).toBe(true);
+
+  // Signing in via onAccountChanged updates page at once when offered.
+  offered = true;
+  signedIn = false;
+  await settings.refresh();
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+
+  signedIn = true;
+  accountChangedCb?.(true);
+  await new Promise(r => setTimeout(r, 10));
   expect(remote.hidden).toBe(false);
   expect(allText(remote)).toContain(MCP_REMOTE_URL);
   expect(allText(remote)).toContain("Claude Desktop");
 
-  // Trigger Revoke button -> calls mcpConnectionRevoke with machines.
+  // Signing out via onAccountChanged goes back to hint and drops listed connections.
+  signedIn = false;
+  accountChangedCb?.(false);
+  await new Promise(r => setTimeout(r, 10));
+  expect(remote.hidden).toBe(false);
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
+  expect(allText(remote)).not.toContain("Claude Desktop");
+
+  // Sign back in and trigger Revoke button -> calls mcpConnectionRevoke with machines.
+  signedIn = true;
+  await settings.refresh();
+  expect(allText(remote)).toContain("Claude Desktop");
   const revokeBtn = findAll(remote, el => el.tagName.toLowerCase() === "button" && el.textContent === "Revoke")[0]!;
   revokeBtn.onclick?.({} as MouseEvent);
   await new Promise(r => setTimeout(r, 10));
   expect(revoked).toEqual([{ cid: "c1", grants: ["g1"] }]);
   expect(allText(remote)).toContain("No AI apps connected yet.");
+});
+
+test("McpSettings ignores stale slow refresh after newer account state", async () => {
+  installFakeDom();
+
+  let resolveSlowList: ((conns: MCPConnection[]) => void) | null = null;
+  let resolveSlowAcct: ((state: { signedIn: boolean }) => void) | null = null;
+  let acctCall = 0;
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: () => {
+      acctCall++;
+      if (acctCall === 1) return Promise.resolve({ signedIn: true });
+      if (acctCall === 2) return Promise.resolve({ signedIn: false });
+      if (acctCall === 3) return new Promise(r => { resolveSlowAcct = r; });
+      return Promise.resolve({ signedIn: false });
+    },
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: () => new Promise(r => { resolveSlowList = r; }),
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async () => {},
+  };
+
+  const settings = new McpSettings(() => {}, api);
+  const root = settings.root as unknown as FakeElement;
+  const remote = findAll(root, el => el.className === "settings-mcp-remote")[0]!;
+
+  // Case 1: Refresh #1 is signed-in and waiting on slow mcpConnectionsList;
+  // Refresh #2 signs out and finishes first. Late list resolution must not resurrect connections.
+  const r1 = settings.refreshRemote();
+  await new Promise(r => setTimeout(r, 5));
+  const r2 = settings.refreshRemote();
+  await r2;
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
+
+  resolveSlowList?.([
+    {
+      cid: "stale-1",
+      label: "Stale Claude",
+      client_name: "Claude",
+      machines: [],
+      created_ms: 1000,
+      last_used_ms: 1000,
+    },
+  ]);
+  await r1;
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+  expect(allText(remote)).not.toContain("Stale Claude");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
+
+  // Case 2: Refresh #3 is slow on accountState (resolves signedIn: true);
+  // Refresh #4 resolves signedIn: false first. Late Refresh #3 must not overwrite Refresh #4.
+  const r3 = settings.refreshRemote();
+  const r4 = settings.refreshRemote();
+  await r4;
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+
+  resolveSlowAcct?.({ signedIn: true });
+  await r3;
+  expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
+  expect(allText(remote)).not.toContain(MCP_REMOTE_URL);
 });
 
 test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open on wrong_code", async () => {

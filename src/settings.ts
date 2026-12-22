@@ -193,7 +193,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     voiceSummary.textContent = value; voiceSummary.classList.toggle("warn", warn); setHeader("voice", value, warn);
   }, select => menuPicker(select), glyph, voiceKey?.root ?? null);
   void voice?.refresh();
-  const mcp = served.mcp && !webGuest ? new McpSettings(report) : null;
+  const mcp = served.mcp && !webGuest ? new McpSettings(report, undefined, () => choose("herdrupAccount")) : null;
   // The browser's setting is shared by its tabs: one changed in another tab shows here at once,
   // as it is what this tab's next ping goes by (the desktop's never changes that way).
   subscribeUsagePing(() => { void usageCount.refresh(); });
