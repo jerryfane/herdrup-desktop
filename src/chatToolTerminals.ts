@@ -181,6 +181,10 @@ export class ChatToolTerminals {
   return this.isAgentSelected ? this.options.agentPaneID : this.selectedKey;
  }
 
+ get selectedTerminalID(): string | undefined {
+  return this.isAgentSelected ? undefined : this.selectedKey;
+ }
+
  containsActiveFocus(): boolean {
   if (!this.visible || this.isAgentSelected) return false;
   const runtime = this.runtimes.get(this.selectedKey);
@@ -881,7 +885,6 @@ export class ChatToolTerminals {
    return;
   }
   if (!this.isAgentSelected) {
-   if (this.restoringKey === this.selectedKey) return;
    const runtime = this.runtimes.get(this.selectedKey);
    if (runtime?.statusText) {
     this.noticeBar.hidden = false;

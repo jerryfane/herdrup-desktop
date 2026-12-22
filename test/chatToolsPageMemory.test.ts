@@ -556,3 +556,165 @@ test("Preview tab restores open machine file via Desk.ChatFile, and skips restor
  expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
 });
+
+test("#1263: A -> B -> A with default Agent terminal selected mounts and starts the agent terminal in the panel", async () => {
+ setupHandlers();
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ calls = [];
+ terminalFocusCount = 0;
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
+ const agentSlot = toolsEl()!.all().find(n => n.getAttribute("role") === "tabpanel" && n.dataset.paneId === "pane-a");
+ expect(agentSlot).toBeDefined();
+ expect(agentSlot!.children.length).toBeGreaterThan(0);
+ expect(agentSlot!.all().some(n => n.className.includes("xterm"))).toBe(true);
+ expect(calls.filter(c => c.method === "Desk.StartTerminal").length).toBe(1);
+ expect(terminalFocusCount).toBe(0);
+});
+
+test("#1264: closing and reopening the toolbar keeps the shown shell and preview file across A -> B -> A", async () => {
+ setupHandlers({
+  files: {
+   "/work/notes.md": { name: "notes.md", mime: "text/markdown", size: 11, dataBase64: btoa("# Notes\n") },
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ // Shell: select pane-s1, close via toggle, reopen via toggle, switch A -> B -> A.
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(true);
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
+
+ // Preview: open /work/notes.md, close via toggle, reopen via toggle, switch A -> B -> A.
+ emitEvent("pane:tool-requested", {
+  machineID: "m1",
+  session: "",
+  paneID: "pane-a",
+  tool: "preview",
+  path: "/work/notes.md",
+  requestedAtMs: 60,
+ });
+ await settle();
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(true);
+ toolsToggleBtn().click();
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ calls = [];
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
+});
+
+test("#1265: Dismiss hides the terminal list-failure notice while a remembered shell is still restoring", async () => {
+ let failList = false;
+ setupHandlers({
+  terminals: () => {
+   if (failList) throw new Error("network down");
+   return { panes: [{ paneID: "pane-s1", label: "Build" }], supported: true };
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ terminalTabBtn("pane-s1")!.click();
+ await settle();
+
+ failList = true;
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+
+ const notice = toolsEl()!.all().find(n => n.className === "ctt-notice")!;
+ expect(notice.hidden).toBe(false);
+ const dismissBtn = notice.all().find(n => n.getAttribute("aria-label") === "Dismiss message")!;
+ dismissBtn.click();
+ expect(notice.hidden).toBe(true);
+});
+
+test("#1266: clicking the Preview tab loads a remembered preview file after returning to an agent on another tab", async () => {
+ setupHandlers({
+  files: {
+   "/work/notes.md": { name: "notes.md", mime: "text/markdown", size: 11, dataBase64: btoa("# Notes\n") },
+  },
+ });
+ const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ emitEvent("pane:tool-requested", {
+  machineID: "m1",
+  session: "",
+  paneID: "pane-a",
+  tool: "preview",
+  path: "/work/notes.md",
+  requestedAtMs: 70,
+ });
+ await settle();
+ toolTabBtn("files").click();
+ await settle();
+
+ await pageMod.selectInteraction(agentB);
+ await settle();
+ await pageMod.selectInteraction(agentA);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
+
+ calls = [];
+ toolTabBtn("preview").click();
+ await settle();
+ expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
+});
