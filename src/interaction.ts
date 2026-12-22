@@ -2633,7 +2633,10 @@ class Detail {
     const open = !tools.element.hidden;
     if (open) {
      const k = this.agentToolKey();
-     if (k) toolMemory.rememberOpen(k, tools.activeTab);
+     if (k) toolMemory.rememberOpen(k, tools.activeTab, {
+      terminalID: toolTerminals.selectedTerminalID,
+      previewPath: tools.currentPreviewPath,
+     });
     }
     if (open && this.sidebar) void this.setSidebar(false);
     this.toolsToggle?.setAttribute("aria-expanded", String(open));
@@ -2941,7 +2944,6 @@ class Detail {
   // Prompt History reads what is on screen once mode, sidebar and topic cover agree: told before
   // topics.place restored a retained topic, it saw a bare Inbox and marked its replies read.
   this.shownChanged();
-  if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
   if (wasMounted && prevMode !== mode && motionMode() !== "still") {
    const surface = mode === "chat" ? this.chatSurface : this.terminalSurface;
    surface?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
@@ -2969,6 +2971,7 @@ class Detail {
   } else {
    this.focusTerminal();
   }
+  if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
   this.relayout();
  }
  /** Opens the terminal the first time it is shown (herdrup slow-network fix 6): under Chat its

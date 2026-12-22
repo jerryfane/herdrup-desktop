@@ -116,6 +116,11 @@ export class ChatTools {
  get docked() { return !this.element.hidden && this.tab === "terminal"; }
  get wouldOverlay() { return getComputedStyle(this.element).getPropertyValue("--tools-overlay").trim() === "1"; }
  get overlays() { return !this.element.hidden && this.wouldOverlay; }
+ get currentPreviewPath(): string | undefined {
+  const cur = this.history.current;
+  if (cur) return cur.attachment ? undefined : cur.path;
+  return this.pendingPreviewPath;
+ }
  hasPreviewPath(path: string): boolean {
   const cur = this.history.current;
   return !!cur && !cur.attachment && cur.path === path;
@@ -126,12 +131,6 @@ export class ChatTools {
  }
  toggle() {
   if (!this.element.hidden) { this.close(); return; }
-  if (this.tab === "preview" && !this.history.current && this.pendingPreviewPath) {
-   const path = this.pendingPreviewPath;
-   this.pendingPreviewPath = undefined;
-   void this.read(path);
-   return;
-  }
   this.open(this.tab);
  }
  /** Explicit user close (X, Escape, or toggle off). */
@@ -152,6 +151,12 @@ export class ChatTools {
   this.actions.changed({ focus: false });
  }
  private open(tab: Tab, opts: { focus?: boolean } = {}) {
+  if (tab === "preview" && !this.history.current && this.pendingPreviewPath) {
+   const path = this.pendingPreviewPath;
+   this.pendingPreviewPath = undefined;
+   void this.read(path, undefined, opts);
+   return;
+  }
   this.tab = tab;
   this.element.inert = false;
   this.element.hidden = false;
