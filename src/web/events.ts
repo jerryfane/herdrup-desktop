@@ -23,7 +23,7 @@ export interface BrowserPayloads {
 /** The ••• menu's items (desk.ts webPaneMenu): the one that opens an agent sheet, and the rest. */
 export type PaneSheetAction = "avatar";
 export type PanePlainAction = "copy-screen" | "copy-recent" | "copy-selection" | "text-increase" | "text-decrease" | "text-reset"
- | "share" | "mute" | "unmute" | "close";
+ | "prompt-history" | "new-terminal" | "share" | "mute" | "unmute" | "close";
 type GoPayload<K extends EventName> = Events[K] extends GoEvent<infer T> ? T : never;
 export type Payload<K extends EventName> = K extends keyof BrowserPayloads ? BrowserPayloads[K] : GoPayload<K>;
 

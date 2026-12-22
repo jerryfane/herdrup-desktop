@@ -103,12 +103,16 @@ var (
 // PaneMenuOptions describe the agent page the ••• menu is for.
 type PaneMenuOptions struct {
 	PaneID string `json:"paneID"`
-	// Plain is a plain terminal: Copy… and Text size only.
+	// Plain is a plain terminal: Copy… and Text size only (plus New terminal when CanNewTerminal).
 	Plain bool `json:"plain"`
 	// HasSelection enables Copy selection.
 	HasSelection bool `json:"hasSelection"`
 	// CanShare is the owner's agent, not a guest's.
 	CanShare bool `json:"canShare"`
+	// CanPromptHistory adds per-agent prompt history when the right toolbar's Prompts tab is not reachable.
+	CanPromptHistory bool `json:"canPromptHistory,omitempty"`
+	// CanNewTerminal adds New terminal when the right toolbar's Terminals "+" is not reachable.
+	CanNewTerminal bool `json:"canNewTerminal,omitempty"`
 }
 
 // AvatarChoice is a picture from the avatar sheet: Kind default, mascot
@@ -324,9 +328,18 @@ func paneMenu(o PaneMenuOptions, owner, canEditAvatar, muted bool) []menuEntry {
 		{Label: "Reset", Icon: "arrow.counterclockwise", Pane: pane("text-reset")},
 	}
 	if o.Plain {
+		if owner && o.CanNewTerminal {
+			out = append(out, menuEntry{Separator: true}, menuEntry{Label: "New terminal", Icon: "terminal", Pane: pane("new-terminal")})
+		}
 		return out
 	}
 	out = append(out, menuEntry{Separator: true})
+	if owner && o.CanPromptHistory {
+		out = append(out, menuEntry{Label: "Agent prompt history", Icon: "clock", Pane: pane("prompt-history")})
+	}
+	if owner && o.CanNewTerminal {
+		out = append(out, menuEntry{Label: "New terminal", Icon: "terminal", Pane: pane("new-terminal")})
+	}
 	// HerdrApp.swift:6247-6252, agents only.
 	if o.CanShare {
 		out = append(out, menuEntry{Label: "Share with someone", Icon: "person.badge.plus", Pane: pane("share")})

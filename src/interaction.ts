@@ -59,6 +59,9 @@ import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
 import { drawnTurns, hasPreviousMine, isMine, nextPreviousMine, PromptSeeker, type OlderPage, type OpenedPrompt } from "./chatJumpMine";
 import { agentPromptAge, agentPromptSubtitle, buildAgentPromptHistory } from "./agentPromptHistoryModel";
 import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame, setPromptHistoryFocusKey } from "./promptHistorySurface";
+import { promptLogButton, removePromptLogButton } from "./promptLog";
+import { showNewTerminal } from "./create";
+import { refreshTerminals, terminalsSupported } from "./terminals";
 import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
 import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
@@ -75,7 +78,7 @@ import { ChatToolsMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import { linkChatFiles } from "./chatFiles";
-import { deskOffers, sharesAgent } from "./shellModel";
+import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
 import { tooltip } from "./tooltip";
@@ -741,6 +744,9 @@ class Detail {
  private cachedMineIds: string[] = [];
  private cachedMineIdSet: ReadonlySet<string> = new Set();
  private drawnRowsById = new Map<string, HTMLElement>();
+ private headerCapsule: HTMLElement | null = null;
+ private allAgentsPromptLogButton: HTMLElement | null = null;
+ private promptHistoryControlGen = 0;
  private agentPromptHistoryButton: HTMLButtonElement | null = null;
  private agentPromptHistoryDialog: HTMLDialogElement | null = null;
  // requestAnimationFrame id while a tail glide runs (glideChatToLatest); 0 otherwise.
@@ -1535,25 +1541,15 @@ class Detail {
  }
  async open() {
   this.attach.setAttribute("aria-label", "Attach file");
-  const showPromptHistory = !this.plainTerminal;
-  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon, promptHistoryBtn] = await Promise.all([
+  const [attachIcon, backIcon, refreshIcon, findIcon, prevIcon, nextIcon] = await Promise.all([
    symbol("paperclip", 18, "regular"),
    symbol("chevron.left", 16, "semibold"),
    symbol("arrow.clockwise", 15, "medium"),
    symbol("magnifyingglass", 15, "semibold"),
    symbol("chevron.up", 12, "semibold"),
    symbol("chevron.down", 12, "semibold"),
-   showPromptHistory
-    ? createPromptHistoryClockButton({
-     className: "agent-prompt-history-button",
-     hidden: true,
-     ariaLabel: "Prompt history",
-     onOpen: (anchor, keyboard) => this.openAgentPromptHistory(anchor, keyboard),
-    })
-    : Promise.resolve(null),
   ]);
   if (this.disposed) return;
-  this.agentPromptHistoryButton = promptHistoryBtn;
   this.attach.append(attachIcon);
   const bar = this.toolbar = el("header", "interaction-toolbar");
   // The pane header's controls are icon buttons (buttons.css), each named and with its tooltip.
@@ -1565,7 +1561,7 @@ class Detail {
   const back = iconButton("Back", () => { closeInteraction(true); document.getElementById("select")!.hidden = false; }, "pane-back icon-button-round glass glass-control glass-pill");
   back.setAttribute("data-glass-lens", "");
   back.append(backIcon);
-  const capsule = el("div", "pane-header-capsule glass glass-control glass-pill");
+  const capsule = this.headerCapsule = el("div", "pane-header-capsule glass glass-control glass-pill");
   capsule.setAttribute("data-glass-lens", "");
   const refresh = iconButton("Refresh", () => this.refresh());
   refresh.append(refreshIcon);
@@ -1580,8 +1576,8 @@ class Detail {
   const more = iconButton(this.plainTerminal ? "Terminal actions" : "Agent actions", () => this.showPaneMenu());
   more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
   this.more = more; void this.showMuted(false);
-  // Per-agent prompt history clock sits before ••• on an agent's toolbar (hidden in guest shares / plain terminals).
-  capsule.append(find, refresh, ...(promptHistoryBtn ? [promptHistoryBtn] : []), more);
+  // Prompt history clock is inserted before ••• once view & owner scope are known (syncPromptHistoryControl).
+  capsule.append(find, refresh, more);
   this.findBar.setAttribute("data-glass-lens", "");
   this.findInput.type = "search"; this.findInput.placeholder = "Find";
   this.findInput.oninput = () => this.updateFind(true);
@@ -1665,7 +1661,7 @@ class Detail {
   const wasOwner = this.hasOwnerDetails();
   this.ownerScope = scope;
   this.scopeGeneration++;
-  this.syncAgentPromptHistoryButton();
+  void this.syncPromptHistoryControl();
   if (wasOwner !== this.hasOwnerDetails()) {
    if (!this.hasOwnerDetails()) {
     this.coldCiBudget.reset();
@@ -1733,13 +1729,27 @@ class Detail {
   try { changeTextSize(surface, delta); }
   catch (error) { this.setStatus(errorText(error)); }
  }
+ private hasReachableToolPrompts(): boolean {
+  return !!this.toolsToggle && !this.toolsToggle.hidden;
+ }
+ private hasReachableToolTerminalsCreate(): boolean {
+  return !!this.toolsToggle && !this.toolsToggle.hidden && this.toolTerminalCapabilities().canCreate;
+ }
  showPaneMenu() {
   const view = this.view;
   if (!view || this.disposed) return;
+  const canPromptHistory = this.hasOwnerDetails() && !this.plainTerminal && this.chatAvailable && !this.hasReachableToolPrompts();
+  const terminalScope = lastBoard ? { machineID: lastBoard.machineID, session: lastBoard.session } : { machineID: this.target.machineID, session: this.target.session };
+  const canNewTerminal = this.hasOwnerDetails() && this.terminalTyping
+   && deskOffers("openCreation", "createTerminal")
+   && terminalsSupported(terminalScope)
+   && !this.hasReachableToolTerminalsCreate();
   void Desk.paneMenu({
    paneID: view.paneID, plain: this.plainTerminal,
    hasSelection: this.terminalVisible && !!this.terminal?.hasSelection(),
    canShare: !this.plainTerminal && sharesAgent(view.guest, this.ownerScope),
+   ...(canPromptHistory ? { canPromptHistory: true } : {}),
+   ...(canNewTerminal ? { canNewTerminal: true } : {}),
   }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
  }
  /** Carries out the ••• item Go reports (HerdrApp.swift 6227-6281); the sheet an item opens is
@@ -1758,6 +1768,15 @@ class Detail {
    case "text-increase": this.changeTextSize(this.textSurface(), 1); break;
    case "text-decrease": this.changeTextSize(this.textSurface(), -1); break;
    case "text-reset": this.changeTextSize(this.textSurface(), "reset"); break;
+   case "prompt-history":
+    if (this.chatAvailable && this.opensAgentDetails() && this.more) this.openAgentPromptHistory(this.more);
+    break;
+   case "new-terminal":
+    if (this.hasOwnerDetails() && this.terminalTyping && deskOffers("openCreation", "createTerminal")) {
+     const scope = lastBoard ? { machineID: lastBoard.machineID, session: lastBoard.session } : { machineID: this.target.machineID, session: this.target.session };
+     void showNewTerminal(scope, async () => { await refreshTerminals(scope, { force: true }); });
+    }
+    break;
    case "share":
     if (!sharesAgent(view.guest, this.ownerScope)) return;
     this.guestShareSheet?.close();
@@ -1970,8 +1989,49 @@ class Detail {
    this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }
- private syncAgentPromptHistoryButton() {
-  if (!this.agentPromptHistoryButton) return;
+ private async syncPromptHistoryControl() {
+  const capsule = this.headerCapsule, more = this.more;
+  if (!capsule || !more || this.plainTerminal || !this.view) return;
+  const gen = ++this.promptHistoryControlGen;
+  if (this.hasOwnerDetails()) {
+   this.agentPromptHistoryButton?.remove();
+   this.agentPromptHistoryButton = null;
+   if (!promptLogOffered()) {
+    if (this.allAgentsPromptLogButton) {
+     removePromptLogButton(this.allAgentsPromptLogButton);
+     this.allAgentsPromptLogButton.remove();
+     this.allAgentsPromptLogButton = null;
+    }
+    return;
+   }
+   if (!this.allAgentsPromptLogButton) {
+    const btn = await promptLogButton();
+    if (this.disposed || gen !== this.promptHistoryControlGen || !this.hasOwnerDetails()) {
+     removePromptLogButton(btn);
+     return;
+    }
+    this.allAgentsPromptLogButton = btn;
+    capsule.insertBefore(btn, more);
+   }
+   return;
+  }
+  // Guests never see the all-agents history: they keep the per-agent clock when guest_tools is advertised.
+  if (this.allAgentsPromptLogButton) {
+   removePromptLogButton(this.allAgentsPromptLogButton);
+   this.allAgentsPromptLogButton.remove();
+   this.allAgentsPromptLogButton = null;
+  }
+  if (!this.agentPromptHistoryButton) {
+   const btn = await createPromptHistoryClockButton({
+    className: "agent-prompt-history-button",
+    hidden: true,
+    ariaLabel: "Prompt history",
+    onOpen: (anchor, keyboard) => this.openAgentPromptHistory(anchor, keyboard),
+   });
+   if (this.disposed || gen !== this.promptHistoryControlGen || this.hasOwnerDetails()) return;
+   this.agentPromptHistoryButton = btn;
+   capsule.insertBefore(btn, more);
+  }
   const show = this.chatAvailable && this.opensAgentDetails();
   this.agentPromptHistoryButton.hidden = !show;
   if (!show) {
@@ -2511,6 +2571,12 @@ class Detail {
   this.messageMenu = null;
  }
  stopSurface() {
+  this.promptHistoryControlGen++;
+  if (this.allAgentsPromptLogButton) {
+   removePromptLogButton(this.allAgentsPromptLogButton);
+   this.allAgentsPromptLogButton.remove();
+   this.allAgentsPromptLogButton = null;
+  }
   this.tools?.dispose();
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
@@ -3632,7 +3698,7 @@ class Detail {
   this.chatAvailable = chatAvailable;
   this.guestTools = !!chat?.guestTools;
   this.syncAttachButton();
-  this.syncAgentPromptHistoryButton();
+  void this.syncPromptHistoryControl();
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;

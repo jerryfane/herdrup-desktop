@@ -23,8 +23,8 @@ import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
 import { onTextSizeChanged } from "./textSize";
 import { initSidebarRail } from "./sidebar";
-import { showNewAgent, showNewTerminal } from "./create";
-import { onTerminalsChanged, refreshTerminals, terminalRows, terminalsSupported } from "./terminals";
+import { showNewAgent } from "./create";
+import { onTerminalsChanged, refreshTerminals, terminalRows } from "./terminals";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
@@ -280,8 +280,8 @@ function toggleAgentSearch(open?: boolean) {
   if (next) searchInput.focus();
   else if (hadFocus && agentSearchButton && !agentSearchButton.hidden) agentSearchButton.focus();
 }
-// The bar's New agent and New terminal, while it shows them: built once per bar, they follow the
-// connection and the board from render (markCreateButtons), as their clicks do.
+// The bar's New agent button, while it shows it: built once per bar, it follows the
+// connection and the board from render (markCreateButtons), as its click does.
 let createButtons: HTMLButtonElement[] = [];
 function markCreateButtons() {
   const enabled = !!board && state.phase === "connected";
@@ -314,15 +314,9 @@ async function buildTopBar() {
       searchToggle.setAttribute("aria-pressed", String(agentSearchOpen || searchInput.value !== ""));
       actionNodes.push(searchToggle);
     }
-    // New agent and New terminal create on the machine: a web owner's need the creation methods
-    // (a later slice) and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
-    // New terminal also requires pane.list support on the connected herdr.
+    // New agent creates on the machine: a web owner's needs the creation methods
+    // and a terminal-scope link (shellModel.ts deskOffers, ownerWrites).
     if (!guestView && selectedTab === "agents" && ownerWrites(state)) {
-      if (deskOffers("openCreation", "createTerminal") && board && terminalsSupported(board)) {
-        const terminal = await barSlot("terminal", "New terminal", () => { if (board && state.phase === "connected") void showNewTerminal({ machineID: board.machineID, session: board.session }, async () => { await refreshTerminals({ machineID: board!.machineID, session: board!.session }, { force: true }); await renderRows(); }); });
-        creates.push(terminal);
-        actionNodes.push(terminal);
-      }
       if (deskOffers("openCreation", "createAgent")) {
         const add = await barSlot("plus", "New agent", () => { if (board && state.phase === "connected") void showNewAgent({ machineID: board.machineID, session: board.session, machine: state.machine }); });
         creates.push(add);
@@ -1007,10 +1001,9 @@ function adoptBoard(b: BoardUpdate | null) {
   interactionBoard(b);
   void refreshTerminals({ machineID: b.machineID, session: b.session });
 }
-onTerminalsChanged(({ scope, snapshot, supportedChanged, listChanged }) => {
+onTerminalsChanged(({ scope, snapshot, listChanged }) => {
   terminalsListUpdated(scope, snapshot);
   if (!board || board.machineID !== scope.machineID || (board.session === "default" ? "" : board.session) !== scope.session) return;
-  if (supportedChanged) void buildTopBar();
   if (listChanged) void renderRows();
 });
 events.boardChanged.on((b) => {

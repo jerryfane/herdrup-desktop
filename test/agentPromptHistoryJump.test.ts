@@ -24,6 +24,15 @@ const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
 const stored = new Map<string, string>();
 let answers: Record<string, (...args: unknown[]) => unknown> = {};
+let lastMountedPaneID = "p-alpha";
+const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+function emitEvent(name: string, payload: unknown) {
+ for (const fn of eventListeners.get(name) ?? []) fn(payload);
+}
+async function openPerAgentHistory(paneID = lastMountedPaneID) {
+ emitEvent("paneActionChosen", { paneID, action: "prompt-history", sheet: null });
+ await settle();
+}
 let pageMod: typeof Interaction;
 let promptLogMod: typeof PromptLog;
 let glideDurationCSS = "300ms";
@@ -120,7 +129,12 @@ beforeAll(async () => {
   IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
   mygo: {
    call: async (method: string, ...args: unknown[]) => answers[method]?.(...args),
-   on: () => () => {},
+   on: (name: string, fn: (payload: unknown) => void) => {
+    let set = eventListeners.get(name);
+    if (!set) eventListeners.set(name, set = new Set());
+    set.add(fn);
+    return () => { set!.delete(fn); };
+   },
    once: () => () => {},
   },
  };
@@ -198,6 +212,7 @@ async function mountAgentChat(
  extraAnswers: Record<string, (...args: unknown[]) => unknown> = {},
  paneID = "p-alpha",
 ) {
+ lastMountedPaneID = paneID;
  answers = {
   "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({
    token, paneID, name, harness: "omp",
@@ -214,6 +229,7 @@ async function mountAgentChat(
   "Desk.State": () => ({ phase: "connected", guest: { features: { gram: false } } }),
   "Desk.MachineStatuses": () => [],
   "Desk.Peers": () => [],
+  "Voice.Settings": () => ({ listenEnabled: false, listenVoice: "", listenSpeed: 1 }),
   "Symbols.Image": () => ({ width: 12, height: 12, dataURL: "data:image/png;base64," }),
   ...extraAnswers,
  };
@@ -224,7 +240,7 @@ async function mountAgentChat(
  return { detail, scroll };
 }
 
-test("Agents list prompt-history icon shows cross-agent history while Agent ChatView icon shows only that open agent prompts", async () => {
+test("Agents list and Agent ChatView toolbar clocks share cross-agent history and badge, while More -> Agent prompt history opens per-agent prompts", async () => {
  const now = Date.now();
  answers["Desk.MachineStatuses"] = () => [];
  answers["Desk.Peers"] = () => [];
@@ -284,7 +300,8 @@ test("Agents list prompt-history icon shows cross-agent history while Agent Chat
  expect(listDialog.text()).toContain("Cross-agent alpha log entry");
  listDialog.close();
 
- // 2. Inside Agent `alpha` ChatView, the toolbar prompt-history icon opens ONLY `alpha`'s conversation prompts.
+ // 2. Inside Agent `alpha` ChatView, the toolbar clock is the SAME all-agents clock with the same badge,
+ //    and opening it closes any already-open list popover (only one popover at a time).
  const { detail } = await mountAgentChat("alpha", () => JSON.stringify({
   after: "a1",
   session_id: "s-alpha",
@@ -299,8 +316,22 @@ test("Agents list prompt-history icon shows cross-agent history while Agent Chat
  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
  expect(chatClock).toBeDefined();
  expect(chatClock.hidden).toBe(false);
+ expect(chatClock.querySelector(".prompt-log-badge")?.textContent).toBe("2");
+ expect(listClock.querySelector(".prompt-log-badge")?.textContent).toBe("2");
+
+ // Open from list first, then open from agent bar: only one popover stays open, showing Waiting on agents.
+ listClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+ await settle();
  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
  await settle();
+ const openDialogs = doc.body.all().filter(n => n.tagName === "dialog" && n.open);
+ expect(openDialogs.length).toBe(1);
+ expect(openDialogs[0]!.text()).toContain("Waiting on agents");
+ expect(openDialogs[0]!.text()).toContain("Deploy beta service");
+ openDialogs[0]!.close();
+
+ // 3. Per-agent prompt history (More -> Agent prompt history fallback) opens ONLY `alpha`'s conversation prompts.
+ await openPerAgentHistory();
 
  const agentDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
  expect(agentDialog).toBeDefined();
@@ -363,9 +394,7 @@ test("clicking a historical prompt far back in a long transcript widens the wind
    scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
 
    // Open per-agent prompt history and click Prompt 5 (190 rows above the tail).
-   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const agentDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    const targetBtn = agentDialog.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u5")!;
    expect(targetBtn).toBeDefined();
@@ -574,12 +603,10 @@ test("P1-1: opening the latest answered prompt preserves live tail-follow while 
    scroll.scrollTop = initialBottom;
    (scroll as unknown as { onscroll?: () => void }).onscroll?.();
 
-   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
    const downArrow = detail.all().find(n => n.classList.contains("chat-jump-latest"))!;
 
    // Pick the latest answered prompt (u10): its scroll target clamps at the bottom!
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const dialog1 = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    dialog1.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u10")!.click();
    await settle();
@@ -597,8 +624,7 @@ test("P1-1: opening the latest answered prompt preserves live tail-follow while 
    expect(scroll.scrollTop).toBeGreaterThan(initialBottom);
 
    // Now pick an older prompt (u1): must turn off follow and immediately show the down arrow.
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const dialog2 = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    dialog2.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u1")!.click();
    await settle();
@@ -632,11 +658,9 @@ test("P1-2: explicit history selection updates lastJumpedMineId so Up lands on u
   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
 
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
   const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
   const pick = async (id: string) => {
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const d = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    d.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === id)!.click();
    await settle();
@@ -702,13 +726,11 @@ test("P1-3: a pending Up search does not override a later history selection or J
   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
 
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
   const upArrow = detail.all().find(n => n.classList.contains("chat-jump-previous-mine"))!;
   const downArrow = detail.all().find(n => n.classList.contains("chat-jump-latest"))!;
   const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
   const pick = async (id: string) => {
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const d = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    d.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === id)!.click();
    await settle();
@@ -734,8 +756,7 @@ test("P1-3: a pending Up search does not override a later history selection or J
   expect(scroll.querySelector('[data-id="u19"]')?.classList.contains("found") ?? false).toBe(false);
 
   // Merged older entries MUST still appear in prompt history.
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
   const afterMergeDialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   expect(afterMergeDialog.all().some(n => n.dataset.promptId === "u18")).toBe(true);
   afterMergeDialog.close();
@@ -801,11 +822,8 @@ test("P1-4: Terminal-first cold open fetches initial transcript with loading/ret
   // Cold open in Terminal mode has NOT read Chat transcript yet.
   expect(transcriptCalls).toBe(0);
 
-  // Clicking Prompt history clock while cold MUST trigger initial transcript fetch and show Loading, NOT empty!
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-  expect(chatClock.hidden).toBe(false);
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  // Opening per-agent prompt history while cold MUST trigger initial transcript fetch and show Loading, NOT empty!
+  await openPerAgentHistory();
 
   expect(transcriptCalls).toBe(1);
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
@@ -887,9 +905,7 @@ test("P2: popover surfaces older-page load failure with a working Retry button",
   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
   (scroll as unknown as { onscroll?: () => void }).onscroll?.();
 
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
 
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
@@ -933,7 +949,6 @@ test("P1-1 (#1083): selecting a prompt from per-agent history or cross-agent Ope
   const transcript = scroll.all().find(n => n.classList.contains("chat-transcript"))!;
   const toolbar = detail.all().find(n => n.classList.contains("interaction-toolbar"))!;
   const findBar = detail.all().find(n => n.classList.contains("pane-find"))!;
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
 
   layout.syncHeight();
   const tailScroll = scroll.scrollHeight - scroll.clientHeight;
@@ -945,8 +960,7 @@ test("P1-1 (#1083): selecting a prompt from per-agent history or cross-agent Ope
   expect(findBar.hidden).toBe(false);
   expect(toolbar.dataset.findOpen).toBe("true");
 
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   dialog.all().find(n => n.classList.contains("prompt-log-open") && n.dataset.promptId === "u3")!.click();
   await settle();
@@ -1057,9 +1071,7 @@ test("P1-2 (#1083): loading the final older page in the popover and scrolling Ch
    expect(scroll.querySelector('[data-id="u1"]')).toBeNull();
 
    // Open popover and load the final older page (exhausting `before` cursor).
-   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
 
    const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
@@ -1137,9 +1149,7 @@ test("P1-3 (#1083): failed cursor recovery in Terminal prompt history shows Retr
   expect(body.dataset.mode).toBe("terminal");
 
   // Open popover in Terminal mode -> initial newest page loads with cursor b-expired.
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
 
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   expect(dialog.text()).toContain("Terminal prompt 30");
@@ -1172,8 +1182,7 @@ test("P1-3 (#1083): failed cursor recovery in Terminal prompt history shows Retr
 
   // Closing and reopening Prompt history while recovery failed in Terminal mode MUST automatically retry the newest page!
   dialog.close();
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
 
   expect(calls.at(-1)).toEqual({ after: "", before: "" });
   const reopened = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
@@ -1283,9 +1292,7 @@ test("P1 (#1085 review [0]): prepending older work entries that rekey the top Wo
 
    // Open Prompt history and load the older page whose tail work entry (`st-1`) merges into the
    // front of that same Worked group, rekeying it from `st-2` to `st-1`.
-   const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-   chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-   await settle();
+   await openPerAgentHistory();
    const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
    const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
    loadBtn.click();
@@ -1369,9 +1376,7 @@ test("P2 (#1085 review [1] / #1087): Terminal recovery Retry keeps keyboard focu
    "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),
   }, "p-focus-rec");
 
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
 
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   const loadBtn = dialog.all().find(n => n.classList.contains("prompt-log-older"))!;
@@ -1463,9 +1468,7 @@ test("P2 (herdrup#1220): cold Terminal-first initial prompt-history Retry keeps 
 
   // Cold Terminal-first open starts with zero transcript reads and renders plain loading text before any failure.
   expect(attempt).toBe(0);
-  const chatClock = detail.all().find(n => n.classList.contains("prompt-log-button"))!;
-  chatClock.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
-  await settle();
+  await openPerAgentHistory();
   expect(attempt).toBe(1);
   const dialog = doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
   expect(dialog.all().find(n => n.classList.contains("prompt-log-empty"))?.text()).toBe("Loading prompts…");

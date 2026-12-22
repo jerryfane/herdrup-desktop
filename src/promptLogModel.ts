@@ -341,6 +341,12 @@ export function withMarks(batches: Map<string, PromptLogBatch>, marks: Iterable<
 export class PromptLogClocks<T extends object> {
   private readonly refs = new Set<WeakRef<T>>();
   add(clock: T) { this.refs.add(new WeakRef(clock)); }
+  delete(clock: T) {
+    for (const ref of this.refs) {
+      const current = ref.deref();
+      if (!current || current === clock) this.refs.delete(ref);
+    }
+  }
   *[Symbol.iterator](): Generator<T> {
     for (const ref of this.refs) {
       const clock = ref.deref();
