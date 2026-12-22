@@ -203,6 +203,7 @@ func TestKeepAliveSaturatedDownloadWithLateRepliesDoesNotClose(t *testing.T) {
 func TestKeepAliveDeadLinkClosesAfterConsecutiveMisses(t *testing.T) {
 	env := newFakeKeepAliveEnv(t)
 	var probes atomic.Int32
+	probeStarted := make(chan struct{}, 2)
 	unblockProbe := make(chan struct{})
 	t.Cleanup(func() { close(unblockProbe) })
 
@@ -211,6 +212,7 @@ func TestKeepAliveDeadLinkClosesAfterConsecutiveMisses(t *testing.T) {
 		defer close(exited)
 		runKeepAlive(env.hooks(func() error {
 			probes.Add(1)
+			probeStarted <- struct{}{}
 			<-unblockProbe
 			return errors.New("closed")
 		}))
@@ -220,6 +222,7 @@ func TestKeepAliveDeadLinkClosesAfterConsecutiveMisses(t *testing.T) {
 	env.advance(keepAliveInterval)
 	env.ticks <- env.now()
 	waitSignal(t, env.checked, "tick 1 check")
+	waitSignal(t, probeStarted, "probe 1 start")
 	timer1 := waitTimer(t, env.afterCh)
 	env.advance(keepAliveTimeout)
 	timer1 <- env.now()
