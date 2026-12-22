@@ -61,7 +61,10 @@ export class ChatTools {
  private readonly prompts: ChatToolPrompts;
  private readonly removeDivider: () => void;
  private tab: Tab = "preview";
- private pendingPreviewPath: string | undefined;
+ /** The machine file Preview is on: shown, still loading, or failed. Undefined for an attachment. */
+ private previewPath: string | undefined;
+ /** `previewPath` came from an earlier visit and is read when Preview first opens. */
+ private previewUnread = false;
  private history = new PreviewHistory();
  private request = 0;
  private readonly viewToken: string;
@@ -116,18 +119,15 @@ export class ChatTools {
  get docked() { return !this.element.hidden && this.tab === "terminal"; }
  get wouldOverlay() { return getComputedStyle(this.element).getPropertyValue("--tools-overlay").trim() === "1"; }
  get overlays() { return !this.element.hidden && this.wouldOverlay; }
- get currentPreviewPath(): string | undefined {
-  const cur = this.history.current;
-  if (cur) return cur.attachment ? undefined : cur.path;
-  return this.pendingPreviewPath;
- }
+ get currentPreviewPath(): string | undefined { return this.previewPath; }
  hasPreviewPath(path: string): boolean {
   const cur = this.history.current;
   return !!cur && !cur.attachment && cur.path === path;
  }
  prime(tab: ChatToolName, previewPath?: string) {
   this.tab = tab;
-  this.pendingPreviewPath = previewPath;
+  this.previewPath = previewPath;
+  this.previewUnread = !!previewPath;
  }
  toggle() {
   if (!this.element.hidden) { this.close(); return; }
@@ -151,10 +151,8 @@ export class ChatTools {
   this.actions.changed({ focus: false });
  }
  private open(tab: Tab, opts: { focus?: boolean } = {}) {
-  if (tab === "preview" && !this.history.current && this.pendingPreviewPath) {
-   const path = this.pendingPreviewPath;
-   this.pendingPreviewPath = undefined;
-   void this.read(path, undefined, opts);
+  if (tab === "preview" && this.previewUnread && this.previewPath) {
+   void this.read(this.previewPath, undefined, opts);
    return;
   }
   this.tab = tab;
@@ -186,13 +184,13 @@ export class ChatTools {
  reset() {
   this.request++;
   this.cancelActiveLoad();
-  this.pendingPreviewPath = undefined;
+  this.previewUnread = false;
   this.releaseMediaUrls(this.history.mediaUrls());
   this.history = new PreviewHistory();
   this.viewer.dispose();
   this.empty();
   this.files.reset(); this.prompts.reset();
-  this.actions.previewChanged?.(undefined);
+  this.setPreviewPath(undefined);
  }
  dispose() {
   this.request++;
@@ -215,6 +213,10 @@ export class ChatTools {
   if (replacingKey !== undefined && active.key === replacingKey) return;
   void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {});
  }
+ private setPreviewPath(path: string | undefined) {
+  this.previewPath = path;
+  this.actions.previewChanged?.(path);
+ }
  private empty() {
   const blank = part("div", "tool-empty");
   blank.append(part("span", "tool-icon ti-preview"), part("strong", "", "Open a file from chat"), part("span", "", "Click a filename to preview it here."), action("Browse files", () => this.open("files"), "files"));
@@ -223,10 +225,10 @@ export class ChatTools {
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
   const loadKey = attachment ? attachment.key : path;
   this.cancelActiveLoad(loadKey);
-  this.pendingPreviewPath = undefined;
+  this.previewUnread = false;
   const request = ++this.request;
+  this.setPreviewPath(attachment ? undefined : path);
   this.open("preview", opts);
-  this.actions.previewChanged?.(attachment ? undefined : path);
   const status = part("div", "tool-empty");
   status.setAttribute("role", "status");
   const titleEl = part("span", "", `Opening ${nameOf(path)}…`);
@@ -243,10 +245,10 @@ export class ChatTools {
    this.request++;
    this.cancelActiveLoad();
    if (this.history.current) {
-    this.actions.previewChanged?.(this.history.current.attachment ? undefined : this.history.current.path);
+    this.setPreviewPath(this.history.current.attachment ? undefined : this.history.current.path);
     this.renderPreview();
    } else {
-    this.actions.previewChanged?.(undefined);
+    this.setPreviewPath(undefined);
     this.empty();
    }
   }, "close");
@@ -302,7 +304,7 @@ export class ChatTools {
   this.cancelActiveLoad();
   this.history.visit(s);
   this.open("preview");
-  this.actions.previewChanged?.(s.attachment ? undefined : s.path);
+  this.setPreviewPath(s.attachment ? undefined : s.path);
   this.renderPreview();
  }
  private microAction(label: string, click: () => void, icon?: string, compact = false) {
@@ -340,8 +342,8 @@ export class ChatTools {
   if (kind === "html") {
    const nav = part("div", "tool-strip");
    nav.dataset.kind = "html";
-   const back = this.microAction("Previous preview", () => { h.move(-1); this.actions.previewChanged?.(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "back", true);
-   const forward = this.microAction("Next preview", () => { h.move(1); this.actions.previewChanged?.(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "next", true);
+   const back = this.microAction("Previous preview", () => { h.move(-1); this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "back", true);
+   const forward = this.microAction("Next preview", () => { h.move(1); this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "next", true);
    back.disabled = !h.canBack; forward.disabled = !h.canForward;
    const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
    const url = part("div", "tool-url-pill", path);
