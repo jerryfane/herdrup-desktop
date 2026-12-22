@@ -422,3 +422,41 @@ test("showMcpConnectSheet prompts sign-in when signed out and keeps sheet open o
   expect(sentCodes).toEqual(["ABCD2345", "WXYZ6789"]);
   expect(onApprovedCount).toBe(1);
 });
+
+test("a rename or revoke still settles when the page refreshes while it is in flight", async () => {
+  installFakeDom();
+  let list = [{ cid: "c1", label: "Work Claude", client_name: "Claude", machines: [{ id: "m1", name: "Mac" }], status: "active", created_ms: 1, last_used_ms: 1 }];
+  let pending = Promise.withResolvers<void>();
+  const reports: unknown[] = [];
+  const settings = new McpSettings(error => reports.push(error), {
+    mcpConfig: async () => ({ binaryPath: "", binaryPresent: true, configJson: "" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => list,
+    mcpConnectionRename: () => pending.promise,
+    mcpConnectionRevoke: () => pending.promise,
+    copyText: async () => {},
+  } as never);
+  const root = settings.root as unknown as FakeElement;
+  const buttons = () => findAll(root, el => el.className.includes("settings-mcp-inline-btn"));
+  const settle = () => new Promise(r => setTimeout(r, 5));
+  await settings.refreshRemote();
+
+  // A failed revoke is reported and gives the row back.
+  buttons().find(b => b.textContent === "Revoke")!.onclick!({} as never);
+  await settings.refreshRemote();
+  expect(allText(root)).toContain("Revoking…");
+  pending.reject(new Error("Work Mac unreachable"));
+  await settle();
+  expect(reports.map(String)).toEqual(["Error: Work Mac unreachable"]);
+  expect(buttons().filter(b => b.textContent !== "Copy").map(b => [b.textContent, !!b.disabled])).toEqual([["Rename", false], ["Revoke", false]]);
+
+  // A successful one takes its row away without another visit to the page.
+  pending = Promise.withResolvers<void>();
+  buttons().find(b => b.textContent === "Revoke")!.onclick!({} as never);
+  await settings.refreshRemote();
+  list = [];
+  pending.resolve();
+  await settle();
+  expect(allText(root)).not.toContain("Work Claude");
+});

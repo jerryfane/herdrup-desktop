@@ -71,6 +71,7 @@ export class McpSettings {
   private editingCid: string | null = null;
   private busyCid: string | null = null;
   private refreshSeq = 0;
+  private listEpoch = 0;
   private readonly report: (error: unknown) => void;
   private readonly api: McpSettingsApi;
   private readonly openAccount: () => void;
@@ -225,21 +226,7 @@ export class McpSettings {
         const commit = async () => {
           const next = input.value.trim();
           if (!next) return;
-          const seq = this.refreshSeq;
-          this.busyCid = conn.cid;
-          this.renderConnections();
-          try {
-            await this.api.mcpConnectionRename(conn.cid, next);
-            if (seq !== this.refreshSeq) return;
-            this.editingCid = null;
-            this.busyCid = null;
-            await this.refreshConnections(seq);
-          } catch (error) {
-            if (seq !== this.refreshSeq) return;
-            this.busyCid = null;
-            this.report(error);
-            this.renderConnections();
-          }
+          await this.change(conn, () => this.api.mcpConnectionRename(conn.cid, next));
         };
         saveBtn.onclick = () => {
           void commit();
@@ -324,28 +311,36 @@ export class McpSettings {
   }
 
   private clearConnections(): void {
+    this.listEpoch++;
     this.connections = [];
     this.editingCid = null;
     this.busyCid = null;
     this.connectionsBox.replaceChildren();
   }
 
-  private async revokeConnection(conn: MCPConnection): Promise<void> {
-    const seq = this.refreshSeq;
+  private revokeConnection(conn: MCPConnection): Promise<void> {
+    return this.change(conn, () => this.api.mcpConnectionRevoke(conn.cid, conn.machines));
+  }
+
+  /** One rename or revoke: its row is busy until the call answers, however often the page
+   *  refreshes meanwhile. Only the list going away (`clearConnections`: signed out, offline)
+   *  drops the outcome. */
+  private async change(conn: MCPConnection, call: () => Promise<unknown>): Promise<void> {
+    const list = this.listEpoch;
     this.busyCid = conn.cid;
     this.renderConnections();
-    try {
-      await this.api.mcpConnectionRevoke(conn.cid, conn.machines);
-      if (seq !== this.refreshSeq) return;
-      this.busyCid = null;
-      if (this.editingCid === conn.cid) this.editingCid = null;
-      await this.refreshConnections(seq);
-    } catch (error) {
-      if (seq !== this.refreshSeq) return;
-      this.busyCid = null;
-      this.report(error);
+    let failure: { error: unknown } | null = null;
+    try { await call(); } catch (error) { failure = { error }; }
+    if (list !== this.listEpoch) return;
+    if (this.busyCid === conn.cid) this.busyCid = null;
+    if (failure) {
+      this.report(failure.error);
       this.renderConnections();
+      return;
     }
+    if (this.editingCid === conn.cid) this.editingCid = null;
+    // A new refresh, so a list read before the change cannot land after it.
+    await this.refreshRemote();
   }
 
   private async refreshConnections(seq: number): Promise<void> {
