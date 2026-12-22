@@ -33,6 +33,7 @@ export interface ChatToolTerminalsOptions {
  reconnectAgent(): void;
  expandAgent(): void;
  onActiveChange(opts?: { focus?: boolean }): void;
+ onSelectionChange?(terminalID: string | undefined): void;
  onOpenExternalURL?(uri: string): void;
 }
 
@@ -103,6 +104,7 @@ export class ChatToolTerminals {
  private readonly transientShells = new Map<string, TerminalPane>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
+ private restoringKey: string | null = null;
  private selectionWantsFocus = true;
  private visible = false;
  private creating = false;
@@ -198,6 +200,7 @@ export class ChatToolTerminals {
   const wantFocus = changed && opts.focus !== false && this.selectionWantsFocus;
   if (changed && this.caps.canList) void this.refreshTerminals();
   if (!this.isAgentSelected) {
+   if (this.restoringKey === this.selectedKey) return;
    const runtime = this.runtimes.get(this.selectedKey);
    if (runtime) {
     this.fitShell(runtime);
@@ -222,13 +225,14 @@ export class ChatToolTerminals {
   if (!next.canList) {
    this.teardownAllShellRuntimes();
    this.shells = [];
+   this.restoringKey = null;
    const wasShell = !this.isAgentSelected;
    this.selectedKey = AGENT_KEY;
    this.globalNotice = null;
    this.syncCapabilitiesUI();
    this.renderTabs();
    this.syncSelectionUI();
-   if (wasShell) this.options.onActiveChange();
+   if (wasShell) this.options.onActiveChange({ focus: false });
    return;
   }
   this.syncCapabilitiesUI();
@@ -262,10 +266,12 @@ export class ChatToolTerminals {
    this.shells = this.shells.filter(s => s.paneID !== target.paneID);
    this.teardownShellRuntime(target.paneID);
    if (this.selectedKey === target.paneID) {
+    if (this.restoringKey === target.paneID) this.restoringKey = null;
     this.selectedKey = AGENT_KEY;
     this.renderTabs();
     this.syncSelectionUI();
-    this.options.onActiveChange();
+    this.options.onSelectionChange?.(undefined);
+    this.options.onActiveChange({ focus: false });
    } else {
     this.renderTabs();
    }
@@ -281,6 +287,8 @@ export class ChatToolTerminals {
  }
 
  private applyListedTerminals(listed: TerminalPane[], supported: boolean) {
+  const wasRestoring = this.restoringKey !== null && this.restoringKey === this.selectedKey;
+  this.restoringKey = null;
   this.serverSupported = supported;
   if (!supported) {
    this.teardownAllShellRuntimes();
@@ -290,7 +298,10 @@ export class ChatToolTerminals {
    this.syncCapabilitiesUI();
    this.renderTabs();
    this.syncSelectionUI();
-   if (wasShell) this.options.onActiveChange();
+   if (wasShell) {
+    this.options.onSelectionChange?.(undefined);
+    this.options.onActiveChange({ focus: false });
+   }
    return;
   }
   this.syncCapabilitiesUI();
@@ -312,11 +323,16 @@ export class ChatToolTerminals {
    this.selectedKey = AGENT_KEY;
    this.renderTabs();
    this.syncSelectionUI();
-   this.options.onActiveChange();
+   this.options.onSelectionChange?.(undefined);
+   this.options.onActiveChange({ focus: false });
    return;
   }
   this.renderTabs();
   this.syncSelectionUI();
+  if (wasRestoring && !this.isAgentSelected && this.visible) {
+   void this.ensureShellMounted(this.selectedKey, { focus: false });
+   this.options.onActiveChange({ focus: false });
+  }
  }
 
  async refreshTerminals(): Promise<void> {
@@ -390,11 +406,37 @@ export class ChatToolTerminals {
   this.selectTab(targetID, opts);
  }
 
+ /** Restores a remembered shell selection without adding it to transientShells or stealing focus.
+  *  If the terminal list has not loaded yet, holds the choice until `applyListedTerminals` confirms
+  *  it or quietly falls back to the Agent terminal. */
+ restoreTerminal(terminalID: string | undefined) {
+  if (this.disposed) return;
+  const targetID = terminalID?.trim() ?? "";
+  if (!targetID || targetID === AGENT_KEY || targetID === this.options.agentPaneID) {
+   this.restoringKey = null;
+   return;
+  }
+  if (!this.caps.canList) return;
+  this.selectedKey = targetID;
+  this.selectionWantsFocus = false;
+  if (this.shells.some(s => s.paneID === targetID)) {
+   this.restoringKey = null;
+   this.renderTabs();
+   this.syncSelectionUI();
+   if (this.visible) void this.ensureShellMounted(targetID, { focus: false });
+  } else {
+   this.restoringKey = targetID;
+   this.renderTabs();
+   this.syncSelectionUI();
+  }
+ }
+
  selectTab(key: string, opts: { focus?: boolean } = {}) {
   if (this.disposed) return;
   if (key !== AGENT_KEY && !this.shells.some(s => s.paneID === key)) return;
   const wantFocus = opts.focus !== false;
   const changed = this.selectedKey !== key;
+  this.restoringKey = null;
   this.selectedKey = key;
   this.selectionWantsFocus = wantFocus;
   this.globalNotice = null;
@@ -413,7 +455,10 @@ export class ChatToolTerminals {
     void this.ensureShellMounted(key, { focus: wantFocus });
    }
   }
-  if (changed) this.options.onActiveChange({ focus: wantFocus });
+  if (changed) {
+   this.options.onSelectionChange?.(key === AGENT_KEY ? undefined : key);
+   this.options.onActiveChange({ focus: wantFocus });
+  }
  }
 
  reconnectActive() {
@@ -836,6 +881,7 @@ export class ChatToolTerminals {
    return;
   }
   if (!this.isAgentSelected) {
+   if (this.restoringKey === this.selectedKey) return;
    const runtime = this.runtimes.get(this.selectedKey);
    if (runtime?.statusText) {
     this.noticeBar.hidden = false;
