@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jerryfane/herdrup-desktop/internal/account"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
@@ -166,8 +167,69 @@ func TestShareBodyOfFolderAccessUsesDisplayTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shareBodyOf: %v", err)
 	}
-	if body.AgentName != "lenscale" {
-		t.Fatalf("synced share title = %q, want the folder's name", body.AgentName)
+	if body.AgentName != "lenscale" || body.FolderID != "fld_lenscale" || body.FolderName != "lenscale" {
+		t.Fatalf("synced folder share body = %+v, want AgentName/FolderName=lenscale, FolderID=fld_lenscale", body)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"folder_id":"fld_lenscale"`) || !strings.Contains(string(raw), `"folder_name":"lenscale"`) {
+		t.Fatalf("folder share JSON missing folder metadata: %s", raw)
+	}
+
+	plainAccess := access
+	plainAccess.AgentName = "enyo"
+	plainAccess.FolderID = ""
+	plainAccess.FolderName = ""
+	plainBody, err := shareBodyOf(plainAccess)
+	if err != nil {
+		t.Fatalf("shareBodyOf plain: %v", err)
+	}
+	if plainBody.FolderID != "" || plainBody.FolderName != "" {
+		t.Fatalf("plain share body kept folder fields: %+v", plainBody)
+	}
+	rawPlain, err := json.Marshal(plainBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawPlain), "folder_id") || strings.Contains(string(rawPlain), "folder_name") {
+		t.Fatalf("plain share JSON included folder fields: %s", rawPlain)
+	}
+}
+
+func TestSyncedSharesOfPreservesFolderMetadata(t *testing.T) {
+	host := base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+	guestFolder := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+	guestAgent := base64.RawURLEncoding.EncodeToString([]byte{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1})
+	pub := make([]byte, 32)
+	folderBody, ok := account.NewShareBody("https://relay.example", host, pub, guestFolder, "lenscale", "Jerry", "Studio")
+	if !ok {
+		t.Fatal("NewShareBody folder")
+	}
+	folderBody = folderBody.WithFolder("fld_lenscale", "lenscale")
+	agentBody, ok := account.NewShareBody("https://relay.example", host, pub, guestAgent, "enyo", "Jerry", "Studio")
+	if !ok {
+		t.Fatal("NewShareBody agent")
+	}
+	state := syncState{
+		AccountID: "acct-1",
+		Mirror: account.Mirror{
+			Shares: []account.RemoteShare{
+				{ID: account.ShareID(host, guestFolder), Rev: 1, Body: folderBody},
+				{ID: account.ShareID(host, guestAgent), Rev: 2, Body: agentBody},
+			},
+		},
+	}
+	got := syncedSharesOf("acct-1", state, nil, nil)
+	if len(got) != 2 {
+		t.Fatalf("syncedSharesOf len = %d, want 2", len(got))
+	}
+	if got[0].FolderID != "fld_lenscale" || got[0].FolderName != "lenscale" || got[0].Local {
+		t.Fatalf("synced folder share = %+v", got[0])
+	}
+	if got[1].FolderID != "" || got[1].FolderName != "" || got[1].Local {
+		t.Fatalf("synced agent share = %+v", got[1])
 	}
 }
 

@@ -280,6 +280,8 @@ export function syncedSharesOf(shares: RemoteShare[], held: Access[]): SyncedSha
  return shares.map(s => ({
   id: s.id, relay: s.body.relay, hostID: s.body.host_id, nodePub: s.body.node_pub, guestID: s.body.guest_id,
   agentName: s.body.agent_name ?? "", ownerName: s.body.owner_name ?? "", machineLabel: s.body.machine_label ?? "", shareGram: s.body.share_gram ?? false,
+  ...(typeof s.body.folder_id === "string" && s.body.folder_id !== "" ? { folderID: s.body.folder_id } : {}),
+  ...(typeof s.body.folder_name === "string" && s.body.folder_name !== "" ? { folderName: s.body.folder_name } : {}),
   local: ids.has(s.id),
  }));
 }

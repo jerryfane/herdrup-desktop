@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { APP_LINK_PREFIX, decodeInviteJSON, resolveInvite, validFolderName, validLabel, validTarget, type SealedInviteFetch } from "../src/webguest/invite";
 import { GuestError } from "../src/webguest/errors";
-import { createGuestDesk, guestList, pageAccess, pageFeatures } from "../src/web/desk";
+import { createGuestDesk, guestList, pageAccess, pageFeatures, syncedSharesOf } from "../src/web/desk";
 import { generateIdentity, MemoryIdentityStore } from "../src/webguest/identity";
 import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
 import { setLink } from "../src/web/link";
@@ -165,10 +165,28 @@ test("pageAccess, pageFeatures, shareBody, and MemoryGrantStore.updateFolder pre
  expect(pa.folderName).toBe("lenscale");
  expect(pa.folderDeleted).toBeUndefined();
 
- // Account sync body puts folderName into allowlisted agent_name with no extra keys.
+ // Account sync body keeps folderName in agent_name for older clients and includes optional folder_id/folder_name.
  const body = shareBody(access);
  expect(body.agent_name).toBe("lenscale");
- expect(Object.keys(body).sort()).toEqual(["agent_name", "guest_id", "host_id", "machine_label", "node_pub", "owner_name", "relay"]);
+ expect(body.folder_id).toBe("fld_1");
+ expect(body.folder_name).toBe("lenscale");
+ expect(Object.keys(body).sort()).toEqual(["agent_name", "folder_id", "folder_name", "guest_id", "host_id", "machine_label", "node_pub", "owner_name", "relay"]);
+
+ // Single-agent share body omits folder_id and folder_name.
+ const plainBody = shareBody({ ...access, agentName: "enyo", folderID: undefined, folderName: undefined });
+ expect(plainBody.folder_id).toBeUndefined();
+ expect(plainBody.folder_name).toBeUndefined();
+ expect(Object.keys(plainBody).sort()).toEqual(["agent_name", "guest_id", "host_id", "machine_label", "node_pub", "owner_name", "relay"]);
+
+ // syncedSharesOf preserves optional folderID/folderName for folder shares and omits them for plain shares.
+ const synced = syncedSharesOf([
+  { id: `${hostID}/${access.guestID}`, rev: 1, body },
+  { id: `${hostID}/plain`, rev: 2, body: { ...plainBody, guest_id: "plain" } },
+ ], []);
+ expect(synced[0]?.folderID).toBe("fld_1");
+ expect(synced[0]?.folderName).toBe("lenscale");
+ expect(synced[1]?.folderID).toBeUndefined();
+ expect(synced[1]?.folderName).toBeUndefined();
 
  await store.put(access);
  await store.updateFolder(hostID, access.guestID, { id: "fld_1", name: "lenscale-renamed", deleted: true });

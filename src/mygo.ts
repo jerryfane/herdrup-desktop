@@ -2131,6 +2131,8 @@ export interface SyncedShare {
   ownerName: string;
   machineLabel: string;
   shareGram: boolean;
+  folderID?: string;
+  folderName?: string;
   /** Local says this device holds the grant. */
   local: boolean;
 }

@@ -22,6 +22,8 @@ type ShareBody struct {
 	OwnerName    string `json:"owner_name,omitempty"`
 	MachineLabel string `json:"machine_label,omitempty"`
 	ShareGram    *bool  `json:"share_gram,omitempty"`
+	FolderID     string `json:"folder_id,omitempty"`
+	FolderName   string `json:"folder_name,omitempty"`
 }
 
 // The shares collection's text limits (AccountService src/sync.ts:219-235),
@@ -29,10 +31,12 @@ type ShareBody struct {
 // graphemes as an invitation's labels are checked: a label within the
 // guest's limit can be over the service's.
 const (
-	maxShareAgent   = 128
-	maxShareOwner   = 64
-	maxShareMachine = 128
-	maxShareRelay   = 256
+	maxShareAgent      = 128
+	maxShareOwner      = 64
+	maxShareMachine    = 128
+	maxShareFolderID   = 128
+	maxShareFolderName = 128
+	maxShareRelay      = 256
 )
 
 // ShareID is the shares item id of a grant: its host id and guest id, each
@@ -51,6 +55,28 @@ func NewShareBody(relay, hostID string, nodePub []byte, guestID, agentName, owne
 	}
 	return ShareBody{Relay: relay, HostID: hostID, NodePub: base64.RawURLEncoding.EncodeToString(nodePub), GuestID: guestID,
 		AgentName: shareText(agentName, maxShareAgent), OwnerName: shareText(ownerName, maxShareOwner), MachineLabel: shareText(machineLabel, maxShareMachine)}, true
+}
+
+// WithFolder returns b with its optional folder metadata set when folderID is
+// non-empty and fits the service's text limit. Empty or invalid values are
+// left out so the service never refuses the item.
+func (b ShareBody) WithFolder(folderID, folderName string) ShareBody {
+	if strings.TrimSpace(folderID) == "" {
+		b.FolderID, b.FolderName = "", ""
+		return b
+	}
+	id := shareText(folderID, maxShareFolderID)
+	if id == "" {
+		b.FolderID, b.FolderName = "", ""
+		return b
+	}
+	b.FolderID = id
+	if strings.TrimSpace(folderName) != "" {
+		b.FolderName = shareText(folderName, maxShareFolderName)
+	} else {
+		b.FolderName = ""
+	}
+	return b
 }
 
 // ShareRelay is a relay base URL in the form the service stores (sync.ts
@@ -81,7 +107,8 @@ func ValidShare(id string, b ShareBody) bool {
 	_, ok := ShareRelay(b.Relay)
 	pub, err := base64.RawURLEncoding.DecodeString(b.NodePub)
 	return ok && b64url16(b.HostID) && b64url16(b.GuestID) && err == nil && len(pub) == 32 && id == ShareID(b.HostID, b.GuestID) &&
-		shareText(b.AgentName, maxShareAgent) == b.AgentName && shareText(b.OwnerName, maxShareOwner) == b.OwnerName && shareText(b.MachineLabel, maxShareMachine) == b.MachineLabel
+		shareText(b.AgentName, maxShareAgent) == b.AgentName && shareText(b.OwnerName, maxShareOwner) == b.OwnerName && shareText(b.MachineLabel, maxShareMachine) == b.MachineLabel &&
+		shareText(b.FolderID, maxShareFolderID) == b.FolderID && shareText(b.FolderName, maxShareFolderName) == b.FolderName
 }
 
 // shareText is a label as the service takes it (well-formed, no control
