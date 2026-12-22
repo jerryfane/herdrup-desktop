@@ -51,11 +51,15 @@ const defaultApi: McpSettingsApi = {
   onAccountChanged: cb => events.accountChanged.on(s => cb(s.signedIn === true)),
 };
 
-/** Settings -> MCP: remote "Connect an AI app" (gated on mcp_connections +
- *  signed-in account) above the local bundled herdrup-mcp snippet. */
+/** Settings -> MCP: remote "Connect an AI app" (gated on mcp_connections) above
+ *  the local bundled herdrup-mcp snippet. */
 export class McpSettings {
   readonly root = el("div", "settings-mcp");
   private readonly remoteContainer = el("div", "settings-mcp-remote");
+  private readonly remoteGroup: HTMLElement;
+  private readonly connsSection: HTMLElement;
+  private readonly signedOutGroup: HTMLElement;
+  private readonly offlineGroup: HTMLElement;
   private readonly connectionsBox = el("div", "settings-mcp-connections");
   private readonly copyRemoteBtn: HTMLButtonElement;
   private readonly code = el("pre", "settings-mcp-code", "");
@@ -66,14 +70,21 @@ export class McpSettings {
   private connections: MCPConnection[] = [];
   private editingCid: string | null = null;
   private busyCid: string | null = null;
+  private refreshSeq = 0;
   private readonly report: (error: unknown) => void;
   private readonly api: McpSettingsApi;
+  private readonly openAccount: () => void;
 
-  constructor(report: (error: unknown) => void, api: McpSettingsApi = defaultApi) {
+  constructor(
+    report: (error: unknown) => void,
+    api: McpSettingsApi = defaultApi,
+    openAccount: () => void = () => {},
+  ) {
     this.report = report;
     this.api = api;
+    this.openAccount = openAccount;
 
-    // Remote AI app section (above local snippet; hidden until feature + signed-in).
+    // Remote AI app section (above local snippet; hidden until feature check succeeds).
     const urlRow = el("div", "settings-mcp-url-row");
     const urlText = el("code", "settings-mcp-url", MCP_REMOTE_URL);
     this.copyRemoteBtn = el("button", "settings-mcp-inline-btn", "Copy");
@@ -94,21 +105,44 @@ export class McpSettings {
       "Add as a custom connector in Claude or ChatGPT, then approve in HerdrUp when asked.",
     );
 
-    const remoteGroup = group("CONNECT AN AI APP", [urlRow, howTo]);
-    const connsSection = el("section", "settings-section");
-    connsSection.append(
+    this.remoteGroup = group("CONNECT AN AI APP", [urlRow, howTo]);
+    this.connsSection = el("section", "settings-section");
+    this.connsSection.append(
       el("h2", "settings-section-label", "CONNECTED AI APPS"),
       this.connectionsBox,
     );
 
-    this.remoteContainer.append(remoteGroup, connsSection);
+    const signedOutRow = el("div", "settings-mcp-url-row");
+    const signedOutHint = el(
+      "span",
+      "settings-mcp-conn-client",
+      "Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.",
+    );
+    const signInBtn = el("button", "settings-mcp-inline-btn", "Sign in");
+    signInBtn.type = "button";
+    signInBtn.onclick = () => {
+      this.openAccount();
+    };
+    signedOutRow.append(signedOutHint, signInBtn);
+    this.signedOutGroup = group("CONNECT AN AI APP", [signedOutRow]);
+
+    const offlineRow = el("div", "settings-mcp-url-row");
+    const offlineHint = el("span", "settings-mcp-conn-client", "Couldn't reach HerdrUp.");
+    const retryBtn = el("button", "settings-mcp-inline-btn", "Retry");
+    retryBtn.type = "button";
+    retryBtn.onclick = () => {
+      void this.refreshRemote();
+    };
+    offlineRow.append(offlineHint, retryBtn);
+    this.offlineGroup = group("CONNECT AN AI APP", [offlineRow]);
+
     this.remoteContainer.hidden = true;
 
     // Existing local bundled herdrup-mcp snippet.
     const intro = el(
       "p",
       "settings-latency-hint",
-      "Add this MCP server to Claude Code, Codex, omp, or any MCP client. It uses your saved machines and the agents shared with you.",
+      "For apps running on this computer (Claude Code, Codex, omp, or any local MCP client). It can reach all your saved machines and the agents shared with you.",
     );
 
     const codeWrap = el("div", "settings-mcp-snippet");
@@ -191,14 +225,17 @@ export class McpSettings {
         const commit = async () => {
           const next = input.value.trim();
           if (!next) return;
+          const seq = this.refreshSeq;
           this.busyCid = conn.cid;
           this.renderConnections();
           try {
             await this.api.mcpConnectionRename(conn.cid, next);
+            if (seq !== this.refreshSeq) return;
             this.editingCid = null;
             this.busyCid = null;
-            await this.refreshConnections();
+            await this.refreshConnections(seq);
           } catch (error) {
+            if (seq !== this.refreshSeq) return;
             this.busyCid = null;
             this.report(error);
             this.renderConnections();
@@ -286,43 +323,82 @@ export class McpSettings {
     this.connectionsBox.replaceChildren(box);
   }
 
+  private clearConnections(): void {
+    this.connections = [];
+    this.editingCid = null;
+    this.busyCid = null;
+    this.connectionsBox.replaceChildren();
+  }
+
   private async revokeConnection(conn: MCPConnection): Promise<void> {
+    const seq = this.refreshSeq;
     this.busyCid = conn.cid;
     this.renderConnections();
     try {
       await this.api.mcpConnectionRevoke(conn.cid, conn.machines);
+      if (seq !== this.refreshSeq) return;
       this.busyCid = null;
       if (this.editingCid === conn.cid) this.editingCid = null;
-      await this.refreshConnections();
+      await this.refreshConnections(seq);
     } catch (error) {
+      if (seq !== this.refreshSeq) return;
       this.busyCid = null;
       this.report(error);
       this.renderConnections();
     }
   }
 
-  private async refreshConnections(): Promise<void> {
+  private async refreshConnections(seq: number): Promise<void> {
     try {
-      this.connections = await this.api.mcpConnectionsList();
+      const list = await this.api.mcpConnectionsList();
+      if (seq !== this.refreshSeq) return;
+      this.connections = list;
       this.renderConnections();
     } catch (error) {
+      if (seq !== this.refreshSeq) return;
       this.renderConnections(`Couldn't load connections: ${errorText(error)}`);
     }
   }
 
   async refreshRemote(): Promise<void> {
-    try {
-      const [acct, offered] = await Promise.all([
-        this.api.accountState(),
-        this.api.mcpConnectionsOffered().catch(() => false),
-      ]);
-      const show = acct.signedIn === true && offered === true;
-      this.remoteContainer.hidden = !show;
-      if (!show) return;
-      await this.refreshConnections();
-    } catch {
-      this.remoteContainer.hidden = true;
+    const seq = ++this.refreshSeq;
+    const [acctResult, offeredResult] = await Promise.allSettled([
+      this.api.accountState(),
+      this.api.mcpConnectionsOffered(),
+    ]);
+    if (seq !== this.refreshSeq) return;
+
+    if (offeredResult.status === "rejected") {
+      this.clearConnections();
+      this.remoteContainer.replaceChildren(this.offlineGroup);
+      this.remoteContainer.hidden = false;
+      return;
     }
+
+    if (offeredResult.value !== true) {
+      this.clearConnections();
+      this.remoteContainer.replaceChildren();
+      this.remoteContainer.hidden = true;
+      return;
+    }
+
+    if (acctResult.status === "rejected") {
+      this.clearConnections();
+      this.remoteContainer.replaceChildren(this.offlineGroup);
+      this.remoteContainer.hidden = false;
+      return;
+    }
+
+    if (acctResult.value.signedIn !== true) {
+      this.clearConnections();
+      this.remoteContainer.replaceChildren(this.signedOutGroup);
+      this.remoteContainer.hidden = false;
+      return;
+    }
+
+    this.remoteContainer.replaceChildren(this.remoteGroup, this.connsSection);
+    this.remoteContainer.hidden = false;
+    await this.refreshConnections(seq);
   }
 
   async refresh(): Promise<void> {
