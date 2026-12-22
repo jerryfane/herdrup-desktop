@@ -68,18 +68,6 @@ describe("ChatToolsMemory", () => {
   expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
  });
 
- test("prune forgets gone agents only within the matching machine and session", () => {
-  const mem = new ChatToolsMemory();
-  mem.rememberOpen(m1A, "prompts");
-  mem.rememberOpen(m1B, "files");
-  mem.rememberOpen(m2A, "terminal", { terminalID: "shell-m2" });
-
-  mem.prune({ machineID: "m1", session: "default" }, new Set(["p2"]));
-  expect(mem.get(m1A)).toBeUndefined();
-  expect(mem.get(m1B)?.tab).toBe("files");
-  expect(mem.get(m2A)?.terminalID).toBe("shell-m2");
- });
-
  test("stays bounded by LRU eviction", () => {
   const mem = new ChatToolsMemory(2);
   const k1 = agentToolKey({ machineID: "m1", paneID: "p1" });

@@ -16,10 +16,6 @@ export type RestoreToolsPlan =
  | { kind: "prime_only"; tab: ChatToolName; terminalID?: string; previewPath?: string }
  | { kind: "open"; tab: ChatToolName; terminalID?: string; previewPath?: string };
 
-function normSession(session?: string): string {
- return !session || session === "default" ? "" : session;
-}
-
 export class ChatToolsMemory {
  private readonly entries = new Map<string, RememberedTools>();
 
@@ -72,16 +68,6 @@ export class ChatToolsMemory {
  /** Only an explicit user close (X, Escape, or toggle off) forgets the remembered toolbar. */
  forget(key: string): void {
   this.entries.delete(key);
- }
-
- /** Drops entries for agents that are no longer present in the given machine+session board. */
- prune(scope: { machineID: string; session?: string }, livePaneIDs: ReadonlySet<string>): void {
-  const prefix = `${scope.machineID}\0${normSession(scope.session)}\0`;
-  for (const key of [...this.entries.keys()]) {
-   if (!key.startsWith(prefix)) continue;
-   const paneID = key.slice(prefix.length);
-   if (!livePaneIDs.has(paneID)) this.entries.delete(key);
-  }
  }
 
  clear(): void {

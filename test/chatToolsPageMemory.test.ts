@@ -476,7 +476,7 @@ test("ChatToolRouter agent request wins over restored tab", async () => {
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/report.md")).toBe(true);
 });
 
-test("same paneID on two machines never mixes, and gone agents are pruned by board update", async () => {
+test("same paneID on two machines never mixes, and a searched list without the agent keeps its toolbar", async () => {
  setupHandlers();
  const m1p1: AgentTarget = { machineID: "m1", session: "", paneID: "p1" };
  const m2p1: AgentTarget = { machineID: "m2", session: "", paneID: "p1" };
@@ -492,13 +492,13 @@ test("same paneID on two machines never mixes, and gone agents are pruned by boa
  await settle();
  expect(toolsEl()?.hidden ?? true).toBe(true);
 
- // Returning to m1/p1 before pruning restores Files tab.
+ // Returning to m1/p1 restores Files tab.
  await pageMod.selectInteraction(m1p1);
  await settle();
  expect(toolsEl()?.hidden).toBe(false);
  expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
 
- // Switch away, then board update for m1 without p1 forgets m1/p1.
+ // Switch away; the board lists only the agents a search matches, so p1 missing is not p1 gone.
  await pageMod.selectInteraction(m2p1);
  await settle();
  pageMod.interactionBoard({
@@ -509,7 +509,8 @@ test("same paneID on two machines never mixes, and gone agents are pruned by boa
 
  await pageMod.selectInteraction(m1p1);
  await settle();
- expect(toolsEl()?.hidden ?? true).toBe(true);
+ expect(toolsEl()?.hidden).toBe(false);
+ expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
 });
 
 test("Preview tab restores open machine file via Desk.ChatFile, and skips restoring empty Preview", async () => {

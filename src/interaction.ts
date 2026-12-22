@@ -315,13 +315,6 @@ function boardActivity(board: BoardUpdate | null, target: AgentTarget): string {
 }
 export function interactionBoard(board: BoardUpdate | null) {
  lastBoard = board;
- if (board) {
-  const live = new Set<string>();
-  for (const section of board.board.sections) {
-   for (const row of section.rows) live.add(row.id);
-  }
-  toolMemory.prune({ machineID: board.machineID, session: board.session }, live);
- }
  if (current && (!board || board.machineID !== current.target.machineID || (board.session === "default" ? "" : board.session) !== current.target.session)) closeInteraction();
  if (current?.view && board) {
   for (const section of board.board.sections) {
