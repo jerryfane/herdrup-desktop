@@ -718,3 +718,41 @@ test("#1266: clicking the Preview tab loads a remembered preview file after retu
  expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
 });
+
+for (const outcome of ["loads", "fails"] as const) {
+ test(`#1271: changing tabs while a preview is loading keeps its file across A -> B -> A (then it ${outcome})`, async () => {
+  const file = (name: string) => ({ name, mime: "text/markdown", size: 4, dataBase64: btoa("# x\n") });
+  const gate = Promise.withResolvers<void>();
+  const files: Record<string, unknown> = { "/work/a.md": file("a.md") };
+  Object.defineProperty(files, "/work/b.md", {
+   get: () => gate.promise.then(() => {
+    if (outcome === "fails") throw new Error("Machine unreachable");
+    return file("b.md");
+   }),
+  });
+  setupHandlers({ files } as Parameters<typeof setupHandlers>[0]);
+  const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+  const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
+  const show = async (path: string, requestedAtMs: number) => {
+   emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "preview", path, requestedAtMs });
+   await settle();
+  };
+  await pageMod.selectInteraction(agentA);
+  await settle();
+  await show("/work/a.md", 80);
+  await show("/work/b.md", 81);
+  toolTabBtn("files").click();
+  toolTabBtn("preview").click();
+  gate.resolve();
+  await settle();
+
+  await pageMod.selectInteraction(agentB);
+  await settle();
+  calls = [];
+  await pageMod.selectInteraction(agentA);
+  await settle();
+  expect(toolsEl()!.hidden).toBe(false);
+  expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+  expect(calls.filter(c => c.method === "Desk.ChatFile").map(c => c.args[1])).toEqual(["/work/b.md"]);
+ });
+}
