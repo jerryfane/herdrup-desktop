@@ -318,8 +318,13 @@ export function webPaneMenu(o: PaneMenuOptions, muted: boolean | null, owner = {
   { label: "Decrease", action: "text-decrease" },
   { label: "Reset", action: "text-reset" },
  ];
- if (muted === null || o.plain) return entries;
+ if (muted === null) return entries;
+ if (o.plain) {
+  return o.canNewTerminal ? [...entries, { label: "", separator: true }, { label: "New terminal", action: "new-terminal" }] : entries;
+ }
  return [...entries, { label: "", separator: true },
+  ...o.canPromptHistory ? [{ label: "Agent prompt history", action: "prompt-history" } as const] : [],
+  ...o.canNewTerminal ? [{ label: "New terminal", action: "new-terminal" } as const] : [],
   ...o.canShare ? [{ label: "Share with someone", action: "share" } as const] : [],
   ...owner.avatar ? [{ label: "Avatar…", action: "avatar" } as const] : [],
   muted ? { label: "Unmute notifications", action: "unmute" } : { label: "Mute notifications", action: "mute" },
@@ -1907,11 +1912,11 @@ export function createGuestDesk(env: DeskEnv) {
    // A federated peer's agent is not this link's to share (PEER_NOT_SHARED): no Share, as on a
    // guest's page.
    const shares = o.canShare && writes() && view?.paneID === o.paneID && view.shareDetails !== null;
-   const entries = webPaneMenu({ ...o, canShare: shares }, muted, { avatar: writes() && pong?.capabilities?.agent_avatar === true, close: writes() });
+   const entries = webPaneMenu({ ...o, canShare: shares, canNewTerminal: !!o.canNewTerminal && writes() }, muted, { avatar: writes() && pong?.capabilities?.agent_avatar === true, close: writes() });
    void showMenu(entries).then(async (item) => {
     const action = item?.action;
     if (!action || !still()) return;
-    if ((action === "share" || action === "avatar" || action === "close") && !writes()) return;
+    if ((action === "share" || action === "avatar" || action === "close" || action === "new-terminal") && !writes()) return;
     // Go flips the stored mute before the page hears the choice.
     if (action === "mute" || action === "unmute") await desk.setPaneMuted(o.paneID, action === "mute");
     // Close agent is sent once the pane closed (choosePaneAction), on the menu's own link.

@@ -1615,12 +1615,16 @@ export interface PaneAttachments {
 /** PaneMenuOptions describe the agent page the ••• menu is for. */
 export interface PaneMenuOptions {
   paneID: string;
-  /** Plain is a plain terminal: Copy… and Text size only. */
+  /** Plain is a plain terminal: Copy… and Text size only (plus New terminal when CanNewTerminal). */
   plain: boolean;
   /** HasSelection enables Copy selection. */
   hasSelection: boolean;
   /** CanShare is the owner's agent, not a guest's. */
   canShare: boolean;
+  /** CanPromptHistory adds per-agent prompt history when the right toolbar's Prompts tab is not reachable. */
+  canPromptHistory?: boolean;
+  /** CanNewTerminal adds New terminal when the right toolbar's Terminals "+" is not reachable. */
+  canNewTerminal?: boolean;
 }
 
 /**

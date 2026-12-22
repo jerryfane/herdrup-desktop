@@ -200,6 +200,11 @@ export async function promptLogButton(): Promise<HTMLElement> {
   return b;
 }
 
+/** Unregisters a prompt-history clock button when its toolbar unmounts. */
+export function removePromptLogButton(b: HTMLElement) {
+  clocks.delete(b);
+}
+
 function paintClock(b: HTMLElement) {
   b.hidden = !scope || !supported;
   const count = view.count, text = badgeText(count), badge = b.querySelector<HTMLElement>(".prompt-log-badge")!;

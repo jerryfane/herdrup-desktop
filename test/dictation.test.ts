@@ -55,6 +55,9 @@ beforeAll(async () => {
   const mod = await importPage(() => import("../src/dictation"));
   ComposerDictation = mod.ComposerDictation;
   mergeDictationDraft = mod.mergeDictationDraft;
+  // The module is shared by every test file in the run: voiceKey.test.ts leaves a word list that
+  // reads its own, since removed, localStorage, and no dictation here would start.
+  mod.setDictationTerms(() => []);
 });
 
 afterAll(() => {
