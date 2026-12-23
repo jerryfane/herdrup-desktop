@@ -16,10 +16,16 @@ export function clampPan(view: ZoomView, fitted: Size, stage: Size): ZoomView {
  return { scale: view.scale, tx: Math.min(x, Math.max(-x, view.tx)) || 0, ty: Math.min(y, Math.max(-y, view.ty)) || 0 };
 }
 
+/** How far an image zooms: MAX_ZOOM times its fitted size, or its natural size when that is larger
+ * (a long page capture fits only a sliver wide). */
+export function maxZoom(fitted: Size, natural: Size): number {
+ return fitted.width > 0 ? Math.max(MAX_ZOOM, natural.width / fitted.width) : MAX_ZOOM;
+}
+
 /** Scales by `factor` around the stage point (px, py), so the pixel under it stays put. */
-export function zoomAt(view: ZoomView, factor: number, px: number, py: number, fitted: Size, stage: Size): ZoomView {
+export function zoomAt(view: ZoomView, factor: number, px: number, py: number, fitted: Size, stage: Size, max = MAX_ZOOM): ZoomView {
  if (!Number.isFinite(factor) || factor <= 0) return view;
- const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.scale * factor));
+ const scale = Math.min(max, Math.max(MIN_ZOOM, view.scale * factor));
  const k = scale / view.scale;
  return clampPan({ scale, tx: px - (px - view.tx) * k, ty: py - (py - view.ty) * k }, fitted, stage);
 }
@@ -39,7 +45,8 @@ export function attachImageZoom(
  const box = () => {
   const rect = stage.getBoundingClientRect();
   // `offsetWidth/Height` is the fitted (untransformed) size.
-  return { stage: { width: rect.width, height: rect.height }, fitted: { width: image.offsetWidth, height: image.offsetHeight } };
+  const fitted = { width: image.offsetWidth, height: image.offsetHeight };
+  return { stage: { width: rect.width, height: rect.height }, fitted, max: maxZoom(fitted, { width: image.naturalWidth, height: image.naturalHeight }) };
  };
  // Relative to the image's untransformed centre: the transformed box keeps its centre moved by
  // (tx, ty), since the transform origin is the centre.
@@ -55,10 +62,10 @@ export function attachImageZoom(
   onZoomChange?.(isZoomed);
  };
  stage.addEventListener("wheel", event => {
-  const { stage: s, fitted } = box();
+  const { stage: s, fitted, max } = box();
   if (event.ctrlKey) {
    const p = point(event);
-   view = zoomAt(view, Math.exp(-event.deltaY * 0.01), p.x, p.y, fitted, s);
+   view = zoomAt(view, Math.exp(-event.deltaY * 0.01), p.x, p.y, fitted, s, max);
   } else if (view.scale > 1) {
    view = panBy(view, -event.deltaX, -event.deltaY, fitted, s);
   } else {
@@ -77,8 +84,8 @@ export function attachImageZoom(
   event.preventDefault();
   // WebKit's GestureEvent, which lib.dom does not declare.
   if (!("scale" in event) || typeof event.scale !== "number") return;
-  const { stage: s, fitted } = box();
-  view = zoomAt(pinchFrom, event.scale, pinchAt.x, pinchAt.y, fitted, s);
+  const { stage: s, fitted, max } = box();
+  view = zoomAt(pinchFrom, event.scale, pinchAt.x, pinchAt.y, fitted, s, max);
   draw();
  });
  stage.addEventListener("dblclick", event => {
