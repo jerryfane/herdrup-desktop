@@ -7,7 +7,7 @@ import { RELAY_RECONNECTING } from "./chatPoll";
 import { ACCOUNT_TITLE } from "./herdrupAccount";
 import { guestRowLine, rowStatus } from "./rowStatus";
 import { initialHibernationState, sleepingStatusLabel } from "./hibernation";
-import { sleepingIcon } from "./sleepingIcon";
+import { rowSleepMark } from "./sleepingIcon";
 import { grantKey } from "./grantKey";
 import { removeChatMachine } from "./chatMemory";
 import { webGuest } from "./platform";
@@ -233,8 +233,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   void deps.symbol("chevron.right", 12, "semibold").then(s => chev.append(s));
   const line = guestRowLine(row, running, archivedNote);
   line1.append(node("span", "name t-row-name", name));
-  if (line.kind === "live" && line.row.hibernated) {
-   line1.append(sleepingIcon(line.row.hibernatedSinceUnixMs, new Date(), deps.symbol));
+  if (line.kind === "live") {
+   const sleep = rowSleepMark(line.row, new Date(), deps.symbol);
+   if (sleep) line1.append(sleep);
   }
   line1.append(node("span", "spacer"), chev);
   const liveStatus = line.kind === "live"

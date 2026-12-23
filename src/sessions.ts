@@ -3,7 +3,7 @@
 // under the top bar (App/NeedsYouPill.swift) and the card's markers, age and
 // account line (App/HerdrApp.swift card() and rowMarkers()).
 import { Desk, events, type Row, type SessionPill } from "./mygo";
-import { sleepingIcon } from "./sleepingIcon";
+import { rowSleepMark } from "./sleepingIcon";
 import { accountLabel, needsYouText, timeInState, waitingOutOfSight } from "./listExtras";
 import { motionMode, reconcileChildren, setPillVisible } from "./motion";
 import { deskOffers, parts } from "./shellModel";
@@ -164,17 +164,8 @@ export function rowMarkers(r: Row, nowUnixMs = Date.now()): HTMLElement[] {
     m.dataset.testid = "agent-row-stale-marker";
     out.push(m);
   }
-  if (r.hibernated) {
-    if (r.wakeError) {
-      // A failed wake needs its words on the row: a short pill, the error in its tooltip.
-      const m = el("span", "marker wake-failed t-marker-pill", "Wake failed");
-      m.dataset.testid = "agent-row-sleeping-marker";
-      m.title = `Wake failed: ${r.wakeError}`;
-      out.push(m);
-    } else {
-      out.push(sleepingIcon(r.hibernatedSinceUnixMs, new Date(nowUnixMs)));
-    }
-  }
+  const sleep = rowSleepMark(r, new Date(nowUnixMs));
+  if (sleep) out.push(sleep);
   return out;
 }
 
