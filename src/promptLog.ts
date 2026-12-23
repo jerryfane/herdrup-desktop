@@ -12,7 +12,7 @@ import { initialTile, placeInitials } from "./faces";
 import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame, setPromptHistoryFocusKey } from "./promptHistorySurface";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbolNow } from "./symbol";
-import { badgeText, canMarkRead, displayPrompt, historicalAgent, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, settleMarks, shortAge, subtitle, twinnedReading, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, selectRefreshMachines, settleMarks, shortAge, subtitle, twinnedReading, updateUnsupportedPeers, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { OpenedPrompt } from "./chatJumpMine";
 
@@ -59,9 +59,11 @@ let view: PromptLogView = promptLogView(new Map(), false);
  *  once Show older asks for more. */
 let leastPages = new Map<string, number>();
 let failures: { label: string; error: string }[] = [];
+let failuresByAlias = new Map<string, PromptLogFailure>();
+let unsupportedPeers = new Map<string, number>();
 let markFailure = "";
 let reading: Promise<void> | null = null;
-let readAgain = false;
+let pendingRefresh: "all" | Set<string> | null = null;
 let poll = 0;
 let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
@@ -75,9 +77,17 @@ export function initPromptLog(open: (target: AgentTarget, prompt: OpenedPrompt) 
   window.addEventListener("focus", promptLogChatChanged);
   document.addEventListener("visibilitychange", promptLogChatChanged);
   events.promptLogChanged.on(change => {
-    if (scope && change.machineID === scope.machineID && change.session === scope.session) void refresh();
+    // `prompt_log.changed` is local to the connected herdr (never relayed from peers),
+    // so only re-read the local machine instead of fanning out over SSH to every peer.
+    if (scope && change.machineID === scope.machineID && change.session === scope.session) void refresh([""]);
   });
-  events.machineStatusChanged.on(next => { if (scope) { saved = next; setMachines(); } });
+  events.machineStatusChanged.on(next => {
+    if (!scope) return;
+    const updated = clearReconnectedUnsupportedPeers(unsupportedPeers, saved, next);
+    unsupportedPeers = updated.map;
+    saved = next;
+    if (!setMachines() && updated.cleared.length) void refresh(updated.cleared);
+  });
   events.boardChanged.on(() => { if (scope) void readPeers(generation); });
   onIncludeGuestPromptsChanged(() => {
     // The entries read show filtered at once; herdr's counts are for the filter they were read
@@ -99,8 +109,8 @@ export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) 
     return;
   }
   scope = nextScope; generation++;
-  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; markFailure = ""; earlierOpen = false; autoRead = new PromptLogAutoRead();
-  saved = []; peers = []; machines = []; reading = null; readAgain = false;
+  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; failuresByAlias = new Map(); unsupportedPeers = new Map(); markFailure = ""; earlierOpen = false; autoRead = new PromptLogAutoRead();
+  saved = []; peers = []; machines = []; reading = null; pendingRefresh = null;
   clearInterval(poll); poll = 0;
   dialog?.close();
   if (scope) {
@@ -121,31 +131,52 @@ async function readPeers(at: number) {
   peers = next; setMachines();
 }
 
-function setMachines() {
+function setMachines(): boolean {
   const next = federatedMachines(state?.machine || "This machine", saved, peers);
-  if (JSON.stringify(next) === JSON.stringify(machines)) return;
-  machines = next; void refresh();
+  if (JSON.stringify(next) === JSON.stringify(machines)) return false;
+  machines = next; void refresh("all");
+  return true;
 }
 
-/** Reads every machine's log; a read asked for while one runs runs once after it. */
-function refresh(): Promise<void> {
+/** Reads every target machine's log (or only `aliases` for local `prompt_log.changed` and
+ *  targeted `markRead` confirmations); a read asked for while one runs coalesces and runs once
+ *  after it. Peers known to lack `prompt_log` are skipped until re-probe or status change. */
+function refresh(aliases: "all" | Iterable<string> = "all"): Promise<void> {
   if (!scope) return Promise.resolve();
-  if (reading) { readAgain = true; return reading; }
+  if (reading) {
+    if (aliases === "all" || pendingRefresh === "all") {
+      pendingRefresh = "all";
+    } else {
+      pendingRefresh ??= new Set();
+      for (const alias of aliases) pendingRefresh.add(alias);
+    }
+    return reading;
+  }
   const at = generation, read = scope;
+  let current: "all" | Set<string> = aliases === "all" ? "all" : new Set(aliases);
   const run = (async () => {
-    do {
-      readAgain = false;
-      const guests = includeGuestPrompts(), least = leastPages, started = ++sequence;
-      const reads = await Promise.all(machines.map(async (machine): Promise<PromptLogRead> => {
-        try { return { machine, guests, ...await readLog(before => Desk.promptLog(read.machineID, read.session, machine.alias, guests, before), least.get(machine.alias) ?? 1) }; }
-        catch (error) { return { machine, guests, error: errorText(error) }; }
-      }));
-      if (at !== generation) return;
-      const merged = mergeReads(batches, reads, read);
-      batches = merged.batches; failures = merged.errors; marks = settleMarks(marks, merged, started);
-      if (merged.supported !== undefined) supported = merged.supported;
-      paint();
-    } while (readAgain && at === generation);
+    for (;;) {
+      const filter = current === "all" ? undefined : current;
+      const targets = selectRefreshMachines(machines, unsupportedPeers, Date.now(), filter);
+      if (targets.length) {
+        const guests = includeGuestPrompts(), least = leastPages, started = ++sequence;
+        const reads = await Promise.all(targets.map(async (machine): Promise<PromptLogRead> => {
+          try { return { machine, guests, ...await readLog(before => Desk.promptLog(read.machineID, read.session, machine.alias, guests, before), least.get(machine.alias) ?? 1) }; }
+          catch (error) { return { machine, guests, error: errorText(error) }; }
+        }));
+        if (at !== generation) return;
+        const now = Date.now();
+        unsupportedPeers = updateUnsupportedPeers(unsupportedPeers, reads, read, now);
+        const merged = mergeReads(batches, reads, read, machines);
+        failuresByAlias = mergeFailures(failuresByAlias, reads, read, machines);
+        batches = merged.batches; failures = [...failuresByAlias.values()]; marks = settleMarks(marks, merged, started);
+        if (merged.supported !== undefined) supported = merged.supported;
+        paint();
+      }
+      if (!pendingRefresh || at !== generation) break;
+      current = pendingRefresh;
+      pendingRefresh = null;
+    }
   })();
   reading = run;
   void run.finally(() => { if (reading === run) reading = null; });
@@ -174,7 +205,7 @@ async function markRead(items: PromptLogItem[] | "all", quiet = false) {
   const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failed && !quiet) markFailure = `Could not mark read: ${errorText(failed.reason)}`;
   paint();
-  await refresh();
+  await refresh(sent.map(mark => mark.alias));
 }
 
 /** Read once seen: the replies of the agent whose Chat the window shows (not hidden, minimized
