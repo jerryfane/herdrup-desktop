@@ -194,7 +194,7 @@ func terminalDesk(t *testing.T, serve func(next func(string, json.RawMessage) (a
 	if err := d.OpenCreation(board.MachineID, board.Session, "terminal"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := d.CreateTerminal(context.Background(), "terminal")
+	result, err := d.CreateTerminal(context.Background(), "terminal", "")
 	if err != nil || result.Terminal == nil {
 		t.Fatalf("create: %+v %v", result, err)
 	}

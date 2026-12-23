@@ -12,6 +12,7 @@ export interface ScopedTerminal {
  paneID: string;
  machineID?: string | null;
  cwd?: string | null;
+ foregroundCwd?: string | null;
 }
 
 export interface TerminalScopeContext {
@@ -82,7 +83,12 @@ function sameMachine(agentMachineID?: string | null, terminalMachineID?: string 
 function terminalBelongs(terminal: ScopedTerminal, context: TerminalScopeContext): boolean {
  if (!sameMachine(context.machineID, terminal.machineID)) return false;
  for (const dir of context.agentDirs) {
-  if (directoryContains(dir, terminal.cwd, context.homeDir)) return true;
+  if (
+   directoryContains(dir, terminal.cwd, context.homeDir)
+   || directoryContains(dir, terminal.foregroundCwd, context.homeDir)
+  ) {
+   return true;
+  }
  }
  return false;
 }
@@ -98,7 +104,9 @@ export function scopeToolTerminals<T extends ScopedTerminal>(
  if (terminals.length === 0) {
   return { visible: [], hiddenCount: 0, scopingActive: false, noneBelong: false };
  }
- const hasAnyCwd = terminals.some(t => normalizeScopePath(t.cwd) !== null);
+ const hasAnyCwd = terminals.some(
+  t => normalizeScopePath(t.cwd) !== null || normalizeScopePath(t.foregroundCwd) !== null,
+ );
  if (!hasAnyCwd) {
   return { visible: [...terminals], hiddenCount: 0, scopingActive: false, noneBelong: false };
  }

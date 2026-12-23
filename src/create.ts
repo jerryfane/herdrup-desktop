@@ -508,7 +508,7 @@ export async function showNewTerminal(scope: Scope, changed: () => Promise<void>
   try {
     await Desk.openCreation(scope.machineID, scope.session, token);
     if (disposed) { await Desk.closeCreation(token); return; }
-    const result = await Desk.createTerminal(token);
+    const result = await Desk.createTerminal(token, "");
     if (disposed) return;
     if (result.phase !== "started" || !result.terminal) { status.textContent = result.message; return; }
     await changed();

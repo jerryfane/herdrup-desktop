@@ -215,6 +215,51 @@ const CASES: Case[] = [
   expectedScopingActive: true,
   expectedNoneBelong: false,
  },
+ {
+  name: "18. cwd matches even after cd moved foregroundCwd elsewhere",
+  context: { machineID: "m1", agentDirs: ["/a/b"] },
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/a/b", foregroundCwd: "/tmp" },
+   { paneID: "p2", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+  ],
+  expectedVisible: ["p1"],
+  expectedHiddenCount: 1,
+  expectedScopingActive: true,
+  expectedNoneBelong: false,
+ },
+ {
+  name: "19. foregroundCwd matches when cwd is elsewhere",
+  context: { machineID: "m1", agentDirs: ["/a/b"] },
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/tmp", foregroundCwd: "/a/b/sub" },
+   { paneID: "p2", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+  ],
+  expectedVisible: ["p1"],
+  expectedHiddenCount: 1,
+  expectedScopingActive: true,
+  expectedNoneBelong: false,
+ },
+ {
+  name: "20. neither cwd nor foregroundCwd matches",
+  context: { machineID: "m1", agentDirs: ["/a/b"] },
+  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/tmp", foregroundCwd: "/x/y" }],
+  expectedVisible: [],
+  expectedHiddenCount: 1,
+  expectedScopingActive: true,
+  expectedNoneBelong: true,
+ },
+ {
+  name: "21. foregroundCwd alone activates scoping and matches",
+  context: { machineID: "m1", agentDirs: ["/a/b"] },
+  terminals: [
+   { paneID: "p1", machineID: "m1", foregroundCwd: "/a/b" },
+   { paneID: "p2", machineID: "m1", foregroundCwd: "/x/y" },
+  ],
+  expectedVisible: ["p1"],
+  expectedHiddenCount: 1,
+  expectedScopingActive: true,
+  expectedNoneBelong: false,
+ },
 ];
 
 describe("scopeToolTerminals", () => {

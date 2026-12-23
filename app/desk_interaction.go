@@ -75,6 +75,8 @@ type AgentView struct {
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
 	// until the agent's first list answers.
 	TopicSessions []TopicSession `json:"topicSessions"`
+	// Cwd is the agent's working directory; omitted for guests and plain terminals.
+	Cwd string `json:"cwd,omitempty"`
 	// ScopeDirs holds the agent's working directory and, when the agent belongs
 	// to a HerdrUp agent folder, the working directories of the other agents in
 	// that folder. Used client-side to scope the terminal toolbar; omitted for
@@ -298,7 +300,13 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
-			TopicSessions:              topicSessions(agent.TopicSessions),
+			TopicSessions: topicSessions(agent.TopicSessions),
+			Cwd: func() string {
+				if l.guest != nil || agent.Cwd == nil {
+					return ""
+				}
+				return strings.TrimSpace(*agent.Cwd)
+			}(),
 			ScopeDirs: func() []string {
 				if l.guest != nil {
 					return nil

@@ -28,6 +28,7 @@ export interface ChatToolTerminalsOptions {
  target: AgentTarget;
  agentPaneID: string;
  agentTitle: string;
+ agentCwd?: string;
  agentScopeDirs?: readonly string[];
  canType: boolean;
  canList: boolean;
@@ -388,7 +389,8 @@ export class ChatToolTerminals {
    await Desk.openCreation(this.options.target.machineID, this.options.target.session, token);
    opened = true;
    if (this.disposed) return;
-   const result = await Desk.createTerminal(token);
+   const cwd = this.options.agentCwd?.trim() ?? "";
+   const result = await Desk.createTerminal(token, cwd);
    if (this.disposed) return;
    if (result.phase !== "started" || !result.terminal) {
     this.showGlobalNotice(result.message || "Could not create a new terminal.", true, result.phase === "failed" ? () => void this.createShell() : undefined);

@@ -583,4 +583,67 @@ describe("ChatToolTerminals", () => {
 
   noneCtrl.dispose();
  });
+
+ test("createShell passes agentCwd (or empty when unknown)", async () => {
+  handlers = {
+   "Desk.Terminals": () => ({ panes: [], supported: true }),
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": (_token: unknown, cwd: unknown) => ({
+    phase: "started",
+    terminal: { paneID: "pane-created", label: "Terminal 1", ...(typeof cwd === "string" && cwd ? { cwd } : {}) },
+    message: "",
+   }),
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Shell",
+    heading: "Shell",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const withDir = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: " /work/repo ",
+   agentScopeDirs: ["/work/repo"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  await withDir.createShell();
+  withDir.dispose();
+
+  const withoutDir = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  await withoutDir.createShell();
+  withoutDir.dispose();
+
+  const createCalls = calls.filter(c => c.method === "Desk.CreateTerminal");
+  expect(createCalls.length).toBe(2);
+  expect(createCalls[0]!.args[1]).toBe("/work/repo");
+  expect(createCalls[1]!.args[1]).toBe("");
+ });
 });

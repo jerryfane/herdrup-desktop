@@ -39,6 +39,7 @@ let handlers: Record<string, Handler> = {};
 let created: unknown[][] = [];
 let opened: unknown[][] = [];
 let showNewAgent: typeof Create.showNewAgent;
+let showNewTerminal: typeof Create.showNewTerminal;
 let fitPop: typeof Create.fitPop;
 let initInteraction: typeof Interaction.initInteraction;
 
@@ -57,7 +58,7 @@ beforeAll(async () => {
   globals.document = new GlyphDocument();
   // Not a static import: create.ts subscribes to the runtime's events as it loads, so mygo must be
   // in place first; importPage keeps those subscriptions for later files (topicsView.ts's too).
-  ({ showNewAgent, fitPop } = await importPage(() => import("../src/create")));
+  ({ showNewAgent, showNewTerminal, fitPop } = await importPage(() => import("../src/create")));
   ({ initInteraction } = await importPage(() => import("../src/interaction")));
 });
 afterAll(() => {
@@ -367,4 +368,21 @@ test("a chip's list fits the panel's visible room: below when it fits or has the
   expect(fitPop({ anchorTop: 300, anchorBottom: 330, gap: 6, viewTop: 0, viewBottom: 380, height: 120 })).toEqual({ top: 174, maxHeight: 288 });
   // The panel scrolled: the room counts from what shows.
   expect(fitPop({ ...chip, viewTop: 50, viewBottom: 250, height: 300 })).toEqual({ top: 136, maxHeight: 108 });
+});
+
+test("sidebar showNewTerminal passes empty cwd to Desk.CreateTerminal", async () => {
+  const createdTerms: unknown[][] = [];
+  handlers = {
+    "Desk.OpenCreation": () => undefined,
+    "Desk.CloseCreation": () => undefined,
+    "Desk.CreateTerminal": (...args: unknown[]) => {
+      createdTerms.push(args);
+      return { phase: "failed", message: "stop after verifying args" };
+    },
+  };
+  const doc = new GlyphDocument();
+  globals.document = doc;
+  const select = doc.createElement("div"); select.id = "select"; doc.body.append(select);
+  await showNewTerminal({ machineID: "m1", session: "" }, async () => {});
+  expect(createdTerms).toEqual([[expect.any(String), ""]]);
 });

@@ -358,6 +358,8 @@ export interface AgentView {
    * until the agent's first list answers.
    */
   topicSessions: TopicSession[];
+  /** Cwd is the agent's working directory; omitted for guests and plain terminals. */
+  cwd?: string;
   /**
    * ScopeDirs holds the agent's working directory and, when the agent belongs
    * to a HerdrUp agent folder, the working directories of the other agents in
@@ -2191,6 +2193,7 @@ export interface TerminalPane {
   paneID: string;
   label: string;
   cwd?: string;
+  foregroundCwd?: string;
 }
 
 /**
@@ -2747,8 +2750,8 @@ export const Desk = {
   createSettingsAccount(token: string, kind: string, label: string): Promise<string> {
     return call("Desk.CreateSettingsAccount", token, kind, label);
   },
-  createTerminal(token: string): Promise<TerminalCreationResult> {
-    return call("Desk.CreateTerminal", token);
+  createTerminal(token: string, cwd: string): Promise<TerminalCreationResult> {
+    return call("Desk.CreateTerminal", token, cwd);
   },
   /**
    * CreationAccounts lists the credential accounts an agent can start under.

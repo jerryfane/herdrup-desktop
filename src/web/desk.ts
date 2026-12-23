@@ -1384,6 +1384,7 @@ export function createGuestDesk(env: DeskEnv) {
    }
    const group = liveGroup(agent);
    const hib = decodeAgentHibernation(agent);
+   const agentCwd = l.owner && typeof agent.cwd === "string" ? agent.cwd.trim() : "";
    const scopeDirs: string[] = [];
    if (l.owner) {
     const seen = new Set<string>();
@@ -1414,6 +1415,7 @@ export function createGuestDesk(env: DeskEnv) {
     askForm: true,
     // desk_interaction.go topicSessions: the topics its session file holds, one without an id left out.
     topicSessions: (agent.topic_sessions ?? []).filter(t => !!t.topic_id).map(t => ({ topicID: t.topic_id!, title: t.title ?? "", createdMs: t.created_unix_ms ?? 0 })),
+    ...(agentCwd ? { cwd: agentCwd } : {}),
     ...(scopeDirs.length > 0 ? { scopeDirs } : {}),
     ...(l.access.guestName !== "" ? { guestSelf: l.access.guestName } : {}), plainTerminal: false,
    };
