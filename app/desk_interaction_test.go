@@ -545,6 +545,11 @@ func TestChatPromptWaitsForTheAgentsStatus(t *testing.T) {
 						"attempt_id": "att-1",
 						"state":      "unknown",
 					}
+				} else if m == "replaced" {
+					composer = map[string]any{
+						"attempt_id": "att-human",
+						"state":      "draft_present",
+					}
 				}
 				return map[string]any{
 					"type": "agent_info",
@@ -630,7 +635,21 @@ func TestChatPromptWaitsForTheAgentsStatus(t *testing.T) {
 		t.Fatalf("unexpected unverified outcome %+v", out)
 	}
 
-	// 4. Pre-write refusal fails synchronously with no background verification emitted.
+	// 4. Replaced attempt id (e.g. human keystroke while stuck in composer) must NOT
+	// be reported submitted — treat as unverified written_to_pty (#1291).
+	mu.Lock()
+	mode = "replaced"
+	getCalls = 0
+	mu.Unlock()
+	if _, err := d.ChatPrompt(context.Background(), "view", "stuck-then-keystroke"); err != nil {
+		t.Fatalf("ChatPrompt replaced failed: %v", err)
+	}
+	out = waitOutcome(t)
+	if out.Delivery != "written_to_pty" || out.NeedsEnter || out.Note != "Sent to terminal; agent submission not verified" {
+		t.Fatalf("replaced attempt must settle as unverified written_to_pty, got %+v", out)
+	}
+
+	// 5. Pre-write refusal fails synchronously with no background verification emitted.
 	mu.Lock()
 	mode = "blocked"
 	mu.Unlock()

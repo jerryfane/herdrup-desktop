@@ -354,10 +354,11 @@ func classifyComposerPrompt(
 		(nextComposerObserved || current.Composer.State == herdrapi.ComposerStateEmpty) {
 		return promptVerifySubmitted, nextComposerObserved
 	}
-	// A newer write attempt took over the composer; do not misattribute its state
-	// to this earlier send.
+	// A newer write attempt took over the composer (e.g. a human keystroke
+	// changed input_source): herdr treats a different attempt as no evidence
+	// of submission, never as proof of submission (#1291).
 	if attemptID != "" && currentAttemptID != "" && currentAttemptID != attemptID {
-		return promptVerifySubmitted, nextComposerObserved
+		return promptVerifyWrittenToPTY, nextComposerObserved
 	}
 	// Without attempt-bound composer evidence (older herdr or harness without
 	// composer detection), an observed transition into working confirms the turn.

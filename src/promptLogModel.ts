@@ -4,7 +4,7 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { earliestTurnStart, maySayTheSame } from "./chatJumpMine";
 import { errorText } from "./errors";
-import type { PromptLogListEntry, PromptLogPage, SavedMachineStatus } from "./mygo";
+import type { PeerSummary, PromptLogListEntry, PromptLogPage, SavedMachineStatus } from "./mygo";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -263,16 +263,18 @@ export interface PromptLogFailure { alias: string; label: string; error: string 
 
 /** Which machines a refresh pass should actually query: optionally restricted to `filterAliases`
  *  (e.g. local `""` on `prompt_log.changed`, or marked aliases after `markRead`), and skipping
- *  federated peers known to lack `prompt_log` until `UNSUPPORTED_PEER_REPROBE_MS` has elapsed. */
+ *  federated peers known to lack `prompt_log` until `UNSUPPORTED_PEER_REPROBE_MS` has elapsed
+ *  unless `includeUnsupported` is true (e.g. explicit popover open). */
 export function selectRefreshMachines(
   machines: readonly PromptLogMachine[],
   unsupportedPeers: ReadonlyMap<string, number>,
   now: number,
   filterAliases?: ReadonlySet<string>,
+  includeUnsupported = false,
 ): PromptLogMachine[] {
   return machines.filter(machine => {
     if (filterAliases && !filterAliases.has(machine.alias)) return false;
-    if (machine.alias !== "") {
+    if (!includeUnsupported && machine.alias !== "") {
       const seenAt = unsupportedPeers.get(machine.alias);
       if (seenAt !== undefined && now - seenAt < UNSUPPORTED_PEER_REPROBE_MS) return false;
     }
@@ -280,12 +282,16 @@ export function selectRefreshMachines(
   });
 }
 
-/** Updates the unsupported-peer cache from a refresh pass's reads for `scope`. */
+/** Updates the unsupported-peer cache from a refresh pass's reads for `scope`. When `started` and
+ *  `clearedSeq` are supplied, a stale `missingFeature` from a pass started before that peer was
+ *  cleared (e.g. on reconnect) is ignored so it cannot re-poison the peer and block its re-probe. */
 export function updateUnsupportedPeers(
   previous: ReadonlyMap<string, number>,
   reads: readonly PromptLogRead[],
   scope: PromptLogScope,
   now: number,
+  started?: number,
+  clearedSeq?: ReadonlyMap<string, number>,
 ): Map<string, number> {
   let next: Map<string, number> | null = null;
   const ensure = () => (next ??= new Map(previous));
@@ -294,12 +300,40 @@ export function updateUnsupportedPeers(
     if (!alias || read.page === undefined) continue;
     if (read.page.machineID !== scope.machineID || read.page.session !== scope.session) continue;
     if (read.page.missingFeature) {
+      if (started !== undefined && (clearedSeq?.get(alias) ?? 0) > started) continue;
       ensure().set(alias, now);
     } else if (!read.page.error && previous.has(alias)) {
       ensure().delete(alias);
     }
   }
   return next ?? new Map(previous);
+}
+
+/** Clears cached unsupported peers whose live `PeerSummary.reachability` changed (from
+ *  `boardChanged` -> `Desk.peers()`) or that left and rejoined the board. */
+export function clearReconnectedPeers(
+  previous: ReadonlyMap<string, number>,
+  prevPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
+  nextPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
+): { map: Map<string, number>; cleared: string[] } {
+  const map = new Map(previous);
+  const cleared: string[] = [];
+  if (!map.size) return { map, cleared };
+  const prevByAlias = new Map(prevPeers.map(p => [p.alias, p]));
+  const nextByAlias = new Map(nextPeers.map(p => [p.alias, p]));
+  for (const alias of previous.keys()) {
+    const after = nextByAlias.get(alias);
+    if (!after) {
+      map.delete(alias);
+      continue;
+    }
+    const before = prevByAlias.get(alias);
+    if (!before || before.reachability !== after.reachability) {
+      map.delete(alias);
+      cleared.push(alias);
+    }
+  }
+  return { map, cleared };
 }
 
 /** Clears cached unsupported peers whose saved-machine status or reachability changed (e.g. peer

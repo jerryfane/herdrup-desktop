@@ -12,7 +12,7 @@ import { initialTile, placeInitials } from "./faces";
 import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHistoryFrame, setPromptHistoryFocusKey } from "./promptHistorySurface";
 import { federatedMachines, promptLogOffered, shareShown } from "./shellModel";
 import { symbolNow } from "./symbol";
-import { badgeText, canMarkRead, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, selectRefreshMachines, settleMarks, shortAge, subtitle, twinnedReading, updateUnsupportedPeers, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
+import { badgeText, canMarkRead, clearReconnectedPeers, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, readLog, selectRefreshMachines, settleMarks, shortAge, subtitle, twinnedReading, updateUnsupportedPeers, withMarks, type PromptLogAgents, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogItem, type PromptLogMachine, type PromptLogMark, type PromptLogRead, type PromptLogScope, type PromptLogView } from "./promptLogModel";
 import { includeGuestPrompts, onIncludeGuestPromptsChanged } from "./promptLogPreference";
 import type { OpenedPrompt } from "./chatJumpMine";
 
@@ -61,9 +61,11 @@ let leastPages = new Map<string, number>();
 let failures: { label: string; error: string }[] = [];
 let failuresByAlias = new Map<string, PromptLogFailure>();
 let unsupportedPeers = new Map<string, number>();
+let unsupportedClearedSeq = new Map<string, number>();
 let markFailure = "";
 let reading: Promise<void> | null = null;
 let pendingRefresh: "all" | Set<string> | null = null;
+let pendingIncludeUnsupported = false;
 let poll = 0;
 let earlierOpen = false;
 let dialog: HTMLDialogElement | null = null;
@@ -85,6 +87,7 @@ export function initPromptLog(open: (target: AgentTarget, prompt: OpenedPrompt) 
     if (!scope) return;
     const updated = clearReconnectedUnsupportedPeers(unsupportedPeers, saved, next);
     unsupportedPeers = updated.map;
+    markUnsupportedCleared(updated.cleared);
     saved = next;
     if (!setMachines() && updated.cleared.length) void refresh(updated.cleared);
   });
@@ -109,8 +112,8 @@ export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) 
     return;
   }
   scope = nextScope; generation++;
-  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; failuresByAlias = new Map(); unsupportedPeers = new Map(); markFailure = ""; earlierOpen = false; autoRead = new PromptLogAutoRead();
-  saved = []; peers = []; machines = []; reading = null; pendingRefresh = null;
+  supported = false; batches = new Map(); marks = []; leastPages = new Map(); failures = []; failuresByAlias = new Map(); unsupportedPeers = new Map(); unsupportedClearedSeq = new Map(); markFailure = ""; earlierOpen = false; autoRead = new PromptLogAutoRead();
+  saved = []; peers = []; machines = []; reading = null; pendingRefresh = null; pendingIncludeUnsupported = false;
   clearInterval(poll); poll = 0;
   dialog?.close();
   if (scope) {
@@ -125,10 +128,20 @@ export function updatePromptLog(next: ConnState, nextBoard: BoardUpdate | null) 
   paint();
 }
 
+function markUnsupportedCleared(aliases: readonly string[]) {
+  if (!aliases.length) return;
+  const seq = ++sequence;
+  for (const alias of aliases) unsupportedClearedSeq.set(alias, seq);
+}
+
 async function readPeers(at: number) {
   const next = await Desk.peers().catch(() => null);
   if (at !== generation || !next || JSON.stringify(next) === JSON.stringify(peers)) return;
-  peers = next; setMachines();
+  const updated = clearReconnectedPeers(unsupportedPeers, peers, next);
+  unsupportedPeers = updated.map;
+  markUnsupportedCleared(updated.cleared);
+  peers = next;
+  if (!setMachines() && updated.cleared.length) void refresh(updated.cleared);
 }
 
 function setMachines(): boolean {
@@ -140,9 +153,11 @@ function setMachines(): boolean {
 
 /** Reads every target machine's log (or only `aliases` for local `prompt_log.changed` and
  *  targeted `markRead` confirmations); a read asked for while one runs coalesces and runs once
- *  after it. Peers known to lack `prompt_log` are skipped until re-probe or status change. */
-function refresh(aliases: "all" | Iterable<string> = "all"): Promise<void> {
+ *  after it. Peers known to lack `prompt_log` are skipped until re-probe, reachability change,
+ *  or explicit popover open (`includeUnsupported`). */
+function refresh(aliases: "all" | Iterable<string> = "all", opts?: { includeUnsupported?: boolean }): Promise<void> {
   if (!scope) return Promise.resolve();
+  const includeUnsupported = !!opts?.includeUnsupported;
   if (reading) {
     if (aliases === "all" || pendingRefresh === "all") {
       pendingRefresh = "all";
@@ -150,14 +165,16 @@ function refresh(aliases: "all" | Iterable<string> = "all"): Promise<void> {
       pendingRefresh ??= new Set();
       for (const alias of aliases) pendingRefresh.add(alias);
     }
+    pendingIncludeUnsupported ||= includeUnsupported;
     return reading;
   }
   const at = generation, read = scope;
   let current: "all" | Set<string> = aliases === "all" ? "all" : new Set(aliases);
+  let currentIncludeUnsupported = includeUnsupported;
   const run = (async () => {
     for (;;) {
       const filter = current === "all" ? undefined : current;
-      const targets = selectRefreshMachines(machines, unsupportedPeers, Date.now(), filter);
+      const targets = selectRefreshMachines(machines, unsupportedPeers, Date.now(), filter, currentIncludeUnsupported);
       if (targets.length) {
         const guests = includeGuestPrompts(), least = leastPages, started = ++sequence;
         const reads = await Promise.all(targets.map(async (machine): Promise<PromptLogRead> => {
@@ -166,7 +183,7 @@ function refresh(aliases: "all" | Iterable<string> = "all"): Promise<void> {
         }));
         if (at !== generation) return;
         const now = Date.now();
-        unsupportedPeers = updateUnsupportedPeers(unsupportedPeers, reads, read, now);
+        unsupportedPeers = updateUnsupportedPeers(unsupportedPeers, reads, read, now, started, unsupportedClearedSeq);
         const merged = mergeReads(batches, reads, read, machines);
         failuresByAlias = mergeFailures(failuresByAlias, reads, read, machines);
         batches = merged.batches; failures = [...failuresByAlias.values()]; marks = settleMarks(marks, merged, started);
@@ -175,7 +192,9 @@ function refresh(aliases: "all" | Iterable<string> = "all"): Promise<void> {
       }
       if (!pendingRefresh || at !== generation) break;
       current = pendingRefresh;
+      currentIncludeUnsupported = pendingIncludeUnsupported;
       pendingRefresh = null;
+      pendingIncludeUnsupported = false;
     }
   })();
   reading = run;
@@ -264,7 +283,7 @@ function openDialog(anchor: HTMLElement, keyboard = false) {
     onClose: d => { if (dialog === d) dialog = null; },
   });
   void placeInitials(dialog);
-  void refresh();
+  void refresh("all", { includeUnsupported: true });
 }
 
 /** Show older: each machine's read asks for one more page than it has loaded, and Earlier opens
