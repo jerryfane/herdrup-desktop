@@ -76,6 +76,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  pairingLinkOpened: event("pairingLinkOpened"),
  mcpConnectLinkOpened: event("mcpConnectLinkOpened"),
  terminalChanged: event("terminalChanged"),
+ agentScopeDirs: event("agentScopeDirs"),
  chatMenu: event("chatMenu"),
  chatFileProgress: event("chatFileProgress"),
  paneAttachments: event("paneAttachments"),

@@ -235,6 +235,15 @@ export interface AgentCreationResult {
 }
 
 /**
+ * AgentScopeDirsUpdate delivers updated terminal-toolbar scope directories for
+ * the currently open agent view when the folder document or agent list changes.
+ */
+export interface AgentScopeDirsUpdate {
+  token: string;
+  scopeDirs?: string[];
+}
+
+/**
  * AgentTarget identifies a pane within its originating connection and session.
  * Pane IDs alone can name unrelated agents on other machines or sessions.
  */
@@ -4252,6 +4261,7 @@ export const events = {
   guestGramChanged: event<GuestGramSnapshot>("guest-gram:changed"),
   guestRosterChanged: event<GuestRosterSnapshot>("guest-roster:changed"),
   terminalChanged: event<TerminalEvent>("terminal:changed"),
+  agentScopeDirs: event<AgentScopeDirsUpdate>("agent:scope-dirs"),
   chatMenu: event<ChatMenuChoice>("chat:menu"),
   paneAttachments: event<PaneAttachments>("pane:attachments"),
   /**

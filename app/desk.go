@@ -1799,6 +1799,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			boardView.Hibernation = u.Hibernation
 			boardView.WakeFailed = u.WakeFailed
 			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, boardView), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
+			d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 			d.publishLocked(b)
 			d.boards.store(b)
 			d.gramRoster(l, u.Agents, u.Pong.Capabilities, u.GramReply)
@@ -1838,6 +1839,7 @@ func (d *Desk) republish(ctx context.Context, l *link) {
 	boardView.BackgroundWork = l.backgroundWork
 	boardView.Hibernation = l.hibernation
 	boardView.WakeFailed = l.wakeFailed
+	d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 	d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(l.agents, boardView), ListedAt: d.board.ListedAt, Session: l.session, MachineID: l.id})
 }
 

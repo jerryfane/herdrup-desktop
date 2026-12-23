@@ -194,8 +194,18 @@ func streamEndedForReconnect(err error) bool {
 
 var TerminalChanged = mygo.NewEvent[TerminalEvent]("terminal:changed")
 
+// AgentScopeDirsUpdate delivers updated terminal-toolbar scope directories for
+// the currently open agent view when the folder document or agent list changes.
+type AgentScopeDirsUpdate struct {
+	Token     string   `json:"token"`
+	ScopeDirs []string `json:"scopeDirs,omitempty"`
+}
+
+var AgentScopeDirsChanged = mygo.NewEvent[AgentScopeDirsUpdate]("agent:scope-dirs")
+
 // agentScopeDirs collects the agent's cwd and, when the agent belongs to a
-// HerdrUp agent folder, the cwds of the other agents in that folder.
+// HerdrUp agent folder on the same machine, the cwds of the other same-machine
+// agents in that folder.
 func agentScopeDirs(agent herdrapi.AgentInfo, agents []herdrapi.AgentInfo, groups *herdr.Groups) []string {
 	var dirs []string
 	seen := make(map[string]struct{})
@@ -214,11 +224,15 @@ func agentScopeDirs(agent herdrapi.AgentInfo, agents []herdrapi.AgentInfo, group
 		dirs = append(dirs, trimmed)
 	}
 	add(agent.Cwd)
-	if groups != nil && agent.Name != nil {
+	localAgent := agent.MachineID == nil || strings.TrimSpace(*agent.MachineID) == ""
+	if localAgent && groups != nil && agent.Name != nil {
 		if name := strings.TrimSpace(*agent.Name); name != "" {
 			if folder := herdr.FolderOf(*groups, name); folder != nil {
 				for _, member := range folder.Members {
 					for _, other := range agents {
+						if other.MachineID != nil && strings.TrimSpace(*other.MachineID) != "" {
+							continue
+						}
 						if other.Name != nil && strings.TrimSpace(*other.Name) == member {
 							add(other.Cwd)
 						}
@@ -228,6 +242,26 @@ func agentScopeDirs(agent herdrapi.AgentInfo, agents []herdrapi.AgentInfo, group
 		}
 	}
 	return dirs
+}
+
+// syncInteractionScopeDirsLocked recomputes the open agent view's folder scope
+// directories and broadcasts an update only when the list actually changed.
+// d.mu must be held.
+func (d *Desk) syncInteractionScopeDirsLocked(l *link, doc *herdr.Groups) {
+	v := d.interaction
+	if v == nil || v.at.link != l || v.Guest {
+		return
+	}
+	i := slices.IndexFunc(l.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == v.PaneID })
+	if i < 0 {
+		return
+	}
+	next := agentScopeDirs(l.agents[i], l.agents, doc)
+	if slices.Equal(v.ScopeDirs, next) {
+		return
+	}
+	v.ScopeDirs = next
+	AgentScopeDirsChanged.Broadcast(AgentScopeDirsUpdate{Token: v.Token, ScopeDirs: next})
 }
 
 func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error) {

@@ -176,6 +176,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  });
  events.chatMenu.on(event => { void current?.chooseMessageAction(event.id, event.item); });
  events.topicsChanged.on(update => { if (current?.token === update.token && !current.disposed) current.applyTopics(update); });
+ events.agentScopeDirs.on(update => { if (current?.token === update.token && !current.disposed) current.applyScopeDirs(update.scopeDirs ?? []); });
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
  events.paneToolRequested.on(event => {
   const activeAgentKey = current?.agentToolKey() ?? null;
@@ -463,6 +464,7 @@ interface PaneSendRecord {
 class Detail {
  readonly token = crypto.randomUUID();
  view: AgentView | null = null;
+ latestScopeDirs: string[] | null = null;
  disposed = false;
  mode: PageChoice["mode"] = "terminal";
  /** Topics' sidebar is out over the page's left edge (a Chat-only extra: Terminal has none). */
@@ -2633,6 +2635,11 @@ class Detail {
  handleToolTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string; cwd?: string; foregroundCwd?: string }[]; supported: boolean; error: unknown | null }) {
   this.toolTerminals?.onTerminalsUpdated(scope, snapshot);
  }
+ applyScopeDirs(dirs: readonly string[]) {
+  this.latestScopeDirs = [...dirs];
+  if (this.view) this.view.scopeDirs = this.latestScopeDirs;
+  this.toolTerminals?.setScopeDirs(this.latestScopeDirs);
+ }
  private toolTerminalCapabilities() {
   // A federated pane belongs to another daemon, not this connection's shell registry.
   const canList = !this.plainTerminal && !!this.view && !this.view.guest && !this.view.paneID.includes("/")
@@ -2684,7 +2691,7 @@ class Detail {
    agentPaneID: this.view?.paneID ?? this.target.paneID,
    agentTitle: this.view!.heading,
    agentCwd: this.view?.cwd,
-   agentScopeDirs: this.view?.scopeDirs,
+   agentScopeDirs: this.latestScopeDirs ?? this.view?.scopeDirs,
    canType: caps.canType,
    canList: caps.canList,
    canCreate: caps.canCreate,

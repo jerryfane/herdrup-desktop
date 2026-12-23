@@ -646,4 +646,241 @@ describe("ChatToolTerminals", () => {
   expect(createCalls[0]!.args[1]).toBe("/work/repo");
   expect(createCalls[1]!.args[1]).toBe("");
  });
+
+ test("1284: setScopeDirs updates scope live without losing Show all or re-rendering on identical dirs", async () => {
+  handlers = {
+   "Desk.Terminals": () => ({
+    panes: [
+     { paneID: "pane-alpha", label: "Alpha", cwd: "/work/alpha" },
+     { paneID: "pane-beta", label: "Beta", cwd: "/work/beta" },
+     { paneID: "pane-gamma", label: "Gamma", cwd: "/work/gamma" },
+    ],
+    supported: true,
+   }),
+  };
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Alpha Agent",
+   agentCwd: "/work/alpha",
+   agentScopeDirs: ["/work/alpha"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  const root = ctrl.element as unknown as FakeElement;
+  const tablist = root.all().find(n => n.className === "ctt-tablist")!;
+  const toggle = root.all().find(n => n.className === "ctt-scope-toggle")!;
+  const tabKeys = () => root.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
+
+  // Initially only alpha belongs; beta and gamma are hidden.
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha"]);
+  expect(toggle.textContent).toBe("Show all (2)");
+
+  // Folder document loads with sibling beta -> beta becomes visible immediately.
+  ctrl.setScopeDirs(["/work/alpha", "/work/beta"]);
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta"]);
+  expect(toggle.textContent).toBe("Show all (1)");
+
+  // Identical dirs do not re-render/recount the tablist.
+  const firstTabBefore = tablist.children[0];
+  ctrl.setScopeDirs(["/work/alpha", "/work/beta"]);
+  expect(tablist.children[0]).toBe(firstTabBefore);
+
+  // Per-visit Show all choice is preserved across subsequent folder changes.
+  toggle.click();
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta", "pane-gamma"]);
+
+  ctrl.setScopeDirs(["/work/alpha"]);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toBe("Show fewer");
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta", "pane-gamma"]);
+
+  ctrl.dispose();
+ });
+
+ test("1285: createShell falls back to default folder when agent cwd no longer exists, keeps other refusals", async () => {
+  let mode: "missing" | "denied" = "missing";
+  handlers = {
+   "Desk.Terminals": () => ({
+    panes: [{ paneID: "pane-other", label: "Other", cwd: "/work/other" }],
+    supported: true,
+   }),
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": (_token: unknown, cwd: unknown) => {
+    if (mode === "missing" && cwd === "/deleted/worktree") {
+     return { phase: "failed", message: "pane_split_failed: No such file or directory (os error 2)" };
+    }
+    if (mode === "denied") {
+     return { phase: "failed", message: "permission denied" };
+    }
+    return {
+     phase: "started",
+     terminal: { paneID: "pane-fallback", label: "Terminal 1", cwd: "/root" },
+     message: "",
+    };
+   },
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Terminal 1",
+    heading: "Terminal 1",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: "/deleted/worktree",
+   agentScopeDirs: ["/deleted/worktree"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  await ctrl.createShell();
+  await settle();
+
+  const createCalls = calls.filter(c => c.method === "Desk.CreateTerminal");
+  expect(createCalls.map(c => c.args[1])).toEqual(["/deleted/worktree", ""]);
+  expect(ctrl.selectedTerminalID).toBe("pane-fallback");
+
+  const root = ctrl.element as unknown as FakeElement;
+  const notice = root.all().find(n => n.className === "ctt-notice")!;
+  const noticeText = root.all().find(n => n.className === "ctt-notice-text")!;
+  const retry = root.all().find(n => n.className === "ctt-notice-action" && n.textContent === "Retry")!;
+  expect(notice.hidden).toBe(false);
+  expect(notice.getAttribute("role")).toBe("status");
+  expect(noticeText.textContent.toLowerCase()).toContain("no longer exists");
+  expect(retry.hidden).toBe(true);
+
+  // Other refusals do NOT fall back and keep today's message + Retry.
+  mode = "denied";
+  calls.length = 0;
+  await ctrl.createShell();
+  await settle();
+  const deniedCalls = calls.filter(c => c.method === "Desk.CreateTerminal");
+  expect(deniedCalls.map(c => c.args[1])).toEqual(["/deleted/worktree"]);
+  expect(notice.hidden).toBe(false);
+  expect(notice.getAttribute("role")).toBe("alert");
+  expect(noticeText.textContent).toBe("permission denied");
+  expect(retry.hidden).toBe(false);
+
+  ctrl.dispose();
+ });
+
+ test("1286: an older terminal list never removes a newer created pane's always-visible mark", async () => {
+  let resolveOlderList!: (v: unknown) => void;
+  let listCount = 0;
+  handlers = {
+   "Desk.Terminals": () => {
+    listCount++;
+    if (listCount === 1) {
+     return new Promise(resolve => { resolveOlderList = resolve; });
+    }
+    return {
+     panes: [
+      { paneID: "pane-other", label: "Other", cwd: "/work/other" },
+      { paneID: "pane-created", label: "Terminal 1", cwd: "/root" },
+     ],
+     supported: true,
+    };
+   },
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": () => ({
+    phase: "started",
+    terminal: { paneID: "pane-created", label: "Terminal 1", cwd: "/root" },
+    message: "",
+   }),
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Terminal 1",
+    heading: "Terminal 1",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Broad Agent",
+   agentCwd: "/root",
+   agentScopeDirs: ["/root"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  // 1. Opening starts an initial list request (deferred).
+  ctrl.setVisible(true);
+  // 2. Quick click on + finishes before that older list arrives.
+  await ctrl.createShell();
+  await settle();
+  // 3. The older list arrives without pane-created (via onTerminalsUpdated or resolving the initial list).
+  resolveOlderList({
+   panes: [{ paneID: "pane-other", label: "Other", cwd: "/work/other" }],
+   supported: true,
+  });
+  await settle();
+  // 4. A fresh list brings pane-created back; it must still be visible without Show all.
+  await ctrl.refreshTerminals();
+  await settle();
+
+  const root = ctrl.element as unknown as FakeElement;
+  const tabKeys = root.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
+  expect(tabKeys).toEqual(["__agent__", "pane-created"]);
+
+  ctrl.dispose();
+ });
+
+ test("1282: CSS wraps tabs bar, keeps readable tablist min-width, and places empty-scope note on its own row", async () => {
+  const css = await Bun.file(new URL("../src/chatToolTerminals.css", import.meta.url)).text();
+  const tabsBar = css.match(/\.ctt-tabs-bar\s*\{[^}]*\}/)?.[0] ?? "";
+  const tablist = css.match(/\.ctt-tablist\s*\{[^}]*\}/)?.[0] ?? "";
+  const emptyNote = css.match(/\.ctt-scope-empty\s*\{[^}]*\}/)?.[0] ?? "";
+
+  expect(tabsBar).toContain("flex-wrap: wrap");
+  expect(tablist).not.toMatch(/min-width:\s*0\s*;/);
+  expect(tablist).toMatch(/min-width:\s*min\(140px,\s*100%\)/);
+  expect(emptyNote).toMatch(/flex:\s*1 0 100%/);
+ });
 });

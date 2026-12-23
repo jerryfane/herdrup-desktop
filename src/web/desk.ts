@@ -660,9 +660,52 @@ export function createGuestDesk(env: DeskEnv) {
   if (failed !== null) throw (failed as { error: unknown }).error;
  }
 
+ /** desk_interaction.go agentScopeDirs: the agent's cwd plus same-machine folder siblings' cwds. */
+ function agentScopeDirs(
+  agent: Pick<AgentInfo, "name" | "cwd" | "machine_id">,
+  agents: readonly Pick<AgentInfo, "name" | "cwd" | "machine_id">[],
+  folders?: readonly { members?: readonly string[] | null }[] | null,
+ ): string[] {
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const addDir = (raw: string | null | undefined) => {
+   const trimmed = typeof raw === "string" ? raw.trim() : "";
+   if (trimmed && !seen.has(trimmed)) { seen.add(trimmed); dirs.push(trimmed); }
+  };
+  addDir(agent.cwd);
+  const localAgent = typeof agent.machine_id !== "string" || agent.machine_id.trim() === "";
+  const agentName = typeof agent.name === "string" ? agent.name.trim() : "";
+  if (localAgent && agentName && Array.isArray(folders)) {
+   const folder = folders.find(f => Array.isArray(f.members) && f.members.includes(agentName));
+   if (folder?.members) {
+    for (const member of folder.members) {
+     for (const other of agents) {
+      if (typeof other.machine_id === "string" && other.machine_id.trim() !== "") continue;
+      if (typeof other.name === "string" && other.name.trim() === member) addDir(other.cwd);
+     }
+    }
+   }
+  }
+  return dirs;
+ }
+
+ /** Recomputes the open view's folder scope directories and emits only when they changed. */
+ function syncMountedScopeDirs(l: Active) {
+  const v = mounted;
+  if (!v || v.active !== l || !l.owner || v.view.plainTerminal) return;
+  const agent = l.agents.find(a => a.pane_id === v.paneID) ?? l.started?.get(v.paneID);
+  if (!agent) return;
+  const next = agentScopeDirs(agent, l.agents, l.groups?.view().groups?.folders);
+  const prev = v.view.scopeDirs ?? [];
+  if (prev.length === next.length && prev.every((d, i) => d === next[i])) return;
+  v.view.scopeDirs = next;
+  emit("agentScopeDirs", { token: v.token, scopeDirs: next });
+ }
+
  /** The board of l's last list, laid out with an owner link's folders (BuildBoard's view). */
  function publishBoard(l: Active) {
   if (active !== l || l.listedAt === "") return;
+  syncMountedScopeDirs(l);
   board = { board: buildBoard(l.agents, l.groups?.view()), listedAt: l.listedAt, session: "", machineID: l.id };
   emit("boardChanged", board);
  }
@@ -1385,27 +1428,7 @@ export function createGuestDesk(env: DeskEnv) {
    const group = liveGroup(agent);
    const hib = decodeAgentHibernation(agent);
    const agentCwd = l.owner && typeof agent.cwd === "string" ? agent.cwd.trim() : "";
-   const scopeDirs: string[] = [];
-   if (l.owner) {
-    const seen = new Set<string>();
-    const addDir = (raw: string | null | undefined) => {
-     const trimmed = typeof raw === "string" ? raw.trim() : "";
-     if (trimmed && !seen.has(trimmed)) { seen.add(trimmed); scopeDirs.push(trimmed); }
-    };
-    addDir(agent.cwd);
-    const agentName = typeof agent.name === "string" ? agent.name.trim() : "";
-    const folders = l.groups?.view().groups?.folders;
-    if (agentName && Array.isArray(folders)) {
-     const folder = folders.find(f => Array.isArray(f.members) && f.members.includes(agentName));
-     if (folder?.members) {
-      for (const member of folder.members) {
-       for (const other of l.agents) {
-        if (typeof other.name === "string" && other.name.trim() === member) addDir(other.cwd);
-       }
-      }
-     }
-    }
-   }
+   const scopeDirs = l.owner ? agentScopeDirs(agent, l.agents, l.groups?.view().groups?.folders) : [];
    const view: AgentView = {
     token, paneID: agent.pane_id ?? "", name, harness, heading: parts.join(" · "), group: group.key, status: group.label,
     ...(agent.status_since_unix_ms != null ? { statusSinceUnixMs: agent.status_since_unix_ms } : {}),

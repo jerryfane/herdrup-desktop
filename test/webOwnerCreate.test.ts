@@ -64,8 +64,8 @@ function host(script: {
     if (req.method === "agent.list") { listing?.(); listing = null; }
     const scripted = script.answers?.(req);
     const reply = req.method === "agent.list" ? ok({ type: "agent_list", agents: script.agents?.() ?? [{ pane_id: "p1", name: "herdr-app", agent: "claude" }] })
-     : req.method === "ping" ? ok({ type: "pong", version: "0.9.0", capabilities: {} })
      : scripted !== undefined ? scripted
+     : req.method === "ping" ? ok({ type: "pong", version: "0.9.0", capabilities: {} })
      : req.method === "pane.list" ? ok({ type: "pane_list", panes: [...splitPanes.values()] })
      : fail("owner_forbidden");
     void Promise.resolve(reply).then(async r => {
@@ -1497,4 +1497,65 @@ test("a busy start whose first probe the host holds settles within the readiness
   expect(result.phase).toBe("failed");
   expect(h.called("pane.close").map(c => c.params)).toEqual([{ pane_id: "p8" }]);
  } finally { desk.disconnectOwner(); h.relay.stop(); }
+});
+
+test("1283 & 1284: web owner scopeDirs excludes federated peers and follows folder document loads without spurious events", async () => {
+ const groupsGate = Promise.withResolvers<Answer>();
+ const groupsAsked = Promise.withResolvers<void>();
+ const h = host({
+  agents: () => [
+   { pane_id: "p1", terminal_id: "t1", name: "alpha", agent: "claude", cwd: "/work/alpha" },
+   { pane_id: "p2", terminal_id: "t2", name: "beta", agent: "codex", cwd: "/work/beta" },
+   { pane_id: "peer/p3", terminal_id: "peer/t3", name: "gamma", agent: "claude", cwd: "/work/peer", machine_id: "peer-host" },
+  ],
+  answers: req => {
+   if (req.method === "ping") return ok({ type: "pong", version: "0.9.9", capabilities: { agent_groups: true } });
+   if (req.method === "agent.groups.get") {
+    groupsAsked.resolve();
+    return groupsGate.promise;
+   }
+   return undefined;
+  },
+ });
+ const desk = await connected(h.relay);
+ const machineID = `owner:${h.relay.hostID}`;
+ const scopeUpdates: { token: string; scopeDirs?: string[] }[] = [];
+ const offScope = events.agentScopeDirs.on(u => scopeUpdates.push(u));
+ try {
+  await groupsAsked.promise;
+
+  // Open agent view BEFORE folder document loads: gets only its own cwd.
+  const view = await desk.openAgentView({ machineID, session: "", paneID: "p1" }, "view-scope");
+  expect(view.scopeDirs).toEqual(["/work/alpha"]);
+
+  // Now folder document loads asynchronously: includes same-machine sibling beta, excludes federated peer gamma.
+  const boardLoaded = new Promise<void>(resolve => {
+   const off = events.boardChanged.on(b => { if (b?.machineID === machineID) { off(); resolve(); } });
+  });
+  groupsGate.resolve(ok({
+   type: "agent_groups",
+   revision: 1,
+   folders: [{ id: "f1", name: "Team", order: 0, members: ["alpha", "beta", "gamma"] }],
+   stars: [],
+  }));
+  await boardLoaded;
+
+  expect(scopeUpdates).toEqual([{ token: "view-scope", scopeDirs: ["/work/alpha", "/work/beta"] }]);
+
+  // Unrelated board update (toggling folder open state) must not emit another scopeDirs event.
+  const boardOpened = new Promise<void>(resolve => {
+   const off = events.boardChanged.on(b => { if (b?.machineID === machineID) { off(); resolve(); } });
+  });
+  await desk.setFolderOpen("f1", true);
+  await boardOpened;
+  expect(scopeUpdates).toHaveLength(1);
+
+  // Re-opening also excludes federated peer gamma.
+  const reopened = await desk.openAgentView({ machineID, session: "", paneID: "p1" }, "view-scope-2");
+  expect(reopened.scopeDirs).toEqual(["/work/alpha", "/work/beta"]);
+ } finally {
+  offScope?.();
+  desk.disconnectOwner();
+  h.relay.stop();
+ }
 });

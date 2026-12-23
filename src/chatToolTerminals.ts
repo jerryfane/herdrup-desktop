@@ -78,6 +78,24 @@ function normSession(session: string) {
  return session === "default" ? "" : session;
 }
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+ return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Reports whether a failed pane.split refusal indicates the requested cwd no longer exists. */
+export function isMissingDirectoryRefusal(message: string | undefined): boolean {
+ if (!message) return false;
+ const lower = message.toLowerCase();
+ return (
+  lower.includes("no such file or directory")
+  || lower.includes("does not exist")
+  || lower.includes("not a directory")
+  || lower.includes("cannot find the path specified")
+  || lower.includes("directory name is invalid")
+  || /\benoent\b|\benotdir\b/.test(lower)
+ );
+}
+
 /** Manages the Chat Tools Terminal tab: the primary agent terminal alongside
  *  zero or more real shared shell panes on the same machine & session.
  *  Shell panes are never destroyed on tab switch, panel close, or view dispose. */
@@ -106,6 +124,7 @@ export class ChatToolTerminals {
  private readonly stage = el("div", "ctt-stage");
 
  private shells: TerminalPane[] = [];
+ private scopeDirs: string[] = [];
  private readonly transientShells = new Map<string, TerminalPane>();
  private readonly createdPaneIDs = new Set<string>();
  private readonly runtimes = new Map<string, ShellRuntime>();
@@ -123,6 +142,7 @@ export class ChatToolTerminals {
  private caps: ChatToolTerminalsCapabilities;
 
  constructor(private readonly options: ChatToolTerminalsOptions) {
+  this.scopeDirs = [...(options.agentScopeDirs ?? [])];
   this.caps = {
    canType: options.canType,
    canList: options.canList,
@@ -261,6 +281,13 @@ export class ChatToolTerminals {
   if (!wasList && this.visible) void this.refreshTerminals();
  }
 
+ setScopeDirs(dirs: readonly string[]) {
+  if (this.disposed) return;
+  if (sameStringList(this.scopeDirs, dirs)) return;
+  this.scopeDirs = [...dirs];
+  this.renderTabs();
+ }
+
  onTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: TerminalPane[]; supported: boolean; error: unknown | null }) {
   if (this.disposed || !this.caps.canList) return;
   if (scope.machineID !== this.options.target.machineID || normSession(scope.session) !== normSession(this.options.target.session)) return;
@@ -343,9 +370,6 @@ export class ChatToolTerminals {
     this.shells.push(entry);
    }
   }
-  for (const paneID of [...this.createdPaneIDs]) {
-   if (!seen.has(paneID)) this.createdPaneIDs.delete(paneID);
-  }
   if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
    this.teardownShellRuntime(this.selectedKey);
    this.selectedKey = AGENT_KEY;
@@ -390,8 +414,14 @@ export class ChatToolTerminals {
    opened = true;
    if (this.disposed) return;
    const cwd = this.options.agentCwd?.trim() ?? "";
-   const result = await Desk.createTerminal(token, cwd);
+   let result = await Desk.createTerminal(token, cwd);
    if (this.disposed) return;
+   let fellBackToDefaultFolder = false;
+   if (cwd && result.phase === "failed" && isMissingDirectoryRefusal(result.message)) {
+    result = await Desk.createTerminal(token, "");
+    if (this.disposed) return;
+    fellBackToDefaultFolder = result.phase === "started" && !!result.terminal;
+   }
    if (result.phase !== "started" || !result.terminal) {
     this.showGlobalNotice(result.message || "Could not create a new terminal.", true, result.phase === "failed" ? () => void this.createShell() : undefined);
     return;
@@ -402,6 +432,9 @@ export class ChatToolTerminals {
     this.shells = [...this.shells, created];
    }
    this.selectTab(created.paneID);
+   if (fellBackToDefaultFolder) {
+    this.showGlobalNotice("Agent's folder no longer exists; opened in the default folder.", false);
+   }
   } catch (error) {
    if (!this.disposed) {
     this.showGlobalNotice(`Could not create terminal: ${errorText(error)}`, true, () => void this.createShell());
@@ -821,7 +854,7 @@ export class ChatToolTerminals {
   for (const paneID of this.transientShells.keys()) pinned.add(paneID);
   const scoped = scopeToolTerminals(
    this.shells,
-   { machineID: this.options.target.machineID, agentDirs: this.options.agentScopeDirs ?? [] },
+   { machineID: this.options.target.machineID, agentDirs: this.scopeDirs },
    { pinnedPaneIDs: pinned, showAll: this.showAll },
   );
 
