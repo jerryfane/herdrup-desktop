@@ -761,3 +761,247 @@ test("McpSettings shows real agent counts and edits agents across all states", a
   const removeBtn = findAll(dlgRev, el => el.tagName.toLowerCase() === "button" && el.textContent === "Remove")[0]!;
   expect(removeBtn).toBeDefined();
 });
+
+test("late live agent counts update count text without erasing an active rename", async () => {
+  const doc = installFakeDom();
+  const settle = () => new Promise(r => setTimeout(r, 10));
+  const countsDeferred = Promise.withResolvers<Record<string, { grantId: string; agentCount: number }>>();
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => [
+      {
+        cid: "c1",
+        label: "Claude",
+        client_name: "Claude",
+        machines: [{ host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 1 }],
+        created_ms: 1000,
+        last_used_ms: Date.now() - 60_000,
+      },
+    ],
+    mcpConnectionGrantCounts: () => countsDeferred.promise,
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async () => {},
+  };
+
+  const settings = new McpSettings(() => {}, api);
+  const root = settings.root as unknown as FakeElement;
+  doc.body.append(root);
+  await settings.refresh();
+  await settle();
+
+  // Start renaming before live counts settle.
+  const renameBtn = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Rename")[0]!;
+  renameBtn.onclick?.({} as MouseEvent);
+  const input = findAll(root, el => el.tagName.toLowerCase() === "input" && el.className === "settings-mcp-rename-input")[0]!;
+  expect(input).toBeDefined();
+  input.focus();
+  input.value = "Claude Personal";
+
+  // Live counts arrive late.
+  countsDeferred.resolve({ g1: { grantId: "g1", agentCount: 4 } });
+  await settle();
+
+  const inputAfter = findAll(root, el => el.tagName.toLowerCase() === "input" && el.className === "settings-mcp-rename-input")[0]!;
+  expect(inputAfter).toBe(input);
+  expect(inputAfter.value).toBe("Claude Personal");
+  expect(doc.activeElement).toBe(input);
+  expect(allText(root)).toContain("Work Mac · 4 agents");
+});
+
+test("edit agents dialog blocks scrim and Escape while saving and reports failure if closed programmatically", async () => {
+  const doc = installFakeDom();
+  const settle = () => new Promise(r => setTimeout(r, 10));
+  const saveDeferred = Promise.withResolvers<Array<{
+    machineId: string;
+    machineLabel: string;
+    grantId: string;
+    ok: boolean;
+    agentCount: number;
+    error?: string;
+  }>>();
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => [
+      {
+        cid: "c1",
+        label: "Claude",
+        client_name: "Claude",
+        machines: [
+          { host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 1 },
+          { host_id: "h2", machine_label: "Linux Box", grant_id: "g2", agent_count: 1 },
+        ],
+        created_ms: 1000,
+        last_used_ms: Date.now() - 60_000,
+      },
+    ],
+    mcpConnectionEditState: async () => [
+      {
+        hostId: "h1",
+        grantId: "g1",
+        machineId: "m1",
+        machineLabel: "Work Mac",
+        agents: [
+          { terminalId: "t1", name: "Builder", agent: "omp" },
+          { terminalId: "t2", name: "Reviewer", agent: "omp" },
+        ],
+        grantedTerminalIds: ["t1"],
+        gatewayAgentCount: 1,
+      },
+      {
+        hostId: "h2",
+        grantId: "g2",
+        machineId: "m2",
+        machineLabel: "Linux Box",
+        agents: [
+          { terminalId: "t3", name: "Deploy", agent: "omp" },
+        ],
+        grantedTerminalIds: ["t3"],
+        gatewayAgentCount: 1,
+      },
+    ],
+    mcpConnectionUpdateAgents: () => saveDeferred.promise,
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async () => {},
+  };
+
+  const settings = new McpSettings(() => {}, api);
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  await settle();
+
+  const agentsBtn = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
+  agentsBtn.onclick?.({} as MouseEvent);
+  await settle();
+
+  const dlg = doc.body.querySelector("dialog")!;
+  const cbs = findAll(dlg, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  cbs[1]!.checked = true;
+  cbs[1]!.onchange?.({} as Event);
+  cbs[2]!.checked = false;
+  cbs[2]!.onchange?.({} as Event);
+
+  const saveBtn = findAll(dlg, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!;
+  saveBtn.onclick?.({} as MouseEvent);
+
+  // Backdrop click while saving must not close the dialog.
+  const pd = new Event("pointerdown");
+  Object.assign(pd, { clientX: -10, clientY: -10 });
+  dlg.dispatchEvent(pd);
+  const clk = new Event("click");
+  Object.assign(clk, { clientX: -10, clientY: -10 });
+  dlg.dispatchEvent(clk);
+  expect(dlg.open).toBe(true);
+  expect(dlg.isConnected).toBe(true);
+
+  // Escape (cancel event) while saving must be prevented.
+  const cancelEvt = new Event("cancel", { cancelable: true });
+  dlg.dispatchEvent(cancelEvt);
+  expect(cancelEvt.defaultPrevented).toBe(true);
+  expect(dlg.open).toBe(true);
+
+  // Even if closed programmatically while Save is in flight, results still update
+  // the Settings row and a failure toast is shown.
+  dlg.close();
+  expect(dlg.isConnected).toBe(false);
+  saveDeferred.resolve([
+    { machineId: "m1", machineLabel: "Work Mac", grantId: "g1", ok: true, agentCount: 2 },
+    { machineId: "m2", machineLabel: "Linux Box", grantId: "g2", ok: false, agentCount: 0, error: "ssh refused" },
+  ]);
+  await settle();
+
+  // Settings row reflects m1's updated count (2 + 1 = 3 agents).
+  expect(allText(root)).toContain("2 machines · 3 agents");
+  // A toast reports the failed machine update.
+  expect(allText(doc.body)).toContain("Linux Box: ssh refused");
+});
+
+test("edit agents preserves session pins on unchanged agents when saving", async () => {
+  const doc = installFakeDom();
+  const settle = () => new Promise(r => setTimeout(r, 10));
+  const sentTargets: Array<Array<{ terminalId: string; agentSession?: string }> | undefined> = [];
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => [
+      {
+        cid: "c1",
+        label: "Claude",
+        client_name: "Claude",
+        machines: [{ host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 2 }],
+        created_ms: 1000,
+        last_used_ms: Date.now() - 60_000,
+      },
+    ],
+    mcpConnectionEditState: async () => [
+      {
+        hostId: "h1",
+        grantId: "g1",
+        machineId: "m1",
+        machineLabel: "Work Mac",
+        agents: [
+          { terminalId: "t1", name: "Pinned", agent: "omp" },
+          { terminalId: "t2", name: "Unpinned", agent: "omp" },
+          { terminalId: "t3", name: "New Agent", agent: "omp" },
+        ],
+        grantedTerminalIds: ["t1", "t2"],
+        grantedTargets: [
+          { terminalId: "t1", agentSession: "sess-pin-1" },
+          { terminalId: "t1", agentSession: "sess-pin-2" },
+          { terminalId: "t2" },
+        ],
+        gatewayAgentCount: 2,
+      },
+    ],
+    mcpConnectionUpdateAgents: async updates => {
+      sentTargets.push(updates[0]!.targets);
+      return updates.map(u => ({
+        machineId: u.machineId,
+        machineLabel: u.machineLabel || "Work Mac",
+        grantId: u.grantId,
+        ok: true,
+        agentCount: (u.targets ?? u.agents).length,
+      }));
+    },
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async () => {},
+  };
+
+  const settings = new McpSettings(() => {}, api);
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  await settle();
+
+  const agentsBtn = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
+  agentsBtn.onclick?.({} as MouseEvent);
+  await settle();
+
+  const dlg = doc.body.querySelector("dialog")!;
+  const cbs = findAll(dlg, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  // Tick t3 (new), leave t1 (pinned) and t2 (unpinned) untouched.
+  cbs[2]!.checked = true;
+  cbs[2]!.onchange?.({} as Event);
+
+  const saveBtn = findAll(dlg, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!;
+  saveBtn.onclick?.({} as MouseEvent);
+  await settle();
+
+  expect(sentTargets).toEqual([
+    [
+      { terminalId: "t1", agentSession: "sess-pin-1" },
+      { terminalId: "t1", agentSession: "sess-pin-2" },
+      { terminalId: "t2" },
+      { terminalId: "t3" },
+    ],
+  ]);
+});

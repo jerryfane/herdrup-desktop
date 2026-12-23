@@ -94,6 +94,14 @@ type MCPGrantSummary struct {
 	Revoked    bool   `json:"revoked,omitempty"`
 }
 
+// MCPAgentTarget is one agent entry in an MCP grant allowlist, carrying any
+// optional agent_session pin from herdr's mcp.grant.list so edits preserve
+// pins on unchanged agents.
+type MCPAgentTarget struct {
+	TerminalID   string `json:"terminalId"`
+	AgentSession string `json:"agentSession,omitempty"`
+}
+
 // MCPMachineGrantEditState is the live editable state for one machine in an
 // existing MCP connection.
 type MCPMachineGrantEditState struct {
@@ -103,6 +111,7 @@ type MCPMachineGrantEditState struct {
 	MachineLabel       string            `json:"machineLabel"`
 	Agents             []MCPConnectAgent `json:"agents"`
 	GrantedTerminalIDs []string          `json:"grantedTerminalIds"`
+	GrantedTargets     []MCPAgentTarget  `json:"grantedTargets,omitempty"`
 	GatewayAgentCount  int               `json:"gatewayAgentCount"`
 	Offline            bool              `json:"offline,omitempty"`
 	Revoked            bool              `json:"revoked,omitempty"`
@@ -111,10 +120,11 @@ type MCPMachineGrantEditState struct {
 
 // MCPGrantAgentUpdate requests an in-place agent allowlist update on one machine.
 type MCPGrantAgentUpdate struct {
-	MachineID    string   `json:"machineId"`
-	MachineLabel string   `json:"machineLabel,omitempty"`
-	GrantID      string   `json:"grantId"`
-	Agents       []string `json:"agents"`
+	MachineID    string           `json:"machineId"`
+	MachineLabel string           `json:"machineLabel,omitempty"`
+	GrantID      string           `json:"grantId"`
+	Agents       []string         `json:"agents"`
+	Targets      []MCPAgentTarget `json:"targets,omitempty"`
 }
 
 // MCPGrantUpdateResult is the per-machine outcome of MCPConnectionUpdateAgents.
@@ -1130,12 +1140,22 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				activeSet[a.TerminalID] = true
 			}
 			grantedIDs := make([]string, 0, len(foundGrant.Agents))
+			grantedTargets := make([]MCPAgentTarget, 0, len(foundGrant.Agents))
+			seenGrantedID := make(map[string]bool, len(foundGrant.Agents))
 			for _, t := range foundGrant.Agents {
 				tid := strings.TrimSpace(t.TerminalID)
 				if tid == "" {
 					continue
 				}
-				grantedIDs = append(grantedIDs, tid)
+				target := MCPAgentTarget{TerminalID: tid}
+				if t.AgentSession != nil && *t.AgentSession != "" {
+					target.AgentSession = *t.AgentSession
+				}
+				grantedTargets = append(grantedTargets, target)
+				if !seenGrantedID[tid] {
+					seenGrantedID[tid] = true
+					grantedIDs = append(grantedIDs, tid)
+				}
 				if !activeSet[tid] {
 					activeSet[tid] = true
 					agents = append(agents, MCPConnectAgent{
@@ -1152,6 +1172,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				MachineLabel:       displayLabel,
 				Agents:             agents,
 				GrantedTerminalIDs: grantedIDs,
+				GrantedTargets:     grantedTargets,
 				GatewayAgentCount:  gm.AgentCount,
 			})
 			continue
@@ -1159,20 +1180,35 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 
 		// Not found on any reachable machine.
 		if cachedID := d.lookupMCPHostMachine(gm.HostID); cachedID != "" {
-			if pm, ok := byMachID[cachedID]; ok && !pm.reached {
-				errMsg := "Machine is offline."
-				if pm.err != nil {
-					errMsg = fmt.Sprintf("Machine is offline (%v).", pm.err)
+			if pm, ok := byMachID[cachedID]; ok {
+				if !pm.reached {
+					errMsg := "Machine is offline."
+					if pm.err != nil {
+						errMsg = fmt.Sprintf("Machine is offline (%v).", pm.err)
+					}
+					out = append(out, MCPMachineGrantEditState{
+						HostID:             gm.HostID,
+						GrantID:            gm.GrantID,
+						MachineLabel:       label,
+						Agents:             []MCPConnectAgent{},
+						GrantedTerminalIDs: []string{},
+						GatewayAgentCount:  gm.AgentCount,
+						Offline:            true,
+						Error:              errMsg,
+					})
+					continue
 				}
+				// Cached owner machine answered and does not have this grant -> revoked.
 				out = append(out, MCPMachineGrantEditState{
 					HostID:             gm.HostID,
 					GrantID:            gm.GrantID,
+					MachineID:          pm.machID,
 					MachineLabel:       label,
 					Agents:             []MCPConnectAgent{},
 					GrantedTerminalIDs: []string{},
 					GatewayAgentCount:  gm.AgentCount,
-					Offline:            true,
-					Error:              errMsg,
+					Revoked:            true,
+					Error:              "This connection was revoked on this machine.",
 				})
 				continue
 			}
@@ -1252,15 +1288,42 @@ func (d *Desk) MCPConnectionUpdateAgents(ctx context.Context, updates []MCPGrant
 				return
 			}
 
-			seen := make(map[string]bool, len(upd.Agents))
-			targets := make([]herdrapi.McpAgentTarget, 0, len(upd.Agents))
-			for _, tid := range upd.Agents {
-				tid = strings.TrimSpace(tid)
-				if tid == "" || seen[tid] {
-					continue
+			var targets []herdrapi.McpAgentTarget
+			if upd.Targets != nil {
+				type targetKey struct {
+					tid     string
+					session string
 				}
-				seen[tid] = true
-				targets = append(targets, herdrapi.McpAgentTarget{TerminalID: tid})
+				seen := make(map[targetKey]bool, len(upd.Targets))
+				targets = make([]herdrapi.McpAgentTarget, 0, len(upd.Targets))
+				for _, t := range upd.Targets {
+					tid := strings.TrimSpace(t.TerminalID)
+					if tid == "" {
+						continue
+					}
+					key := targetKey{tid: tid, session: t.AgentSession}
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					entry := herdrapi.McpAgentTarget{TerminalID: tid}
+					if t.AgentSession != "" {
+						sess := t.AgentSession
+						entry.AgentSession = &sess
+					}
+					targets = append(targets, entry)
+				}
+			} else {
+				seen := make(map[string]bool, len(upd.Agents))
+				targets = make([]herdrapi.McpAgentTarget, 0, len(upd.Agents))
+				for _, tid := range upd.Agents {
+					tid = strings.TrimSpace(tid)
+					if tid == "" || seen[tid] {
+						continue
+					}
+					seen[tid] = true
+					targets = append(targets, herdrapi.McpAgentTarget{TerminalID: tid})
+				}
 			}
 
 			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)

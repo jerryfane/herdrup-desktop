@@ -1,6 +1,7 @@
 import "./mcpConnect.css";
 import { Desk, events } from "./mygo";
 import type {
+  MCPAgentTarget,
   MCPConnectApproveResult,
   MCPConnectLink,
   MCPConnectMachineAgents,
@@ -20,6 +21,7 @@ import { McpAgentPicker } from "./mcpAgentPicker";
 import {
   agentSelectionKey,
   canApproveMcp,
+  mergeGrantTargets,
   normalizeHumanCode,
   sameTerminalSet,
   selectionPayload,
@@ -367,10 +369,20 @@ export async function showMcpEditAgentsDialog(
     dialog.remove();
   }, { once: true });
 
+  let busy = false;
+  dialog.addEventListener("cancel", event => {
+    if (busy) event.preventDefault();
+  });
+
   const heading = el("h2", "", `Agents · ${conn.label}`);
   const statusLead = el("p", "mcp-connect-lead", "Loading agents from machines…");
   panel.append(heading, statusLead);
-  openModal(dialog, { kind: "dialog", title: heading, description: statusLead });
+  openModal(dialog, {
+    kind: "dialog",
+    title: heading,
+    description: statusLead,
+    dismissible: () => !busy,
+  });
 
   let states: MCPMachineGrantEditState[];
   try {
@@ -406,14 +418,22 @@ export async function showMcpEditAgentsDialog(
       const removeBtn = el("button", "primary", "Remove");
       removeBtn.type = "button";
       removeBtn.onclick = async () => {
+        if (busy) return;
+        busy = true;
         removeBtn.disabled = true;
         closeBtn.disabled = true;
         removeBtn.textContent = "Removing…";
         try {
           await api.revoke!(conn.cid, conn.machines);
+          busy = false;
           callbacks.onRevoked?.();
-          dialog.close();
+          if (dialog.isConnected) dialog.close();
         } catch (error) {
+          busy = false;
+          if (!dialog.isConnected) {
+            showToast({ title: `Couldn't remove ${conn.label}: ${errorText(error)}`, tone: "died", urgent: true });
+            return;
+          }
           removeBtn.disabled = false;
           closeBtn.disabled = false;
           removeBtn.textContent = "Remove";
@@ -428,6 +448,7 @@ export async function showMcpEditAgentsDialog(
 
   const initialSelected = new Set<string>();
   const baseline = new Map<string, string[]>();
+  const baselineTargets = new Map<string, MCPAgentTarget[]>();
   const editableByKey = new Map<string, MCPMachineGrantEditState>();
   const pickerMachines: McpPickerMachine[] = [];
 
@@ -436,6 +457,10 @@ export async function showMcpEditAgentsDialog(
     const editable = !s.offline && !s.revoked && !!s.machineId;
     if (editable) {
       editableByKey.set(key, s);
+      const targets: MCPAgentTarget[] = s.grantedTargets
+        ? s.grantedTargets.map(t => (t.agentSession ? { terminalId: t.terminalId, agentSession: t.agentSession } : { terminalId: t.terminalId }))
+        : s.grantedTerminalIds.map(terminalId => ({ terminalId }));
+      baselineTargets.set(key, targets);
       baseline.set(key, [...s.grantedTerminalIds]);
       for (const tid of s.grantedTerminalIds) {
         initialSelected.add(agentSelectionKey(key, tid));
@@ -492,8 +517,6 @@ export async function showMcpEditAgentsDialog(
 
   panel.append(heading, form, buttons);
 
-  let busy = false;
-
   function setProblem(msg: string): void {
     problemLine.textContent = msg;
     problemLine.hidden = !msg;
@@ -524,11 +547,16 @@ export async function showMcpEditAgentsDialog(
     syncButtons();
     try {
       await api.revoke(conn.cid, conn.machines);
+      busy = false;
       showToast({ title: `Revoked ${conn.label}`, tone: "done" });
       callbacks.onRevoked?.();
-      dialog.close();
+      if (dialog.isConnected) dialog.close();
     } catch (error) {
       busy = false;
+      if (!dialog.isConnected) {
+        showToast({ title: `Couldn't revoke ${conn.label}: ${errorText(error)}`, tone: "died", urgent: true });
+        return;
+      }
       revokeBtn.textContent = "Revoke";
       setProblem(errorText(error));
       syncButtons();
@@ -538,11 +566,12 @@ export async function showMcpEditAgentsDialog(
   saveBtn.onclick = async () => {
     if (busy || editableByKey.size === 0) return;
 
-    const updates: Array<{ key: string; req: MCPGrantAgentUpdate }> = [];
+    const updates: Array<{ key: string; req: MCPGrantAgentUpdate & { targets: MCPAgentTarget[] } }> = [];
     for (const [key, s] of editableByKey) {
       const next = picker.selectedFor(key);
       const prev = baseline.get(key) ?? [];
       if (!sameTerminalSet(next, prev)) {
+        const targets = mergeGrantTargets(baselineTargets.get(key) ?? [], next);
         updates.push({
           key,
           req: {
@@ -550,6 +579,7 @@ export async function showMcpEditAgentsDialog(
             machineLabel: s.machineLabel,
             grantId: s.grantId,
             agents: next,
+            targets,
           },
         });
       }
@@ -570,12 +600,15 @@ export async function showMcpEditAgentsDialog(
       results = await api.updateAgents(updates.map(u => u.req));
     } catch (error) {
       busy = false;
+      if (!dialog.isConnected) {
+        showToast({ title: `Couldn't update agents for ${conn.label}: ${errorText(error)}`, tone: "died", urgent: true });
+        return;
+      }
       saveBtn.textContent = "Save";
       setProblem(errorText(error));
       syncButtons();
       return;
     }
-    if (!dialog.isConnected) return;
 
     const succeeded: MCPGrantUpdateResult[] = [];
     const failed: MCPGrantUpdateResult[] = [];
@@ -584,15 +617,20 @@ export async function showMcpEditAgentsDialog(
       const upd = updates[i];
       if (r.ok) {
         succeeded.push(r);
-        if (upd) baseline.set(upd.key, [...upd.req.agents]);
+        if (upd) {
+          baseline.set(upd.key, [...upd.req.agents]);
+          baselineTargets.set(upd.key, upd.req.targets.map(t => ({ ...t })));
+        }
       } else {
         failed.push(r);
         if (r.revoked && upd) {
           editableByKey.delete(upd.key);
-          picker.markMachineRevoked(
-            upd.key,
-            r.error || "This connection was revoked on this machine.",
-          );
+          if (dialog.isConnected) {
+            picker.markMachineRevoked(
+              upd.key,
+              r.error || "This connection was revoked on this machine.",
+            );
+          }
         }
       }
     }
@@ -602,20 +640,23 @@ export async function showMcpEditAgentsDialog(
     }
 
     if (failed.length === 0) {
+      busy = false;
       showToast({ title: `Updated agents for ${conn.label}`, tone: "done" });
-      dialog.close();
+      if (dialog.isConnected) dialog.close();
       return;
     }
 
     busy = false;
-    saveBtn.textContent = "Save";
     const failParts = failed.map(f => `${f.machineLabel}: ${f.error || "update failed"}`);
-    if (succeeded.length > 0) {
-      const okNames = succeeded.map(s => s.machineLabel).join(", ");
-      setProblem(`Saved on ${okNames}. Couldn't update ${failParts.join("; ")}.`);
-    } else {
-      setProblem(`Couldn't update ${failParts.join("; ")}.`);
+    const failMsg = succeeded.length > 0
+      ? `Saved on ${succeeded.map(s => s.machineLabel).join(", ")}. Couldn't update ${failParts.join("; ")}.`
+      : `Couldn't update ${failParts.join("; ")}.`;
+    if (!dialog.isConnected) {
+      showToast({ title: failMsg, tone: "died", urgent: true });
+      return;
     }
+    saveBtn.textContent = "Save";
+    setProblem(failMsg);
     syncButtons();
   };
 

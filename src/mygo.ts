@@ -1244,6 +1244,16 @@ export interface ListenRequest {
 }
 
 /**
+ * MCPAgentTarget is one agent entry in an MCP grant allowlist, carrying any
+ * optional agent_session pin from herdr's mcp.grant.list so edits preserve
+ * pins on unchanged agents.
+ */
+export interface MCPAgentTarget {
+  terminalId: string;
+  agentSession?: string;
+}
+
+/**
  * MCPConfig describes the bundled herdrup-mcp binary and the ready-to-copy
  * MCP client configuration snippet shown in Settings -> MCP.
  */
@@ -1334,6 +1344,7 @@ export interface MCPGrantAgentUpdate {
   machineLabel?: string;
   grantId: string;
   agents: string[];
+  targets?: MCPAgentTarget[];
 }
 
 /**
@@ -1368,6 +1379,7 @@ export interface MCPMachineGrantEditState {
   machineLabel: string;
   agents: MCPConnectAgent[];
   grantedTerminalIds: string[];
+  grantedTargets?: MCPAgentTarget[];
   gatewayAgentCount: number;
   offline?: boolean;
   revoked?: boolean;
