@@ -461,6 +461,57 @@ test("a rename or revoke still settles when the page refreshes while it is in fl
   expect(allText(root)).not.toContain("Work Claude");
 });
 
+test("a brief offline refresh during an in-flight revoke keeps busy state and settles when it finishes", async () => {
+  installFakeDom();
+  let list = [{ cid: "c1", label: "Work Claude", client_name: "Claude", machines: [{ id: "m1", name: "Mac" }], status: "active", created_ms: 1, last_used_ms: 1 }];
+  let offline = false;
+  let pending = Promise.withResolvers<void>();
+  const reports: unknown[] = [];
+  const settings = new McpSettings(error => reports.push(error), {
+    mcpConfig: async () => ({ binaryPath: "", binaryPresent: true, configJson: "" }),
+    accountState: async () => {
+      if (offline) throw new Error("network down");
+      return { signedIn: true };
+    },
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => list,
+    mcpConnectionRename: () => pending.promise,
+    mcpConnectionRevoke: () => pending.promise,
+    copyText: async () => {},
+  } as never);
+  const root = settings.root as unknown as FakeElement;
+  const buttons = () => findAll(root, el => el.className.includes("settings-mcp-inline-btn"));
+  const settle = () => new Promise(r => setTimeout(r, 5));
+  await settings.refreshRemote();
+
+  // Start revoke, then go briefly offline and come back online while revoke is still in flight.
+  buttons().find(b => b.textContent === "Revoke")!.onclick!({} as never);
+  offline = true;
+  await settings.refreshRemote();
+  offline = false;
+  await settings.refreshRemote();
+  expect(allText(root)).toContain("Revoking…");
+
+  // When revoke succeeds, the list is re-read and the revoked row disappears.
+  list = [];
+  pending.resolve();
+  await settle();
+  expect(allText(root)).not.toContain("Work Claude");
+
+  // Also verify a failed revoke after a brief offline blip is still reported.
+  list = [{ cid: "c2", label: "Home Claude", client_name: "Claude", machines: [{ id: "m1", name: "Mac" }], status: "active", created_ms: 1, last_used_ms: 1 }];
+  await settings.refreshRemote();
+  pending = Promise.withResolvers<void>();
+  buttons().find(b => b.textContent === "Revoke")!.onclick!({} as never);
+  offline = true;
+  await settings.refreshRemote();
+  offline = false;
+  await settings.refreshRemote();
+  pending.reject(new Error("still unreachable"));
+  await settle();
+  expect(reports.map(String)).toEqual(["Error: still unreachable"]);
+});
+
 test("showMcpConnectSheet shows search above 8 agents and keeps ticks across filter", async () => {
   installFakeDom();
 
