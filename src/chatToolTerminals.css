@@ -33,6 +33,7 @@
 }
 
 .agent-detail .chat-tools button.ctt-tab,
+.agent-detail .chat-tools button.ctt-scope-toggle,
 .agent-detail .chat-tools button.ctt-add {
  display: inline-flex;
  align-items: center;
@@ -63,9 +64,22 @@
 }
 
 .agent-detail .chat-tools button.ctt-tab:hover:not(:disabled),
+.agent-detail .chat-tools button.ctt-scope-toggle:hover:not(:disabled),
 .agent-detail .chat-tools button.ctt-add:hover:not(:disabled) {
  background: var(--color-highlight);
  color: var(--color-text);
+}
+
+.ctt-scope-empty {
+ flex: none;
+ color: var(--color-text-dim);
+ font: 400 12px/1 var(--font-app);
+ white-space: nowrap;
+}
+
+.ctt-scope-empty[hidden],
+.agent-detail .chat-tools button.ctt-scope-toggle[hidden] {
+ display: none;
 }
 
 .agent-detail .chat-tools button.ctt-tab[aria-selected="true"] {
@@ -80,6 +94,7 @@
 }
 
 .agent-detail .chat-tools button.ctt-tab:focus-visible,
+.agent-detail .chat-tools button.ctt-scope-toggle:focus-visible,
 .agent-detail .chat-tools button.ctt-add:focus-visible,
 .agent-detail .chat-tools button.ctt-copy:focus-visible,
 .agent-detail .chat-tools button.ctt-notice-action:focus-visible {
@@ -282,6 +297,9 @@
 }
 
 @container tools (max-width: 393px) {
+ .ctt-tabs-bar {
+  flex-wrap: wrap;
+ }
  .ctt-meta {
   flex-wrap: wrap;
  }

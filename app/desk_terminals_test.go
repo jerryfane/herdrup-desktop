@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 func TestTerminalsListsOnlyPlainShellsInServerOrderWithLabelFallback(t *testing.T) {
@@ -564,5 +566,39 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	d.CloseAgentView("primary-view")
 	if _, err := d.terminalView(toolTok2); err == nil {
 		t.Fatal("tool 2 survived primary view close")
+	}
+}
+
+func TestTerminalPaneCwdAndAgentScopeDirs(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	p1 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p1", Cwd: strPtr("/a/b"), ForegroundCwd: strPtr("/a/b/sub")})
+	if p1.Cwd != "/a/b/sub" {
+		t.Fatalf("expected foreground_cwd to take precedence, got %q", p1.Cwd)
+	}
+	p2 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p2", Cwd: strPtr(" /a/b ")})
+	if p2.Cwd != "/a/b" {
+		t.Fatalf("expected trimmed cwd fallback, got %q", p2.Cwd)
+	}
+	p3 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p3"})
+	if p3.Cwd != "" {
+		t.Fatalf("expected empty cwd when omitted, got %q", p3.Cwd)
+	}
+
+	agents := []herdrapi.AgentInfo{
+		{PaneID: "a1", Name: strPtr("alpha"), Cwd: strPtr("/work/alpha")},
+		{PaneID: "a2", Name: strPtr("beta"), Cwd: strPtr("/work/beta")},
+		{PaneID: "a3", Name: strPtr("gamma"), Cwd: strPtr("/work/alpha")},
+		{PaneID: "a4", Name: strPtr("other"), Cwd: strPtr("/work/other")},
+	}
+	groups := &herdr.Groups{
+		Folders: []herdrapi.AgentGroupFolder{
+			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta", "gamma"}},
+		},
+	}
+	got := agentScopeDirs(agents[0], agents, groups)
+	want := []string{"/work/alpha", "/work/beta"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("agentScopeDirs = %v, want %v", got, want)
 	}
 }

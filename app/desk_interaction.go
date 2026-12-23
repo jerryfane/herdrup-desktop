@@ -75,6 +75,11 @@ type AgentView struct {
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
 	// until the agent's first list answers.
 	TopicSessions []TopicSession `json:"topicSessions"`
+	// ScopeDirs holds the agent's working directory and, when the agent belongs
+	// to a HerdrUp agent folder, the working directories of the other agents in
+	// that folder. Used client-side to scope the terminal toolbar; omitted for
+	// guests and plain terminals.
+	ScopeDirs []string `json:"scopeDirs,omitempty"`
 }
 
 // TopicSession is one topic as the agent's session file records it: its id,
@@ -187,6 +192,42 @@ func streamEndedForReconnect(err error) bool {
 
 var TerminalChanged = mygo.NewEvent[TerminalEvent]("terminal:changed")
 
+// agentScopeDirs collects the agent's cwd and, when the agent belongs to a
+// HerdrUp agent folder, the cwds of the other agents in that folder.
+func agentScopeDirs(agent herdrapi.AgentInfo, agents []herdrapi.AgentInfo, groups *herdr.Groups) []string {
+	var dirs []string
+	seen := make(map[string]struct{})
+	add := func(raw *string) {
+		if raw == nil {
+			return
+		}
+		trimmed := strings.TrimSpace(*raw)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		dirs = append(dirs, trimmed)
+	}
+	add(agent.Cwd)
+	if groups != nil && agent.Name != nil {
+		if name := strings.TrimSpace(*agent.Name); name != "" {
+			if folder := herdr.FolderOf(*groups, name); folder != nil {
+				for _, member := range folder.Members {
+					for _, other := range agents {
+						if other.Name != nil && strings.TrimSpace(*other.Name) == member {
+							add(other.Cwd)
+						}
+					}
+				}
+			}
+		}
+	}
+	return dirs
+}
+
 func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error) {
 	if token == "" || len(token) > 128 {
 		return AgentView{}, errors.New("invalid view token")
@@ -258,6 +299,16 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
 			TopicSessions:              topicSessions(agent.TopicSessions),
+			ScopeDirs: func() []string {
+				if l.guest != nil {
+					return nil
+				}
+				var doc *herdr.Groups
+				if l.groups != nil {
+					doc = l.groups.document()
+				}
+				return agentScopeDirs(agent, l.agents, doc)
+			}(),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,
 		guestShare:     share,

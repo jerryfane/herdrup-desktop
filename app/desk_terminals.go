@@ -20,6 +20,7 @@ import (
 type TerminalPane struct {
 	PaneID string `json:"paneID"`
 	Label  string `json:"label"`
+	Cwd    string `json:"cwd,omitempty"`
 }
 
 // TerminalList is the plain-shell panes on a session and whether the server
@@ -72,10 +73,25 @@ func terminalPaneLabel(label *string) string {
 	return "Terminal"
 }
 
+func terminalPaneCwd(p herdrapi.PaneInfo) string {
+	if p.ForegroundCwd != nil {
+		if trimmed := strings.TrimSpace(*p.ForegroundCwd); trimmed != "" {
+			return trimmed
+		}
+	}
+	if p.Cwd != nil {
+		if trimmed := strings.TrimSpace(*p.Cwd); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func terminalPaneFromInfo(p herdrapi.PaneInfo) TerminalPane {
 	return TerminalPane{
 		PaneID: p.PaneID,
 		Label:  terminalPaneLabel(p.Label),
+		Cwd:    terminalPaneCwd(p),
 	}
 }
 

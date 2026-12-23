@@ -358,6 +358,13 @@ export interface AgentView {
    * until the agent's first list answers.
    */
   topicSessions: TopicSession[];
+  /**
+   * ScopeDirs holds the agent's working directory and, when the agent belongs
+   * to a HerdrUp agent folder, the working directories of the other agents in
+   * that folder. Used client-side to scope the terminal toolbar; omitted for
+   * guests and plain terminals.
+   */
+  scopeDirs?: string[];
 }
 
 /** AppUpdateState is what Settings shows about updating Herdrup itself. */
@@ -2183,6 +2190,7 @@ export interface TerminalList {
 export interface TerminalPane {
   paneID: string;
   label: string;
+  cwd?: string;
 }
 
 /**

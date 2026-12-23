@@ -2630,7 +2630,7 @@ class Detail {
  handleToolTerminalChanged(target: AgentTarget, label: string | null) {
   this.toolTerminals?.onTerminalChanged(target, label);
  }
- handleToolTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string }[]; supported: boolean; error: unknown | null }) {
+ handleToolTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string; cwd?: string }[]; supported: boolean; error: unknown | null }) {
   this.toolTerminals?.onTerminalsUpdated(scope, snapshot);
  }
  private toolTerminalCapabilities() {
@@ -2683,6 +2683,7 @@ class Detail {
    target: this.target,
    agentPaneID: this.view?.paneID ?? this.target.paneID,
    agentTitle: this.view!.heading,
+   agentScopeDirs: this.view?.scopeDirs,
    canType: caps.canType,
    canList: caps.canList,
    canCreate: caps.canCreate,

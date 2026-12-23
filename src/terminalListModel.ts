@@ -6,6 +6,8 @@ import type { TerminalList, TerminalPane } from "./mygo";
 export interface RawPaneInfo {
   pane_id?: string | null;
   label?: string | null;
+  cwd?: string | null;
+  foreground_cwd?: string | null;
   agent?: string | null;
   agent_session?: {
     agent?: string | null;
@@ -51,13 +53,22 @@ export function terminalDisplayLabel(label?: string | null): string {
   return trimmed !== "" ? trimmed : "Terminal";
 }
 
+export function terminalDisplayCwd(pane: Pick<RawPaneInfo, "cwd" | "foreground_cwd">): string {
+  const fg = typeof pane.foreground_cwd === "string" ? pane.foreground_cwd.trim() : "";
+  if (fg !== "") return fg;
+  const cwd = typeof pane.cwd === "string" ? pane.cwd.trim() : "";
+  return cwd;
+}
+
 export function plainTerminalPanes(panes: readonly RawPaneInfo[]): TerminalPane[] {
   const result: TerminalPane[] = [];
   for (const pane of panes) {
     if (!isPlainTerminalPane(pane)) continue;
+    const cwd = terminalDisplayCwd(pane);
     result.push({
       paneID: pane.pane_id!,
       label: terminalDisplayLabel(pane.label),
+      ...(cwd ? { cwd } : {}),
     });
   }
   return result;
@@ -87,7 +98,7 @@ export function terminalScopeKey(scope: TerminalScope): string {
 function panesEqual(a: readonly TerminalPane[], b: readonly TerminalPane[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i]!.paneID !== b[i]!.paneID || a[i]!.label !== b[i]!.label) return false;
+    if (a[i]!.paneID !== b[i]!.paneID || a[i]!.label !== b[i]!.label || (a[i]!.cwd ?? "") !== (b[i]!.cwd ?? "")) return false;
   }
   return true;
 }
