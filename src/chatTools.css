@@ -133,7 +133,8 @@
 .tool-prompt time { color: var(--color-text-faint); font: 400 11.5px/1 var(--font-machine); font-variant-numeric: tabular-nums; }
 .tool-prompt-reuse { opacity: 0.65; transition: opacity var(--motion-quick-duration, 140ms) var(--motion-quick-ease, ease); }
 .tool-prompt:is(:hover, :focus-within) .tool-prompt-reuse { opacity: 1; }
-.tool-terminal { flex: 1; min-height: 0; position: relative; margin: 0 10px 12px; border-radius: 12px; overflow: hidden; border: 1px solid var(--color-hairline); }
+/* Edge to edge: the panel itself has the border and the round corners. */
+.tool-terminal { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .tool-terminal > .terminal-surface { --pane-header-inset: 0px; bottom: 0; padding-top: 0; }
 @container tools (max-width: 489px) {
  .tool-tabs { padding-inline: 8px; gap: 6px; }
