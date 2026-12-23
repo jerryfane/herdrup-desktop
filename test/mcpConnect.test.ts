@@ -460,3 +460,304 @@ test("a rename or revoke still settles when the page refreshes while it is in fl
   await settle();
   expect(allText(root)).not.toContain("Work Claude");
 });
+
+test("showMcpConnectSheet shows search above 8 agents and keeps ticks across filter", async () => {
+  installFakeDom();
+
+  const makeApi = (count: number): McpConnectApi => ({
+    accountState: async () => ({ signedIn: true }),
+    getRequest: async () => ({
+      gateway: "https://mcp.herdrup.app",
+      requestId: "req-search",
+      clientName: "Claude",
+      redirectHost: "claude.ai",
+      devicePub: "pub123",
+      expiresMs: Date.now() + 600_000,
+    }),
+    listAgents: async () => [
+      {
+        machineId: "m1",
+        machineLabel: "Work Mac",
+        agents: Array.from({ length: count }, (_, i) => ({
+          terminalId: `t${i + 1}`,
+          name: i === 0 ? "Alpha Builder" : i === 9 ? "Zeta Deploy" : `Agent ${i + 1}`,
+          agent: "omp",
+        })),
+      },
+    ],
+    approve: async () => ({ approved: true }),
+    deny: async () => {},
+  });
+
+  // 8 agents -> no search input, ticked count visible.
+  const dlg8 = (await showMcpConnectSheet(
+    { gateway: "https://mcp.herdrup.app", requestId: "req-search" },
+    () => {},
+    makeApi(8),
+  )) as unknown as FakeElement;
+  expect(findAll(dlg8, el => el.tagName.toLowerCase() === "input" && el.type === "search").length).toBe(0);
+  expect(allText(dlg8)).toContain("0 selected");
+
+  // 10 agents (> 8) -> search input shown; ticking Alpha, filtering to Zeta, ticking Zeta,
+  // clearing filter keeps both Alpha and Zeta ticked and shows "2 selected".
+  const dlg10 = (await showMcpConnectSheet(
+    { gateway: "https://mcp.herdrup.app", requestId: "req-search" },
+    () => {},
+    makeApi(10),
+  )) as unknown as FakeElement;
+  const search = findAll(dlg10, el => el.tagName.toLowerCase() === "input" && el.type === "search")[0]!;
+  expect(search).toBeDefined();
+
+  // Tick Alpha Builder (first checkbox).
+  const initialCbs = findAll(dlg10, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  expect(initialCbs.length).toBe(10);
+  initialCbs[0]!.checked = true;
+  initialCbs[0]!.onchange?.({} as Event);
+  expect(allText(dlg10)).toContain("1 selected");
+
+  // Filter to "Zeta" -> only 1 checkbox visible, unticked; overall count still "1 selected".
+  search.value = "zeta";
+  search.oninput?.({} as Event);
+  const filteredCbs = findAll(dlg10, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  expect(filteredCbs.length).toBe(1);
+  expect(filteredCbs[0]!.checked).toBe(false);
+  expect(allText(dlg10)).toContain("1 selected");
+
+  // Tick Zeta -> "2 selected".
+  filteredCbs[0]!.checked = true;
+  filteredCbs[0]!.onchange?.({} as Event);
+  expect(allText(dlg10)).toContain("2 selected");
+
+  // Clear filter -> both Alpha (index 0) and Zeta (index 9) remain ticked.
+  search.value = "";
+  search.oninput?.({} as Event);
+  const restoredCbs = findAll(dlg10, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  expect(restoredCbs.length).toBe(10);
+  expect(restoredCbs[0]!.checked).toBe(true);
+  expect(restoredCbs[9]!.checked).toBe(true);
+  expect(allText(dlg10)).toContain("2 selected");
+});
+
+test("McpSettings shows real agent counts and edits agents across all states", async () => {
+  const doc = installFakeDom();
+  const settle = () => new Promise(r => setTimeout(r, 10));
+
+  let conns: MCPConnection[] = [
+    {
+      cid: "c1",
+      label: "Claude Desktop",
+      client_name: "Claude",
+      machines: [
+        { host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 99 },
+        { host_id: "h2", machine_label: "Linux Box", grant_id: "g2", agent_count: 50 },
+        { host_id: "h3", machine_label: "Offline Mac", grant_id: "g3", agent_count: 2 },
+      ],
+      created_ms: 1000,
+      last_used_ms: Date.now() - 60_000,
+    },
+  ];
+  const sentUpdates: Array<Array<{ machineId: string; grantId: string; agents: string[] }>> = [];
+  let failM2 = true;
+  let revokedCount = 0;
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => conns,
+    mcpConnectionGrantCounts: async () => ({
+      g1: { grantId: "g1", agentCount: 2 },
+      g2: { grantId: "g2", agentCount: 1 },
+      // g3 offline -> omitted, falls back to gateway's 2
+    }),
+    mcpConnectionEditState: async () => [
+      {
+        hostId: "h1",
+        grantId: "g1",
+        machineId: "m1",
+        machineLabel: "Work Mac",
+        agents: [
+          { terminalId: "t1", name: "Builder", agent: "omp" },
+          { terminalId: "t2", name: "Reviewer", agent: "omp" },
+          { terminalId: "t-gone", name: "t-gone", gone: true },
+        ],
+        grantedTerminalIds: ["t1", "t-gone"],
+        gatewayAgentCount: 99,
+      },
+      {
+        hostId: "h2",
+        grantId: "g2",
+        machineId: "m2",
+        machineLabel: "Linux Box",
+        agents: [
+          { terminalId: "t3", name: "Deploy", agent: "omp" },
+          { terminalId: "t4", name: "Monitor", agent: "omp" },
+        ],
+        grantedTerminalIds: ["t3"],
+        gatewayAgentCount: 50,
+      },
+      {
+        hostId: "h3",
+        grantId: "g3",
+        machineLabel: "Offline Mac",
+        agents: [],
+        grantedTerminalIds: [],
+        gatewayAgentCount: 2,
+        offline: true,
+        error: "Machine is offline.",
+      },
+    ],
+    mcpConnectionUpdateAgents: async updates => {
+      sentUpdates.push(updates.map(u => ({ machineId: u.machineId, grantId: u.grantId, agents: u.agents })));
+      return updates.map(u => {
+        if (u.machineId === "m2" && failM2) {
+          return {
+            machineId: u.machineId,
+            machineLabel: u.machineLabel || "Linux Box",
+            grantId: u.grantId,
+            ok: false,
+            agentCount: 0,
+            error: "ssh timeout",
+          };
+        }
+        return {
+          machineId: u.machineId,
+          machineLabel: u.machineLabel || "Work Mac",
+          grantId: u.grantId,
+          ok: true,
+          agentCount: u.agents.length,
+        };
+      });
+    },
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async cid => {
+      revokedCount++;
+      conns = conns.filter(c => c.cid !== cid);
+    },
+    copyText: async () => {},
+  };
+
+  const settings = new McpSettings(() => {}, api);
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  await settle();
+
+  // Real count from machines (2 + 1 + 2 = 5 agents), NOT gateway's stale 99 + 50 + 2 = 151.
+  expect(allText(root)).toContain("3 machines · 5 agents");
+  expect(allText(root)).not.toContain("151 agents");
+
+  // Click "Agents" button to open the edit dialog.
+  const agentsBtn = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
+  expect(agentsBtn).toBeDefined();
+  agentsBtn.onclick?.({} as MouseEvent);
+  await settle();
+
+  const dlg = doc.body.querySelector("dialog")!;
+  expect(dlg).not.toBeNull();
+  expect(allText(dlg)).toContain("No longer running · untick to remove");
+  expect(allText(dlg)).toContain("Machine is offline. Its current agents will be kept unchanged.");
+  expect(allText(dlg)).toContain("3 selected");
+
+  // Untick gone agent (index 2 on m1), tick Reviewer (index 1 on m1), tick Monitor (index 4 on m2).
+  const cbs = findAll(dlg, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  expect(cbs.length).toBe(5);
+  expect(cbs[0]!.checked).toBe(true); // t1
+  expect(cbs[1]!.checked).toBe(false); // t2
+  expect(cbs[2]!.checked).toBe(true); // t-gone
+  expect(cbs[3]!.checked).toBe(true); // t3
+  expect(cbs[4]!.checked).toBe(false); // t4
+
+  cbs[2]!.checked = false;
+  cbs[2]!.onchange?.({} as Event);
+  cbs[1]!.checked = true;
+  cbs[1]!.onchange?.({} as Event);
+  cbs[4]!.checked = true;
+  cbs[4]!.onchange?.({} as Event);
+
+  // Save: m1 succeeds, m2 fails -> dialog stays open, names both, offline m3 not sent,
+  // and m1 is not re-sent on retry!
+  const saveBtn = findAll(dlg, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!;
+  saveBtn.onclick?.({} as MouseEvent);
+  await settle();
+
+  expect(sentUpdates.length).toBe(1);
+  expect(sentUpdates[0]).toEqual([
+    { machineId: "m1", grantId: "g1", agents: ["t1", "t2"] },
+    { machineId: "m2", grantId: "g2", agents: ["t3", "t4"] },
+  ]);
+  expect(dlg.open).toBe(true);
+  expect(allText(dlg)).toContain("Saved on Work Mac");
+  expect(allText(dlg)).toContain("Linux Box: ssh timeout");
+
+  // Retry Save after m2 recovers -> only m2 is sent, dialog closes, settings shows updated count (2 + 2 + 2 = 6).
+  failM2 = false;
+  saveBtn.onclick?.({} as MouseEvent);
+  await settle();
+  expect(sentUpdates.length).toBe(2);
+  expect(sentUpdates[1]).toEqual([{ machineId: "m2", grantId: "g2", agents: ["t3", "t4"] }]);
+  expect(allText(root)).toContain("3 machines · 6 agents");
+
+  // Empty selection on single-machine connection offers Revoke while keeping Save enabled.
+  api.mcpConnectionEditState = async () => [
+    {
+      hostId: "h1",
+      grantId: "g1",
+      machineId: "m1",
+      machineLabel: "Work Mac",
+      agents: [{ terminalId: "t1", name: "Builder", agent: "omp" }],
+      grantedTerminalIds: ["t1"],
+      gatewayAgentCount: 1,
+    },
+  ];
+  const agentsBtn2 = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
+  agentsBtn2.onclick?.({} as MouseEvent);
+  await settle();
+
+  const dlgEmpty = doc.body.querySelector("dialog")!;
+  const cbOnly = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox")[0]!;
+  cbOnly.checked = false;
+  cbOnly.onchange?.({} as Event);
+  expect(allText(dlgEmpty)).toContain("No agents selected.");
+  const revokeInDlg = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "button" && el.textContent === "Revoke")[0]!;
+  expect(revokeInDlg.hidden).toBe(false);
+  const saveInDlg = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!;
+  expect(saveInDlg.disabled).toBe(false);
+
+  // Clicking Revoke in empty-selection state revokes the connection.
+  revokeInDlg.onclick?.({} as MouseEvent);
+  await settle();
+  expect(revokedCount).toBe(1);
+
+  // Connection revoked meanwhile (all machines revoked on load) shows revoked message + Remove.
+  conns = [
+    {
+      cid: "c2",
+      label: "Revoked Claude",
+      client_name: "Claude",
+      machines: [{ host_id: "h1", machine_label: "Work Mac", grant_id: "g-rev", agent_count: 1 }],
+      created_ms: 1000,
+      last_used_ms: Date.now() - 60_000,
+    },
+  ];
+  api.mcpConnectionEditState = async () => [
+    {
+      hostId: "h1",
+      grantId: "g-rev",
+      machineLabel: "Work Mac",
+      agents: [],
+      grantedTerminalIds: [],
+      gatewayAgentCount: 1,
+      revoked: true,
+      error: "This connection was revoked on this machine.",
+    },
+  ];
+  await settings.refresh();
+  await settle();
+  const agentsBtnRev = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
+  agentsBtnRev.onclick?.({} as MouseEvent);
+  await settle();
+  const dlgRev = doc.body.querySelector("dialog")!;
+  expect(allText(dlgRev)).toContain("Revoked Claude was revoked on your machines.");
+  const removeBtn = findAll(dlgRev, el => el.tagName.toLowerCase() === "button" && el.textContent === "Remove")[0]!;
+  expect(removeBtn).toBeDefined();
+});

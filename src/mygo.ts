@@ -1244,13 +1244,17 @@ export interface MCPConfig {
   configJson: string;
 }
 
-/** MCPConnectAgent is one active agent selectable for an MCP connection. */
+/**
+ * MCPConnectAgent is one active agent selectable for an MCP connection, or a
+ * previously granted agent that is no longer running (Gone: true).
+ */
 export interface MCPConnectAgent {
   terminalId: string;
   name: string;
   title?: string;
   agent?: string;
   agentSession?: string;
+  gone?: boolean;
 }
 
 /** MCPConnectApproveResult is the structured outcome of approving a request. */
@@ -1313,6 +1317,52 @@ export interface MCPConnectionMachine {
   machine_label: string;
   grant_id: string;
   agent_count: number;
+}
+
+/** MCPGrantAgentUpdate requests an in-place agent allowlist update on one machine. */
+export interface MCPGrantAgentUpdate {
+  machineId: string;
+  machineLabel?: string;
+  grantId: string;
+  agents: string[];
+}
+
+/**
+ * MCPGrantSummary is the live agent count and status of one grant from herdr's
+ * mcp.grant.list, used to display real counts instead of the gateway's old count.
+ */
+export interface MCPGrantSummary {
+  grantId: string;
+  agentCount: number;
+  revoked?: boolean;
+}
+
+/** MCPGrantUpdateResult is the per-machine outcome of MCPConnectionUpdateAgents. */
+export interface MCPGrantUpdateResult {
+  machineId: string;
+  machineLabel: string;
+  grantId: string;
+  ok: boolean;
+  agentCount: number;
+  revoked?: boolean;
+  error?: string;
+}
+
+/**
+ * MCPMachineGrantEditState is the live editable state for one machine in an
+ * existing MCP connection.
+ */
+export interface MCPMachineGrantEditState {
+  hostId: string;
+  grantId: string;
+  machineId?: string;
+  machineLabel: string;
+  agents: MCPConnectAgent[];
+  grantedTerminalIds: string[];
+  gatewayAgentCount: number;
+  offline?: boolean;
+  revoked?: boolean;
+  error?: string;
 }
 
 /**
@@ -3214,6 +3264,24 @@ export const Desk = {
   mcpConnectListAgents(): Promise<MCPConnectMachineAgents[]> {
     return call("Desk.MCPConnectListAgents");
   },
+  /**
+   * MCPConnectionEditState loads each connection machine's live grant allowlist
+   * and active local agents via mcp.grant.list + agent.list. Machines that cannot
+   * be reached are returned with Offline: true (unchangeable, not lost); granted
+   * terminals that are no longer running are included with Gone: true; grants
+   * confirmed revoked or absent across all reachable machines are marked Revoked: true.
+   */
+  mcpConnectionEditState(machines: MCPConnectionMachine[]): Promise<MCPMachineGrantEditState[]> {
+    return call("Desk.MCPConnectionEditState", machines);
+  },
+  /**
+   * MCPConnectionGrantCounts queries mcp.grant.list across saved owner machines
+   * in parallel and returns the live agent count (and revoked state) per grant_id.
+   * Unreachable machines are skipped so callers can fall back to the gateway count.
+   */
+  mcpConnectionGrantCounts(): Promise<Record<string, MCPGrantSummary>> {
+    return call("Desk.MCPConnectionGrantCounts");
+  },
   /** MCPConnectionRename updates the display label of a gateway connection. */
   mcpConnectionRename(cid: string, label: string): Promise<void> {
     return call("Desk.MCPConnectionRename", cid, label);
@@ -3226,6 +3294,14 @@ export const Desk = {
    */
   mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void> {
     return call("Desk.MCPConnectionRevoke", cid, machines);
+  },
+  /**
+   * MCPConnectionUpdateAgents updates each specified machine's MCP grant allowlist
+   * in place via mcp.grant.update. Failures on one machine do not cancel updates
+   * on other machines; each entry in the returned slice reports its own outcome.
+   */
+  mcpConnectionUpdateAgents(updates: MCPGrantAgentUpdate[]): Promise<MCPGrantUpdateResult[]> {
+    return call("Desk.MCPConnectionUpdateAgents", updates);
   },
   /** MCPConnectionsList lists the signed-in account's remote AI app connections. */
   mcpConnectionsList(): Promise<MCPConnection[]> {

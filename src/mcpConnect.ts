@@ -6,17 +6,25 @@ import type {
   MCPConnectMachineAgents,
   MCPConnectRequest,
   MCPConnectSelection,
+  MCPConnection,
+  MCPConnectionMachine,
+  MCPGrantAgentUpdate,
+  MCPGrantUpdateResult,
+  MCPMachineGrantEditState,
 } from "./mygo";
 import { errorText } from "./errors";
 import { showToast } from "./notices";
 import { dialogPanel, openModal } from "./overlay";
 import { webGuest } from "./platform";
+import { McpAgentPicker } from "./mcpAgentPicker";
 import {
   agentSelectionKey,
   canApproveMcp,
   normalizeHumanCode,
+  sameTerminalSet,
   selectionPayload,
   wrongCodeMessage,
+  type McpPickerMachine,
 } from "./mcpConnectModel";
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -179,61 +187,16 @@ export async function showMcpConnectSheet(
   labelInput.maxLength = 64;
   labelField.append(labelInput);
 
-  // Agent checklist grouped by machine (all unticked by default)
-  const agentsField = el("div", "mcp-connect-field");
-  agentsField.append(el("span", "mcp-connect-field-label", "Agents"));
-  const machinesList = el("div", "mcp-connect-machines");
-  const selected = new Set<string>();
-  const checkboxes: HTMLInputElement[] = [];
-
-  if (machines.length === 0) {
-    const card = el("div", "mcp-connect-machine");
-    card.append(
-      el(
-        "div",
-        "mcp-connect-empty",
-        "No reachable machines support AI app connections yet. Update herdr on your machines.",
-      ),
-    );
-    machinesList.append(card);
-  } else {
-    for (const m of machines) {
-      const card = el("div", "mcp-connect-machine");
-      const head = el("div", "mcp-connect-machine-head");
-      head.append(
-        el("span", "", m.machineLabel),
-        el("span", "", `${m.agents.length} ${m.agents.length === 1 ? "agent" : "agents"}`),
-      );
-      card.append(head);
-      if (m.agents.length === 0) {
-        card.append(el("div", "mcp-connect-empty", "No active agents on this machine."));
-      } else {
-        for (const a of m.agents) {
-          const row = el("label", "mcp-connect-agent");
-          const cb = el("input");
-          cb.type = "checkbox";
-          cb.checked = false;
-          const key = agentSelectionKey(m.machineId, a.terminalId);
-          cb.onchange = () => {
-            if (cb.checked) selected.add(key);
-            else selected.delete(key);
-            syncButtons();
-          };
-          checkboxes.push(cb);
-          const meta = el("span", "mcp-connect-agent-meta");
-          meta.append(el("span", "mcp-connect-agent-name", a.name));
-          const sub = [a.agent, a.title && a.title !== a.name ? a.title : ""]
-            .filter(Boolean)
-            .join(" · ");
-          if (sub) meta.append(el("span", "mcp-connect-agent-sub", sub));
-          row.append(cb, meta);
-          card.append(row);
-        }
-      }
-      machinesList.append(card);
-    }
-  }
-  agentsField.append(machinesList);
+  // Agent checklist grouped by machine (shared picker, all unticked by default)
+  const pickerMachines: McpPickerMachine[] = machines.map(m => ({
+    key: m.machineId,
+    machineLabel: m.machineLabel,
+    agents: m.agents,
+  }));
+  const picker = new McpAgentPicker({
+    machines: pickerMachines,
+    onChange: () => syncButtons(),
+  });
 
   const scopeNote = el(
     "p",
@@ -244,7 +207,7 @@ export async function showMcpConnectSheet(
   const problemLine = el("p", "mcp-connect-problem", "");
   problemLine.hidden = true;
 
-  form.append(codeField, labelField, agentsField, scopeNote, problemLine);
+  form.append(codeField, labelField, picker.root, scopeNote, problemLine);
 
   const buttons = el("div", "buttons");
   const denyBtn = el("button", "button-secondary", "Deny");
@@ -267,14 +230,14 @@ export async function showMcpConnectSheet(
     approveBtn.disabled = !canApproveMcp({
       code: codeInput.value,
       label: labelInput.value,
-      selectedCount: selected.size,
+      selectedCount: picker.selectedCount(),
       busy,
       ended,
     });
     denyBtn.disabled = busy;
     codeInput.disabled = busy || ended;
     labelInput.disabled = busy || ended;
-    for (const cb of checkboxes) cb.disabled = busy || ended;
+    picker.setDisabled(busy || ended);
   }
 
   codeInput.oninput = () => {
@@ -305,7 +268,7 @@ export async function showMcpConnectSheet(
   };
 
   approveBtn.onclick = async () => {
-    const selections = selectionPayload(machines, selected);
+    const selections = selectionPayload(machines, picker.selectedSet());
     if (selections.length === 0) return;
     busy = true;
     approveBtn.textContent = "Approving…";
@@ -362,5 +325,300 @@ export async function showMcpConnectSheet(
 
   syncButtons();
   codeInput.focus();
+  return dialog;
+}
+
+export interface McpEditAgentsApi {
+  editState(machines: MCPConnectionMachine[]): Promise<MCPMachineGrantEditState[]>;
+  updateAgents(updates: MCPGrantAgentUpdate[]): Promise<MCPGrantUpdateResult[]>;
+  revoke?(cid: string, machines: MCPConnectionMachine[]): Promise<void>;
+}
+
+const defaultEditApi: McpEditAgentsApi = {
+  editState: machines => Desk.mcpConnectionEditState(machines),
+  updateAgents: updates => Desk.mcpConnectionUpdateAgents(updates),
+  revoke: (cid, machines) => Desk.mcpConnectionRevoke(cid, machines),
+};
+
+export interface McpEditAgentsCallbacks {
+  onUpdated?: (results: MCPGrantUpdateResult[]) => void;
+  onRevoked?: () => void;
+}
+
+function editMachineKey(s: MCPMachineGrantEditState): string {
+  return `${s.hostId}:${s.grantId}`;
+}
+
+/** Opens the Edit Agents dialog for an existing AI app connection, reusing McpAgentPicker. */
+export async function showMcpEditAgentsDialog(
+  conn: MCPConnection,
+  api: McpEditAgentsApi = defaultEditApi,
+  callbacks: McpEditAgentsCallbacks = {},
+): Promise<HTMLDialogElement> {
+  if (activeDialog?.isConnected) {
+    activeDialog.close();
+  }
+
+  const dialog = el("dialog", "overlay-dialog mcp-connect");
+  const panel = dialogPanel(dialog);
+  activeDialog = dialog;
+  dialog.addEventListener("close", () => {
+    if (activeDialog === dialog) activeDialog = null;
+    dialog.remove();
+  }, { once: true });
+
+  const heading = el("h2", "", `Agents · ${conn.label}`);
+  const statusLead = el("p", "mcp-connect-lead", "Loading agents from machines…");
+  panel.append(heading, statusLead);
+  openModal(dialog, { kind: "dialog", title: heading, description: statusLead });
+
+  let states: MCPMachineGrantEditState[];
+  try {
+    states = await api.editState(conn.machines);
+  } catch (error) {
+    if (!dialog.isConnected) return dialog;
+    heading.textContent = `Couldn't load agents · ${conn.label}`;
+    statusLead.textContent = errorText(error);
+    const buttons = el("div", "buttons");
+    const closeBtn = el("button", "primary", "Close");
+    closeBtn.type = "button";
+    closeBtn.onclick = () => dialog.close();
+    buttons.append(closeBtn);
+    panel.append(buttons);
+    closeBtn.focus();
+    return dialog;
+  }
+  if (!dialog.isConnected) return dialog;
+
+  panel.replaceChildren();
+  heading.textContent = `Agents · ${conn.label}`;
+
+  // If every machine's grant was revoked meanwhile, show revoked state clearly.
+  const allRevoked = states.length > 0 && states.every(s => s.revoked);
+  if (allRevoked) {
+    statusLead.textContent = `${conn.label} was revoked on your machines.`;
+    const buttons = el("div", "buttons");
+    const closeBtn = el("button", "button-secondary", "Close");
+    closeBtn.type = "button";
+    closeBtn.onclick = () => dialog.close();
+    buttons.append(closeBtn);
+    if (api.revoke) {
+      const removeBtn = el("button", "primary", "Remove");
+      removeBtn.type = "button";
+      removeBtn.onclick = async () => {
+        removeBtn.disabled = true;
+        closeBtn.disabled = true;
+        removeBtn.textContent = "Removing…";
+        try {
+          await api.revoke!(conn.cid, conn.machines);
+          callbacks.onRevoked?.();
+          dialog.close();
+        } catch (error) {
+          removeBtn.disabled = false;
+          closeBtn.disabled = false;
+          removeBtn.textContent = "Remove";
+          statusLead.textContent = errorText(error);
+        }
+      };
+      buttons.append(removeBtn);
+    }
+    panel.append(heading, statusLead, buttons);
+    return dialog;
+  }
+
+  const initialSelected = new Set<string>();
+  const baseline = new Map<string, string[]>();
+  const editableByKey = new Map<string, MCPMachineGrantEditState>();
+  const pickerMachines: McpPickerMachine[] = [];
+
+  for (const s of states) {
+    const key = editMachineKey(s);
+    const editable = !s.offline && !s.revoked && !!s.machineId;
+    if (editable) {
+      editableByKey.set(key, s);
+      baseline.set(key, [...s.grantedTerminalIds]);
+      for (const tid of s.grantedTerminalIds) {
+        initialSelected.add(agentSelectionKey(key, tid));
+      }
+    }
+    pickerMachines.push({
+      key,
+      machineLabel: s.machineLabel,
+      agents: s.agents,
+      offline: s.offline,
+      revoked: s.revoked,
+      statusNote: s.offline
+        ? "Machine is offline. Its current agents will be kept unchanged."
+        : s.error,
+      unchangeableCount: s.offline ? s.gatewayAgentCount : undefined,
+    });
+  }
+
+  const hasOffline = states.some(s => s.offline);
+  const form = el("div", "mcp-connect-form");
+  const picker = new McpAgentPicker({
+    machines: pickerMachines,
+    initialSelected,
+    emptyMessage: "This connection has no machines.",
+    onChange: () => syncButtons(),
+  });
+
+  const liveNote = el(
+    "p",
+    "mcp-connect-note",
+    "Changes apply live on your machines without reconnecting.",
+  );
+  const emptySelectionNote = el(
+    "p",
+    "mcp-connect-note",
+    "No agents selected. Saving removes access to all agents without disconnecting, or you can revoke this connection.",
+  );
+  emptySelectionNote.hidden = true;
+
+  const problemLine = el("p", "mcp-connect-problem", "");
+  problemLine.hidden = true;
+
+  form.append(picker.root, liveNote, emptySelectionNote, problemLine);
+
+  const buttons = el("div", "buttons");
+  const cancelBtn = el("button", "button-secondary", "Cancel");
+  cancelBtn.type = "button";
+  const revokeBtn = el("button", "button-secondary", "Revoke");
+  revokeBtn.type = "button";
+  revokeBtn.hidden = true;
+  const saveBtn = el("button", "primary", "Save");
+  saveBtn.type = "button";
+  buttons.append(cancelBtn, revokeBtn, saveBtn);
+
+  panel.append(heading, form, buttons);
+
+  let busy = false;
+
+  function setProblem(msg: string): void {
+    problemLine.textContent = msg;
+    problemLine.hidden = !msg;
+  }
+
+  function syncButtons(): void {
+    const editableCount = editableByKey.size;
+    const selCount = picker.selectedCount();
+    const showEmptyHint = editableCount > 0 && selCount === 0 && !hasOffline;
+    emptySelectionNote.hidden = !showEmptyHint;
+    revokeBtn.hidden = !(showEmptyHint && api.revoke);
+
+    saveBtn.disabled = busy || editableCount === 0;
+    cancelBtn.disabled = busy;
+    revokeBtn.disabled = busy;
+    picker.setDisabled(busy);
+  }
+
+  cancelBtn.onclick = () => {
+    if (!busy) dialog.close();
+  };
+
+  revokeBtn.onclick = async () => {
+    if (!api.revoke || busy) return;
+    busy = true;
+    revokeBtn.textContent = "Revoking…";
+    setProblem("");
+    syncButtons();
+    try {
+      await api.revoke(conn.cid, conn.machines);
+      showToast({ title: `Revoked ${conn.label}`, tone: "done" });
+      callbacks.onRevoked?.();
+      dialog.close();
+    } catch (error) {
+      busy = false;
+      revokeBtn.textContent = "Revoke";
+      setProblem(errorText(error));
+      syncButtons();
+    }
+  };
+
+  saveBtn.onclick = async () => {
+    if (busy || editableByKey.size === 0) return;
+
+    const updates: Array<{ key: string; req: MCPGrantAgentUpdate }> = [];
+    for (const [key, s] of editableByKey) {
+      const next = picker.selectedFor(key);
+      const prev = baseline.get(key) ?? [];
+      if (!sameTerminalSet(next, prev)) {
+        updates.push({
+          key,
+          req: {
+            machineId: s.machineId!,
+            machineLabel: s.machineLabel,
+            grantId: s.grantId,
+            agents: next,
+          },
+        });
+      }
+    }
+
+    if (updates.length === 0) {
+      dialog.close();
+      return;
+    }
+
+    busy = true;
+    saveBtn.textContent = "Saving…";
+    setProblem("");
+    syncButtons();
+
+    let results: MCPGrantUpdateResult[];
+    try {
+      results = await api.updateAgents(updates.map(u => u.req));
+    } catch (error) {
+      busy = false;
+      saveBtn.textContent = "Save";
+      setProblem(errorText(error));
+      syncButtons();
+      return;
+    }
+    if (!dialog.isConnected) return;
+
+    const succeeded: MCPGrantUpdateResult[] = [];
+    const failed: MCPGrantUpdateResult[] = [];
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i]!;
+      const upd = updates[i];
+      if (r.ok) {
+        succeeded.push(r);
+        if (upd) baseline.set(upd.key, [...upd.req.agents]);
+      } else {
+        failed.push(r);
+        if (r.revoked && upd) {
+          editableByKey.delete(upd.key);
+          picker.markMachineRevoked(
+            upd.key,
+            r.error || "This connection was revoked on this machine.",
+          );
+        }
+      }
+    }
+
+    if (succeeded.length > 0 || failed.some(f => f.revoked)) {
+      callbacks.onUpdated?.(results.filter(r => r.ok || r.revoked));
+    }
+
+    if (failed.length === 0) {
+      showToast({ title: `Updated agents for ${conn.label}`, tone: "done" });
+      dialog.close();
+      return;
+    }
+
+    busy = false;
+    saveBtn.textContent = "Save";
+    const failParts = failed.map(f => `${f.machineLabel}: ${f.error || "update failed"}`);
+    if (succeeded.length > 0) {
+      const okNames = succeeded.map(s => s.machineLabel).join(", ");
+      setProblem(`Saved on ${okNames}. Couldn't update ${failParts.join("; ")}.`);
+    } else {
+      setProblem(`Couldn't update ${failParts.join("; ")}.`);
+    }
+    syncButtons();
+  };
+
+  syncButtons();
   return dialog;
 }

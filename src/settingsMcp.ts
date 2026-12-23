@@ -1,8 +1,18 @@
 import { Desk, events } from "./mygo";
-import type { MCPConfig, MCPConnection, MCPConnectionMachine } from "./mygo";
+import type {
+  MCPConfig,
+  MCPConnection,
+  MCPConnectionMachine,
+  MCPGrantAgentUpdate,
+  MCPGrantSummary,
+  MCPGrantUpdateResult,
+  MCPMachineGrantEditState,
+} from "./mygo";
 import { errorText } from "./errors";
+import { showMcpEditAgentsDialog } from "./mcpConnect";
 import {
   MCP_REMOTE_URL,
+  effectiveConnectionMachines,
   formatConnectionMachines,
   formatEndReason,
   formatRelativeTime,
@@ -34,6 +44,9 @@ export interface McpSettingsApi {
   accountState(): Promise<{ signedIn: boolean }>;
   mcpConnectionsOffered(): Promise<boolean>;
   mcpConnectionsList(): Promise<MCPConnection[]>;
+  mcpConnectionGrantCounts?(): Promise<Record<string, MCPGrantSummary>>;
+  mcpConnectionEditState?(machines: MCPConnectionMachine[]): Promise<MCPMachineGrantEditState[]>;
+  mcpConnectionUpdateAgents?(updates: MCPGrantAgentUpdate[]): Promise<MCPGrantUpdateResult[]>;
   mcpConnectionRename(cid: string, label: string): Promise<void>;
   mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void>;
   copyText(text: string): Promise<void>;
@@ -45,6 +58,9 @@ const defaultApi: McpSettingsApi = {
   accountState: () => Desk.accountState(),
   mcpConnectionsOffered: () => Desk.mcpConnectionsOffered(),
   mcpConnectionsList: () => Desk.mcpConnectionsList(),
+  mcpConnectionGrantCounts: () => Desk.mcpConnectionGrantCounts(),
+  mcpConnectionEditState: machines => Desk.mcpConnectionEditState(machines),
+  mcpConnectionUpdateAgents: updates => Desk.mcpConnectionUpdateAgents(updates),
   mcpConnectionRename: (cid, label) => Desk.mcpConnectionRename(cid, label),
   mcpConnectionRevoke: (cid, machines) => Desk.mcpConnectionRevoke(cid, machines),
   copyText: text => Desk.gramCopyText(text),
@@ -68,6 +84,7 @@ export class McpSettings {
   private readonly copyPathBtn: HTMLButtonElement;
   private current: MCPConfig | null = null;
   private connections: MCPConnection[] = [];
+  private liveCounts: Record<string, MCPGrantSummary> = {};
   private editingCid: string | null = null;
   private busyCid: string | null = null;
   private refreshSeq = 0;
@@ -271,7 +288,7 @@ export class McpSettings {
       }
 
       const metaParts = [
-        formatConnectionMachines(conn.machines),
+        formatConnectionMachines(effectiveConnectionMachines(conn.machines, this.liveCounts)),
         ended
           ? `Ended ${formatRelativeTime(conn.ended_ms ?? conn.last_used_ms, now)}`
           : `Last used ${formatRelativeTime(conn.last_used_ms || conn.created_ms, now)}`,
@@ -281,6 +298,16 @@ export class McpSettings {
       const actions = el("div", "settings-mcp-conn-actions");
       if (this.editingCid !== conn.cid) {
         if (!ended) {
+          if (this.api.mcpConnectionEditState && this.api.mcpConnectionUpdateAgents) {
+            const agentsBtn = el("button", "settings-mcp-inline-btn", "Agents");
+            agentsBtn.type = "button";
+            agentsBtn.disabled = busy;
+            agentsBtn.onclick = () => {
+              void this.openEditAgents(conn);
+            };
+            actions.append(agentsBtn);
+          }
+
           const renameBtn = el("button", "settings-mcp-inline-btn", "Rename");
           renameBtn.type = "button";
           renameBtn.disabled = busy;
@@ -313,9 +340,36 @@ export class McpSettings {
   private clearConnections(): void {
     this.listEpoch++;
     this.connections = [];
+    this.liveCounts = {};
     this.editingCid = null;
     this.busyCid = null;
     this.connectionsBox.replaceChildren();
+  }
+
+  private openEditAgents(conn: MCPConnection): Promise<HTMLDialogElement> {
+    return showMcpEditAgentsDialog(
+      conn,
+      {
+        editState: machines => this.api.mcpConnectionEditState!(machines),
+        updateAgents: updates => this.api.mcpConnectionUpdateAgents!(updates),
+        revoke: (cid, machines) => this.api.mcpConnectionRevoke(cid, machines),
+      },
+      {
+        onUpdated: results => {
+          for (const r of results) {
+            this.liveCounts[r.grantId] = {
+              grantId: r.grantId,
+              agentCount: r.revoked ? 0 : r.agentCount,
+              revoked: r.revoked,
+            };
+          }
+          this.renderConnections();
+        },
+        onRevoked: () => {
+          void this.refreshRemote();
+        },
+      },
+    );
   }
 
   private revokeConnection(conn: MCPConnection): Promise<void> {
@@ -349,6 +403,13 @@ export class McpSettings {
       if (seq !== this.refreshSeq) return;
       this.connections = list;
       this.renderConnections();
+      if (list.length > 0 && this.api.mcpConnectionGrantCounts) {
+        void this.api.mcpConnectionGrantCounts().then(counts => {
+          if (seq !== this.refreshSeq) return;
+          this.liveCounts = counts;
+          this.renderConnections();
+        }).catch(() => {});
+      }
     } catch (error) {
       if (seq !== this.refreshSeq) return;
       this.renderConnections(`Couldn't load connections: ${errorText(error)}`);
