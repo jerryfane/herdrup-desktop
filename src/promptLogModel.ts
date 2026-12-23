@@ -4,7 +4,7 @@
 import { initial, nameFace, shownName } from "./agentPresentation";
 import { earliestTurnStart, maySayTheSame } from "./chatJumpMine";
 import { errorText } from "./errors";
-import type { PromptLogListEntry, PromptLogPage } from "./mygo";
+import type { PromptLogListEntry, PromptLogPage, SavedMachineStatus } from "./mygo";
 
 export type PromptLogSection = "needsYou" | "working" | "newReplies" | "earlier";
 
@@ -255,13 +255,131 @@ export interface PromptLogMerge {
 /** The board a page is shown for: its machine and session. */
 export interface PromptLogScope { machineID: string; session: string }
 
+/** How long a federated peer that answered `missingFeature` is skipped before being re-probed
+ *  (unless its saved-machine status/reachability changes sooner). */
+export const UNSUPPORTED_PEER_REPROBE_MS = 10 * 60_000;
+
+export interface PromptLogFailure { alias: string; label: string; error: string }
+
+/** Which machines a refresh pass should actually query: optionally restricted to `filterAliases`
+ *  (e.g. local `""` on `prompt_log.changed`, or marked aliases after `markRead`), and skipping
+ *  federated peers known to lack `prompt_log` until `UNSUPPORTED_PEER_REPROBE_MS` has elapsed. */
+export function selectRefreshMachines(
+  machines: readonly PromptLogMachine[],
+  unsupportedPeers: ReadonlyMap<string, number>,
+  now: number,
+  filterAliases?: ReadonlySet<string>,
+): PromptLogMachine[] {
+  return machines.filter(machine => {
+    if (filterAliases && !filterAliases.has(machine.alias)) return false;
+    if (machine.alias !== "") {
+      const seenAt = unsupportedPeers.get(machine.alias);
+      if (seenAt !== undefined && now - seenAt < UNSUPPORTED_PEER_REPROBE_MS) return false;
+    }
+    return true;
+  });
+}
+
+/** Updates the unsupported-peer cache from a refresh pass's reads for `scope`. */
+export function updateUnsupportedPeers(
+  previous: ReadonlyMap<string, number>,
+  reads: readonly PromptLogRead[],
+  scope: PromptLogScope,
+  now: number,
+): Map<string, number> {
+  let next: Map<string, number> | null = null;
+  const ensure = () => (next ??= new Map(previous));
+  for (const read of reads) {
+    const alias = read.machine.alias;
+    if (!alias || read.page === undefined) continue;
+    if (read.page.machineID !== scope.machineID || read.page.session !== scope.session) continue;
+    if (read.page.missingFeature) {
+      ensure().set(alias, now);
+    } else if (!read.page.error && previous.has(alias)) {
+      ensure().delete(alias);
+    }
+  }
+  return next ?? new Map(previous);
+}
+
+/** Clears cached unsupported peers whose saved-machine status or reachability changed (e.g. peer
+ *  restarted/upgraded and reconnected) or that were removed from `nextSaved`. */
+export function clearReconnectedUnsupportedPeers(
+  previous: ReadonlyMap<string, number>,
+  prevSaved: readonly Pick<SavedMachineStatus, "profileID" | "savedState" | "federationReachability">[],
+  nextSaved: readonly Pick<SavedMachineStatus, "profileID" | "savedState" | "federationReachability">[],
+): { map: Map<string, number>; cleared: string[] } {
+  const map = new Map(previous);
+  const cleared: string[] = [];
+  if (!map.size) return { map, cleared };
+  const prevByID = new Map(prevSaved.map(s => [s.profileID, s]));
+  const nextByID = new Map(nextSaved.map(s => [s.profileID, s]));
+  for (const alias of previous.keys()) {
+    const after = nextByID.get(alias);
+    if (!after) {
+      map.delete(alias);
+      continue;
+    }
+    const before = prevByID.get(alias);
+    if (!before || before.savedState !== after.savedState || before.federationReachability !== after.federationReachability) {
+      map.delete(alias);
+      cleared.push(alias);
+    }
+  }
+  return { map, cleared };
+}
+
+/** Merges per-machine read errors across partial refreshes so a local-only `prompt_log.changed`
+ *  pass keeps any active error banners from non-refreshed peers while clearing removed peers. */
+export function mergeFailures(
+  previous: ReadonlyMap<string, PromptLogFailure>,
+  reads: readonly PromptLogRead[],
+  scope: PromptLogScope,
+  activeMachines: readonly PromptLogMachine[],
+): Map<string, PromptLogFailure> {
+  const active = new Map(activeMachines.map(m => [m.alias, m]));
+  const next = new Map<string, PromptLogFailure>();
+  for (const [alias, failure] of previous) {
+    const machine = active.get(alias);
+    if (machine) next.set(alias, { ...failure, label: machine.label });
+  }
+  for (const read of reads) {
+    const { machine } = read;
+    if (!active.has(machine.alias)) continue;
+    if (read.page === undefined) {
+      next.set(machine.alias, { alias: machine.alias, label: machine.label, error: read.error });
+      continue;
+    }
+    const { page, error } = read;
+    if (page.machineID !== scope.machineID || page.session !== scope.session) continue;
+    if (page.missingFeature) {
+      next.delete(machine.alias);
+    } else if (page.error) {
+      next.set(machine.alias, { alias: machine.alias, label: machine.label, error: error ?? page.error });
+    } else if (error) {
+      next.set(machine.alias, { alias: machine.alias, label: machine.label, error });
+    } else {
+      next.delete(machine.alias);
+    }
+  }
+  return next;
+}
+
 /** A refresh's reads over the last batches, for the board scope shows: a machine that failed
  *  keeps its last entries, as does one whose page is another board's (Desk moved on before the
- *  page heard); one without the feature and one no longer listed go. */
-export function mergeReads(previous: Map<string, PromptLogBatch>, reads: PromptLogRead[], scope: PromptLogScope): PromptLogMerge {
+ *  page heard); one without the feature and one no longer listed go. When `keepMachines` is
+ *  supplied (partial refresh, e.g. local-only `prompt_log.changed`), active machines not queried
+ *  in `reads` keep their previous batches. */
+export function mergeReads(previous: Map<string, PromptLogBatch>, reads: PromptLogRead[], scope: PromptLogScope, keepMachines?: readonly PromptLogMachine[]): PromptLogMerge {
   const batches = new Map<string, PromptLogBatch>(), errors: PromptLogMerge["errors"] = [], fresh = new Set<string>();
   let supported: boolean | undefined;
   const keep = (machine: PromptLogMachine) => { const last = previous.get(machine.alias); if (last) batches.set(machine.alias, { ...last, machine }); };
+  const readAliases = new Set(reads.map(read => read.machine.alias));
+  if (keepMachines) {
+    for (const machine of keepMachines) {
+      if (!readAliases.has(machine.alias)) keep(machine);
+    }
+  }
   for (const read of reads) {
     const { machine, guests } = read;
     if (read.page === undefined) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, settleMarks, sharedSets, shortAge, subtitle, twinned, twinnedReading, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, selectRefreshMachines, settleMarks, sharedSets, shortAge, subtitle, twinned, twinnedReading, UNSUPPORTED_PEER_REPROBE_MS, updateUnsupportedPeers, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
@@ -639,4 +639,67 @@ test("reviewer eviction probe: the twin evicted by 499 newer rows, the opened ro
   // Before eviction, the twin retained: the same verdict.
   const twin = entry({ id: "t", text: "Say Done.", created_unix_ms: 9_000, state: "replied", replied_unix_ms: 20_000, reply: "Done." });
   expect(twinned([...retained, twin], "", opened)).toBe(true);
+});
+
+test("unsupported peers are skipped until re-probe interval or saved-machine status change", () => {
+  const burj = { alias: "pi-burj", label: "pi-burj" };
+  const all = [local, pi, burj];
+  const t0 = 1_000_000;
+
+  // After pi-burj answers missingFeature, it is remembered and excluded from full refreshes.
+  const unsupported = updateUnsupportedPeers(new Map(), [
+    { machine: local, guests: false, pages: 1, page: page([]) },
+    { machine: burj, guests: false, pages: 0, page: page([], { missingFeature: true }) },
+  ], scope, t0);
+  expect(selectRefreshMachines(all, unsupported, t0 + 30_000).map(m => m.alias)).toEqual(["", "pi"]);
+
+  // Local-only refresh (prompt_log.changed) queries only "" and never fans out to peers.
+  expect(selectRefreshMachines(all, unsupported, t0 + 30_000, new Set([""])).map(m => m.alias)).toEqual([""]);
+
+  // After UNSUPPORTED_PEER_REPROBE_MS, the peer is re-probed automatically.
+  expect(selectRefreshMachines(all, unsupported, t0 + UNSUPPORTED_PEER_REPROBE_MS).map(m => m.alias)).toEqual(["", "pi", "pi-burj"]);
+
+  // A saved-machine reachability change clears the cached unsupported entry immediately.
+  const prevSaved = [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "offline" }];
+  const nextSaved = [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "online" }];
+  const cleared = clearReconnectedUnsupportedPeers(unsupported, prevSaved, nextSaved);
+  expect(cleared.cleared).toEqual(["pi-burj"]);
+  expect(selectRefreshMachines(all, cleared.map, t0 + 1_000).map(m => m.alias)).toEqual(["", "pi", "pi-burj"]);
+
+  // Once the upgraded peer succeeds, it is removed from unsupportedPeers.
+  const upgraded = updateUnsupportedPeers(unsupported, [
+    { machine: burj, guests: false, pages: 1, page: page([entry({ id: "u1" })]) },
+  ], scope, t0 + 60_000);
+  expect(upgraded.has("pi-burj")).toBe(false);
+});
+
+test("partial local refresh preserves remote batches, pending marks, and remote error banners", () => {
+  const all = [local, pi];
+  const previous = new Map<string, PromptLogBatch>([
+    ["", batch(local, [entry({ id: "l1", state: "working" })])],
+    ["pi", batch(pi, [entry({ id: "r1", state: "replied" })])],
+  ]);
+  const prevFailures = new Map<string, PromptLogFailure>([
+    ["pi", { alias: "pi", label: "Pi", error: "offline" }],
+  ]);
+
+  // Only local "" is queried on prompt_log.changed; remote "pi" keeps its batch, acked mark, and error.
+  const reads = [{ machine: local, guests: false, pages: 1, page: page([entry({ id: "l2", state: "replied" })], { unread: 1 }) }];
+  const merged = mergeReads(previous, reads, scope, all);
+  expect([...merged.batches.keys()].sort()).toEqual(["", "pi"]);
+  expect(merged.batches.get("")!.entries.map(e => e.id)).toEqual(["l2"]);
+  expect(merged.batches.get("pi")!.entries.map(e => e.id)).toEqual(["r1"]);
+  expect(merged.fresh.has("")).toBe(true);
+  expect(merged.fresh.has("pi")).toBe(false);
+
+  const settled = settleMarks([{ alias: "pi", ids: ["r1"], all: false, acked: 1 }], merged, 2);
+  expect(settled).toHaveLength(1);
+
+  const failures = mergeFailures(prevFailures, reads, scope, all);
+  expect([...failures.values()]).toEqual([{ alias: "pi", label: "Pi", error: "offline" }]);
+
+  // If "pi" is removed from active machines, both its batch and its error are dropped.
+  const pruned = mergeReads(previous, reads, scope, [local]);
+  expect([...pruned.batches.keys()]).toEqual([""]);
+  expect(mergeFailures(prevFailures, reads, scope, [local]).size).toBe(0);
 });
