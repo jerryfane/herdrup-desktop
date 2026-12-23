@@ -839,3 +839,173 @@ func TestMCPConnectionUpdateAgentsPartialEmptyAndRevoked(t *testing.T) {
 		t.Fatalf("expected empty agents slice to marshal as \"agents\":[], got %s", lastRaw)
 	}
 }
+
+func TestMCPConnectionEditStateCachedOwnerMissingIsRevokedEvenWithOfflinePeer(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m2 := Machine{Nickname: "Offline Box", Host: "offline.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+
+	// m1 answers and does NOT have grant g1; m2 is unreachable.
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		relayURL:  "https://guest.herdrup.app",
+		grants:    nil,
+	}
+
+	d, _ := setupMCPTestDesk(t, []Machine{m1, m2}, map[string]*fakeMCPTransport{
+		machineID(m1): tr1,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	})
+	origClientFor := d.mcpClientFor
+	d.mcpClientFor = func(ctx context.Context, m Machine) (*engine.Client, func(), error) {
+		if machineID(m) == machineID(m2) {
+			return nil, nil, fmt.Errorf("ssh dial timeout")
+		}
+		return origClientFor(ctx, m)
+	}
+	d.rememberMCPHostMachine("host-1", machineID(m1))
+
+	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 1},
+		{HostID: "host-unknown", MachineLabel: "Unknown Box", GrantID: "g-unknown", AgentCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionEditState: %v", err)
+	}
+	if len(states) != 2 {
+		t.Fatalf("expected 2 states, got %d", len(states))
+	}
+	// Cached owner m1 answered without g1 -> Revoked, NOT Offline.
+	if !states[0].Revoked || states[0].Offline {
+		t.Fatalf("expected cached owner missing grant to be Revoked (not Offline), got %+v", states[0])
+	}
+	// Unknown owner with an offline peer -> Offline, NOT Revoked.
+	if !states[1].Offline || states[1].Revoked {
+		t.Fatalf("expected unknown owner with offline peer to be Offline, got %+v", states[1])
+	}
+}
+
+func TestMCPConnectionEditStateAndUpdatePreserveSessionPins(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	pin1 := "sess-pin-1"
+	pin2 := "sess-pin-2"
+	nameA := "Builder"
+	nameB := "Reviewer"
+	nameC := "Deploy"
+
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		relayURL:  "https://guest.herdrup.app",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "term-1", PaneID: "p1", Name: &nameA},
+			{TerminalID: "term-2", PaneID: "p2", Name: &nameB},
+			{TerminalID: "term-3", PaneID: "p3", Name: &nameC},
+		},
+		grants: []herdrapi.McpGrantInfo{
+			{
+				GrantID:      "g1",
+				Label:        "Claude",
+				MachineLabel: "Work Mac",
+				Agents: []herdrapi.McpAgentTarget{
+					{TerminalID: "term-1", AgentSession: &pin1},
+					{TerminalID: "term-1", AgentSession: &pin2},
+					{TerminalID: "term-2"},
+				},
+			},
+		},
+	}
+
+	d, _ := setupMCPTestDesk(t, []Machine{m1}, map[string]*fakeMCPTransport{
+		machineID(m1): tr1,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	})
+
+	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 2},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionEditState: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("expected 1 state, got %d", len(states))
+	}
+	if len(states[0].GrantedTerminalIDs) != 2 {
+		t.Fatalf("expected deduplicated GrantedTerminalIDs [term-1 term-2], got %+v", states[0].GrantedTerminalIDs)
+	}
+	wantTargets := []MCPAgentTarget{
+		{TerminalID: "term-1", AgentSession: "sess-pin-1"},
+		{TerminalID: "term-1", AgentSession: "sess-pin-2"},
+		{TerminalID: "term-2"},
+	}
+	if len(states[0].GrantedTargets) != len(wantTargets) {
+		t.Fatalf("expected %d GrantedTargets, got %+v", len(wantTargets), states[0].GrantedTargets)
+	}
+	for i, w := range wantTargets {
+		if states[0].GrantedTargets[i] != w {
+			t.Fatalf("GrantedTargets[%d] = %+v, want %+v", i, states[0].GrantedTargets[i], w)
+		}
+	}
+
+	// Saving with an added agent preserves both pins on term-1 and leaves term-2/term-3 unpinned.
+	updateTargets := append(append([]MCPAgentTarget{}, states[0].GrantedTargets...), MCPAgentTarget{TerminalID: "term-3"})
+	res, err := d.MCPConnectionUpdateAgents(context.Background(), []MCPGrantAgentUpdate{
+		{
+			MachineID:    machineID(m1),
+			MachineLabel: "Work Mac",
+			GrantID:      "g1",
+			Agents:       []string{"term-1", "term-2", "term-3"},
+			Targets:      updateTargets,
+		},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionUpdateAgents: %v", err)
+	}
+	if len(res) != 1 || !res[0].OK || res[0].AgentCount != 4 {
+		t.Fatalf("expected OK with 4 target entries, got %+v", res)
+	}
+	lastRaw := tr1.updatedRaw[len(tr1.updatedRaw)-1]
+	var sent herdrapi.McpGrantUpdateParams
+	if err := json.Unmarshal([]byte(lastRaw), &sent); err != nil {
+		t.Fatalf("unmarshal sent update: %v (%s)", err, lastRaw)
+	}
+	if sent.Agents == nil || len(*sent.Agents) != 4 {
+		t.Fatalf("expected 4 targets sent, got %+v (%s)", sent.Agents, lastRaw)
+	}
+	got := *sent.Agents
+	if got[0].TerminalID != "term-1" || got[0].AgentSession == nil || *got[0].AgentSession != "sess-pin-1" {
+		t.Fatalf("target[0] lost pin: %+v", got[0])
+	}
+	if got[1].TerminalID != "term-1" || got[1].AgentSession == nil || *got[1].AgentSession != "sess-pin-2" {
+		t.Fatalf("target[1] lost pin: %+v", got[1])
+	}
+	if got[2].TerminalID != "term-2" || got[2].AgentSession != nil {
+		t.Fatalf("target[2] unexpected: %+v", got[2])
+	}
+	if got[3].TerminalID != "term-3" || got[3].AgentSession != nil {
+		t.Fatalf("target[3] unexpected: %+v", got[3])
+	}
+
+	// Empty Targets slice (non-nil) must still marshal `"agents":[]` even if Agents is non-empty.
+	emptyRes, err := d.MCPConnectionUpdateAgents(context.Background(), []MCPGrantAgentUpdate{
+		{
+			MachineID:    machineID(m1),
+			MachineLabel: "Work Mac",
+			GrantID:      "g1",
+			Agents:       []string{},
+			Targets:      []MCPAgentTarget{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("empty targets update: %v", err)
+	}
+	if !emptyRes[0].OK || emptyRes[0].AgentCount != 0 {
+		t.Fatalf("expected empty targets OK with 0 agents, got %+v", emptyRes[0])
+	}
+	lastRaw = tr1.updatedRaw[len(tr1.updatedRaw)-1]
+	if !strings.Contains(lastRaw, `"agents":[]`) {
+		t.Fatalf("expected empty targets to marshal \"agents\":[], got %s", lastRaw)
+	}
+}

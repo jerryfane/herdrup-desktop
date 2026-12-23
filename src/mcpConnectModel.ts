@@ -137,6 +137,41 @@ export function sameTerminalSet(a: readonly string[], b: readonly string[]): boo
   return true;
 }
 
+export interface McpGrantTarget {
+  terminalId: string;
+  agentSession?: string;
+}
+
+/** Builds the mcp.grant.update target list for one machine: keeps existing
+ *  targets verbatim (preserving agentSession pins and order) for every
+ *  terminal that stays selected, and appends bare targets for newly ticked
+ *  terminals. */
+export function mergeGrantTargets(
+  existing: readonly McpGrantTarget[],
+  selectedTerminalIds: readonly string[],
+): McpGrantTarget[] {
+  const selected = new Set(selectedTerminalIds);
+  const out: McpGrantTarget[] = [];
+  const covered = new Set<string>();
+  for (const t of existing) {
+    if (selected.has(t.terminalId)) {
+      out.push(
+        t.agentSession
+          ? { terminalId: t.terminalId, agentSession: t.agentSession }
+          : { terminalId: t.terminalId },
+      );
+      covered.add(t.terminalId);
+    }
+  }
+  for (const tid of selectedTerminalIds) {
+    if (!covered.has(tid)) {
+      covered.add(tid);
+      out.push({ terminalId: tid });
+    }
+  }
+  return out;
+}
+
 export function formatConnectionMachines(machines: readonly MCPConnectionMachine[]): string {
   if (machines.length === 0) return "No machines";
   const totalAgents = machines.reduce((sum, m) => sum + (m.agent_count || 0), 0);

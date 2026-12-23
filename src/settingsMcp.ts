@@ -85,6 +85,7 @@ export class McpSettings {
   private current: MCPConfig | null = null;
   private connections: MCPConnection[] = [];
   private liveCounts: Record<string, MCPGrantSummary> = {};
+  private readonly metaByCid = new Map<string, HTMLElement>();
   private editingCid: string | null = null;
   private busyCid: string | null = null;
   private refreshSeq = 0;
@@ -203,7 +204,26 @@ export class McpSettings {
     });
   }
 
+  private formatConnectionMeta(conn: MCPConnection, now: number): string {
+    const ended = conn.ended_ms != null;
+    return [
+      formatConnectionMachines(effectiveConnectionMachines(conn.machines, this.liveCounts)),
+      ended
+        ? `Ended ${formatRelativeTime(conn.ended_ms ?? conn.last_used_ms, now)}`
+        : `Last used ${formatRelativeTime(conn.last_used_ms || conn.created_ms, now)}`,
+    ].join(" · ");
+  }
+
+  private updateConnectionMeta(): void {
+    const now = Date.now();
+    for (const conn of this.connections) {
+      const metaEl = this.metaByCid.get(conn.cid);
+      if (metaEl) metaEl.textContent = this.formatConnectionMeta(conn, now);
+    }
+  }
+
   private renderConnections(problem = ""): void {
+    this.metaByCid.clear();
     const box = el("div", "settings-group");
     if (problem) {
       box.append(el("div", "settings-mcp-conn-empty", problem));
@@ -287,13 +307,9 @@ export class McpSettings {
         main.append(top);
       }
 
-      const metaParts = [
-        formatConnectionMachines(effectiveConnectionMachines(conn.machines, this.liveCounts)),
-        ended
-          ? `Ended ${formatRelativeTime(conn.ended_ms ?? conn.last_used_ms, now)}`
-          : `Last used ${formatRelativeTime(conn.last_used_ms || conn.created_ms, now)}`,
-      ];
-      main.append(el("div", "settings-mcp-conn-meta", metaParts.join(" · ")));
+      const metaEl = el("div", "settings-mcp-conn-meta", this.formatConnectionMeta(conn, now));
+      this.metaByCid.set(conn.cid, metaEl);
+      main.append(metaEl);
 
       const actions = el("div", "settings-mcp-conn-actions");
       if (this.editingCid !== conn.cid) {
@@ -341,6 +357,7 @@ export class McpSettings {
     this.listEpoch++;
     this.connections = [];
     this.liveCounts = {};
+    this.metaByCid.clear();
     this.editingCid = null;
     this.busyCid = null;
     this.connectionsBox.replaceChildren();
@@ -363,7 +380,7 @@ export class McpSettings {
               revoked: r.revoked,
             };
           }
-          this.renderConnections();
+          this.updateConnectionMeta();
         },
         onRevoked: () => {
           void this.refreshRemote();
@@ -407,7 +424,7 @@ export class McpSettings {
         void this.api.mcpConnectionGrantCounts().then(counts => {
           if (seq !== this.refreshSeq) return;
           this.liveCounts = counts;
-          this.renderConnections();
+          this.updateConnectionMeta();
         }).catch(() => {});
       }
     } catch (error) {
