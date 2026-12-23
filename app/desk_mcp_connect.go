@@ -75,13 +75,57 @@ type MCPConnectRequest struct {
 	ExpiresMs    int64  `json:"expiresMs"`
 }
 
-// MCPConnectAgent is one active agent selectable for an MCP connection.
+// MCPConnectAgent is one active agent selectable for an MCP connection, or a
+// previously granted agent that is no longer running (Gone: true).
 type MCPConnectAgent struct {
 	TerminalID   string `json:"terminalId"`
 	Name         string `json:"name"`
 	Title        string `json:"title,omitempty"`
 	Agent        string `json:"agent,omitempty"`
 	AgentSession string `json:"agentSession,omitempty"`
+	Gone         bool   `json:"gone,omitempty"`
+}
+
+// MCPGrantSummary is the live agent count and status of one grant from herdr's
+// mcp.grant.list, used to display real counts instead of the gateway's old count.
+type MCPGrantSummary struct {
+	GrantID    string `json:"grantId"`
+	AgentCount int    `json:"agentCount"`
+	Revoked    bool   `json:"revoked,omitempty"`
+}
+
+// MCPMachineGrantEditState is the live editable state for one machine in an
+// existing MCP connection.
+type MCPMachineGrantEditState struct {
+	HostID             string            `json:"hostId"`
+	GrantID            string            `json:"grantId"`
+	MachineID          string            `json:"machineId,omitempty"`
+	MachineLabel       string            `json:"machineLabel"`
+	Agents             []MCPConnectAgent `json:"agents"`
+	GrantedTerminalIDs []string          `json:"grantedTerminalIds"`
+	GatewayAgentCount  int               `json:"gatewayAgentCount"`
+	Offline            bool              `json:"offline,omitempty"`
+	Revoked            bool              `json:"revoked,omitempty"`
+	Error              string            `json:"error,omitempty"`
+}
+
+// MCPGrantAgentUpdate requests an in-place agent allowlist update on one machine.
+type MCPGrantAgentUpdate struct {
+	MachineID    string   `json:"machineId"`
+	MachineLabel string   `json:"machineLabel,omitempty"`
+	GrantID      string   `json:"grantId"`
+	Agents       []string `json:"agents"`
+}
+
+// MCPGrantUpdateResult is the per-machine outcome of MCPConnectionUpdateAgents.
+type MCPGrantUpdateResult struct {
+	MachineID    string `json:"machineId"`
+	MachineLabel string `json:"machineLabel"`
+	GrantID      string `json:"grantId"`
+	OK           bool   `json:"ok"`
+	AgentCount   int    `json:"agentCount"`
+	Revoked      bool   `json:"revoked,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // MCPConnectMachineAgents groups selectable agents under one owner machine
@@ -873,4 +917,386 @@ func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []M
 		return nil
 	}
 	return mcpGatewayError(status, raw)
+}
+
+func localMCPAgentsFromList(listed []herdrapi.AgentInfo) []MCPConnectAgent {
+	agents := make([]MCPConnectAgent, 0, len(listed))
+	for _, a := range listed {
+		if a.MachineID != nil && *a.MachineID != "" {
+			continue
+		}
+		if a.Archived != nil || a.TerminalID == "" {
+			continue
+		}
+		name := a.TerminalID
+		if a.Name != nil && strings.TrimSpace(*a.Name) != "" {
+			name = strings.TrimSpace(*a.Name)
+		} else if a.Title != nil && strings.TrimSpace(*a.Title) != "" {
+			name = strings.TrimSpace(*a.Title)
+		}
+		entry := MCPConnectAgent{
+			TerminalID: a.TerminalID,
+			Name:       name,
+		}
+		if a.Title != nil {
+			entry.Title = strings.TrimSpace(*a.Title)
+		}
+		if a.DisplayAgent != nil && strings.TrimSpace(*a.DisplayAgent) != "" {
+			entry.Agent = strings.TrimSpace(*a.DisplayAgent)
+		} else if a.Agent != nil {
+			entry.Agent = strings.TrimSpace(*a.Agent)
+		}
+		if a.AgentSession != nil && a.AgentSession.Value != "" {
+			entry.AgentSession = a.AgentSession.Value
+		}
+		agents = append(agents, entry)
+	}
+	return agents
+}
+
+// MCPConnectionGrantCounts queries mcp.grant.list across saved owner machines
+// in parallel and returns the live agent count (and revoked state) per grant_id.
+// Unreachable machines are skipped so callers can fall back to the gateway count.
+func (d *Desk) MCPConnectionGrantCounts(ctx context.Context) (map[string]MCPGrantSummary, error) {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]MCPGrantSummary)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, m := range st.Machines {
+		wg.Add(1)
+		go func(mach Machine) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
+			defer cancel()
+			client, done, err := d.mcpClient(cctx, mach)
+			if err != nil {
+				return
+			}
+			defer done()
+			if !client.SupportsMCPGrants(cctx) {
+				return
+			}
+			res, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{})
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			for _, g := range res.Grants {
+				if g.GrantID == "" {
+					continue
+				}
+				out[g.GrantID] = MCPGrantSummary{
+					GrantID:    g.GrantID,
+					AgentCount: len(g.Agents),
+					Revoked:    g.Revoked,
+				}
+			}
+			mu.Unlock()
+		}(m)
+	}
+	wg.Wait()
+	return out, nil
+}
+
+// MCPConnectionEditState loads each connection machine's live grant allowlist
+// and active local agents via mcp.grant.list + agent.list. Machines that cannot
+// be reached are returned with Offline: true (unchangeable, not lost); granted
+// terminals that are no longer running are included with Gone: true; grants
+// confirmed revoked or absent across all reachable machines are marked Revoked: true.
+func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnectionMachine) ([]MCPMachineGrantEditState, error) {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	type probedMachine struct {
+		machID  string
+		label   string
+		grants  map[string]herdrapi.McpGrantInfo
+		agents  []MCPConnectAgent
+		err     error
+		reached bool
+	}
+
+	probed := make([]probedMachine, len(st.Machines))
+	var wg sync.WaitGroup
+	for i, m := range st.Machines {
+		id := machineID(m)
+		wg.Add(1)
+		go func(idx int, mach Machine, machID string) {
+			defer wg.Done()
+			pm := probedMachine{machID: machID, label: machineLabel(mach)}
+			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
+			defer cancel()
+			client, done, err := d.mcpClient(cctx, mach)
+			if err != nil {
+				pm.err = err
+				probed[idx] = pm
+				return
+			}
+			defer done()
+			if !client.SupportsMCPGrants(cctx) {
+				pm.err = errors.New("does not support MCP grants")
+				probed[idx] = pm
+				return
+			}
+			grantList, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{})
+			if err != nil {
+				pm.err = err
+				probed[idx] = pm
+				return
+			}
+			listed, err := client.AgentList(cctx, herdrapi.AgentListParams{})
+			if err != nil {
+				pm.err = err
+				probed[idx] = pm
+				return
+			}
+			pm.grants = make(map[string]herdrapi.McpGrantInfo, len(grantList.Grants))
+			for _, g := range grantList.Grants {
+				pm.grants[g.GrantID] = g
+			}
+			pm.agents = localMCPAgentsFromList(listed.Agents)
+			pm.reached = true
+			probed[idx] = pm
+		}(i, m, id)
+	}
+	wg.Wait()
+
+	byMachID := make(map[string]probedMachine, len(probed))
+	anyUnreachable := false
+	for _, pm := range probed {
+		byMachID[pm.machID] = pm
+		if !pm.reached {
+			anyUnreachable = true
+		}
+	}
+
+	out := make([]MCPMachineGrantEditState, 0, len(machines))
+	for _, gm := range machines {
+		label := strings.TrimSpace(gm.MachineLabel)
+		if label == "" {
+			label = gm.HostID
+		}
+		if label == "" {
+			label = "machine"
+		}
+
+		var found *probedMachine
+		var foundGrant herdrapi.McpGrantInfo
+		for i := range probed {
+			if !probed[i].reached {
+				continue
+			}
+			if g, ok := probed[i].grants[gm.GrantID]; ok {
+				found = &probed[i]
+				foundGrant = g
+				break
+			}
+		}
+
+		if found != nil {
+			d.rememberMCPHostMachine(gm.HostID, found.machID)
+			displayLabel := label
+			if strings.TrimSpace(gm.MachineLabel) == "" && found.label != "" {
+				displayLabel = found.label
+			}
+			if foundGrant.Revoked {
+				out = append(out, MCPMachineGrantEditState{
+					HostID:             gm.HostID,
+					GrantID:            gm.GrantID,
+					MachineID:          found.machID,
+					MachineLabel:       displayLabel,
+					Agents:             []MCPConnectAgent{},
+					GrantedTerminalIDs: []string{},
+					GatewayAgentCount:  gm.AgentCount,
+					Revoked:            true,
+					Error:              "This connection was revoked on this machine.",
+				})
+				continue
+			}
+			agents := make([]MCPConnectAgent, len(found.agents))
+			copy(agents, found.agents)
+			activeSet := make(map[string]bool, len(agents))
+			for _, a := range agents {
+				activeSet[a.TerminalID] = true
+			}
+			grantedIDs := make([]string, 0, len(foundGrant.Agents))
+			for _, t := range foundGrant.Agents {
+				tid := strings.TrimSpace(t.TerminalID)
+				if tid == "" {
+					continue
+				}
+				grantedIDs = append(grantedIDs, tid)
+				if !activeSet[tid] {
+					activeSet[tid] = true
+					agents = append(agents, MCPConnectAgent{
+						TerminalID: tid,
+						Name:       tid,
+						Gone:       true,
+					})
+				}
+			}
+			out = append(out, MCPMachineGrantEditState{
+				HostID:             gm.HostID,
+				GrantID:            gm.GrantID,
+				MachineID:          found.machID,
+				MachineLabel:       displayLabel,
+				Agents:             agents,
+				GrantedTerminalIDs: grantedIDs,
+				GatewayAgentCount:  gm.AgentCount,
+			})
+			continue
+		}
+
+		// Not found on any reachable machine.
+		if cachedID := d.lookupMCPHostMachine(gm.HostID); cachedID != "" {
+			if pm, ok := byMachID[cachedID]; ok && !pm.reached {
+				errMsg := "Machine is offline."
+				if pm.err != nil {
+					errMsg = fmt.Sprintf("Machine is offline (%v).", pm.err)
+				}
+				out = append(out, MCPMachineGrantEditState{
+					HostID:             gm.HostID,
+					GrantID:            gm.GrantID,
+					MachineLabel:       label,
+					Agents:             []MCPConnectAgent{},
+					GrantedTerminalIDs: []string{},
+					GatewayAgentCount:  gm.AgentCount,
+					Offline:            true,
+					Error:              errMsg,
+				})
+				continue
+			}
+		}
+
+		if len(st.Machines) == 0 || anyUnreachable {
+			out = append(out, MCPMachineGrantEditState{
+				HostID:             gm.HostID,
+				GrantID:            gm.GrantID,
+				MachineLabel:       label,
+				Agents:             []MCPConnectAgent{},
+				GrantedTerminalIDs: []string{},
+				GatewayAgentCount:  gm.AgentCount,
+				Offline:            true,
+				Error:              "Machine is offline or unreachable.",
+			})
+			continue
+		}
+
+		// Every saved machine responded and none has this grant -> revoked.
+		out = append(out, MCPMachineGrantEditState{
+			HostID:             gm.HostID,
+			GrantID:            gm.GrantID,
+			MachineLabel:       label,
+			Agents:             []MCPConnectAgent{},
+			GrantedTerminalIDs: []string{},
+			GatewayAgentCount:  gm.AgentCount,
+			Revoked:            true,
+			Error:              "This connection was revoked on this machine.",
+		})
+	}
+	return out, nil
+}
+
+// MCPConnectionUpdateAgents updates each specified machine's MCP grant allowlist
+// in place via mcp.grant.update. Failures on one machine do not cancel updates
+// on other machines; each entry in the returned slice reports its own outcome.
+func (d *Desk) MCPConnectionUpdateAgents(ctx context.Context, updates []MCPGrantAgentUpdate) ([]MCPGrantUpdateResult, error) {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[string]Machine, len(st.Machines))
+	for _, m := range st.Machines {
+		byID[machineID(m)] = m
+	}
+
+	results := make([]MCPGrantUpdateResult, len(updates))
+	var wg sync.WaitGroup
+	for i, u := range updates {
+		wg.Add(1)
+		go func(idx int, upd MCPGrantAgentUpdate) {
+			defer wg.Done()
+			res := MCPGrantUpdateResult{
+				MachineID:    upd.MachineID,
+				MachineLabel: strings.TrimSpace(upd.MachineLabel),
+				GrantID:      strings.TrimSpace(upd.GrantID),
+			}
+			m, ok := byID[upd.MachineID]
+			if !ok {
+				if res.MachineLabel == "" {
+					res.MachineLabel = upd.MachineID
+				}
+				res.Error = "Saved machine not found."
+				results[idx] = res
+				return
+			}
+			if res.MachineLabel == "" {
+				res.MachineLabel = machineLabel(m)
+			}
+			if res.GrantID == "" {
+				res.Error = "Missing grant ID."
+				results[idx] = res
+				return
+			}
+
+			seen := make(map[string]bool, len(upd.Agents))
+			targets := make([]herdrapi.McpAgentTarget, 0, len(upd.Agents))
+			for _, tid := range upd.Agents {
+				tid = strings.TrimSpace(tid)
+				if tid == "" || seen[tid] {
+					continue
+				}
+				seen[tid] = true
+				targets = append(targets, herdrapi.McpAgentTarget{TerminalID: tid})
+			}
+
+			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
+			defer cancel()
+			client, done, err := d.mcpClient(cctx, m)
+			if err != nil {
+				res.Error = err.Error()
+				results[idx] = res
+				return
+			}
+			defer done()
+			if !client.SupportsMCPGrants(cctx) {
+				res.Error = "Machine does not support MCP grants; update herdr."
+				results[idx] = res
+				return
+			}
+			updated, err := client.MCPGrantUpdate(cctx, herdrapi.McpGrantUpdateParams{
+				GrantID: res.GrantID,
+				Agents:  &targets,
+			})
+			if err != nil {
+				var api *bridge.APIError
+				if errors.As(err, &api) && (api.Code == "guest_revoked" || api.Code == "mcp_grant_not_found") {
+					res.Revoked = true
+					res.Error = "This connection was revoked on this machine."
+				} else {
+					res.Error = err.Error()
+				}
+				results[idx] = res
+				return
+			}
+			res.OK = true
+			res.AgentCount = len(updated.Grant.Agents)
+			results[idx] = res
+		}(i, u)
+	}
+	wg.Wait()
+	return results, nil
 }
