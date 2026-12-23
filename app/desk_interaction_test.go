@@ -478,52 +478,169 @@ func TestTerminalHistoryStopsPagingOnUnsupportedDaemon(t *testing.T) {
 	}
 }
 
-// herdr verifies a prompt's submission only when asked to wait for the
-// agent's status; without the wait it answers written_to_pty and Chat said
-// "submission not confirmed" after every send (owner report 2026-11-02).
-// The request carries native submitPrompt's wait, and a written_to_pty
-// answer still gets the native note.
+// Owner ChatPrompt returns as soon as the prompt is written to the terminal
+// (Wait == nil) so the composer does not block for 1.2–6 s on herdr's status
+// wait loop, then verifies submission in the background via agent.get and
+// emits PromptSendSettled without hiding unsubmitted or unverified failures.
 func TestChatPromptWaitsForTheAgentsStatus(t *testing.T) {
 	var mu sync.Mutex
-	writtenOnly := false
+	mode := "submit" // "submit" | "unsubmitted" | "unverified" | "blocked"
+	getCalls := 0
 	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
 		original := s.Handle
 		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
-			if method != "agent.prompt" {
-				return original(method, raw)
-			}
-			var p struct {
-				Target string `json:"target"`
-				Wait   *struct {
-					Until     []string `json:"until"`
-					TimeoutMs int      `json:"timeout_ms"`
-				} `json:"wait"`
-			}
-			_ = json.Unmarshal(raw, &p)
 			mu.Lock()
-			defer mu.Unlock()
-			delivery := "written_to_pty"
-			if p.Wait != nil && p.Wait.TimeoutMs == 6000 && strings.Join(p.Wait.Until, ",") == "working,idle,blocked,done,unknown" && !writtenOnly {
-				delivery = "submitted"
+			m := mode
+			mu.Unlock()
+			switch method {
+			case "agent.prompt":
+				var p struct {
+					Target string          `json:"target"`
+					Wait   json.RawMessage `json:"wait"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				if len(p.Wait) > 0 && string(p.Wait) != "null" {
+					t.Errorf("owner agent.prompt must not block on server wait, got wait=%s", string(p.Wait))
+				}
+				if m == "blocked" {
+					return nil, &fakeherdr.APIError{Code: "agent_blocked", Message: "agent is waiting for an answer"}
+				}
+				return map[string]any{
+					"type": "agent_prompted",
+					"agent": map[string]any{
+						"pane_id":      p.Target,
+						"terminal_id":  "t-1",
+						"agent":        "omp",
+						"agent_status": "idle",
+						"composer": map[string]any{
+							"attempt_id": "att-1",
+							"state":      "draft_present",
+						},
+					},
+					"delivery": "written_to_pty",
+				}, nil
+			case "agent.get":
+				mu.Lock()
+				getCalls++
+				n := getCalls
+				mu.Unlock()
+				composer := map[string]any{
+					"attempt_id": "att-1",
+					"state":      "draft_present",
+				}
+				if m == "submit" && n >= 2 {
+					composer = map[string]any{
+						"attempt_id": "att-1",
+						"state":      "empty",
+						"evidence": map[string]any{
+							"frame_stable": true,
+							"region":       "empty",
+							"cursor":       "unavailable",
+							"style":        "unavailable",
+							"provenance":   "none",
+						},
+					}
+				} else if m == "unverified" {
+					composer = map[string]any{
+						"attempt_id": "att-1",
+						"state":      "unknown",
+					}
+				}
+				return map[string]any{
+					"type": "agent_info",
+					"agent": map[string]any{
+						"pane_id":      "w1:p1",
+						"terminal_id":  "t-1",
+						"agent":        "omp",
+						"agent_status": "idle",
+						"composer":     composer,
+					},
+				}, nil
 			}
-			return map[string]any{"type": "agent_prompted", "agent": map[string]any{"pane_id": p.Target}, "delivery": delivery}, nil
+			return original(method, raw)
 		}
 	})
+	d.promptVerifyDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}
+	settled := make(chan PromptSendOutcome, 8)
+	d.publishPromptSend = func(o PromptSendOutcome) { settled <- o }
+
 	board := d.Board()
 	if _, err := d.OpenAgentView(AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: "w1:p1"}, "view"); err != nil {
 		t.Fatal(err)
 	}
 	defer d.Disconnect()
-	receipt, err := d.ChatPrompt(context.Background(), "view", "hello")
-	if err != nil || receipt != `{"delivery":"submitted"}` {
-		t.Fatalf("prompt receipt %s, %v; want a confirmed submission", receipt, err)
+
+	waitOutcome := func(t *testing.T) PromptSendOutcome {
+		t.Helper()
+		select {
+		case o := <-settled:
+			return o
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for PromptSendSettled")
+			return PromptSendOutcome{}
+		}
 	}
+
+	// 1. Happy path: immediate written_to_pty + verifying receipt, then background submitted.
+	receipt, err := d.ChatPrompt(context.Background(), "view", "hello")
+	if err != nil {
+		t.Fatalf("ChatPrompt failed: %v", err)
+	}
+	var got struct {
+		Delivery  string `json:"delivery"`
+		Note      string `json:"note"`
+		Verifying bool   `json:"verifying"`
+		VerifyID  string `json:"verifyID"`
+	}
+	if err := json.Unmarshal([]byte(receipt), &got); err != nil {
+		t.Fatalf("decode receipt %q: %v", receipt, err)
+	}
+	if got.Delivery != "written_to_pty" || !got.Verifying || got.VerifyID == "" || got.Note != "" {
+		t.Fatalf("unexpected immediate receipt %s", receipt)
+	}
+	out := waitOutcome(t)
+	if out.VerifyID != got.VerifyID || out.Delivery != "submitted" || out.NeedsEnter || out.Note != "" {
+		t.Fatalf("unexpected submitted outcome %+v", out)
+	}
+
+	// 2. Real failure: prompt remains in composer -> NeedsEnter surfaced in background.
 	mu.Lock()
-	writtenOnly = true
+	mode = "unsubmitted"
+	getCalls = 0
 	mu.Unlock()
-	receipt, err = d.ChatPrompt(context.Background(), "view", "again")
-	if err != nil || receipt != `{"delivery":"written_to_pty","note":"Sent to terminal; agent submission not verified"}` {
-		t.Fatalf("unverified receipt %s, %v", receipt, err)
+	receipt, err = d.ChatPrompt(context.Background(), "view", "stuck")
+	if err != nil {
+		t.Fatalf("ChatPrompt stuck failed: %v", err)
+	}
+	out = waitOutcome(t)
+	if out.Delivery != "unconfirmed" || !out.NeedsEnter || out.Note == "" {
+		t.Fatalf("unsubmitted prompt must surface NeedsEnter, got %+v", out)
+	}
+
+	// 3. Unverified composer -> explicit unverified note surfaced after timeout.
+	mu.Lock()
+	mode = "unverified"
+	getCalls = 0
+	mu.Unlock()
+	if _, err := d.ChatPrompt(context.Background(), "view", "unknown"); err != nil {
+		t.Fatalf("ChatPrompt unknown failed: %v", err)
+	}
+	out = waitOutcome(t)
+	if out.Delivery != "written_to_pty" || out.NeedsEnter || out.Note != "Sent to terminal; agent submission not verified" {
+		t.Fatalf("unexpected unverified outcome %+v", out)
+	}
+
+	// 4. Pre-write refusal fails synchronously with no background verification emitted.
+	mu.Lock()
+	mode = "blocked"
+	mu.Unlock()
+	if _, err := d.ChatPrompt(context.Background(), "view", "refused"); err == nil || !strings.Contains(err.Error(), "agent_blocked") {
+		t.Fatalf("blocked prompt must fail synchronously, got err=%v", err)
+	}
+	select {
+	case extra := <-settled:
+		t.Fatalf("refused prompt must not emit PromptSendSettled, got %+v", extra)
+	case <-time.After(30 * time.Millisecond):
 	}
 }
 

@@ -751,17 +751,20 @@ export function mergeTranscript(current: Entry[], page: Entry[], opts: { older?:
  return older ? [...added, ...merged] : [...merged, ...added];
 }
 /** A composer send's receipt, as the page settles it: how it went (submitted, unconfirmed, a plain
- *  terminal's written), what to say about it, and whether it is waiting for Enter in the terminal. */
-export interface ComposerReceipt { delivery: string; note?: string; needsEnter?: boolean }
+ *  terminal's written), what to say about it, whether it is waiting for Enter in the terminal,
+ *  and whether background submission verification is still running (`verifying` + `verifyID`). */
+export interface ComposerReceipt { delivery: string; note?: string; needsEnter?: boolean; verifying?: boolean; verifyID?: string }
 /** Desk.chatPrompt's receipt, JSON at that binding. The text already went out, so a reply in
  *  another shape is an unconfirmed send, never a failed one (which would put the text back). */
 export function chatReceipt(raw: string): ComposerReceipt {
  try {
-  const r = JSON.parse(raw) as { delivery?: unknown; note?: unknown; needsEnter?: unknown } | null;
+  const r = JSON.parse(raw) as { delivery?: unknown; note?: unknown; needsEnter?: unknown; verifying?: unknown; verifyID?: unknown } | null;
   if (typeof r?.delivery === "string") {
    const out: ComposerReceipt = { delivery: r.delivery };
    if (typeof r.note === "string") out.note = r.note;
    if (r.needsEnter === true) out.needsEnter = true;
+   if (r.verifying === true) out.verifying = true;
+   if (typeof r.verifyID === "string" && r.verifyID) out.verifyID = r.verifyID;
    return out;
   }
  } catch { /* below */ }

@@ -3,9 +3,29 @@ import type {
   MCPConnectSelection,
   MCPConnection,
   MCPConnectionMachine,
+  MCPGrantSummary,
 } from "./mygo";
 
 export const MCP_REMOTE_URL = "https://mcp.herdrup.app/mcp";
+export const MCP_SEARCH_THRESHOLD = 8;
+
+export interface McpPickerAgent {
+  terminalId: string;
+  name: string;
+  title?: string;
+  agent?: string;
+  gone?: boolean;
+}
+
+export interface McpPickerMachine {
+  key: string;
+  machineLabel: string;
+  agents: readonly McpPickerAgent[];
+  offline?: boolean;
+  revoked?: boolean;
+  statusNote?: string;
+  unchangeableCount?: number;
+}
 
 const HUMAN_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/;
 
@@ -64,6 +84,57 @@ export function selectionPayload(
     }
   }
   return out;
+}
+
+export function filterPickerMachines(
+  machines: readonly McpPickerMachine[],
+  query: string,
+): McpPickerMachine[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...machines];
+  const out: McpPickerMachine[] = [];
+  for (const m of machines) {
+    if (m.machineLabel.toLowerCase().includes(q)) {
+      out.push(m);
+      continue;
+    }
+    if (m.offline || m.revoked) continue;
+    const matched = m.agents.filter(
+      a =>
+        a.name.toLowerCase().includes(q) ||
+        (a.title ?? "").toLowerCase().includes(q) ||
+        (a.agent ?? "").toLowerCase().includes(q) ||
+        a.terminalId.toLowerCase().includes(q),
+    );
+    if (matched.length > 0) {
+      out.push({ ...m, agents: matched });
+    }
+  }
+  return out;
+}
+
+export function effectiveConnectionMachines(
+  machines: readonly MCPConnectionMachine[],
+  liveCounts: Readonly<Record<string, MCPGrantSummary>>,
+): MCPConnectionMachine[] {
+  return machines.map(m => {
+    const live = liveCounts[m.grant_id];
+    if (!live) return m;
+    return {
+      ...m,
+      agent_count: live.revoked ? 0 : live.agentCount,
+    };
+  });
+}
+
+export function sameTerminalSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  if (setA.size !== b.length) return false;
+  for (const id of b) {
+    if (!setA.has(id)) return false;
+  }
+  return true;
 }
 
 export function formatConnectionMachines(machines: readonly MCPConnectionMachine[]): string {

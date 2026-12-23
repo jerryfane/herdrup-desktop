@@ -12,7 +12,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
-import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TerminalEvent, TopicsUpdate } from "./mygo";
+import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, PromptSendOutcome, TerminalEvent, TopicsUpdate } from "./mygo";
 import { initialHibernationState, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
 import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
@@ -177,6 +177,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.chatMenu.on(event => { void current?.chooseMessageAction(event.id, event.item); });
  events.topicsChanged.on(update => { if (current?.token === update.token && !current.disposed) current.applyTopics(update); });
  events.agentScopeDirs.on(update => { if (current?.token === update.token && !current.disposed) current.applyScopeDirs(update.scopeDirs ?? []); });
+ events.promptSendSettled.on(outcome => { if (current?.token === outcome.token && !current.disposed) current.applyPromptSendSettled(outcome); });
  events.paneActionChosen.on(event => { if (current?.view?.paneID === event.paneID && !current.disposed) current.choosePaneAction(event); });
  events.paneToolRequested.on(event => {
   const activeAgentKey = current?.agentToolKey() ?? null;
@@ -543,6 +544,8 @@ class Detail {
  latestPaneSend: PaneSendRecord | null = null;
  /** Live outbox-tracked pane sends keyed by outgoing entry ID. */
  paneSends = new Map<string, PaneSendRecord>();
+ private verifyingSends = new Map<string, { record: PaneSendRecord; outgoingID: string | null; ownerSend: boolean }>();
+ private earlyPromptOutcomes = new Map<string, PromptSendOutcome>();
  /** True after herdr expires the transcript cursor until a live newest-page reload succeeds and
   *  re-establishes a verified session boundary for inline Press Enter recovery. */
  private recoveryBaselineExpired = false;
@@ -2618,7 +2621,7 @@ class Detail {
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
- dispose() { this.disposed = true; this.paneSends.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
+ dispose() { this.disposed = true; this.paneSends.clear(); this.verifyingSends.clear(); this.earlyPromptOutcomes.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface {
   return this.mode === "terminal" || (this.tools?.docked && (this.terminalSurface.contains(document.activeElement) || !!this.toolTerminals?.containsActiveFocus())) ? "terminal" : "chat";
@@ -6116,7 +6119,8 @@ class Detail {
    const ownerSend = this.view?.guest === false;
    const result = outcome.value;
    const matched = !topic && record.tracking === "matched";
-   if (!matched && (topic || record.tracking === "outbox")) setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
+   const shownSent = result.delivery === "submitted" || !!result.verifying;
+   if (!matched && (topic || record.tracking === "outbox")) setOutgoing(shownSent ? "submitted" : "unconfirmed");
    // Only a confirmed owner prompt counts: not a guest's, not a plain-terminal write, not unconfirmed.
    if (result.delivery === "submitted" && ownerSend) recordOwnerSend();
    if (hasAttachments) {
@@ -6126,8 +6130,18 @@ class Detail {
     else this.stored(draft.saveDraft(left));
    }
    if (!topic) {
-    record.receipt = result.needsEnter ? "needsEnter" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
-    record.note = result.note ?? (result.delivery === "submitted" ? "" : result.needsEnter ? "Waiting for Enter in terminal" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    record.receipt = result.needsEnter ? "needsEnter" : shownSent ? "submitted" : "unconfirmed";
+    record.note = result.verifying ? "" : result.note ?? (result.delivery === "submitted" ? "" : result.needsEnter ? "Waiting for Enter in terminal" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    if (result.verifying && result.verifyID && !this.disposed) {
+     const pending = { record, outgoingID: outgoing && !staged ? outgoing.id : null, ownerSend };
+     const early = this.earlyPromptOutcomes.get(result.verifyID);
+     if (early) {
+      this.earlyPromptOutcomes.delete(result.verifyID);
+      this.settleVerifyingSend(pending, early);
+     } else {
+      this.verifyingSends.set(result.verifyID, pending);
+     }
+    }
     if (!this.disposed) {
      if (matched) {
       if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
@@ -6170,6 +6184,46 @@ class Detail {
    this.sending = false; this.dictation.button.disabled = paused; this.send.disabled = paused || this.dictation.busy; this.attach.disabled = paused || this.picking; this.prompts.button.disabled = paused || this.dictation.busy;
    if (!this.disposed) this.renderAttachments();
   }
+ }
+ /** Reconciles a background submission verification outcome from Go (`PromptSendSettled`)
+  *  without hiding real unsubmitted/unverified failures or reverting a prompt already matched
+  *  in the live transcript. */
+ applyPromptSendSettled(outcome: PromptSendOutcome) {
+  if (this.disposed || !outcome.verifyID) return;
+  const pending = this.verifyingSends.get(outcome.verifyID);
+  if (!pending) {
+   this.earlyPromptOutcomes.set(outcome.verifyID, outcome);
+   return;
+  }
+  this.verifyingSends.delete(outcome.verifyID);
+  this.settleVerifyingSend(pending, outcome);
+ }
+ private settleVerifyingSend(
+  pending: { record: PaneSendRecord; outgoingID: string | null; ownerSend: boolean },
+  outcome: PromptSendOutcome,
+ ) {
+  if (this.disposed) return;
+  const { record, outgoingID, ownerSend } = pending;
+  if (outcome.delivery === "submitted") {
+   if (ownerSend) recordOwnerSend();
+   if (record.tracking !== "matched") {
+    record.receipt = "submitted";
+    record.note = "";
+    if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
+   }
+   return;
+  }
+  if (record.tracking === "matched") return;
+  record.receipt = outcome.needsEnter ? "needsEnter" : "unconfirmed";
+  record.note = outcome.note || (outcome.needsEnter ? "Waiting for Enter in terminal" : "Sent to terminal; agent submission not verified");
+  if (outgoingID) {
+   const until = Date.now() + CHAT_SEND_FOLLOW_MS;
+   this.outgoing = this.outgoing.map(o => o.id === outgoingID ? { ...o, state: "unconfirmed", until } : o);
+   if (this.mode === "chat") this.drawChat(false);
+  }
+  this.statusText = "";
+  this.statusSend = record;
+  this.renderStatus();
  }
  /** The Inbox's send, to the open topic (Desk.topicsSend: agent.topics.send, the composer's files
   *  posted as the Inbox posts them and named in the message): refused, it rejects with herdr's

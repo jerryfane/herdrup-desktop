@@ -26,11 +26,15 @@ type fakeMCPTransport struct {
 	nodePub     string
 	relayURL    string
 	agents      []herdrapi.AgentInfo
+	grants      []herdrapi.McpGrantInfo
 	nextGrant   int
 	created     []herdrapi.McpGrantCreateParams
+	updated     []herdrapi.McpGrantUpdateParams
+	updatedRaw  []string
 	revoked     []string
 	activeGrant map[string]bool
 	revokeErr   error
+	updateErr   error
 	onCall      func(method string)
 }
 
@@ -93,6 +97,44 @@ func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, ou
 			GrantID:       p.GrantID,
 			Revoked:       true,
 			ClosedStreams: 0,
+		}
+	case "mcp.grant.list":
+		resp = herdrapi.ResponseResultMcpGrantList{
+			Type:     "mcp_grant_list",
+			Grants:   f.grants,
+			RelayURL: f.relayURL,
+		}
+	case "mcp.grant.update":
+		if f.updateErr != nil {
+			return f.updateErr
+		}
+		raw, _ := json.Marshal(params)
+		f.updatedRaw = append(f.updatedRaw, string(raw))
+		var p herdrapi.McpGrantUpdateParams
+		_ = json.Unmarshal(raw, &p)
+		f.updated = append(f.updated, p)
+		idx := -1
+		for i := range f.grants {
+			if f.grants[i].GrantID == p.GrantID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return &bridge.APIError{Code: "mcp_grant_not_found", Message: "no MCP grant"}
+		}
+		if f.grants[idx].Revoked {
+			return &bridge.APIError{Code: "guest_revoked", Message: "MCP grant is revoked"}
+		}
+		if p.Agents != nil {
+			f.grants[idx].Agents = *p.Agents
+		}
+		if p.Label != nil {
+			f.grants[idx].Label = *p.Label
+		}
+		resp = herdrapi.ResponseResultMcpGrantUpdated{
+			Type:  "mcp_grant_updated",
+			Grant: f.grants[idx],
 		}
 	default:
 		return &bridge.APIError{Code: "unsupported", Message: method}
@@ -612,5 +654,188 @@ func TestMCPConnectConsistentMachineLabel(t *testing.T) {
 	}
 	if listed[0].MachineLabel != longNick || gotApprove.Machines[0].MachineLabel != listed[0].MachineLabel {
 		t.Fatalf("label mismatch: list=%q approve=%q", listed[0].MachineLabel, gotApprove.Machines[0].MachineLabel)
+	}
+}
+
+func TestMCPConnectionGrantCountsAndEditState(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m2 := Machine{Nickname: "Linux Box", Host: "linux.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m3 := Machine{Nickname: "Build Box", Host: "build.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+
+	nameA := "Builder"
+	nameB := "Reviewer"
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		relayURL:  "https://guest.herdrup.app",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "term-1", PaneID: "p1", Name: &nameA},
+			{TerminalID: "term-2", PaneID: "p2", Name: &nameB},
+		},
+		grants: []herdrapi.McpGrantInfo{
+			{
+				GrantID:      "g1",
+				Label:        "Claude",
+				MachineLabel: "Work Mac",
+				Agents: []herdrapi.McpAgentTarget{
+					{TerminalID: "term-1"},
+					{TerminalID: "term-gone"},
+				},
+			},
+		},
+	}
+	tr3 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-3",
+		relayURL:  "https://guest.herdrup.app",
+		grants: []herdrapi.McpGrantInfo{
+			{
+				GrantID:      "g3",
+				Label:        "Claude",
+				MachineLabel: "Build Box",
+				Revoked:      true,
+			},
+		},
+	}
+
+	d, _ := setupMCPTestDesk(t, []Machine{m1, m2, m3}, map[string]*fakeMCPTransport{
+		machineID(m1): tr1,
+		machineID(m3): tr3,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	})
+	origClientFor := d.mcpClientFor
+	d.mcpClientFor = func(ctx context.Context, m Machine) (*engine.Client, func(), error) {
+		if machineID(m) == machineID(m2) {
+			return nil, nil, fmt.Errorf("ssh dial timeout")
+		}
+		return origClientFor(ctx, m)
+	}
+	d.rememberMCPHostMachine("host-2", machineID(m2))
+
+	// 1. Grant counts return live counts for reachable machines and skip offline m2.
+	counts, err := d.MCPConnectionGrantCounts(context.Background())
+	if err != nil {
+		t.Fatalf("MCPConnectionGrantCounts: %v", err)
+	}
+	if counts["g1"].AgentCount != 2 || counts["g1"].Revoked {
+		t.Fatalf("unexpected g1 summary: %+v", counts["g1"])
+	}
+	if !counts["g3"].Revoked {
+		t.Fatalf("expected g3 revoked: %+v", counts["g3"])
+	}
+	if _, ok := counts["g2"]; ok {
+		t.Fatalf("expected offline g2 absent from counts")
+	}
+
+	// 2. Edit state returns active + gone agent on m1, offline on m2, revoked on m3.
+	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 99},
+		{HostID: "host-2", MachineLabel: "Linux Box", GrantID: "g2", AgentCount: 3},
+		{HostID: "host-3", MachineLabel: "Build Box", GrantID: "g3", AgentCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionEditState: %v", err)
+	}
+	if len(states) != 3 {
+		t.Fatalf("expected 3 states, got %d", len(states))
+	}
+
+	// m1: term-1, term-2 (active) + term-gone (Gone: true), granted=[term-1, term-gone]
+	s1 := states[0]
+	if s1.Offline || s1.Revoked || s1.MachineID != machineID(m1) {
+		t.Fatalf("unexpected m1 state: %+v", s1)
+	}
+	if len(s1.Agents) != 3 || !s1.Agents[2].Gone || s1.Agents[2].TerminalID != "term-gone" {
+		t.Fatalf("expected term-gone marked Gone, got: %+v", s1.Agents)
+	}
+	if len(s1.GrantedTerminalIDs) != 2 {
+		t.Fatalf("expected 2 granted IDs, got: %+v", s1.GrantedTerminalIDs)
+	}
+
+	// m2: offline, gateway count preserved
+	s2 := states[1]
+	if !s2.Offline || s2.Revoked || s2.GatewayAgentCount != 3 {
+		t.Fatalf("expected m2 offline with gateway count 3, got: %+v", s2)
+	}
+
+	// m3: revoked
+	s3 := states[2]
+	if !s3.Revoked || s3.Offline {
+		t.Fatalf("expected m3 revoked, got: %+v", s3)
+	}
+}
+
+func TestMCPConnectionUpdateAgentsPartialEmptyAndRevoked(t *testing.T) {
+	m1 := Machine{Nickname: "Work Mac", Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m2 := Machine{Nickname: "Linux Box", Host: "linux.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	m3 := Machine{Nickname: "Revoked Box", Host: "revoked.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+
+	tr1 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-1",
+		grants: []herdrapi.McpGrantInfo{
+			{GrantID: "g1", Label: "Claude", Agents: []herdrapi.McpAgentTarget{{TerminalID: "term-1"}}},
+		},
+	}
+	tr2 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-2",
+		updateErr: fmt.Errorf("ssh connection dropped"),
+		grants: []herdrapi.McpGrantInfo{
+			{GrantID: "g2", Label: "Claude", Agents: []herdrapi.McpAgentTarget{{TerminalID: "term-2"}}},
+		},
+	}
+	tr3 := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-3",
+		grants: []herdrapi.McpGrantInfo{
+			{GrantID: "g3", Label: "Claude", Revoked: true},
+		},
+	}
+
+	d, _ := setupMCPTestDesk(t, []Machine{m1, m2, m3}, map[string]*fakeMCPTransport{
+		machineID(m1): tr1,
+		machineID(m2): tr2,
+		machineID(m3): tr3,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	})
+
+	// Partial failure + revoked meanwhile: m1 updates to 2 agents, m2 fails, m3 reports Revoked.
+	results, err := d.MCPConnectionUpdateAgents(context.Background(), []MCPGrantAgentUpdate{
+		{MachineID: machineID(m1), MachineLabel: "Work Mac", GrantID: "g1", Agents: []string{"term-1", "term-2"}},
+		{MachineID: machineID(m2), MachineLabel: "Linux Box", GrantID: "g2", Agents: []string{"term-2"}},
+		{MachineID: machineID(m3), MachineLabel: "Revoked Box", GrantID: "g3", Agents: []string{"term-3"}},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionUpdateAgents: %v", err)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+	if !results[0].OK || results[0].AgentCount != 2 {
+		t.Fatalf("expected m1 OK with 2 agents, got %+v", results[0])
+	}
+	if results[1].OK || results[1].Revoked || !strings.Contains(results[1].Error, "ssh connection dropped") {
+		t.Fatalf("expected m2 partial failure, got %+v", results[1])
+	}
+	if results[2].OK || !results[2].Revoked {
+		t.Fatalf("expected m3 revoked, got %+v", results[2])
+	}
+
+	// Empty allowlist: must marshal `"agents":[]` (not omit `"agents"`) so herdr clears the grant.
+	emptyRes, err := d.MCPConnectionUpdateAgents(context.Background(), []MCPGrantAgentUpdate{
+		{MachineID: machineID(m1), MachineLabel: "Work Mac", GrantID: "g1", Agents: []string{}},
+	})
+	if err != nil {
+		t.Fatalf("empty update: %v", err)
+	}
+	if !emptyRes[0].OK || emptyRes[0].AgentCount != 0 {
+		t.Fatalf("expected empty update OK with 0 agents, got %+v", emptyRes[0])
+	}
+	lastRaw := tr1.updatedRaw[len(tr1.updatedRaw)-1]
+	if !strings.Contains(lastRaw, `"agents":[]`) {
+		t.Fatalf("expected empty agents slice to marshal as \"agents\":[], got %s", lastRaw)
 	}
 }

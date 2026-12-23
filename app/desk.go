@@ -304,6 +304,13 @@ type Desk struct {
 	// publishPromptLog sends PromptLogChanged to the page, under d.mu; a
 	// test sets its own recorder before connecting.
 	publishPromptLog func(PromptLogChange)
+	// publishPromptSend sends PromptSendSettled to the page when background
+	// verification of an owner prompt send finishes; replaced in tests.
+	publishPromptSend func(PromptSendOutcome)
+	// promptVerifySeq mints unique IDs for background prompt verifications.
+	promptVerifySeq atomic.Uint64
+	// promptVerifyDelays overrides defaultPromptVerifyDelays in tests.
+	promptVerifyDelays []time.Duration
 
 	mu                 sync.Mutex
 	pendingGuestInvite string
@@ -728,6 +735,7 @@ func newDesk(dir string) *Desk {
 	d.openBrowser = mygo.Shell.OpenExternal
 	d.publishTopics = broadcastTopics
 	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
+	d.publishPromptSend = func(o PromptSendOutcome) { _ = PromptSendSettled.Broadcast(o) }
 	d.crash = newCrashReporter(filepath.Join(dir, "crash-reports"), d.usage, mygo.App.Version())
 	d.undurable = true
 	return d

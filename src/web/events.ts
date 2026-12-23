@@ -103,6 +103,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  // Prompt history (promptLogDesk.ts) has no prompt_log.changed stream on the owner link: the page
  // never emits it, and promptLog.ts polls.
  promptLogChanged: event("promptLogChanged"),
+ // Background prompt-send verification is Desktop's Go path: the browser never emits it.
+ promptSendSettled: event("promptSendSettled"),
  // The macOS menu bar's View > Refresh (tray.go menuBar) is the desktop's: the page never emits it.
  refreshChosen: event("refreshChosen"),
  // The global voice key and its island (app/voice_key.go) are the desktop's: never emitted here.
