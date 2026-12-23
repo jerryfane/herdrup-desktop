@@ -173,6 +173,7 @@ func (d *Desk) gramFileMeta(l *link, id, key string) (name, mime string, size ui
 type gramFlight struct {
 	done      chan struct{}
 	cancel    context.CancelFunc
+	maxBytes  uint64 // 0 = uncapped; >0 = thumbnail preview cap
 	waiters   int
 	listeners []func(done, total uint64)
 	path      string
@@ -181,43 +182,7 @@ type gramFlight struct {
 	err       error
 }
 
-// gramFetch returns a local path holding the file of l's message id, and the
-// file's name and type as herdr gave them: the cached copy, else one
-// downloaded now (or already being downloaded). size 0: the first chunk
-// tells it. The cache, the flight and the progress events use the id the
-// page knows (a shared agent's "<grant>\x1f<id>").
-func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (path, name, mime string, err error) {
-	return d.gramFetchWithProgress(ctx, l, id, size, nil)
-}
-
-func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, size uint64, onProgress func(done, total uint64)) (path, name, mime string, err error) {
-	g := d.gramFor(l)
-	key := g.prefix + id
-	if hit, ok := d.gramCache().Cached(key); ok {
-		return hit.Path, hit.Name, hit.Mime, nil
-	}
-	g.mu.Lock()
-	if g.link != l {
-		g.mu.Unlock()
-		return "", "", "", errNotConnected
-	}
-	f := g.flights[key]
-	if f == nil {
-		dctx, cancel := context.WithCancel(g.ctx)
-		f = &gramFlight{done: make(chan struct{}), cancel: cancel}
-		epoch := g.epoch
-		if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, f) }) {
-			cancel()
-			g.mu.Unlock()
-			return "", "", "", errNotConnected
-		}
-		g.flights[key] = f
-	}
-	f.waiters++
-	if onProgress != nil {
-		f.listeners = append(f.listeners, onProgress)
-	}
-	g.mu.Unlock()
+func waitGramFlight(ctx context.Context, g *gramDesk, key string, f *gramFlight) (path, name, mime string, err error) {
 	select {
 	case <-f.done:
 		return f.path, f.name, f.mime, f.err
@@ -235,6 +200,56 @@ func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, si
 		}
 		return "", "", "", ctx.Err()
 	}
+}
+
+// gramFetch returns a local path holding the file of l's message id, and the
+// file's name and type as herdr gave them: the cached copy, else one
+// downloaded now (or already being downloaded). size 0: the first chunk
+// tells it. The cache, the flight and the progress events use the id the
+// page knows (a shared agent's "<grant>\x1f<id>").
+func (d *Desk) gramFetch(ctx context.Context, l *link, id string, size uint64) (path, name, mime string, err error) {
+	return d.gramFetchWithProgress(ctx, l, id, size, nil)
+}
+
+func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, size uint64, onProgress func(done, total uint64)) (path, name, mime string, err error) {
+	g := d.gramFor(l)
+	key := g.prefix + id
+	for attempt := 0; attempt < 2; attempt++ {
+		if hit, ok := d.gramCache().Cached(key); ok {
+			return hit.Path, hit.Name, hit.Mime, nil
+		}
+		g.mu.Lock()
+		if g.link != l {
+			g.mu.Unlock()
+			return "", "", "", errNotConnected
+		}
+		f := g.flights[key]
+		if f == nil {
+			dctx, cancel := context.WithCancel(g.ctx)
+			f = &gramFlight{done: make(chan struct{}), cancel: cancel}
+			epoch := g.epoch
+			if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, f) }) {
+				cancel()
+				g.mu.Unlock()
+				return "", "", "", errNotConnected
+			}
+			g.flights[key] = f
+		}
+		f.waiters++
+		if onProgress != nil {
+			f.listeners = append(f.listeners, onProgress)
+		}
+		joinedCap := f.maxBytes
+		g.mu.Unlock()
+		path, name, mime, err = waitGramFlight(ctx, g, key, f)
+		if err != nil && joinedCap > 0 && errors.Is(err, errGramThumbnailTooLarge) {
+			// A preview-capped flight aborted because the file exceeds the thumbnail limit;
+			// retry once as an uncapped download.
+			continue
+		}
+		return path, name, mime, err
+	}
+	return "", "", "", errGramFileData
 }
 
 var errGramFileData = errors.New("the server returned file data that could not be decoded")
@@ -407,45 +422,63 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 		g.mu.Unlock()
 		return "", "", "", errNotConnected
 	}
-	dctx, epoch := g.ctx, g.epoch
+	f := g.flights[key]
+	if f == nil {
+		dctx, cancel := context.WithCancel(g.ctx)
+		f = &gramFlight{done: make(chan struct{}), cancel: cancel, maxBytes: maxBytes}
+		epoch := g.epoch
+		if !l.work.Go(func() { d.gramDownloadPreview(dctx, l, epoch, id, key, size, maxBytes, f) }) {
+			cancel()
+			g.mu.Unlock()
+			return "", "", "", errNotConnected
+		}
+		g.flights[key] = f
+	}
+	f.waiters++
+	joinedCap := f.maxBytes
 	g.mu.Unlock()
-
-	reqCtx, cancel := context.WithCancel(dctx)
-	defer cancel()
-	stopCancel := context.AfterFunc(ctx, cancel)
-	defer stopCancel()
-
-	resCh := make(chan gramFlight, 1)
-	if !l.work.Go(func() {
-		var res gramFlight
-		res.path, res.name, res.mime, res.err = d.gramDownloadPreview(reqCtx, l, epoch, id, key, size, maxBytes)
-		resCh <- res
-	}) {
-		return "", "", "", errNotConnected
+	path, name, mime, err = waitGramFlight(ctx, g, key, f)
+	if err != nil {
+		return "", "", "", err
 	}
-	select {
-	case res := <-resCh:
-		return res.path, res.name, res.mime, res.err
-	case <-ctx.Done():
-		cancel()
-		return "", "", "", ctx.Err()
+	if joinedCap == 0 || joinedCap > maxBytes {
+		if fi, statErr := os.Stat(path); statErr == nil && uint64(fi.Size()) > maxBytes {
+			return "", "", "", gramThumbnailTooLargeError(name)
+		}
 	}
+	return path, name, mime, nil
 }
 
-func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64) (path, name, mime string, err error) {
+func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64, f *gramFlight) {
+	defer func() {
+		if f.cancel != nil {
+			f.cancel()
+		}
+		g := d.gramFor(l)
+		g.mu.Lock()
+		if g.flights[key] == f {
+			delete(g.flights, key)
+		}
+		g.mu.Unlock()
+		close(f.done)
+	}()
 	if size > maxBytes {
-		return "", "", "", gramThumbnailTooLargeError("")
+		f.err = gramThumbnailTooLargeError("")
+		return
 	}
 	ec, err := d.gramEngine(l)
 	if err != nil {
-		return "", "", "", err
+		f.err = err
+		return
 	}
 	if err := os.MkdirAll(d.gramPartialDir(), 0o700); err != nil {
-		return "", "", "", err
+		f.err = err
+		return
 	}
 	tmp, err := os.CreateTemp(d.gramPartialDir(), "preview-*")
 	if err != nil {
-		return "", "", "", err
+		f.err = err
+		return
 	}
 	keepTmp := false
 	defer func() {
@@ -454,14 +487,15 @@ func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, 
 			os.Remove(tmp.Name())
 		}
 	}()
-	name, mime, err = gramReadPreviewChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
+	name, mime, err := gramReadPreviewChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
 		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: id, Offset: off})
 	}, size, maxBytes, tmp)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", name, mime, err
+		f.name, f.mime, f.err = name, mime, err
+		return
 	}
 	g := d.gramFor(l)
 	cache := d.gramCache()
@@ -471,16 +505,19 @@ func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, 
 	g.mu.Unlock()
 	if stale {
 		cache.Remove(key)
-		return "", "", "", errNotConnected
+		f.err = errNotConnected
+		return
 	}
 	if ok {
-		return hit.Path, hit.Name, hit.Mime, nil
+		f.path, f.name, f.mime = hit.Path, hit.Name, hit.Mime
+		return
 	}
 	if _, err := os.Stat(tmp.Name()); err != nil {
-		return "", "", "", err
+		f.err = err
+		return
 	}
 	keepTmp = true
-	return tmp.Name(), name, mime, nil
+	f.path, f.name, f.mime = tmp.Name(), name, mime
 }
 
 // gramReadPreviewChunks streams an image attachment into w with a hard byte
