@@ -317,3 +317,33 @@ func TestGuestRosterPublishesAFolderSharesMembersLive(t *testing.T) {
 		return share.Phase == "error" && share.Availability == "lost"
 	})
 }
+
+func TestGuestRosterRetainsLastListingAndCooldownAcrossHideShow(t *testing.T) {
+	was := guestRosterPoll
+	guestRosterPoll = 5 * time.Second
+	t.Cleanup(func() { guestRosterPoll = was })
+
+	d, fx, _ := guestGramFixtureOf(t, "market|Jerry|hetzner|;noted|Jerry|hetzner|")
+	waitGramDiscovered(t, d, 2)
+	ids := grantIDs(t, d)
+
+	d.GuestRosterWatch([]string{ids["noted"]})
+	waitFor(t, "noted listed", func() bool {
+		share, ok := rosterShare(d.GuestRosterState(), ids["noted"])
+		return ok && share.Phase == "listed" && len(rosterRows(share.Board)) == 1
+	})
+	connectsBefore := len(relayOf(fx, "noted").Connects())
+
+	// Hide the Agents list (tab switch or window hide), then show it again right away.
+	d.GuestRosterWatch(nil)
+	d.GuestRosterWatch([]string{ids["noted"]})
+
+	share, ok := rosterShare(d.GuestRosterState(), ids["noted"])
+	if !ok || share.Phase != "listed" || len(rosterRows(share.Board)) != 1 {
+		t.Fatalf("re-showing Agents list wiped last listing: %+v", share)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := len(relayOf(fx, "noted").Connects()); got != connectsBefore {
+		t.Fatalf("re-showing Agents list re-connected within cooldown: connects %d -> %d", connectsBefore, got)
+	}
+}

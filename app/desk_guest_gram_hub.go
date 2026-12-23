@@ -89,8 +89,11 @@ type guestGramHub struct {
 	rosterSent, rosterApplied map[string]uint64
 	// liveShares and liveOrder are the background listings of the shares
 	// the guest home shows (desk_guest_roster.go), in the order asked.
-	liveShares map[string]*rosterWatch
-	liveOrder  []string
+	// rosterCache keeps each link's latest listing and next-poll deadline
+	// across brief hide/show transitions so tab switches don't re-list immediately.
+	liveShares  map[string]*rosterWatch
+	rosterCache map[string]rosterCached
+	liveOrder   []string
 }
 
 // folderRosterRequest is one membership request of a folder grant
@@ -163,7 +166,7 @@ func (d *Desk) installGuestGram() *guestGramHub {
 	if h == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h = &guestGramHub{d: d, ctx: ctx, cancel: cancel, links: map[string]*link{}, grants: map[string]GuestGramGrant{}, snaps: map[string]GramSnapshot{},
-			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}, liveShares: map[string]*rosterWatch{}}
+			rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}, liveShares: map[string]*rosterWatch{}, rosterCache: map[string]rosterCached{}}
 		d.guestGram.Store(h)
 	}
 	return h
