@@ -791,6 +791,7 @@ type writeCancelDetachDuplex struct {
 	closed          chan struct{}
 	eofReturned     chan struct{}
 	once            sync.Once
+	chunk2Once      sync.Once
 	eofOnce         sync.Once
 }
 
@@ -809,13 +810,17 @@ func (d *writeCancelDetachDuplex) WriteLine(line []byte) error {
 		d.chunk1Sent <- frame.Seq
 		<-d.chunk1Acked
 		return nil
-	default:
+	case 3:
 		// Chunk 2 (4 KiB): block inside WriteLine until the test releases it,
 		// so the write-cancel callback closes the session and readAcks detaches
 		// it BEFORE WriteLine unwinds.
-		close(d.chunk2Entered)
+		d.chunk2Once.Do(func() { close(d.chunk2Entered) })
 		<-d.releaseChunk2
 		return errors.New("write aborted")
+	default:
+		// Background reopen (after paneInputReopenDelay) reuses the test duplex;
+		// reject it cleanly without double-closing chunk2Entered.
+		return errors.New("stream closed")
 	}
 }
 func (d *writeCancelDetachDuplex) CloseWrite() error { return nil }
