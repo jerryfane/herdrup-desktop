@@ -253,3 +253,48 @@ test("ChatTools skips explicit cancelChatFilePreview on same-key re-open but can
  expect(releaseCalls.flat()).toContain("herdrup-media://localhost/clip.mp4");
  expect(releaseCalls.flat()).toContain("herdrup-media://localhost/other.mp4");
 });
+
+test("ChatTools 'Back to preview' after a failed load restores currentPreviewPath to the previous file", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const previewUpdates: Array<string | undefined> = [];
+ const tools = new ChatTools({
+  changed() {},
+  previewChanged(path) { previewUpdates.push(path); },
+  read: async path => {
+   if (path === "/work/b.txt") throw new Error("not found");
+   return { name: "a.txt", mime: "text/plain", size: 2, dataBase64: btoa("ok") };
+  },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ await tools.read("/work/a.txt");
+ expect(tools.currentPreviewPath).toBe("/work/a.txt");
+
+ await tools.read("/work/b.txt");
+ const previewPane = findAll(tools.element, "section[aria-label=\"Preview\"]")[0]!;
+ const findBack = () => findAll(previewPane, "button").find(b => b.querySelector(".tool-label")?.textContent === "Back to preview");
+ const backBtn = findBack();
+ expect(backBtn).toBeDefined();
+ backBtn!.click();
+
+ expect(tools.currentPreviewPath).toBe("/work/a.txt");
+ expect(previewUpdates.at(-1)).toBe("/work/a.txt");
+
+ // Also when a failed attachment load returns to the previous machine file.
+ await tools.read("bad.png", { key: "g-1", name: "bad.png", load: async () => { throw new Error("fail"); } });
+ expect(tools.currentPreviewPath).toBeUndefined();
+ const backBtn2 = findBack();
+ expect(backBtn2).toBeDefined();
+ backBtn2!.click();
+ expect(tools.currentPreviewPath).toBe("/work/a.txt");
+ expect(previewUpdates.at(-1)).toBe("/work/a.txt");
+ tools.dispose();
+});
