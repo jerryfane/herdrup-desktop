@@ -5557,7 +5557,13 @@ test("background prompt-send verification keeps neutral state until settled, sur
   entries = [...entries, { id: "u3", kind: "user", text: "unverified prompt", ts_ms: Date.now() }];
   await poll();
 
-  // 4. Early prompt-send:settled arriving BEFORE Desk.ChatPrompt resolves is buffered and applied.
+  // 4. Early prompt-send:settled arriving BEFORE Desk.ChatPrompt resolves is buffered and applied,
+  //    AND clears an earlier send's error text from the footer (#1308).
+  answers["Desk.ChatPrompt"] = () => Promise.reject(new Error("earlier send refused"));
+  send("fails first");
+  await settle();
+  expect(status().text()).toBe("earlier send refused");
+
   let resolveEarly!: (v: string) => void;
   answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveEarly = r; });
   send("early settle");
@@ -5566,6 +5572,7 @@ test("background prompt-send verification keeps neutral state until settled, sur
   resolveEarly(JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-4" }));
   await settle();
   expect(receipts()).toEqual(["Accepted by agent"]);
+  expect(status().text()).toBe("");
   entries = [...entries, { id: "u4", kind: "user", text: "early settle", ts_ms: Date.now() }];
   await poll();
 
@@ -5594,5 +5601,21 @@ test("background prompt-send verification keeps neutral state until settled, sur
   await settle();
   expect(status().text()).toBe("Accepted by agent");
   expect(pressBtn()).toBeUndefined();
+
+  // 7. A late submitted outcome for an earlier detached send MUST NOT overwrite a newer send's
+  //    refusal in the footer (#1307).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-7" });
+  send("detached before newer refusal");
+  await settle();
+  sessionID = "s3";
+  entries = [];
+  await poll();
+  answers["Desk.ChatPrompt"] = () => Promise.reject(new Error("newer prompt refused"));
+  send("newer refused prompt");
+  await settle();
+  expect(status().text()).toBe("newer prompt refused");
+  emit("prompt-send:settled", { token, verifyID: "pv-7", delivery: "submitted" });
+  await settle();
+  expect(status().text()).toBe("newer prompt refused");
  });
 });
