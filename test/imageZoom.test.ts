@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FIT, MAX_ZOOM, panBy, zoomAt } from "../src/imageZoom";
+import { FIT, MAX_ZOOM, maxZoom, panBy, zoomAt } from "../src/imageZoom";
 
 const fitted = { width: 400, height: 300 }, stage = { width: 400, height: 600 };
 
@@ -15,6 +15,14 @@ test("zoom stays between fit and the maximum, and fit recentres", () => {
  const zoomed = zoomAt(FIT, 3, 150, 100, fitted, stage);
  expect(zoomAt(zoomed, 0.01, -150, -100, fitted, stage)).toEqual({ scale: 1, tx: 0, ty: 0 });
  expect(zoomAt(zoomed, Number.NaN, 0, 0, fitted, stage)).toEqual(zoomed);
+});
+
+test("a very tall image zooms to its natural size, others to the usual maximum", () => {
+ const tall = { width: 69, height: 648 }, window = { width: 1365, height: 768 };
+ const scale = zoomAt(FIT, 1000, 0, 0, tall, window, maxZoom(tall, { width: 1280, height: 12000 })).scale;
+ expect(tall.width * scale).toBeCloseTo(1280);
+ expect(maxZoom(fitted, { width: 800, height: 600 })).toBe(MAX_ZOOM);
+ expect(maxZoom({ width: 0, height: 0 }, { width: 800, height: 600 })).toBe(MAX_ZOOM);
 });
 
 test("panning stops at the image edge and never moves an axis that fits", () => {
