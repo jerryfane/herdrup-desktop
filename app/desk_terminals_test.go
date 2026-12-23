@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 func TestTerminalsListsOnlyPlainShellsInServerOrderWithLabelFallback(t *testing.T) {
@@ -149,7 +151,7 @@ func TestCreateTerminalUsesLowestFreeServerLabelAndKeepsPaneOnRenameFailure(t *t
 	if err := d.OpenCreation(board.MachineID, board.Session, "c1"); err != nil {
 		t.Fatal(err)
 	}
-	r1, err := d.CreateTerminal(context.Background(), "c1")
+	r1, err := d.CreateTerminal(context.Background(), "c1", "")
 	if err != nil || r1.Phase != "started" || r1.Terminal == nil {
 		t.Fatalf("create 1: %+v %v", r1, err)
 	}
@@ -164,7 +166,7 @@ func TestCreateTerminalUsesLowestFreeServerLabelAndKeepsPaneOnRenameFailure(t *t
 	if err := d.OpenCreation(board.MachineID, board.Session, "c2"); err != nil {
 		t.Fatal(err)
 	}
-	r2, err := d.CreateTerminal(context.Background(), "c2")
+	r2, err := d.CreateTerminal(context.Background(), "c2", "")
 	if err != nil || r2.Phase != "started" || r2.Terminal == nil {
 		t.Fatalf("create 2: %+v %v", r2, err)
 	}
@@ -279,7 +281,7 @@ func TestCreateTerminalRefusesWhenPaneListUnsupported(t *testing.T) {
 	if err := d.OpenCreation(board.MachineID, board.Session, "c-unsupported"); err != nil {
 		t.Fatal(err)
 	}
-	res, err := d.CreateTerminal(context.Background(), "c-unsupported")
+	res, err := d.CreateTerminal(context.Background(), "c-unsupported", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -385,7 +387,7 @@ func TestLegacyTerminalsMigrationSkipsAgentPanes(t *testing.T) {
 
 func TestTerminalRenameCloseAndWriteAuthority(t *testing.T) {
 	d, fixture, starts := creationDesk(t, false)
-	result, err := d.CreateTerminal(context.Background(), "create")
+	result, err := d.CreateTerminal(context.Background(), "create", "")
 	if err != nil || result.Phase != "started" || result.Terminal == nil {
 		t.Fatalf("create: %+v %v", result, err)
 	}
@@ -452,7 +454,7 @@ func TestPlainTerminalWritesWithoutSubmittingAndSurfacesErrors(t *testing.T) {
 	if err := d.OpenCreation(board.MachineID, board.Session, "terminal"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := d.CreateTerminal(context.Background(), "terminal")
+	result, err := d.CreateTerminal(context.Background(), "terminal", "")
 	if err != nil || result.Terminal == nil {
 		t.Fatalf("create: %+v %v", result, err)
 	}
@@ -494,7 +496,7 @@ func TestPlainTerminalWritesWithoutSubmittingAndSurfacesErrors(t *testing.T) {
 func TestTerminalCreationRejectsClosedScope(t *testing.T) {
 	d, fixture, _ := creationDesk(t, false)
 	d.CloseCreation("create")
-	if _, err := d.CreateTerminal(context.Background(), "create"); err == nil {
+	if _, err := d.CreateTerminal(context.Background(), "create", ""); err == nil {
 		t.Fatal("closed scope created terminal")
 	}
 	if state := creationState(t, fixture); strings.Contains(state["calls"].(string), "pane.split") {
@@ -505,7 +507,7 @@ func TestTerminalCreationRejectsClosedScope(t *testing.T) {
 func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	d, _, _ := creationDesk(t, false)
 	board := d.Board()
-	r1, err := d.CreateTerminal(context.Background(), "create")
+	r1, err := d.CreateTerminal(context.Background(), "create", "")
 	if err != nil || r1.Phase != "started" || r1.Terminal == nil {
 		t.Fatalf("create 1: %+v %v", r1, err)
 	}
@@ -513,7 +515,7 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	if err := d.OpenCreation(board.MachineID, board.Session, "create2"); err != nil {
 		t.Fatalf("open creation 2: %v", err)
 	}
-	r2, err := d.CreateTerminal(context.Background(), "create2")
+	r2, err := d.CreateTerminal(context.Background(), "create2", "")
 	if err != nil || r2.Phase != "started" || r2.Terminal == nil {
 		t.Fatalf("create 2: %+v %v", r2, err)
 	}
@@ -565,4 +567,104 @@ func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
 	if _, err := d.terminalView(toolTok2); err == nil {
 		t.Fatal("tool 2 survived primary view close")
 	}
+}
+
+func TestTerminalPaneCwdAndAgentScopeDirs(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	p1 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p1", Cwd: strPtr("/a/b"), ForegroundCwd: strPtr("/a/b/sub")})
+	if p1.Cwd != "/a/b" || p1.ForegroundCwd != "/a/b/sub" {
+		t.Fatalf("expected both cwd and foregroundCwd preserved, got cwd=%q fg=%q", p1.Cwd, p1.ForegroundCwd)
+	}
+	p2 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p2", Cwd: strPtr(" /a/b ")})
+	if p2.Cwd != "/a/b" || p2.ForegroundCwd != "" {
+		t.Fatalf("expected trimmed cwd and empty foregroundCwd, got cwd=%q fg=%q", p2.Cwd, p2.ForegroundCwd)
+	}
+	p3 := terminalPaneFromInfo(herdrapi.PaneInfo{PaneID: "p3"})
+	if p3.Cwd != "" || p3.ForegroundCwd != "" {
+		t.Fatalf("expected empty cwds when omitted, got cwd=%q fg=%q", p3.Cwd, p3.ForegroundCwd)
+	}
+
+	agents := []herdrapi.AgentInfo{
+		{PaneID: "a1", Name: strPtr("alpha"), Cwd: strPtr("/work/alpha")},
+		{PaneID: "a2", Name: strPtr("beta"), Cwd: strPtr("/work/beta")},
+		{PaneID: "a3", Name: strPtr("gamma"), Cwd: strPtr("/work/alpha")},
+		{PaneID: "a4", Name: strPtr("other"), Cwd: strPtr("/work/other")},
+	}
+	groups := &herdr.Groups{
+		Folders: []herdrapi.AgentGroupFolder{
+			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta", "gamma"}},
+		},
+	}
+	got := agentScopeDirs(agents[0], agents, groups)
+	want := []string{"/work/alpha", "/work/beta"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("agentScopeDirs = %v, want %v", got, want)
+	}
+}
+
+func TestCreateTerminalPassesCwdAndSurfacesSplitRefusal(t *testing.T) {
+	var splitParams []map[string]any
+	d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+		previous := server.Handle
+		server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "pane.list":
+				return map[string]any{"type": "pane_list", "panes": []any{}}, nil
+			case "pane.split":
+				var params map[string]any
+				_ = json.Unmarshal(raw, &params)
+				splitParams = append(splitParams, params)
+				if params["cwd"] == "/missing/dir" {
+					return nil, &fakeherdr.APIError{Code: "pane_split_failed", Message: "cwd does not exist: /missing/dir"}
+				}
+				pane := map[string]any{"pane_id": "p-new", "terminal_id": "t-new", "workspace_id": "w1", "tab_id": "tab1", "agent_status": "unknown", "focused": true, "revision": 1}
+				if c, ok := params["cwd"]; ok {
+					pane["cwd"] = c
+				}
+				return map[string]any{"type": "pane_info", "pane": pane}, nil
+			case "pane.rename":
+				return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": "p-new", "label": "Terminal 1"}}, nil
+			}
+			return previous(method, raw)
+		}
+	})
+	t.Cleanup(d.Disconnect)
+	board := d.Board()
+
+	// Passing a cwd forwards it to pane.split and preserves it on the returned terminal.
+	if err := d.OpenCreation(board.MachineID, board.Session, "c-cwd"); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := d.CreateTerminal(context.Background(), "c-cwd", " /work/project ")
+	if err != nil || r1.Phase != "started" || r1.Terminal == nil || r1.Terminal.Cwd != "/work/project" {
+		t.Fatalf("create with cwd: %+v %v", r1, err)
+	}
+	if splitParams[0]["cwd"] != "/work/project" {
+		t.Fatalf("expected pane.split cwd=/work/project, got %+v", splitParams[0])
+	}
+	d.CloseCreation("c-cwd")
+
+	// Empty cwd (sidebar New terminal) omits cwd from pane.split.
+	if err := d.OpenCreation(board.MachineID, board.Session, "c-empty"); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := d.CreateTerminal(context.Background(), "c-empty", "")
+	if err != nil || r2.Phase != "started" {
+		t.Fatalf("create without cwd: %+v %v", r2, err)
+	}
+	if _, hasCwd := splitParams[1]["cwd"]; hasCwd {
+		t.Fatalf("expected pane.split without cwd, got %+v", splitParams[1])
+	}
+	d.CloseCreation("c-empty")
+
+	// Refused missing folder returns failed phase with herdr's message.
+	if err := d.OpenCreation(board.MachineID, board.Session, "c-bad"); err != nil {
+		t.Fatal(err)
+	}
+	r3, err := d.CreateTerminal(context.Background(), "c-bad", "/missing/dir")
+	if err != nil || r3.Phase != "failed" || !strings.Contains(r3.Message, "/missing/dir") {
+		t.Fatalf("expected failed phase with refusal message, got %+v %v", r3, err)
+	}
+	d.CloseCreation("c-bad")
 }

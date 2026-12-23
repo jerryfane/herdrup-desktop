@@ -1384,6 +1384,28 @@ export function createGuestDesk(env: DeskEnv) {
    }
    const group = liveGroup(agent);
    const hib = decodeAgentHibernation(agent);
+   const agentCwd = l.owner && typeof agent.cwd === "string" ? agent.cwd.trim() : "";
+   const scopeDirs: string[] = [];
+   if (l.owner) {
+    const seen = new Set<string>();
+    const addDir = (raw: string | null | undefined) => {
+     const trimmed = typeof raw === "string" ? raw.trim() : "";
+     if (trimmed && !seen.has(trimmed)) { seen.add(trimmed); scopeDirs.push(trimmed); }
+    };
+    addDir(agent.cwd);
+    const agentName = typeof agent.name === "string" ? agent.name.trim() : "";
+    const folders = l.groups?.view().groups?.folders;
+    if (agentName && Array.isArray(folders)) {
+     const folder = folders.find(f => Array.isArray(f.members) && f.members.includes(agentName));
+     if (folder?.members) {
+      for (const member of folder.members) {
+       for (const other of l.agents) {
+        if (typeof other.name === "string" && other.name.trim() === member) addDir(other.cwd);
+       }
+      }
+     }
+    }
+   }
    const view: AgentView = {
     token, paneID: agent.pane_id ?? "", name, harness, heading: parts.join(" · "), group: group.key, status: group.label,
     ...(agent.status_since_unix_ms != null ? { statusSinceUnixMs: agent.status_since_unix_ms } : {}),
@@ -1393,6 +1415,8 @@ export function createGuestDesk(env: DeskEnv) {
     askForm: true,
     // desk_interaction.go topicSessions: the topics its session file holds, one without an id left out.
     topicSessions: (agent.topic_sessions ?? []).filter(t => !!t.topic_id).map(t => ({ topicID: t.topic_id!, title: t.title ?? "", createdMs: t.created_unix_ms ?? 0 })),
+    ...(agentCwd ? { cwd: agentCwd } : {}),
+    ...(scopeDirs.length > 0 ? { scopeDirs } : {}),
     ...(l.access.guestName !== "" ? { guestSelf: l.access.guestName } : {}), plainTerminal: false,
    };
    // A folder grant's member is written by the terminal id it opened on (desk_interaction.go OpenAgentView).

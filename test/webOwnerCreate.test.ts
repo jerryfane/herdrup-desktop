@@ -378,6 +378,49 @@ test("a new terminal splits a pane, renames to lowest free Terminal N, opens, re
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
+test("createTerminal forwards non-empty cwd to pane.split, omits it when empty, and surfaces split refusal", async () => {
+ const panes: { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string; label?: string; cwd?: string }[] = [];
+ let next = 20;
+ const h = host({
+  answers: req => {
+   if (req.method === "pane.list") return ok({ type: "pane_list", panes });
+   if (req.method === "pane.split") {
+    if (req.params.cwd === "/missing/dir") return fail("pane_split_failed");
+    const id = `p${next++}`;
+    const pane = { pane_id: id, terminal_id: id, workspace_id: "w1", tab_id: "t1", ...(typeof req.params.cwd === "string" ? { cwd: req.params.cwd } : {}) };
+    panes.push(pane);
+    return ok({ type: "pane_info", pane });
+   }
+   if (req.method === "pane.rename") {
+    const pane = panes.find(p => p.pane_id === req.params.pane_id);
+    if (!pane) return fail("pane_not_found");
+    pane.label = String(req.params.label ?? "");
+    return ok({ type: "pane_info", pane });
+   }
+   return undefined;
+  },
+ });
+ const desk = await connected(h.relay);
+ const machineID = `owner:${h.relay.hostID}`;
+ try {
+  await createDesk.openCreation(machineID, "", "t-cwd");
+  const withCwd = await createDesk.createTerminal("t-cwd", " /work/project ");
+  expect(withCwd.phase).toBe("started");
+  expect(withCwd.terminal?.cwd).toBe("/work/project");
+  expect(h.called("pane.split")[0]!.params).toEqual({ direction: "down", cwd: "/work/project", focus: true });
+
+  await createDesk.openCreation(machineID, "", "t-empty");
+  const withoutCwd = await createDesk.createTerminal("t-empty", "");
+  expect(withoutCwd.phase).toBe("started");
+  expect(h.called("pane.split")[1]!.params).toEqual({ direction: "down", focus: true });
+
+  await createDesk.openCreation(machineID, "", "t-bad");
+  const refused = await createDesk.createTerminal("t-bad", "/missing/dir");
+  expect(refused.phase).toBe("failed");
+  expect(refused.message).toContain("pane_split_failed");
+ } finally { desk.disconnectOwner(); h.relay.stop(); }
+});
+
 test("legacy localStorage terminals migrate once to empty-label live panes and the store is deleted", async () => {
  const panes: { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string; label?: string }[] = [
   { pane_id: "p-empty", terminal_id: "t1", workspace_id: "w1", tab_id: "tab1" },

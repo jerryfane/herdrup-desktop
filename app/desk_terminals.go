@@ -18,8 +18,10 @@ import (
 
 // TerminalPane is a plain shell pane on the connected herdr session, read from pane.list.
 type TerminalPane struct {
-	PaneID string `json:"paneID"`
-	Label  string `json:"label"`
+	PaneID        string `json:"paneID"`
+	Label         string `json:"label"`
+	Cwd           string `json:"cwd,omitempty"`
+	ForegroundCwd string `json:"foregroundCwd,omitempty"`
 }
 
 // TerminalList is the plain-shell panes on a session and whether the server
@@ -72,10 +74,19 @@ func terminalPaneLabel(label *string) string {
 	return "Terminal"
 }
 
+func trimOptString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(*s)
+}
+
 func terminalPaneFromInfo(p herdrapi.PaneInfo) TerminalPane {
 	return TerminalPane{
-		PaneID: p.PaneID,
-		Label:  terminalPaneLabel(p.Label),
+		PaneID:        p.PaneID,
+		Label:         terminalPaneLabel(p.Label),
+		Cwd:           trimOptString(p.Cwd),
+		ForegroundCwd: trimOptString(p.ForegroundCwd),
 	}
 }
 
@@ -253,7 +264,7 @@ func (d *Desk) Terminals(ctx context.Context, machineID, session string) (Termin
 	return TerminalList{Panes: plainTerminalPanes(listed.Panes), Supported: true}, nil
 }
 
-func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreationResult, error) {
+func (d *Desk) CreateTerminal(ctx context.Context, token, cwd string) (TerminalCreationResult, error) {
 	v, err := d.creationView(token)
 	if err != nil {
 		return TerminalCreationResult{}, err
@@ -282,7 +293,11 @@ func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreati
 		}
 		log.Printf("create terminal: pane.list for next label: %v", listErr)
 	}
-	pane, err := v.client.SplitPane(ctx, nil)
+	var cwdPtr *string
+	if trimmed := strings.TrimSpace(cwd); trimmed != "" {
+		cwdPtr = &trimmed
+	}
+	pane, err := v.client.SplitPane(ctx, cwdPtr)
 	if err != nil {
 		var api *bridge.APIError
 		var unsupported *engine.ErrUnsupported

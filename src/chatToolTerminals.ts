@@ -8,6 +8,7 @@ import { errorText } from "./errors";
 import { HISTORY_ROWS } from "./terminalHistory";
 import { terminalFontFamily } from "./terminalFont";
 import { textSize } from "./textSize";
+import { scopeToolTerminals } from "./chatToolTerminalsScope";
 import "./chatToolTerminals.css";
 
 export const TOOL_TERMINAL_TOKEN_PREFIX = "tool-terminal:";
@@ -27,6 +28,8 @@ export interface ChatToolTerminalsOptions {
  target: AgentTarget;
  agentPaneID: string;
  agentTitle: string;
+ agentCwd?: string;
+ agentScopeDirs?: readonly string[];
  canType: boolean;
  canList: boolean;
  canCreate: boolean;
@@ -84,6 +87,8 @@ export class ChatToolTerminals {
 
  private readonly tabsBar = el("div", "ctt-tabs-bar");
  private readonly tablist = el("div", "ctt-tablist");
+ private readonly scopeEmptyNote = el("span", "ctt-scope-empty", "No terminals for this agent");
+ private readonly scopeToggle = el("button", "ctt-scope-toggle");
  private readonly addButton = el("button", "ctt-add");
  private readonly metaBar = el("div", "ctt-meta");
  private readonly paneIDPill = el("div", "ctt-pane-id");
@@ -102,8 +107,10 @@ export class ChatToolTerminals {
 
  private shells: TerminalPane[] = [];
  private readonly transientShells = new Map<string, TerminalPane>();
+ private readonly createdPaneIDs = new Set<string>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
+ private showAll = false;
  private restoringKey: string | null = null;
  private selectionWantsFocus = true;
  private visible = false;
@@ -126,12 +133,21 @@ export class ChatToolTerminals {
   this.tablist.setAttribute("aria-label", "Terminals");
   this.tablist.addEventListener("keydown", e => this.handleTablistKeydown(e));
 
+  this.scopeEmptyNote.hidden = true;
+
+  this.scopeToggle.type = "button";
+  this.scopeToggle.hidden = true;
+  this.scopeToggle.onclick = () => {
+   this.showAll = !this.showAll;
+   this.renderTabs();
+  };
+
   this.addButton.type = "button";
   this.addButton.title = "New shell terminal";
   this.addButton.setAttribute("aria-label", "New shell terminal");
   this.addButton.append(el("span", "tool-icon ti-plus ctt-icon-sm"));
   this.addButton.onclick = () => void this.createShell();
-  this.tabsBar.append(this.tablist, this.addButton);
+  this.tabsBar.append(this.tablist, this.scopeEmptyNote, this.scopeToggle, this.addButton);
 
   this.copyButton.type = "button";
   this.copyButton.setAttribute("aria-label", "Copy pane ID");
@@ -229,6 +245,8 @@ export class ChatToolTerminals {
   if (!next.canList) {
    this.teardownAllShellRuntimes();
    this.shells = [];
+   this.createdPaneIDs.clear();
+   this.showAll = false;
    this.restoringKey = null;
    const wasShell = !this.isAgentSelected;
    this.selectedKey = AGENT_KEY;
@@ -268,6 +286,7 @@ export class ChatToolTerminals {
   if (target.machineID !== this.options.target.machineID || normSession(target.session) !== normSession(this.options.target.session)) return;
   if (label === null) {
    this.shells = this.shells.filter(s => s.paneID !== target.paneID);
+   this.createdPaneIDs.delete(target.paneID);
    this.teardownShellRuntime(target.paneID);
    if (this.selectedKey === target.paneID) {
     if (this.restoringKey === target.paneID) this.restoringKey = null;
@@ -297,6 +316,8 @@ export class ChatToolTerminals {
   if (!supported) {
    this.teardownAllShellRuntimes();
    this.shells = [];
+   this.createdPaneIDs.clear();
+   this.showAll = false;
    const wasShell = !this.isAgentSelected;
    this.selectedKey = AGENT_KEY;
    this.syncCapabilitiesUI();
@@ -321,6 +342,9 @@ export class ChatToolTerminals {
     seen.add(paneID);
     this.shells.push(entry);
    }
+  }
+  for (const paneID of [...this.createdPaneIDs]) {
+   if (!seen.has(paneID)) this.createdPaneIDs.delete(paneID);
   }
   if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
    this.teardownShellRuntime(this.selectedKey);
@@ -365,13 +389,15 @@ export class ChatToolTerminals {
    await Desk.openCreation(this.options.target.machineID, this.options.target.session, token);
    opened = true;
    if (this.disposed) return;
-   const result = await Desk.createTerminal(token);
+   const cwd = this.options.agentCwd?.trim() ?? "";
+   const result = await Desk.createTerminal(token, cwd);
    if (this.disposed) return;
    if (result.phase !== "started" || !result.terminal) {
     this.showGlobalNotice(result.message || "Could not create a new terminal.", true, result.phase === "failed" ? () => void this.createShell() : undefined);
     return;
    }
    const created = result.terminal;
+   this.createdPaneIDs.add(created.paneID);
    if (!this.shells.some(s => s.paneID === created.paneID)) {
     this.shells = [...this.shells, created];
    }
@@ -790,10 +816,19 @@ export class ChatToolTerminals {
  }
 
  private renderTabs() {
+  const pinned = new Set<string>(this.createdPaneIDs);
+  if (!this.isAgentSelected) pinned.add(this.selectedKey);
+  for (const paneID of this.transientShells.keys()) pinned.add(paneID);
+  const scoped = scopeToolTerminals(
+   this.shells,
+   { machineID: this.options.target.machineID, agentDirs: this.options.agentScopeDirs ?? [] },
+   { pinnedPaneIDs: pinned, showAll: this.showAll },
+  );
+
   const nodes: HTMLElement[] = [];
   const entries: { key: string; label: string; paneID: string }[] = [
    { key: AGENT_KEY, label: this.options.agentTitle || "Agent", paneID: this.options.agentPaneID },
-   ...this.shells.map(s => ({ key: s.paneID, label: s.label || s.paneID, paneID: s.paneID })),
+   ...scoped.visible.map(s => ({ key: s.paneID, label: s.label || s.paneID, paneID: s.paneID })),
   ];
   for (const entry of entries) {
    const selected = this.selectedKey === entry.key;
@@ -809,6 +844,18 @@ export class ChatToolTerminals {
    nodes.push(tab);
   }
   this.tablist.replaceChildren(...nodes);
+
+  const hasToggle = scoped.scopingActive && scoped.hiddenCount > 0;
+  this.scopeToggle.hidden = !hasToggle;
+  if (hasToggle) {
+   this.scopeToggle.textContent = this.showAll ? "Show fewer" : `Show all (${scoped.hiddenCount})`;
+   this.scopeToggle.setAttribute("aria-expanded", String(this.showAll));
+   this.scopeToggle.setAttribute(
+    "aria-label",
+    this.showAll ? "Show fewer terminals" : `Show all terminals (${scoped.hiddenCount} hidden)`,
+   );
+  }
+  this.scopeEmptyNote.hidden = !(scoped.scopingActive && scoped.noneBelong && !this.showAll && scoped.visible.length === 0);
  }
 
  private handleTablistKeydown(event: KeyboardEvent) {

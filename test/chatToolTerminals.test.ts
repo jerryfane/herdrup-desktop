@@ -474,4 +474,176 @@ describe("ChatToolTerminals", () => {
 
   ctrl.dispose();
  });
+
+ test("scopes toolbar terminals to agent dirs with Show all / Show fewer, keeps selected outsider and newly created terminal visible, and handles none-belong", async () => {
+  const existing: TerminalPane[] = [
+   { paneID: "pane-other-1", label: "Other 1", cwd: "/root/other" },
+   { paneID: "pane-mine", label: "Build", cwd: "/root/project/sub" },
+   { paneID: "pane-other-2", label: "Other 2", cwd: "/root/project-2" },
+  ];
+  handlers = {
+   "Desk.Terminals": () => ({ panes: [...existing], supported: true }),
+   "Desk.OpenCreation": () => ({ machineID: "m1", session: "", host: "m1", hosts: [], agents: [], defaultAgent: "", recentDirs: [] }),
+   "Desk.CreateTerminal": () => {
+    const created: TerminalPane = { paneID: "pane-created", label: "Terminal 1", cwd: "/tmp" };
+    existing.push(created);
+    return { phase: "started", terminal: created, message: "" };
+   },
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Shell",
+    heading: "Shell",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.StopTerminal": () => undefined,
+   "Desk.TerminalSize": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentScopeDirs: ["/root/project"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  const rootEl = ctrl.element as unknown as FakeElement;
+  const tabKeys = () => rootEl.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
+  const toggle = rootEl.all().find(n => n.className === "ctt-scope-toggle")!;
+  const emptyNote = rootEl.all().find(n => n.className === "ctt-scope-empty")!;
+
+  // Filtered by default: only Agent + pane-mine; 2 hidden.
+  expect(tabKeys()).toEqual(["__agent__", "pane-mine"]);
+  expect(toggle.hidden).toBe(false);
+  expect(toggle.textContent).toBe("Show all (2)");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(emptyNote.hidden).toBe(true);
+
+  // Show all reveals all in original order.
+  toggle.click();
+  expect(tabKeys()).toEqual(["__agent__", "pane-other-1", "pane-mine", "pane-other-2"]);
+  expect(toggle.textContent).toBe("Show fewer");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  // Select outsider, then Show fewer: selected outsider stays visible, hidden count drops to 1.
+  ctrl.selectTab("pane-other-1");
+  await settle();
+  toggle.click();
+  expect(tabKeys()).toEqual(["__agent__", "pane-other-1", "pane-mine"]);
+  expect(toggle.textContent).toBe("Show all (1)");
+
+  // Creating a new terminal from here makes it visible immediately even if its cwd is outside agent dir.
+  await ctrl.createShell();
+  await settle();
+  expect(tabKeys()).toEqual(["__agent__", "pane-mine", "pane-created"]);
+  expect(toggle.textContent).toBe("Show all (2)");
+
+  ctrl.dispose();
+
+  // None belong: shows plain note + Show all (N), and fresh visit resets showAll to false.
+  const noneCtrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent-2" },
+   agentPaneID: "pane-agent-2",
+   agentTitle: "Other Agent",
+   agentScopeDirs: ["/root/unrelated"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(noneCtrl.element as unknown as FakeElement);
+  noneCtrl.setVisible(true);
+  await settle();
+
+  const noneRoot = noneCtrl.element as unknown as FakeElement;
+  expect(noneRoot.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey)).toEqual(["__agent__"]);
+  expect(noneRoot.all().find(n => n.className === "ctt-scope-empty")!.hidden).toBe(false);
+  expect(noneRoot.all().find(n => n.className === "ctt-scope-toggle")!.hidden).toBe(false);
+  expect(noneRoot.all().find(n => n.className === "ctt-scope-toggle")!.textContent).toBe("Show all (4)");
+
+  noneCtrl.dispose();
+ });
+
+ test("createShell passes agentCwd (or empty when unknown)", async () => {
+  handlers = {
+   "Desk.Terminals": () => ({ panes: [], supported: true }),
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": (_token: unknown, cwd: unknown) => ({
+    phase: "started",
+    terminal: { paneID: "pane-created", label: "Terminal 1", ...(typeof cwd === "string" && cwd ? { cwd } : {}) },
+    message: "",
+   }),
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
+    token,
+    paneID: (target as { paneID: string }).paneID,
+    name: "Shell",
+    heading: "Shell",
+    group: "terminal",
+    status: "Terminal",
+    guest: false,
+    guestGram: false,
+    askForm: false,
+    topicSessions: [],
+    plainTerminal: true,
+   }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+
+  const withDir = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: " /work/repo ",
+   agentScopeDirs: ["/work/repo"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  await withDir.createShell();
+  withDir.dispose();
+
+  const withoutDir = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  await withoutDir.createShell();
+  withoutDir.dispose();
+
+  const createCalls = calls.filter(c => c.method === "Desk.CreateTerminal");
+  expect(createCalls.length).toBe(2);
+  expect(createCalls[0]!.args[1]).toBe("/work/repo");
+  expect(createCalls[1]!.args[1]).toBe("");
+ });
 });

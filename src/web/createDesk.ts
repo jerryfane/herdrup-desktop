@@ -387,12 +387,13 @@ export const createDesk = {
    return { phase: "started", paneID: agent.pane_id ?? "", name, message: "" };
   } finally { v.busy = false; }
  },
- async createTerminal(token: string): Promise<TerminalCreationResult> {
+ async createTerminal(token: string, cwd = ""): Promise<TerminalCreationResult> {
   const v = creationView(token);
   if (v.busy) throw new Error("creation is already in progress");
   v.busy = true;
   try {
    if (v.used) throw new Error("this creation request was already sent; inspect its result before creating another");
+   const trimmedCwd = cwd.trim();
    v.used = true;
    let existing: RawPaneInfo[] = [];
    try {
@@ -406,7 +407,7 @@ export const createDesk = {
     if (notMutated(error)) { v.used = false; return { phase: "failed", message: text(error) }; }
     console.warn("new terminal: pane.list for next label:", error);
    }
-   const pane = new EmptyPane(v.link, v.signal, () => splitPane(v, ""));
+   const pane = new EmptyPane(v.link, v.signal, () => splitPane(v, trimmedCwd));
    try {
     await pane.made;
    } catch (error) {
@@ -423,15 +424,26 @@ export const createDesk = {
    pane.release();
    const nextLabel = nextFreeTerminalLabel(existing);
    let label = "Terminal";
+   let paneCwd = trimmedCwd;
+   let foregroundCwd = "";
    try {
-    const renamed = await call<{ pane?: { label?: string | null } }>(v, "pane.rename", { pane_id: pane.id, label: nextLabel }, "pane_info");
+    const renamed = await call<{ pane?: RawPaneInfo }>(v, "pane.rename", { pane_id: pane.id, label: nextLabel }, "pane_info");
     label = terminalDisplayLabel(renamed.pane?.label ?? nextLabel);
+    const rawCwd = typeof renamed.pane?.cwd === "string" ? renamed.pane.cwd.trim() : "";
+    const rawFg = typeof renamed.pane?.foreground_cwd === "string" ? renamed.pane.foreground_cwd.trim() : "";
+    if (rawCwd) paneCwd = rawCwd;
+    if (rawFg) foregroundCwd = rawFg;
    } catch (error) {
     console.warn(`new terminal: labelling pane ${pane.id} as ${nextLabel}:`, error);
    }
    return {
     phase: "started",
-    terminal: { paneID: pane.id, label },
+    terminal: {
+     paneID: pane.id,
+     label,
+     ...(paneCwd ? { cwd: paneCwd } : {}),
+     ...(foregroundCwd ? { foregroundCwd } : {}),
+    },
     message: "",
    };
   } finally { v.busy = false; }

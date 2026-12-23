@@ -3,14 +3,14 @@ import { nextFreeTerminalLabel, plainTerminalPanes, terminalDisplayLabel, Termin
 
 test("plainTerminalPanes keeps only non-agent panes in server order with label fallback", () => {
   const result = plainTerminalPanes([
-    { pane_id: "p2", label: "Build logs" },
+    { pane_id: "p2", label: "Build logs", cwd: " /a/b ", foreground_cwd: " /tmp " },
     { pane_id: "p-agent", label: "Claude", agent: "claude" },
     { pane_id: "p-session", label: "Session", agent_session: { agent: "omp", kind: "id", source: "cli", value: "s1" } },
     { pane_id: "p1", agent: "", agent_session: null },
     { pane_id: "p3", label: "   " },
   ]);
   expect(result).toEqual([
-    { paneID: "p2", label: "Build logs" },
+    { paneID: "p2", label: "Build logs", cwd: "/a/b", foregroundCwd: "/tmp" },
     { paneID: "p1", label: "Terminal" },
     { paneID: "p3", label: "Terminal" },
   ]);
