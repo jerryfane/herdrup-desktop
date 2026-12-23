@@ -290,6 +290,8 @@ var Methods = []Method{
 	{Name: "agent.groups.set", Params: typeOf[AgentGroupsSetParams](), Results: []Result{result[ResponseResultAgentGroups]("agent_groups")}, Capability: CapabilityAgentGroups},
 	// schema.rs:142; agents.rs:359.
 	{Name: "agent.archive", Params: typeOf[AgentArchiveParams](), Results: []Result{result[ResponseResultAgentInfo]("agent_info")}},
+	// Live single-agent snapshot (status, composer) for background prompt verification.
+	{Name: "agent.get", Params: typeOf[AgentTarget](), Results: []Result{result[ResponseResultAgentInfo]("agent_info")}},
 	// schema.rs:149; agents.rs:423.
 	{Name: "agent.prompt", Params: typeOf[AgentPromptParams](), Results: []Result{result[ResponseResultAgentPrompted]("agent_prompted")}},
 	// schema.rs:151; src/api/answer.rs:63.

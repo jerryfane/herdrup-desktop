@@ -8,6 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
@@ -16,6 +17,30 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
+
+// PromptSendSettled reports the background verification outcome for an owner
+// prompt send that returned immediately once written to the terminal PTY.
+var PromptSendSettled = mygo.NewEvent[PromptSendOutcome]("prompt-send:settled")
+
+// PromptSendOutcome is one PromptSendSettled event.
+type PromptSendOutcome struct {
+	Token      string `json:"token"`
+	VerifyID   string `json:"verifyID"`
+	Delivery   string `json:"delivery"`
+	Note       string `json:"note,omitempty"`
+	NeedsEnter bool   `json:"needsEnter,omitempty"`
+}
+
+// defaultPromptVerifyDelays spaces 5 background agent.get probes over 6 s
+// (0.4 s, 1.2 s, 2.5 s, 4.0 s, 6.0 s) so verification detects unsubmitted
+// prompts without blocking the composer or hammering herdr's main loop.
+var defaultPromptVerifyDelays = []time.Duration{
+	400 * time.Millisecond,
+	800 * time.Millisecond,
+	1300 * time.Millisecond,
+	1500 * time.Millisecond,
+	2000 * time.Millisecond,
+}
 
 type PaneAttachments struct {
 	Token string           `json:"token"`
@@ -269,12 +294,164 @@ func writeKept(err error) error {
 	return errTerminalNotSent
 }
 
+type promptVerifyVerdict uint8
+
+const (
+	promptVerifyPending promptVerifyVerdict = iota
+	promptVerifySubmitted
+	promptVerifyUnsubmitted
+	promptVerifyWrittenToPTY
+)
+
+func composerAttemptID(c *herdrapi.ComposerInfo) string {
+	if c == nil || c.AttemptID == nil {
+		return ""
+	}
+	return *c.AttemptID
+}
+
+func composerStableEmpty(c *herdrapi.ComposerInfo) bool {
+	return c != nil && c.Evidence != nil &&
+		c.Evidence.FrameStable &&
+		c.Evidence.Region == herdrapi.ComposerRegionEvidenceEmpty &&
+		c.Evidence.Cursor != herdrapi.ComposerCursorEvidenceConflict &&
+		c.Evidence.Style != herdrapi.ComposerStyleEvidenceConflict
+}
+
+func composerSubmitAbandoned(c *herdrapi.ComposerInfo) bool {
+	return c != nil && c.SubmitAbandoned != nil && *c.SubmitAbandoned
+}
+
+func samePromptAgent(a, b herdrapi.AgentInfo) bool {
+	if a.TerminalID != "" && b.TerminalID != "" && a.TerminalID != b.TerminalID {
+		return false
+	}
+	if a.Agent != nil && b.Agent != nil && *a.Agent != *b.Agent {
+		return false
+	}
+	return true
+}
+
+// classifyComposerPrompt mirrors herdr's observe_prompt_effect classification
+// against an agent.get snapshot for an already-written prompt attempt.
+func classifyComposerPrompt(
+	prompted, current herdrapi.AgentInfo,
+	composerObserved, timedOut bool,
+) (verdict promptVerifyVerdict, nextComposerObserved bool) {
+	nextComposerObserved = composerObserved
+	if !samePromptAgent(prompted, current) {
+		return promptVerifyWrittenToPTY, nextComposerObserved
+	}
+	attemptID := composerAttemptID(prompted.Composer)
+	currentAttemptID := composerAttemptID(current.Composer)
+	sameAttempt := attemptID != "" && currentAttemptID == attemptID
+	composerMatches := sameAttempt && current.Composer != nil && current.Composer.State == herdrapi.ComposerStateDraftPresent
+	if composerMatches {
+		nextComposerObserved = true
+	}
+	if sameAttempt && composerStableEmpty(current.Composer) &&
+		!composerSubmitAbandoned(prompted.Composer) && !composerSubmitAbandoned(current.Composer) &&
+		(nextComposerObserved || current.Composer.State == herdrapi.ComposerStateEmpty) {
+		return promptVerifySubmitted, nextComposerObserved
+	}
+	// A newer write attempt took over the composer; do not misattribute its state
+	// to this earlier send.
+	if attemptID != "" && currentAttemptID != "" && currentAttemptID != attemptID {
+		return promptVerifySubmitted, nextComposerObserved
+	}
+	// Without attempt-bound composer evidence (older herdr or harness without
+	// composer detection), an observed transition into working confirms the turn.
+	if attemptID == "" && current.AgentStatus == herdrapi.AgentStatusWorking &&
+		(prompted.AgentStatus != herdrapi.AgentStatusWorking || current.StateChangeSeq > prompted.StateChangeSeq) {
+		return promptVerifySubmitted, nextComposerObserved
+	}
+	if !timedOut {
+		return promptVerifyPending, nextComposerObserved
+	}
+	if composerMatches {
+		return promptVerifyUnsubmitted, nextComposerObserved
+	}
+	return promptVerifyWrittenToPTY, nextComposerObserved
+}
+
+// verifyPromptSend watches an owner prompt that was already written to the PTY
+// and emits PromptSendSettled once submission is confirmed or the 6 s window
+// expires (surfacing NeedsEnter when the prompt stayed unsubmitted in the
+// agent's composer).
+func (d *Desk) verifyPromptSend(v *interaction, target, verifyID string, prompted herdrapi.AgentInfo) {
+	delays := d.promptVerifyDelays
+	if len(delays) == 0 {
+		delays = defaultPromptVerifyDelays
+	}
+	publish := d.publishPromptSend
+	if publish == nil {
+		return
+	}
+	composerObserved := prompted.Composer != nil && prompted.Composer.State == herdrapi.ComposerStateDraftPresent
+	emit := func(delivery, note string, needsEnter bool) {
+		if v.ctx.Err() != nil {
+			return
+		}
+		publish(PromptSendOutcome{
+			Token:      v.Token,
+			VerifyID:   verifyID,
+			Delivery:   delivery,
+			Note:       note,
+			NeedsEnter: needsEnter,
+		})
+	}
+	for i, delay := range delays {
+		timer := time.NewTimer(delay)
+		select {
+		case <-v.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		probeCtx, cancel := context.WithTimeout(v.ctx, 3*time.Second)
+		res, err := v.client.AgentGet(probeCtx, herdrapi.AgentTarget{Target: target})
+		cancel()
+		if v.ctx.Err() != nil {
+			return
+		}
+		last := i == len(delays)-1
+		if err != nil {
+			if last {
+				emit(string(herdrapi.AgentPromptDeliveryWrittenToPTY), "Sent to terminal; agent submission not verified", false)
+				return
+			}
+			continue
+		}
+		var verdict promptVerifyVerdict
+		verdict, composerObserved = classifyComposerPrompt(prompted, res.Agent, composerObserved, last)
+		switch verdict {
+		case promptVerifySubmitted:
+			emit(string(herdrapi.AgentPromptDeliverySubmitted), "", false)
+			return
+		case promptVerifyUnsubmitted:
+			emit("unconfirmed", "Waiting for Enter in terminal", true)
+			return
+		case promptVerifyWrittenToPTY:
+			emit(string(herdrapi.AgentPromptDeliveryWrittenToPTY), "Sent to terminal; agent submission not verified", false)
+			return
+		}
+	}
+}
+
 // Delivery uncertainty consumes the draft, just as native PromptRejection does:
 // resending a timeout or a lost response can duplicate a PTY write.
 func submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
+	return (*Desk)(nil).submitPanePrompt(ctx, v, text)
+}
+
+func (d *Desk) submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
 	delivery, note := "submitted", ""
 	needsEnter := false
+	verifying := false
+	verifyID := ""
 	var writeErr error
+	var promptedAgent herdrapi.AgentInfo
+	ownerAsyncVerify := d != nil && v.at.link != nil && v.at.link.guest == nil
 	target, err := v.viewTarget()
 	if err != nil {
 		return "", err
@@ -285,12 +462,26 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 			delivery, note = "written", "Written to terminal; press Enter to run it."
 			return writeKept(writeErr)
 		}
-		result, err := v.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: target, Text: text, Wait: &promptWait})
+		params := herdrapi.AgentPromptParams{Target: target, Text: text}
+		if !ownerAsyncVerify {
+			params.Wait = &promptWait
+		}
+		result, err := v.client.AgentPrompt(ctx, params)
 		writeErr = err
+		promptedAgent = result.Agent
 		if result.Delivery != nil {
 			delivery = string(*result.Delivery)
+		} else if ownerAsyncVerify && err == nil {
+			delivery = string(herdrapi.AgentPromptDeliveryWrittenToPTY)
 		}
-		if delivery == string(herdrapi.AgentPromptDeliveryWrittenToPTY) {
+		if err == nil && ownerAsyncVerify && delivery != string(herdrapi.AgentPromptDeliverySubmitted) {
+			if v0, _ := classifyComposerPrompt(promptedAgent, promptedAgent, false, false); v0 == promptVerifySubmitted {
+				delivery = string(herdrapi.AgentPromptDeliverySubmitted)
+			} else {
+				verifying = true
+				verifyID = fmt.Sprintf("pv-%d", d.promptVerifySeq.Add(1))
+			}
+		} else if delivery == string(herdrapi.AgentPromptDeliveryWrittenToPTY) {
 			note = "Sent to terminal; agent submission not verified" // HerdrApp.swift submitPrompt
 		}
 		return nil
@@ -312,11 +503,16 @@ func submitPanePrompt(ctx context.Context, v *interaction, text string) (string,
 			delivery, note = "unconfirmed", "Couldn't confirm delivery — check the terminal before sending again."
 		}
 	}
+	if verifying {
+		go d.verifyPromptSend(v, target, verifyID, promptedAgent)
+	}
 	raw, err := json.Marshal(struct {
 		Delivery   string `json:"delivery"`
 		Note       string `json:"note,omitempty"`
 		NeedsEnter bool   `json:"needsEnter,omitempty"`
-	}{delivery, note, needsEnter})
+		Verifying  bool   `json:"verifying,omitempty"`
+		VerifyID   string `json:"verifyID,omitempty"`
+	}{delivery, note, needsEnter, verifying, verifyID})
 	return string(raw), err
 }
 

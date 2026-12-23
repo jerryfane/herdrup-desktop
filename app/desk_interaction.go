@@ -1076,9 +1076,9 @@ func (d *Desk) ChatPrompt(ctx context.Context, token, text string) (string, erro
 		if strings.TrimSpace(text) == "" {
 			return "", errors.New("prompt is empty")
 		}
-		return submitPanePrompt(ctx, v, text)
+		return d.submitPanePrompt(ctx, v, text)
 	}
-	return d.sendAttachedWith(ctx, v, v.composer, text, func(prompt string) (string, error) { return submitPanePrompt(ctx, v, prompt) })
+	return d.sendAttachedWith(ctx, v, v.composer, text, func(prompt string) (string, error) { return d.submitPanePrompt(ctx, v, prompt) })
 }
 
 // sendAttachedWith is a send with one scoped composer's files, to the Inbox

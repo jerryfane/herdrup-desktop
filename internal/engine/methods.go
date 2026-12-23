@@ -270,6 +270,11 @@ func (c *Client) AgentTranscript(ctx context.Context, p herdrapi.AgentTranscript
 	return TranscriptPage{Raw: raw, SessionID: head.SessionID}, nil
 }
 
+// AgentGet is agent.get: reads one agent's live snapshot (status, composer, etc.).
+func (c *Client) AgentGet(ctx context.Context, p herdrapi.AgentTarget) (herdrapi.ResponseResultAgentInfo, error) {
+	return call[herdrapi.ResponseResultAgentInfo](ctx, c, "agent.get", p)
+}
+
 // AgentPrompt is agent.prompt, carrying this client's input_source.
 func (c *Client) AgentPrompt(ctx context.Context, p herdrapi.AgentPromptParams) (herdrapi.ResponseResultAgentPrompted, error) {
 	if p.InputSource == nil {

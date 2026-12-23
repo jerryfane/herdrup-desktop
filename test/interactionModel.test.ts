@@ -6,6 +6,7 @@ test("the Inbox's receipt is typed at its binding; one in another shape is an un
  expect(chatReceipt(`{"delivery":"submitted"}`)).toEqual({ delivery: "submitted" });
  expect(chatReceipt(`{"delivery":"unconfirmed","note":"Check the terminal."}`)).toEqual({ delivery: "unconfirmed", note: "Check the terminal." });
  expect(chatReceipt(`{"delivery":"unconfirmed","note":"Waiting for Enter in terminal","needsEnter":true}`)).toEqual({ delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+ expect(chatReceipt(`{"delivery":"written_to_pty","verifying":true,"verifyID":"pv-7"}`)).toEqual({ delivery: "written_to_pty", verifying: true, verifyID: "pv-7" });
  expect([chatReceipt("not json"), chatReceipt("null"), chatReceipt(`{"delivery":1}`)]).toEqual([{ delivery: "unconfirmed" }, { delivery: "unconfirmed" }, { delivery: "unconfirmed" }]);
 });
 

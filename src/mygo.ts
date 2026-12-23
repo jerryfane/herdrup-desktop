@@ -1851,6 +1851,15 @@ export type PromptLogState = "queued" | "working" | "replied" | "stopped" | "gon
  */
 export type PromptLogVia = "chat" | "terminal";
 
+/** PromptSendOutcome is one PromptSendSettled event. */
+export interface PromptSendOutcome {
+  token: string;
+  verifyID: string;
+  delivery: string;
+  note?: string;
+  needsEnter?: boolean;
+}
+
 /**
  * ResponseResultPaneHistory is the "pane_history" variant of ResponseResult.
  *
@@ -4329,6 +4338,11 @@ export const events = {
   guestRosterChanged: event<GuestRosterSnapshot>("guest-roster:changed"),
   terminalChanged: event<TerminalEvent>("terminal:changed"),
   chatMenu: event<ChatMenuChoice>("chat:menu"),
+  /**
+   * PromptSendSettled reports the background verification outcome for an owner
+   * prompt send that returned immediately once written to the terminal PTY.
+   */
+  promptSendSettled: event<PromptSendOutcome>("prompt-send:settled"),
   paneAttachments: event<PaneAttachments>("pane:attachments"),
   /**
    * MCPConnectLinkOpened is sent when the system opens a herdrup://mcp-connect
