@@ -590,16 +590,62 @@ func TestTerminalPaneCwdAndAgentScopeDirs(t *testing.T) {
 		{PaneID: "a2", Name: strPtr("beta"), Cwd: strPtr("/work/beta")},
 		{PaneID: "a3", Name: strPtr("gamma"), Cwd: strPtr("/work/alpha")},
 		{PaneID: "a4", Name: strPtr("other"), Cwd: strPtr("/work/other")},
+		{PaneID: "peer/a5", Name: strPtr("delta"), Cwd: strPtr("/work/peer"), MachineID: strPtr("peer-host")},
+		{PaneID: "peer/a6", Name: strPtr("beta"), Cwd: strPtr("/work/peer-beta"), MachineID: strPtr("peer-host")},
 	}
 	groups := &herdr.Groups{
 		Folders: []herdrapi.AgentGroupFolder{
-			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta", "gamma"}},
+			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta", "gamma", "delta"}},
 		},
 	}
 	got := agentScopeDirs(agents[0], agents, groups)
 	want := []string{"/work/alpha", "/work/beta"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("agentScopeDirs = %v, want %v", got, want)
+	}
+	// A federated agent never mixes local folder siblings into its scope dirs.
+	peerGot := agentScopeDirs(agents[4], agents, groups)
+	if len(peerGot) != 1 || peerGot[0] != "/work/peer" {
+		t.Fatalf("peer agentScopeDirs = %v, want [/work/peer]", peerGot)
+	}
+}
+
+func TestSyncInteractionScopeDirsEmitsOnlyOnChange(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	l := &link{
+		agents: []herdrapi.AgentInfo{
+			{PaneID: "a1", Name: strPtr("alpha"), Cwd: strPtr("/work/alpha")},
+			{PaneID: "a2", Name: strPtr("beta"), Cwd: strPtr("/work/beta")},
+			{PaneID: "peer/a3", Name: strPtr("gamma"), Cwd: strPtr("/work/peer"), MachineID: strPtr("peer-host")},
+		},
+	}
+	d := &Desk{
+		interaction: &interaction{
+			AgentView: AgentView{
+				Token:     "tok-1",
+				PaneID:    "a1",
+				ScopeDirs: []string{"/work/alpha"},
+			},
+			at: boardSession{link: l},
+		},
+	}
+
+	// Same dirs (folder doc still nil) -> no change.
+	d.syncInteractionScopeDirsLocked(l, nil)
+	if got := d.interaction.ScopeDirs; len(got) != 1 || got[0] != "/work/alpha" {
+		t.Fatalf("expected unchanged scopeDirs, got %v", got)
+	}
+
+	// Folder doc loads with same-machine sibling beta and federated peer gamma -> updates to [alpha, beta].
+	doc := &herdr.Groups{
+		Folders: []herdrapi.AgentGroupFolder{
+			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta", "gamma"}},
+		},
+	}
+	d.syncInteractionScopeDirsLocked(l, doc)
+	want := []string{"/work/alpha", "/work/beta"}
+	if got := d.interaction.ScopeDirs; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("expected updated scopeDirs %v, got %v", want, got)
 	}
 }
 
