@@ -1,4 +1,4 @@
-import { mkdir, copyFile, appendFile } from "node:fs/promises";
+import { mkdir, copyFile, appendFile, rm } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { resolve, join } from "node:path";
@@ -27,11 +27,22 @@ const model = join(output, "ggml-tiny.bin");
 if (!(await Bun.file(model).exists())) {
   if (process.env.HERDRUP_SPEECH_MODEL) await copyFile(process.env.HERDRUP_SPEECH_MODEL, model);
   else {
-    const response = await fetch("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin");
-    if (!response.ok) throw new Error(`Model download failed: HTTP ${response.status}`);
-    // Bun 1.3.14 on Linux stalls when its Response-to-file fast path consumes
-    // this redirected download. Stream it with backpressure instead.
-    await pipeline(response.body!, createWriteStream(model));
+    // The host answers 504 or drops the connection now and then; that must not fail a release.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await fetch("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin");
+        if (!response.ok) throw new Error(`Model download failed: HTTP ${response.status}`);
+        // Bun 1.3.14 on Linux stalls when its Response-to-file fast path consumes
+        // this redirected download. Stream it with backpressure instead.
+        await pipeline(response.body!, createWriteStream(model));
+        break;
+      } catch (error) {
+        await rm(model, { force: true });
+        if (attempt === 5) throw error;
+        console.warn(`Speech model download attempt ${attempt} failed, trying again: ${error}`);
+        await Bun.sleep(attempt * 15_000);
+      }
+    }
   }
 }
 const hash = new Bun.CryptoHasher("sha256");
