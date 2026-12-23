@@ -245,7 +245,6 @@ export class ChatTools {
    this.request++;
    this.cancelActiveLoad();
    if (this.history.current) {
-    this.setPreviewPath(this.history.current.attachment ? undefined : this.history.current.path);
     this.renderPreview();
    } else {
     this.setPreviewPath(undefined);
@@ -304,7 +303,6 @@ export class ChatTools {
   this.cancelActiveLoad();
   this.history.visit(s);
   this.open("preview");
-  this.setPreviewPath(s.attachment ? undefined : s.path);
   this.renderPreview();
  }
  private microAction(label: string, click: () => void, icon?: string, compact = false) {
@@ -318,6 +316,7 @@ export class ChatTools {
  }
  private renderPreview() {
   const h = this.history, s = h.current!;
+  this.setPreviewPath(s.attachment ? undefined : s.path);
   const path = s.attachment?.name ?? s.path;
   const kind = previewContentKind(s.file.mime);
   const children: HTMLElement[] = [];

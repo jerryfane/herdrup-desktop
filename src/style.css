@@ -630,6 +630,24 @@ html, body {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.empty-line-actions {
+  display: flex;
+  justify-content: center;
+  padding: 12px 16px 0;
+}
+.empty-line-action {
+  appearance: none;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.empty-line-action:hover {
+  background: var(--color-surface-raised);
+}
 
 /* The sidebar's foot: the glass tab bar, floating over the bare ground at the sidebar's bottom.
    It takes no room: the lists end above the bar by --tabbar-inset, as herdrup's safe-area inset

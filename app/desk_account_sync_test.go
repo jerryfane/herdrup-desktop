@@ -613,10 +613,10 @@ func validSyncBody(collection string, raw json.RawMessage) bool {
 		// src/sync.ts:219-235): the allowlist, the four ids present, and
 		// the labels as text() takes them (:90-97): well formed, no control
 		// character, at most 128, 64 and 128 code points.
-		labels := map[string]int{"agent_name": 128, "owner_name": 64, "machine_label": 128}
+		labels := map[string]int{"agent_name": 128, "owner_name": 64, "machine_label": 128, "folder_id": 128, "folder_name": 128}
 		for k, v := range fields {
 			switch k {
-			case "relay", "host_id", "node_pub", "guest_id", "agent_name", "owner_name", "machine_label":
+			case "relay", "host_id", "node_pub", "guest_id", "agent_name", "owner_name", "machine_label", "folder_id", "folder_name":
 				s, ok := v.(string)
 				if !ok {
 					return false

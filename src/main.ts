@@ -23,8 +23,8 @@ import { initSettings } from "./settings";
 import { closeWriter } from "./composer";
 import { onTextSizeChanged } from "./textSize";
 import { initSidebarRail } from "./sidebar";
-import { showNewAgent } from "./create";
-import { onTerminalsChanged, refreshTerminals, terminalRows } from "./terminals";
+import { showNewAgent, showNewTerminal } from "./create";
+import { emptyRosterNewTerminal, onTerminalsChanged, refreshTerminals, terminalRows } from "./terminals";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
@@ -673,11 +673,24 @@ async function renderRows() {
         }
       }
     }
+    let hasTerminalRows = false;
     try {
       const terminals = await terminalRows(scope, query, symbol, renderRows, paneFocus.request);
-      if (terminals) prepared.push({ kind: "node", node: terminals });
+      if (terminals) {
+        hasTerminalRows = true;
+        prepared.push({ kind: "node", node: terminals });
+      }
     } catch (error) {
       prepared.push({ kind: "node", node: el("p", "empty-line t-empty", `Terminals: ${errorText(error)}`) });
+    }
+    if (emptyLine === "no agents" && !hasTerminalRows && state.phase === "connected" && ownerWrites(state)) {
+      const createTerminal = emptyRosterNewTerminal(scope, () => {
+        if (board && state.phase === "connected") {
+          const currentScope = { machineID: board.machineID, session: board.session };
+          void showNewTerminal(currentScope, async () => { await refreshTerminals(currentScope, { force: true }); });
+        }
+      });
+      if (createTerminal) prepared.push({ kind: "node", node: createTerminal });
     }
   }
   if (generation !== rowsGeneration) return; // a newer render won

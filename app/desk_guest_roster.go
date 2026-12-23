@@ -74,10 +74,20 @@ func guestRosterWait(multi bool, singles int) time.Duration {
 
 // rosterWatch is one background share's listing loop and what it found.
 type rosterWatch struct {
-	link   *link
-	ctx    context.Context
-	cancel context.CancelFunc
-	share  GuestRosterShare
+	link     *link
+	ctx      context.Context
+	cancel   context.CancelFunc
+	share    GuestRosterShare
+	nextPoll time.Time
+}
+
+// rosterCached retains a share's last listing and next-poll deadline while the
+// Agents list is hidden (tab switch or hidden window) so showing it again keeps
+// the last rows and honours the poll cooldown.
+type rosterCached struct {
+	link     *link
+	share    GuestRosterShare
+	nextPoll time.Time
 }
 
 // GuestRosterWatch lists the named shares live while the guest home shows
@@ -137,13 +147,28 @@ func (h *guestGramHub) reconcileRoster() {
 		if access.IsFolder() {
 			w.share.FolderName = access.DisplayTitle()
 		}
+		if cached, ok := h.rosterCache[id]; ok && cached.link == l {
+			w.share = cached.share
+			w.nextPoll = cached.nextPoll
+		}
 		h.liveShares[id] = w
 		started = append(started, w)
 	}
 	for id, w := range h.liveShares {
 		if !keep[id] {
+			if h.links[id] == w.link {
+				if h.rosterCache == nil {
+					h.rosterCache = map[string]rosterCached{}
+				}
+				h.rosterCache[id] = rosterCached{link: w.link, share: w.share, nextPoll: w.nextPoll}
+			}
 			w.cancel()
 			delete(h.liveShares, id)
+		}
+	}
+	for id, cached := range h.rosterCache {
+		if h.links[id] != cached.link {
+			delete(h.rosterCache, id)
 		}
 	}
 	h.liveOrder = order
@@ -163,6 +188,18 @@ func (h *guestGramHub) reconcileRoster() {
 func (h *guestGramHub) watchRoster(w *rosterWatch) {
 	d := h.d
 	defer w.cancel()
+	h.mu.Lock()
+	nextPoll := w.nextPoll
+	h.mu.Unlock()
+	if !nextPoll.IsZero() {
+		if initialWait := nextPoll.Sub(d.guestClock.Now()); initialWait > 0 {
+			select {
+			case <-w.ctx.Done():
+				return
+			case <-d.guestClock.After(initialWait):
+			}
+		}
+	}
 	for w.ctx.Err() == nil {
 		wait := h.rosterWait(w.link)
 		if !d.foregroundGrant(w.link.grantID) {
@@ -170,6 +207,11 @@ func (h *guestGramHub) watchRoster(w *rosterWatch) {
 			if wait, stop = h.pollRoster(w, wait); stop {
 				return
 			}
+			h.mu.Lock()
+			if h.liveShares[w.link.grantID] == w {
+				w.nextPoll = d.guestClock.Now().Add(wait)
+			}
+			h.mu.Unlock()
 		}
 		select {
 		case <-w.ctx.Done():

@@ -2067,10 +2067,14 @@ test("P1 #1007: pending Press Enter cancels on web-owner Refresh so replacement 
   composer.value = "run task";
   composer.dispatchEvent(new Event("input"));
   composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
-  await settle();
-  const pressBtn = doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action")!;
+  let pressBtn: FakeElement | undefined;
+  const pressDeadline = Date.now() + 2000;
+  while (!pressBtn && Date.now() < pressDeadline) {
+   pressBtn = doc.body.all().find(n => n.tagName === "button" && n.className === "interaction-status-action");
+   if (!pressBtn) await new Promise(r => setTimeout(r, 5));
+  }
   expect(pressBtn).toBeDefined();
-  pressBtn.click();
+  pressBtn!.click();
   await enterArrived.promise;
   expect(received).toEqual(["\r"]);
 

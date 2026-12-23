@@ -1007,3 +1007,40 @@ test("the guest home lists every other share on the machine live: its status, a 
  await settle();
  expect(calls.filter(c => c[0] === "Desk.GuestRosterWatch").at(-1)).toEqual(["Desk.GuestRosterWatch", []]);
 });
+
+test("guestHome renders a Wake failed pill instead of the Sleeping moon icon when wakeError is set", async () => {
+ const { doc } = bridge({});
+ const sidebar = doc.createElement("div"), detail = doc.createElement("div");
+ doc.body.append(sidebar, detail);
+ const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
+  symbol: async () => doc.createElement("span") as unknown as HTMLElement,
+  rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
+  placeInitials: async () => {},
+ }, {
+  hosts() {},
+  open() {},
+ }, { settings: false });
+ const share = grant("H1", "g1", "noted", "Jerry", "hetzner", true);
+ home.setShares(sharedMachines([share], []));
+ const guest = { access: share, features: {} as Features, fingerprint: "AB:CD", availability: "" };
+ const since = Date.now() - 3600_000;
+ const board = {
+  machineID: "guest:H1/g1",
+  session: "default",
+  board: {
+   total: 1, needsYou: 0,
+   sections: [
+    { key: "idle", label: "Idle", agentCount: 1, rows: [{ id: "p-1", name: "noted", agent: "omp", badge: "", preview: "", hibernated: true, hibernatedSinceUnixMs: since, wakeError: "resume plan missing" }] },
+   ],
+   archived: [],
+  },
+ };
+ home.update({ phase: "connected", message: "", machine: "hetzner", herdr: "", live: true, guest }, board as never, "agents", true, null);
+ await settle();
+ const marker = sidebar.all().find(n => n.dataset?.testid === "agent-row-sleeping-marker");
+ expect(marker).toBeDefined();
+ expect(marker!.className).toContain("wake-failed");
+ expect(marker!.textContent).toBe("Wake failed");
+ expect(marker!.title).toBe("Wake failed: resume plan missing");
+ expect(marker!.getAttribute("aria-label")).toBeNull();
+});

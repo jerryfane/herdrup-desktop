@@ -19,3 +19,23 @@ export function sleepingIcon(
   void draw("moon.zzz.fill", 13, "semibold").then((s) => mark.replaceChildren(s));
   return mark;
 }
+
+/** Shared sleeping / failed-wake mark for both owner rows (sessions.ts) and guest rows
+ *  (guestHome.ts): a failed wake renders its pill instead of the moon icon. */
+export function rowSleepMark(
+  row: { hibernated?: boolean; hibernatedSinceUnixMs?: number; wakeError?: string },
+  now: Date,
+  draw: (name: string, size: number, weight: string) => Promise<HTMLElement> = symbol,
+): HTMLElement | null {
+  if (!row.hibernated) return null;
+  if (row.wakeError) {
+    // A failed wake needs its words on the row: a short pill, the error in its tooltip.
+    const m = document.createElement("span");
+    m.className = "marker wake-failed t-marker-pill";
+    m.dataset.testid = "agent-row-sleeping-marker";
+    m.textContent = "Wake failed";
+    m.title = `Wake failed: ${row.wakeError}`;
+    return m;
+  }
+  return sleepingIcon(row.hibernatedSinceUnixMs, now, draw);
+}

@@ -421,6 +421,80 @@ func TestGramAttachmentImageCapsDownloadAndRefusesOversized(t *testing.T) {
 	}
 }
 
+func TestGramPreviewSharesInFlightDownloadWithFetch(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	smallData := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0x42}, 1024)...)
+	smallMsg := agentMsg("shared-img", "", false)
+	smallMsg.File = &herdrapi.GramFileInfo{Name: "shared.png", Mime: "image/png", Size: uint64(len(smallData))}
+	g.Add(smallMsg, smallData)
+
+	firstChunkStarted := make(chan struct{})
+	releaseFirstChunk := make(chan struct{})
+	var chunkCalls atomic.Int32
+	var startOnce sync.Once
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "gram.get_file_chunk" {
+				if chunkCalls.Add(1) == 1 {
+					startOnce.Do(func() { close(firstChunkStarted) })
+					<-releaseFirstChunk
+				}
+			}
+			if res, err, ok := g.Handle(method, params); ok {
+				return res, err
+			}
+			return inner(method, params)
+		}
+		s.Duplex = g.Duplex
+	})
+	d.cacheDir = filepath.Join(t.TempDir(), "herdrup-cache-shared")
+	t.Cleanup(d.Disconnect)
+
+	d.mu.Lock()
+	l := d.link
+	d.mu.Unlock()
+	ctx := context.Background()
+
+	type res struct {
+		path string
+		err  error
+	}
+	previewDone := make(chan res, 1)
+	go func() {
+		p, _, _, err := d.gramFetchPreview(ctx, l, "shared-img", 0, gramPreviewMaxBytes)
+		previewDone <- res{p, err}
+	}()
+	<-firstChunkStarted
+
+	fetchDone := make(chan res, 1)
+	go func() {
+		p, _, _, err := d.gramFetch(ctx, l, "shared-img", 0)
+		fetchDone <- res{p, err}
+	}()
+	waitFor(t, "gramFetch joins in-flight preview", func() bool {
+		hub := d.gramFor(l)
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		f := hub.flights["shared-img"]
+		return f != nil && f.waiters >= 2
+	})
+	close(releaseFirstChunk)
+
+	pRes := <-previewDone
+	fRes := <-fetchDone
+	if pRes.err != nil || fRes.err != nil {
+		t.Fatalf("preview=%v fetch=%v", pRes.err, fRes.err)
+	}
+	if pRes.path != fRes.path || pRes.path == "" {
+		t.Fatalf("paths differ: preview=%q fetch=%q", pRes.path, fRes.path)
+	}
+	if got := chunkCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 shared chunk transfer, got %d", got)
+	}
+}
+
 func TestGramStoreChangeDropsTheList(t *testing.T) {
 	g := fakeherdr.NewGram("store-1")
 	g.Add(agentMsg("a1", "first", true), nil)

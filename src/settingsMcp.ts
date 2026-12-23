@@ -41,7 +41,7 @@ function group(heading: string, rows: HTMLElement[]): HTMLElement {
 
 export interface McpSettingsApi {
   mcpConfig(): Promise<MCPConfig>;
-  accountState(): Promise<{ signedIn: boolean }>;
+  accountState(): Promise<{ signedIn: boolean; displayHint?: string }>;
   mcpConnectionsOffered(): Promise<boolean>;
   mcpConnectionsList(): Promise<MCPConnection[]>;
   mcpConnectionGrantCounts?(): Promise<Record<string, MCPGrantSummary>>;
@@ -90,6 +90,7 @@ export class McpSettings {
   private busyCid: string | null = null;
   private refreshSeq = 0;
   private listEpoch = 0;
+  private accountHint: string | undefined = undefined;
   private readonly report: (error: unknown) => void;
   private readonly api: McpSettingsApi;
   private readonly openAccount: () => void;
@@ -353,13 +354,16 @@ export class McpSettings {
     this.connectionsBox.replaceChildren(box);
   }
 
-  private clearConnections(): void {
-    this.listEpoch++;
+  private clearConnections(endScope: boolean): void {
+    if (endScope) {
+      this.listEpoch++;
+      this.busyCid = null;
+      this.accountHint = undefined;
+    }
     this.connections = [];
     this.liveCounts = {};
     this.metaByCid.clear();
     this.editingCid = null;
-    this.busyCid = null;
     this.connectionsBox.replaceChildren();
   }
 
@@ -394,8 +398,8 @@ export class McpSettings {
   }
 
   /** One rename or revoke: its row is busy until the call answers, however often the page
-   *  refreshes meanwhile. Only the list going away (`clearConnections`: signed out, offline)
-   *  drops the outcome. */
+   *  refreshes or briefly goes offline meanwhile. Only sign-out, account change, or the feature
+   *  turning off (`clearConnections(true)`) drops the outcome. */
   private async change(conn: MCPConnection, call: () => Promise<unknown>): Promise<void> {
     const list = this.listEpoch;
     this.busyCid = conn.cid;
@@ -442,32 +446,39 @@ export class McpSettings {
     if (seq !== this.refreshSeq) return;
 
     if (offeredResult.status === "rejected") {
-      this.clearConnections();
+      this.clearConnections(false);
       this.remoteContainer.replaceChildren(this.offlineGroup);
       this.remoteContainer.hidden = false;
       return;
     }
 
     if (offeredResult.value !== true) {
-      this.clearConnections();
+      this.clearConnections(true);
       this.remoteContainer.replaceChildren();
       this.remoteContainer.hidden = true;
       return;
     }
 
     if (acctResult.status === "rejected") {
-      this.clearConnections();
+      this.clearConnections(false);
       this.remoteContainer.replaceChildren(this.offlineGroup);
       this.remoteContainer.hidden = false;
       return;
     }
 
     if (acctResult.value.signedIn !== true) {
-      this.clearConnections();
+      this.clearConnections(true);
       this.remoteContainer.replaceChildren(this.signedOutGroup);
       this.remoteContainer.hidden = false;
       return;
     }
+
+    const nextHint = acctResult.value.displayHint;
+    if (this.accountHint !== undefined && nextHint !== undefined && this.accountHint !== nextHint) {
+      this.listEpoch++;
+      this.busyCid = null;
+    }
+    if (nextHint !== undefined) this.accountHint = nextHint;
 
     this.remoteContainer.replaceChildren(this.remoteGroup, this.connsSection);
     this.remoteContainer.hidden = false;

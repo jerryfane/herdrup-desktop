@@ -16,6 +16,7 @@ const globals = globalThis as unknown as Record<string, unknown>;
 const saved = { mygo: globals.mygo, document: globals.document, CSS: globals.CSS, getComputedStyle: globals.getComputedStyle };
 let handlers: Record<string, Handler> = {};
 let terminalRows: typeof Terminals.terminalRows;
+let emptyRosterNewTerminal: typeof Terminals.emptyRosterNewTerminal;
 let refreshTerminals: typeof Terminals.refreshTerminals;
 let resetTerminalsCache: typeof Terminals.resetTerminalsCache;
 /** Computed transforms by element (none when absent): a reorder animation's current offset. */
@@ -26,7 +27,7 @@ beforeAll(async () => {
   globals.document = new FakeDocument();
   globals.CSS = { escape: (value: string) => value };
   globals.getComputedStyle = (node: object) => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px", transform: transforms.get(node) ?? "none" });
-  ({ terminalRows, refreshTerminals, resetTerminalsCache } = await importPage(() => import("../src/terminals")));
+  ({ terminalRows, emptyRosterNewTerminal, refreshTerminals, resetTerminalsCache } = await importPage(() => import("../src/terminals")));
 });
 afterAll(() => {
   for (const dialog of (globals.document as FakeDocument).body.all().filter(n => n.tagName === "dialog")) dialog.close();
@@ -342,4 +343,29 @@ test("roster redraws reuse cached terminals without calling Desk.Terminals on ev
   expect(dep).not.toBeNull();
   expect(log).not.toBeNull();
   expect(calls).toBe(1);
+});
+
+test("emptyRosterNewTerminal offers a New terminal button only when pane.list is supported", async () => {
+  resetTerminalsCache();
+  const doc = new FakeDocument();
+  globals.document = doc;
+  let supported = false;
+  handlers = {
+    "Desk.Terminals": async () => ({ panes: [], supported }),
+  };
+
+  // Before pane.list confirms support (or when unsupported), no button is shown.
+  await refreshTerminals(SCOPE, { force: true });
+  expect(emptyRosterNewTerminal(SCOPE, () => {})).toBeNull();
+
+  // Once pane.list confirms support on an empty roster, the button renders and triggers onCreate.
+  supported = true;
+  await refreshTerminals(SCOPE, { force: true });
+  let clicked = 0;
+  const wrap = emptyRosterNewTerminal(SCOPE, () => { clicked++; }) as unknown as FakeElement | null;
+  expect(wrap).not.toBeNull();
+  const btn = wrap!.all().find(n => n.dataset?.testid === "empty-roster-new-terminal");
+  expect(btn?.textContent).toBe("New terminal");
+  btn!.click();
+  expect(clicked).toBe(1);
 });

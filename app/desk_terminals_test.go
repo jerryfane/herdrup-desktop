@@ -714,3 +714,50 @@ func TestCreateTerminalPassesCwdAndSurfacesSplitRefusal(t *testing.T) {
 	}
 	d.CloseCreation("c-bad")
 }
+
+func TestMountInteractionLockedCopiesAgentViewUnderLock(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	l := &link{
+		agents: []herdrapi.AgentInfo{
+			{PaneID: "a1", Name: strPtr("alpha"), Cwd: strPtr("/work/alpha")},
+			{PaneID: "a2", Name: strPtr("beta"), Cwd: strPtr("/work/beta")},
+		},
+	}
+	doc := &herdr.Groups{
+		Folders: []herdrapi.AgentGroupFolder{
+			{ID: "f1", Name: "Team", Members: []string{"alpha", "beta"}},
+		},
+	}
+	d := &Desk{}
+	done := make(chan struct{})
+	d.interaction = &interaction{
+		cancel: func() {
+			// Concurrent scope-dir update right after mountInteractionLocked unlocks d.mu.
+			go func() {
+				defer close(done)
+				d.mu.Lock()
+				d.syncInteractionScopeDirsLocked(l, doc)
+				d.mu.Unlock()
+			}()
+			// Give the goroutine a moment to mutate v.ScopeDirs before mount returns.
+			<-done
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v := &interaction{
+		AgentView: AgentView{
+			Token:     "tok-new",
+			PaneID:    "a1",
+			ScopeDirs: []string{"/work/alpha"},
+		},
+		at:     boardSession{link: l},
+		ctx:    ctx,
+		cancel: cancel,
+	}
+	d.mu.Lock()
+	got := d.mountInteractionLocked(v)
+	if len(got.ScopeDirs) != 1 || got.ScopeDirs[0] != "/work/alpha" {
+		t.Fatalf("mountInteractionLocked returned post-unlock ScopeDirs %v, want [/work/alpha]", got.ScopeDirs)
+	}
+}
