@@ -368,7 +368,8 @@
 .chat-reply-image-lightbox-actions { position: absolute; top: 18px; right: 18px; z-index: 6; display: flex; align-items: center; gap: 8px; }
 .chat-reply-image-lightbox-btn { width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; color: var(--color-text); text-decoration: none; cursor: pointer; flex: none; }
 .chat-reply-image-lightbox-btn:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
-.chat-reply-image-lightbox-stage { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: grid; place-items: center; padding: 36px 56px; overflow: hidden; touch-action: none; flex: 1 1 auto; min-height: 0; }
+/* A definite row and column: with auto tracks the picture sizes its own row, so its `max-height: 100%` limits nothing and a tall picture runs off the bottom. */
+.chat-reply-image-lightbox-stage { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 36px 56px; overflow: hidden; touch-action: none; flex: 1 1 auto; min-height: 0; }
 .chat-reply-image-lightbox.has-filmstrip .chat-reply-image-lightbox-stage { padding-bottom: 84px; }
 .chat-reply-image-lightbox-stage.zoomed { cursor: grab; }
 .chat-reply-image-lightbox-stage.zoomed.dragging { cursor: grabbing; }
