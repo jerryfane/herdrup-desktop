@@ -19,7 +19,10 @@
 .tools-toggle .tool-icon { transform: scaleX(-1); }
 .agent-detail .chat-file-link { display: inline; border: 0; padding: 0; background: none; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--color-text-faint); overflow-wrap: anywhere; cursor: pointer; }
 .agent-detail .chat-file-link:hover { text-decoration-color: currentColor; }
-.chat-tools { position: absolute; z-index: 7; inset: 8px 8px 8px auto; width: calc(var(--tools-width) - 8px); display: flex; flex-direction: column; min-height: 0; box-sizing: border-box; border-radius: 20px; overflow: hidden; background: var(--color-surface); border: 1px solid var(--color-hairline); color: var(--color-text); font: 400 14px/1.45 var(--font-app); container: tools / inline-size; }
+/* The detail ends --home-inset above the window; the panel ends 8px above it, like the sidebar. */
+.chat-tools { position: absolute; z-index: 7; inset: 8px 8px calc(8px - var(--home-inset)) auto; width: calc(var(--tools-width) - 8px); display: flex; flex-direction: column; min-height: 0; box-sizing: border-box; border-radius: 20px; overflow: hidden; background: var(--color-surface); border: 1px solid var(--color-hairline); color: var(--color-text); font: 400 14px/1.45 var(--font-app); container: tools / inline-size; }
+/* With the sidebar hidden, a notice sits under the detail: stay above it. */
+.sidebar-minimized .chat-tools { bottom: min(8px, 8px - var(--home-inset) + var(--foot-notice, 0px)); }
 .chat-tools[hidden], .tool-pane[hidden], .interaction-toolbar > .tools-toggle[hidden] { display: none; }
 /* Keep the outgoing panel painted but inert until the slide finishes. No timer
    or delayed unmount: reversing the toggle reverses the current transition. */
