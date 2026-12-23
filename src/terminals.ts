@@ -17,6 +17,19 @@ export function terminalsSupported(scope: Scope | null | undefined): boolean {
   return deskOffers("terminals") && cache.isSupported(scope);
 }
 
+/** Empty-roster entry point for creating a plain shell terminal when the machine has
+ *  neither agents nor terminals yet. Hidden when creation or pane.list is unsupported. */
+export function emptyRosterNewTerminal(scope: Scope, onCreate: () => void): HTMLElement | null {
+  if (!deskOffers("openCreation", "createTerminal") || !terminalsSupported(scope)) return null;
+  const wrap = el("div", "empty-line-actions");
+  const btn = el("button", "empty-line-action", "New terminal");
+  btn.type = "button";
+  btn.dataset.testid = "empty-roster-new-terminal";
+  btn.onclick = onCreate;
+  wrap.append(btn);
+  return wrap;
+}
+
 export function refreshTerminals(scope: Scope, opts?: { force?: boolean }): Promise<TerminalCacheSnapshot | undefined> {
   if (!deskOffers("terminals")) return Promise.resolve(undefined);
   return cache.refresh(scope, opts);
