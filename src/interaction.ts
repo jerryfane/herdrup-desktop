@@ -6119,8 +6119,10 @@ class Detail {
    const ownerSend = this.view?.guest === false;
    const result = outcome.value;
    const matched = !topic && record.tracking === "matched";
-   const shownSent = result.delivery === "submitted" || !!result.verifying;
-   if (!matched && (topic || record.tracking === "outbox")) setOutgoing(shownSent ? "submitted" : "unconfirmed");
+   // While background verification is running (`result.verifying`), keep the outgoing bubble in
+   // the neutral `"unconfirmed"` ("Confirmation pending") state instead of claiming
+   // `"Accepted by agent"` before verification confirms submission (#1292).
+   if (!matched && (topic || record.tracking === "outbox")) setOutgoing(result.delivery === "submitted" ? "submitted" : "unconfirmed");
    // Only a confirmed owner prompt counts: not a guest's, not a plain-terminal write, not unconfirmed.
    if (result.delivery === "submitted" && ownerSend) recordOwnerSend();
    if (hasAttachments) {
@@ -6130,19 +6132,21 @@ class Detail {
     else this.stored(draft.saveDraft(left));
    }
    if (!topic) {
-    record.receipt = result.needsEnter ? "needsEnter" : shownSent ? "submitted" : "unconfirmed";
+    record.receipt = result.needsEnter ? "needsEnter" : result.verifying ? "pending" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
     record.note = result.verifying ? "" : result.note ?? (result.delivery === "submitted" ? "" : result.needsEnter ? "Waiting for Enter in terminal" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
+    let settledEarly = false;
     if (result.verifying && result.verifyID && !this.disposed) {
      const pending = { record, outgoingID: outgoing && !staged ? outgoing.id : null, ownerSend };
      const early = this.earlyPromptOutcomes.get(result.verifyID);
      if (early) {
       this.earlyPromptOutcomes.delete(result.verifyID);
+      settledEarly = true;
       this.settleVerifyingSend(pending, early);
      } else {
       this.verifyingSends.set(result.verifyID, pending);
      }
     }
-    if (!this.disposed) {
+    if (!this.disposed && !settledEarly) {
      if (matched) {
       if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
      } else if (record.receipt === "needsEnter" || record.receipt === "unconfirmed" || record.note || (record.receipt === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal)) {
@@ -6206,10 +6210,24 @@ class Detail {
   const { record, outgoingID, ownerSend } = pending;
   if (outcome.delivery === "submitted") {
    if (ownerSend) recordOwnerSend();
+   if (outgoingID && record.tracking === "outbox") {
+    const until = Date.now() + CHAT_SEND_FOLLOW_MS;
+    this.outgoing = this.outgoing.map(o => o.id === outgoingID ? { ...o, state: "submitted", until } : o);
+    if (this.mode === "chat") this.drawChat(false);
+   }
    if (record.tracking !== "matched") {
     record.receipt = "submitted";
     record.note = "";
-    if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
+    // Preserve the footer "Accepted by agent" receipt when a session rollover dropped the
+    // outgoing bubble while verification was still running (#1293).
+    if (record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal) {
+     this.statusText = "";
+     this.statusSend = record;
+     this.renderStatus();
+    } else if (this.statusSend === record) {
+     this.statusSend = null;
+     this.renderStatus();
+    }
    }
    return;
   }

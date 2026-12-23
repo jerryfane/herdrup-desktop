@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PromptLogListEntry, PromptLogPage } from "../src/mygo";
-import { AUTO_PAGES, badgeText, buildBoard, classify, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, selectRefreshMachines, settleMarks, sharedSets, shortAge, subtitle, twinned, twinnedReading, UNSUPPORTED_PEER_REPROBE_MS, updateUnsupportedPeers, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogMark } from "../src/promptLogModel";
+import { AUTO_PAGES, badgeText, buildBoard, classify, clearReconnectedPeers, clearReconnectedUnsupportedPeers, displayPrompt, historicalAgent, markReadLocally, markTargets, mergeFailures, mergeReads, olderPages, promptAgent, promptLogAgents, PromptLogAutoRead, PromptLogClocks, promptLogView, qualifiedID, readLog, selectRefreshMachines, settleMarks, sharedSets, shortAge, subtitle, twinned, twinnedReading, UNSUPPORTED_PEER_REPROBE_MS, updateUnsupportedPeers, withMarks, type PromptLogBatch, type PromptLogChat, type PromptLogFailure, type PromptLogMark } from "../src/promptLogModel";
 import { nameFace } from "../src/agentPresentation";
 import { displayName } from "../src/web/board";
 import { federatedMachines } from "../src/shellModel";
@@ -671,6 +671,39 @@ test("unsupported peers are skipped until re-probe interval or saved-machine sta
     { machine: burj, guests: false, pages: 1, page: page([entry({ id: "u1" })]) },
   ], scope, t0 + 60_000);
   expect(upgraded.has("pi-burj")).toBe(false);
+
+  // Explicit popover open (`includeUnsupported: true`) always re-probes unsupported peers (#1290).
+  expect(selectRefreshMachines(all, unsupported, t0 + 30_000, undefined, true).map(m => m.alias)).toEqual(["", "pi", "pi-burj"]);
+
+  // Live PeerSummary.reachability change (boardChanged -> Desk.peers()) clears unsupportedPeers,
+  // and a stale missingFeature from a pass started BEFORE that clear cannot re-poison it (#1290).
+  const peerCleared = clearReconnectedPeers(
+    unsupported,
+    [{ alias: "pi-burj", reachability: "unreachable" }],
+    [{ alias: "pi-burj", reachability: "reachable" }],
+  );
+  expect(peerCleared.cleared).toEqual(["pi-burj"]);
+  expect(peerCleared.map.has("pi-burj")).toBe(false);
+  const clearedSeq = new Map([["pi-burj", 10]]);
+  const afterStalePass = updateUnsupportedPeers(
+    peerCleared.map,
+    [{ machine: burj, guests: false, pages: 0, page: page([], { missingFeature: true }) }],
+    scope,
+    t0 + 40_000,
+    9, // started BEFORE clear seq 10
+    clearedSeq,
+  );
+  expect(afterStalePass.has("pi-burj")).toBe(false);
+  // A fresh pass started AFTER seq 10 CAN re-record missingFeature if the peer is still old.
+  const afterFreshPass = updateUnsupportedPeers(
+    afterStalePass,
+    [{ machine: burj, guests: false, pages: 0, page: page([], { missingFeature: true }) }],
+    scope,
+    t0 + 45_000,
+    11,
+    clearedSeq,
+  );
+  expect(afterFreshPass.has("pi-burj")).toBe(true);
 });
 
 test("partial local refresh preserves remote batches, pending marks, and remote error banners", () => {

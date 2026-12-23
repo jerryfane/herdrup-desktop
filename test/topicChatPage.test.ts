@@ -5494,3 +5494,105 @@ test("Question sheet keeps unchanged Show context subtree and focused Markdown l
 
  sheet.close();
 });
+
+test("background prompt-send verification keeps neutral state until settled, surfaces failures, handles early/matched outcomes, and preserves rollover receipt (#1292 #1293 #1294)", async () => {
+ await withHeldPoll(async poll => {
+  let sessionID = "s1";
+  let entries: Record<string, unknown>[] = [];
+  await openChatMode(() => topicPage({ session_id: sessionID, entries }));
+  const token = calls.findLast(c => c.method === "Desk.OpenAgentView")!.args[1] as string;
+  const send = (text: string) => {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = text;
+   input.dispatchEvent(new Event("input"));
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  };
+  const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+  const receipts = () => doc.body.all().filter(n => n.className === "chat-send-receipt").map(n => n.text());
+  const pressBtn = () => status().all().find(n => n.className === "interaction-status-action");
+
+  // 1. Verifying receipt shows neutral "Confirmation pending" (never "Accepted by agent" before
+  //    verification completes, #1292), then prompt-send:settled(submitted) upgrades it.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-1" });
+  send("verify submitted");
+  await settle();
+  expect(receipts()).toEqual(["Confirmation pending"]);
+  expect(status().text()).toBe("");
+
+  emit("prompt-send:settled", { token, verifyID: "pv-1", delivery: "submitted" });
+  await settle();
+  expect(receipts()).toEqual(["Accepted by agent"]);
+  expect(status().text()).toBe("");
+
+  // Match the first prompt so the outbox clears cleanly before the next case.
+  entries = [{ id: "u1", kind: "user", text: "verify submitted", ts_ms: Date.now() }];
+  await poll();
+  expect(receipts()).toEqual([]);
+
+  // 2. Background needsEnter surfaces "Waiting for Enter in terminal" + Press Enter button.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-2" });
+  send("stuck prompt");
+  await settle();
+  expect(receipts()).toEqual(["Confirmation pending"]);
+  emit("prompt-send:settled", { token, verifyID: "pv-2", delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  await settle();
+  expect(receipts()).toEqual(["Confirmation pending"]);
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+  expect(pressBtn()).toBeDefined();
+
+  // Matching the prompt in transcript clears the notice and outbox.
+  entries = [...entries, { id: "u2", kind: "user", text: "stuck prompt", ts_ms: Date.now() }];
+  await poll();
+  expect(receipts()).toEqual([]);
+  expect(status().text()).toBe("");
+
+  // 3. Background unverified written_to_pty surfaces the unverified note.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-3" });
+  send("unverified prompt");
+  await settle();
+  emit("prompt-send:settled", { token, verifyID: "pv-3", delivery: "written_to_pty", note: "Sent to terminal; agent submission not verified" });
+  await settle();
+  expect(status().text()).toBe("Sent to terminal; agent submission not verified");
+  expect(pressBtn()).toBeUndefined();
+  entries = [...entries, { id: "u3", kind: "user", text: "unverified prompt", ts_ms: Date.now() }];
+  await poll();
+
+  // 4. Early prompt-send:settled arriving BEFORE Desk.ChatPrompt resolves is buffered and applied.
+  let resolveEarly!: (v: string) => void;
+  answers["Desk.ChatPrompt"] = () => new Promise<string>(r => { resolveEarly = r; });
+  send("early settle");
+  await settle();
+  emit("prompt-send:settled", { token, verifyID: "pv-4", delivery: "submitted" });
+  resolveEarly(JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-4" }));
+  await settle();
+  expect(receipts()).toEqual(["Accepted by agent"]);
+  entries = [...entries, { id: "u4", kind: "user", text: "early settle", ts_ms: Date.now() }];
+  await poll();
+
+  // 5. Already-matched prompt ignores a late failure outcome (never resurrects a stale warning).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-5" });
+  send("matched before late fail");
+  await settle();
+  entries = [...entries, { id: "u5", kind: "user", text: "matched before late fail", ts_ms: Date.now() }];
+  await poll();
+  emit("prompt-send:settled", { token, verifyID: "pv-5", delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  await settle();
+  expect(status().text()).toBe("");
+  expect(pressBtn()).toBeUndefined();
+
+  // 6. Session rollover while verifying drops the bubble (detached); subsequent submitted outcome
+  //    MUST show "Accepted by agent" in the footer instead of silence (#1293).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-6" });
+  send("rollover while verifying");
+  await settle();
+  expect(receipts()).toEqual(["Confirmation pending"]);
+  sessionID = "s2";
+  entries = [];
+  await poll();
+  expect(receipts()).toEqual([]);
+  emit("prompt-send:settled", { token, verifyID: "pv-6", delivery: "submitted" });
+  await settle();
+  expect(status().text()).toBe("Accepted by agent");
+  expect(pressBtn()).toBeUndefined();
+ });
+});
