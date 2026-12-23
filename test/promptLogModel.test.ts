@@ -704,6 +704,16 @@ test("unsupported peers are skipped until re-probe interval or saved-machine sta
     clearedSeq,
   );
   expect(afterFreshPass.has("pi-burj")).toBe(true);
+
+  // A federated machine with no agents on the board is absent from PeerSummary[]; unrelated peer
+  // list changes must NOT drop its unsupported cache entry (#1309).
+  const idleCleared = clearReconnectedPeers(
+    afterFreshPass,
+    [{ alias: "other", reachability: "reachable" }],
+    [{ alias: "other", reachability: "degraded" }],
+  );
+  expect(idleCleared.cleared).toEqual([]);
+  expect(idleCleared.map.has("pi-burj")).toBe(true);
 });
 
 test("partial local refresh preserves remote batches, pending marks, and remote error banners", () => {

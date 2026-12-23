@@ -310,7 +310,9 @@ export function updateUnsupportedPeers(
 }
 
 /** Clears cached unsupported peers whose live `PeerSummary.reachability` changed (from
- *  `boardChanged` -> `Desk.peers()`) or that left and rejoined the board. */
+ *  `boardChanged` -> `Desk.peers()`). Entries absent from `nextPeers` (e.g. a federated machine
+ *  that currently has no agents on the board) are left untouched; `clearReconnectedUnsupportedPeers`
+ *  handles saved machines that are removed (#1309). */
 export function clearReconnectedPeers(
   previous: ReadonlyMap<string, number>,
   prevPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
@@ -323,10 +325,7 @@ export function clearReconnectedPeers(
   const nextByAlias = new Map(nextPeers.map(p => [p.alias, p]));
   for (const alias of previous.keys()) {
     const after = nextByAlias.get(alias);
-    if (!after) {
-      map.delete(alias);
-      continue;
-    }
+    if (!after) continue;
     const before = prevByAlias.get(alias);
     if (!before || before.reachability !== after.reachability) {
       map.delete(alias);

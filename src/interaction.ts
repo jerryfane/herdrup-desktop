@@ -6134,19 +6134,18 @@ class Detail {
    if (!topic) {
     record.receipt = result.needsEnter ? "needsEnter" : result.verifying ? "pending" : result.delivery === "submitted" ? "submitted" : "unconfirmed";
     record.note = result.verifying ? "" : result.note ?? (result.delivery === "submitted" ? "" : result.needsEnter ? "Waiting for Enter in terminal" : "Written to the terminal; submission not confirmed. Check Terminal before sending again.");
-    let settledEarly = false;
+    let earlyTookFooter = false;
     if (result.verifying && result.verifyID && !this.disposed) {
      const pending = { record, outgoingID: outgoing && !staged ? outgoing.id : null, ownerSend };
      const early = this.earlyPromptOutcomes.get(result.verifyID);
      if (early) {
       this.earlyPromptOutcomes.delete(result.verifyID);
-      settledEarly = true;
-      this.settleVerifyingSend(pending, early);
+      earlyTookFooter = this.settleVerifyingSend(pending, early);
      } else {
       this.verifyingSends.set(result.verifyID, pending);
      }
     }
-    if (!this.disposed && !settledEarly) {
+    if (!this.disposed && !earlyTookFooter) {
      if (matched) {
       if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
      } else if (record.receipt === "needsEnter" || record.receipt === "unconfirmed" || record.note || (record.receipt === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal)) {
@@ -6205,8 +6204,8 @@ class Detail {
  private settleVerifyingSend(
   pending: { record: PaneSendRecord; outgoingID: string | null; ownerSend: boolean },
   outcome: PromptSendOutcome,
- ) {
-  if (this.disposed) return;
+ ): boolean {
+  if (this.disposed) return false;
   const { record, outgoingID, ownerSend } = pending;
   if (outcome.delivery === "submitted") {
    if (ownerSend) recordOwnerSend();
@@ -6219,19 +6218,20 @@ class Detail {
     record.receipt = "submitted";
     record.note = "";
     // Preserve the footer "Accepted by agent" receipt when a session rollover dropped the
-    // outgoing bubble while verification was still running (#1293).
-    if (record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal) {
-     this.statusText = "";
+    // outgoing bubble while verification was still running (#1293), only if this send is still
+    // the latest send and no explicit statusText (e.g. a newer refusal) is showing (#1307).
+    if (record.tracking === "detached" && record === this.latestPaneSend && !this.statusText && this.mode === "chat" && !this.plainTerminal) {
      this.statusSend = record;
      this.renderStatus();
+     return true;
     } else if (this.statusSend === record) {
      this.statusSend = null;
      this.renderStatus();
     }
    }
-   return;
+   return false;
   }
-  if (record.tracking === "matched") return;
+  if (record.tracking === "matched") return false;
   record.receipt = outcome.needsEnter ? "needsEnter" : "unconfirmed";
   record.note = outcome.note || (outcome.needsEnter ? "Waiting for Enter in terminal" : "Sent to terminal; agent submission not verified");
   if (outgoingID) {
@@ -6242,6 +6242,7 @@ class Detail {
   this.statusText = "";
   this.statusSend = record;
   this.renderStatus();
+  return true;
  }
  /** The Inbox's send, to the open topic (Desk.topicsSend: agent.topics.send, the composer's files
   *  posted as the Inbox posts them and named in the message): refused, it rejects with herdr's
