@@ -380,6 +380,7 @@ func (d *Desk) mountInteractionLocked(v *interaction) AgentView {
 	old := d.interaction
 	d.interaction = v
 	tools := d.drainToolTerminalsLocked()
+	view := v.AgentView
 	d.mu.Unlock()
 	if old != nil {
 		old.cancel()
@@ -387,7 +388,7 @@ func (d *Desk) mountInteractionLocked(v *interaction) AgentView {
 	for _, tv := range tools {
 		tv.cancel()
 	}
-	return v.AgentView
+	return view
 }
 
 // mountToolTerminalLocked registers a Chat Tools shell view alongside d.interaction
@@ -398,11 +399,12 @@ func (d *Desk) mountToolTerminalLocked(v *interaction) AgentView {
 	}
 	old := d.toolTerminals[v.Token]
 	d.toolTerminals[v.Token] = v
+	view := v.AgentView
 	d.mu.Unlock()
 	if old != nil {
 		old.cancel()
 	}
-	return v.AgentView
+	return view
 }
 
 func (d *Desk) drainToolTerminalsLocked() []*interaction {
