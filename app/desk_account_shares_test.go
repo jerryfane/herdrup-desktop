@@ -162,6 +162,46 @@ func TestASecondDeviceOpensTheSyncedShare(t *testing.T) {
 	}
 }
 
+// A bound folder share syncs its folder_id and folder_name to the account and
+// opens as a folder share on a second device.
+func TestASecondDeviceOpensTheSyncedFolderShare(t *testing.T) {
+	quietSync(t)
+	quietShares(t)
+	w, srv := newWorker(t, "")
+	relay, base := shareRelay(t, true)
+	relay.FolderID, relay.FolderName = "fld_aibros", "AI Bros"
+	relay.AgentName = ""
+	d1 := shareDevice(t, srv)
+	link := relay.InviteLink(base, time.Now().Add(time.Hour))
+	access, err := d1.AcceptGuestInvitation(context.Background(), link, "account")
+	if err != nil || !access.AccountBound || access.AccountShare != shareConfirmed || access.FolderID != "fld_aibros" || access.FolderName != "AI Bros" {
+		t.Fatalf("bound folder accept: %+v, %v", access, err)
+	}
+	if err := d1.SyncMachines(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id := relay.HostID() + "/" + access.GuestID
+
+	d2 := shareDevice(t, srv)
+	if err := d2.SyncMachines(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	shares := sharesOf(t, d2)
+	if len(shares) != 1 || shares[0].ID != id || shares[0].Local || shares[0].FolderID != "fld_aibros" || shares[0].FolderName != "AI Bros" {
+		t.Fatalf("second device's synced folder shares %+v", shares)
+	}
+	if err := d2.OpenSyncedShare(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	grants, err := d2.SharedConnections()
+	if err != nil || len(grants) != 1 || !grants[0].AccountBound || grants[0].ShareID() != id || grants[0].FolderID != "fld_aibros" || grants[0].FolderName != "AI Bros" {
+		t.Fatalf("second device's folder grants %+v, %v", grants, err)
+	}
+	if n := len(w.live()); n != 1 {
+		t.Fatalf("opening wrote to the account: %v", w.live())
+	}
+}
+
 // Leaving a bound share deletes it from the account, and the account's
 // other device lets its grant go at its next sync.
 func TestLeavingABoundShareLeavesItEverywhere(t *testing.T) {

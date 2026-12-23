@@ -38,6 +38,8 @@ type GuestRelay struct {
 	Streams map[string]StreamFunc
 	// Grant is the shared agent: its terminal id and name.
 	TerminalID, AgentName string
+	// FolderID and FolderName turn the grant into a dynamic folder share.
+	FolderID, FolderName string
 	// Who shares it, from where, with whom.
 	OwnerName, MachineLabel, GuestName string
 	// OwnerOnlyAnswers is a herdr older than guest answers.
@@ -214,8 +216,16 @@ func (r *GuestRelay) InviteLink(relay string, expires time.Time) string {
 		"host_pub":  base64.RawURLEncoding.EncodeToString(r.host.Public),
 		"invite_id": r.inviteID, "secret": r.secret,
 		"machine_label": r.MachineLabel, "owner_name": r.OwnerName,
-		"agent_name": r.AgentName, "guest_name": r.GuestName,
+		"guest_name": r.GuestName,
 		"expires_unix": expires.Unix(),
+	}
+	if r.FolderID != "" {
+		fields["folder_id"] = r.FolderID
+		if r.FolderName != "" {
+			fields["folder_name"] = r.FolderName
+		}
+	} else {
+		fields["agent_name"] = r.AgentName
 	}
 	if r.Accounts {
 		fields["acct"] = 1
@@ -611,10 +621,16 @@ func (r *GuestRelay) hello(hello guestHello, key []byte) (reply []byte, request,
 	if r.MultiRequest {
 		features["multi_request"] = true
 	}
+	if r.FolderID != "" {
+		features["folder"] = true
+	}
 	answer := map[string]any{
 		"ok": true, "guest_id": r.guestID, "name": r.GuestName,
 		"owner_name": r.OwnerName, "agent": map[string]string{"name": r.AgentName, "target": r.TerminalID},
 		"features": features,
+	}
+	if r.FolderID != "" {
+		answer["folder"] = map[string]any{"id": r.FolderID, "name": r.FolderName, "deleted": false}
 	}
 	// An older herdr's reply may name no machine.
 	if r.MachineLabel != "" {
