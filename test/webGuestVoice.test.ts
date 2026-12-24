@@ -117,6 +117,7 @@ describe("A. Browser Listen gate and speechSynthesis playback", () => {
     };
 
     const listener = new ReplyListener(backend, undefined, speech, { deviceVoiceOnly: true });
+    listener.applySettings(makeFakeVoiceSettings({ listenEnabled: true, keySaved: false }));
     listener.listen("m1", "Hello **guest** world");
 
     // Synchronous transition into playing via device voice (no Go prepareListen)
