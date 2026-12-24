@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/account"
+	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"golang.org/x/crypto/ssh"
@@ -76,20 +77,12 @@ func AccountRefreshLockPath(dataDir string) string {
 	return filepath.Join(dataDir, account.RefreshLockFile)
 }
 
-// mygoSecrets adapts mygo.SecretsModule (whose Set accepts variadic SecretOptions)
-// to account.Secrets.
-type mygoSecrets struct{ mod mygo.SecretsModule }
-
-func (s mygoSecrets) Get(key string) ([]byte, error)     { return s.mod.Get(key) }
-func (s mygoSecrets) Set(key string, value []byte) error { return s.mod.Set(key, value) }
-func (s mygoSecrets) Delete(key string) error            { return s.mod.Delete(key) }
-
 // AccountClient builds an account.Client backed by the exact same OS
 // credential store entry Herdrup Desktop writes (mygo.Secrets under
 // DefaultSecretsService, key account.SecretKey = "account-refresh"),
 // serialized with Desktop via dataDir/account-refresh.lock.
 func AccountClient(dataDir string) *account.Client {
-	store := account.NewSecretsStore(mygoSecrets{mygo.Secrets.Service(secretsServiceName())}, mygo.ErrSecretNotFound)
+	store := account.NewSecretsStore(mygosecrets.Adapter{Mod: mygo.Secrets.Service(secretsServiceName())}, mygo.ErrSecretNotFound)
 	var opts []account.Option
 	if lockPath := AccountRefreshLockPath(dataDir); lockPath != "" {
 		opts = append(opts, account.WithRefreshLock(lockPath))

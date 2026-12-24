@@ -59,7 +59,10 @@ export default defineConfig(({ command }) => ({
   // third_party/mygo/build-cli.ts in release.yml) includes the highest-version
   // prerelease alongside the latest stable release as delta bases so
   // preview-to-preview and preview-to-stable updates get deltas within
-  // `deltas: 2`.
+  // `deltas: 2`. `linux-gtk4-updates.patch` + `linux-gtk4-installscript.patch`
+  // isolate Linux GTK 4 manifests under `update-linux-gtk4-<arch>.json` so
+  // installed MyGo 0.7.1 (GTK 3) Linux builds on Debian 12 / Ubuntu 22.04
+  // never self-update into a GTK 4.14+ binary they cannot start.
   updates: updatePublicKey
     ? { publicKey: updatePublicKey, github: "jerryfane/herdrup-desktop", deltas: 2 }
     : undefined,

@@ -245,6 +245,16 @@ jobs:
             [ -f "$file" ] || continue
             mv -- "$file" "${file//\~/.}"
           done
+          # Linux GTK 4 (MyGo 1.x) builds must publish update-linux-gtk4-<arch>.json,
+          # never the legacy update-linux-<arch>.json read by installed MyGo 0.7.1
+          # (GTK 3) builds on Debian 12 / Ubuntu 22.04.
+          for legacy in "$RUNNER_TEMP/installers/"update-linux-*.json; do
+            [ -f "$legacy" ] || continue
+            case "${legacy##*/}" in
+              update-linux-gtk4-*.json) ;;
+              *) echo "::error::Refusing to publish legacy Linux manifest ${legacy##*/} from a GTK 4 build"; exit 1 ;;
+            esac
+          done
           ls -l "$RUNNER_TEMP/installers"
       - uses: actions/upload-artifact@v4
         with:

@@ -96,8 +96,38 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applying delta-prerelease-bases.patch: %v", err)
 	}
+	linuxUpdatesPatchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "linux-gtk4-updates.patch"))
+	if err != nil {
+		t.Fatalf("reading linux-gtk4-updates.patch: %v", err)
+	}
+	patched, err = applyStrictUnifiedPatch(patched, string(linuxUpdatesPatchBytes))
+	if err != nil {
+		t.Fatalf("applying linux-gtk4-updates.patch: %v", err)
+	}
 	if err := os.WriteFile(updatesPath, []byte(patched), 0o644); err != nil {
 		t.Fatalf("writing patched updates.go: %v", err)
+	}
+
+	installScriptPath := filepath.Join(tmp, "cmd", "mygo", "installscript.go")
+	origInstallBytes, err := os.ReadFile(installScriptPath)
+	if err != nil {
+		t.Fatalf("reading installscript.go: %v", err)
+	}
+	installSum := sha256.Sum256(origInstallBytes)
+	const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729"
+	if got := hex.EncodeToString(installSum[:]); got != expectedInstallScriptSha256 {
+		t.Fatalf("upstream cmd/mygo/installscript.go sha256 mismatch: got %s want %s", got, expectedInstallScriptSha256)
+	}
+	linuxInstallPatchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "linux-gtk4-installscript.patch"))
+	if err != nil {
+		t.Fatalf("reading linux-gtk4-installscript.patch: %v", err)
+	}
+	patchedInstall, err := applyStrictUnifiedPatch(string(origInstallBytes), string(linuxInstallPatchBytes))
+	if err != nil {
+		t.Fatalf("applying linux-gtk4-installscript.patch: %v", err)
+	}
+	if err := os.WriteFile(installScriptPath, []byte(patchedInstall), 0o644); err != nil {
+		t.Fatalf("writing patched installscript.go: %v", err)
 	}
 
 	const harness = `package main
@@ -113,6 +143,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/update"
@@ -183,9 +214,9 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		return "https://github.com/" + repo + "/releases/download/v" + ver + "/herdrup-" + ver + "-" + target + ".tar.gz"
 	}
 	manifestURL := func(tag string) string {
-		return "https://github.com/" + repo + "/releases/download/" + tag + "/update-" + target + ".json"
+		return "https://github.com/" + repo + "/releases/download/" + tag + "/update-linux-gtk4-amd64.json"
 	}
-	latestManifestURL := "https://github.com/" + repo + "/releases/latest/download/update-" + target + ".json"
+	latestManifestURL := "https://github.com/" + repo + "/releases/latest/download/update-linux-gtk4-amd64.json"
 	releasesAPIURL := "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=1"
 
 	fixtures := map[string]fixtureArchive{}
@@ -399,6 +430,67 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		})
 	}
 }
+
+func TestLinuxGTK4UpdateFeedIsolation(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
+	zero := 0
+	cfg := &Config{
+		Name:       "herdrup",
+		Slug:       "herdrup",
+		Identifier: "com.example.herdrup",
+		Version:    "0.1.2-preview.27",
+		Updates: &Updates{
+			PublicKey: pubB64,
+			GitHub:    "owner/repo",
+			TagPrefix: "v",
+			Deltas:    &zero,
+		},
+	}
+
+	// Linux targets use the isolated GTK 4 manifest name; macOS and Windows stay unchanged.
+	if got := cfg.updateFeed("linux-amd64"); got != "https://github.com/owner/repo/releases/latest/download/update-linux-gtk4-amd64.json" {
+		t.Fatalf("linux-amd64 feed = %q", got)
+	}
+	if got := cfg.updateFeed("linux-arm64"); got != "https://github.com/owner/repo/releases/latest/download/update-linux-gtk4-arm64.json" {
+		t.Fatalf("linux-arm64 feed = %q", got)
+	}
+	if got := cfg.updateFeed("darwin-universal"); got != "https://github.com/owner/repo/releases/latest/download/update-darwin-universal.json" {
+		t.Fatalf("darwin-universal feed = %q", got)
+	}
+	if got := cfg.updateFeed("windows-amd64"); got != "https://github.com/owner/repo/releases/latest/download/update-windows-amd64.json" {
+		t.Fatalf("windows-amd64 feed = %q", got)
+	}
+
+	// writeArchive for linux-amd64 emits update-linux-gtk4-amd64.json and never update-linux-amd64.json.
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(cfg.Version), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written, err := writeArchive(cfg, stage, "linux-amd64", []string{"herdrup"}, "")
+	if err != nil {
+		t.Fatalf("writeArchive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stage, "update-linux-gtk4-amd64.json")); err != nil {
+		t.Fatalf("expected update-linux-gtk4-amd64.json to be written: %v (files=%v)", err, written)
+	}
+	if _, err := os.Stat(filepath.Join(stage, "update-linux-amd64.json")); !os.IsNotExist(err) {
+		t.Fatalf("legacy update-linux-amd64.json must not be written (err=%v)", err)
+	}
+
+	// Linux install.sh fetches update-linux-gtk4-<arch>.json, never update-$target.json.
+	script := installScript(cfg)
+	if !strings.Contains(script, "update-linux-gtk4-${target#linux-}.json") {
+		t.Fatalf("install.sh missing isolated gtk4 manifest name")
+	}
+	if strings.Contains(script, "update-$target.json") {
+		t.Fatalf("install.sh must not reference legacy update-$target.json")
+	}
+}
 `
 	if err := os.WriteFile(filepath.Join(tmp, "cmd", "mygo", "delta_bases_test.go"), []byte(harness), 0o644); err != nil {
 		t.Fatal(err)
@@ -410,7 +502,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		t.Fatalf("go vet ./cmd/mygo failed:\n%s", out)
 	}
 
-	cmd := exec.Command("go", "test", "-v", "-run", "TestWriteDeltasIncludesPrereleaseAndStableBases", "./cmd/mygo")
+	cmd := exec.Command("go", "test", "-v", "-run", "TestWriteDeltasIncludesPrereleaseAndStableBases|TestLinuxGTK4UpdateFeedIsolation", "./cmd/mygo")
 	cmd.Dir = tmp
 	out, err := cmd.CombinedOutput()
 	if err != nil {

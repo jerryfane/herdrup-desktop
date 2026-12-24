@@ -140,12 +140,7 @@ func main() {
 			options.Frameless, options.FullScreen, options.DisableShadow = true, true, true
 			options.MinWidth, options.MinHeight, options.StateKey = 0, 0, ""
 		}
-		if smokeEnabled() && os.Getenv("HERDRUP_SMOKE_PHONE") == "1" {
-			// Size to RoverOS's phone viewport before NewWindow: under GTK 4
-			// fullscreen without a window manager (CI's Xvfb), post-creation
-			// SetContentSize leaves the window at its initial 960x680 default.
-			options.Width, options.Height, options.UseContentSize, options.StateKey = 360, 780, true, ""
-		}
+		smokeWindowOptions(&options)
 		win = mygo.NewWindow(options)
 		if len(features) > 0 {
 			if err := enableWebKitFeatures(win, features); err != nil {

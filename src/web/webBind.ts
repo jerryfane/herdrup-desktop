@@ -1,4 +1,4 @@
-import type { CallOptions, Cancellable } from "mygo-runtime";
+import type { Cancellable } from "mygo-runtime";
 
 /** Plain async function shape of a MyGo-generated service (without `.with(...)`). */
 export type PlainService<T> = {
@@ -7,30 +7,12 @@ export type PlainService<T> = {
     : T[K];
 };
 
-/** Wraps a plain async function as a MyGo Cancellable, honoring AbortSignal if provided. */
+/** Attaches a pass-through `.with(...)` to a plain async function so browser
+ *  stubs match the generated MyGo `Cancellable` client shape without implying
+ *  underlying cancellation where none exists. */
 export function cancellable<A extends unknown[], R>(fn: (...args: A) => Promise<R>): Cancellable<A, R> {
   const wrapped = ((...args: A) => fn(...args)) as Cancellable<A, R>;
-  wrapped.with = (options: CallOptions) => (...args: A) => {
-    const signal = options?.signal;
-    if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-    }
-    if (!signal) return fn(...args);
-    return new Promise<R>((resolve, reject) => {
-      const onAbort = () => reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-      signal.addEventListener("abort", onAbort, { once: true });
-      fn(...args).then(
-        value => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        err => {
-          signal.removeEventListener("abort", onAbort);
-          reject(err);
-        },
-      );
-    });
-  };
+  wrapped.with = () => fn;
   return wrapped;
 }
 

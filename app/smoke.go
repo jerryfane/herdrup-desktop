@@ -51,6 +51,18 @@ const smokePageProbe = `({
  resources: performance.getEntriesByType("resource").map(r => ({name:r.name,duration:r.duration,responseEnd:r.responseEnd,bytes:r.encodedBodySize}))
 })`
 
+// smokeWindowOptions adjusts the initial window options before mygo.NewWindow
+// for smoke modes that require a specific viewport from first layout.
+// HERDRUP_SMOKE_PHONE=1 starts at RoverOS's phone width (360x780) before the
+// window is created so GTK 4 fullscreen under headless Xvfb (no window manager)
+// lays out at 360x780 rather than staying at the 960x680 default.
+func smokeWindowOptions(options *mygo.WindowOptions) {
+	if !smokeEnabled() || os.Getenv("HERDRUP_SMOKE_PHONE") != "1" {
+		return
+	}
+	options.Width, options.Height, options.UseContentSize, options.StateKey = 360, 780, true, ""
+}
+
 // runSmoke connects to the machine named by HERDRUP_SMOKE_* variables,
 // waits for a board with agents, saves a screenshot of the window to
 // HERDRUP_SMOKE_CAPTURE and quits. It exits 1 when no agent was shown. A
@@ -60,13 +72,6 @@ func runSmoke(desk *Desk, win *mygo.Window, firstRun time.Time) {
 		if f, err := os.Create(path); err == nil {
 			log.SetOutput(f)
 		}
-	}
-	// HERDRUP_SMOKE_PHONE=1: the page starts at a phone's width (RoverOS's 360x780), so
-	// its first layout is the phone layout (style.css, at 700 px and narrower). Sized
-	// here, before the page has laid out; a full-screen window can't be relied on to
-	// fill a CI display, which has no window manager.
-	if os.Getenv("HERDRUP_SMOKE_PHONE") == "1" {
-		win.SetContentSize(360, 780)
 	}
 	win.Page().OnDOMReady(func() { log.Print("smoke: native DOM ready") })
 	// The page's own deadline runs from its load: the webview can start

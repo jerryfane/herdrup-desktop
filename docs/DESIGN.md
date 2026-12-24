@@ -610,13 +610,17 @@ Each [release](https://github.com/jerryfane/herdrup-desktop/releases) has the in
 - **Linux** (x64, and arm64 such as a Raspberry Pi 4/5 with a 64-bit OS: use the `arm64` files),
   either:
   - the Debian package, for Debian and Ubuntu: `sudo apt install ./herdrup_<version>_amd64.deb`
-    installs the app in `/opt/herdrup`, with its entry in the applications menu, and pulls in GTK 3
-    and WebKitGTK 4.1;
+    installs the app in `/opt/herdrup`, with its entry in the applications menu, and pulls in
+    GTK 4.14+ (`libgtk-4-1`) and WebKitGTK 6.0 (`libwebkitgtk-6.0-4`); Debian 12 and Ubuntu 22.04
+    are not supported;
   - or, on any distribution, without root: download `herdrup-<version>-linux-amd64.tar.gz` and
     `install.sh` into one folder and run `sh install.sh`. It installs the app in
     `~/.local/herdrup.app` with its menu entry (`sh install.sh --uninstall` removes it and keeps your
-    settings). The app needs GTK 4.14+ and WebKitGTK 6.0 (`libgtk-4-1`, `libwebkitgtk-6.0-4`); the script says how to install them
-    when it is missing.
+    settings). The app needs GTK 4.14+ and WebKitGTK 6.0 (`libgtk-4-1`, `libwebkitgtk-6.0-4`);
+    Debian 12 and Ubuntu 22.04 are not supported, and `install.sh` checks GTK before installing.
+    Linux GTK 4 builds publish and read `update-linux-gtk4-<arch>.json` rather than the legacy
+    GTK 3 `update-linux-<arch>.json` feed so earlier 0.7.1 installs on Debian 12 / Ubuntu 22.04
+    never self-update into a build they cannot start.
 
 ## How it talks to herdr
 
@@ -666,8 +670,9 @@ Clicking it returns to the originating machine and session before revealing the 
 If the agent has since been archived, its Archived disclosure opens to reveal the card.
 A launch-time click waits for the window and destination board; a password-only
 machine asks for credentials in the connection form. With a tray, closing the window
-hides it there; quit from the tray or the menu bar (App, File, Edit and Window). On Linux the tray needs
-`libayatana-appindicator3-1`; without it the app runs without one and closing the window quits.
+hides it there; quit from the tray or the menu bar (App, File, Edit and Window). On Linux the tray
+uses D-Bus StatusNotifierItem (`libayatana-appindicator3-1` is no longer required); when the desktop
+has no StatusNotifierWatcher, the app runs without a tray icon and closing the window quits.
 
 Right-click an agent row for herdrup's agent menu: Stop agent, Rename, Avatar…, Star, Move to
 folder, Restart agent, Switch harness, Swap subscription and Archive (native, with SF Symbol icons on
@@ -706,8 +711,7 @@ herdr at the pin, or when `types_gen.go` is stale or hand-edited.
 
 ## Develop
 
-Needs Go 1.27.3+ and Bun. On Linux, the app needs GTK 4.14+ and WebKitGTK 6.0 at run time (`libgtk-4-1`, `libwebkitgtk-6.0-4`), and
-`libayatana-appindicator3-1` for its tray icon.
+Needs Go 1.27.3+ and Bun. On Linux, the app needs GTK 4.14+ and WebKitGTK 6.0 at run time (`libgtk-4-1`, `libwebkitgtk-6.0-4`; Debian 12 and Ubuntu 22.04 are not supported). The tray icon uses D-Bus StatusNotifierItem.
 
 ```sh
 bun install

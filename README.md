@@ -160,7 +160,7 @@ computer: over [Tailscale](https://tailscale.com) or your local network.
 | **macOS** (Apple silicon and Intel) | `herdrup-<version>.dmg` | Signed with a Developer ID and notarized by Apple from 0.1.0-preview.24 on: it opens like any other app. |
 | **Windows** (x64) | `herdrup-setup-<version>-amd64.exe` | Installs for the current user, no admin rights. SmartScreen asks first: More info → Run anyway. |
 | **Debian, Ubuntu** (x64, arm64) | `herdrup_<version>_amd64.deb` | `sudo apt install ./herdrup_<version>_amd64.deb` |
-| **Any Linux**, no root | `herdrup-<version>-linux-amd64.tar.gz` + `install.sh` | `sh install.sh` in the folder holding both. Needs WebKitGTK 4.1. |
+| **Any Linux**, no root | `herdrup-<version>-linux-amd64.tar.gz` + `install.sh` | `sh install.sh` in the folder holding both. Needs GTK 4.14+ and WebKitGTK 6.0 (Ubuntu 24.04+, Debian 13+; Debian 12 and Ubuntu 22.04 are not supported). |
 
 The latest release is the newest stable one; previews are on the
 [releases page](https://github.com/jerryfane/herdrup-desktop/releases), marked Pre-release.
@@ -179,7 +179,7 @@ the live terminal, Gram and status.
 
 ## Build from source
 
-Needs Go 1.27.3+ and [Bun](https://bun.sh). On Linux, the app also needs GTK 3 and WebKitGTK 4.1.
+Needs Go 1.27.3+ and [Bun](https://bun.sh). On Linux, the app also needs GTK 4.14+ and WebKitGTK 6.0 (Debian 12 and Ubuntu 22.04 are not supported).
 
 ```bash
 bun install
