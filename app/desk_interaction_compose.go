@@ -361,8 +361,9 @@ func classifyComposerPrompt(
 		return promptVerifyWrittenToPTY, nextComposerObserved
 	}
 	// Without attempt-bound composer evidence (older herdr or harness without
-	// composer detection), an observed transition into working confirms the turn.
-	if attemptID == "" && current.AgentStatus == herdrapi.AgentStatusWorking &&
+	// composer detection), an observed transition into working relative to a
+	// non-empty echoed agent snapshot confirms the turn (herdrup#1454 parity).
+	if attemptID == "" && prompted.AgentStatus != "" && current.AgentStatus == herdrapi.AgentStatusWorking &&
 		(prompted.AgentStatus != herdrapi.AgentStatusWorking || current.StateChangeSeq > prompted.StateChangeSeq) {
 		return promptVerifySubmitted, nextComposerObserved
 	}

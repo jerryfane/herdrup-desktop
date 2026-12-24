@@ -714,6 +714,27 @@ test("unsupported peers are skipped until re-probe interval or saved-machine sta
   );
   expect(idleCleared.cleared).toEqual([]);
   expect(idleCleared.map.has("pi-burj")).toBe(true);
+
+  // Parity with herdrup#1451: peer upgrades and reconnects while its VERY FIRST probe
+  // (started=1) is still in flight and `unsupportedPeers` is still empty. `clearReconnectedPeers`
+  // still reports it so `readPeers` stamps `unsupportedClearedSeq`, preventing the stale first
+  // probe's `missingFeature` from poisoning it.
+  const firstReconnect = clearReconnectedPeers(
+    new Map(),
+    [{ alias: "pi-burj", reachability: "unreachable" }],
+    [{ alias: "pi-burj", reachability: "reachable" }],
+  );
+  expect(firstReconnect.cleared).toEqual(["pi-burj"]);
+  const firstClearedSeq = new Map([["pi-burj", 2]]);
+  const afterStaleFirst = updateUnsupportedPeers(
+    firstReconnect.map,
+    [{ machine: burj, guests: false, pages: 0, page: page([], { missingFeature: true }) }],
+    scope,
+    t0 + 10_000,
+    1,
+    firstClearedSeq,
+  );
+  expect(afterStaleFirst.has("pi-burj")).toBe(false);
 });
 
 test("partial local refresh preserves remote batches, pending marks, and remote error banners", () => {
