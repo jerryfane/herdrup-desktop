@@ -60,37 +60,42 @@ export function initAndroidBack(
   const doc = options?.doc ?? document;
   doc.documentElement.classList.add("platform-android");
 
-  let guardPushed = false;
-  let ignoringPop = false;
+  // Explicit 3-state guard lifecycle prevents losing sync when one layer closes
+  // and another opens before the async popstate from history.back() arrives:
+  // never pushState while a pop is still in flight; settle in onPopState instead.
+  let guardState: "idle" | "pushed" | "popping" = "idle";
 
   const canHandleBack = () => hooks.openDialogs().length > 0 || hooks.detailOpen();
 
   const sync = () => {
     const needGuard = canHandleBack();
-    if (needGuard && !guardPushed) {
-      guardPushed = true;
+    if (guardState === "popping") {
+      return;
+    }
+    if (needGuard && guardState === "idle") {
+      guardState = "pushed";
       try {
         win.history.pushState({ [GUARD_KEY]: true }, "");
       } catch {
-        guardPushed = false;
+        guardState = "idle";
       }
-    } else if (!needGuard && guardPushed) {
-      guardPushed = false;
-      ignoringPop = true;
+    } else if (!needGuard && guardState === "pushed") {
+      guardState = "popping";
       try {
         win.history.back();
       } catch {
-        ignoringPop = false;
+        guardState = "idle";
       }
     }
   };
 
   const onPopState = () => {
-    if (ignoringPop) {
-      ignoringPop = false;
+    if (guardState === "popping") {
+      guardState = "idle";
+      sync();
       return;
     }
-    guardPushed = false;
+    guardState = "idle";
     const dialogs = hooks.openDialogs();
     if (dialogs.length > 0) {
       const top = dialogs[dialogs.length - 1]!;

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -38,8 +39,9 @@ const (
 )
 
 // GramOpen asks the page to switch to the Gram tab (e.g. when the user taps a
-// mobile Gram push notification).
-var GramOpen = mygo.NewEvent[bool]("gram:open")
+// mobile Gram push notification). The payload is "owner" for owner Gram or
+// "guest:<grantID>" for a shared guest Gram.
+var GramOpen = mygo.NewEvent[string]("gram:open")
 
 type androidFirebaseConfig struct {
 	ProjectID string
@@ -102,8 +104,11 @@ type mobilePush struct {
 	syncRunning       bool
 	syncDirty         bool
 	registeredTargets map[string]bool
+	unregistered      map[*engine.Client]bool
+	originToMachine   map[string]string
 	pendingTap        *pushOpenPayload
-	pendingGram       bool
+	pendingGram       string
+	dialOfflineOwner  func(ctx context.Context, m Machine) (*engine.Client, func(), error)
 }
 
 func (p *mobilePush) init(relayURL string) {
@@ -117,6 +122,30 @@ func (p *mobilePush) init(relayURL string) {
 	if p.httpClient == nil {
 		p.httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
+}
+
+func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
+	machineID = strings.TrimSpace(machineID)
+	originMachineID = strings.TrimSpace(originMachineID)
+	if machineID == "" || originMachineID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.originToMachine == nil {
+		p.originToMachine = map[string]string{}
+	}
+	p.originToMachine[originMachineID] = machineID
+	p.mu.Unlock()
+}
+
+func (p *mobilePush) machineForOrigin(originMachineID string) string {
+	originMachineID = strings.TrimSpace(originMachineID)
+	if originMachineID == "" {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.originToMachine[originMachineID]
 }
 
 func (p *mobilePush) markRegistered(targetID string) {
@@ -153,12 +182,8 @@ func (p *mobilePush) enrollRelay(ctx context.Context, fcmToken string) (string, 
 	relayURL := p.relayURL
 	client := p.httpClient
 	p.mu.Unlock()
-
-	if relayURL == "" {
-		relayURL = defaultPushRelayURL
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+	if relayURL == "" || client == nil {
+		return "", errors.New("push relay not initialized")
 	}
 
 	payload, err := json.Marshal(struct {
@@ -321,6 +346,12 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 	if target.client == nil {
 		return nil
 	}
+	d.mobilePush.mu.Lock()
+	alreadyUnregistered := d.mobilePush.unregistered[target.client]
+	d.mobilePush.mu.Unlock()
+	if alreadyUnregistered {
+		return nil
+	}
 	prefs, mutedPanes, mutedGuests, err := d.notificationSnapshot()
 	if err != nil {
 		return err
@@ -330,6 +361,8 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 
 	// A muted guest share must not push to this device: unregister instead of
 	// sending its "guest:<grantID>" key in muted_panes (which only matches pane IDs).
+	// Record target.client as synced after unregister succeeds so 15 s guest polls
+	// do not repeat unregister_device.
 	if target.guestMuteKey != "" && mutedGuests[target.guestMuteKey] {
 		if err := target.client.NotificationsUnregisterDevice(callCtx, herdrapi.NotificationsUnregisterDeviceParams{
 			DeviceToken: deviceToken,
@@ -337,9 +370,7 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 			return err
 		}
 		d.mobilePush.mu.Lock()
-		if d.mobilePush.activeClient == target.client {
-			d.mobilePush.activeClient = nil
-		}
+		d.mobilePush.activeClient = target.client
 		d.mobilePush.mu.Unlock()
 		d.mobilePush.clearRegistered(target.targetID)
 		return nil
@@ -379,6 +410,10 @@ func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID string) {
 
 	d.mobilePush.mu.Lock()
 	deviceToken := d.mobilePush.deviceToken
+	if d.mobilePush.unregistered == nil {
+		d.mobilePush.unregistered = map[*engine.Client]bool{}
+	}
+	d.mobilePush.unregistered[ec] = true
 	if d.mobilePush.activeClient == ec {
 		d.mobilePush.activeClient = nil
 	}
@@ -472,17 +507,21 @@ func (d *Desk) notificationSnapshot() (NotificationPreferences, []string, map[st
 	return n.preferences, paneIDs, mutedGuests, nil
 }
 
-// openGram asks the frontend to switch to the Gram tab, retaining the request
-// until the page acknowledges it (mirrors openAppUpdates).
-func (d *Desk) openGram() {
+// openGram asks the frontend to switch to the Gram tab ("owner" or
+// "guest:<grantID>"), retaining the request until the page acknowledges it.
+func (d *Desk) openGram(target string) {
+	if target == "" {
+		target = "owner"
+	}
 	d.mobilePush.mu.Lock()
-	d.mobilePush.pendingGram = true
+	d.mobilePush.pendingGram = target
 	d.mobilePush.mu.Unlock()
-	_ = GramOpen.Broadcast(true)
+	_ = GramOpen.Broadcast(target)
 }
 
-// PendingGram reports a Gram open request (from a mobile push tap) not yet shown.
-func (d *Desk) PendingGram() bool {
+// PendingGram reports a Gram open request (from a mobile push tap) not yet
+// shown: "" when none, "owner" for owner Gram, or "guest:<grantID>".
+func (d *Desk) PendingGram() string {
 	d.mobilePush.mu.Lock()
 	defer d.mobilePush.mu.Unlock()
 	return d.mobilePush.pendingGram
@@ -491,49 +530,110 @@ func (d *Desk) PendingGram() bool {
 // GramOpened acknowledges that the page switched to the Gram tab.
 func (d *Desk) GramOpened() {
 	d.mobilePush.mu.Lock()
-	d.mobilePush.pendingGram = false
+	d.mobilePush.pendingGram = ""
 	d.mobilePush.mu.Unlock()
 }
 
 // pushOpenPayload represents the notification data JSON received when the user
-// taps an Android push notification.
+// taps an Android push notification. Values may be native JSON (tests / direct)
+// or stringified (Android FCM data extras delivered by PushPlugin.kt).
 type pushOpenPayload struct {
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	Kind        string `json:"kind"`
-	GramID      string `json:"gram_id"`
-	PaneID      string `json:"pane_id"`
-	WorkspaceID string `json:"workspace_id"`
-	MachineID   string `json:"machine_id"`
-	Session     string `json:"session"`
-	GrantID     string `json:"grant_id"`
-	HerdrGuest  any    `json:"herdr_guest"`
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Kind       string `json:"kind"`
+	Gram       any    `json:"gram"`
+	GramID     string `json:"gram_id"`
+	PaneID     string `json:"pane_id"`
+	MachineID  string `json:"machine_id"`
+	Session    string `json:"session"`
+	GrantID    string `json:"grant_id"`
+	HerdrGuest any    `json:"herdr_guest"`
+	HerdrAsk   any    `json:"herdr_ask"`
 }
 
-func (p pushOpenPayload) isGram() bool {
+type guestPushRoute struct {
+	HostID   string `json:"host_id"`
+	GuestID  string `json:"guest_id"`
+	GrantID  string `json:"grant_id"`
+	Kind     string `json:"kind"`
+	GramID   string `json:"gram_id"`
+	FolderID string `json:"folder_id"`
+	Target   string `json:"target"`
+}
+
+func jsonFlagTrue(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "true" || s == "1"
+	}
+	return false
+}
+
+func (p pushOpenPayload) isOwnerGram() bool {
+	if jsonFlagTrue(p.Gram) {
+		return true
+	}
 	t := strings.ToLower(strings.TrimSpace(p.Type))
 	k := strings.ToLower(strings.TrimSpace(p.Kind))
 	return p.GramID != "" || t == "gram" || k == "gram" || strings.HasPrefix(p.ID, "gram:")
 }
 
-func (p pushOpenPayload) guestGrantID() (string, bool) {
-	if g := strings.TrimSpace(p.GrantID); g != "" {
-		return g, true
-	}
-	switch v := p.HerdrGuest.(type) {
-	case string:
-		return strings.TrimSpace(v), true
-	case bool:
-		return "", v
+func (p pushOpenPayload) askMachineID() string {
+	var raw map[string]any
+	switch v := p.HerdrAsk.(type) {
 	case map[string]any:
-		for _, key := range []string{"grant_id", "grantId", "id"} {
-			if s, ok := v[key].(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s), true
+		raw = v
+	case string:
+		if strings.TrimSpace(v) != "" {
+			_ = json.Unmarshal([]byte(v), &raw)
+		}
+	}
+	if s, ok := raw["machine_id"].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func (p pushOpenPayload) guestRoute() (guestPushRoute, bool) {
+	var route guestPushRoute
+	switch v := p.HerdrGuest.(type) {
+	case nil:
+		if g := strings.TrimSpace(p.GrantID); g != "" {
+			return guestPushRoute{GrantID: g, Kind: strings.TrimSpace(p.Kind), Target: strings.TrimSpace(p.PaneID)}, true
+		}
+		return guestPushRoute{}, false
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return guestPushRoute{}, false
+		}
+		if strings.HasPrefix(s, "{") {
+			if err := json.Unmarshal([]byte(s), &route); err == nil {
+				return route, true
 			}
 		}
-		return "", true
+		return guestPushRoute{GrantID: s}, true
+	case map[string]any:
+		if b, err := json.Marshal(v); err == nil && json.Unmarshal(b, &route) == nil {
+			if route.GrantID == "" {
+				for _, key := range []string{"grantId", "id"} {
+					if s, ok := v[key].(string); ok && strings.TrimSpace(s) != "" {
+						route.GrantID = strings.TrimSpace(s)
+						break
+					}
+				}
+			}
+			return route, true
+		}
+	case bool:
+		if v {
+			return guestPushRoute{GrantID: strings.TrimSpace(p.GrantID)}, true
+		}
 	}
-	return "", false
+	return guestPushRoute{}, false
 }
 
 // handleMobilePushOpened routes a tapped mobile push notification into the
@@ -550,6 +650,60 @@ func (d *Desk) handleMobilePushOpened(data []byte) (AgentTarget, bool) {
 	return d.routeMobilePushPayload(p, true)
 }
 
+func (d *Desk) resolveGuestGrant(route guestPushRoute) (grantID, agentTarget string) {
+	hostID := strings.TrimSpace(route.HostID)
+	guestID := strings.TrimSpace(route.GuestID)
+	if hostID != "" && guestID != "" {
+		grantID = hostID + "/" + guestID
+	} else if g := strings.TrimSpace(route.GrantID); g != "" {
+		grantID = g
+	}
+	if d.guestStore != nil {
+		if shares, err := d.guestStore.List(); err == nil {
+			for _, a := range shares {
+				if (grantID != "" && a.ID() == grantID) ||
+					(hostID != "" && guestID != "" && a.Endpoint.HostID == hostID && a.GuestID == guestID) ||
+					(grantID == "" && guestID != "" && a.GuestID == guestID) {
+					return a.ID(), strings.TrimSpace(a.AgentTarget)
+				}
+			}
+		}
+	}
+	return grantID, ""
+}
+
+func (d *Desk) resolveOwnerMachineID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if mapped := d.mobilePush.machineForOrigin(id); mapped != "" {
+		return mapped
+	}
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err == nil {
+		for _, m := range st.Machines {
+			mid := machineID(m)
+			if mid == id || (m.SyncID != "" && m.SyncID == id) || (m.LocalID != "" && m.LocalID == id) {
+				return mid
+			}
+		}
+	}
+	return id
+}
+
+func (d *Desk) savedOwnerMachineCount() int {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return 0
+	}
+	return len(st.Machines)
+}
+
 func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (AgentTarget, bool) {
 	if p.ID != "" {
 		if target, ok := notificationTarget(p.ID); ok {
@@ -557,13 +711,8 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 			return target, true
 		}
 	}
-	if p.isGram() {
-		d.openGram()
-		return AgentTarget{}, true
-	}
-	paneID := strings.TrimSpace(p.PaneID)
-	grantID, isGuest := p.guestGrantID()
-	if isGuest {
+	if route, isGuest := p.guestRoute(); isGuest {
+		grantID, savedTarget := d.resolveGuestGrant(route)
 		if grantID == "" {
 			d.mu.Lock()
 			if d.link != nil && d.link.guest != nil {
@@ -578,7 +727,31 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 			}
 			return AgentTarget{}, false
 		}
+		if strings.EqualFold(strings.TrimSpace(route.Kind), "gram") || strings.TrimSpace(route.GramID) != "" {
+			d.openGram("guest:" + grantID)
+			return AgentTarget{}, true
+		}
+		paneID := strings.TrimSpace(route.Target)
 		if paneID == "" {
+			paneID = strings.TrimSpace(p.PaneID)
+		}
+		if paneID == "" {
+			paneID = savedTarget
+		}
+		if paneID == "" {
+			// Single-agent share not yet in guestStore or folder target missing:
+			// if already connected to that guest share with a board, pick its agent.
+			d.mu.Lock()
+			if d.link != nil && d.link.guest != nil && d.link.grantID == grantID && len(d.link.agents) == 1 {
+				paneID = d.link.agents[0].PaneID
+			}
+			d.mu.Unlock()
+		}
+		if paneID == "" {
+			if allowDefer {
+				d.storePendingPushTap(p)
+				return AgentTarget{}, true
+			}
 			return AgentTarget{}, false
 		}
 		target := AgentTarget{
@@ -589,14 +762,23 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 		d.requestAgent(target)
 		return target, true
 	}
+	if p.isOwnerGram() {
+		d.openGram("owner")
+		return AgentTarget{}, true
+	}
+	paneID := strings.TrimSpace(p.PaneID)
 	if paneID == "" {
 		return AgentTarget{}, false
 	}
 	machineID := strings.TrimSpace(p.MachineID)
+	if machineID == "" {
+		machineID = p.askMachineID()
+	}
 	session := strings.TrimSpace(p.Session)
 	if machineID != "" {
+		resolved := d.resolveOwnerMachineID(machineID)
 		target := AgentTarget{
-			MachineID: machineID,
+			MachineID: resolved,
 			Session:   sessionKey(session),
 			PaneID:    paneID,
 		}
@@ -604,23 +786,19 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 		return target, true
 	}
 
-	// No explicit machine_id in payload (herdr agent push carries pane_id +
-	// workspace_id): resolve only against an owner link whose board holds
-	// paneID (or when the board hasn't listed yet on a single-host setup).
-	// Never route onto a guest link or a different host whose board omits paneID.
+	// No explicit machine_id in payload (legacy herdr agent push carries only
+	// pane_id): never guess across multiple saved owner machines because every
+	// host reuses pane IDs like w1:p1. Resolve only when at most one owner
+	// machine is saved and the active owner link's board contains paneID.
+	if d.savedOwnerMachineCount() > 1 {
+		return AgentTarget{}, false
+	}
 	d.mu.Lock()
 	var resolvedMachine, resolvedSession string
-	if d.link != nil && d.link.guest == nil {
-		hasBoard := d.link.agents != nil
-		onBoard := slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID })
-		if onBoard {
-			resolvedMachine = d.link.id
-			resolvedSession = d.link.session
-		} else if !hasBoard {
-			// Connected but board not populated yet: defer until board arrives
-			// unless allowDefer is false.
-			resolvedMachine = ""
-		}
+	if d.link != nil && d.link.guest == nil &&
+		slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID }) {
+		resolvedMachine = d.link.id
+		resolvedSession = d.link.session
 	}
 	d.mu.Unlock()
 
@@ -688,12 +866,58 @@ func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context
 	}()
 }
 
-// warnIfUnregisteredOffline logs when a removed disconnected owner machine
-// still held a push registration that could not be cleared without reconnecting.
-func (d *Desk) noteDisconnectedMachineRemoved(machineID string) {
+// unregisterOfflineOwnerMachine attempts a short best-effort SSH dial to
+// unregister this device when a disconnected saved owner machine is removed.
+// Password-only machines cannot be dialed unattended and are logged clearly.
+func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 	if !d.mobilePush.wasRegistered(machineID) {
 		return
 	}
-	log.Printf("mobile push: removed disconnected machine %s; remote push registration could not be cleared while offline", machineID)
-	d.mobilePush.clearRegistered(machineID)
+	d.mobilePush.mu.Lock()
+	hasToken := d.mobilePush.deviceToken != ""
+	dial := d.mobilePush.dialOfflineOwner
+	d.mobilePush.mu.Unlock()
+	if !hasToken {
+		d.mobilePush.clearRegistered(machineID)
+		return
+	}
+	if dial == nil {
+		if m.KeyPath == "" {
+			log.Printf("mobile push: removed disconnected password-auth machine %s; remote push registration could not be cleared unattended", machineID)
+			d.mobilePush.clearRegistered(machineID)
+			return
+		}
+		dial = d.dialOwnerForUnregister
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		ec, cleanup, err := dial(ctx, m)
+		if err != nil {
+			log.Printf("mobile push offline owner unregister (%s): %v", machineID, err)
+			return
+		}
+		defer cleanup()
+		d.unregisterMobilePush(ec, machineID)
+	}()
+}
+
+func (d *Desk) dialOwnerForUnregister(ctx context.Context, m Machine) (*engine.Client, func(), error) {
+	keyPEM, err := os.ReadFile(m.KeyPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := dialWithPinFallback(ctx, bridge.Config{
+		Host: m.Host, Port: m.Port, User: m.User, Session: m.Session,
+		KeyPEM: keyPEM, Pins: d.pinsFor(m), HostKeyAlgorithms: hostKeyAlgorithms(m),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	view, err := c.ForSession(m.Session)
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	return engine.New(engine.Bridge(view)), func() { _ = c.Close() }, nil
 }

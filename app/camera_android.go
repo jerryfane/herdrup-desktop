@@ -85,14 +85,17 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 		// so a denied permission prompt closes the scanner and reaches the page.
 		offErr := mygo.Native("camera").On("error", func(data []byte) {
 			var e struct {
+				Code    string `json:"code"`
 				Message string `json:"message"`
 			}
-			if json.Unmarshal(data, &e) == nil && strings.TrimSpace(e.Message) != "" {
-				msg := strings.TrimSpace(e.Message)
-				if strings.Contains(strings.ToLower(msg), "may not use") {
-					finish(w, "", errors.New("camera permission denied: "+msg))
-				} else {
-					finish(w, "", errors.New(msg))
+			if json.Unmarshal(data, &e) == nil {
+				switch e.Code {
+				case "permission_denied":
+					finish(w, "", errors.New("camera_permission_denied"))
+				default:
+					if msg := strings.TrimSpace(e.Message); msg != "" {
+						finish(w, "", errors.New(msg))
+					}
 				}
 			}
 		})

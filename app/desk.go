@@ -1290,7 +1290,8 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 		d.storeMu.Unlock()
 		return false, nil
 	}
-	syncID := st.Machines[i].SyncID
+	removedMachine := st.Machines[i]
+	syncID := removedMachine.SyncID
 	if syncID != "" {
 		// Pushed as a tombstone on the next sync, so the account's other
 		// devices drop it too. Kept before the machine goes: a removal the
@@ -1333,7 +1334,7 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	if pushClient != nil {
 		d.unregisterMobilePush(pushClient, id)
 	} else {
-		d.noteDisconnectedMachineRemoved(id)
+		d.unregisterOfflineOwnerMachine(id, removedMachine)
 	}
 	if wasActive || connected {
 		d.Disconnect()
@@ -1823,6 +1824,12 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 			d.publishLocked(b)
 			d.boards.store(b)
+			for _, a := range u.Agents {
+				if (a.MachineID == nil || *a.MachineID == "") && a.OriginMachineID != nil && *a.OriginMachineID != "" {
+					d.mobilePush.noteOriginMachine(l.id, *a.OriginMachineID)
+					break
+				}
+			}
 			d.gramRoster(l, u.Agents, u.Pong.Capabilities, u.GramReply)
 			d.resolvePendingPushTap()
 		})

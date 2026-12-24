@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -160,6 +162,16 @@ func TestMobilePushEnrollSyncPrefsMutedGuestAndUnregister(t *testing.T) {
 	if len(guestTr.calls) != 1 || guestTr.calls[0].method != "notifications.unregister_device" {
 		guestTr.mu.Unlock()
 		t.Fatalf("muted guest calls = %+v, want 1 notifications.unregister_device", guestTr.calls)
+	}
+	guestTr.mu.Unlock()
+
+	// Repeated guest status polls must not re-send unregister_device while muted.
+	d.syncMobilePushIfNewClientAsync()
+	time.Sleep(30 * time.Millisecond)
+	guestTr.mu.Lock()
+	if len(guestTr.calls) != 1 {
+		guestTr.mu.Unlock()
+		t.Fatalf("muted guest repeat poll calls = %d, want 1", len(guestTr.calls))
 	}
 	guestTr.mu.Unlock()
 
@@ -351,21 +363,141 @@ func TestHandleMobilePushOpenedColdStartWrongMachineGuestAndGram(t *testing.T) {
 		t.Fatalf("PendingAgent after matching board = %+v", pending)
 	}
 
-	// 2. Guest alert routes to guest:<grantID>.
-	target, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":{"grant_id":"g7"},"pane_id":"p7"}`))
-	if !ok || target.MachineID != "guest:g7" || target.PaneID != "p7" {
-		t.Fatalf("guest tap = (%+v, %v)", target, ok)
+	// 2. Real herdr guest alerts (single-agent via guestStore + folder target + guest Gram,
+	// both as native JSON objects and stringified FCM data).
+	hostID := "AAAAAAAAAAAAAAAAAAAAAA" // 16 zero bytes, base64url unpadded
+	access := guest.Access{
+		GuestID:     "g7",
+		GuestName:   "visitor",
+		MachineLabel: "Lab",
+		OwnerName:   "Owner",
+		AgentName:   "builder",
+		AgentTarget: "%3",
+		Endpoint:    guest.Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
+		AcceptedAt:  time.Now(),
 	}
-
-	// 3. Gram alert opens Gram tab.
-	if _, ok := d.handleMobilePushOpened([]byte(`{"type":"gram","gram_id":"gm-1"}`)); !ok {
-		t.Fatal("expected gram tap to succeed")
+	if err := d.guestStore.Save(access); err != nil {
+		t.Fatal(err)
 	}
-	if !d.PendingGram() {
-		t.Fatal("expected PendingGram() == true after gram tap")
+	target, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":{"host_id":"` + hostID + `","guest_id":"g7","kind":"status"}}`))
+	if !ok || target.MachineID != "guest:"+hostID+"/g7" || target.PaneID != "%3" {
+		t.Fatalf("real single-agent guest tap = (%+v, %v)", target, ok)
+	}
+	target, ok = d.handleMobilePushOpened([]byte(`{"herdr_guest":"{\"host_id\":\"` + hostID + `\",\"guest_id\":\"g7\",\"kind\":\"status\",\"folder_id\":\"f1\",\"target\":\"%9\"}"}`))
+	if !ok || target.MachineID != "guest:"+hostID+"/g7" || target.PaneID != "%9" {
+		t.Fatalf("FCM folder guest tap = (%+v, %v)", target, ok)
+	}
+	if _, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":"{\"host_id\":\"` + hostID + `\",\"guest_id\":\"g7\",\"kind\":\"gram\",\"gram_id\":\"gm-9\"}"}`)); !ok {
+		t.Fatal("expected FCM guest gram tap to succeed")
+	}
+	if got := d.PendingGram(); got != "guest:"+hostID+"/g7" {
+		t.Fatalf("PendingGram() after guest gram = %q, want guest:%s/g7", got, hostID)
 	}
 	d.GramOpened()
-	if d.PendingGram() {
-		t.Fatal("expected PendingGram() == false after GramOpened()")
+
+	// 3. Real herdr owner Gram alert (boolean true and FCM string "true") opens owner Gram.
+	for _, raw := range []string{
+		`{"gram":true,"pane_id":"","workspace_id":""}`,
+		`{"gram":"true","pane_id":"","workspace_id":""}`,
+	} {
+		if _, ok := d.handleMobilePushOpened([]byte(raw)); !ok {
+			t.Fatalf("expected owner gram tap %s to succeed", raw)
+		}
+		if got := d.PendingGram(); got != "owner" {
+			t.Fatalf("PendingGram() for %s = %q, want owner", raw, got)
+		}
+		d.GramOpened()
+		if got := d.PendingGram(); got != "" {
+			t.Fatalf("PendingGram() after GramOpened() = %q, want empty", got)
+		}
+	}
+}
+
+func TestHandleMobilePushOpenedMultiMachineDisambiguation(t *testing.T) {
+	d := newDesk(t.TempDir())
+	m1 := Machine{Host: "alpha.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	m2 := Machine{Host: "beta.example", Port: 22, User: "root", KeyPath: "/tmp/k2"}
+	if err := d.store(machineStore{Machines: []Machine{m1, m2}}); err != nil {
+		t.Fatal(err)
+	}
+	id1, id2 := machineID(m1), machineID(m2)
+	d.mobilePush.noteOriginMachine(id1, "origin-alpha")
+	d.mobilePush.noteOriginMachine(id2, "origin-beta")
+
+	// Connected to alpha with w1:p1 on board.
+	d.mu.Lock()
+	d.link = &link{
+		id:      id1,
+		session: "default",
+		agents:  []herdrapi.AgentInfo{{PaneID: "w1:p1"}},
+	}
+	d.mu.Unlock()
+
+	// Without machine_id across 2 saved machines, w1:p1 is ambiguous and must NOT misroute.
+	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`)); ok {
+		t.Fatal("expected ambiguous multi-machine pane_id without machine_id to be rejected")
+	}
+
+	// With machine_id matching origin-beta, routes accurately to beta (even while connected to alpha).
+	target, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","machine_id":"origin-beta"}`))
+	if !ok || target.MachineID != id2 || target.PaneID != "w1:p1" {
+		t.Fatalf("origin-beta tap = (%+v, %v), want machine %s", target, ok, id2)
+	}
+
+	// With herdr_ask.machine_id (stringified FCM), routes accurately to alpha.
+	target, ok = d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","herdr_ask":"{\"machine_id\":\"origin-alpha\"}"}`))
+	if !ok || target.MachineID != id1 || target.PaneID != "w1:p1" {
+		t.Fatalf("herdr_ask origin-alpha tap = (%+v, %v), want machine %s", target, ok, id1)
+	}
+}
+
+func TestRemoveDisconnectedOwnerMachineUnregistersPush(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"capability":"hpr1.offlineUnregCap"}`))
+	}))
+	defer srv.Close()
+
+	d := newDesk(t.TempDir())
+	d.mobilePush.init(srv.URL)
+	d.mobilePush.httpClient = srv.Client()
+
+	m := Machine{Host: "offline.example", Port: 22, User: "root", KeyPath: "/tmp/key"}
+	if err := d.store(machineStore{Machines: []Machine{m}}); err != nil {
+		t.Fatal(err)
+	}
+	mid := machineID(m)
+
+	if err := d.onMobilePushToken(context.Background(), "fcm-offline-remove"); err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.markRegistered(mid)
+
+	unregDone := make(chan string, 1)
+	offlineTr := &fakePushTransport{
+		onCall: func(method string, params json.RawMessage) {
+			if method == "notifications.unregister_device" {
+				var p herdrapi.NotificationsUnregisterDeviceParams
+				_ = json.Unmarshal(params, &p)
+				unregDone <- p.DeviceToken
+			}
+		},
+	}
+	d.mobilePush.dialOfflineOwner = func(_ context.Context, got Machine) (*engine.Client, func(), error) {
+		if got.Host != m.Host {
+			t.Errorf("dial host = %q, want %q", got.Host, m.Host)
+		}
+		return engine.New(offlineTr), func() {}, nil
+	}
+
+	if err := d.RemoveMachine(mid); err != nil {
+		t.Fatalf("RemoveMachine: %v", err)
+	}
+	select {
+	case tok := <-unregDone:
+		if tok != androidDeviceTokenID("fcm-offline-remove") {
+			t.Fatalf("unregistered token = %q, want %q", tok, androidDeviceTokenID("fcm-offline-remove"))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for offline owner unregister_device")
 	}
 }

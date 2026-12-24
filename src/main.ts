@@ -1082,8 +1082,19 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
   render();
 }
 events.appUpdateOpen.on(showAppUpdates);
-function showGramFromPush() {
+function showGramFromPush(target: string) {
   void Desk.gramOpened().catch(() => {});
+  if (target.startsWith("guest:")) {
+    const grantID = target.slice("guest:".length);
+    choosingHost = false;
+    settingsPushed = false;
+    void Desk.connectGuest(grantID).then(() => {
+      guestActions.gram(grantID);
+    }).catch(() => {
+      guestActions.gram(grantID);
+    });
+    return;
+  }
   selectTab("gram");
 }
 events.gramOpen.on(showGramFromPush);
@@ -1097,8 +1108,10 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
   pendingAgent = { target, prompt, draft };
   const version = ++activationVersion;
   if (!pageReady) return;
-  tab = "agents";
+  if (target.machineID.startsWith("guest:")) guestTab = "agents";
+  else tab = "agents";
   choosingHost = false;
+  settingsPushed = false;
   buildTabBar();
   render();
   // Serialize connection/session changes; a superseded request must not
@@ -1132,8 +1145,22 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
 
 function revealPendingAgent() {
   const pending = pendingAgent;
-  if (!pageReady || !pending || !board?.listedAt || tab !== "agents") return;
+  if (!pageReady || !pending || !board?.listedAt) return;
   const target = pending.target;
+  const isGuestTarget = target.machineID.startsWith("guest:");
+  if (isGuestTarget) {
+    if (!shareShown(state) || guestTab !== "agents" || board.machineID !== target.machineID) return;
+    const allRows = board.board.sections.flatMap(s => s.rows);
+    if (!allRows.some(r => r.id === target.paneID)) return;
+    pendingAgent = null;
+    void selectInteraction(target, undefined, false, pending.prompt).then(() => {
+      if (pending.draft) fillComposer(target, pending.draft.text, pending.draft.send);
+      render();
+    });
+    void Desk.agentOpened(target).catch(() => undefined);
+    return;
+  }
+  if (tab !== "agents") return;
   const session = board.session === "default" ? "" : board.session;
   if (board.machineID !== target.machineID || session !== target.session) return;
   const row = rowsEl.querySelector<HTMLElement>(`:is(.row, .archived)[data-id="${CSS.escape(target.paneID)}"]`);
@@ -1245,22 +1272,27 @@ async function init(rendered: () => void) {
   document.body.append(compactBack);
   const canDismissHostChooser = () =>
     choosingHost && (state.phase === "connected" || state.phase === "connecting" || shareShown(state));
+  const activeTabNow = () => (shareShown(state) ? guestTab : tab);
+  const hostScreenVisible = () => choosingHost || (state.phase === "idle" && !shareShown(state));
+  const settingsDetailVisible = () =>
+    compactQuery.matches && !hostScreenVisible() && activeTabNow() === "settings" && settingsPushed;
+  const agentDetailVisible = () =>
+    compactQuery.matches && !hostScreenVisible() && activeTabNow() === "agents" && interactionVisible();
   androidBack = initAndroidBack({
     openDialogs: () => [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")],
-    detailOpen: () =>
-      canDismissHostChooser() || (compactQuery.matches && (settingsPushed || interactionVisible())),
+    detailOpen: () => canDismissHostChooser() || settingsDetailVisible() || agentDetailVisible(),
     closeDetail: () => {
       if (canDismissHostChooser()) {
         choosingHost = false;
         render();
         return;
       }
-      if (settingsPushed) {
+      if (settingsDetailVisible()) {
         settingsPushed = false;
         render();
         return;
       }
-      if (interactionVisible()) {
+      if (agentDetailVisible()) {
         closeInteraction();
         render();
       }
@@ -1368,7 +1400,7 @@ async function init(rendered: () => void) {
   }
   // An App updates request from before the page was ready (desk openAppUpdates).
   if (parts.appUpdates) void Desk.appUpdatesPending().then((pending) => { if (pending) showAppUpdates(); }).catch(() => {});
-  void Desk.pendingGram().then((pending) => { if (pending) showGramFromPush(); }).catch(() => {});
+  void Desk.pendingGram().then((target) => { if (target) showGramFromPush(target); }).catch(() => {});
   const version = activationVersion;
   const retained = await Desk.pendingAgent();
   if (version === activationVersion) pendingAgent = retained ? { target: retained } : null;
