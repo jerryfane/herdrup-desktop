@@ -310,9 +310,11 @@ export function updateUnsupportedPeers(
 }
 
 /** Clears cached unsupported peers whose live `PeerSummary.reachability` changed (from
- *  `boardChanged` -> `Desk.peers()`). Entries absent from `nextPeers` (e.g. a federated machine
- *  that currently has no agents on the board) are left untouched; `clearReconnectedUnsupportedPeers`
- *  handles saved machines that are removed (#1309). */
+ *  `boardChanged` -> `Desk.peers()`), and also reports peers that transitioned to `"reachable"`
+ *  even when `previous` is empty so `readPeers` stamps `unsupportedClearedSeq` and blocks a stale
+ *  first-probe `missingFeature` from poisoning a peer that upgraded mid-probe (herdrup#1451 parity).
+ *  Entries absent from `nextPeers` (e.g. a federated machine that currently has no agents on the
+ *  board) are left untouched; `clearReconnectedUnsupportedPeers` handles removed saved machines (#1309). */
 export function clearReconnectedPeers(
   previous: ReadonlyMap<string, number>,
   prevPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
@@ -320,16 +322,14 @@ export function clearReconnectedPeers(
 ): { map: Map<string, number>; cleared: string[] } {
   const map = new Map(previous);
   const cleared: string[] = [];
-  if (!map.size) return { map, cleared };
   const prevByAlias = new Map(prevPeers.map(p => [p.alias, p]));
-  const nextByAlias = new Map(nextPeers.map(p => [p.alias, p]));
-  for (const alias of previous.keys()) {
-    const after = nextByAlias.get(alias);
-    if (!after) continue;
-    const before = prevByAlias.get(alias);
+  for (const after of nextPeers) {
+    const before = prevByAlias.get(after.alias);
     if (!before || before.reachability !== after.reachability) {
-      map.delete(alias);
-      cleared.push(alias);
+      const wasUnsupported = map.delete(after.alias);
+      if (wasUnsupported || after.reachability === "reachable") {
+        cleared.push(after.alias);
+      }
     }
   }
   return { map, cleared };

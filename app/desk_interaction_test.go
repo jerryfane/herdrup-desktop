@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 func TestAgentViewRejectsStaleWrites(t *testing.T) {
@@ -660,6 +661,33 @@ func TestChatPromptWaitsForTheAgentsStatus(t *testing.T) {
 	case extra := <-settled:
 		t.Fatalf("refused prompt must not emit PromptSendSettled, got %+v", extra)
 	case <-time.After(30 * time.Millisecond):
+	}
+}
+
+func TestClassifyComposerPromptZeroPromptedSnapshotDoesNotMisreportBusyAgent(t *testing.T) {
+	// Parity with herdrup#1454: when an older server returns no echoed AgentInfo snapshot
+	// (zero-value prompted), an already-working agent must NOT be treated as submitted.
+	busy := herdrapi.AgentInfo{
+		PaneID:         "w1:p1",
+		TerminalID:     "t-1",
+		AgentStatus:    herdrapi.AgentStatusWorking,
+		StateChangeSeq: 9,
+	}
+	if verdict, _ := classifyComposerPrompt(herdrapi.AgentInfo{}, busy, false, false); verdict != promptVerifyPending {
+		t.Fatalf("zero prompted + busy agent before timeout: want pending, got %v", verdict)
+	}
+	if verdict, _ := classifyComposerPrompt(herdrapi.AgentInfo{}, busy, false, true); verdict != promptVerifyWrittenToPTY {
+		t.Fatalf("zero prompted + busy agent at timeout: want written_to_pty, got %v", verdict)
+	}
+	// With a real echoed idle snapshot, transitioning to working still confirms submitted.
+	idle := herdrapi.AgentInfo{
+		PaneID:         "w1:p1",
+		TerminalID:     "t-1",
+		AgentStatus:    herdrapi.AgentStatusIdle,
+		StateChangeSeq: 8,
+	}
+	if verdict, _ := classifyComposerPrompt(idle, busy, false, false); verdict != promptVerifySubmitted {
+		t.Fatalf("idle prompted + busy agent: want submitted, got %v", verdict)
 	}
 }
 
