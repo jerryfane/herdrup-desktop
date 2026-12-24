@@ -7,7 +7,8 @@ import { isPlainTerminalPane, plainTerminalPanes, type RawPaneInfo } from "../te
 import { ErrUnsupported } from "./engine";
 import { boardLink, ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** Legacy localStorage key from before server-backed terminals; migrated once per host and deleted. */
 export const SAVED_TERMINALS_KEY = "herdrup.web.terminals";

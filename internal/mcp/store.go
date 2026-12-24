@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/account"
+	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"golang.org/x/crypto/ssh"
@@ -81,7 +82,7 @@ func AccountRefreshLockPath(dataDir string) string {
 // DefaultSecretsService, key account.SecretKey = "account-refresh"),
 // serialized with Desktop via dataDir/account-refresh.lock.
 func AccountClient(dataDir string) *account.Client {
-	store := account.NewSecretsStore(mygo.Secrets.Service(secretsServiceName()), mygo.ErrSecretNotFound)
+	store := account.NewSecretsStore(mygosecrets.Adapter{Mod: mygo.Secrets.Service(secretsServiceName())}, mygo.ErrSecretNotFound)
 	var opts []account.Option
 	if lockPath := AccountRefreshLockPath(dataDir); lockPath != "" {
 		opts = append(opts, account.WithRefreshLock(lockPath))

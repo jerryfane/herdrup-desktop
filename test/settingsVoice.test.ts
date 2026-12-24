@@ -71,6 +71,7 @@ beforeAll(async () => {
     document: fakeDocument,
     navigator: { platform: "Linux", language: "en" },
     mygo: {
+      callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, listener: Listener) => {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name)!.add(listener);

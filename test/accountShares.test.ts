@@ -33,6 +33,7 @@ function bridge(answers: Record<string, unknown>) {
  const calls: unknown[][] = [];
  const listeners = new Map<string, Set<(payload: unknown) => void>>();
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name)!.add(l); return () => listeners.get(name)?.delete(l); },
   call: async (method: string, ...args: unknown[]) => {
    calls.push([method, ...args]);

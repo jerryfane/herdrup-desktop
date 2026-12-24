@@ -2,6 +2,7 @@ package i18n
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -66,12 +67,12 @@ type msgCase struct {
 
 // ParseMessage parses a message of ICU MessageFormat.
 func ParseMessage(s string) (*Message, error) {
-	linkTimes()
+	linkFormats()
 	return parseMessage(s)
 }
 
 // parseMessage is ParseMessage for the catalogs, which link the
-// formatting of dates as they are made.
+// formatting of dates and amounts as they are made.
 func parseMessage(s string) (*Message, error) {
 	p := &msgParser{s: s}
 	nodes, err := p.message(0, false)
@@ -163,12 +164,7 @@ func (m *Message) Cases(name string) []string {
 }
 
 func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 type msgParser struct {

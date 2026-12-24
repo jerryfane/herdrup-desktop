@@ -25,6 +25,7 @@ const (
 	objidMenu         = 0xFFFFFFFD // OBJID_MENU
 	dtHidePrefix      = 0x00100000
 	rdwFrame          = 0x0400
+	rdwErase          = 0x0004
 
 	odsSelected = 0x0001
 	odsGrayed   = 0x0002
@@ -215,7 +216,7 @@ func (w *window) drawMenuBarItem(lp uintptr) {
 	if plate == back {
 		box = nil
 	}
-	paintItem(dc, r, back, box, plate, float64(toPx(menuRadius, dpi)), func(img *bitmap, r rect) {
+	paintItem(dc, r, itemFill{back: back, plate: plate, alpha: 1}, box, float64(toPx(menuRadius, dpi)), func(img *bitmap, r rect) {
 		old, _, _ := procSelectObject.Call(img.dc, font)
 		label(img.dc, r)
 		procSelectObject.Call(img.dc, old)

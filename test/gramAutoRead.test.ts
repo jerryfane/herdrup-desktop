@@ -289,6 +289,7 @@ beforeAll(async () => {
       }
     },
     mygo: {
+      callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, l: (payload: unknown) => void) => {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name)!.add(l);

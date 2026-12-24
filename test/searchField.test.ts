@@ -21,6 +21,7 @@ test("searchField clears on first Escape and invokes onDismiss on Escape when al
   G.document = doc;
   G.devicePixelRatio = 1;
   G.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     call: () => Promise.resolve({ width: 15, height: 15, dataURL: "data:image/png;base64," }),
     on: () => () => {},
     once: () => () => {},

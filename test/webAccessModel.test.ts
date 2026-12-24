@@ -141,7 +141,7 @@ function drawRows(clock: SheetClock) {
  G.document = doc;
  // The rows' chevron glyph asks the app for an image; here that answer never comes.
  G.devicePixelRatio = 1;
- G.mygo = { call: () => new Promise(() => {}) };
+ G.mygo = { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: () => new Promise(() => {}) };
  const rows = choiceRows(doc.createElement("div") as unknown as HTMLElement, false, [{ id: "1d", seconds: 86_400 }, { id: "30d", seconds: 30 * 86_400 }], clock);
  const all = (rows.rows as unknown as FakeElement).all();
  const value = (key: string) => all.find(n => n.tagName === "button" && n.children[0]?.textContent === key)!.children[1]!.textContent;
@@ -313,6 +313,7 @@ test("the sheet opens on Ready; Approve checks the code and sends the choices, h
  G.devicePixelRatio = 1;
  // Only the app's IPC is stubbed.
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { on.set(name, l); return () => on.delete(name); },
   call: async (method: string, ...args: unknown[]) => {
    calls.push([method, ...args]);
@@ -408,6 +409,7 @@ function askingWindow({ holdMachines = false, requests = [{ id: "r1", browserNam
  // The notices' region measures itself (notices.ts); nothing here lays it out.
  G.ResizeObserver = class { observe() {} };
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { on.set(name, l); return () => on.delete(name); },
   call: async (method: string) => {
    calls.set(method, (calls.get(method) ?? 0) + 1);

@@ -26,7 +26,8 @@ import { version } from "../../package.json";
 import relays from "../../internal/webrelay/relays.json";
 import { toB64url } from "../webguest/b64url";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 declare const __HERDRUP_USAGE_PING__: boolean | undefined;
 /** Whether this is the release build (the define above; undefined outside Vite). */

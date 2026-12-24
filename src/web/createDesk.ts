@@ -16,7 +16,8 @@ import type { StartWatch } from "./startedAgents";
 import { nextFreeTerminalLabel, terminalDisplayLabel, type RawPaneInfo } from "../terminalListModel";
 import { listSessionPanes } from "./terminalsDesk";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_create.go creationSession. */
 interface Creation {

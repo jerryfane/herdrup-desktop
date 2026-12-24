@@ -61,12 +61,17 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 		"internal/i18ngen",
 		"internal/i18nlink",
 		"internal/l10n",
+		"internal/mobile",
+		"internal/nativegen",
+		"internal/nativelib",
 		"internal/nsis",
+		"internal/squashfs",
 		"internal/uimigrate",
 		"internal/uivet",
 		"internal/update",
 		"internal/wait",
 		"internal/webview2",
+		"locales",
 	} {
 		if err := copyTreeWritable(filepath.Join(modInfo.Dir, rel), filepath.Join(tmp, rel)); err != nil {
 			t.Fatalf("copying %s: %v", rel, err)
@@ -79,7 +84,7 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 		t.Fatalf("reading updates.go: %v", err)
 	}
 	sum := sha256.Sum256(origBytes)
-	const expectedUpdatesSha256 = "49d47cc07e0e593abbdf9ec8bdd57bbefb6c08d14306ef79c62d030e13c96ddf"
+	const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251"
 	if got := hex.EncodeToString(sum[:]); got != expectedUpdatesSha256 {
 		t.Fatalf("upstream cmd/mygo/updates.go sha256 mismatch: got %s want %s", got, expectedUpdatesSha256)
 	}
@@ -91,8 +96,38 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applying delta-prerelease-bases.patch: %v", err)
 	}
+	linuxUpdatesPatchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "linux-gtk4-updates.patch"))
+	if err != nil {
+		t.Fatalf("reading linux-gtk4-updates.patch: %v", err)
+	}
+	patched, err = applyStrictUnifiedPatch(patched, string(linuxUpdatesPatchBytes))
+	if err != nil {
+		t.Fatalf("applying linux-gtk4-updates.patch: %v", err)
+	}
 	if err := os.WriteFile(updatesPath, []byte(patched), 0o644); err != nil {
 		t.Fatalf("writing patched updates.go: %v", err)
+	}
+
+	installScriptPath := filepath.Join(tmp, "cmd", "mygo", "installscript.go")
+	origInstallBytes, err := os.ReadFile(installScriptPath)
+	if err != nil {
+		t.Fatalf("reading installscript.go: %v", err)
+	}
+	installSum := sha256.Sum256(origInstallBytes)
+	const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729"
+	if got := hex.EncodeToString(installSum[:]); got != expectedInstallScriptSha256 {
+		t.Fatalf("upstream cmd/mygo/installscript.go sha256 mismatch: got %s want %s", got, expectedInstallScriptSha256)
+	}
+	linuxInstallPatchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "linux-gtk4-installscript.patch"))
+	if err != nil {
+		t.Fatalf("reading linux-gtk4-installscript.patch: %v", err)
+	}
+	patchedInstall, err := applyStrictUnifiedPatch(string(origInstallBytes), string(linuxInstallPatchBytes))
+	if err != nil {
+		t.Fatalf("applying linux-gtk4-installscript.patch: %v", err)
+	}
+	if err := os.WriteFile(installScriptPath, []byte(patchedInstall), 0o644); err != nil {
+		t.Fatalf("writing patched installscript.go: %v", err)
 	}
 
 	const harness = `package main
@@ -108,6 +143,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/update"
@@ -135,14 +171,14 @@ type fixtureArchive struct {
 	bytes   []byte
 }
 
-func buildFixtureArchive(t *testing.T, key ed25519.PrivateKey, version, rawURL string) fixtureArchive {
+func buildFixtureArchive(t *testing.T, keys *signingKeys, version, rawURL string) fixtureArchive {
 	t.Helper()
 	stage := t.TempDir()
 	if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(version), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(stage, "herdrup.tar.gz")
-	size, sig, err := writeSigned(path, key, func(w io.Writer) error {
+	size, sig, sig2, _, err := writeSigned(path, keys, update.File{App: "com.example.herdrup", Kind: "archive", Target: "linux-amd64", Version: version}, func(w io.Writer) error {
 		return update.WriteArchive(w, stage, []string{"herdrup"})
 	})
 	if err != nil {
@@ -154,10 +190,11 @@ func buildFixtureArchive(t *testing.T, key ed25519.PrivateKey, version, rawURL s
 	}
 	return fixtureArchive{
 		archive: update.Archive{
-			Version:   version,
-			URL:       rawURL,
-			Size:      size,
-			Signature: sig,
+			Version:    version,
+			URL:        rawURL,
+			Size:       size,
+			Signature:  sig,
+			Signature2: sig2,
 		},
 		bytes: data,
 	}
@@ -168,6 +205,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys := &signingKeys{ed25519: priv}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
 	const repo = "owner/repo"
@@ -176,23 +214,24 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		return "https://github.com/" + repo + "/releases/download/v" + ver + "/herdrup-" + ver + "-" + target + ".tar.gz"
 	}
 	manifestURL := func(tag string) string {
-		return "https://github.com/" + repo + "/releases/download/" + tag + "/update-" + target + ".json"
+		return "https://github.com/" + repo + "/releases/download/" + tag + "/update-linux-gtk4-amd64.json"
 	}
-	latestManifestURL := "https://github.com/" + repo + "/releases/latest/download/update-" + target + ".json"
+	latestManifestURL := "https://github.com/" + repo + "/releases/latest/download/update-linux-gtk4-amd64.json"
 	releasesAPIURL := "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=1"
 
 	fixtures := map[string]fixtureArchive{}
 	for _, ver := range []string{"0.1.0", "0.1.0-preview.1", "0.1.1", "0.1.2-preview.12", "0.1.2-preview.13"} {
-		fixtures[ver] = buildFixtureArchive(t, priv, ver, archiveURL(ver))
+		fixtures[ver] = buildFixtureArchive(t, keys, ver, archiveURL(ver))
 	}
 
 	makeManifest := func(ver string, prev ...string) []byte {
 		fa := fixtures[ver]
 		m := update.Manifest{
-			Version:   fa.archive.Version,
-			URL:       fa.archive.URL,
-			Size:      fa.archive.Size,
-			Signature: fa.archive.Signature,
+			Version:    fa.archive.Version,
+			URL:        fa.archive.URL,
+			Size:       fa.archive.Size,
+			Signature:  fa.archive.Signature,
+			Signature2: fa.archive.Signature2,
 		}
 		for _, p := range prev {
 			m.Previous = append(m.Previous, fixtures[p].archive)
@@ -353,12 +392,13 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(tc.buildVersion), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			curArchive := buildFixtureArchive(t, priv, tc.buildVersion, archiveURL(tc.buildVersion))
+			curArchive := buildFixtureArchive(t, keys, tc.buildVersion, archiveURL(tc.buildVersion))
 			n := tc.deltas
 			cfg := &Config{
-				Name:    "herdrup",
-				Slug:    "herdrup",
-				Version: tc.buildVersion,
+				Name:       "herdrup",
+				Slug:       "herdrup",
+				Identifier: "com.example.herdrup",
+				Version:    tc.buildVersion,
 				Updates: &Updates{
 					PublicKey: pubB64,
 					GitHub:    repo,
@@ -370,7 +410,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 				Version: tc.buildVersion,
 				Size:    curArchive.archive.Size,
 			}
-			if _, err := writeDeltas(cfg, priv, stage, target, []string{"herdrup"}, &m, tc.deltas); err != nil {
+			if _, err := writeDeltas(cfg, keys, stage, target, []string{"herdrup"}, &m, tc.deltas); err != nil {
 				t.Fatalf("writeDeltas: %v", err)
 			}
 			var gotBases []string
@@ -390,6 +430,67 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		})
 	}
 }
+
+func TestLinuxGTK4UpdateFeedIsolation(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
+	zero := 0
+	cfg := &Config{
+		Name:       "herdrup",
+		Slug:       "herdrup",
+		Identifier: "com.example.herdrup",
+		Version:    "0.1.2-preview.27",
+		Updates: &Updates{
+			PublicKey: pubB64,
+			GitHub:    "owner/repo",
+			TagPrefix: "v",
+			Deltas:    &zero,
+		},
+	}
+
+	// Linux targets use the isolated GTK 4 manifest name; macOS and Windows stay unchanged.
+	if got := cfg.updateFeed("linux-amd64"); got != "https://github.com/owner/repo/releases/latest/download/update-linux-gtk4-amd64.json" {
+		t.Fatalf("linux-amd64 feed = %q", got)
+	}
+	if got := cfg.updateFeed("linux-arm64"); got != "https://github.com/owner/repo/releases/latest/download/update-linux-gtk4-arm64.json" {
+		t.Fatalf("linux-arm64 feed = %q", got)
+	}
+	if got := cfg.updateFeed("darwin-universal"); got != "https://github.com/owner/repo/releases/latest/download/update-darwin-universal.json" {
+		t.Fatalf("darwin-universal feed = %q", got)
+	}
+	if got := cfg.updateFeed("windows-amd64"); got != "https://github.com/owner/repo/releases/latest/download/update-windows-amd64.json" {
+		t.Fatalf("windows-amd64 feed = %q", got)
+	}
+
+	// writeArchive for linux-amd64 emits update-linux-gtk4-amd64.json and never update-linux-amd64.json.
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(cfg.Version), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written, err := writeArchive(cfg, stage, "linux-amd64", []string{"herdrup"}, "")
+	if err != nil {
+		t.Fatalf("writeArchive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stage, "update-linux-gtk4-amd64.json")); err != nil {
+		t.Fatalf("expected update-linux-gtk4-amd64.json to be written: %v (files=%v)", err, written)
+	}
+	if _, err := os.Stat(filepath.Join(stage, "update-linux-amd64.json")); !os.IsNotExist(err) {
+		t.Fatalf("legacy update-linux-amd64.json must not be written (err=%v)", err)
+	}
+
+	// Linux install.sh fetches update-linux-gtk4-<arch>.json, never update-$target.json.
+	script := installScript(cfg)
+	if !strings.Contains(script, "update-linux-gtk4-${target#linux-}.json") {
+		t.Fatalf("install.sh missing isolated gtk4 manifest name")
+	}
+	if strings.Contains(script, "update-$target.json") {
+		t.Fatalf("install.sh must not reference legacy update-$target.json")
+	}
+}
 `
 	if err := os.WriteFile(filepath.Join(tmp, "cmd", "mygo", "delta_bases_test.go"), []byte(harness), 0o644); err != nil {
 		t.Fatal(err)
@@ -401,7 +502,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 		t.Fatalf("go vet ./cmd/mygo failed:\n%s", out)
 	}
 
-	cmd := exec.Command("go", "test", "-v", "-run", "TestWriteDeltasIncludesPrereleaseAndStableBases", "./cmd/mygo")
+	cmd := exec.Command("go", "test", "-v", "-run", "TestWriteDeltasIncludesPrereleaseAndStableBases|TestLinuxGTK4UpdateFeedIsolation", "./cmd/mygo")
 	cmd.Dir = tmp
 	out, err := cmd.CombinedOutput()
 	if err != nil {

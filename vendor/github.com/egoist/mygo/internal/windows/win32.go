@@ -94,6 +94,9 @@ var (
 	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
 	procDestroyWindow                 = user32.NewProc("DestroyWindow")
+	procEnumThreadWindows             = user32.NewProc("EnumThreadWindows")
+	procIsWindow                      = user32.NewProc("IsWindow")
+	procGetClassNameW                 = user32.NewProc("GetClassNameW")
 	procDefWindowProcW                = user32.NewProc("DefWindowProcW")
 	procGetMessageW                   = user32.NewProc("GetMessageW")
 	procPeekMessageW                  = user32.NewProc("PeekMessageW")
@@ -122,6 +125,8 @@ var (
 	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procNotifyWinEvent                = user32.NewProc("NotifyWinEvent")
 	procSetFocus                      = user32.NewProc("SetFocus")
+	procGetFocus                      = user32.NewProc("GetFocus")
+	procGetWindowThreadProcessId      = user32.NewProc("GetWindowThreadProcessId")
 	procEnableWindow                  = user32.NewProc("EnableWindow")
 	procGetWindowPlacement            = user32.NewProc("GetWindowPlacement")
 	procSetWindowPlacement            = user32.NewProc("SetWindowPlacement")
@@ -171,6 +176,7 @@ var (
 	procInvalidateRectW               = user32.NewProc("InvalidateRect")
 	procUpdateLayeredWindow           = user32.NewProc("UpdateLayeredWindow")
 	procGetDC                         = user32.NewProc("GetDC")
+	procGetDCEx                       = user32.NewProc("GetDCEx")
 	procReleaseDC                     = user32.NewProc("ReleaseDC")
 	procDrawTextW                     = user32.NewProc("DrawTextW")
 	procTrackMouseEvent               = user32.NewProc("TrackMouseEvent")
@@ -188,6 +194,7 @@ var (
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
 	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	procCreateDIBitmap     = gdi32.NewProc("CreateDIBitmap")
 	procSelectObject       = gdi32.NewProc("SelectObject")
 	procCreateFontW        = gdi32.NewProc("CreateFontW")
 	procGetTextFaceW       = gdi32.NewProc("GetTextFaceW")
@@ -209,9 +216,14 @@ var (
 	procShellNotifyIconGetRect      = shell32.NewProc("Shell_NotifyIconGetRect")
 	procSHCreateItemFromParsingName = shell32.NewProc("SHCreateItemFromParsingName")
 	procSHAddToRecentDocs           = shell32.NewProc("SHAddToRecentDocs")
+	procSHSimpleIDListFromPath      = shell32.NewProc("SHSimpleIDListFromPath")
+	procSHCreateItemFromIDList      = shell32.NewProc("SHCreateItemFromIDList")
+	procSHParseDisplayName          = shell32.NewProc("SHParseDisplayName")
+	procSHOpenFolderAndSelectItems  = shell32.NewProc("SHOpenFolderAndSelectItems")
 
 	// shlwapi
 	procSHCreateMemStream = shlwapi.NewProc("SHCreateMemStream")
+	procAssocQueryStringW = shlwapi.NewProc("AssocQueryStringW")
 
 	// dwmapi
 	procDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
@@ -230,6 +242,7 @@ var (
 	procRegSetValueExW   = advapi32.NewProc("RegSetValueExW")
 	procRegDeleteValueW  = advapi32.NewProc("RegDeleteValueW")
 	procRegDeleteTreeW   = advapi32.NewProc("RegDeleteTreeW")
+	procRegEnumKeyExW    = advapi32.NewProc("RegEnumKeyExW")
 
 	// ntdll
 	procRtlGetVersion = ntdll.NewProc("RtlGetVersion")
@@ -252,6 +265,7 @@ const (
 	wmQuit              = 0x0012
 	wmEraseBkgnd        = 0x0014
 	wmEndSession        = 0x0016
+	wmShowWindow        = 0x0018
 	wmSettingChange     = 0x001A
 	wmGetMinMaxInfo     = 0x0024
 	wmWindowPosChanging = 0x0046
@@ -272,9 +286,11 @@ const (
 	wmMenuChar          = 0x0120
 	wmEnterMenuLoop     = 0x0211
 	wmExitMenuLoop      = 0x0212
+	wmSizing            = 0x0214
 	wmLButtonUp         = 0x0202
 	wmRButtonUp         = 0x0205
 	wmContextMenu       = 0x007B
+	wmStyleChanging     = 0x007C
 	wmHotkey            = 0x0312
 	wmDisplayChange     = 0x007E
 	wmDpiChanged        = 0x02E0
@@ -303,6 +319,7 @@ const (
 	wsPopup            = 0x80000000
 	wsChild            = 0x40000000
 	wsVisible          = 0x10000000
+	wsMaximize         = 0x01000000
 	wsClipSiblings     = 0x04000000
 	wsClipChildren     = 0x02000000
 	wsCaption          = 0x00C00000
@@ -385,11 +402,15 @@ const (
 	mfsChecked    = 0x0008
 	mfsDisabled   = 0x0003
 
-	tpmRightButton = 0x0002
-	tpmRightAlign  = 0x0008
-	tpmReturnCmd   = 0x0100
-	tpmLayoutRTL   = 0x8000
-	mncClose       = 1
+	tpmRightButton  = 0x0002
+	tpmCenterAlign  = 0x0004
+	tpmRightAlign   = 0x0008
+	tpmVCenterAlign = 0x0010
+	tpmBottomAlign  = 0x0020
+	tpmVertical     = 0x0040
+	tpmReturnCmd    = 0x0100
+	tpmLayoutRTL    = 0x8000
+	mncClose        = 1
 
 	monitorDefaultToNull    = 0
 	monitorDefaultToNearest = 2
@@ -412,6 +433,7 @@ const (
 	vkPacket     = 0xE7
 
 	cfUnicodeText = 13
+	cfBitmap      = 2
 	cfDIB         = 8
 	cfDIBV5       = 17
 	gmemMoveable  = 0x0002
@@ -426,7 +448,8 @@ const (
 
 	dwmColorNone = 0xFFFFFFFE // DWMWA_COLOR_NONE: no color, not the accent
 
-	dwmwcpRound = 2 // DWM_WINDOW_CORNER_PREFERENCE
+	dwmwcpDefault = 0 // DWM_WINDOW_CORNER_PREFERENCE
+	dwmwcpRound   = 2
 
 	lwaAlpha = 0x2
 	ulwAlpha = 0x2
@@ -540,6 +563,8 @@ type windowPos struct {
 	Flags             uint32
 }
 
+type styleStruct struct{ Old, New uint32 }
+
 type ncCalcSizeParams struct {
 	Rgrc [3]rect
 	Pos  *windowPos
@@ -588,7 +613,7 @@ func guid(s string) GUID {
 	}
 	g := GUID{Data1: uint32(hex(s[0:8])), Data2: uint16(hex(s[9:13])), Data3: uint16(hex(s[14:18]))}
 	g.Data4[0], g.Data4[1] = byte(hex(s[19:21])), byte(hex(s[21:23]))
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		g.Data4[2+i] = byte(hex(s[24+2*i : 26+2*i]))
 	}
 	return g
@@ -681,12 +706,28 @@ func setWindowLong(hwnd uintptr, index int32, v uintptr) {
 }
 
 func postMessage(hwnd uintptr, m uint32, w, l uintptr) {
-	procPostMessageW.Call(hwnd, uintptr(m), w, l)
+	callN(procPostMessageW.Addr(), hwnd, uintptr(m), w, l)
+}
+
+// callN calls the function at addr as a LazyProc's Call does, without the
+// error Call returns, which boxes the thread's last error (an allocation
+// once it is over 255) in calls that each message or frame makes. Nor
+// does it move what the arguments point to onto the heap, as Call does:
+// a local whose address is passed stays in place while the function runs
+// (callN grows no stack, go:nosplit), unless the function calls Go code
+// back, which may; pass such a function memory on the heap. Take addr
+// (LazyProc.Addr) in a statement of its own before converting pointers,
+// as taking it may grow the stack.
+//
+//go:nosplit
+func callN(addr uintptr, args ...uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(addr, args...)
+	return r
 }
 
 func dpiOf(hwnd uintptr) int {
 	if hwnd != 0 && has(procGetDpiForWindow) {
-		if d, _, _ := procGetDpiForWindow.Call(hwnd); d != 0 {
+		if d := callN(procGetDpiForWindow.Addr(), hwnd); d != 0 {
 			return int(d)
 		}
 	}

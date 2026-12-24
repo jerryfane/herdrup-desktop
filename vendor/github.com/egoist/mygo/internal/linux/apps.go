@@ -1,10 +1,16 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
 import (
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
+
+	"github.com/ebitengine/purego"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -17,8 +23,31 @@ var (
 	gAppInfoGetDisplayName        func(info ptr) ptr
 	gAppInfoLaunch                func(info, files, ctx ptr, gerr *ptr) bool
 	gDesktopAppInfoGetFilename    func(info ptr) ptr
+	gFileInfoGetContentType       func(info ptr) ptr
 	gdkDisplayGetAppLaunchContext func(d ptr) ptr
 )
+
+var (
+	launchOnce sync.Once
+
+	gAppLaunchContextGetStartupID func(ctx, info, files ptr) ptr
+	gAppLaunchContextLaunchFailed func(ctx ptr, id *byte)
+)
+
+// loadLaunch binds what launches an application with the display's launch
+// context (launchContext), apart from loadApps, which Shell's openers do
+// without.
+func loadLaunch() {
+	launchOnce.Do(func() {
+		mustBind(libGDK, &gdkDisplayGetAppLaunchContext, "gdk_display_get_app_launch_context")
+		mustBind(libGIO, &gAppLaunchContextGetStartupID, "g_app_launch_context_get_startup_notify_id")
+		mustBind(libGIO, &gAppLaunchContextLaunchFailed, "g_app_launch_context_launch_failed")
+		mustBind(libGIO, &gAppInfoGetExecutable, "g_app_info_get_executable")
+		// Bound with trays too, to the same function.
+		mustBind(libGLib, &gVariantGetInt32, "g_variant_get_int32")
+		cbLaunched = purego.NewCallback(launched) // scope.go
+	})
+}
 
 func loadApps() {
 	appsOnce.Do(func() {
@@ -28,7 +57,8 @@ func loadApps() {
 		mustBind(libGIO, &gAppInfoGetDisplayName, "g_app_info_get_display_name")
 		mustBind(libGIO, &gAppInfoLaunch, "g_app_info_launch")
 		mustBind(libGIO, &gDesktopAppInfoGetFilename, "g_desktop_app_info_get_filename")
-		mustBind(libGDK, &gdkDisplayGetAppLaunchContext, "gdk_display_get_app_launch_context")
+		mustBind(libGIO, &gFileInfoGetContentType, "g_file_info_get_content_type")
+		loadLaunch()
 	})
 }
 
@@ -67,11 +97,87 @@ func (shell) OpenApplication(path string) error {
 		return fmt.Errorf("mygo: %q is not a desktop entry of an application", path)
 	}
 	defer gObjectUnref(info)
-	ctx := gdkDisplayGetAppLaunchContext(gdkDisplayGetDefault())
+	ctx := launchContext()
 	defer gObjectUnref(ctx)
 	var gerr ptr
 	if !gAppInfoLaunch(info, 0, ctx, &gerr) {
 		return gErr(gerr)
 	}
 	return nil
+}
+
+// LaunchExecutable starts a program in its own session. A desktop entry
+// may activate an existing app over D-Bus and has its own Exec syntax.
+func LaunchExecutable(path string, options platform.LaunchOptions) error {
+	if strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".desktop") {
+		return platform.Unsupported("mygo: a desktop entry cannot take launch options, use the executable path")
+	}
+	return options.Start(path, &syscall.SysProcAttr{Setsid: true}, func(pid int) {
+		if theBackend != nil {
+			moveToScope(pid, filepath.Base(path))
+		}
+	})
+}
+
+// DefaultApp returns the application that opens url: the default handler
+// for its scheme (g_app_info_get_default_for_uri_scheme), or for a file://
+// URL or a path, the default handler for the file's content type
+// (g_app_info_get_default_for_type): the type GIO finds the file to be,
+// which knows a folder and a file without an extension, or where there is
+// no such file, the type its name tells (g_content_type_guess).
+func (shell) DefaultApp(rawURL string) (platform.Application, error) {
+	loadApps()
+	var scheme, path string
+	if u, e := url.Parse(rawURL); e == nil && u.Scheme != "" {
+		if u.Scheme == "file" {
+			path = u.Path
+		} else {
+			scheme = u.Scheme
+		}
+	} else {
+		path = rawURL
+	}
+	var info ptr
+	if scheme != "" {
+		info = gAppInfoGetDefaultForURIScheme(cs(scheme))
+	} else if path != "" {
+		ct := contentType(path)
+		if ct == "" {
+			return platform.Application{}, fmt.Errorf("mygo: no application found for %q", rawURL)
+		}
+		info = gAppInfoGetDefaultForType(cs(ct), false)
+	} else {
+		return platform.Application{}, fmt.Errorf("mygo: invalid URL %q", rawURL)
+	}
+	if info == 0 {
+		return platform.Application{}, fmt.Errorf("mygo: no application found for %q", rawURL)
+	}
+	defer gObjectUnref(info)
+	entry := goStr(gDesktopAppInfoGetFilename(info))
+	id := goStr(gAppInfoGetID(info))
+	if entry == "" {
+		entry = id
+	}
+	return platform.Application{
+		Name: goStr(gAppInfoGetDisplayName(info)),
+		ID:   id,
+		Path: entry,
+	}, nil
+}
+
+// contentType returns the content type of the file at path, as GIO finds
+// it (standard::content-type, from its name and its first bytes, and
+// inode/directory for a folder), or what its name tells where there is no
+// such file.
+func contentType(path string) string {
+	f := gFileNewForPath(cs(path))
+	info := gFileQueryInfo(f, cs("standard::content-type"), 0, 0, nil)
+	gObjectUnref(f)
+	if info != 0 {
+		defer gObjectUnref(info)
+		return goStr(gFileInfoGetContentType(info))
+	}
+	ct := gContentTypeGuess(cs(filepath.Base(path)), 0, 0, nil)
+	defer gFree(ct)
+	return goStr(ct)
 }

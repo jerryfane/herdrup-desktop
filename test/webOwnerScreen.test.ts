@@ -202,7 +202,7 @@ function fakePage() {
  const doc = new FakeDocument();
  G.document = doc;
  G.location = { href: "https://guest.herdrup.app/web/#k=1" };
- G.mygo = { on: () => () => {}, call: () => new Promise(() => {}) };
+ G.mygo = { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, on: () => () => {}, call: () => new Promise(() => {}) };
  return doc;
 }
 const all = (parts: HTMLElement[]) => (parts as unknown as FakeElement[]).flatMap(p => p.all());

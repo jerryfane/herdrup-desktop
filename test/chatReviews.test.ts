@@ -183,6 +183,7 @@ beforeAll(async () => {
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
   mygo: {
+   callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
    call: async (method: string, ...args: unknown[]) => {
     calls.push({ method, args });
     return answers[method]?.(...args);

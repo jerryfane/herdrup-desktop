@@ -4,14 +4,13 @@ import (
 	"errors"
 	"log"
 	"strings"
-	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo"
 )
 
-// WebKitGTK's feature API (2.42 and later). mygo loads the same library, 4.1
-// before 4.0, so opening it here returns the handle mygo uses.
+// WebKitGTK 6.0's feature API (2.42 and later). mygo loads the same library,
+// so opening it here returns the handle mygo uses.
 type webkitFeatureAPI struct {
 	allFeatures  func() uintptr
 	listLength   func(list uintptr) uint64
@@ -25,13 +24,7 @@ type webkitFeatureAPI struct {
 }
 
 func loadWebKitFeatureAPI() (*webkitFeatureAPI, error) {
-	var lib uintptr
-	var err error
-	for _, name := range []string{"libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.so.37"} {
-		if lib, err = purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL); err == nil {
-			break
-		}
-	}
+	lib, err := purego.Dlopen("libwebkitgtk-6.0.so.4", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		return nil, err
 	}
@@ -129,23 +122,21 @@ func enableWebKitFeatures(win *mygo.Window, ids []string) error {
 }
 
 type gtkTree struct {
-	children func(container uintptr) uintptr
-	listFree func(list uintptr)
-	isA      func(instance, typ uintptr) bool
-	cType    func() uintptr
+	firstChild  func(widget uintptr) uintptr
+	nextSibling func(widget uintptr) uintptr
+	isA         func(instance, typ uintptr) bool
 }
 
 func loadGTKTree() (*gtkTree, error) {
-	gtk, err := purego.Dlopen("libgtk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	gtk, err := purego.Dlopen("libgtk-4.so.1", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		return nil, err
 	}
 	t := &gtkTree{}
 	return t, bindSymbols(gtk, map[string]any{
-		"gtk_container_get_children": &t.children,
-		"g_list_free":                &t.listFree,
-		"g_type_check_instance_is_a": &t.isA,
-		"gtk_container_get_type":     &t.cType,
+		"gtk_widget_get_first_child":  &t.firstChild,
+		"gtk_widget_get_next_sibling": &t.nextSibling,
+		"g_type_check_instance_is_a":  &t.isA,
 	})
 }
 
@@ -157,19 +148,10 @@ func (t *gtkTree) find(root, typ uintptr) uintptr {
 	if t.isA(root, typ) {
 		return root
 	}
-	if !t.isA(root, t.cType()) {
-		return 0
-	}
-	list := t.children(root)
-	defer t.listFree(list)
-	for l := list; l != 0; l = gListWord(l, 1) { // GList: data, next, prev
-		if w := t.find(gListWord(l, 0), typ); w != 0 {
+	for child := t.firstChild(root); child != 0; child = t.nextSibling(child) {
+		if w := t.find(child, typ); w != 0 {
 			return w
 		}
 	}
 	return 0
-}
-
-func gListWord(p uintptr, i uintptr) uintptr {
-	return *(*uintptr)(unsafe.Add(*(*unsafe.Pointer)(unsafe.Pointer(&p)), i*unsafe.Sizeof(p)))
 }

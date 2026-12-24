@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/account"
+	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 )
 
 // AccountState is what Settings shows about the HerdrUp account (design
@@ -66,7 +67,7 @@ func accountServiceURL() string {
 }
 
 func newAccountClient(goos, dataDir string) (*account.Client, *account.SecretsStore) {
-	store := account.NewSecretsStore(mygo.Secrets, mygo.ErrSecretNotFound)
+	store := account.NewSecretsStore(mygosecrets.Adapter{Mod: mygo.Secrets}, mygo.ErrSecretNotFound)
 	var opts []account.Option
 	if dataDir != "" {
 		opts = append(opts, account.WithRefreshLock(filepath.Join(dataDir, account.RefreshLockFile)))

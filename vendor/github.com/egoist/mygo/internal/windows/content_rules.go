@@ -4,7 +4,7 @@ package windows
 
 import (
 	"fmt"
-	"net/http"
+	"net/textproto"
 	"strings"
 	"unsafe"
 
@@ -101,8 +101,8 @@ func (w *window) filterAllRequests() error {
 	defer release(view)
 	// DOCUMENT includes this page's iframes and dedicated workers. Shared and
 	// service workers belong to the environment, not this window's policy.
-	hr := comCall(view, wv22AddSourceFilter,
-		uintptr(unsafe.Pointer(u16("*"))), 0, 1) // all contexts; DOCUMENT source kind
+	hr := comCall(view, wv22AddWebResourceRequestedFilterWithRequestSourceKinds,
+		uintptr(unsafe.Pointer(u16("*"))), 0, requestSourceDocument)
 	if failed(hr) {
 		return fmt.Errorf("mygo: install iframe content rules: HRESULT 0x%08x", hr)
 	}
@@ -157,17 +157,17 @@ func (w *window) filterContent(rules []*contentrules.List, args, req uintptr, ur
 	r := contentrules.Match(rules, contentrules.Request{URL: target, TopURL: top, Type: resourceTypes(resource)})
 	switch {
 	case r.Block && resource == document:
-		w.respond(args, 0, http.StatusForbidden, nil, nil)
+		w.respond(args, 0, 403, nil, nil)
 		return true
 	case r.Block:
-		w.respond(args, 0, http.StatusTemporaryRedirect, http.Header{"Location": {"data:,"}}, nil)
+		w.respond(args, 0, 307, textproto.MIMEHeader{"Location": {"data:,"}}, nil)
 		return true
 	case r.MakeHTTPS && target == uri:
 		secure := "https:" + strings.TrimPrefix(uri, "http:")
-		if strings.HasPrefix(uri, "ws:") {
-			secure = "wss:" + strings.TrimPrefix(uri, "ws:")
+		if after, ok := strings.CutPrefix(uri, "ws:"); ok {
+			secure = "wss:" + after
 		}
-		w.respond(args, 0, http.StatusTemporaryRedirect, http.Header{"Location": {secure}}, nil)
+		w.respond(args, 0, 307, textproto.MIMEHeader{"Location": {secure}}, nil)
 		return true
 	case r.BlockCookies:
 		var headers uintptr

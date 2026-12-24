@@ -3,6 +3,8 @@
 package windows
 
 import (
+	"cmp"
+	"encoding/binary"
 	"math"
 	"slices"
 	"unsafe"
@@ -31,6 +33,7 @@ var (
 	iidICoreWebView2CompositionController2 = guid("0b6a3d24-49cb-4806-ba20-b5e0734a7b26")
 	iidICoreWebView2CompositionController3 = guid("9570570e-4d76-4361-9ee1-f04d0dbdfb1e")
 	iidICoreWebView2Environment4           = guid("20944379-6dcf-41d6-a0a0-abc0fc50de0d")
+	iidIDXGISwapChain1                     = guid("790a45f7-0d42-4876-983a-0a55cfe6f4aa")
 )
 
 // Vtable indices, from WebView2.h and dcomp.h.
@@ -64,10 +67,28 @@ const (
 	moveFocusNext     = 1
 	moveFocusPrevious = 2
 
-	dcompVisualSetTransform = 8  // IDCompositionVisual: the overload taking a D2D_MATRIX_3X2_F
-	dcompVisualSetClip      = 14 // the overload taking a D2D_RECT_F
-	dcompVisualAddVisual    = 16
-	dcompVisualRemoveVisual = 17
+	dcompVisualSetTransform     = 8  // IDCompositionVisual: the overload taking a D2D_MATRIX_3X2_F
+	dcompVisualSetEffect        = 10 // IDCompositionVisual
+	dcompVisualSetClipObject    = 13 // the overload taking an IDCompositionClip
+	dcompVisualSetClip          = 14 // the overload taking a D2D_RECT_F
+	dcompVisualAddVisual        = 16
+	dcompVisualRemoveVisual     = 17
+	dcompDevCreateRectangleClip = 24 // IDCompositionDevice
+	dcompDevCreateEffectGroup   = 23 // IDCompositionDevice
+
+	// IDCompositionEffectGroup: the overload taking a float, after the one
+	// taking an animation. The group's opacity blends the sub-tree of the
+	// visual it is set on with what is behind it.
+	dcompEffectGroupSetOpacity = 4
+
+	// IDCompositionRectangleClip: the overloads taking a float, each after
+	// the one taking an animation; the corners' radii, x then y, from the
+	// top-left, then the top-right, the bottom-left and the bottom-right.
+	rectClipSetLeft          = 4
+	rectClipSetTop           = 6
+	rectClipSetRight         = 8
+	rectClipSetBottom        = 10
+	rectClipSetTopLeftRadius = 12
 
 	mouseLeave = 0x02A3 // COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, WM_MOUSELEAVE
 )
@@ -109,6 +130,14 @@ func (l *webLayer) visual() uintptr {
 	return v
 }
 
+// effectGroup makes an effect group, whose opacity fades the sub-tree of
+// the visual it is set on over what is behind it.
+func (l *webLayer) effectGroup() uintptr {
+	var g uintptr
+	comCall(l.dcomp, dcompDevCreateEffectGroup, uintptr(unsafe.Pointer(&g)))
+	return g
+}
+
 func (l *webLayer) commit() { comCall(l.dcomp, dcompDevCommit) }
 
 func (l *webLayer) free() {
@@ -119,9 +148,57 @@ func (l *webLayer) free() {
 }
 
 // translate moves a visual by x, y pixels.
-func translate(visual uintptr, x, y float32) {
-	m := [6]float32{1, 0, 0, 1, x, y} // D2D_MATRIX_3X2_F
+func translate(visual uintptr, x, y float32) { place(visual, x, y, 1, 1) }
+
+// place scales a visual by sx, sy, then moves it by x, y pixels.
+func place(visual uintptr, x, y, sx, sy float32) {
+	m := [6]float32{sx, 0, 0, sy, x, y} // D2D_MATRIX_3X2_F
 	comCall(visual, dcompVisualSetTransform, uintptr(unsafe.Pointer(&m)))
+}
+
+// roundCorners cuts the web view w's visual to the rectangle from 0, 0 to
+// width, height pixels, its corners of radii from the top-left clockwise,
+// or takes the cut away without radii.
+func (w *window) roundCorners(l *webLayer, width, height float32, radii [4]float32) {
+	w.roundCornersXY(l, width, height, radii, radii)
+}
+
+// roundCornersXY cuts w.webVis in its local space with separate x and y corner
+// radii (used when webVis has a non-unit scale, such as an embedded swap chain).
+func (w *window) roundCornersXY(l *webLayer, width, height float32, rx, ry [4]float32) {
+	if rx == [4]float32{} && ry == [4]float32{} {
+		if w.corners != 0 {
+			comCall(w.webVis, dcompVisualSetClipObject, 0)
+			release(w.corners)
+			w.corners = 0
+		}
+		return
+	}
+	if w.corners == 0 {
+		if failed(comCall(l.dcomp, dcompDevCreateRectangleClip, uintptr(unsafe.Pointer(&w.corners)))) {
+			w.corners = 0
+			return
+		}
+		comCall(w.webVis, dcompVisualSetClipObject, w.corners)
+	}
+	c := w.corners
+	comCallFloat32(c, rectClipSetLeft, 0)
+	comCallFloat32(c, rectClipSetTop, 0)
+	comCallFloat32(c, rectClipSetRight, width)
+	comCallFloat32(c, rectClipSetBottom, height)
+	// The setters' order goes around by the bottom-left first.
+	order := [4]int{0, 1, 3, 2}
+	for i, idx := range order {
+		comCallFloat32(c, rectClipSetTopLeftRadius+4*i, rx[idx])   // x
+		comCallFloat32(c, rectClipSetTopLeftRadius+4*i+2, ry[idx]) // y
+	}
+}
+
+// toPage converts a point of the surface, in pixels, to the web view's,
+// as its composition controller takes them.
+func (w *window) toPage(x, y int32) (int32, int32) {
+	sx, sy := cmp.Or(w.pageScale[0], 1), cmp.Or(w.pageScale[1], 1)
+	return int32(math.Round(float64((float32(x) - w.pageAt[0]) / sx))), int32(math.Round(float64((float32(y) - w.pageAt[1]) / sy)))
 }
 
 // clipVisual clips a visual to its rectangle from 0, 0 to w, h pixels.
@@ -130,25 +207,35 @@ func clipVisual(visual uintptr, w, h float32) {
 	comCall(visual, dcompVisualSetClip, uintptr(unsafe.Pointer(&r)))
 }
 
+// ensureWebLayer makes the DirectComposition layer of the surface, the first
+// view shown through it needing one.
+func (s *surface) ensureWebLayer() error {
+	if s.layer != nil {
+		return nil
+	}
+	l, err := newWebLayer(s.hwnd)
+	if err != nil {
+		return err
+	}
+	s.layer = l
+	if !s.w.noRedirect {
+		// The frames show through DirectComposition from now on, over
+		// the web views, with their alpha: the content makes its
+		// renderer again (Native), and frames drawn in memory go
+		// through the compositor.
+		s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
+		procInvalidateRectW.Call(s.hwnd, 0, 0)
+	}
+	return nil
+}
+
 func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler) (platform.WebView, error) {
 	b := s.w.b
-	if err := b.startEnvironment(); err != nil {
+	if err := b.startEnvironment(o); !webViewBuilt || err != nil {
 		return nil, err
 	}
-	if s.layer == nil {
-		l, err := newWebLayer(s.hwnd)
-		if err != nil {
-			return nil, err
-		}
-		s.layer = l
-		if !s.w.noRedirect {
-			// The frames show through DirectComposition from now on, over
-			// the web views, with their alpha: the content makes its
-			// renderer again (Native), and frames drawn in memory go
-			// through the compositor.
-			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
-			procInvalidateRectW.Call(s.hwnd, 0, 0)
-		}
+	if err := s.ensureWebLayer(); err != nil {
+		return nil, err
 	}
 	v := &window{
 		b: b, h: h, opts: o, host: s.w, zoom: 1,
@@ -157,6 +244,11 @@ func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler
 	if o.BackgroundColor != nil {
 		c := *o.BackgroundColor
 		v.bg = &c
+	}
+	// Only apps with web views in native UI link the script of their keys.
+	forwardKeys = (*window).forwardUnhandledKeys
+	if o.ScrollToContainer {
+		placeBand = (*window).placeBand
 	}
 	v.clipVis, v.webVis = s.layer.visual(), s.layer.visual()
 	comCall(v.clipVis, dcompVisualAddVisual, v.webVis, 1, 0)
@@ -168,12 +260,7 @@ func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler
 // createEmbedded asks WebView2 for the composition controller of a web
 // view in a window of native UI, through handler.
 func (w *window) createEmbedded(handler uintptr) uintptr {
-	env3 := queryInterface(w.b.env, &iidICoreWebView2Environment3)
-	if env3 == 0 {
-		return 0x80004002 // E_NOINTERFACE: a runtime older than visual hosting
-	}
-	defer release(env3)
-	return comCall(env3, env3CreateCompositionController, w.host.surface.hwnd, handler)
+	return w.b.createController(storeOf(w.opts.DataStore), w.host.surface.hwnd, true, handler)
 }
 
 // setUpEmbedded connects a web view's composition controller to its
@@ -256,9 +343,7 @@ func (w *window) pagePoint(pt uintptr) uintptr {
 	s := w.host.surface
 	p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
 	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&p)))
-	dpi := float64(s.dpi())
-	p.X -= int32(math.Round(w.frame.X * dpi / 96))
-	p.Y -= int32(math.Round(w.frame.Y * dpi / 96))
+	p.X, p.Y = w.toPage(p.X, p.Y)
 	return uintptr(uint32(p.X)) | uintptr(uint32(p.Y))<<32
 }
 
@@ -273,7 +358,8 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 	var shown []*window
 	for _, p := range views {
 		if v, ok := p.WebView.(*window); ok && v.host == s.w && !v.closed {
-			v.frame, v.clip, v.shown = p.Frame, p.Clip, true
+			v.placement, v.shown = p, true
+			v.placement.Covers = nil
 			shown = append(shown, v)
 		}
 	}
@@ -305,30 +391,139 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 
 const dcompVisualRemoveAllVisuals = 18
 
+// dxgiSwapChain1GetDesc1 is the vtable slot for IDXGISwapChain1::GetDesc1
+// (IUnknown 0..2, IDXGIObject 3..6, IDXGIDeviceSubObject 7, IDXGISwapChain 8..17, GetDesc1 18).
+const dxgiSwapChain1GetDesc1 = 18
+
 // placeEmbedded shows a web view where the content last showed it, or
-// hides it, once it has its controller.
+// hides it, once it has its controller. It stays hidden while its host
+// is.
 func (w *window) placeEmbedded() {
 	s := w.host.surface
 	if s == nil {
 		return
 	}
-	dpi := s.dpi()
-	px := func(v float64) float32 { return float32(math.Round(v * float64(dpi) / 96)) }
-	cx, cy := px(w.clip.X), px(w.clip.Y)
-	fx, fy := px(w.frame.X), px(w.frame.Y)
-	clipVisual(w.clipVis, px(w.clip.X+w.clip.W)-cx, px(w.clip.Y+w.clip.H)-cy)
+	k := float64(s.dpi()) / 96
+	px := func(v float64) float32 { return float32(math.Round(v * k)) }
+	f, c := w.placement.Frame, w.placement.Clip
+	cx, cy := px(c.X), px(c.Y)
+	fx, fy := px(f.X), px(f.Y)
+	clipVisual(w.clipVis, px(c.X+c.W)-cx, px(c.Y+c.H)-cy)
 	translate(w.clipVis, cx, cy)
-	// The page draws from its visual's origin; its bounds, in the
-	// surface's pixels, place what WebView2 shows in windows of its own,
-	// as a select's options.
-	translate(w.webVis, fx-cx, fy-cy)
-	if w.controller == 0 {
+	// The placement's opacity fades the page itself, over what is behind
+	// the window too, as a flyout over a parent left live: an effect group
+	// composes the clip visual's sub-tree, the page, to a surface of its
+	// own, blended by its opacity with what is behind it.
+	if o := w.placement.Opacity; o < 1 {
+		if w.effect == 0 {
+			w.effect = s.layer.effectGroup()
+		}
+		if w.effect != 0 {
+			comCallFloat32(w.effect, dcompEffectGroupSetOpacity, float32(o))
+			comCall(w.clipVis, dcompVisualSetEffect, w.effect)
+		}
+	} else if w.effect != 0 {
+		comCall(w.clipVis, dcompVisualSetEffect, 0)
+	}
+	// The page lays out at its size, which its visual shows scaled to its
+	// frame, if a transform of the content scales it.
+	width, height := px(f.X+f.W)-fx, px(f.Y+f.H)-fy
+	at, scale := [2]float32{fx, fy}, [2]float32{1, 1}
+	if w.foreign {
+		// Foreign composition content (such as an IDXGISwapChain1) is scaled
+		// from its physical buffer size to the element's physical rect.
+		if bw, bh := w.contentSize(); bw > 0 && bh > 0 {
+			scale = [2]float32{width / float32(bw), height / float32(bh)}
+		}
+	} else if sx, sy := w.placement.Scale(); sx != 1 || sy != 1 {
+		pw, ph := w.placement.Size()
+		width, height = max(px(pw), 1), max(px(ph), 1)
+		at = [2]float32{float32(f.X * k), float32(f.Y * k)}
+		scale = [2]float32{float32(f.W*k) / width, float32(f.H*k) / height}
+	}
+	var radii [4]float32
+	for i, r := range w.placement.Radii {
+		radii[i] = float32(r * k)
+	}
+	if placeBand != nil && !w.foreign && scale[1] > 0 {
+		// The band is in the page's pixels, which a transform scales.
+		var shift float32
+		shift, height = placeBand(w, height, (cy-at[1])/scale[1], (px(c.Y+c.H)-cy)/scale[1], &radii)
+		at[1] += shift * scale[1]
+		fy += shift * scale[1]
+	}
+	w.pageAt, w.pageScale = at, scale
+	// The page draws from its visual's origin.
+	place(w.webVis, at[0]-cx, at[1]-cy, scale[0], scale[1])
+	if w.foreign && scale[0] > 0 && scale[1] > 0 {
+		var rx, ry [4]float32
+		for i, r := range radii {
+			rx[i] = r / scale[0]
+			ry[i] = r / scale[1]
+		}
+		w.roundCornersXY(s.layer, width/scale[0], height/scale[1], rx, ry)
+		return
+	}
+	w.roundCorners(s.layer, width, height, radii)
+	if w.foreign || w.controller == 0 {
 		return
 	}
 	if w.shown {
-		putBounds(w.controller, rect{int32(fx), int32(fy), int32(px(w.frame.X + w.frame.W)), int32(px(w.frame.Y + w.frame.H))})
+		// Its bounds, in the surface's pixels, place what WebView2 shows
+		// in windows of its own, as a select's options.
+		putBounds(w.controller, rect{int32(fx), int32(fy), int32(fx + width), int32(fy + height)})
 	}
-	comCall(w.controller, ctlPutIsVisible, boolArg(w.shown))
+	w.putIsVisible()
+}
+
+// syncEmbeddedShown hides the web views of a host minimized, and shows
+// them again once it is restored, the keyboard back in the one that had
+// it.
+func (w *window) syncEmbeddedShown() {
+	for _, v := range w.webViews {
+		if v.controller == 0 || v.closed {
+			continue
+		}
+		if !w.seen() {
+			v.refocus = v.focused
+		}
+		v.putIsVisible()
+		if w.seen() && v.refocus {
+			v.refocus = false
+			if w.IsFocused() {
+				v.focusWebView()
+			}
+		}
+	}
+}
+
+// ContentSize returns the size in pixels of the app's content it shows
+// when that is a swap chain, or 0, 0 (platform.ContentSizeWebView).
+func (w *window) ContentSize() (int32, int32) {
+	if !w.foreign {
+		return 0, 0
+	}
+	return w.contentSize()
+}
+
+// contentSize returns the pixel size of the content (an IDXGISwapChain1) shown
+// in webVis, or 0 when the content is not a swap chain or cannot be queried.
+func (w *window) contentSize() (int32, int32) {
+	if w.content == 0 {
+		return 0, 0
+	}
+	sc1 := queryInterface(w.content, &iidIDXGISwapChain1)
+	if sc1 == 0 {
+		return 0, 0
+	}
+	defer release(sc1)
+	// DXGI_SWAP_CHAIN_DESC1 is 48 bytes on both 32-bit and 64-bit Windows;
+	// its first two UINT fields are Width and Height.
+	var desc [48]byte
+	if failed(comCall(sc1, dxgiSwapChain1GetDesc1, uintptr(unsafe.Pointer(&desc[0])))) {
+		return 0, 0
+	}
+	return int32(binary.LittleEndian.Uint32(desc[0:4])), int32(binary.LittleEndian.Uint32(desc[4:8]))
 }
 
 // webViewAt returns the web view that takes the pointer at x, y in the
@@ -347,7 +542,10 @@ func (s *surface) webViewAt(x, y float64) *window {
 // forwardMouse sends a mouse message of the surface on to the web view
 // under the pointer, or that took the press, and reports whether it did:
 // the content then hears only that the pointer moved over it, or that a
-// button went down on it.
+// button went down on it. The wheel over a web view with
+// ScrollToContainer stays the content's, which scrolls as it does over
+// its own elements; a pinch still goes to the page, as on the other
+// platforms.
 func (s *surface) forwardMouse(m uint32, wp, lp uintptr) bool {
 	if s.layer == nil {
 		return false
@@ -370,6 +568,9 @@ func (s *surface) forwardMouse(m uint32, wp, lp uintptr) bool {
 	if v == nil || v.closed {
 		return false
 	}
+	if (m == wmMouseWheel || m == wmMouseHWheel) && v.opts.ScrollToContainer && !pinching(m, wp) {
+		return false // the content around the web view scrolls
+	}
 	var data uint32
 	keys := uintptr(loword(wp))
 	switch m {
@@ -388,7 +589,7 @@ func (s *surface) forwardMouse(m uint32, wp, lp uintptr) bool {
 			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			s.tracking = true
 		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods()})
+		s.mouseMoved(lp)
 	case wmLButtonDown, wmLButtonDblClk, wmRButtonDown, wmRButtonDblClk, wmMButtonDown, wmMButtonDblClk, wmXButtonDown, wmXButtonDblClk:
 		if s.webCapture == nil {
 			s.webCapture = v
@@ -408,9 +609,8 @@ func (s *surface) forwardMouse(m uint32, wp, lp uintptr) bool {
 			v.focusWebView()
 		}
 	}
-	dpi := s.dpi()
-	fx, fy := int32(math.Round(v.frame.X*float64(dpi)/96)), int32(math.Round(v.frame.Y*float64(dpi)/96))
-	local := uintptr(uint32(pt.X-fx)) | uintptr(uint32(pt.Y-fy))<<32
+	lx, ly := v.toPage(pt.X, pt.Y)
+	local := uintptr(uint32(lx)) | uintptr(uint32(ly))<<32
 	comCall(v.comp, compSendMouseInput, uintptr(m), keys, uintptr(data), local)
 	switch m {
 	case wmLButtonUp, wmRButtonUp, wmMButtonUp, wmXButtonUp:
@@ -420,6 +620,12 @@ func (s *surface) forwardMouse(m uint32, wp, lp uintptr) bool {
 		}
 	}
 	return true
+}
+
+// pinching reports whether a wheel message is a touchpad's pinch, which
+// Windows sends as scrolling by less than a notch with Ctrl held.
+func pinching(m uint32, wp uintptr) bool {
+	return m == wmMouseWheel && int16(hiword(wp))%120 != 0 && loword(wp)&0x0008 != 0 // MK_CONTROL
 }
 
 // mouseLeft tells the web view the pointer was over that it left.
@@ -481,7 +687,9 @@ func (w *window) closeWebView() {
 	w.failPending(errDestroyed)
 	h := w.host
 	s := h.surface
-	if w.focused && s != nil {
+	// The content of a window being destroyed gets no keyboard: it would
+	// activate the window again, after its owner was.
+	if w.focused && s != nil && !h.destroying {
 		procSetFocus.Call(s.hwnd)
 	}
 	if w.controller != 0 {
@@ -495,6 +703,13 @@ func (w *window) closeWebView() {
 	release(w.comp3)
 	release(w.uia)
 	w.comp, w.comp3, w.uia = 0, 0, 0
+	if w.content != 0 {
+		if w.webVis != 0 {
+			comCall(w.webVis, dcompVisualSetContent, 0)
+		}
+		release(w.content)
+		w.content = 0
+	}
 	if s != nil {
 		if s.webHover == w {
 			s.webHover = nil
@@ -510,9 +725,11 @@ func (w *window) closeWebView() {
 			s.layer.commit()
 		}
 	}
+	release(w.corners)
 	release(w.webVis)
 	release(w.clipVis)
-	w.webVis, w.clipVis = 0, 0
+	release(w.effect)
+	w.corners, w.webVis, w.clipVis, w.effect = 0, 0, 0, 0
 	h.webViews = slices.DeleteFunc(h.webViews, func(v *window) bool { return v == w })
 }
 

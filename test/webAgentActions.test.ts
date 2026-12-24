@@ -989,6 +989,7 @@ function pageSheets(doc: FakeDocument): () => void {
  const G = globalThis as { mygo?: unknown };
  if (!("mygo" in saved)) saved.mygo = G.mygo;
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: keyof typeof events, l: (payload: never) => void) => { const off = events[name].on(l); offs.push(off); return off; },
   call: () => Promise.reject(new Error("no Go in the browser")),
  };

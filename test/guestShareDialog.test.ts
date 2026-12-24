@@ -22,6 +22,7 @@ test("the ready invite can't submit again: Enter on its link makes no second Cre
   globals.localStorage = { getItem: () => "Jerry", setItem() {} };
   proto.getContext = () => ({ fillRect() {} });
   globals.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     call: async (method: string, ...args: unknown[]) => {
       if (method === "Desk.GuestShareDetails") return { agentName: "planner", machineLabel: "box" };
       if (method === "Desk.CreateGuestInvite") {

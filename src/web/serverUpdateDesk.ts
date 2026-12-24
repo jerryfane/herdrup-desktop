@@ -15,7 +15,8 @@ import { HerdrAPIError, NotSentError } from "../webguest/errors";
 import { ErrUnsupported } from "./engine";
 import { currentOwnerLink, LINK_CHANGED, OWNER_REFUSED, ownerCall, OwnerRefusedError, settingsCall, settingsLink, settingsPing, settingsScope, type OwnerLink, type SettingsScope } from "./ownerLink";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_updates.go serverUpdate: one machine's update, by host id. op serializes refresh and apply. */
 interface ServerUpdate { hostID: string; state: UpdateState; targetID: string; targetBuild: string; previousID: string; following: boolean; op: Promise<unknown> }

@@ -60,6 +60,7 @@ describe("ChatToolTerminals", () => {
    disconnect() {}
   };
   G.mygo = {
+   callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
    call: async (method: string, ...args: unknown[]) => {
     calls.push({ method, args });
     return handlers[method]?.(...args);

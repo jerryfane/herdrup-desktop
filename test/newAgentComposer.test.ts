@@ -51,6 +51,7 @@ const pageStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k:
 
 beforeAll(async () => {
   globals.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     call: async (method: string, ...args: unknown[]) => handlers[method]?.(...args),
     on: () => () => {}, once: () => () => {},
   };

@@ -23,7 +23,7 @@ let resetTerminalsCache: typeof Terminals.resetTerminalsCache;
 const transforms = new WeakMap<object, string>();
 
 beforeAll(async () => {
-  globals.mygo = { call: async (method: string, ...args: unknown[]) => handlers[method]?.(...args), on: () => () => {}, once: () => () => {} };
+  globals.mygo = { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: async (method: string, ...args: unknown[]) => handlers[method]?.(...args), on: () => () => {}, once: () => () => {} };
   globals.document = new FakeDocument();
   globals.CSS = { escape: (value: string) => value };
   globals.getComputedStyle = (node: object) => ({ scrollPaddingTop: "0px", scrollPaddingBottom: "0px", transform: transforms.get(node) ?? "none" });

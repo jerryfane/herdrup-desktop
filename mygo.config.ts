@@ -55,13 +55,14 @@ export default defineConfig(({ command }) => ({
   // Signed updates from this repository's releases, which the app checks,
   // previews included (desk_updates_app.go). mygo build rejects updates
   // without a public key, so there are none until it is known.
-  // Delta updates use our patched linear-time SA-IS + bounded-scan bsdiff
-  // (third_party/mygo/bsdiff-linear.patch, built via third_party/mygo/build-cli.ts
-  // in release.yml), fixing the O(n^2) qsufsort/search stall on macOS universal
-  // binaries while keeping the wire format byte-identical for existing apps.
-  // `third_party/mygo/delta-prerelease-bases.patch` also includes the highest-version
-  // prerelease alongside the latest stable release as delta bases so preview-to-preview
-  // and preview-to-stable updates get deltas within `deltas: 2`.
+  // `third_party/mygo/delta-prerelease-bases.patch` (built via
+  // third_party/mygo/build-cli.ts in release.yml) includes the highest-version
+  // prerelease alongside the latest stable release as delta bases so
+  // preview-to-preview and preview-to-stable updates get deltas within
+  // `deltas: 2`. `linux-gtk4-updates.patch` + `linux-gtk4-installscript.patch`
+  // isolate Linux GTK 4 manifests under `update-linux-gtk4-<arch>.json` so
+  // installed MyGo 0.7.1 (GTK 3) Linux builds on Debian 12 / Ubuntu 22.04
+  // never self-update into a GTK 4.14+ binary they cannot start.
   updates: updatePublicKey
     ? { publicKey: updatePublicKey, github: "jerryfane/herdrup-desktop", deltas: 2 }
     : undefined,

@@ -3,14 +3,8 @@
 package windows
 
 import (
-	"fmt"
-	"log"
-	"os"
-	"path/filepath"
-	"syscall"
+	"strings"
 	"unsafe"
-
-	"github.com/egoist/mygo/internal/webview2"
 )
 
 // Vtable indices of the WebView2 interfaces used here, from WebView2.h
@@ -22,10 +16,12 @@ const (
 	envCreateWebResourceResponse = 4
 
 	// ICoreWebView2Controller, ICoreWebView2Controller2
+	ctlGetIsVisible                      = 3
 	ctlPutIsVisible                      = 4
 	ctlPutBounds                         = 6
 	ctlGetZoomFactor                     = 7
 	ctlPutZoomFactor                     = 8
+	ctlAddZoomFactorChanged              = 9
 	ctlMoveFocus                         = 12
 	ctlAddAcceleratorKeyPressed          = 19
 	ctlNotifyParentWindowPositionChanged = 23
@@ -61,6 +57,8 @@ const (
 	wvAddDocumentTitleChanged                = 46
 	wvGetDocumentTitle                       = 48
 	wvOpenDevToolsWindow                     = 51
+	wvAddContainsFullScreenElementChanged    = 52
+	wvGetContainsFullScreenElement           = 54
 	wvAddWebResourceRequested                = 55
 	wvAddWebResourceRequestedFilter          = 57
 	wvRemoveWebResourceRequestedFilter       = 58
@@ -73,6 +71,7 @@ const (
 	setPutIsStatusBarEnabled             = 10
 	setPutAreDevToolsEnabled             = 12
 	setPutAreDefaultContextMenusEnabled  = 14
+	setGetIsZoomControlEnabled           = 17
 	setPutIsZoomControlEnabled           = 18
 	set2GetUserAgent                     = 21
 	set2PutUserAgent                     = 22
@@ -80,6 +79,17 @@ const (
 	// ICoreWebView2Settings3
 	set3GetAreBrowserAcceleratorKeysEnabled = 23
 	set3PutAreBrowserAcceleratorKeysEnabled = 24
+
+	// ICoreWebView2Settings4. Password autosave is 25 and 26, and stays at
+	// WebView2's default, which is off.
+	set4GetIsGeneralAutofillEnabled = 27
+	set4PutIsGeneralAutofillEnabled = 28
+
+	// ICoreWebView2Settings5, ICoreWebView2Settings6
+	set5GetIsPinchZoomEnabled       = 29
+	set5PutIsPinchZoomEnabled       = 30
+	set6GetIsSwipeNavigationEnabled = 31
+	set6PutIsSwipeNavigationEnabled = 32
 
 	// Event arguments and helpers.
 	navStartingGetURI             = 3
@@ -122,23 +132,31 @@ const (
 	procFailedGetKind             = 3
 	wv4AddDownloadStarting        = 75  // ICoreWebView2_4
 	wv13GetProfile                = 105 // ICoreWebView2_13
-	wv22AddSourceFilter           = 123 // ICoreWebView2_22.AddWebResourceRequestedFilterWithRequestSourceKinds
 	profile2ClearBrowsingDataAll  = 12  // ICoreWebView2Profile2
 	dlStartGetOperation           = 3
 	dlStartPutCancel              = 5
 	dlStartGetResultFilePath      = 6
 	dlStartPutResultFilePath      = 7
 	dlStartPutHandled             = 9
+	dlOpAddBytesReceivedChanged   = 3
 	dlOpAddStateChanged           = 7
 	dlOpGetURI                    = 9
+	dlOpGetTotalBytesToReceive    = 12
+	dlOpGetBytesReceived          = 13
 	dlOpGetState                  = 16
 	dlOpGetInterruptReason        = 17
-	permGetURI                    = 3
-	permGetKind                   = 4
-	permPutState                  = 7
-	accelGetKeyEventKind          = 3
-	accelGetVirtualKey            = 4
-	accelPutHandled               = 8
+	dlOpCancel                    = 18
+	dlOpPause                     = 19
+	dlOpResume                    = 20
+	// dlInterruptUserPaused is the interrupt reason Pause reports: the
+	// download is interrupted while paused, and Resume continues it.
+	dlInterruptUserPaused = 28
+	permGetURI            = 3
+	permGetKind           = 4
+	permPutState          = 7
+	accelGetKeyEventKind  = 3
+	accelGetVirtualKey    = 4
+	accelPutHandled       = 8
 )
 
 // ICoreWebView2_8, whose methods follow ICoreWebView2_7's PrintToPdf (80)
@@ -154,144 +172,103 @@ const (
 	wv8GetIsDocumentPlayingAudio        = 87
 )
 
+// ICoreWebView2_3 follows ICoreWebView2_2's methods, the last of which is
+// get_Environment (67), in WebView2.h: TrySuspend (68), Resume (69),
+// get_IsSuspended (70), then SetVirtualHostNameToFolderMapping (71) and
+// ClearVirtualHostNameToFolderMapping (72), before ICoreWebView2_4's
+// add_FrameCreated (73). TrySuspend's completion handler is called with
+// an HRESULT and a BOOL telling whether the web view was suspended.
+const (
+	wv3TrySuspend     = 68
+	wv3Resume         = 69
+	wv3GetIsSuspended = 70
+)
+
+// ICoreWebView2_19 follows ICoreWebView2_18's
+// remove_LaunchingExternalUriScheme (118) in WebView2.h with
+// get_MemoryUsageTargetLevel (119) and put_MemoryUsageTargetLevel (120),
+// before ICoreWebView2_20's get_FrameId (121). The level is a
+// COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL: NORMAL (0) or LOW (1), as
+// platform.MemoryTarget's values.
+const (
+	wv19GetMemoryUsageTargetLevel = 119
+	wv19PutMemoryUsageTargetLevel = 120
+)
+
+// ICoreWebView2_22 (SDK 1.0.2651.64, runtime 127) follows
+// ICoreWebView2_21's methods in WebView2.h with
+// AddWebResourceRequestedFilterWithRequestSourceKinds (123) and its Remove
+// twin (124). Unlike ICoreWebView2's AddWebResourceRequestedFilter (57),
+// whose filters reach only the main frame and its same-origin iframes,
+// its filters reach iframes of other origins too.
+const (
+	wv22AddWebResourceRequestedFilterWithRequestSourceKinds = 123
+
+	requestSourceDocument = 1 // COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT
+)
+
 var (
 	iidICoreWebView2Controller2                  = guid("c979903e-d4ca-4228-92eb-47ee3fa96eab")
 	iidICoreWebView2Settings2                    = guid("ee9a0f68-f46c-4e32-ac23-ef8cac224d2a")
 	iidICoreWebView2Settings3                    = guid("fdb5ab74-af33-4854-84f0-0a631deb5eba")
+	iidICoreWebView2Settings4                    = guid("cb56846c-4168-4d53-b04f-03b6d6796ff2")
+	iidICoreWebView2Settings5                    = guid("183e7052-1d03-43a0-ab99-98e043b66b39")
+	iidICoreWebView2Settings6                    = guid("11cb3acd-9bc8-43b8-83bf-f40753714f87")
 	iidICoreWebView2WebMessageReceivedEventArgs2 = guid("06fc7ab7-c90c-4297-9389-33ca01cf6d5e")
 	iidICoreWebView2NavigationStartingEventArgs3 = guid("ddffe494-4942-4bd2-ab73-35b8ff40e19f")
 	iidICoreWebView2File                         = guid("f2c19559-6bc1-4583-a757-90021be9afec")
+	iidICoreWebView2_3                           = guid("a0d6df20-3b92-416d-aa0c-437a9c727857")
 	iidICoreWebView2_4                           = guid("20d02d59-6df2-42dc-bd06-f98a694b1302")
 	iidICoreWebView2_8                           = guid("e9632730-6e1e-43ab-b7b8-7b2c9e62e094")
 	iidICoreWebView2_13                          = guid("f75f09a8-667e-4983-88d6-c8773f315e84")
+	iidICoreWebView2_19                          = guid("6921f954-79b0-437f-a997-c85811897c68")
 	iidICoreWebView2_22                          = guid("db75dfc7-a857-4632-a398-6969dde26c0a")
 	iidICoreWebView2Profile2                     = guid("fa740d4b-5eae-4344-a8ad-74be31925397")
+	iidICoreWebView2Environment8                 = guid("d6eb91dd-c3d2-45e5-bd29-6dc2bc4de9cf")
+)
+
+// ICoreWebView2Environment8's GetProcessInfos follows
+// add_ProcessInfosChanged (16) and remove_ProcessInfosChanged (17); the
+// collection it returns has get_Count and GetValueAtIndex, each
+// ICoreWebView2ProcessInfo get_ProcessId and get_Kind.
+const (
+	env8GetProcessInfos      = 18
+	procInfosGetCount        = 3
+	procInfosGetValueAtIndex = 4
+	procInfoGetProcessId     = 3
+	procInfoGetKind          = 4
+
+	processKindGPU = 4 // COREWEBVIEW2_PROCESS_KIND_GPU
 )
 
 const (
-	hkeyCurrentUser = 0x80000001
-	keyQueryValue   = 0x0001
+	hkeyCurrentUser  = 0x80000001
+	hkeyLocalMachine = 0x80000002
+	keyQueryValue    = 0x0001
 )
 
-// createEnvironment starts creating the WebView2 environment, in language,
-// the app's (envOptions), or the system's for ""; done runs on the main
-// thread with it, or with an error. A runtime that fails to create one with
-// the options is asked for one without them.
-func createEnvironment(userData, language string, done func(env uintptr, err error)) error {
-	err := createEnvironmentWith(userData, language, func(env uintptr, err error) {
-		if err != nil && language != "" {
-			// A runtime that takes no options of ours: one without them,
-			// in the language of the system.
-			log.Printf("%v; creating it again without its language", err)
-			if err := createEnvironmentWith(userData, "", done); err != nil {
-				done(0, err)
-			}
-			return
-		}
-		done(env, err)
-	})
-	if err != nil && language != "" {
-		return createEnvironmentWith(userData, "", done)
-	}
-	return err
-}
+// unthrottledArguments are the browser's arguments that keep the pages of
+// hidden, minimized and covered windows running at full speed
+// (PageOptions.BackgroundThrottling): timers unthrottled, renderers at
+// the priority of visible ones, and covered windows not taken for hidden.
+const unthrottledArguments = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
 
-// createEnvironmentWith creates the environment as createEnvironment does,
-// with the options of language, or none for "".
-func createEnvironmentWith(userData, language string, done func(env uintptr, err error)) error {
-	completed := func(hr, env uintptr) {
-		if failed(hr) || env == 0 {
-			done(0, hresultError("creating the WebView2 environment", hr))
-			return
-		}
-		addRef(env)
-		done(env, nil)
-	}
-	dataDir := u16(userData)
-	var options uintptr
-	if language != "" {
-		options = newEnvOptions(language)
-		defer release(options) // the environment takes its own reference
-	}
+// autoplayArguments are the browser's arguments that let pages play
+// audible media without a user gesture (PageOptions.Autoplay).
+const autoplayArguments = "--autoplay-policy=no-user-gesture-required"
 
-	// An official loader next to the executable wins.
-	if proc := loaderProc(); proc != nil {
-		hr := withHandler(completed, func(h uintptr) uintptr {
-			r, _, _ := proc.Call(0, uintptr(unsafe.Pointer(dataDir)), options, h)
-			return r
-		})
-		if failed(hr) {
-			return hresultError("CreateCoreWebView2EnvironmentWithOptions", hr)
-		}
-		return nil
+// browserArguments are the browser's additional arguments for a first page
+// that asks not to be throttled, or to play without a user gesture, or
+// both; "" for neither.
+func browserArguments(unthrottled, autoplay bool) string {
+	var args []string
+	if unthrottled {
+		args = append(args, unthrottledArguments)
 	}
-
-	// Otherwise the runtime's client library, as the loader does: a fixed
-	// version runtime named by WEBVIEW2_BROWSER_EXECUTABLE_FOLDER, else the
-	// Evergreen runtime.
-	dir, fixed, err := webview2.Find()
-	if err != nil {
-		return fmt.Errorf("mygo: %w", err)
+	if autoplay {
+		args = append(args, autoplayArguments)
 	}
-	client, runtimeType := webview2.ClientDLL(dir), uintptr(0)
-	if fixed {
-		runtimeType = 1
-	}
-	dll := syscall.NewLazyDLL(client)
-	proc := dll.NewProc("CreateWebViewEnvironmentWithOptionsInternal")
-	if err := proc.Find(); err != nil {
-		return fmt.Errorf("mygo: unsupported WebView2 Runtime at %s: %w", client, err)
-	}
-	hr := withHandler(completed, func(h uintptr) uintptr {
-		r, _, _ := proc.Call(1, runtimeType, uintptr(unsafe.Pointer(dataDir)), options, h)
-		return r
-	})
-	if failed(hr) {
-		return hresultError("creating the WebView2 environment", hr)
-	}
-	return nil
-}
-
-// loaderProc returns the official WebView2 loader next to the executable and
-// its CreateCoreWebView2EnvironmentWithOptions, or nil when there is no
-// loader to use. createEnvironment calls what it returns, and
-// WebViewAvailable asks for it, so the two cannot disagree: a DLL of that
-// name with no such export is no loader, and a runtime is looked for
-// instead.
-func loaderProc() *syscall.LazyProc {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	path := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
-	if _, err := os.Stat(path); err != nil {
-		return nil
-	}
-	proc := syscall.NewLazyDLL(path).NewProc("CreateCoreWebView2EnvironmentWithOptions")
-	if proc.Find() != nil {
-		return nil
-	}
-	return proc
-}
-
-// WebViewAvailable reports whether a window showing a web page can have
-// one: the WebView2 Runtime is installed, or a loader next to the
-// executable loads a fixed version runtime or the installed one itself. It
-// starts nothing; once a window showing a page created the environment, it
-// says whether that worked. It reads the registry and the disk only, so any
-// goroutine may call it, before Init too.
-func (b *Backend) WebViewAvailable() bool {
-	switch b.envResult.Load() {
-	case 1:
-		return true
-	case 2:
-		return false
-	}
-	if loaderProc() != nil {
-		return true
-	}
-	_, _, err := webview2.Find()
-	return err == nil
+	return strings.Join(args, " ")
 }
 
 // regDWORD reads a DWORD value, reporting whether it exists.

@@ -104,8 +104,8 @@ jobs:
         env:
           HERDRUP_MCP_RESOURCES: ${{ runner.temp }}/mcp-resources
         run: bun scripts/buildMcp.ts "${{ matrix.platform }}"
-      # Build the patched mygo CLI (linear-time SA-IS + bounded-scan bsdiff) so
-      # delta generation does not stall on the macOS universal binaries.
+      # Build the patched mygo CLI (delta-prerelease-bases.patch) so delta
+      # generation covers both the latest stable release and newest preview.
       - name: Build patched mygo CLI
         run: |
           cli="$RUNNER_TEMP/mygo-cli${{ matrix.name == 'Windows' && '.exe' || '' }}"
@@ -244,6 +244,16 @@ jobs:
           for file in "$RUNNER_TEMP/installers/"*'~'*.deb; do
             [ -f "$file" ] || continue
             mv -- "$file" "${file//\~/.}"
+          done
+          # Linux GTK 4 (MyGo 1.x) builds must publish update-linux-gtk4-<arch>.json,
+          # never the legacy update-linux-<arch>.json read by installed MyGo 0.7.1
+          # (GTK 3) builds on Debian 12 / Ubuntu 22.04.
+          for legacy in "$RUNNER_TEMP/installers/"update-linux-*.json; do
+            [ -f "$legacy" ] || continue
+            case "${legacy##*/}" in
+              update-linux-gtk4-*.json) ;;
+              *) echo "::error::Refusing to publish legacy Linux manifest ${legacy##*/} from a GTK 4 build"; exit 1 ;;
+            esac
           done
           ls -l "$RUNNER_TEMP/installers"
       - uses: actions/upload-artifact@v4

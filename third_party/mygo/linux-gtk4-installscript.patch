@@ -1,0 +1,18 @@
+--- a/cmd/mygo/installscript.go
++++ b/cmd/mygo/installscript.go
+@@ -274,12 +274,13 @@
+ 		[ -n "$releases" ] || fail "no $name-$version-$target.tar.gz next to this script: pass the archive to install"
+ {{- if .Updates}}
+ 		command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail "downloading $app_name needs curl or wget"
++		manifest_name="update-linux-gtk4-${target#linux-}.json"
+ 		if [ -n "$api" ]; then
+ 			tag="$(latest_tag)" || fail "could not list the releases at $api"
+ 			[ -n "$tag" ] || fail "no release of $app_name is published"
+-			manifest="$releases$tag/update-$target.json"
++			manifest="$releases$tag/$manifest_name"
+ 		else
+-			manifest="${releases}update-$target.json"
++			manifest="${releases}$manifest_name"
+ 		fi
+ 		# Fail before downloading when nothing here checks Ed25519.
+ 		has_ed25519 || fail "checking the signature of $app_name needs OpenSSL 3.0 or later (the openssl command): install it, or download $name-<version>-$target.tar.gz and run sh install.sh with it"

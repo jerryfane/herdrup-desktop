@@ -193,7 +193,7 @@ func newAppUpdates() *appUpdates {
 		release:  func() bool { return !mygo.IsDev() },
 		latest:   latestPublishedVersion,
 		publish:  func(s AppUpdateState) { _ = AppUpdateChanged.Broadcast(s) },
-		relaunch: mygo.App.Relaunch,
+		relaunch: func() { mygo.App.Relaunch() },
 		now:      time.Now,
 	}
 }

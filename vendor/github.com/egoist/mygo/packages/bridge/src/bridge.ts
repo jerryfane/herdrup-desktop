@@ -1,10 +1,13 @@
 // Entry point of the script MyGo injects at document start into every page.
 // The Go side wraps the bundle in a function that defines __MYGO_CONFIG__.
+import { contextTarget } from "./context-menu";
 import { find, stopFind } from "./find";
 import { type FitLimits, fitContent } from "./fit-content";
 import { createRuntime } from "./runtime";
 import { watchThemeColor } from "./theme-color";
+import { transport } from "./transport";
 import type { BridgeConfig, ThemePreferences } from "./types";
+import { markWindowActive } from "./window-active";
 
 declare const __MYGO_CONFIG__: BridgeConfig;
 
@@ -24,13 +27,13 @@ let rootStyle: HTMLStyleElement | null = null;
   const w = window as any;
   if (w.__mygo) return;
 
-  const raw = transport(w);
+  const raw = transport(w, __MYGO_CONFIG__.ipc);
   if (!raw) return;
   // Only this closure knows the secret: the handler is also reachable from
   // iframes, whose messages Go must ignore.
-  const post = (m: string) => raw.post(__MYGO_CONFIG__.secret + m);
+  const post = (m: string, urgent?: boolean) => raw.post(__MYGO_CONFIG__.secret + m, urgent);
 
-  const { runtime, internal } = createRuntime(__MYGO_CONFIG__, post);
+  const { runtime, internal, restored } = createRuntime(__MYGO_CONFIG__, post);
   Object.defineProperty(w, "mygo", { value: runtime, enumerable: true });
   Object.defineProperty(w, "__mygo", { value: Object.freeze({ ...internal, find, stopFind }) });
 
@@ -41,6 +44,9 @@ let rootStyle: HTMLStyleElement | null = null;
       "--mygo-titlebar-height": `${tb.height}px`,
       "--mygo-titlebar-inset-left": `${tb.left}px`,
       "--mygo-titlebar-inset-right": `${tb.right}px`,
+      "--mygo-titlebar-controls-bottom": `${tb.bottom}px`,
+      "--mygo-titlebar-controls-left": `${tb.controlsLeft}px`,
+      "--mygo-titlebar-controls-right": `${tb.controlsRight}px`,
     }),
   );
 
@@ -54,9 +60,16 @@ let rootStyle: HTMLStyleElement | null = null;
     }),
   );
 
+  // A window that is not the one the user's input goes to marks its pages,
+  // for CSS to draw them as native apps draw such windows:
+  // `:root[data-mygo-window-inactive] .sidebar { … }`.
+  runtime.on<boolean>("mygo:window-active", (active) => markWindowActive(document.documentElement, active));
+
+  // What the user does, which Go acts on before the web view goes on, is
+  // told at once; dom-ready keeps its order with the page's calls.
   const notify = (t: "dom-ready" | "drag" | "dblclick" | "escape") => {
     try {
-      post(JSON.stringify({ t }));
+      post(JSON.stringify({ t }), t !== "dom-ready");
     } catch {
       // The page is being torn down.
     }
@@ -94,6 +107,27 @@ let rootStyle: HTMLStyleElement | null = null;
   } else {
     domReady();
   }
+  // A page the web view kept as it was left, and shows again on Back or
+  // Forward, runs no script again and fires no DOMContentLoaded, while Go
+  // took the navigation for a new page: it holds the page's events until
+  // its DOM is ready, and waits for its theme color and its size. So the
+  // page tells them again, whatever it told before.
+  w.addEventListener("pageshow", (e: PageTransitionEvent) => {
+    if (!e.persisted) return;
+    raw.show?.();
+    restored();
+    themeColorReady(true);
+    if (fit) fit.again();
+    notify("dom-ready");
+  });
+  // WebKit runs the microtasks that scripts queued once a listener of an
+  // event returns. An eval (Page.Eval) that runs in the page just as a
+  // navigation away commits can leave its continuation queued: with no
+  // listener of pagehide, nothing runs it before WebKit freezes the page
+  // in its back/forward cache, and the eval answers only if Back shows the
+  // page again. Listening has it run as the page is left. The listener
+  // also has the transport post at once what the page posts from then on.
+  w.addEventListener("pagehide", () => raw.hide?.());
 
   const nativeRegion = typeof CSS !== "undefined" && CSS.supports("-webkit-app-region", "drag");
   const appRegion = (el: Element): string => {
@@ -115,24 +149,26 @@ let rootStyle: HTMLStyleElement | null = null;
   let inPage = false; // a drag started in this page: none of our business
   w.addEventListener("dragstart", () => (inPage = true), true);
   w.addEventListener("dragend", () => (inPage = false), true);
-  // WebKitGTK may expose an OS file drop only as text/uri-list, with an
-  // empty FileList. This event requests native paths; URI text is never read.
+  const types = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []);
+  // WebKitGTK since 2.50.3 hides the files dragged from pages, "Files" and
+  // all (https://bugs.webkit.org/show_bug.cgi?id=323277): a URI list is
+  // left, without the plain text that links come with.
+  const hidden = (e: DragEvent) =>
+    __MYGO_CONFIG__.platform === "linux" && types(e).includes("text/uri-list") && !types(e).includes("text/plain");
   // Synthetic events must not consume paths captured by a real native drag.
-  const external = (e: DragEvent) =>
-    e.isTrusted && !inPage && !!e.dataTransfer &&
-    (e.dataTransfer.types.includes("Files") ||
-      (__MYGO_CONFIG__.platform === "linux" && e.dataTransfer.types.includes("text/uri-list")));
+  const external = (e: DragEvent) => e.isTrusted && !inPage && (types(e).includes("Files") || hidden(e));
   w.addEventListener(
     "drop",
     (e: DragEvent) => {
       if (!external(e)) return;
-      const files = e.dataTransfer!.files;
+      const files = e.dataTransfer?.files;
+      if (!files || !(files.length || hidden(e))) return;
       const m = __MYGO_CONFIG__.secret + JSON.stringify({ t: "drop", x: Math.round(e.clientX), y: Math.round(e.clientY) });
       try {
-        raw.postWithFiles && files.length ? raw.postWithFiles(m, files) : raw.post(m);
+        raw.postWithFiles && files.length ? raw.postWithFiles(m, files) : raw.post(m, true);
       } catch {
         try {
-          raw.post(m); // e.g. File objects not backed by a file
+          raw.post(m, true); // e.g. File objects not backed by a file
         } catch {
           // The page is being torn down.
         }
@@ -160,6 +196,24 @@ let rootStyle: HTMLStyleElement | null = null;
     });
   });
 
+  // What a context menu opens on (Page.OnContextMenu), told as the event
+  // starts, ahead of the page's own handlers: Go hears it before the web
+  // view asks about its menu, which a handler that cancels the event
+  // keeps from opening. The element is the innermost, inside shadow roots.
+  w.addEventListener(
+    "contextmenu",
+    (e: MouseEvent) => {
+      const el = e.composedPath()[0];
+      const target = contextTarget(el instanceof Element ? el : null, getSelection()?.toString() ?? "");
+      try {
+        post(JSON.stringify({ t: "context-menu", x: e.clientX, y: e.clientY, ...target }), true);
+      } catch {
+        // The page is being torn down.
+      }
+    },
+    true,
+  );
+
   // Frameless windows: `--app-region: drag` (or `-webkit-app-region: drag`
   // where the engine supports it) turns an element into a window handle.
   w.addEventListener(
@@ -179,6 +233,9 @@ interface TitleBar {
   height: number;
   left: number;
   right: number;
+  bottom: number;
+  controlsLeft: number;
+  controlsRight: number;
 }
 
 /** Sets MyGo's CSS variables of :root, keeping the ones already set. A null
@@ -220,23 +277,4 @@ function setRootStyle(css: string): void {
   };
   if (document.documentElement) attach();
   else document.addEventListener("DOMContentLoaded", attach, { once: true });
-}
-
-interface Transport {
-  post(message: string): void;
-  /** Posts File objects along with a message (WebView2). */
-  postWithFiles?(message: string, files: FileList): void;
-}
-
-function transport(w: any): Transport | null {
-  const handler = w.webkit?.messageHandlers?.mygo;
-  if (handler) return { post: (m) => handler.postMessage(m) };
-  const webview = w.chrome?.webview;
-  if (!webview) return null;
-  return {
-    post: (m) => webview.postMessage(m),
-    postWithFiles: webview.postMessageWithAdditionalObjects
-      ? (m, files) => webview.postMessageWithAdditionalObjects(m, files)
-      : undefined,
-  };
 }

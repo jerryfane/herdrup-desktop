@@ -17,7 +17,8 @@ import { onLinkChanged } from "./link";
 import { showMenu, type MenuEntry } from "../menu";
 import { currentOwnerLink, LINK_CHANGED, onLinkClosing, ownerCall, OwnerRefusedError, ownerSplit, settingsCall, settingsLink, settingsScope, type OwnerLink, type SettingsScope } from "./ownerLink";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** herdrapi.AccountInfo: the fields the page's groups read; the JSON Settings gets is herdr's as sent. */
 export interface AccountInfo {

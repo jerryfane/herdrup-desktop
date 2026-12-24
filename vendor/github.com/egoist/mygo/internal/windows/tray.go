@@ -10,6 +10,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"log"
+	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/accelerator"
@@ -43,12 +45,16 @@ const (
 	nifMessage = 0x01
 	nifIcon    = 0x02
 	nifTip     = 0x04
+	nifState   = 0x08
 	nifInfo    = 0x10
 	nifShowTip = 0x80
 
-	niifNone    = 0x00
-	niifUser    = 0x04
-	niifNoSound = 0x10
+	nisHidden = 0x01
+
+	niifNone      = 0x00
+	niifUser      = 0x04
+	niifNoSound   = 0x10
+	niifLargeIcon = 0x20
 
 	ninBalloonTimeout   = wmUser + 4
 	ninBalloonUserClick = wmUser + 5
@@ -67,20 +73,32 @@ type tray struct {
 	icon  uintptr
 	tip   string
 	menu  *platform.Menu
-	added bool
+	added  bool
+	hidden bool
+	// refused is whether the notification area refused the icon's last
+	// add, which the log told.
+	refused bool
 	// notification is the id of the notification the icon shows, if any.
 	notification string
 	temporary    bool // added only to show a notification
+	// balloon is the icon of the notification's image, if it has one.
+	balloon uintptr
 	// dark is the taskbar's appearance, as last told.
 	dark bool
+	// shownAt is when the tray's balloon last went out, which a temporary
+	// tray's icon is reclaimed some time after, as a toast that parks in
+	// the notification center never tells the icon it is done.
+	shownAt time.Time
 	// image is the PNG the icon shows, and template whether it is black
 	// and transparent, which the icon shows white on a dark taskbar as
 	// macOS tints a template image.
 	image    []byte
 	template bool
+	iconDark bool
+	tipSet   bool
 }
 
-func (b *Backend) NewTray(h platform.TrayHandler) (platform.Tray, error) {
+func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
 	whitenTemplate = whiten
 	b.nextTray++
 	t := &tray{b: b, h: h, id: b.nextTray}
@@ -98,11 +116,18 @@ func (b *Backend) NewTray(h platform.TrayHandler) (platform.Tray, error) {
 // addNewTrays adds the icons made since it last ran.
 func (b *Backend) addNewTrays() {
 	for _, t := range b.trays {
-		if !t.added && !t.temporary {
+		if !t.added && !t.temporary && !t.hidden {
 			t.add()
 		}
 	}
 }
+
+// hideTemporaryTrayIcon reports whether the notification area still delivers
+// NIF_INFO balloons for an icon marked NIS_HIDDEN. Classic Win32 TrayNotify
+// (Windows 10 and Windows 11 before the XAML system tray rewrite) silently
+// drops balloons on hidden icons; Windows 11 23H2 (build 22631) and later
+// always run the XAML tray, which delivers them without showing the icon.
+func hideTemporaryTrayIcon() bool { return windowsBuild() >= 22631 }
 
 func (t *tray) data(flags uint32) notifyIconData {
 	d := notifyIconData{Wnd: t.b.appHwnd, ID: t.id, Flags: flags | nifMessage, CallbackMessage: wmAppTray, Icon: t.icon}
@@ -114,13 +139,32 @@ func (t *tray) data(flags uint32) notifyIconData {
 		d.Flags |= nifTip | nifShowTip
 		copyUTF16(d.Tip[:], t.tip)
 	}
+	if t.temporary && hideTemporaryTrayIcon() {
+		// An icon made just for a balloon need not show in the tray.
+		d.Flags |= nifState
+		d.State, d.StateMask = nisHidden, nisHidden
+	}
 	return d
 }
 
+// add adds the icon to the notification area, which may refuse it: when
+// explorer is not running yet, as at sign-in, which TaskbarCreated tells
+// once it is, or from a process below medium integrity, whose icons it
+// never takes. An icon refused stays unadded, which the next add retries,
+// and the log says so once.
 func (t *tray) add() {
 	d := t.data(0)
-	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
-	t.added = true
+	r, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
+	if r == 0 {
+		// A busy explorer may answer too late, failing with ERROR_TIMEOUT
+		// an add it made: an icon it has takes a modification.
+		r, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	}
+	t.added = r != 0
+	if !t.added && !t.refused {
+		log.Printf("mygo: the notification area did not take the tray icon %q: %v", t.tip, err)
+	}
+	t.refused = !t.added
 }
 
 func (t *tray) update() {
@@ -132,6 +176,9 @@ func (t *tray) update() {
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
+	if t.icon != 0 && t.template == template && (!template || t.iconDark == t.dark) && bytes.Equal(t.image, data) {
+		return nil
+	}
 	img := data
 	if template && t.dark && whitenTemplate != nil {
 		var err error
@@ -146,7 +193,7 @@ func (t *tray) SetImage(data []byte, template bool) error {
 	if t.icon != 0 {
 		procDestroyIcon.Call(t.icon)
 	}
-	t.icon, t.image, t.template = icon, data, template
+	t.icon, t.image, t.template, t.iconDark = icon, bytes.Clone(data), template, t.dark
 	t.update()
 	return nil
 }
@@ -178,6 +225,20 @@ func whiten(data []byte) ([]byte, error) {
 }
 
 func (t *tray) SetTitle(string) {}
+
+func (t *tray) SetTitleMonospaced(bool) {}
+
+// SetImageSize falls back to SetImage: the notification area sizes icons
+// itself.
+func (t *tray) SetImageSize(data []byte, template bool, _, _ int) error {
+	return t.SetImage(data, template)
+}
+
+// SetAccessibilityLabel does nothing: the notification area uses the tooltip.
+func (t *tray) SetAccessibilityLabel(string) {}
+
+// SetFileDropEnabled does nothing: tray file drops are macOS-only.
+func (t *tray) SetFileDropEnabled(bool) {}
 
 // Dark reports whether the taskbar is dark: Windows draws it in the
 // system's mode, which may differ from the apps'.
@@ -220,7 +281,11 @@ func trayNumber(id string) uint32 {
 }
 
 func (t *tray) SetToolTip(tip string) {
+	if t.tipSet && tip == t.tip {
+		return
+	}
 	t.tip = tip
+	t.tipSet = true
 	t.update()
 }
 
@@ -229,6 +294,29 @@ func (t *tray) SetMenu(m *platform.Menu) { t.menu = m }
 // SetActivatable does nothing: the notification area reports its clicks
 // itself.
 func (t *tray) SetActivatable(bool) {}
+
+// SetRemovable does nothing: Windows manages notification area visibility
+// in Taskbar Settings rather than through ⌘-drag removal.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return !t.hidden }
+
+func (t *tray) SetVisible(visible bool) {
+	if visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if t.hidden {
+		if t.added {
+			d := t.data(0)
+			procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+			t.added = false
+		}
+	} else if !t.added && !t.temporary {
+		t.add()
+	}
+	t.h.VisibleChanged(visible)
+}
 
 func (t *tray) PopUpMenu(m *platform.Menu) {
 	if m == nil {
@@ -239,13 +327,94 @@ func (t *tray) PopUpMenu(m *platform.Menu) {
 	}
 	id := t.b.menus.newOwner()
 	defer t.b.menus.drop(id)
-	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	pt, flags, exclude, ok := t.menuPlacement()
+	if !ok {
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		flags, exclude = 0, nil
+	}
 	menu := t.b.buildMenu(m, false, id, nil, monitorDPI(monitorAt(int(pt.X), int(pt.Y))))
 	defer procDestroyMenu.Call(menu)
-	if cmd := t.b.trackPopup(menu, t.b.appHwnd, pt, 0); cmd != 0 {
+	if cmd := t.b.trackPopup(menu, t.b.appHwnd, pt, flags, exclude); cmd != 0 {
 		t.b.menuCommand(cmd, nil)
 	}
+}
+
+// trayMenuGap is how far from the taskbar, in DIPs, Windows 11 opens the
+// menus of the notification area that it and input methods show (WinUI's
+// MenuFlyout): centered on their icons, rather than at the pointer as
+// Win32 menus open.
+const trayMenuGap = 12
+
+// appBarData is APPBARDATA.
+type appBarData struct {
+	Size            uint32
+	Wnd             uintptr
+	CallbackMessage uint32
+	Edge            uint32
+	Rect            rect
+	LParam          uintptr
+}
+
+// tpmParams is TPMPARAMS.
+type tpmParams struct {
+	Size    uint32
+	Exclude rect
+}
+
+const (
+	abmGetTaskbarPos = 5
+	// The edges of a taskbar (ABE_*) besides the bottom, Windows 11's.
+	abeLeft  = 0
+	abeTop   = 1
+	abeRight = 2
+)
+
+var procSHAppBarMessage = shell32.NewProc("SHAppBarMessage")
+
+// menuPlacement returns where the icon's menu opens on Windows 11, as
+// trayMenuAt places it from the icon on the taskbar, or false for the
+// pointer: on Windows 10, whose own menus open there, and for an icon
+// that is not on the taskbar, in its overflow or nowhere.
+func (t *tray) menuPlacement() (pt point, flags uintptr, exclude *rect, ok bool) {
+	if !fluentMenus() {
+		return pt, 0, nil, false
+	}
+	icon, shows := t.rect()
+	if !shows {
+		return pt, 0, nil, false
+	}
+	bar := appBarData{}
+	bar.Size = uint32(unsafe.Sizeof(bar))
+	if r, _, _ := procSHAppBarMessage.Call(abmGetTaskbarPos, uintptr(unsafe.Pointer(&bar))); r == 0 || !overlaps(icon, bar.Rect) {
+		return pt, 0, nil, false
+	}
+	dpi := monitorDPI(monitorAt(int(icon.Left+icon.Right)/2, int(icon.Top+icon.Bottom)/2))
+	pt, flags, ex := trayMenuAt(icon, bar.Rect, bar.Edge, toPx(trayMenuGap, dpi))
+	return pt, flags, &ex, true
+}
+
+// trayMenuAt returns where a menu opens for an icon on a taskbar along an
+// edge of its monitor (ABE_*), as Windows 11 opens its own: centered on
+// the icon along the taskbar, gap pixels away from it. It returns the
+// point, the flags of TrackPopupMenuEx that align the menu to it, and the
+// rectangle the menu keeps out of, the taskbar and the gap, which keeps
+// it on the side of the point it opens to.
+func trayMenuAt(icon, bar rect, edge uint32, gap int32) (point, uintptr, rect) {
+	x, y := (icon.Left+icon.Right)/2, (icon.Top+icon.Bottom)/2
+	switch edge {
+	case abeTop:
+		return point{x, bar.Bottom + gap}, tpmCenterAlign | tpmVertical, rect{bar.Left, bar.Top, bar.Right, bar.Bottom + gap}
+	case abeLeft:
+		return point{bar.Right + gap, y}, tpmVCenterAlign, rect{bar.Left, bar.Top, bar.Right + gap, bar.Bottom}
+	case abeRight:
+		return point{bar.Left - gap, y}, tpmRightAlign | tpmVCenterAlign, rect{bar.Left - gap, bar.Top, bar.Right, bar.Bottom}
+	}
+	return point{x, bar.Top - gap}, tpmCenterAlign | tpmBottomAlign | tpmVertical, rect{bar.Left, bar.Top - gap, bar.Right, bar.Bottom}
+}
+
+// overlaps reports whether two rectangles share pixels.
+func overlaps(a, b rect) bool {
+	return a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom
 }
 
 func (t *tray) Bounds() platform.Rect {
@@ -253,8 +422,7 @@ func (t *tray) Bounds() platform.Rect {
 	if !ok {
 		return platform.Rect{}
 	}
-	dpi := monitorDPI(monitorAt(int(r.Left), int(r.Top)))
-	return platform.Rect{X: toDIP(r.Left, dpi), Y: toDIP(r.Top, dpi), Width: toDIP(r.Right-r.Left, dpi), Height: toDIP(r.Bottom-r.Top, dpi)}
+	return screenSpace().rectToDIP(pixelRect(r))
 }
 
 // rect returns where the icon is on the screen, in physical pixels.
@@ -290,7 +458,15 @@ func (t *tray) Destroy() {
 		procDestroyIcon.Call(t.icon)
 		t.icon = 0
 	}
+	t.destroyBalloonIcon()
 	delete(t.b.trays, t.id)
+}
+
+func (t *tray) destroyBalloonIcon() {
+	if t.balloon != 0 {
+		procDestroyIcon.Call(t.balloon)
+		t.balloon = 0
+	}
 }
 
 // trayMessage handles the callback message of the notification area.
@@ -350,6 +526,11 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 }
 
 func (b *Backend) showNotification(n *platform.Notification) error {
+	if old := b.notifications[n.ID]; old != nil {
+		// Shown again under its ID: the notification it replaces gives up
+		// its tray, and its balloon's icon, rather than leaving them.
+		b.finishNotification(old.tray)
+	}
 	var t *tray
 	for _, x := range b.trays {
 		if !x.temporary && x.notification == "" && x.added {
@@ -378,14 +559,50 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 	copyUTF16(d.InfoTitle[:], title)
 	copyUTF16(d.Info[:], body)
 	d.InfoFlags = niifUser
-	if n.Silent {
+	// Balloons have no history-only mode: a passive notification's toast
+	// still pops up, only without its sound.
+	if n.Silent || n.Level == platform.NotificationPassive {
 		d.InfoFlags |= niifNoSound
+	}
+	if len(n.Image) > 0 && notificationIcon != nil {
+		if t.balloon = notificationIcon(n.Image, dpiOf(b.appHwnd)); t.balloon != 0 {
+			d.BalloonIcon = t.balloon
+			d.InfoFlags |= niifLargeIcon
+		}
 	}
 	if r, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d))); r == 0 {
 		b.finishNotification(t)
 		return fmt.Errorf("mygo: cannot show the notification")
 	}
+	t.shownAt = time.Now()
+	if t.temporary {
+		// Windows 10 and later show the balloon as a toast, which tells the
+		// icon's callback ninBalloonTimeout when it leaves the screen. A
+		// toast that parks in the notification center, whence some are
+		// never dismissed, tells nothing, so the icon, which only the
+		// balloon wanted, is reclaimed on a timer instead.
+		time.AfterFunc(notificationLinger, func() {
+			b.post(b.reclaimNotifications)
+		})
+	}
 	return nil
+}
+
+// notificationLinger is how long a temporary icon stays after its toast
+// has gone out, which it does within the toast duration the user sets,
+// at most five minutes, before Windows tells the icon through
+// ninBalloonTimeout, if it ever does.
+const notificationLinger = 6 * time.Minute
+
+// reclaimNotifications destroys the temporary icons of notifications that
+// have long left the screen, whether the toast said so or not.
+func (b *Backend) reclaimNotifications() {
+	now := time.Now()
+	for _, t := range b.trays {
+		if t.temporary && !t.shownAt.IsZero() && now.Sub(t.shownAt) >= notificationLinger {
+			b.finishNotification(t)
+		}
+	}
 }
 
 func (b *Backend) RemoveNotification(id string) {
@@ -409,11 +626,12 @@ func (b *Backend) finishNotification(t *tray) {
 	}
 	d := t.data(nifInfo) // an empty balloon hides the current one
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	t.destroyBalloonIcon()
 }
 
 // Global shortcuts.
 
-func (b *Backend) RegisterHotkey(id int, acc string) error {
+func (b *Backend) RegisterHotkey(id int, acc string, _ platform.HotkeyOptions) error {
 	a, err := accelerator.Parse(acc, "windows")
 	if err != nil {
 		return err

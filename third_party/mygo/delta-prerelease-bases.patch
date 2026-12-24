@@ -1,7 +1,7 @@
 --- a/cmd/mygo/updates.go
 +++ b/cmd/mygo/updates.go
-@@ -273,14 +273,14 @@
- 	return info.Size(), update.Sign(key, sum.Sum(nil)), nil
+@@ -500,14 +500,14 @@
+ 	return n, update.Sign(keys.ed25519, digest), update.SignFile(keys.ed25519, file, digest), sigs, nil
  }
  
 -// writeDeltas makes delta updates to the app of target in stage from the
@@ -14,25 +14,32 @@
 +// they list. It adds them to m, with the archives the next version makes
  // deltas from, and returns the files written. Deltas only save downloads,
  // so a version without one is skipped with a message.
- func writeDeltas(c *Config, key ed25519.PrivateKey, stage, target string, entries []string, m *update.Manifest, n int) ([]string, error) {
--	published, err := fetchManifest(c.updateFeed(target))
-+	published, err := fetchManifests(c.updateFeed(target))
+ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []string, m *update.Manifest, n int) ([]string, error) {
+-	published, err := fetchDeltaManifest(c, target)
++	published, err := fetchDeltaManifests(c, target)
  	if err != nil {
  		if errors.Is(err, errNotPublished) {
  			logf("No delta updates for %s: no version is published yet", target)
-@@ -289,17 +289,17 @@
+@@ -516,24 +516,17 @@
  		}
  		return nil, nil
  	}
 -	var bases []update.Archive
--	for _, a := range append([]update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature}}, published.Previous...) {
+-	for _, a := range append([]update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature, Signature2: published.Signature2}}, published.Previous...) {
+-		if versionBad(a.Version) {
+-			// The manifest is not signed (only its archives are, and
+-			// a replayed archive verifies): a version that is not a
+-			// version never names a delta file.
+-			warnf("Skipping the delta base %q for %s: not a version", a.Version, target)
+-			continue
+-		}
 -		if update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
 -			bases = append(bases, a)
 -		}
 -	}
-+	bases := selectDeltaBases(c.Version, published, n)
++	bases := selectDeltaBases(c.Version, target, published, n)
  	if len(bases) == 0 {
--		logf("No delta updates for %s: the published version is %s", target, published.Version)
+-		logf("No delta updates for %s: the published version is %q", target, published.Version)
 +		var versions []string
 +		for _, p := range published {
 +			if !slices.Contains(versions, p.Version) {
@@ -45,8 +52,8 @@
 -	bases = bases[:min(len(bases), n)]
  	m.Previous = bases[:min(len(bases), n-1)]
  
- 	work, err := os.MkdirTemp("", "mygo-delta-")
-@@ -374,21 +374,62 @@
+ 	// The app as the delta has it: inside the bundle on macOS.
+@@ -656,21 +649,73 @@
  
  var errNotPublished = errors.New("not published")
  
@@ -61,7 +68,7 @@
 +// Previous entries so that with n >= 2 both the newest prerelease and the
 +// latest stable release receive deltas; within each tier and in the returned
 +// slice, newer versions come first.
-+func selectDeltaBases(currentVersion string, published []*update.Manifest, n int) []update.Archive {
++func selectDeltaBases(currentVersion, target string, published []*update.Manifest, n int) []update.Archive {
 +	if n <= 0 {
 +		return nil
 +	}
@@ -75,22 +82,33 @@
 -	if errors.Is(err, update.ErrNotPublished) {
 -		return nil, errNotPublished
 +		primary = append(primary, update.Archive{
-+			Version:   p.Version,
-+			URL:       p.URL,
-+			Size:      p.Size,
-+			Signature: p.Signature,
++			Version:    p.Version,
++			URL:        p.URL,
++			Size:       p.Size,
++			Signature:  p.Signature,
++			Signature2: p.Signature2,
 +		})
 +		previous = append(previous, p.Previous...)
-+	}
+ 	}
 +	byNewest := func(a, b update.Archive) int {
 +		return update.Compare(b.Version, a.Version)
- 	}
++	}
 +	slices.SortStableFunc(primary, byNewest)
 +	slices.SortStableFunc(previous, byNewest)
 +	var bases []update.Archive
 +	for _, tier := range [][]update.Archive{primary, previous} {
 +		for _, a := range tier {
-+			if a.Version == "" || update.Compare(a.Version, currentVersion) >= 0 {
++			if a.Version == "" {
++				continue
++			}
++			if versionBad(a.Version) {
++				// The manifest is not signed (only its archives are, and
++				// a replayed archive verifies): a version that is not a
++				// version never names a delta file.
++				warnf("Skipping the delta base %q for %s: not a version", a.Version, target)
++				continue
++			}
++			if update.Compare(a.Version, currentVersion) >= 0 {
 +				continue
 +			}
 +			if slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
@@ -119,16 +137,27 @@
  	resp, err := updateGet(u, 30*time.Second)
  	if err != nil {
  		return nil, err
-@@ -401,6 +442,55 @@
+@@ -683,6 +728,59 @@
  	return &m, nil
  }
  
-+// fetchManifests downloads the published stable manifest from feed and, when
-+// it resolves to a different URL, the manifest of the highest-version release
-+// including prereleases.
-+func fetchManifests(feed string) ([]*update.Manifest, error) {
-+	ctx := context.Background()
-+	var urls []string
++// fetchManifest downloads a published manifest, from its feed.
++func fetchManifest(feed string) (*update.Manifest, error) {
++	u, err := update.ResolveFeed(context.Background(), feed, updateGetter)
++	if errors.Is(err, update.ErrNotPublished) {
++		return nil, errNotPublished
++	}
++	if err != nil {
++		return nil, err
++	}
++	return fetchManifestURL(u)
++}
++
++// fetchDeltaManifests reads the published stable manifest (falling back to an
++// earlier release of target on GitHub) and, when it differs, the manifest of
++// the highest-version release including prereleases.
++func fetchDeltaManifests(c *Config, target string) ([]*update.Manifest, error) {
++	var manifests []*update.Manifest
 +	var firstErr error
 +	recordErr := func(err error) {
 +		if errors.Is(err, update.ErrNotPublished) {
@@ -138,27 +167,20 @@
 +			firstErr = err
 +		}
 +	}
-+	for _, resolve := range []func(context.Context, string, update.Getter) (string, error){
-+		update.ResolveFeed,
-+		update.ResolvePrereleaseFeed,
-+	} {
-+		u, err := resolve(ctx, feed, updateGetter)
-+		if err != nil {
-+			recordErr(err)
-+			continue
-+		}
-+		if !slices.Contains(urls, u) {
-+			urls = append(urls, u)
-+		}
++	if stable, err := fetchDeltaManifest(c, target); err != nil {
++		recordErr(err)
++	} else if stable != nil {
++		manifests = append(manifests, stable)
 +	}
-+	var manifests []*update.Manifest
-+	for _, u := range urls {
-+		m, err := fetchManifestURL(u)
-+		if err != nil {
++	feed := c.updateFeed(target)
++	if u, err := update.ResolvePrereleaseFeed(context.Background(), feed, updateGetter); err != nil {
++		recordErr(err)
++	} else if u != feed {
++		if pre, err := fetchManifestURL(u); err != nil {
 +			recordErr(err)
-+			continue
++		} else if pre != nil && !slices.ContainsFunc(manifests, func(m *update.Manifest) bool { return m.Version == pre.Version && m.URL == pre.URL }) {
++			manifests = append(manifests, pre)
 +		}
-+		manifests = append(manifests, m)
 +	}
 +	if len(manifests) == 0 {
 +		if firstErr == nil {
@@ -167,11 +189,11 @@
 +		return nil, firstErr
 +	}
 +	if firstErr != nil && !errors.Is(firstErr, errNotPublished) {
-+		warnf("Could not read one update feed for %s: %v", feed, firstErr)
++		warnf("Could not read one update feed for %s: %v", target, firstErr)
 +	}
 +	return manifests, nil
 +}
 +
- // fetchSigned downloads a file of an update to path and checks its size
- // and signature.
- func fetchSigned(u string, size int64, signature string, pub ed25519.PublicKey, path string) error {
+ // fetchDeltaManifest reads the published manifest as usual. If a GitHub
+ // release has no manifest for target, an earlier release of that platform
+ // can still supply the delta bases, without changing what installed apps

@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 
 	"github.com/jerryfane/herdrup-desktop/internal/account"
 )
@@ -80,7 +81,7 @@ func newVoice(d *Desk, keys voiceKeyStore, client *openRouterClient) *Voice {
 // bindVoice makes the bound Voice of desk, whose settings account sync
 // broadcasts too.
 func bindVoice(d *Desk) *Voice {
-	v := newVoice(d, newVoiceKeyStore(newLocalVoiceKeyStore(mygo.Secrets, mygo.ErrSecretNotFound)), newOpenRouterClient())
+	v := newVoice(d, newVoiceKeyStore(newLocalVoiceKeyStore(mygosecrets.Adapter{Mod: mygo.Secrets}, mygo.ErrSecretNotFound)), newOpenRouterClient())
 	publishVoiceSettings = func(synced *Desk) {
 		if synced == d {
 			v.publish()

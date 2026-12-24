@@ -56,7 +56,8 @@ const OLDER_FAILED = "Couldn't load older messages.";
 const NOT_SHARED = "Gram is not enabled for this shared agent";
 const NOT_CONNECTED = "not connected";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 // ---- State (desk_gram.go gramDesk) ----
 

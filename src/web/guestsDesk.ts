@@ -11,7 +11,8 @@ import { ErrUnsupported } from "./engine";
 import { currentOwnerLink, ownerCall, settingsCall, settingsLink, settingsScope } from "./ownerLink";
 import { agentView, PEER_NOT_SHARED } from "./view";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_guest_invite.go errFolderMachineChanged: a folder invite whose dialog opened on another
  *  machine than the open link's. */

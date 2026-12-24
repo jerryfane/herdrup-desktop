@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// TestMygoBsdiffLinearRegression verifies that the vendored mygo bsdiff/suffix
-// array implementation avoids quadratic blowups on pathological inputs (long
+// TestMygoBsdiffLinearRegression verifies that the vendored mygo bsdiff
+// implementation avoids quadratic blowups on pathological inputs (long
 // repeated runs and near-matching long runs where oldScore stays within 8 of
 // length) and round-trips byte-exactly through Patch and ApplyDelta.
 func TestMygoBsdiffLinearRegression(t *testing.T) {
@@ -26,15 +26,35 @@ func TestMygoBsdiffLinearRegression(t *testing.T) {
 			}
 		}
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module bsdiffcheck\n\ngo "+goVersion+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module github.com/egoist/mygo\n\ngo "+goVersion+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"bsdiff.go", "suffix.go", "delta.go"} {
+	pkgDir := filepath.Join(tmp, "internal", "update")
+	if err := os.MkdirAll(filepath.Join(pkgDir, "version"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bsdiff.go", "changelog.go", "delta.go", "files.go", "update.go"} {
 		data, err := os.ReadFile(filepath.Join(updateDir, name))
 		if err != nil {
 			t.Fatalf("reading %s: %v", name, err)
 		}
-		if err := os.WriteFile(filepath.Join(tmp, name), data, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(pkgDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verEntries, err := os.ReadDir(filepath.Join(updateDir, "version"))
+	if err != nil {
+		t.Fatalf("reading version/: %v", err)
+	}
+	for _, e := range verEntries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(updateDir, "version", e.Name()))
+		if err != nil {
+			t.Fatalf("reading version/%s: %v", e.Name(), err)
+		}
+		if err := os.WriteFile(filepath.Join(pkgDir, "version", e.Name()), data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,22 +69,28 @@ import (
 	"time"
 )
 
-func TestSuffixArrayPathologicalTwoZeroRuns(t *testing.T) {
+func TestDiffPathologicalTwoZeroRuns(t *testing.T) {
 	const run = 200_000
-	b := make([]byte, 0, run*2+4)
-	b = append(b, make([]byte, run)...)
-	b = append(b, 'X', 'Y')
-	b = append(b, make([]byte, run)...)
-	b = append(b, 'Z', 'W')
+	oldB := make([]byte, 0, run*2+4)
+	oldB = append(oldB, make([]byte, run)...)
+	oldB = append(oldB, 'X', 'Y')
+	oldB = append(oldB, make([]byte, run)...)
+	oldB = append(oldB, 'Z', 'W')
+	newB := append([]byte(nil), oldB...)
+	newB[run] = 'A'
 
 	t0 := time.Now()
-	sa := suffixArray(b)
+	patch := Diff(oldB, newB)
 	elapsed := time.Since(t0)
-	if len(sa) != len(b)+1 || sa[0] != int32(len(b)) {
-		t.Fatalf("invalid suffix array: len=%d sa[0]=%d", len(sa), sa[0])
-	}
 	if elapsed > time.Second {
-		t.Fatalf("suffixArray took %v on %d-byte repeated-run input (want <= 1s; quadratic regression)", elapsed, len(b))
+		t.Fatalf("Diff took %v on %d-byte repeated-run input (want <= 1s; quadratic regression)", elapsed, len(oldB))
+	}
+	var out bytes.Buffer
+	if err := Patch(&out, int64(len(newB)), bytes.NewReader(oldB), int64(len(oldB)), bytes.NewReader(patch), int64(len(patch))); err != nil {
+		t.Fatalf("Patch failed: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), newB) {
+		t.Fatalf("Patch output mismatch: got %d bytes, want %d", out.Len(), len(newB))
 	}
 }
 
@@ -158,11 +184,11 @@ func TestDeltaRoundTripPathological(t *testing.T) {
 	}
 }
 `
-	if err := os.WriteFile(filepath.Join(tmp, "regression_test.go"), []byte(harness), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(pkgDir, "regression_test.go"), []byte(harness), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command("go", "test", "-v", ".")
+	cmd := exec.Command("go", "test", "-v", "./internal/update")
 	cmd.Dir = tmp
 	out, err := cmd.CombinedOutput()
 	if err != nil {

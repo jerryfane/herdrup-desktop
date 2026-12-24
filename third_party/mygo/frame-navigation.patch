@@ -1,9 +1,7 @@
-diff --git a/events.go b/events.go
-index 5df78be..6712f49 100644
 --- a/events.go
 +++ b/events.go
-@@ -29,8 +29,8 @@ type QuitEvent struct {
- 	Preventable
+@@ -42,8 +42,8 @@
+ 	SessionEnding bool
  }
  
 -// NavigateEvent is passed to Page.OnWillNavigate listeners. Preventing it
@@ -13,8 +11,6 @@ index 5df78be..6712f49 100644
  type NavigateEvent struct {
  	Preventable
  	URL string
-diff --git a/internal/windows/content_rules.go b/internal/windows/content_rules.go
-index ac64908..21220d6 100644
 --- a/internal/windows/content_rules.go
 +++ b/internal/windows/content_rules.go
 @@ -3,6 +3,7 @@
@@ -22,10 +18,10 @@ index ac64908..21220d6 100644
  
  import (
 +	"fmt"
- 	"net/http"
+ 	"net/textproto"
  	"strings"
  	"unsafe"
-@@ -79,17 +80,34 @@ func setContentRules(w *window, lists []any) {
+@@ -79,17 +80,34 @@
  	if w.webview == 0 {
  		return // setUp applies them
  	}
@@ -57,8 +53,8 @@ index ac64908..21220d6 100644
 +	defer release(view)
 +	// DOCUMENT includes this page's iframes and dedicated workers. Shared and
 +	// service workers belong to the environment, not this window's policy.
-+	hr := comCall(view, wv22AddSourceFilter,
-+		uintptr(unsafe.Pointer(u16("*"))), 0, 1) // all contexts; DOCUMENT source kind
++	hr := comCall(view, wv22AddWebResourceRequestedFilterWithRequestSourceKinds,
++		uintptr(unsafe.Pointer(u16("*"))), 0, requestSourceDocument)
 +	if failed(hr) {
 +		return fmt.Errorf("mygo: install iframe content rules: HRESULT 0x%08x", hr)
  	}
@@ -67,19 +63,17 @@ index ac64908..21220d6 100644
  }
  
  // resourceTypes maps a COREWEBVIEW2_WEB_RESOURCE_CONTEXT to the
-diff --git a/internal/windows/webview.go b/internal/windows/webview.go
-index b95f37d..2396783 100644
 --- a/internal/windows/webview.go
 +++ b/internal/windows/webview.go
-@@ -224,6 +224,7 @@ func (w *window) setUp(controller uintptr) {
+@@ -271,6 +271,7 @@
  		withHandler(fn, func(h uintptr) uintptr { return comCall(w.webview, index, h, uintptr(unsafe.Pointer(&tok))) })
  	}
  	add(wvAddNavigationStarting, w.navigationStarting)
 +	add(wvAddFrameNavigationStarting, w.frameNavigationStarting)
- 	add(wvAddContentLoading, func(_, _ uintptr) { w.h.NavigationCommitted(w.URL()) })
- 	add(wvAddNavigationCompleted, w.navigationCompleted)
- 	add(wvAddDocumentTitleChanged, func(_, _ uintptr) {
-@@ -277,7 +278,11 @@ func (w *window) setUp(controller uintptr) {
+ 	add(wvAddContentLoading, func(_, _ uintptr) {
+ 		w.fileChooserGen++
+ 		w.h.NavigationCommitted(w.URL())
+@@ -335,7 +336,11 @@
  		w.addFilter("http://" + scheme + ".localhost/*")
  		w.addFilter("http://*." + scheme + ".localhost/*") // its other hosts
  	}
@@ -92,7 +86,7 @@ index b95f37d..2396783 100644
  	withHandler(w.acceleratorKeyPressed, func(h uintptr) uintptr {
  		return comCall(controller, ctlAddAcceleratorKeyPressed, h, uintptr(unsafe.Pointer(&tok)))
  	})
-@@ -345,6 +350,19 @@ func (w *window) focusWebView() {
+@@ -479,6 +484,19 @@
  	}
  }
  
@@ -112,11 +106,9 @@ index b95f37d..2396783 100644
  func (w *window) navigationStarting(_, args uintptr) {
  	var p uintptr
  	comCall(args, navStartingGetURI, uintptr(unsafe.Pointer(&p)))
-diff --git a/internal/windows/webview2.go b/internal/windows/webview2.go
-index 04be11b..47d83c5 100644
 --- a/internal/windows/webview2.go
 +++ b/internal/windows/webview2.go
-@@ -42,6 +42,7 @@ const (
+@@ -38,6 +38,7 @@
  	wvAddContentLoading                      = 9
  	wvAddPermissionRequested                 = 23
  	wvAddNavigationCompleted                 = 15
@@ -124,85 +116,19 @@ index 04be11b..47d83c5 100644
  	wvAddProcessFailed                       = 25
  	wvAddScriptToExecuteOnDocumentCreated    = 27
  	wvRemoveScriptToExecuteOnDocumentCreated = 28
-@@ -121,6 +122,7 @@ const (
- 	procFailedGetKind             = 3
- 	wv4AddDownloadStarting        = 75  // ICoreWebView2_4
- 	wv13GetProfile                = 105 // ICoreWebView2_13
-+	wv22AddSourceFilter           = 123 // ICoreWebView2_22.AddWebResourceRequestedFilterWithRequestSourceKinds
- 	profile2ClearBrowsingDataAll  = 12  // ICoreWebView2Profile2
- 	dlStartGetOperation           = 3
- 	dlStartPutCancel              = 5
-@@ -162,6 +164,7 @@ var (
- 	iidICoreWebView2_4                           = guid("20d02d59-6df2-42dc-bd06-f98a694b1302")
- 	iidICoreWebView2_8                           = guid("e9632730-6e1e-43ab-b7b8-7b2c9e62e094")
- 	iidICoreWebView2_13                          = guid("f75f09a8-667e-4983-88d6-c8773f315e84")
-+	iidICoreWebView2_22                          = guid("db75dfc7-a857-4632-a398-6969dde26c0a")
- 	iidICoreWebView2Profile2                     = guid("fa740d4b-5eae-4344-a8ad-74be31925397")
- )
- 
-diff --git a/window.go b/window.go
-index 5589988..9b3f695 100644
 --- a/window.go
 +++ b/window.go
-@@ -333,31 +333,32 @@ type Window struct {
- 	held     []message
- 	domReady bool
- 
--	onClose            listeners[func(*CloseEvent)]
--	onClosed           listeners[func()]
--	onFocus            listeners[func()]
--	onBlur             listeners[func()]
--	onShow             listeners[func()]
--	onHide             listeners[func()]
--	onReadyToShow      listeners[func()]
--	onResize           listeners[func()]
--	onFileDrop         listeners[func(*FileDropEvent)]
--	onWillDownload     listeners[func(*DownloadEvent)]
--	onDownloadDone     listeners[func(*Download)]
--	onMove             listeners[func()]
--	onMaximize         listeners[func()]
--	onUnmaximize       listeners[func()]
--	onMinimize         listeners[func()]
--	onRestore          listeners[func()]
--	onEnterFullScreen  listeners[func()]
--	onLeaveFullScreen  listeners[func()]
--	onPageTitleUpdated listeners[func(*TitleEvent)]
+@@ -530,7 +530,8 @@
+ 	onEnterFullScreen  listeners[func()]
+ 	onLeaveFullScreen  listeners[func()]
+ 	onPageTitleUpdated listeners[func(*TitleEvent)]
 -	onWillNavigate     listeners[func(*NavigateEvent)]
--	onDidNavigate      listeners[func(string)]
--	onDOMReady         listeners[func()]
--	onDidFinishLoad    listeners[func()]
--	onDidFailLoad      listeners[func(*LoadError)]
--	onRenderGone       listeners[func(string)]
-+	onClose             listeners[func(*CloseEvent)]
-+	onClosed            listeners[func()]
-+	onFocus             listeners[func()]
-+	onBlur              listeners[func()]
-+	onShow              listeners[func()]
-+	onHide              listeners[func()]
-+	onReadyToShow       listeners[func()]
-+	onResize            listeners[func()]
-+	onFileDrop          listeners[func(*FileDropEvent)]
-+	onWillDownload      listeners[func(*DownloadEvent)]
-+	onDownloadDone      listeners[func(*Download)]
-+	onMove              listeners[func()]
-+	onMaximize          listeners[func()]
-+	onUnmaximize        listeners[func()]
-+	onMinimize          listeners[func()]
-+	onRestore           listeners[func()]
-+	onEnterFullScreen   listeners[func()]
-+	onLeaveFullScreen   listeners[func()]
-+	onPageTitleUpdated  listeners[func(*TitleEvent)]
 +	onWillNavigate      listeners[func(*NavigateEvent)]
 +	onWillFrameNavigate listeners[func(*NavigateEvent)]
-+	onDidNavigate       listeners[func(string)]
-+	onDOMReady          listeners[func()]
-+	onDidFinishLoad     listeners[func()]
-+	onDidFailLoad       listeners[func(*LoadError)]
-+	onRenderGone        listeners[func(string)]
- 
- 	// themeColor is the page's theme color, as its bridge told it, and
- 	// hasThemeColor whether it has one. themeColorPending is set from a
-@@ -1674,6 +1675,13 @@ func (p *Page) OnWillNavigate(fn func(e *NavigateEvent)) (off func()) {
+ 	onDidNavigate      listeners[func(string)]
+ 	onDOMReady         listeners[func()]
+ 	onDidFinishLoad    listeners[func()]
+@@ -2428,6 +2429,13 @@
  	return p.w.onWillNavigate.add(fn, false)
  }
  
@@ -216,7 +142,7 @@ index 5589988..9b3f695 100644
  // OnDidNavigate is called when a navigation committed and a new page
  // started.
  func (p *Page) OnDidNavigate(fn func(url string)) (off func()) {
-@@ -1817,11 +1825,18 @@ func (h *windowHandler) WillNavigate(nav platform.Navigation) bool {
+@@ -2591,14 +2599,21 @@
  		})
  		return false
  	}
@@ -226,6 +152,10 @@ index 5589988..9b3f695 100644
 +	}
 +	if !nav.IsMainFrame && h.w.onWillFrameNavigate.len() == 0 {
  		return true
+ 	}
+-	if h.w.untrusted && h.w.onWillNavigate.len() == 0 {
++	if nav.IsMainFrame && h.w.untrusted && h.w.onWillNavigate.len() == 0 {
+ 		return pageOrigin(nav.URL) == h.w.origin
  	}
  	e := &NavigateEvent{URL: nav.URL, UserInitiated: nav.UserInitiated}
 -	fire1(&h.w.onWillNavigate, e)

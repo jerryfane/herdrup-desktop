@@ -51,6 +51,7 @@ function harness() {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   install({
     mygo: {
+      callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, listener: (payload: unknown) => void) => {
         const set = listeners.get(name) ?? new Set();
         listeners.set(name, set.add(listener));

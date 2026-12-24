@@ -44,7 +44,8 @@ import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNot
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
 import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, viewTarget, type GuestView } from "./view";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_guest.go guestStatusPoll. */
 export const GUEST_STATUS_POLL_MS = 15_000;

@@ -1,0 +1,41 @@
+--- a/cmd/mygo/updates.go
++++ b/cmd/mygo/updates.go
+@@ -142,9 +142,19 @@
+ 	return nil
+ }
+ 
++// updateManifestName isolates Linux GTK 4 (MyGo 1.x) update manifests from
++// installed MyGo 0.7.1 (GTK 3) builds so Debian 12 / Ubuntu 22.04 users never
++// self-update into a GTK 4.14+ binary they cannot launch.
++func updateManifestName(target string) string {
++	if arch, ok := strings.CutPrefix(target, "linux-"); ok {
++		return "update-linux-gtk4-" + arch + ".json"
++	}
++	return update.ManifestName(target)
++}
++
+ // updateFeed returns the URL of the manifest of target.
+ func (c *Config) updateFeed(target string) string {
+-	return c.updateFile(update.ManifestName(target), true)
++	return c.updateFile(updateManifestName(target), true)
+ }
+ 
+ // updateFile returns the URL of a published update file; manifests come
+@@ -374,7 +384,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	manifest := filepath.Join(stage, update.ManifestName(target))
++	manifest := filepath.Join(stage, updateManifestName(target))
+ 	if err := os.WriteFile(manifest, append(data, '\n'), 0o644); err != nil {
+ 		return nil, err
+ 	}
+@@ -790,7 +800,7 @@
+ 	if !errors.Is(err, errNotPublished) || c.Updates.GitHub == "" {
+ 		return published, err
+ 	}
+-	name := update.ManifestName(target)
++	name := updateManifestName(target)
+ 	type asset struct {
+ 		Name string `json:"name"`
+ 	}
