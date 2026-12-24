@@ -1191,3 +1191,25 @@ code { font-family: var(--font-machine); font-size: 12px; }
   .desk .topbar button.icon-button { min-width: 44px; min-height: 44px; }
   .desk .gsetup-close, .desk .gcode-copy, .desk .gcode-copy-glyph { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }
+
+/* ==== Android touch & safe-area polish (scoped to .desk.platform-android so desktop and
+   browser guests stay unchanged). ==== */
+:root.desk.platform-android {
+  --home-inset: env(safe-area-inset-bottom, 0px);
+  -webkit-tap-highlight-color: transparent;
+}
+:root.desk.platform-android body {
+  overscroll-behavior: contain;
+}
+:root.desk.platform-android button,
+:root.desk.platform-android [role="button"],
+:root.desk.platform-android .row,
+:root.desk.platform-android .tab {
+  touch-action: manipulation;
+}
+:root.desk.platform-android .topbar {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+:root.desk.platform-android .compact-back-button:not([hidden]) {
+  top: calc(6px + env(safe-area-inset-top, 0px));
+}

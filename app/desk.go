@@ -407,6 +407,8 @@ type Desk struct {
 	// boards is the last listed board per machine and session, shown while
 	// connecting (desk_board_cache.go).
 	boards boardCache
+	// mobilePush manages Android FCM enrollment and herdr device registration.
+	mobilePush mobilePush
 }
 
 // boardWatch is one board watch, installed whole: the session it
@@ -1321,9 +1323,16 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	if err != nil {
 		return false, err
 	}
+	var pushClient *engine.Client
 	d.mu.Lock()
 	connected := d.link != nil && d.link.id == id
+	if connected && d.link.watch != nil {
+		pushClient = d.link.watch.client
+	}
 	d.mu.Unlock()
+	if pushClient != nil {
+		d.unregisterMobilePush(pushClient)
+	}
 	if wasActive || connected {
 		d.Disconnect()
 	}
@@ -1723,6 +1732,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		// baseline: what needs you as it connects is not news.
 		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, nil
 		d.mu.Unlock()
+		d.syncMobilePushAsync()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
 			if u.ToolRequested != nil {

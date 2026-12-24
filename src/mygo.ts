@@ -3355,6 +3355,8 @@ export const Desk = {
   savePrompt: bind<[SavedPrompt], SavedPrompt[]>("Desk.SavePrompt", (p: SavedPrompt) => [p]),
   /** SavedPrompts is every saved prompt, in the menu's order. */
   savedPrompts: bind<[], SavedPrompt[]>("Desk.SavedPrompts", () => []),
+  /** ScanQR is only implemented on Android (CameraX + ZXing via plugins/camera). */
+  scanQR: bind<[], string>("Desk.ScanQR", () => []),
   /**
    * SearchBoard is the board for a sidebar search: the agents query matches,
    * every folder open, no empty folders (herdrup rosterLayout). Nil before

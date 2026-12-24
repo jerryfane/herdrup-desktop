@@ -42,6 +42,8 @@ for (const file of [
   "packages/bridge/src/types.ts",
   "packages/bridge/src/window-active.ts",
   "packages/runtime/src/types.ts",
+  "plugins/camera/android/CameraPlugin.kt",
+  "plugins/push/android/PushPlugin.kt",
 ]) {
   const destination = join(moduleRoot, file);
   await mkdir(dirname(destination), { recursive: true });

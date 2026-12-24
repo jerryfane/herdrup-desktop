@@ -367,6 +367,15 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 	if err := d.removeGuestGrant(id); err != nil {
 		return err
 	}
+	var pushClient *engine.Client
+	d.mu.Lock()
+	if d.link != nil && d.link.guest != nil && d.link.grantID == id {
+		pushClient = d.link.guestClient
+	}
+	d.mu.Unlock()
+	if pushClient != nil {
+		d.unregisterMobilePush(pushClient)
+	}
 	d.closeGuest(id)
 	return nil
 }
@@ -473,6 +482,7 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 		if err != nil {
 			return guestAgentMatch{}, err
 		}
+		d.syncMobilePushIfNewClientAsync()
 		d.mu.Lock()
 		currentRev := l.guest.AgentRev()
 		// Under d.mu with the rev: a rebind stores the target under it.

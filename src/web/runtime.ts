@@ -24,3 +24,11 @@ export function onFileDrop(listener: (drop: FileDrop) => void): () => void {
  drops.add(listener);
  return () => { drops.delete(listener); };
 }
+
+export function isMyGo(): boolean {
+ return false;
+}
+
+export function runtime(): never {
+ throw new Error("mygo: runtime not found; is this page running inside a MyGo window?");
+}

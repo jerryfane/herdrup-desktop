@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/protocol"
@@ -13,10 +14,13 @@ import (
 
 func main() {
 	firstRun := armFirstRunDeadline()
+	isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
 	// Linux keeps the data of the app's former name apart (userdata_rename.go).
-	if config, err := os.UserConfigDir(); err == nil && !smokeEnabled() {
-		if err := moveFormerUserData(config, mygo.App.Name()); err != nil {
-			log.Printf("user data of %q stays where it was: %v", formerAppName, err)
+	if !isMobile {
+		if config, err := os.UserConfigDir(); err == nil && !smokeEnabled() {
+			if err := moveFormerUserData(config, mygo.App.Name()); err != nil {
+				log.Printf("user data of %q stays where it was: %v", formerAppName, err)
+			}
 		}
 	}
 	dir, err := mygo.App.Path(mygo.PathUserData)
@@ -64,7 +68,9 @@ func main() {
 	})
 	mygo.App.OnDidResignActive(dictation.stopRecording)
 
-	installMenuBar()
+	if !isMobile {
+		installMenuBar()
+	}
 	var win *mygo.Window
 	voiceKey := newVoiceKey(dir, pageURL+"voice-island.html", func() *mygo.Window { return win })
 	mygo.Bind(voiceKey)
@@ -75,9 +81,9 @@ func main() {
 	})
 	// One Herdrup at a time, so launching it again brings back the window
 	// that closing hid to the tray, also where no tray icon is drawn
-	// (GNOME without its AppIndicator extension). Test-hook runs may run
-	// side by side and are left out.
-	if !smokeEnabled() && !refEnabled() {
+	// (GNOME without its AppIndicator extension). Test-hook runs and mobile
+	// OSes (which manage single-instance lifecycles natively) are left out.
+	if !isMobile && !smokeEnabled() && !refEnabled() {
 		if !mygo.App.RequestSingleInstanceLock() {
 			return
 		}
@@ -102,12 +108,15 @@ func main() {
 	// it could take the running instance's crash file for an old one.
 	desk.crash.start()
 	// Follows stable releases, previews too with Get previews on; the checks
-	// never run in smoke builds.
-	desk.startAppUpdateChecks()
+	// never run in smoke builds or mobile store builds.
+	if !isMobile {
+		desk.startAppUpdateChecks()
+	}
 	if !smokeEnabled() && !refEnabled() {
 		desk.startMachineSync()
 	}
 	onNotificationClick(desk, &win)
+	desk.startMobilePush(&win)
 	mygo.App.WhenReady(func() {
 		// Early WebKit features apply only to a page started after they are on,
 		// so the page loads once they are set; with none, the window loads it.
@@ -152,7 +161,9 @@ func main() {
 		}
 		// A web content process that dies is reported without a stack.
 		win.Page().OnRenderProcessGone(desk.crash.renderGone)
-		startPresence(desk, win)
+		if !isMobile {
+			startPresence(desk, win)
+		}
 		// No first render after 30 s: the log says where startup is (startup_watch.go).
 		watchStartup(win)
 		// The anonymous usage count: on start and when the window comes back,
@@ -161,7 +172,9 @@ func main() {
 		win.OnFocus(desk.usage.trigger)
 		// Coming back to the window checks for a newer herdrup once 10
 		// minutes have passed since the last check (desk_updates_app.go).
-		win.OnFocus(desk.nudgeAppUpdates)
+		if !isMobile {
+			win.OnFocus(desk.nudgeAppUpdates)
+		}
 		win.OnClose(func(*mygo.CloseEvent) { dictation.stopAll() })
 		if refEnabled() {
 			runRef(desk, win)
@@ -171,10 +184,10 @@ func main() {
 			runSmoke(desk, win, firstRun)
 			return
 		}
-		// The voice key listens from any app; the device's only app has
-		// nothing else to listen from. Off the main thread: registering
-		// waits for it.
-		if !kioskEnabled() {
+		// The voice key listens from any app; the device's only app and mobile
+		// builds have nothing else to listen from. Off the main thread:
+		// registering waits for it.
+		if !isMobile && !kioskEnabled() {
 			go voiceKey.start()
 		}
 		// Reconnect to the saved machine when it logs in with a key; a
