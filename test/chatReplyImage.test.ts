@@ -302,4 +302,29 @@ describe("hydrateReplyImages", () => {
   expect(dialog.querySelector("p.chat-reply-image-lightbox-status")!.textContent).toBe("Showing preview (full image unavailable)");
   (dialog as unknown as HTMLDialogElement).close();
  });
+
+ test("lightbox filmstrip refreshes evicted thumbnails instead of showing revoked URLs", async () => {
+  const { l } = loader();
+  const first = reply(["/tmp/a.png", "/tmp/b.png"]);
+  hydrateReplyImages(first as unknown as HTMLElement, l);
+  await flush();
+  const staleUrls = first.querySelectorAll("img").map(img => img.src);
+  const later = reply(Array.from({ length: 64 }, (_, i) => `/tmp/evict-${i}.png`));
+  hydrateReplyImages(later as unknown as HTMLElement, l);
+  await flush();
+  later.remove();
+  expect(revoked.has(staleUrls[0]!)).toBe(true);
+  expect(revoked.has(staleUrls[1]!)).toBe(true);
+
+  first.all().filter(n => n.classList.contains("chat-reply-image-btn"))[0]!.click();
+  await flush();
+  const dialog = lightbox()!;
+  const filmstripImgs = dialog.all().filter(n => n.classList.contains("chat-reply-image-lightbox-thumb")).map(btn => btn.querySelector("img")!);
+  expect(filmstripImgs).toHaveLength(2);
+  for (const thumbImg of filmstripImgs) {
+   expect(thumbImg.src).not.toBe("");
+   expect(revoked.has(thumbImg.src)).toBe(false);
+  }
+  (dialog as unknown as HTMLDialogElement).close();
+ });
 });

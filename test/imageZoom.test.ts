@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FIT, MAX_ZOOM, maxZoom, panBy, zoomAt } from "../src/imageZoom";
+import { attachImageZoom, FIT, MAX_ZOOM, maxZoom, panBy, wheelZoomFactor, zoomAt } from "../src/imageZoom";
 
 const fitted = { width: 400, height: 300 }, stage = { width: 400, height: 600 };
 
@@ -31,4 +31,60 @@ test("panning stops at the image edge and never moves an axis that fits", () => 
  expect(far.tx).toBe(200);
  expect(far.ty).toBe(0);
  expect(panBy(FIT, 50, 50, fitted, stage)).toEqual(FIT);
+});
+
+test("wheelZoomFactor clamps mouse-wheel notches and normalizes line mode", () => {
+ // One 100px mouse notch should not jump ~2.7x; two notches stay well below MAX_ZOOM.
+ const oneNotch = wheelZoomFactor(-100, 0);
+ expect(oneNotch).toBeGreaterThan(1.1);
+ expect(oneNotch).toBeLessThan(1.3);
+ expect(oneNotch * oneNotch).toBeLessThan(2);
+ // Line-mode wheel (deltaY = -3, deltaMode = 1) produces a usable zoom step.
+ const lineNotch = wheelZoomFactor(-3, 1);
+ expect(lineNotch).toBeCloseTo(oneNotch);
+ // Small trackpad pinch deltas remain proportional.
+ expect(wheelZoomFactor(-4, 0)).toBeCloseTo(Math.exp(0.04));
+ expect(wheelZoomFactor(0, 0)).toBe(1);
+});
+
+test("two-finger touch pinch zooms instead of replacing a single-pointer drag", () => {
+ const listeners = new Map<string, Array<(ev: unknown) => void>>();
+ const classes = new Set<string>();
+ const stageEl = {
+  addEventListener: (type: string, fn: (ev: unknown) => void) => {
+   const list = listeners.get(type) ?? [];
+   list.push(fn);
+   listeners.set(type, list);
+  },
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+  setPointerCapture: () => {},
+  classList: {
+   add: (c: string) => classes.add(c),
+   remove: (c: string) => classes.delete(c),
+   toggle: (c: string, on?: boolean) => { if (on) classes.add(c); else classes.delete(c); },
+  },
+ } as unknown as HTMLElement;
+ const imgEl = {
+  offsetWidth: 400,
+  offsetHeight: 300,
+  naturalWidth: 800,
+  naturalHeight: 600,
+  style: { transform: "" },
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+ } as unknown as HTMLImageElement;
+ const emit = (type: string, ev: Record<string, unknown>) => {
+  for (const fn of listeners.get(type) ?? []) fn(ev);
+ };
+
+ const ctrl = attachImageZoom(stageEl, imgEl);
+ expect(ctrl.zoomed()).toBe(false);
+ emit("pointerdown", { pointerId: 1, pointerType: "touch", button: 0, clientX: 150, clientY: 150 });
+ emit("pointerdown", { pointerId: 2, pointerType: "touch", button: 0, clientX: 250, clientY: 150 });
+ // Spread fingers from 100px apart to 200px apart -> 2x zoom.
+ emit("pointermove", { pointerId: 2, pointerType: "touch", clientX: 350, clientY: 150 });
+ expect(ctrl.zoomed()).toBe(true);
+ expect(imgEl.style.transform).toContain("scale(2)");
+ emit("pointerup", { pointerId: 2 });
+ emit("pointerup", { pointerId: 1 });
+ expect(classes.has("dragging")).toBe(false);
 });

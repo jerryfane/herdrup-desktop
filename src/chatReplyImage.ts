@@ -632,6 +632,11 @@ export function openImageLightbox(
    btn.addEventListener("click", () => showAt(idx));
    thumbButtons.push(btn);
    filmstrip!.append(btn);
+   if (idx !== currentIndex) {
+    void item.loadPreview().then(preview => {
+     if (dialog.isConnected) thumbImg.src = preview.url;
+    }, () => {});
+   }
   });
  }
 

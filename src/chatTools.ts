@@ -331,7 +331,8 @@ export class ChatTools {
    const tab = part("button", "tool-doctab", nameOf(docPath));
    tab.type = "button";
    tab.title = docPath;
-   tab.setAttribute("aria-pressed", String(doc.path === s.path));
+   tab.setAttribute("role", "tab");
+   tab.setAttribute("aria-selected", String(doc.path === s.path));
    tab.onclick = () => this.visit(doc);
    doctabs.append(tab);
   }
@@ -370,6 +371,9 @@ export class ChatTools {
   if (!this.viewer.footerActions.hidden) footerRight.append(this.viewer.footerActions);
   if (s !== latest) footerRight.append(this.microAction("View latest", () => this.visit(latest)));
   else if (previous) footerRight.append(this.microAction("View earlier", () => this.visit(previous)));
+  if (kind !== "html") {
+   footerRight.append(this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true));
+  }
 
   footer.append(footerMeta, footerRight);
   children.push(this.viewer.element, footer);

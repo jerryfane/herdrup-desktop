@@ -83,9 +83,10 @@ test("ChatTools hides browser bar for non-HTML files and shows open-document tab
   "/work/app.ts": { name: "app.ts", mime: "text/plain", size: 22, dataBase64: btoa("const x = 1;\nexport { x };") },
   "/work/pic.png": { name: "pic.png", mime: "image/png", size: 68, dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" },
  };
+ const readPaths: string[] = [];
  const tools = new ChatTools({
   changed() {},
-  read: async path => filesByPath[path]!,
+  read: async path => { readPaths.push(path); return filesByPath[path]!; },
   jump() {},
   latest() {},
   reuse() {},
@@ -102,14 +103,24 @@ test("ChatTools hides browser bar for non-HTML files and shows open-document tab
  expect(footerName()).toContain("TS");
  expect(footerName()).toContain("2 lines");
 
+ // Non-HTML previews keep a reload control in the footer.
+ const footerEl = findAll(previewPane, ".tool-footer")[0]!;
+ const reloadBtn = findAll(footerEl, "button[aria-label=\"Reload from machine\"]")[0];
+ expect(reloadBtn).toBeDefined();
+ reloadBtn!.click();
+ await Bun.sleep(1);
+ expect(readPaths).toEqual(["/work/app.ts", "/work/app.ts"]);
+
  await tools.read("/work/pic.png");
  expect(previewPane.querySelector(".tool-strip")).toBeNull();
  const tabs = findAll(previewPane, ".tool-doctab");
  expect(tabs.length).toBe(2);
  expect(tabs[0]?.textContent).toBe("pic.png");
- expect(tabs[0]?.getAttribute("aria-pressed")).toBe("true");
+ expect(tabs[0]?.getAttribute("role")).toBe("tab");
+ expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
  expect(tabs[1]?.textContent).toBe("app.ts");
- expect(tabs[1]?.getAttribute("aria-pressed")).toBe("false");
+ expect(tabs[1]?.getAttribute("role")).toBe("tab");
+ expect(tabs[1]?.getAttribute("aria-selected")).toBe("false");
 
  // Clicking the second open-document tab switches back to app.ts
  tabs[1]!.click();

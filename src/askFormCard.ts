@@ -511,7 +511,13 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    row.onkeydown = event => {
     if (event.key === "Enter" && !event.isComposing) {
      event.preventDefault();
-     if (!field.multi) next();
+     if (!field.multi) {
+      if (!checked) {
+       if (value === "") { pick(); return; }
+       set(chooseOption(field, draftOf(field), value));
+      }
+      next();
+     }
      return;
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1 && /^[a-z]$/i.test(event.key)) {
@@ -745,7 +751,7 @@ export function askFormAnswered(form: AskForm | null, answers: AskFormAnswer[], 
   const row = el("p", "ask-form-answered-row");
   row.title = question ? `${question}: ${answer.answer}` : answer.answer;
   const body = el("span", "ask-form-answered-body");
-  if (question && question.replace(/\s+/g, " ") !== introKey) {
+  if (question && (total > 1 || question.replace(/\s+/g, " ") !== introKey)) {
    body.append(el("span", "ask-form-answered-question", question));
   }
   body.append(el("span", "ask-form-answered-text", answer.answer));

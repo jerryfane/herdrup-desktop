@@ -557,7 +557,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
           const current = size.read();
           const delta = size.key === "app" ? Math.round((target - current) * 10) / 10 : target - current;
           if (delta !== 0) {
-            try { size.change(delta); } catch (error) { report(error); }
+            try { size.change(delta); } catch (error) { report(error); sync(); }
           }
         };
         sliderRow.append(slider);

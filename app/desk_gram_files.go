@@ -228,7 +228,7 @@ func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, si
 			dctx, cancel := context.WithCancel(g.ctx)
 			f = &gramFlight{done: make(chan struct{}), cancel: cancel}
 			epoch := g.epoch
-			if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, f) }) {
+			if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, 0, f) }) {
 				cancel()
 				g.mu.Unlock()
 				return "", "", "", errNotConnected
@@ -263,14 +263,17 @@ func gramThumbnailTooLargeError(name string) error {
 	return fmt.Errorf("attachment is %w", errGramThumbnailTooLarge)
 }
 
-func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key string, size uint64, f *gramFlight) {
+func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64, f *gramFlight) {
+	preview := maxBytes > 0
 	total := size
 	progress := func(done, tot uint64, state string) {
 		if tot > 0 {
 			total = tot
 		}
-		GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
-			Label: gramstore.DownloadedLabel(done, total)})
+		if !preview {
+			GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
+				Label: gramstore.DownloadedLabel(done, total)})
+		}
 		if state == "downloading" {
 			g := d.gramFor(l)
 			g.mu.Lock()
@@ -299,7 +302,12 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		progress(total, total, state)
 	}
 	defer finish()
-	if size > gramstore.MaxFileBytes {
+	if preview {
+		if size > maxBytes {
+			f.err = gramThumbnailTooLargeError("")
+			return
+		}
+	} else if size > gramstore.MaxFileBytes {
 		f.err = errGramFileData
 		return
 	}
@@ -312,7 +320,11 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		f.err = err
 		return
 	}
-	tmp, err := os.CreateTemp(d.gramPartialDir(), "download-*")
+	pattern := "download-*"
+	if preview {
+		pattern = "preview-*"
+	}
+	tmp, err := os.CreateTemp(d.gramPartialDir(), pattern)
 	if err != nil {
 		f.err = err
 		return
@@ -325,13 +337,23 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		}
 	}()
 	progress(0, total, "downloading")
-	name, mime, err := gramReadChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
+	chunkFn := func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
 		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: id, Offset: off})
-	}, size, tmp, func(done, tot uint64) { progress(done, tot, "downloading") })
+	}
+	onChunk := func(done, tot uint64) { progress(done, tot, "downloading") }
+	var name, mime string
+	if preview {
+		name, mime, err = gramReadPreviewChunks(ctx, chunkFn, size, maxBytes, tmp, onChunk)
+	} else {
+		name, mime, err = gramReadChunks(ctx, chunkFn, size, tmp, onChunk)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
+		if preview {
+			f.name, f.mime = name, mime
+		}
 		f.err = err
 		return
 	}
@@ -427,7 +449,7 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 		dctx, cancel := context.WithCancel(g.ctx)
 		f = &gramFlight{done: make(chan struct{}), cancel: cancel, maxBytes: maxBytes}
 		epoch := g.epoch
-		if !l.work.Go(func() { d.gramDownloadPreview(dctx, l, epoch, id, key, size, maxBytes, f) }) {
+		if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, maxBytes, f) }) {
 			cancel()
 			g.mu.Unlock()
 			return "", "", "", errNotConnected
@@ -449,82 +471,11 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 	return path, name, mime, nil
 }
 
-func (d *Desk) gramDownloadPreview(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64, f *gramFlight) {
-	defer func() {
-		if f.cancel != nil {
-			f.cancel()
-		}
-		g := d.gramFor(l)
-		g.mu.Lock()
-		if g.flights[key] == f {
-			delete(g.flights, key)
-		}
-		g.mu.Unlock()
-		close(f.done)
-	}()
-	if size > maxBytes {
-		f.err = gramThumbnailTooLargeError("")
-		return
-	}
-	ec, err := d.gramEngine(l)
-	if err != nil {
-		f.err = err
-		return
-	}
-	if err := os.MkdirAll(d.gramPartialDir(), 0o700); err != nil {
-		f.err = err
-		return
-	}
-	tmp, err := os.CreateTemp(d.gramPartialDir(), "preview-*")
-	if err != nil {
-		f.err = err
-		return
-	}
-	keepTmp := false
-	defer func() {
-		if !keepTmp {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	name, mime, err := gramReadPreviewChunks(ctx, func(off uint64) (herdrapi.ResponseResultGramFileChunk, error) {
-		return ec.GramGetFileChunk(ctx, herdrapi.GramGetFileChunkParams{ID: id, Offset: off})
-	}, size, maxBytes, tmp)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		f.name, f.mime, f.err = name, mime, err
-		return
-	}
-	g := d.gramFor(l)
-	cache := d.gramCache()
-	hit, ok := cache.StoreMoving(tmp.Name(), key, name, mime)
-	g.mu.Lock()
-	stale := g.epoch != epoch
-	g.mu.Unlock()
-	if stale {
-		cache.Remove(key)
-		f.err = errNotConnected
-		return
-	}
-	if ok {
-		f.path, f.name, f.mime = hit.Path, hit.Name, hit.Mime
-		return
-	}
-	if _, err := os.Stat(tmp.Name()); err != nil {
-		f.err = err
-		return
-	}
-	keepTmp = true
-	f.path, f.name, f.mime = tmp.Name(), name, mime
-}
-
 // gramReadPreviewChunks streams an image attachment into w with a hard byte
 // cap of maxBytes, aborting on the first chunk if the MIME type is not an
 // image or the file exceeds maxBytes.
 func gramReadPreviewChunks(ctx context.Context, chunk func(off uint64) (herdrapi.ResponseResultGramFileChunk, error),
-	expected, maxBytes uint64, w io.Writer) (name, mime string, err error) {
+	expected, maxBytes uint64, w io.Writer, progress func(done, total uint64)) (name, mime string, err error) {
 	if expected > gramstore.MaxFileBytes {
 		return "", "", errGramFileData
 	}
@@ -569,6 +520,9 @@ func gramReadPreviewChunks(ctx context.Context, chunk func(off uint64) (herdrapi
 			return "", "", err
 		}
 		done += uint64(len(b))
+		if progress != nil {
+			progress(done, size)
+		}
 		if done == size {
 			return name, mime, nil
 		}
