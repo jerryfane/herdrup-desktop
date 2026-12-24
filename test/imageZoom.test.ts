@@ -71,7 +71,11 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
   naturalWidth: 800,
   naturalHeight: 600,
   style: { transform: "" },
-  getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+  // As a browser does: the drawn transform moves and scales the rect around its centre.
+  getBoundingClientRect: () => {
+   const [, tx = 0, ty = 0, scale = 1] = (/translate\((.+)px, (.+)px\) scale\((.+)\)/.exec(imgEl.style.transform) ?? []).map(Number);
+   return { left: 200 + tx - 200 * scale, top: 150 + ty - 150 * scale, width: 400 * scale, height: 300 * scale };
+  },
  } as unknown as HTMLImageElement;
  const emit = (type: string, ev: Record<string, unknown>) => {
   for (const fn of listeners.get(type) ?? []) fn(ev);
@@ -88,7 +92,26 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
  emit("pointermove", { pointerId: 2, pointerType: "touch", clientX: 350, clientY: 150 });
  expect(ctrl.zoomed()).toBe(true);
  expect(imgEl.style.transform).toContain("scale(2)");
+ // Both fingers move on while spreading further: the pixel between them stays between them.
+ const under = (x: number, y: number) => {
+  const r = imgEl.getBoundingClientRect();
+  return [(x - r.left) / r.width, (y - r.top) / r.height];
+ };
+ const before = under(250, 150);
+ emit("pointermove", { pointerId: 2, pointerType: "touch", clientX: 390, clientY: 170 });
+ const after = under(270, 160);
+ expect(after[0]).toBeCloseTo(before[0]!, 5);
+ expect(after[1]).toBeCloseTo(before[1]!, 5);
  emit("pointerup", { pointerId: 2 });
  emit("pointerup", { pointerId: 1 });
  expect(classes.has("dragging")).toBe(false);
+
+ // A pen pressed at fit is not captured, so its release outside never arrives: it must not
+ // stay behind and pan the image once zoomed.
+ ctrl.reset();
+ emit("pointerdown", { pointerId: 3, pointerType: "pen", button: 0, clientX: 150, clientY: 150 });
+ ctrl.toggle();
+ const drawn = imgEl.style.transform;
+ emit("pointermove", { pointerId: 3, pointerType: "pen", clientX: 50, clientY: 50 });
+ expect(imgEl.style.transform).toBe(drawn);
 });
