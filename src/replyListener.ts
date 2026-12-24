@@ -287,7 +287,6 @@ export class ReplyListener {
   private phase: ListenPhase = "idle";
   private error = "";
   private needsOpenRouterSetup = false;
-  private keySaved: boolean | null = null;
   private activeMessageId: string | null = null;
   private progress = 0;
   private elapsedSeconds = 0;
@@ -360,11 +359,8 @@ export class ReplyListener {
     this.enabled = !!settings.listenEnabled;
     this.voice = resolveListenVoice(settings.listenVoice);
     this.speed = resolveListenSpeed(settings.listenSpeed);
-    if (typeof settings.keySaved === "boolean") {
-      this.keySaved = settings.keySaved;
-    }
     if (this.audio) this.audio.playbackRate = this.speed;
-    if ((!this.enabled && this.phase !== "idle") || (this.keySaved === true && this.phase === "failed" && this.needsOpenRouterSetup)) {
+    if ((!this.enabled && this.phase !== "idle") || (settings.keySaved === true && this.phase === "failed" && this.needsOpenRouterSetup)) {
       this.stop();
       return;
     }
@@ -396,11 +392,6 @@ export class ReplyListener {
       // Browser build has no Go/OpenRouter synthesis backend: start speechSynthesis
       // synchronously inside the user's click gesture so Safari/Chrome allow playback.
       this.startDeviceVoice(trimmed, attempt);
-      return;
-    }
-
-    if (this.keySaved === false) {
-      this.failMissingKey(attempt);
       return;
     }
 

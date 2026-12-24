@@ -239,10 +239,13 @@ describe("ReplyListener state machine", () => {
   test("without an OpenRouter key plays nothing and shows setup notice; dismiss, re-tap, Use device voice, and saving a key all work", async () => {
     const speech = makeFakeSpeech();
     let prepareCalls = 0;
+    let hasKey = false;
     const backend: ListenBackend = {
       prepareListen: async () => {
         prepareCalls++;
-        return { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 15, deviceVoice: false };
+        return hasKey
+          ? { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 15, deviceVoice: false }
+          : { audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true };
       },
       cancelListen: async () => {},
       setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
@@ -257,10 +260,11 @@ describe("ReplyListener state machine", () => {
     // Settings loaded with no OpenRouter key saved.
     listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: false }));
     listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
+    await Promise.resolve();
+    await Promise.resolve();
 
-    // Plays nothing (no prepareListen, no audio element, no speechSynthesis) and shows notice.
-    expect(prepareCalls).toBe(0);
-    expect(audios.length).toBe(0);
+    // Plays nothing (no audio, no speechSynthesis) and shows notice.
+    expect(audios.every(a => a.disposed)).toBe(true);
     expect(speech.calls.length).toBe(0);
     expect(listener.snapshot().phase).toBe("failed");
     expect(listener.snapshot().error).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
@@ -269,6 +273,8 @@ describe("ReplyListener state machine", () => {
     listener.stop();
     expect(listener.snapshot().phase).toBe("idle");
     listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
+    await Promise.resolve();
+    await Promise.resolve();
     expect(listener.snapshot().phase).toBe("failed");
     expect(listener.snapshot().error).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
     expect(speech.calls.length).toBe(0);
@@ -290,14 +296,33 @@ describe("ReplyListener state machine", () => {
 
     // Showing the notice again, then saving a key clears it and Listen works normally with no restart.
     listener.listen("msg-after-key", "Hello after saving key.");
+    await Promise.resolve();
+    await Promise.resolve();
     expect(listener.snapshot().phase).toBe("failed");
+    hasKey = true;
     listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: true }));
     expect(listener.snapshot().phase).toBe("idle");
 
     listener.listen("msg-after-key", "Hello after saving key.");
     await Promise.resolve();
     await Promise.resolve();
-    expect(prepareCalls).toBe(1);
+    expect(prepareCalls).toBe(4);
+    expect(listener.snapshot().phase).toBe("playing");
+    expect(listener.snapshot().usingDeviceVoice).toBe(false);
+  });
+
+  test("a stale keySaved=false does not block Listen once the key can be read", async () => {
+    const speech = makeFakeSpeech();
+    const backend: ListenBackend = {
+      prepareListen: async () => ({ audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 15, deviceVoice: false }),
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const listener = new ReplyListener(backend, () => new FakeAudio(), speech.backend);
+    listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: false }));
+    listener.listen("msg-stale", "Read this reply.");
+    await Promise.resolve();
+    await Promise.resolve();
     expect(listener.snapshot().phase).toBe("playing");
     expect(listener.snapshot().usingDeviceVoice).toBe(false);
   });
@@ -532,8 +557,12 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       composer.className = "chat-composer";
       const speech = makeFakeSpeech();
       let openVoiceSettingsCalls = 0;
+      let hasKey = false;
       const backend: ListenBackend = {
-        prepareListen: async () => { throw new Error("OpenRouter error (503): busy"); },
+        prepareListen: async () => {
+          if (!hasKey) return { audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true };
+          throw new Error("OpenRouter error (503): busy");
+        },
         cancelListen: async () => {},
         setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
       };
@@ -549,6 +578,8 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       // Missing key -> shows setup notice, Open Voice settings (primary), Use device voice (secondary), hides Retry.
       listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: false }));
       listener.listen("reply-nokey", "Hello without key.");
+      await Promise.resolve();
+      await Promise.resolve();
 
       const status = player.root.querySelector<HTMLElement>('[data-testid="listen-status"]');
       const openVoiceBtn = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-open-voice-settings"]');
@@ -577,6 +608,7 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       listener.stop();
 
       // With key saved, a normal backend error shows Retry and hides Open Voice settings.
+      hasKey = true;
       listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: true }));
       listener.listen("reply-503", "Hello with key.");
       await Promise.resolve();
