@@ -161,7 +161,7 @@ export class VoiceSettingsPage {
     const listenSection = section(
       "LISTEN TO REPLIES",
       listenCard,
-      "Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, the device voice reads replies for free.",
+      "Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, you can choose the free device voice for a reply.",
     );
 
     this.dictionary.id = "voice-dictionary"; this.dictionary.rows = 4; this.dictionary.spellcheck = false;
