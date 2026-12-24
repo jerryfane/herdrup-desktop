@@ -114,7 +114,11 @@ export function attachImageZoom(
  stage.addEventListener("pointerdown", event => {
   if (event.pointerType === "mouse" && (view.scale <= 1 || event.button !== 0)) return;
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  stage.setPointerCapture?.(event.pointerId);
+  // Capture only for a pan or pinch: a captured tap on the picture reports the stage as its
+  // click target, which closes the viewer.
+  if (view.scale > 1 || pointers.size >= 2) {
+   for (const id of pointers.keys()) stage.setPointerCapture?.(id);
+  }
   if (pointers.size === 1 && view.scale > 1) {
    stage.classList.add("dragging");
   } else if (pointers.size >= 2) {

@@ -48,6 +48,7 @@ test("wheelZoomFactor clamps mouse-wheel notches and normalizes line mode", () =
 });
 
 test("two-finger touch pinch zooms instead of replacing a single-pointer drag", () => {
+ const captured: number[] = [];
  const listeners = new Map<string, Array<(ev: unknown) => void>>();
  const classes = new Set<string>();
  const stageEl = {
@@ -57,7 +58,7 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
    listeners.set(type, list);
   },
   getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
-  setPointerCapture: () => {},
+  setPointerCapture: (id: number) => { captured.push(id); },
   classList: {
    add: (c: string) => classes.add(c),
    remove: (c: string) => classes.delete(c),
@@ -79,7 +80,10 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
  const ctrl = attachImageZoom(stageEl, imgEl);
  expect(ctrl.zoomed()).toBe(false);
  emit("pointerdown", { pointerId: 1, pointerType: "touch", button: 0, clientX: 150, clientY: 150 });
+ // Captured, a tap on the picture would report the stage as its target and close the viewer.
+ expect(captured).toEqual([]);
  emit("pointerdown", { pointerId: 2, pointerType: "touch", button: 0, clientX: 250, clientY: 150 });
+ expect(captured).toEqual([1, 2]);
  // Spread fingers from 100px apart to 200px apart -> 2x zoom.
  emit("pointermove", { pointerId: 2, pointerType: "touch", clientX: 350, clientY: 150 });
  expect(ctrl.zoomed()).toBe(true);
