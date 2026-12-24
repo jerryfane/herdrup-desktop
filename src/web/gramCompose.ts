@@ -427,16 +427,20 @@ export class Composer {
   this.changed("");
  }
 
+ #revokeThumbnail(a: Attachment | undefined) {
+  if (a?.thumbnail && typeof URL.revokeObjectURL === "function") {
+   URL.revokeObjectURL(a.thumbnail);
+   a.thumbnail = undefined;
+  }
+ }
+
  /** Unstages path, cancelling its upload and discarding a finished one. */
  remove(path: string) {
   if (this.#sending) throw new Error(ERR_SENDING);
   const i = this.#files.findIndex(a => a.path === path);
   if (i < 0) return;
   const [a] = this.#files.splice(i, 1);
-  if (a?.thumbnail && typeof URL.revokeObjectURL === "function") {
-   URL.revokeObjectURL(a.thumbnail);
-   a.thumbnail = undefined;
-  }
+  this.#revokeThumbnail(a);
   if (this.#failedPath === path) this.#failedPath = "";
   this.#notifiedByPath.delete(path);
   if (a) this.up.remove(a);
@@ -448,11 +452,7 @@ export class Composer {
  resume() { this.up.resume(); }
  close() {
   this.#closed = true;
-  if (typeof URL.revokeObjectURL === "function") {
-   for (const a of this.#files) {
-    if (a.thumbnail) { URL.revokeObjectURL(a.thumbnail); a.thumbnail = undefined; }
-   }
-  }
+  for (const a of this.#files) this.#revokeThumbnail(a);
   this.#files = [];
   this.#notifiedByPath.clear();
   this.up.close();
@@ -559,7 +559,11 @@ export class Composer {
    }
    const left: string[] = [];
    this.#files = this.#files.filter(a => {
-    if (consume && a.messageID && paths.includes(a.path)) { left.push(a.path); return false; }
+    if (consume && a.messageID && paths.includes(a.path)) {
+     this.#revokeThumbnail(a);
+     left.push(a.path);
+     return false;
+    }
     return true;
    });
    if (failure) this.#failedPath = failure.attachment.path;

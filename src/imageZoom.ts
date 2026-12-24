@@ -34,6 +34,15 @@ export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stag
  return clampPan({ scale: view.scale, tx: view.tx + dx, ty: view.ty + dy }, fitted, stage);
 }
 
+/** Normalizes wheel deltaY across pixel/line/page modes and clamps per-event step so a mouse
+ *  wheel notch (often ~100 px) zooms smoothly instead of jumping ~2.7x per click. */
+export function wheelZoomFactor(deltaY: number, deltaMode = 0): number {
+ if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
+ const px = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY;
+ const clamped = Math.max(-20, Math.min(20, px));
+ return Math.exp(-clamped * 0.01);
+}
+
 /** Pinch (ctrl+wheel in Chromium/WebKitGTK/WebView2, gesture events in macOS WebKit) and
  * double-click zoom; two-finger scroll and drag pan while zoomed. */
 export function attachImageZoom(
@@ -65,7 +74,7 @@ export function attachImageZoom(
   const { stage: s, fitted, max } = box();
   if (event.ctrlKey) {
    const p = point(event);
-   view = zoomAt(view, Math.exp(-event.deltaY * 0.01), p.x, p.y, fitted, s, max);
+   view = zoomAt(view, wheelZoomFactor(event.deltaY, event.deltaMode), p.x, p.y, fitted, s, max);
   } else if (view.scale > 1) {
    view = panBy(view, -event.deltaX, -event.deltaY, fitted, s);
   } else {
@@ -94,22 +103,53 @@ export function attachImageZoom(
   view = view.scale > 1 ? FIT : zoomAt(FIT, 2, p.x, p.y, fitted, s);
   draw();
  });
- let drag: { id: number; x: number; y: number } | null = null;
+ const pointers = new Map<number, { x: number; y: number }>();
+ let lastPinch: { dist: number; midX: number; midY: number } | null = null;
+ const pinchState = () => {
+  const iter = pointers.values();
+  const a = iter.next().value, b = iter.next().value;
+  if (!a || !b) return null;
+  return { dist: Math.hypot(b.x - a.x, b.y - a.y), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+ };
  stage.addEventListener("pointerdown", event => {
-  if (view.scale <= 1 || event.button !== 0) return;
-  drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  stage.setPointerCapture(event.pointerId);
-  stage.classList.add("dragging");
+  if (event.pointerType === "mouse" && (view.scale <= 1 || event.button !== 0)) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  // Capture only for a pan or pinch: a captured tap on the picture reports the stage as its
+  // click target, which closes the viewer.
+  if (view.scale > 1 || pointers.size >= 2) {
+   for (const id of pointers.keys()) stage.setPointerCapture?.(id);
+  }
+  if (pointers.size === 1 && view.scale > 1) {
+   stage.classList.add("dragging");
+  } else if (pointers.size >= 2) {
+   stage.classList.remove("dragging");
+   lastPinch = pinchState();
+  }
  });
  stage.addEventListener("pointermove", event => {
-  if (drag?.id !== event.pointerId) return;
-  const { stage: s, fitted } = box();
-  view = panBy(view, event.clientX - drag.x, event.clientY - drag.y, fitted, s);
-  drag = { id: drag.id, x: event.clientX, y: event.clientY };
+  const prev = pointers.get(event.pointerId);
+  if (!prev) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  const { stage: s, fitted, max } = box();
+  if (pointers.size >= 2) {
+   const cur = pinchState();
+   if (cur && lastPinch && lastPinch.dist > 0 && cur.dist > 0) {
+    if (view.scale > 1) view = panBy(view, cur.midX - lastPinch.midX, cur.midY - lastPinch.midY, fitted, s);
+    const p = point({ clientX: cur.midX, clientY: cur.midY });
+    view = zoomAt(view, cur.dist / lastPinch.dist, p.x, p.y, fitted, s, max);
+    draw();
+   }
+   lastPinch = cur;
+   return;
+  }
+  if (view.scale <= 1) return;
+  view = panBy(view, event.clientX - prev.x, event.clientY - prev.y, fitted, s);
   draw();
  });
  const release = (event: PointerEvent) => {
-  if (drag?.id === event.pointerId) { drag = null; stage.classList.remove("dragging"); }
+  if (!pointers.delete(event.pointerId)) return;
+  lastPinch = pointers.size >= 2 ? pinchState() : null;
+  if (pointers.size !== 1 || view.scale <= 1) stage.classList.remove("dragging");
  };
  stage.addEventListener("pointerup", release);
  stage.addEventListener("pointercancel", release);

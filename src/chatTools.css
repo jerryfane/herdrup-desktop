@@ -98,7 +98,7 @@
 .tool-doctabs::-webkit-scrollbar { display: none; }
 .agent-detail .chat-tools button.tool-doctab { height: 32px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--color-text-dim); font: 500 12px/1 var(--font-app); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; flex: none; }
 .agent-detail .chat-tools button.tool-doctab:hover { color: var(--color-text); }
-.agent-detail .chat-tools button.tool-doctab[aria-pressed="true"] { color: var(--color-text); border-bottom-color: var(--color-text); }
+.agent-detail .chat-tools button.tool-doctab[aria-selected="true"] { color: var(--color-text); border-bottom-color: var(--color-text); }
 .agent-detail .chat-tools button.tool-doctab:focus-visible { outline: var(--size-focus-ring) solid var(--color-brand); outline-offset: -2px; }
 
 .tool-name, .tool-name .tool-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }

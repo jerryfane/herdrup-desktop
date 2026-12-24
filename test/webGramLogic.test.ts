@@ -211,3 +211,30 @@ test("a guest file without mime projects as application/octet-stream", () => {
  expect(messages.map(m => (m.file ?? m.expiredFile)!.mime)).toEqual(["application/octet-stream", "application/octet-stream"]);
  expect(messages[0]!.file!.name).toBe("log.txt");
 });
+
+test("sending staged images revokes consumed thumbnail blob URLs and keeps failed ones", async () => {
+ const origCreate = URL.createObjectURL;
+ const origRevoke = URL.revokeObjectURL;
+ let nextId = 0;
+ const created: string[] = [];
+ const revoked: string[] = [];
+ URL.createObjectURL = () => { const u = `blob:test/${++nextId}`; created.push(u); return u; };
+ URL.revokeObjectURL = (u: string) => { revoked.push(u); };
+ try {
+  const c = new Composer(async a => "u-" + a.path, () => {}, () => {});
+  const img = (path: string): Attachment => ({ path, name: path, mime: "image/png", isImage: true, size: 4, blob: new Blob([data(4)]) });
+  c.add([img("ok.png"), img("fail.png")]);
+  expect(created).toEqual(["blob:test/1", "blob:test/2"]);
+  await c.sendBatch("", ["ok.png", "fail.png"], { to: "", replyTo: "" }, async (_t, a) => {
+   if (a!.path === "fail.png") throw new HerdrAPIError("gram_full", "Gram is full", {});
+   return "m-ok";
+  }).catch(() => {});
+  expect(revoked).toEqual(["blob:test/1"]);
+  expect(c.chip("fail.png")?.thumbnail).toBe("blob:test/2");
+  await c.sendBatch("", ["fail.png"], { to: "", replyTo: "" }, async () => "m-fail");
+  expect(revoked).toEqual(["blob:test/1", "blob:test/2"]);
+ } finally {
+  URL.createObjectURL = origCreate;
+  URL.revokeObjectURL = origRevoke;
+ }
+});

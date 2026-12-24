@@ -256,3 +256,97 @@ func TestGramFileErrorTransportReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestGramFetchWithProgressJoiningPreviewReceivesProgress(t *testing.T) {
+	g := fakeherdr.NewGram("store-preview-prog")
+	payload := bytes.Repeat([]byte("img-chunk-"), 64*1024) // ~640 KiB (2 chunks)
+	msg := agentMsg("f-img-prog", "photo", false)
+	msg.File = &herdrapi.GramFileInfo{Name: "photo.png", Mime: "image/png"}
+	g.Add(msg, payload)
+
+	chunk1Started := make(chan struct{}, 1)
+	releaseChunk1 := make(chan struct{})
+	var firstChunkOnce bool
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "gram.get_file_chunk" && !firstChunkOnce {
+				firstChunkOnce = true
+				select {
+				case chunk1Started <- struct{}{}:
+				default:
+				}
+				<-releaseChunk1
+			}
+			if res, err, ok := g.Handle(method, params); ok {
+				return res, err
+			}
+			return inner(method, params)
+		}
+		s.Duplex = g.Duplex
+	})
+	d.cacheDir = filepath.Join(t.TempDir(), "cache")
+	t.Cleanup(func() {
+		d.Disconnect()
+	})
+
+	if err := d.GramRefresh(context.Background()); err != nil {
+		t.Fatalf("GramRefresh: %v", err)
+	}
+	l, _, err := d.gramLinkFor("f-img-prog")
+	if err != nil {
+		t.Fatalf("gramLinkFor: %v", err)
+	}
+
+	previewDone := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.gramFetchPreview(context.Background(), l, "f-img-prog", uint64(len(payload)), 8<<20)
+		previewDone <- err
+	}()
+
+	select {
+	case <-chunk1Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for preview chunk request")
+	}
+
+	var updates []uint64
+	fetchDone := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.gramFetchWithProgress(context.Background(), l, "f-img-prog", uint64(len(payload)), func(done, _ uint64) {
+			updates = append(updates, done)
+		})
+		fetchDone <- err
+	}()
+
+	// Wait until gramFetchWithProgress has registered its listener on the in-flight preview.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		gs := d.gramFor(l)
+		gs.mu.Lock()
+		f := gs.flights["f-img-prog"]
+		n := 0
+		if f != nil {
+			n = len(f.listeners)
+		}
+		gs.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for listener registration")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(releaseChunk1)
+
+	if err := <-previewDone; err != nil {
+		t.Fatalf("gramFetchPreview: %v", err)
+	}
+	if err := <-fetchDone; err != nil {
+		t.Fatalf("gramFetchWithProgress: %v", err)
+	}
+	if len(updates) == 0 || updates[len(updates)-1] != uint64(len(payload)) {
+		t.Fatalf("progress updates = %v, want final done=%d", updates, len(payload))
+	}
+}

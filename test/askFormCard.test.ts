@@ -142,7 +142,7 @@ test("askFormAnswered avoids duplicating form.intro while showing distinct row q
  );
  const rows = byClass(wrapped, "ask-form-answered-row");
  expect(rows).toHaveLength(3);
- expect(byClass(rows[0]!, "ask-form-answered-question")).toHaveLength(0);
+ expect(byClass(rows[0]!, "ask-form-answered-question").map(n => n.text())).toEqual(["Pick target env"]);
  expect(byClass(rows[1]!, "ask-form-answered-question").map(n => n.text())).toEqual(["Rollout mode?"]);
  expect(byClass(rows[2]!, "ask-form-answered-question")).toHaveLength(0);
  expect(rows[2]!.title).toBe("No question label");
@@ -483,4 +483,74 @@ test("6B-2 askFormCard renders lettered rows, underline-only Something else inpu
  expect(byClass(review, "ask-form-review-answer")[0]?.text()).toBe("Other: A keyboard-first pomodoro timer");
  byClass(review, "ask-form-submit")[0]!.click();
  expect(submitted).toEqual([{ direction: { options: [], other: "A keyboard-first pomodoro timer" } }]);
+});
+
+test("Enter on an unpicked single-choice option picks it before continuing, and on Something else opens the input", () => {
+ const form: AskForm = {
+  intro: null,
+  fields: [{
+   name: "mode",
+   kind: "choice",
+   title: "Pick a mode",
+   required: true,
+   other: true,
+   options: [
+    { value: "fast", label: "Fast" },
+    { value: "safe", label: "Safe" },
+   ],
+  }],
+ };
+ const state = askFormState(form);
+ const render = () => {
+  const host = document.createElement("section") as unknown as FakeElement;
+  host.append(...(askFormCard({
+   form,
+   state,
+   answerable: true,
+   waiting: null,
+   sending: false,
+   problem: null,
+   surface: "chat",
+   changed() {},
+   submit() {},
+   terminal() {},
+   dismiss: null,
+  }) as unknown as FakeElement[]));
+  return host;
+ };
+
+ const step1 = render();
+ const rows = byClass(step1, "ask-form-option");
+ const otherRow = rows.find(n => n.getAttribute("data-ask-focus") === "form-other-toggle")!;
+ otherRow.onkeydown?.({ key: "Enter", isComposing: false, preventDefault() {} } as KeyboardEvent);
+ expect(state.step).toBe(0);
+ expect(state.draft.mode?.other).toBe("");
+
+ // Reset to unpicked and press Enter on the first regular option.
+ state.draft = {};
+ const fresh = render();
+ const firstOption = byClass(fresh, "ask-form-option")[0]!;
+ firstOption.onkeydown?.({ key: "Enter", isComposing: false, preventDefault() {} } as KeyboardEvent);
+ expect(state.draft.mode?.options).toEqual(["fast"]);
+ expect(state.step).toBe(1);
+});
+
+test("askFormAnswered keeps row question titles on multi-field forms even when one matches intro", () => {
+ const form: AskForm = {
+  intro: "Who approves this release?",
+  fields: [
+   { name: "env", kind: "text", title: "Target environment" },
+   { name: "approver", kind: "text", title: "Who approves this release?" },
+  ],
+ };
+ const nodes = askFormAnswered(form, [
+  { name: "env", question: "Target environment", answer: "Production" },
+  { name: "approver", question: "Who approves this release?", answer: "Release lead" },
+ ], "answered", "you");
+ const host = document.createElement("div") as unknown as FakeElement;
+ host.append(...(nodes as unknown as FakeElement[]));
+ expect(byClass(host, "ask-form-answered-question").map(n => n.text())).toEqual([
+  "Target environment",
+  "Who approves this release?",
+ ]);
 });
