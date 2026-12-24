@@ -199,3 +199,86 @@ test("initAndroidBack never traps Back on root connect screen when detailOpen is
   expect(win.canGoBack()).toBe(false);
   ctl.dispose();
 });
+
+test("initAndroidBack keeps guard armed when a new layer opens before async history.back popstate arrives", () => {
+  const listeners = new Map<string, Set<() => void>>();
+  const stack: unknown[] = [{ root: true }];
+  let idx = 0;
+  const pendingPops: Array<() => void> = [];
+
+  const win = {
+    history: {
+      pushState(state: unknown) {
+        stack.splice(idx + 1);
+        stack.push(state);
+        idx = stack.length - 1;
+      },
+      back() {
+        // Real browser history.back() schedules an async traversal to the
+        // target entry (idx - 1), which lands at targetIdx even if pushState
+        // was called before popstate fired.
+        const targetIdx = Math.max(0, idx - 1);
+        pendingPops.push(() => {
+          if (idx !== targetIdx) {
+            idx = targetIdx;
+            for (const fn of [...(listeners.get("popstate") ?? [])]) fn();
+          }
+        });
+      },
+    } as unknown as History,
+    addEventListener(type: string, fn: () => void) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, set = new Set());
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    canGoBack: () => idx > 0,
+    triggerSystemBack: () => {
+      if (idx > 0) {
+        idx--;
+        for (const fn of [...(listeners.get("popstate") ?? [])]) fn();
+      }
+    },
+    flushPendingPop: () => {
+      const fn = pendingPops.shift();
+      fn?.();
+    },
+  };
+  const doc = {
+    documentElement: { classList: { add() {}, remove() {}, contains: () => false } },
+    body: { addEventListener() {}, removeEventListener() {} },
+  } as unknown as Document;
+
+  let detailOpen = true;
+  const dialogs: Array<{ closed: boolean; close(): void }> = [];
+  const ctl = initAndroidBack(
+    {
+      openDialogs: () => dialogs.filter(d => !d.closed) as unknown as HTMLDialogElement[],
+      detailOpen: () => detailOpen,
+      closeDetail: () => { detailOpen = false; },
+    },
+    { enabled: true, win, doc, observe: false },
+  );
+  expect(win.canGoBack()).toBe(true);
+
+  // Close layer 1 (schedules async history.back), then immediately open layer 2 before popstate arrives.
+  detailOpen = false;
+  ctl.sync();
+  const d2 = { closed: false, close() { this.closed = true; } };
+  dialogs.push(d2);
+  ctl.sync();
+
+  // Pending popstate from closing layer 1 now arrives -> must re-arm guard for d2.
+  win.flushPendingPop();
+  expect(d2.closed).toBe(false);
+  expect(win.canGoBack()).toBe(true);
+
+  // System Back now dismisses d2 cleanly instead of leaving the app.
+  win.triggerSystemBack();
+  expect(d2.closed).toBe(true);
+  win.flushPendingPop();
+  expect(win.canGoBack()).toBe(false);
+  ctl.dispose();
+});

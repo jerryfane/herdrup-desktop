@@ -3250,8 +3250,11 @@ export const Desk = {
   peers: bind<[], PeerSummary[]>("Desk.Peers", () => []),
   /** PendingAgent returns a notification or tray activation not yet displayed. */
   pendingAgent: bind<[], AgentTarget | null>("Desk.PendingAgent", () => []),
-  /** PendingGram reports a Gram open request (from a mobile push tap) not yet shown. */
-  pendingGram: bind<[], boolean>("Desk.PendingGram", () => []),
+  /**
+   * PendingGram reports a Gram open request (from a mobile push tap) not yet
+   * shown: "" when none, "owner" for owner Gram, or "guest:<grantID>".
+   */
+  pendingGram: bind<[], string>("Desk.PendingGram", () => []),
   pollAccountLogin: bind<[string, string], AccountLoginState>("Desk.PollAccountLogin", (token: string, loginID: string) => [token, loginID]),
   /**
    * PromptLog reads one page of the owner's recent prompts on the board
@@ -3870,9 +3873,10 @@ export const events = {
   savedPromptsChanged: event<SavedPrompt[]>("savedPrompts:changed"),
   /**
    * GramOpen asks the page to switch to the Gram tab (e.g. when the user taps a
-   * mobile Gram push notification).
+   * mobile Gram push notification). The payload is "owner" for owner Gram or
+   * "guest:<grantID>" for a shared guest Gram.
    */
-  gramOpen: event<boolean>("gram:open"),
+  gramOpen: event<string>("gram:open"),
   /**
    * SessionsChanged is sent with the session pills: none while fewer than
    * two sessions run, as herdrup hides them then.

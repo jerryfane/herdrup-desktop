@@ -72,7 +72,7 @@ class CameraPlugin : MyGoPlugin {
             }
             if (!granted) {
                 c.error = "the app may not use the camera"
-                PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("code", "permission_denied").put("message", c.error))
                 return@requestPermissions
             }
             val ctx = PluginHost.context
@@ -84,7 +84,7 @@ class CameraPlugin : MyGoPlugin {
                 val owner = PluginHost.activity as? LifecycleOwner
                 if (owner == null) {
                     c.error = "no window to show the camera in"
-                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("code", "no_window").put("message", c.error))
                     return@addListener
                 }
                 val preview = Preview.Builder().build().also { it.surfaceProvider = c.view.surfaceProvider }
@@ -98,7 +98,7 @@ class CameraPlugin : MyGoPlugin {
                 }.onFailure {
                     c.error = it.toString()
                     android.util.Log.e("mygo", "camera: $it")
-                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("code", "bind_failed").put("message", c.error))
                 }
             }, ContextCompat.getMainExecutor(ctx))
         }

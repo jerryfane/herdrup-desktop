@@ -88,6 +88,9 @@ func (d *Desk) ActivateAgent(target AgentTarget) error {
 	if sameMachine {
 		return d.SelectSession(target.Session)
 	}
+	if grantID, ok := strings.CutPrefix(target.MachineID, "guest:"); ok {
+		return d.ConnectGuest(grantID)
+	}
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()

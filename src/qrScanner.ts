@@ -22,7 +22,7 @@ export function scanQR(video: HTMLVideoElement, found: (text: string) => void, u
         const msg = err instanceof Error ? err.message : "";
         if (/cancel/i.test(msg)) {
           unavailable("Camera scan cancelled. Paste the code below or try again.");
-        } else if (/denied|permission/i.test(msg)) {
+        } else if (msg === "camera_permission_denied" || msg.startsWith("camera_permission_denied:")) {
           unavailable("Camera access was denied. Allow herdrup to use the camera in Android settings, then try again.");
         } else {
           unavailable("The camera could not start. Paste the code below or try again.");
