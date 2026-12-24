@@ -859,3 +859,23 @@ func (c *Client) FsReadFile(ctx context.Context, p FsReadFileParams) (FsReadFile
 	}
 	return out, nil
 }
+
+// NotificationsRegisterDevice registers or updates a mobile push device on the
+// connected herdr daemon (owner or guest path).
+func (c *Client) NotificationsRegisterDevice(ctx context.Context, p herdrapi.NotificationsRegisterDeviceParams) error {
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "notifications.register_device", p, &raw); err != nil {
+		return c.mapError("notifications.register_device", err)
+	}
+	return nil
+}
+
+// NotificationsUnregisterDevice removes a mobile push device from the connected
+// herdr daemon (owner or guest path).
+func (c *Client) NotificationsUnregisterDevice(ctx context.Context, p herdrapi.NotificationsUnregisterDeviceParams) error {
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "notifications.unregister_device", p, &raw); err != nil {
+		return c.mapError("notifications.unregister_device", err)
+	}
+	return nil
+}

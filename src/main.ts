@@ -47,6 +47,7 @@ import { focusedKey, rovingList } from "./listNav";
 import { rosterFocus } from "./rosterFocus";
 import { rosterSkeleton } from "./skeleton";
 import { wireTooltipWindow } from "./tooltip";
+import { initAndroidBack, type AndroidBackController } from "./androidBack";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // Calibrated @themartianapp/glass v0.1.1 bootstrap (matches owner-tuned smoked glass defaults).
@@ -130,6 +131,7 @@ const compactQuery = matchMedia("(max-width: 700px)");
 // A Settings page chosen from the index, shown over it in the phone layout until its back.
 let settingsPushed = false;
 let compactBack: HTMLButtonElement | null = null;
+let androidBack: AndroidBackController | null = null;
 /** Sets what the phone layout's detail column shows; `back` is the Settings page's back
  *  button, shown only in the phone layout. */
 function placeDetail(detail: "page" | "bars" | "", back = false) {
@@ -137,6 +139,7 @@ function placeDetail(detail: "page" | "bars" | "", back = false) {
   const backShown = back && compactQuery.matches;
   document.body.classList.toggle("compact-back", backShown);
   if (compactBack) compactBack.hidden = !backShown;
+  androidBack?.sync();
 }
 /** The owner's detail column, as render() leaves it and again when an agent's page closes. */
 function placeOwnerDetail(showConnect: boolean) {
@@ -1079,6 +1082,11 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
   render();
 }
 events.appUpdateOpen.on(showAppUpdates);
+function showGramFromPush() {
+  void Desk.gramOpened().catch(() => {});
+  selectTab("gram");
+}
+events.gramOpen.on(showGramFromPush);
 
 /** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
  *  page then shows in Chat (revealPendingAgent). */
@@ -1235,6 +1243,29 @@ async function init(rendered: () => void) {
   compactBack.append(await symbol("chevron.left", 17, "semibold"), el("span", "", "Settings"));
   compactBack.onclick = () => { settingsPushed = false; render(); };
   document.body.append(compactBack);
+  const canDismissHostChooser = () =>
+    choosingHost && (state.phase === "connected" || state.phase === "connecting" || shareShown(state));
+  androidBack = initAndroidBack({
+    openDialogs: () => [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")],
+    detailOpen: () =>
+      canDismissHostChooser() || (compactQuery.matches && (settingsPushed || interactionVisible())),
+    closeDetail: () => {
+      if (canDismissHostChooser()) {
+        choosingHost = false;
+        render();
+        return;
+      }
+      if (settingsPushed) {
+        settingsPushed = false;
+        render();
+        return;
+      }
+      if (interactionVisible()) {
+        closeInteraction();
+        render();
+      }
+    },
+  });
   compactQuery.addEventListener("change", render);
   startupStep("bars");
   buildTabBar();
@@ -1337,6 +1368,7 @@ async function init(rendered: () => void) {
   }
   // An App updates request from before the page was ready (desk openAppUpdates).
   if (parts.appUpdates) void Desk.appUpdatesPending().then((pending) => { if (pending) showAppUpdates(); }).catch(() => {});
+  void Desk.pendingGram().then((pending) => { if (pending) showGramFromPush(); }).catch(() => {});
   const version = activationVersion;
   const retained = await Desk.pendingAgent();
   if (version === activationVersion) pendingAgent = retained ? { target: retained } : null;

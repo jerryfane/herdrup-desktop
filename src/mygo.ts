@@ -2904,6 +2904,8 @@ export const Desk = {
    * remain save-only.
    */
   gramOpenFile: bind<[string], void>("Desk.GramOpenFile", (key: string) => [key]),
+  /** GramOpened acknowledges that the page switched to the Gram tab. */
+  gramOpened: bind<[], void>("Desk.GramOpened", () => []),
   gramPasteClipboard: bind<[], boolean>("Desk.GramPasteClipboard", () => []),
   /**
    * GramPickFiles shows the open dialog for files to attach, several at
@@ -3248,6 +3250,8 @@ export const Desk = {
   peers: bind<[], PeerSummary[]>("Desk.Peers", () => []),
   /** PendingAgent returns a notification or tray activation not yet displayed. */
   pendingAgent: bind<[], AgentTarget | null>("Desk.PendingAgent", () => []),
+  /** PendingGram reports a Gram open request (from a mobile push tap) not yet shown. */
+  pendingGram: bind<[], boolean>("Desk.PendingGram", () => []),
   pollAccountLogin: bind<[string, string], AccountLoginState>("Desk.PollAccountLogin", (token: string, loginID: string) => [token, loginID]),
   /**
    * PromptLog reads one page of the owner's recent prompts on the board
@@ -3355,6 +3359,8 @@ export const Desk = {
   savePrompt: bind<[SavedPrompt], SavedPrompt[]>("Desk.SavePrompt", (p: SavedPrompt) => [p]),
   /** SavedPrompts is every saved prompt, in the menu's order. */
   savedPrompts: bind<[], SavedPrompt[]>("Desk.SavedPrompts", () => []),
+  /** ScanQR is only implemented on Android (CameraX + ZXing via plugins/camera). */
+  scanQR: bind<[], string>("Desk.ScanQR", () => []),
   /**
    * SearchBoard is the board for a sidebar search: the agents query matches,
    * every folder open, no empty folders (herdrup rosterLayout). Nil before
@@ -3862,6 +3868,11 @@ export const events = {
    * brought another device's, or another composer saved one).
    */
   savedPromptsChanged: event<SavedPrompt[]>("savedPrompts:changed"),
+  /**
+   * GramOpen asks the page to switch to the Gram tab (e.g. when the user taps a
+   * mobile Gram push notification).
+   */
+  gramOpen: event<boolean>("gram:open"),
   /**
    * SessionsChanged is sent with the session pills: none while fewer than
    * two sessions run, as herdrup hides them then.

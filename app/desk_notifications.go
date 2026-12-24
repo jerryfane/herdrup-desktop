@@ -158,6 +158,7 @@ func (d *Desk) SetFinishNotifications(choice string) error {
 		return err
 	}
 	n.preferences = next
+	d.syncMobilePushAsync()
 	return nil
 }
 func (d *Desk) SetNotificationPreference(kind string, enabled bool) error {
@@ -182,6 +183,7 @@ func (d *Desk) SetNotificationPreference(kind string, enabled bool) error {
 		return err
 	}
 	n.preferences = next
+	d.syncMobilePushAsync()
 	return nil
 }
 func (p NotificationPreferences) enabled(kind string) bool {
@@ -300,6 +302,7 @@ func (d *Desk) SetPaneMuted(paneID string, muted bool) error {
 		return err
 	}
 	n.muted = next
+	d.syncMobilePushAsync()
 	return nil
 }
 

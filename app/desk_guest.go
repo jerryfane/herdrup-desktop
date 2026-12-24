@@ -358,14 +358,38 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 	if err != nil {
 		return err
 	}
-	if i := slices.IndexFunc(list, func(a guest.Access) bool { return a.ID() == id }); i >= 0 && list[i].AccountBound {
-		if err := d.noteShare(list[i], true); err != nil {
-			return err
+	var removedAccess *guest.Access
+	if i := slices.IndexFunc(list, func(a guest.Access) bool { return a.ID() == id }); i >= 0 {
+		cp := list[i]
+		removedAccess = &cp
+		if list[i].AccountBound {
+			if err := d.noteShare(list[i], true); err != nil {
+				return err
+			}
+			d.syncMachinesSoon()
 		}
-		d.syncMachinesSoon()
 	}
 	if err := d.removeGuestGrant(id); err != nil {
 		return err
+	}
+	var pushClient *engine.Client
+	d.mu.Lock()
+	if d.link != nil && d.link.guest != nil && d.link.grantID == id {
+		pushClient = d.link.guestClient
+	}
+	d.mu.Unlock()
+	if pushClient != nil {
+		d.unregisterMobilePush(pushClient, "guest:"+id)
+	} else if removedAccess != nil {
+		access := *removedAccess
+		d.unregisterOfflineGuestShare(id, func(ctx context.Context) (*engine.Client, func(), error) {
+			identity, err := guest.ExistingIdentity(filepath.Join(d.dir, "guest-identity"))
+			if err != nil {
+				return nil, nil, err
+			}
+			tr := guest.NewTransport(access, identity, d.guestClock, d.guestStatements(), nil, nil, nil)
+			return engine.New(tr), func() { _ = tr.Close() }, nil
+		})
 	}
 	d.closeGuest(id)
 	return nil
@@ -473,6 +497,8 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 		if err != nil {
 			return guestAgentMatch{}, err
 		}
+		d.syncMobilePushIfNewClientAsync()
+		d.resolvePendingPushTap()
 		d.mu.Lock()
 		currentRev := l.guest.AgentRev()
 		// Under d.mu with the rev: a rebind stores the target under it.

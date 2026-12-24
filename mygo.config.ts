@@ -71,6 +71,14 @@ export default defineConfig(({ command }) => ({
     comment: "Answer your herdr coding agents from the desktop",
     categories: ["Development"],
   },
+  android: {
+    // Android package names cannot contain hyphens; keep desktop's identifier
+    // unchanged and give Android a valid Play Store application ID.
+    identifier: "com.jerryfane.herdrup",
+    permissions: ["CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS"],
+    keystore: process.env.HERDRUP_ANDROID_KEYSTORE,
+    keyAlias: process.env.HERDRUP_ANDROID_KEY_ALIAS,
+  },
   // Developer ID signing and notarization, off until the owner sets them up
   // (see "Signing macOS builds" in docs/DESIGN.md): the release workflow sets
   // these variables only when the repository variable
