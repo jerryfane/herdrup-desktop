@@ -33,6 +33,7 @@ async function pendingMenu() {
   globalThis.addEventListener = () => {};
   globalThis.removeEventListener = () => {};
   globals.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     on: () => () => {},
     call(method: string) {
       if (method !== "Desk.SavedPrompts") throw new Error(`unexpected ${method}`);

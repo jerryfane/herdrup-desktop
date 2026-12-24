@@ -26,6 +26,7 @@ beforeAll(async () => {
     document: { hasFocus: () => false, addEventListener() {}, removeEventListener() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     mygo: {
+      callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, listener: Listener) => {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name)!.add(listener);

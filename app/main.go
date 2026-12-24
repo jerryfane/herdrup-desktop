@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 	"github.com/jerryfane/herdrup-desktop/internal/design"
 )
 
@@ -51,7 +52,7 @@ func main() {
 		}
 	}
 	mygo.Bind(desk)
-	if err := mygo.Protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
+	if err := protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
 		log.Printf("chat media protocol: %v", err)
 	}
 	mygo.Bind(Symbols{})

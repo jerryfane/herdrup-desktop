@@ -4,6 +4,7 @@
 // captured audio to the browser maker's speech service (e.g. Google in Chrome, Apple in Safari).
 
 import type { Dictation as GoDictation, DictationEvent, DictationResult, DictationVocabulary } from "../mygo";
+import { cancellableService } from "./webBind";
 import {
   getSpeechRecognitionConstructor,
   type BrowserSpeechRecognition,
@@ -72,7 +73,7 @@ export function createBrowserDictation(emit: DictationEmit, win?: unknown): type
     settleFinish(session, false);
   };
 
-  return {
+  return cancellableService<typeof GoDictation>({
     async start(token: string, locale: string, _vocabulary: DictationVocabulary): Promise<string> {
       const Ctor = getSpeechRecognitionConstructor(win);
       if (!Ctor) {
@@ -170,5 +171,5 @@ export function createBrowserDictation(emit: DictationEmit, win?: unknown): type
         abortSession(active);
       }
     },
-  };
+  });
 }

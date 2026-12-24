@@ -98,6 +98,7 @@ function pairingWindow({ browsers = [] as { id: string }[], browsersFirst = fals
  G.devicePixelRatio = 1;
  G.ResizeObserver = class { observe() {} };
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { on.set(name, l); return () => on.delete(name); },
   call: async (method: string, ...args: unknown[]) => {
    calls.push([method, ...args]);

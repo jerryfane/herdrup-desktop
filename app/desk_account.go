@@ -65,8 +65,16 @@ func accountServiceURL() string {
 	return account.DefaultService
 }
 
+// mygoSecrets adapts mygo.Secrets (whose Set accepts variadic SecretOptions)
+// to account.Secrets.
+type mygoSecrets struct{}
+
+func (mygoSecrets) Get(key string) ([]byte, error)        { return mygo.Secrets.Get(key) }
+func (mygoSecrets) Set(key string, value []byte) error    { return mygo.Secrets.Set(key, value) }
+func (mygoSecrets) Delete(key string) error               { return mygo.Secrets.Delete(key) }
+
 func newAccountClient(goos, dataDir string) (*account.Client, *account.SecretsStore) {
-	store := account.NewSecretsStore(mygo.Secrets, mygo.ErrSecretNotFound)
+	store := account.NewSecretsStore(mygoSecrets{}, mygo.ErrSecretNotFound)
 	var opts []account.Option
 	if dataDir != "" {
 		opts = append(opts, account.WithRefreshLock(filepath.Join(dataDir, account.RefreshLockFile)))

@@ -4,10 +4,11 @@
 // come precomputed, so drawing is IEEE arithmetic only and matches Go's to the byte
 // (test/websymbols.test.ts against app/testdata/websymbols.golden.json).
 
-import type { SymbolImage } from "../mygo";
+import type { SymbolImage, Symbols as GoSymbols } from "../mygo";
+import { cancellableService } from "./webBind";
 import { phosphor, phosphorWeights, sfMetrics, standIns, symbolWeights } from "./symbols.data";
 
-export const Symbols = {
+export const Symbols: typeof GoSymbols = cancellableService<typeof GoSymbols>({
  /** Image draws the SF Symbol name as SwiftUI draws
   *  Image(systemName: name).font(.system(size: pointSize, weight: weight)), scale pixels per
   *  point (1 to 3). Results are cached; a failure rejects with the CallError Go's would. */
@@ -18,7 +19,7 @@ export const Symbols = {
    return Promise.reject(err);
   }
  },
-} as const;
+});
 
 // symbols.go:71
 const maxSymbolPointSize = 512;

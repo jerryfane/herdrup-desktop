@@ -1,22 +1,20 @@
-import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import upstream from "./upstream.json";
 
-// Builds the pinned mygo CLI from its verified Go module source with this
-// repository's vendored internal/update bsdiff/suffix patches and the
+// Builds the pinned mygo CLI from its verified Go module source with the
 // cmd/mygo prerelease delta-base patch applied, so `mygo build` (via
-// MYGO_CLI_BINARY) generates linear-time deltas against both the latest
-// stable release and the highest-version prerelease.
+// MYGO_CLI_BINARY) generates deltas against both the latest stable release
+// and the highest-version prerelease.
 const outArg = process.argv[2];
 if (!outArg) {
   throw new Error("Usage: bun run third_party/mygo/build-cli.ts <output-binary-path>");
 }
 const outPath = resolve(outArg);
 const root = resolve(import.meta.dir, "../..");
-const vendoredUpdate = join(root, "vendor", upstream.module, "internal/update");
 const updatesPatch = join(import.meta.dir, "delta-prerelease-bases.patch");
-const expectedUpdatesSha256 = "49d47cc07e0e593abbdf9ec8bdd57bbefb6c08d14306ef79c62d030e13c96ddf";
+const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251";
 
 function sha256Hex(data: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -125,21 +123,23 @@ try {
     "internal/i18ngen",
     "internal/i18nlink",
     "internal/l10n",
+    "internal/mobile",
+    "internal/nativegen",
+    "internal/nativelib",
     "internal/nsis",
+    "internal/squashfs",
     "internal/uimigrate",
     "internal/uivet",
     "internal/update",
     "internal/wait",
     "internal/webview2",
+    "locales",
   ]) {
     const dst = join(work, rel);
     await mkdir(dirname(dst), { recursive: true });
     await cp(join(source.Dir, rel), dst, { recursive: true });
   }
   await makeWritable(work);
-  for (const file of ["suffix.go", "bsdiff.go"]) {
-    await copyFile(join(vendoredUpdate, file), join(work, "internal/update", file));
-  }
   const updatesPath = join(work, "cmd/mygo/updates.go");
   const updatesBytes = await readFile(updatesPath);
   const actualSha256 = sha256Hex(updatesBytes);

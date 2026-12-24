@@ -248,6 +248,7 @@ describe("C. Guest home search and per-share mute", () => {
       window: doc.defaultView,
       getComputedStyle: () => ({ getPropertyValue: () => "0" }),
       mygo: {
+        callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
         call: async () => false,
         on: () => () => {},
         once: () => () => {},

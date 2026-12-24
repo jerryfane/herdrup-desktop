@@ -16,7 +16,8 @@ import { ErrUnsupported } from "./engine";
 import { currentLink } from "./link";
 import { currentOwnerLink, onBoard, ownerCall, OwnerRefusedError, SESSION_CHANGED, type OwnerLink } from "./ownerLink";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_prompt_log.go promptLogLimit: how many prompts one page asks for. */
 export const PROMPT_LOG_LIMIT = 200;

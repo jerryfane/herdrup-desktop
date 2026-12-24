@@ -263,7 +263,7 @@ function withTestEnv<T>(run: (env: { doc: TestDocument; win: Record<string, unkn
   });
   Reflect.set(globalThis, "navigator", { platform: "MacIntel" });
   Reflect.set(globalThis, "devicePixelRatio", 1);
-  Reflect.set(globalThis, "mygo", { call: () => new Promise(() => {}), on: () => () => {} });
+  Reflect.set(globalThis, "mygo", { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: () => new Promise(() => {}), on: () => () => {} });
 
   const setReduced = (on: boolean) => { reduced = on; };
   const setStill = (on: boolean) => { doc.documentElement.classList.toggle("holds-still", on); };

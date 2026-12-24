@@ -104,8 +104,8 @@ jobs:
         env:
           HERDRUP_MCP_RESOURCES: ${{ runner.temp }}/mcp-resources
         run: bun scripts/buildMcp.ts "${{ matrix.platform }}"
-      # Build the patched mygo CLI (linear-time SA-IS + bounded-scan bsdiff) so
-      # delta generation does not stall on the macOS universal binaries.
+      # Build the patched mygo CLI (delta-prerelease-bases.patch) so delta
+      # generation covers both the latest stable release and newest preview.
       - name: Build patched mygo CLI
         run: |
           cli="$RUNNER_TEMP/mygo-cli${{ matrix.name == 'Windows' && '.exe' || '' }}"

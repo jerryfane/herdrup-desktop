@@ -5,6 +5,7 @@ package mygo
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -40,6 +41,18 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	return nil, ErrUpdatesDisabled
 }
 
+// UpdateSource is where Updater gets updates from instead of the feed that
+// mygo.config.ts configures. Browsers do not update apps.
+type UpdateSource interface {
+	// Manifest returns the manifest of the running platform.
+	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
+	// Open returns the file at url, which the manifest names.
+	Open(ctx context.Context, url string) (io.ReadCloser, error)
+}
+
+// SetSource does nothing: browsers do not update apps.
+func (u *UpdaterModule) SetSource(s UpdateSource) {}
+
 // SetPrereleases does nothing: browsers do not update apps.
 func (u *UpdaterModule) SetPrereleases(on bool) {}
 
@@ -54,3 +67,9 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 func relaunchNow() {}
 
 func cleanUpdateLeftovers() {}
+
+// RolledBack returns "": the browser does not update apps.
+func (u *UpdaterModule) RolledBack() string { return "" }
+
+// ConfirmStart does nothing: the browser does not update apps.
+func (u *UpdaterModule) ConfirmStart() {}

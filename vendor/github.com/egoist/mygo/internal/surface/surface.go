@@ -16,15 +16,26 @@ type Conn struct {
 	Surface platform.Surface
 	// Window is the *mygo.Window.
 	Window any
+	// Menus gives the window's menus: a MenuShortcuts, held as an any so
+	// that only what asserts it, a shortcut recorder, links its method.
+	Menus any
 	// Clipboard is the system clipboard.
 	Clipboard platform.Clipboard
 	// StartDrag moves the window with the pointer, for drag regions;
 	// TitleBarDoubleClicked does what a double click on a title bar does.
 	StartDrag             func()
 	TitleBarDoubleClicked func()
+	// ContentCorners, where it is not nil, returns the radius, in DIPs,
+	// that the content cuts its frames' corners to, as the system keeps
+	// the window's square (a transparent frameless window with a
+	// CornerRadius on Windows 10 or Linux), or 0 while they are square anyway
+	// (maximized, full screen). Each frame asks it. Main thread only.
+	ContentCorners func() float64
 	// Escape is called with an Escape that no element or shortcut of the
-	// content handled, which closes a flyout.
-	Escape func()
+	// content handled, which closes a flyout, and reports whether it did
+	// anything with it: on a touch screen, an Escape it leaves goes on to
+	// the Back key (Android's back).
+	Escape func() bool
 	// StartDataDrag connects a UI source to the core's process-local
 	// registry. local never leaves the process.
 	StartDataDrag  func(transfer.Data, any, transfer.DragOptions, float64, float64) error
@@ -53,6 +64,10 @@ type Conn struct {
 	// TitleBar returns the room the window controls take in a window with
 	// a hidden title bar, zero in other windows.
 	TitleBar func() platform.TitleBar
+	// Active reports whether the window is drawn as active, as the window
+	// the user's input goes to (see ui.Context.WindowActive), which
+	// ActiveChanged tells changes of; nil is active. It costs nothing.
+	Active func() bool
 	// OpenURL opens a link in the default browser, and gives done, unless
 	// nil, what came of it on the main thread.
 	OpenURL func(url string, done func(error))
@@ -68,6 +83,16 @@ type Conn struct {
 	// Post runs fn on the main thread soon, unless the window has closed;
 	// it is safe from any goroutine.
 	Post func(fn func())
+	// Handle runs fn, on the main thread, as the content runs an event
+	// handler: with its context current, untracked, the writes of its
+	// signals batched (Window.Update); the content sets it.
+	Handle func(fn func())
+	// PostMain runs fn on the main thread soon, whatever window shows,
+	// and reports false once the app has quit, which drops it;
+	// IsMainThread reports whether the caller runs on the main thread.
+	// Both are safe from any goroutine.
+	PostMain     func(fn func()) bool
+	IsMainThread func() bool
 	// Ready tells that the content presented its first frame: the window
 	// is ready to show (Window.OnReadyToShow).
 	Ready func()
@@ -78,6 +103,22 @@ type Conn struct {
 	// PlaceWebViews shows the window's web views where the content's last
 	// frame shows them (Surface.PlaceWebViews).
 	PlaceWebViews func(views []platform.WebViewPlacement)
+	// ContentSize, set by a window that takes its content's size
+	// (mygo.FlyoutOptions.FitContent), nil in others, hears the size
+	// the content takes, in DIPs, as a frame laid out at the window's
+	// size measures it and when it changed: its max-content width within
+	// the bounds FitWidth returns (0 for none), and its height at that
+	// width. It is called while the frame builds: the window resizes
+	// after it, and the frame that follows lays the content out at the
+	// size it took.
+	ContentSize func(width, height float64)
+	FitWidth    func() (min, max float64)
+	// Fit, set by the content where ContentSize is, builds, lays out and
+	// presents at once the frame the content waits to draw, if one waits,
+	// as in a hidden window, which tells ContentSize the size it takes if
+	// that changed, and reports whether it did build one. The window
+	// calls it before it shows, to show at that size.
+	Fit func() bool
 
 	// Event receives the surface's events, and Focus and Blur of the
 	// window. It reports whether the content takes dragged files, as
@@ -87,6 +128,8 @@ type Conn struct {
 	// TitleBarChanged when TitleBar does.
 	ThemeChanged    func()
 	TitleBarChanged func()
+	// ActiveChanged is called when Active changed.
+	ActiveChanged func()
 	// LocaleChanged is called when Locale or Region changed, for the
 	// content to build its frame anew.
 	LocaleChanged func()
@@ -111,3 +154,18 @@ type WebView interface {
 	// window of conn and not destroyed, else nil. Main thread only.
 	SurfaceWebView(conn *Conn) platform.WebView
 }
+
+// MenuShortcuts gives a shortcut recorder the window's menus, to refuse
+// a shortcut one of their items has.
+type MenuShortcuts interface {
+	// Menus returns the window's menu bar and the app's menu, either nil
+	// where it has none, as the backends get them.
+	Menus() (window, app *platform.Menu)
+}
+
+// Current returns the connection of the window whose view is being made,
+// or whose handler, effect, timer, posted function or frame is running (as
+// ui.Current finds its context), and nil outside them. Package ui sets it
+// as the first content attaches, so that apps without native UI leave it
+// nil. Main thread only: mygo.CurrentWindow reads it.
+var Current func() *Conn

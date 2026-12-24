@@ -749,9 +749,10 @@ that changes them (`-machine-fail <stderr>` makes it fail).
 ### MyGo dependency corrections
 
 Go builds use the committed `vendor/` tree. `third_party/mygo/upstream.json` pins
-MyGo v0.7.1, its upstream commit and module checksum. `native-drop.patch` fixes
-[#72](https://github.com/jerryfane/herdrup-desktop/issues/72);
-`frame-navigation.patch` adds the subframe navigation veto required by
+MyGo v1.0.0-beta.15, its upstream commit and module checksum. `native-drop.patch` keeps
+the `e.isTrusted`, non-empty `FileList`, and `dragenter` guards for
+[#72](https://github.com/jerryfane/herdrup-desktop/issues/72) on top of upstream's WebKitGTK
+`text/uri-list` drop fix; `frame-navigation.patch` adds the subframe navigation veto required by
 [#75](https://github.com/jerryfane/herdrup-desktop/issues/75). The preview applies
 the same policy to top-level and subframe navigations, allowing only its initial
 `about:srcdoc` document. The existing top-level navigation API keeps its semantics.
@@ -1118,14 +1119,12 @@ still succeeds (mygo warns that it signs nothing), but its release has no manife
 update to. Release notes in the app come from a `## <version>` section of `CHANGELOG.md` when that
 file exists (it must then have one for every released version); without it the app links to the
 GitHub release. `HERDRUP_UPDATE_PUBLIC_KEY` overrides the key for local test builds.
-Delta updates were previously disabled because mygo's upstream `qsufsort` and bsdiff scan loop
-had quadratic blowups on macOS universal binaries; `third_party/mygo/bsdiff-linear.patch` replaces
-them with linear-time SA-IS and an LCP-accelerated bounded scan while keeping the delta wire format
-unchanged so already-installed apps apply the deltas directly, and `release.yml` builds the patched
-`mygo` CLI via `third_party/mygo/build-cli.ts`. `build-cli.ts` also applies
-`third_party/mygo/delta-prerelease-bases.patch` so `mygo build` generates deltas against both the
-latest stable release and the highest-version prerelease (within `deltas: 2`) instead of only
-GitHub's latest non-prerelease.
+MyGo v1.0.0-beta.15 replaced its quadratic `qsufsort` bsdiff with a linear hash-index bsdiff
+(guarded by `app/bsdiff_regression_test.go`), keeping the delta wire format unchanged so
+already-installed apps apply the deltas directly. `release.yml` builds the patched `mygo` CLI via
+`third_party/mygo/build-cli.ts`, which applies `third_party/mygo/delta-prerelease-bases.patch` so
+`mygo build` generates deltas against both the latest stable release and the highest-version
+prerelease (within `deltas: 2`) instead of only GitHub's latest non-prerelease.
 
 ### Signing macOS builds
 

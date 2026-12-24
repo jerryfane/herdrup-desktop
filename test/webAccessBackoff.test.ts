@@ -42,6 +42,7 @@ test("initWebAccess backs off on 429 and honors cooldown across visibilitychange
  G.document = doc;
  G.devicePixelRatio = 1;
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { on.set(name, l); return () => on.delete(name); },
   call: async (method: string) => {
    switch (method) {
@@ -109,6 +110,7 @@ test("sync-only account:changed preserves 429 cooldown and failure count while s
  G.document = doc;
  G.devicePixelRatio = 1;
  G.mygo = {
+  callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
   on: (name: string, l: (payload: unknown) => void) => { on.set(name, l); return () => on.delete(name); },
   call: async (method: string) => {
    switch (method) {

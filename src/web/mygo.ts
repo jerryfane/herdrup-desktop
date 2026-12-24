@@ -26,6 +26,7 @@ import { createDesk } from "./createDesk";
 import { statementCache } from "./statements";
 import { createShareSync } from "./shares";
 import { usagePingDesk } from "./usagePing";
+import { cancellable, cancellableService } from "./webBind";
 
 export type * from "../mygo";
 export { events } from "./events";
@@ -33,7 +34,7 @@ export { Symbols } from "./symbols";
 
 type DeskFns = typeof GoDesk;
 
-const notAvailable = () => Promise.reject(new Error("Not available in the browser"));
+const notAvailable = cancellable(() => Promise.reject(new Error("Not available in the browser")));
 const env = browserEnv();
 const here = browserAccountHere(env.identities);
 const account = createAccountDesk(browserAccountPage(), here);
@@ -61,8 +62,16 @@ export const pageExit = account.exit;
 export const ownerDesk = { connectOwner: guest.connectOwner, disconnectOwner: guest.disconnectOwner, ownerLinkUsable: guest.ownerLinkUsable };
 
 /** Every Desk method: the guest's, else one that rejects. Its shape is the generated client's. */
+const wrappedDesk = new Map<string, unknown>();
 export const Desk = new Proxy(implemented, {
- get: (target, key) => (typeof key === "string" && key in target ? target[key as keyof DeskFns] : notAvailable),
+ get: (target, key) => {
+  if (typeof key !== "string" || !(key in target)) return notAvailable;
+  if (!wrappedDesk.has(key)) {
+   const value = target[key as keyof DeskFns];
+   wrappedDesk.set(key, typeof value === "function" ? cancellable(value as (...args: unknown[]) => Promise<unknown>) : value);
+  }
+  return wrappedDesk.get(key);
+ },
 }) as DeskFns;
 
 /** Browser dictation via Web Speech API SpeechRecognition (dictation.ts hides the microphone when unsupported). */
@@ -70,10 +79,10 @@ export const Dictation: typeof GoDictation = createBrowserDictation(event => emi
 
 /** No global voice key in the browser (settings.ts shows no row for it; its press never comes). */
 const noVoiceKey = () => Promise.reject(new Error("The voice key isn't available in the browser."));
-export const VoiceKey: typeof GoVoiceKey = {
+export const VoiceKey: typeof GoVoiceKey = cancellableService<typeof GoVoiceKey>({
  hideIsland: noVoiceKey, islandAct: noVoiceKey, islandView: noVoiceKey, recordShortcut: noVoiceKey,
  setShortcut: noVoiceKey, shortcutSettings: noVoiceKey, showIsland: noVoiceKey, showMain: noVoiceKey,
-};
+});
 
 /** Browser Listen-to-replies uses the browser's speechSynthesis with a locally persisted speed.
  *  Other voice settings (OpenRouter API key, Kokoro voices) remain desktop-only. */
@@ -107,11 +116,11 @@ function webVoiceSettings(speed = readWebListenSpeed()): VoiceSettings {
  };
 }
 const noVoice = () => Promise.reject(new Error("Voice settings aren't available in the browser."));
-export const Voice: typeof GoVoice = {
+export const Voice: typeof GoVoice = cancellableService<typeof GoVoice>({
  settings: async () => webVoiceSettings(),
  setEngine: noVoice, setModel: noVoice, setDictionary: noVoice,
  setListenEnabled: noVoice, setListenVoice: noVoice,
  setListenSpeed: async (speed: number) => webVoiceSettings(writeWebListenSpeed(speed)),
  prepareListen: noVoice, cancelListen: noVoice,
  saveKey: noVoice, clearKey: noVoice,
-};
+});

@@ -76,7 +76,8 @@ describe("the Add host dialog on the host screen", () => {
       document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} }, innerWidth: 800, innerHeight: 600,
       HTMLInputElement: { [Symbol.hasInstance]: (n: unknown) => (n as FakeElement)?.tagName === "input" },
       // An answer that is a function is called per request (each its own reply).
-      mygo: { on: () => () => {}, call: async (method: string, ...args: unknown[]) => {
+      mygo: {
+        callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, on: () => () => {}, call: async (method: string, ...args: unknown[]) => {
         calls.push([method, ...args]); const a = answers[method]; return typeof a === "function" ? a(...args) : a;
       } },
     });

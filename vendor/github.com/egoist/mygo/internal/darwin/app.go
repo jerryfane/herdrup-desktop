@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
@@ -20,6 +20,15 @@ type Backend struct {
 	source   uintptr
 	mainLoop uintptr
 
+	// background is AppOptions.Background: the app does not come to the
+	// front as it finishes launching, and while it is not the active app
+	// ShowInactive orders windows in behind the active app's.
+	background bool
+
+	// policyLater is the activation policy set while a window goes full
+	// screen, which the app takes once it is there (endEnteringFullScreen).
+	policyLater string
+
 	// Lookup tables for Objective-C callbacks. Main thread only.
 	byDelegate map[id]*window
 	byWebView  map[id]*window
@@ -32,8 +41,17 @@ type Backend struct {
 	appMenu    []int
 
 	trays       map[id]*tray
+	trayItems   map[id]*tray
 	hotkeys     map[int]uintptr
 	hkInstalled bool
+
+	// sparePopovers are the NSPopovers of closed popover flyouts, which
+	// the next ones show in (takePopover); closingPopovers those of them
+	// that have not finished closing yet, whose delegate is spareDelegate
+	// until they have (givePopover). Main thread only.
+	sparePopovers   []id
+	closingPopovers map[id]bool
+	spareDelegate   id
 
 	notifyDelegate id
 	// notifyAnswered records that the user has answered whether the app
@@ -57,6 +75,9 @@ type Backend struct {
 	// dockMenu is returned by applicationDockMenu: (retained).
 	dockMenu      id
 	dockMenuOwner int
+	// dockIcon is the image SetDockIcon gave (retained), given again as
+	// the app turns regular.
+	dockIcon id
 }
 
 // New creates the macOS backend.
@@ -70,6 +91,7 @@ func New() *Backend {
 		byAccess:   map[id]*accessElement{},
 		menuItems:  map[int][]id{},
 		trays:      map[id]*tray{},
+		trayItems:  map[id]*tray{},
 		hotkeys:    map[int]uintptr{},
 	}
 }
@@ -101,6 +123,7 @@ func activationPolicy(p string) uintptr {
 
 func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	b.h = h
+	b.background = opts.Background
 	theBackend = b
 	registerClasses()
 
@@ -142,16 +165,21 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	center := send(class("NSNotificationCenter"), "defaultCenter")
 	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("screensChanged:")),
 		uintptr(nsString("NSApplicationDidChangeScreenParametersNotification")), 0)
-	// The accent color, and the display settings of accessibility.
+	// The accent color, scroll bar visibility and the display settings of accessibility.
 	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
 		uintptr(nsString("NSSystemColorsDidChangeNotification")), 0)
+	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
+		uintptr(nsString("NSPreferredScrollerStyleDidChangeNotification")), 0)
 	send(send(workspace(), "notificationCenter"), "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")),
 		uintptr(nsString("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification")), 0)
 	// The languages and regional formats of the user: Foundation tells of
 	// a new current locale, and System Settings of new languages, a new
-	// time and date format, which the current locale may not change.
+	// time and date format, which the current locale may not change. The
+	// time format's notification comes before the current locale has the
+	// new format, so the region is read again at the current locale's,
+	// which Foundation posts under the constant's value, not its name.
 	send(center, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("localeChanged:")),
-		uintptr(nsString("NSCurrentLocaleDidChangeNotification")), 0)
+		uintptr(currentLocaleDidChange()), 0)
 	distributed := send(class("NSDistributedNotificationCenter"), "defaultCenter")
 	for _, name := range []string{"AppleLanguagePreferencesChangedNotification", "AppleTimePreferencesChangedNotification", "AppleDatePreferencesChangedNotification"} {
 		send(distributed, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("localeChanged:")), uintptr(nsString(name)), 0)
@@ -265,7 +293,55 @@ const (
 	kAEQuitApplication = 0x71756974 // 'quit'
 	keyErrorNumber     = 0x6572726E // 'errn'
 	userCanceledErr    = -128
+	keyAEQuitReason    = 0x7768793f // 'why?'
 )
+
+// endsSession reports whether loginwindow sent the quit Apple Event
+// for a logout, restart or shutdown. loginwindow puts the reason in the
+// event's 'why?' attribute (AERegistry.h calls it a parameter: read
+// both); a quit from the Dock, the user or AppleScript has none, and
+// Quit All (kAEQuitAll) stays cancelable.
+func endsSession(event id) bool {
+	why := send(event, "attributeDescriptorForKeyword:", keyAEQuitReason)
+	if why == 0 {
+		why = send(event, "paramDescriptorForKeyword:", keyAEQuitReason)
+	}
+	if why == 0 {
+		return false
+	}
+	switch uint32(send(why, "enumCodeValue")) {
+	case 'l'<<24 | 'o'<<16 | 'g'<<8 | 'o', // kAELogOut
+		'r'<<24 | 'l'<<16 | 'g'<<8 | 'o', // kAEReallyLogOut
+		'r'<<24 | 'r'<<16 | 's'<<8 | 't', // kAEShowRestartDialog
+		'r'<<24 | 'e'<<16 | 's'<<8 | 't', // kAERestart
+		'r'<<24 | 's'<<16 | 'd'<<8 | 'n', // kAEShowShutdownDialog
+		's'<<24 | 'h'<<16 | 'u'<<8 | 't': // kAEShutDown
+		return true
+	}
+	return false
+}
+
+// handleQuitEvent answers the quit Apple Event (Dock > Quit, AppleScript,
+// loginwindow). When the session ends it runs the session-end sequence,
+// which cannot be canceled; otherwise the app's listeners may cancel the
+// quit, answered with userCanceledErr.
+func (b *Backend) handleQuitEvent(event, reply id) {
+	if endsSession(event) {
+		// Replying with userCanceledErr would cancel the logout.
+		b.h.Terminating()
+		b.Quit()
+		return
+	}
+	if b.h.QuitRequested() {
+		b.Quit()
+		return
+	}
+	if reply != 0 {
+		canceled := int32(userCanceledErr)
+		code := send(class("NSAppleEventDescriptor"), "descriptorWithInt32:", uintptr(uint32(canceled)))
+		send(reply, "setParamDescriptor:forKeyword:", uintptr(code), keyErrorNumber)
+	}
+}
 
 func registerAppDelegate() {
 	classDef("MyGoAppDelegate", "NSObject", []string{"NSApplicationDelegate"}, []objc.MethodDef{
@@ -287,11 +363,14 @@ func registerAppDelegate() {
 			aem := send(class("NSAppleEventManager"), "sharedAppleEventManager")
 			send(aem, "setEventHandler:andSelector:forEventClass:andEventID:", uintptr(self),
 				uintptr(sel("mygoHandleQuitEvent:withReplyEvent:")), kCoreEventClass, kAEQuitApplication)
-			theBackend.openedAtLogin = launchedAsLoginItem()
 		}),
 		method("applicationDidFinishLaunching:", func(self id, _ objc.SEL, n id) {
 			b := theBackend
-			if send(b.app, "activationPolicy") == nsApplicationActivationPolicyRegular {
+			// AppKit sends this notification while it handles the Apple
+			// Event that launched the app, which it delivers only after
+			// applicationWillFinishLaunching:.
+			b.openedAtLogin = launchedAsLoginItem()
+			if send(b.app, "activationPolicy") == nsApplicationActivationPolicyRegular && !b.background {
 				// Plain executables (go run) do not come to the front on
 				// their own.
 				send(b.app, "activateIgnoringOtherApps:", 1)
@@ -315,16 +394,7 @@ func registerAppDelegate() {
 			}
 		}),
 		method("mygoHandleQuitEvent:withReplyEvent:", func(self id, _ objc.SEL, event, reply id) {
-			b := theBackend
-			if b.h.QuitRequested() {
-				b.Quit()
-				return
-			}
-			if reply != 0 {
-				canceled := int32(userCanceledErr)
-				code := send(class("NSAppleEventDescriptor"), "descriptorWithInt32:", uintptr(uint32(canceled)))
-				send(reply, "setParamDescriptor:forKeyword:", uintptr(code), keyErrorNumber)
-			}
+			theBackend.handleQuitEvent(event, reply)
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
 			theBackend.h.Terminating()
@@ -367,6 +437,10 @@ func registerAppDelegate() {
 			}
 		}),
 		method("screensChanged:", func(self id, _ objc.SEL, n id) {
+			// A display plugged in or out (relink).
+			for _, s := range theBackend.bySurface {
+				s.relink()
+			}
 			theBackend.h.DisplaysChanged()
 		}),
 		method("preferencesChanged:", func(self id, _ objc.SEL, n id) {
@@ -381,8 +455,23 @@ func registerAppDelegate() {
 
 type appController struct{ b *Backend }
 
+// SetActivationPolicy waits for a window on its way into full screen:
+// AppKit leaves the window on a Space that does not show where the app
+// turns into one without a Dock icon meanwhile (#2642).
 func (a appController) SetActivationPolicy(p string) {
+	if a.b.enteringFullScreen() {
+		a.b.policyLater = p
+		return
+	}
+	a.b.policyLater = ""
 	send(a.b.app, "setActivationPolicy:", activationPolicy(p))
+	if p == "regular" && a.b.dockIcon != 0 {
+		// The Dock tile a process gets as it turns regular shows its
+		// bundle's icon, or the generic one, whatever icon the app set
+		// before: AppKit keeps applicationIconImage but does not give it
+		// to the new tile. Given again, it reaches the tile.
+		send(a.b.app, "setApplicationIconImage:", uintptr(a.b.dockIcon))
+	}
 	if p == "regular" {
 		send(a.b.app, "activateIgnoringOtherApps:", 1)
 	}
@@ -443,9 +532,10 @@ func (a appController) SetDockIcon(png []byte) error {
 		if img == 0 {
 			return errInvalidImage
 		}
-		defer release(img)
 	}
 	send(a.b.app, "setApplicationIconImage:", uintptr(img))
+	release(a.b.dockIcon)
+	a.b.dockIcon = img
 	return nil
 }
 
@@ -491,14 +581,8 @@ func (a appController) Package() (platform.PackageInfo, bool) {
 	return info, ok
 }
 
-func (a appController) ClearBrowsingData(done func(error)) {
-	withPool(func() {
-		store := send(class("WKWebsiteDataStore"), "defaultDataStore")
-		types := send(class("WKWebsiteDataStore"), "allWebsiteDataTypes")
-		blk := newBlock(func(_ objc.Block) { a.b.runOnMain(func() { done(nil) }) })
-		send(store, "removeDataOfTypes:modifiedSince:completionHandler:", uintptr(types), uintptr(send(class("NSDate"), "distantPast")), uintptr(blk))
-		blk.Release()
-	})
+func (a appController) ClearBrowsingData(store platform.DataStore, types platform.SiteData, done func(error)) {
+	a.removeData(store, types, done)
 }
 
 // AddRecentDocument and ClearRecentDocuments use the shared document
@@ -522,4 +606,4 @@ func (appController) SetJumpList(platform.JumpList) error { return nil }
 
 // WebViewAvailable reports whether a window showing a web page can have
 // one. WKWebView is part of macOS, so this holds wherever the app runs.
-func (b *Backend) WebViewAvailable() bool { return hasClass("WKWebView") }
+func (b *Backend) WebViewAvailable() bool { return webViewBuilt && hasClass("WKWebView") }

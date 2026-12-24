@@ -61,12 +61,17 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 		"internal/i18ngen",
 		"internal/i18nlink",
 		"internal/l10n",
+		"internal/mobile",
+		"internal/nativegen",
+		"internal/nativelib",
 		"internal/nsis",
+		"internal/squashfs",
 		"internal/uimigrate",
 		"internal/uivet",
 		"internal/update",
 		"internal/wait",
 		"internal/webview2",
+		"locales",
 	} {
 		if err := copyTreeWritable(filepath.Join(modInfo.Dir, rel), filepath.Join(tmp, rel)); err != nil {
 			t.Fatalf("copying %s: %v", rel, err)
@@ -79,7 +84,7 @@ func TestMygoDeltaPrereleaseBasesRegression(t *testing.T) {
 		t.Fatalf("reading updates.go: %v", err)
 	}
 	sum := sha256.Sum256(origBytes)
-	const expectedUpdatesSha256 = "49d47cc07e0e593abbdf9ec8bdd57bbefb6c08d14306ef79c62d030e13c96ddf"
+	const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251"
 	if got := hex.EncodeToString(sum[:]); got != expectedUpdatesSha256 {
 		t.Fatalf("upstream cmd/mygo/updates.go sha256 mismatch: got %s want %s", got, expectedUpdatesSha256)
 	}
@@ -135,14 +140,14 @@ type fixtureArchive struct {
 	bytes   []byte
 }
 
-func buildFixtureArchive(t *testing.T, key ed25519.PrivateKey, version, rawURL string) fixtureArchive {
+func buildFixtureArchive(t *testing.T, keys *signingKeys, version, rawURL string) fixtureArchive {
 	t.Helper()
 	stage := t.TempDir()
 	if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(version), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(stage, "herdrup.tar.gz")
-	size, sig, err := writeSigned(path, key, func(w io.Writer) error {
+	size, sig, sig2, _, err := writeSigned(path, keys, update.File{App: "com.example.herdrup", Kind: "archive", Target: "linux-amd64", Version: version}, func(w io.Writer) error {
 		return update.WriteArchive(w, stage, []string{"herdrup"})
 	})
 	if err != nil {
@@ -154,10 +159,11 @@ func buildFixtureArchive(t *testing.T, key ed25519.PrivateKey, version, rawURL s
 	}
 	return fixtureArchive{
 		archive: update.Archive{
-			Version:   version,
-			URL:       rawURL,
-			Size:      size,
-			Signature: sig,
+			Version:    version,
+			URL:        rawURL,
+			Size:       size,
+			Signature:  sig,
+			Signature2: sig2,
 		},
 		bytes: data,
 	}
@@ -168,6 +174,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys := &signingKeys{ed25519: priv}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
 	const repo = "owner/repo"
@@ -183,16 +190,17 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 
 	fixtures := map[string]fixtureArchive{}
 	for _, ver := range []string{"0.1.0", "0.1.0-preview.1", "0.1.1", "0.1.2-preview.12", "0.1.2-preview.13"} {
-		fixtures[ver] = buildFixtureArchive(t, priv, ver, archiveURL(ver))
+		fixtures[ver] = buildFixtureArchive(t, keys, ver, archiveURL(ver))
 	}
 
 	makeManifest := func(ver string, prev ...string) []byte {
 		fa := fixtures[ver]
 		m := update.Manifest{
-			Version:   fa.archive.Version,
-			URL:       fa.archive.URL,
-			Size:      fa.archive.Size,
-			Signature: fa.archive.Signature,
+			Version:    fa.archive.Version,
+			URL:        fa.archive.URL,
+			Size:       fa.archive.Size,
+			Signature:  fa.archive.Signature,
+			Signature2: fa.archive.Signature2,
 		}
 		for _, p := range prev {
 			m.Previous = append(m.Previous, fixtures[p].archive)
@@ -353,12 +361,13 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(stage, "herdrup"), makeDeterministicPayload(tc.buildVersion), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			curArchive := buildFixtureArchive(t, priv, tc.buildVersion, archiveURL(tc.buildVersion))
+			curArchive := buildFixtureArchive(t, keys, tc.buildVersion, archiveURL(tc.buildVersion))
 			n := tc.deltas
 			cfg := &Config{
-				Name:    "herdrup",
-				Slug:    "herdrup",
-				Version: tc.buildVersion,
+				Name:       "herdrup",
+				Slug:       "herdrup",
+				Identifier: "com.example.herdrup",
+				Version:    tc.buildVersion,
 				Updates: &Updates{
 					PublicKey: pubB64,
 					GitHub:    repo,
@@ -370,7 +379,7 @@ func TestWriteDeltasIncludesPrereleaseAndStableBases(t *testing.T) {
 				Version: tc.buildVersion,
 				Size:    curArchive.archive.Size,
 			}
-			if _, err := writeDeltas(cfg, priv, stage, target, []string{"herdrup"}, &m, tc.deltas); err != nil {
+			if _, err := writeDeltas(cfg, keys, stage, target, []string{"herdrup"}, &m, tc.deltas); err != nil {
 				t.Fatalf("writeDeltas: %v", err)
 			}
 			var gotBases []string

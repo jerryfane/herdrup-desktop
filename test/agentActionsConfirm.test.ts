@@ -14,6 +14,7 @@ test("Stop confirmation names agent A and does not dispatch to machine B", async
   const origins: string[] = [];
   globals.document = doc as unknown as Document;
   globals.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     on: (name: string, listener: (action: AgentAction) => void) => {
       listeners.set(name, listener);
       return () => listeners.delete(name);

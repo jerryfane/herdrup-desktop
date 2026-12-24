@@ -30,11 +30,11 @@
     "jsqr": "1.4.0",
     "katex": "^0.19.1",
     "marked": "^18.1.2",
-    "mygo-runtime": "0.7.1",
+    "mygo-runtime": "1.0.0-beta.15",
     "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
-    "mygo-cli": "0.7.1",
+    "mygo-cli": "1.0.0-beta.15",
     "postcss": "^8",
     "postcss-value-parser": "4.2.0",
     "typescript": "^7",

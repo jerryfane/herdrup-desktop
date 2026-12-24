@@ -34,7 +34,8 @@ import { currentOwnerLink, onBoard, ownerCall, OwnerRefusedError, type OwnerLink
 import { showWarning } from "./warning";
 import { confirmAlert } from "../overlay";
 
-type DeskFns = typeof GoDesk;
+import type { PlainService } from "./webBind";
+type DeskFns = PlainService<typeof GoDesk>;
 
 /** An agent.list entry with the fields the row menu reads beyond the board's. */
 export type ActionAgent = AgentInfo & {

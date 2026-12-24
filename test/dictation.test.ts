@@ -37,6 +37,7 @@ beforeAll(async () => {
     navigator: { language: "en-US" },
     getComputedStyle: () => ({ getPropertyValue: () => "#000" }),
     mygo: {
+      callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, listener: Listener) => {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name)!.add(listener);

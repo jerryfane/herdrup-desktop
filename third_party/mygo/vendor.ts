@@ -23,15 +23,24 @@ if (source.Sum !== upstream.sum || !source.Dir || (source.Origin?.Hash && source
   throw new Error("Downloaded MyGo source does not match the reviewed upstream base");
 }
 run(["go", "mod", "vendor"]);
-// Go vendoring retains the embedded bundle but omits its TypeScript inputs.
+// Go vendoring retains the embedded bundles but omits their TypeScript inputs.
 for (const file of [
   "packages/bridge/build.ts",
   "packages/bridge/src/bridge.ts",
+  "packages/bridge/src/console-format.ts",
+  "packages/bridge/src/console-script.ts",
+  "packages/bridge/src/console.ts",
+  "packages/bridge/src/context-menu.ts",
   "packages/bridge/src/find.ts",
   "packages/bridge/src/fit-content.ts",
+  "packages/bridge/src/ipc.ts",
+  "packages/bridge/src/keys-world.ts",
+  "packages/bridge/src/keys.ts",
   "packages/bridge/src/runtime.ts",
   "packages/bridge/src/theme-color.ts",
+  "packages/bridge/src/transport.ts",
   "packages/bridge/src/types.ts",
+  "packages/bridge/src/window-active.ts",
   "packages/runtime/src/types.ts",
 ]) {
   const destination = join(moduleRoot, file);
@@ -39,7 +48,7 @@ for (const file of [
   await copyFile(join(source.Dir, file), destination);
   await chmod(destination, 0o644);
 }
-for (const patch of ["native-drop.patch", "frame-navigation.patch", "bsdiff-linear.patch"]) {
+for (const patch of ["native-drop.patch", "frame-navigation.patch"]) {
   run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", join(import.meta.dir, patch)], moduleRoot);
 }
 console.log(run([process.execPath, "run", join(moduleRoot, "packages/bridge/build.ts")]));

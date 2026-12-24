@@ -35,7 +35,7 @@ beforeEach(() => {
     innerHeight: 800,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     getComputedStyle: () => ({ getPropertyValue: (name: string) => cssVars[name] ?? "" }),
-    mygo: { call: () => new Promise(() => {}), on: () => () => {}, once: () => () => {} },
+    mygo: { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: () => new Promise(() => {}), on: () => () => {}, once: () => () => {} },
   };
   for (const [k, v] of Object.entries(globals)) {
     saved[k] = G[k];

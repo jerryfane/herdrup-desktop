@@ -22,7 +22,7 @@ beforeEach(() => {
     CSS: { escape: (text: string) => text },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    mygo: { call: () => new Promise(() => {}), on: () => () => {}, once: () => () => {} },
+    mygo: { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: () => new Promise(() => {}), on: () => () => {}, once: () => () => {} },
   };
   for (const [k, v] of Object.entries(globals)) {
     saved[k] = G[k];
@@ -77,6 +77,7 @@ test("MarkRead=P3: promptLog renders full-width row with unread dot in age slot 
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   let markedArgs: unknown[] | null = null;
   G.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
     on: (name: string, l: (payload: unknown) => void) => {
       if (!listeners.has(name)) listeners.set(name, new Set());
       listeners.get(name)!.add(l);

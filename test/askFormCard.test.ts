@@ -58,7 +58,7 @@ beforeEach(() => {
   HTMLInputElement: class {},
   devicePixelRatio: 1,
   requestAnimationFrame: (fn: () => void) => { fn(); return 0; },
-  mygo: { call: () => new Promise(() => {}) },
+  mygo: { callWith(method: string, args: unknown[]) { return this.call(method, ...args); }, call: () => new Promise(() => {}) },
  };
  for (const [k, v] of Object.entries(globals)) {
   saved[k] = G[k];
