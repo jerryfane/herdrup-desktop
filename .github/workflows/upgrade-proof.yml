@@ -160,6 +160,12 @@ jobs:
             HERDRUP_SMOKE_SELF_UPDATE=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/update.log" TMPDIR="$RUNNER_TEMP" \
               "$RUNNER_TEMP/installed/herdrup.app/Contents/MacOS/herdrup"
             grep -q "SELF_UPDATE_INSTALLED version=0.1.2-preview.27" "$RUNNER_TEMP/update.log"
+            # Wait for mygo 0.7.1's installAfterExit helper to finish swapping herdrup.app after PID exit.
+            for _ in $(seq 40); do
+              grep -q "0.1.2-preview.27" "$RUNNER_TEMP/installed/herdrup.app/Contents/Info.plist" && break
+              sleep 0.25
+            done
+            grep -q "0.1.2-preview.27" "$RUNNER_TEMP/installed/herdrup.app/Contents/Info.plist"
             # Step 2: launch the replaced 1.x app and verify first-run host screen renders cleanly.
             HERDRUP_SMOKE_FIRSTRUN=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/launch.log" HERDRUP_SMOKE_CAPTURE="$RUNNER_TEMP/after.png" TMPDIR="$RUNNER_TEMP" \
               "$RUNNER_TEMP/installed/herdrup.app/Contents/MacOS/herdrup"
