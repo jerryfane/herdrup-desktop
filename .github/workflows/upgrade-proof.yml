@@ -1,0 +1,180 @@
+name: Proof 0.7.1 to 1.x self-update
+
+on:
+  pull_request:
+
+jobs:
+  upgrade-proof:
+    name: Self-update 0.1.2-preview.26 -> 1.x (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, platform: darwin/arm64, target: darwin-arm64 }
+          - { os: windows-latest, platform: windows/amd64, target: windows-amd64 }
+    steps:
+      - name: Checkout new (main, mygo v1.0.0-beta.15)
+        uses: actions/checkout@v5
+        with:
+          path: new
+          fetch-depth: 0
+      - name: Checkout old (v0.1.2-preview.26, mygo v0.7.1)
+        uses: actions/checkout@v5
+        with:
+          path: old
+          ref: a62a3321fdcfdd5a940079d95623cbb4e5be14c9
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: new/go.mod
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install deps
+        shell: bash
+        run: |
+          (cd new && bun install --frozen-lockfile)
+          (cd old && bun install --frozen-lockfile)
+      - name: Generate throwaway Ed25519 updater keypair
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/genkey.go" <<'EOF'
+          package main
+          import (
+            "crypto/ed25519"
+            "encoding/base64"
+            "fmt"
+          )
+          func main() {
+            pub, priv, err := ed25519.GenerateKey(nil)
+            if err != nil { panic(err) }
+            fmt.Printf("PUB=%s\nPRIV=%s\n", base64.StdEncoding.EncodeToString(pub), base64.StdEncoding.EncodeToString(priv))
+          }
+          EOF
+          eval "$(go run "$RUNNER_TEMP/genkey.go")"
+          echo "TEST_PUB=$PUB" >> "$GITHUB_ENV"
+          echo "TEST_PRIV=$PRIV" >> "$GITHUB_ENV"
+      - name: Build new (1.x, version 0.1.2-preview.27) and stage local update feed
+        shell: bash
+        env:
+          HERDRUP_UPDATE_PUBLIC_KEY: ${{ env.TEST_PUB }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ env.TEST_PRIV }}
+          MYGO_LDFLAGS: -X main.smoke=1
+        run: |
+          cd new
+          # Bump only locally in CI runner so 0.1.2-preview.26 sees a newer version, and disable delta lookup against GitHub.
+          bun -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = "0.1.2-preview.27";
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            let cfg = fs.readFileSync("mygo.config.ts", "utf8");
+            cfg = cfg.replace("deltas: 2", "deltas: 0");
+            fs.writeFileSync("mygo.config.ts", cfg);
+          '
+          # Log version during first-run smoke so we prove the new 1.x binary launched.
+          bun -e '
+            const fs = require("fs");
+            let s = fs.readFileSync("app/smoke.go", "utf8");
+            s = s.replace("log.Printf(\"smoke: first run: %s\", why)", "log.Printf(\"smoke: first run (version=%s): %s\", mygo.App.Version(), why)");
+            fs.writeFileSync("app/smoke.go", s);
+          '
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            bun run build -- -platform ${{ matrix.platform }} -skip-dmg
+          else
+            bun run build -- -platform ${{ matrix.platform }}
+          fi
+          mkdir -p "$RUNNER_TEMP/feed"
+          cp "build/${{ matrix.target }}/herdrup-0.1.2-preview.27-${{ matrix.target }}.tar.gz" "$RUNNER_TEMP/feed/"
+          cp "build/${{ matrix.target }}/update-${{ matrix.target }}.json" "$RUNNER_TEMP/feed/"
+          bun -e '
+            const fs = require("fs");
+            const p = process.env.RUNNER_TEMP + "/feed/update-${{ matrix.target }}.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            m.url = "http://127.0.0.1:18923/herdrup-0.1.2-preview.27-${{ matrix.target }}.tar.gz";
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+            console.log("Staged manifest:", fs.readFileSync(p, "utf8"));
+          '
+      - name: Build old (0.1.2-preview.26, mygo 0.7.1) pointing at local feed
+        shell: bash
+        env:
+          HERDRUP_UPDATE_PUBLIC_KEY: ${{ env.TEST_PUB }}
+          MYGO_LDFLAGS: -X main.smoke=1 -X github.com/egoist/mygo.packageUpdateFeed=http://127.0.0.1:18923/update-${{ matrix.target }}.json
+        run: |
+          cd old
+          bun -e '
+            const fs = require("fs");
+            let s = fs.readFileSync("app/smoke.go", "utf8");
+            const hook = `
+          if os.Getenv("HERDRUP_SMOKE_SELF_UPDATE") == "1" {
+            go func() {
+              ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+              defer cancel()
+              log.Printf("smoke: self-update starting from version=%s enabled=%v", mygo.App.Version(), mygo.Updater.Enabled())
+              up, err := mygo.Updater.Check(ctx)
+              if err != nil {
+                log.Printf("smoke: self-update check failed: %v", err)
+                os.Exit(1)
+              }
+              if up == nil || up.Version != "0.1.2-preview.27" {
+                log.Printf("smoke: self-update unexpected release: %+v", up)
+                os.Exit(1)
+              }
+              log.Printf("smoke: self-update found version=%s; installing...", up.Version)
+              if err := up.Install(ctx, nil); err != nil {
+                log.Printf("smoke: self-update install failed: %v", err)
+                os.Exit(1)
+              }
+              log.Printf("smoke: SELF_UPDATE_INSTALLED version=%s", up.Version)
+              mygo.App.Quit()
+            }()
+            return
+          }
+          `;
+            const marker = "if !firstRun.IsZero() {";
+            if (!s.includes(marker)) throw new Error("marker not found");
+            s = s.replace(marker, hook + "\n\t" + marker);
+            fs.writeFileSync("app/smoke.go", s);
+          '
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            bun run build -- -platform ${{ matrix.platform }} -skip-dmg
+          else
+            bun run build -- -platform ${{ matrix.platform }}
+          fi
+      - name: Run 0.1.2-preview.26 self-update -> launch updated 1.x binary
+        shell: bash
+        run: |
+          python3 -m http.server 18923 --bind 127.0.0.1 --directory "$RUNNER_TEMP/feed" > "$RUNNER_TEMP/http.log" 2>&1 &
+          HTTP_PID=$!
+          trap 'kill $HTTP_PID 2>/dev/null || true; echo "=== http.log ==="; cat "$RUNNER_TEMP/http.log" || true; echo "=== update.log ==="; cat "$RUNNER_TEMP/update.log" || true; echo "=== launch.log ==="; cat "$RUNNER_TEMP/launch.log" || true' EXIT
+          for _ in $(seq 20); do
+            curl -sf "http://127.0.0.1:18923/update-${{ matrix.target }}.json" >/dev/null && break
+            sleep 0.25
+          done
+
+          mkdir -p "$RUNNER_TEMP/installed"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cp -R old/build/darwin-arm64/herdrup.app "$RUNNER_TEMP/installed/herdrup.app"
+            # Step 1: installed 0.1.2-preview.26 updates itself in place.
+            HERDRUP_SMOKE_SELF_UPDATE=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/update.log" TMPDIR="$RUNNER_TEMP" \
+              "$RUNNER_TEMP/installed/herdrup.app/Contents/MacOS/herdrup"
+            grep -q "SELF_UPDATE_INSTALLED version=0.1.2-preview.27" "$RUNNER_TEMP/update.log"
+            # Step 2: launch the replaced 1.x app and verify first-run host screen renders cleanly.
+            HERDRUP_SMOKE_FIRSTRUN=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/launch.log" HERDRUP_SMOKE_CAPTURE="$RUNNER_TEMP/after.png" TMPDIR="$RUNNER_TEMP" \
+              "$RUNNER_TEMP/installed/herdrup.app/Contents/MacOS/herdrup"
+            grep -q "version=0.1.2-preview.27" "$RUNNER_TEMP/launch.log"
+            test -s "$RUNNER_TEMP/after.png"
+          else
+            cp -R old/build/windows-amd64/* "$RUNNER_TEMP/installed/"
+            # Step 1: installed 0.1.2-preview.26 updates itself in place.
+            HERDRUP_SMOKE_SELF_UPDATE=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/update.log" TMPDIR="$RUNNER_TEMP" \
+              pwsh -NoProfile -Command "\$p = Start-Process -FilePath '$RUNNER_TEMP/installed/herdrup.exe' -Wait -PassThru; exit \$p.ExitCode"
+            grep -q "SELF_UPDATE_INSTALLED version=0.1.2-preview.27" "$RUNNER_TEMP/update.log"
+            # Step 2: launch the replaced 1.x app and verify first-run host screen renders cleanly.
+            HERDRUP_SMOKE_FIRSTRUN=1 HERDRUP_SMOKE_LOG="$RUNNER_TEMP/launch.log" HERDRUP_SMOKE_CAPTURE="$RUNNER_TEMP/after.png" TMPDIR="$RUNNER_TEMP" \
+              pwsh -NoProfile -Command "\$p = Start-Process -FilePath '$RUNNER_TEMP/installed/herdrup.exe' -Wait -PassThru; exit \$p.ExitCode"
+            grep -q "version=0.1.2-preview.27" "$RUNNER_TEMP/launch.log"
+            test -s "$RUNNER_TEMP/after.png"
+          fi
+          echo "UPGRADE_PROOF_PASSED_${{ matrix.target }}"
