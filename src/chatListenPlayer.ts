@@ -107,6 +107,7 @@ export class ChatListenPlayer {
   // Failed block
   private readonly failedWrap = el("div", "chat-listen-failed");
   private readonly failedStatus = el("span", "chat-listen-error-text");
+  private readonly openVoiceSettingsBtn = el("button", "button-text button-compact chat-listen-action-primary", "Open Voice settings");
   private readonly retryBtn = el("button", "button-text button-compact chat-listen-action-primary", "Retry");
   private readonly deviceVoiceBtn = el("button", "button-plain button-compact chat-listen-action-secondary", "Use device voice");
 
@@ -119,6 +120,7 @@ export class ChatListenPlayer {
     private readonly listener: ReplyListener,
     private readonly hasDraft: () => boolean,
     private readonly onLayoutChange: () => void,
+    private readonly onOpenVoiceSettings?: () => void,
   ) {
     this.root.dataset.testid = "listen-player";
     this.root.hidden = true;
@@ -156,13 +158,17 @@ export class ChatListenPlayer {
     failedTop.append(dot, this.failedStatus, this.makeStopButton());
 
     const failedActions = el("div", "chat-listen-failed-actions");
+    this.openVoiceSettingsBtn.type = "button";
+    this.openVoiceSettingsBtn.dataset.testid = "listen-open-voice-settings";
+    this.openVoiceSettingsBtn.hidden = true;
+    this.openVoiceSettingsBtn.onclick = () => this.onOpenVoiceSettings?.();
     this.retryBtn.type = "button";
     this.retryBtn.dataset.testid = "listen-retry";
     this.retryBtn.onclick = () => this.listener.retry();
     this.deviceVoiceBtn.type = "button";
     this.deviceVoiceBtn.dataset.testid = "listen-device-voice";
     this.deviceVoiceBtn.onclick = () => this.listener.useDeviceVoice();
-    failedActions.append(this.retryBtn, this.deviceVoiceBtn);
+    failedActions.append(this.openVoiceSettingsBtn, this.retryBtn, this.deviceVoiceBtn);
     this.failedWrap.append(failedTop, failedActions);
 
     this.body.append(this.preparingRow, this.playbackRow, this.failedWrap);
@@ -198,9 +204,10 @@ export class ChatListenPlayer {
       return;
     }
 
-    const layoutChanged = !this.lastActive || this.lastPhase !== snap.phase;
+    const phaseKey = snap.phase === "failed" && snap.needsOpenRouterSetup ? "failed:setup" : snap.phase;
+    const layoutChanged = !this.lastActive || this.lastPhase !== phaseKey;
     this.lastActive = true;
-    this.lastPhase = snap.phase;
+    this.lastPhase = phaseKey;
 
     this.draftNotice.hidden = !this.hasDraft();
 
@@ -240,6 +247,8 @@ export class ChatListenPlayer {
     } else if (snap.phase === "failed") {
       this.failedStatus.textContent = snap.error || "Couldn't prepare audio.";
       this.failedStatus.dataset.testid = "listen-status";
+      this.openVoiceSettingsBtn.hidden = !snap.needsOpenRouterSetup;
+      this.retryBtn.hidden = snap.needsOpenRouterSetup;
     }
 
     if (layoutChanged) this.onLayoutChange();

@@ -1249,7 +1249,7 @@ async function init(rendered: () => void) {
     // The guest home's row shows the open agent selected, as the roster's does; the phone
     // layout returns to the list when the agent's page closes.
     if (shareShown(state) || compactQuery.matches) render();
-  });
+  }, () => openSettingsPage("voice"));
   const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);

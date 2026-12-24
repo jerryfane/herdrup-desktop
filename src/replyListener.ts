@@ -4,8 +4,9 @@
 // (google/gemini-3.1-flash-lite) and synthesizes MP3 audio (hexgrad/kokoro-82m), normalizing
 // glued Kokoro Xing/Info headers. The MP3 bytes stay in memory only (LRU 8, Blob URL revoked
 // on stop) and play via HTMLAudioElement with live playbackRate control.
-// Without a key (or when the user clicks "Use device voice"): reads cleaned plain text via
-// window.speechSynthesis for free on-device.
+// Without a key on desktop: plays nothing and shows a short setup notice with "Open Voice settings"
+// and "Use device voice" (which reads cleaned plain text via window.speechSynthesis for free).
+// In the browser/web-guest build (no OpenRouter settings), Listen keeps using the browser's voice directly.
 
 import { Voice, events, type ListenAudio, type ListenRequest, type VoiceSettings } from "./mygo";
 import { browserListenSupported } from "./browserSpeech";
@@ -96,10 +97,13 @@ export function listenProgressBarLevels(seed: string, count: number): number[] {
 
 export type ListenPhase = "idle" | "preparing" | "playing" | "paused" | "failed";
 
+export const OPENROUTER_SETUP_NOTICE = "To listen to replies, set up OpenRouter in Settings \u203a Voice.";
+
 export interface ReplyListenerSnapshot {
   phase: ListenPhase;
   active: boolean;
   error: string;
+  needsOpenRouterSetup: boolean;
   activeMessageId: string | null;
   progress: number;
   elapsedSeconds: number;
@@ -282,6 +286,8 @@ function defaultSpeechBackend(): ListenSpeechBackend | null {
 export class ReplyListener {
   private phase: ListenPhase = "idle";
   private error = "";
+  private needsOpenRouterSetup = false;
+  private keySaved: boolean | null = null;
   private activeMessageId: string | null = null;
   private progress = 0;
   private elapsedSeconds = 0;
@@ -325,6 +331,7 @@ export class ReplyListener {
       phase: this.phase,
       active: this.phase !== "idle",
       error: this.error,
+      needsOpenRouterSetup: this.needsOpenRouterSetup,
       activeMessageId: this.activeMessageId,
       progress: this.progress,
       elapsedSeconds: this.elapsedSeconds,
@@ -346,15 +353,18 @@ export class ReplyListener {
     for (const fn of this.listeners) fn(snap);
   }
 
-  applySettings(settings: Pick<VoiceSettings, "listenEnabled" | "listenVoice" | "listenSpeed">) {
+  applySettings(settings: Pick<VoiceSettings, "listenEnabled" | "listenVoice" | "listenSpeed"> & Partial<Pick<VoiceSettings, "keySaved">>) {
     const prevEnabled = this.enabled;
     const prevVoice = this.voice;
     const prevSpeed = this.speed;
     this.enabled = !!settings.listenEnabled;
     this.voice = resolveListenVoice(settings.listenVoice);
     this.speed = resolveListenSpeed(settings.listenSpeed);
+    if (typeof settings.keySaved === "boolean") {
+      this.keySaved = settings.keySaved;
+    }
     if (this.audio) this.audio.playbackRate = this.speed;
-    if (!this.enabled && this.phase !== "idle") {
+    if ((!this.enabled && this.phase !== "idle") || (this.keySaved === true && this.phase === "failed" && this.needsOpenRouterSetup)) {
       this.stop();
       return;
     }
@@ -375,6 +385,7 @@ export class ReplyListener {
     this.currentRequest = { id, text: trimmed };
     this.activeMessageId = id;
     this.error = "";
+    this.needsOpenRouterSetup = false;
     this.progress = 0;
     this.elapsedSeconds = 0;
     this.durationSeconds = 0;
@@ -385,6 +396,11 @@ export class ReplyListener {
       // Browser build has no Go/OpenRouter synthesis backend: start speechSynthesis
       // synchronously inside the user's click gesture so Safari/Chrome allow playback.
       this.startDeviceVoice(trimmed, attempt);
+      return;
+    }
+
+    if (this.keySaved === false) {
+      this.failMissingKey(attempt);
       return;
     }
 
@@ -410,7 +426,8 @@ export class ReplyListener {
         if (this.generation !== attempt) return;
         this.activeToken = null;
         if (res.deviceVoice) {
-          this.startDeviceVoice(trimmed, attempt);
+          this.stopPlaybackOnly();
+          this.failMissingKey(attempt);
           return;
         }
         let bytes: Uint8Array;
@@ -498,6 +515,7 @@ export class ReplyListener {
     this.currentRequest = null;
     this.activeMessageId = null;
     this.error = "";
+    this.needsOpenRouterSetup = false;
     this.progress = 0;
     this.elapsedSeconds = 0;
     this.durationSeconds = 0;
@@ -525,6 +543,7 @@ export class ReplyListener {
     this.stopPlaybackOnly();
     const attempt = ++this.generation;
     this.error = "";
+    this.needsOpenRouterSetup = false;
     this.startDeviceVoice(req.text, attempt);
   }
 
@@ -672,7 +691,16 @@ export class ReplyListener {
 
   private fail(message: string, attempt: number) {
     if (this.generation !== attempt) return;
+    this.needsOpenRouterSetup = false;
     this.error = message;
+    this.phase = "failed";
+    this.emit();
+  }
+
+  private failMissingKey(attempt: number) {
+    if (this.generation !== attempt) return;
+    this.needsOpenRouterSetup = true;
+    this.error = OPENROUTER_SETUP_NOTICE;
     this.phase = "failed";
     this.emit();
   }

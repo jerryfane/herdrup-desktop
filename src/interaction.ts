@@ -153,6 +153,7 @@ const toolMemory = new ChatToolsMemory();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
+let openVoiceSettings: (() => void) | undefined;
 /** A read-only sheet's rows, redrawn under its Earlier button, which stays where it is: taking it
  *  out and back in (replaceChildren) would drop its keyboard focus at every read. */
 function redrawUnder(messages: HTMLElement, earlier: HTMLElement, nodes: HTMLElement[]) {
@@ -160,9 +161,10 @@ function redrawUnder(messages: HTMLElement, earlier: HTMLElement, nodes: HTMLEle
  for (const child of [...messages.children]) if (child !== earlier) child.remove();
  messages.append(...nodes);
 }
-export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol, onSelectionChanged: (target: AgentTarget | null) => void) {
+export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol, onSelectionChanged: (target: AgentTarget | null) => void, onOpenVoiceSettings?: () => void) {
  symbol = renderSymbol;
  selectionChanged = onSelectionChanged;
+ openVoiceSettings = onOpenVoiceSettings;
  root = el("section", "agent-detail"); root.hidden = true; detail.append(root);
  root.addEventListener("animationend", event => { if (event.target === root) root.classList.remove("opening"); });
  events.terminalChanged.on(e => {
@@ -3595,6 +3597,7 @@ class Detail {
     replyListener,
     () => this.input.value.trim().length > 0,
     layout,
+    () => openVoiceSettings?.(),
    );
   }
   this.composerResize = new ResizeObserver(layout);

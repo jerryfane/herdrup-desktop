@@ -236,18 +236,45 @@ describe("ReplyListener state machine", () => {
     expect(calls).toBe(10);
   });
 
-  test("falls back to device voice when backend signals deviceVoice or user clicks Use device voice", async () => {
+  test("without an OpenRouter key plays nothing and shows setup notice; dismiss, re-tap, Use device voice, and saving a key all work", async () => {
     const speech = makeFakeSpeech();
+    let prepareCalls = 0;
     const backend: ListenBackend = {
-      prepareListen: async () => ({ audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true }),
+      prepareListen: async () => {
+        prepareCalls++;
+        return { audioBase64: SAMPLE_AUDIO_B64, mimeType: "audio/mpeg", durationSeconds: 15, deviceVoice: false };
+      },
       cancelListen: async () => {},
       setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
     };
-    const listener = new ReplyListener(backend, () => new FakeAudio(), speech.backend);
-    listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
-    await Promise.resolve();
-    await Promise.resolve();
+    const audios: FakeAudio[] = [];
+    const listener = new ReplyListener(backend, () => {
+      const a = new FakeAudio();
+      audios.push(a);
+      return a;
+    }, speech.backend);
 
+    // Settings loaded with no OpenRouter key saved.
+    listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: false }));
+    listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
+
+    // Plays nothing (no prepareListen, no audio element, no speechSynthesis) and shows notice.
+    expect(prepareCalls).toBe(0);
+    expect(audios.length).toBe(0);
+    expect(speech.calls.length).toBe(0);
+    expect(listener.snapshot().phase).toBe("failed");
+    expect(listener.snapshot().error).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
+
+    // Dismissing returns to idle; tapping Listen again without a key shows the notice again.
+    listener.stop();
+    expect(listener.snapshot().phase).toBe("idle");
+    listener.listen("msg-dev", "# Heading\n\nSee [docs](https://example.com) and:\n```ts\nconst x = 1;\n```");
+    expect(listener.snapshot().phase).toBe("failed");
+    expect(listener.snapshot().error).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
+    expect(speech.calls.length).toBe(0);
+
+    // Explicit "Use device voice" reads the cleaned markdown with the free on-device voice.
+    listener.useDeviceVoice();
     expect(listener.snapshot().phase).toBe("playing");
     expect(listener.snapshot().usingDeviceVoice).toBe(true);
     expect(speech.calls.length).toBe(1);
@@ -260,6 +287,44 @@ describe("ReplyListener state machine", () => {
 
     speech.end();
     expect(listener.snapshot().phase).toBe("idle");
+
+    // Showing the notice again, then saving a key clears it and Listen works normally with no restart.
+    listener.listen("msg-after-key", "Hello after saving key.");
+    expect(listener.snapshot().phase).toBe("failed");
+    listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: true }));
+    expect(listener.snapshot().phase).toBe("idle");
+
+    listener.listen("msg-after-key", "Hello after saving key.");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prepareCalls).toBe(1);
+    expect(listener.snapshot().phase).toBe("playing");
+    expect(listener.snapshot().usingDeviceVoice).toBe(false);
+  });
+
+  test("when backend reports deviceVoice (key missing before settings loaded or removed externally), plays nothing and shows setup notice", async () => {
+    const speech = makeFakeSpeech();
+    const backend: ListenBackend = {
+      prepareListen: async () => ({ audioBase64: "", mimeType: "", durationSeconds: 0, deviceVoice: true }),
+      cancelListen: async () => {},
+      setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+    };
+    const audios: FakeAudio[] = [];
+    const listener = new ReplyListener(backend, () => {
+      const a = new FakeAudio();
+      audios.push(a);
+      return a;
+    }, speech.backend);
+
+    // No applySettings called yet (keySaved unknown), so backend.prepareListen runs and returns deviceVoice: true.
+    listener.listen("msg-unknown-key", "Read this reply.");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(speech.calls.length).toBe(0);
+    expect(audios.every(a => a.disposed)).toBe(true);
+    expect(listener.snapshot().phase).toBe("failed");
+    expect(listener.snapshot().error).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
   });
 
   test("disabling listenEnabled stops active playback", async () => {
@@ -450,6 +515,77 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       expect(composer.dataset.listening).toBe("false");
       expect(player.root.hidden).toBe(true);
       expect(input.value).toBe("unsent draft message");
+
+      player.dispose();
+    } finally {
+      globals.document = previousDocument;
+    }
+  });
+
+  test("shows OpenRouter setup notice with Open Voice settings and Use device voice actions, and normal Retry on other failures", async () => {
+    const globals = globalThis as { document?: Document };
+    const previousDocument = globals.document;
+    const doc = new FakeDocument();
+    globals.document = doc as unknown as Document;
+    try {
+      const composer = doc.createElement("div");
+      composer.className = "chat-composer";
+      const speech = makeFakeSpeech();
+      let openVoiceSettingsCalls = 0;
+      const backend: ListenBackend = {
+        prepareListen: async () => { throw new Error("OpenRouter error (503): busy"); },
+        cancelListen: async () => {},
+        setListenSpeed: async speed => makeFakeSettings({ listenSpeed: speed }),
+      };
+      const listener = new ReplyListener(backend, () => new FakeAudio(), speech.backend);
+      const player = new ChatListenPlayer(
+        composer as unknown as HTMLElement,
+        listener,
+        () => false,
+        () => {},
+        () => { openVoiceSettingsCalls++; },
+      );
+
+      // Missing key -> shows setup notice, Open Voice settings (primary), Use device voice (secondary), hides Retry.
+      listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: false }));
+      listener.listen("reply-nokey", "Hello without key.");
+
+      const status = player.root.querySelector<HTMLElement>('[data-testid="listen-status"]');
+      const openVoiceBtn = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-open-voice-settings"]');
+      const retryBtn = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-retry"]');
+      const deviceVoiceBtn = player.root.querySelector<HTMLButtonElement>('[data-testid="listen-device-voice"]');
+
+      expect(status?.textContent).toBe("To listen to replies, set up OpenRouter in Settings \u203a Voice.");
+      expect(openVoiceBtn).not.toBeNull();
+      expect(openVoiceBtn?.hidden).toBe(false);
+      expect(openVoiceBtn?.textContent).toBe("Open Voice settings");
+      expect(openVoiceBtn?.classList.contains("button-text")).toBe(true);
+      expect(openVoiceBtn?.classList.contains("chat-listen-action-primary")).toBe(true);
+      expect(retryBtn?.hidden).toBe(true);
+      expect(deviceVoiceBtn?.hidden).toBe(false);
+      expect(deviceVoiceBtn?.textContent).toBe("Use device voice");
+
+      // Clicking "Open Voice settings" invokes callback.
+      openVoiceBtn?.click();
+      expect(openVoiceSettingsCalls).toBe(1);
+
+      // Clicking "Use device voice" starts on-device speech.
+      deviceVoiceBtn?.click();
+      expect(speech.calls.length).toBe(1);
+      expect(listener.snapshot().phase).toBe("playing");
+      expect(listener.snapshot().usingDeviceVoice).toBe(true);
+      listener.stop();
+
+      // With key saved, a normal backend error shows Retry and hides Open Voice settings.
+      listener.applySettings(makeFakeSettings({ listenEnabled: true, keySaved: true }));
+      listener.listen("reply-503", "Hello with key.");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(player.root.querySelector<HTMLElement>('[data-testid="listen-status"]')?.textContent).toContain("503");
+      expect(openVoiceBtn?.hidden).toBe(true);
+      expect(retryBtn?.hidden).toBe(false);
+      expect(deviceVoiceBtn?.hidden).toBe(false);
 
       player.dispose();
     } finally {

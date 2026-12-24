@@ -873,6 +873,7 @@ button.icon-button.chat-listen-stop { margin-left: auto; }
 .chat-listen-error-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--status-died); }
 .chat-listen-error-text { flex: 1 1 auto; min-width: 0; color: var(--color-text); font: 400 13px/1.4 var(--font-app); }
 .chat-listen-failed-actions { display: flex; align-items: center; gap: var(--space-stack-small); margin-left: calc(-1 * var(--space-stack-medium)); }
+.chat-listen-failed-actions > [hidden] { display: none; }
 button.button-text.chat-listen-action-primary, button.button-plain.chat-listen-action-secondary { padding-inline: var(--space-stack-medium); }
 @media (prefers-reduced-motion: reduce) {
   .chat-listen-spinner { animation: none; }
