@@ -1,0 +1,35 @@
+--- a/updater.go
++++ b/updater.go
+@@ -95,13 +95,31 @@
+ 	return true
+ }
+ 
++// customUpdateFeed overrides packageUpdateFeed when set via SetFeed (e.g. for
++// the 0.7.1 -> 1.x Linux GTK 4 migration bridge).
++var customUpdateFeed atomic.Pointer[string]
++
++// SetFeed replaces the update feed URL read by Check at run time.
++func (u *UpdaterModule) SetFeed(feed string) {
++	if feed == "" {
++		customUpdateFeed.Store(nil)
++		return
++	}
++	s := feed
++	customUpdateFeed.Store(&s)
++}
++
+ // Check asks the update feed for a version newer than the running one and
+ // returns it, or nil when the app is up to date.
+ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
+ 	if !u.Enabled() {
+ 		return nil, ErrUpdatesDisabled
+ 	}
+-	return checkUpdate(ctx, packageUpdateFeed, packageUpdateKey, App.Version(), prereleases.Load())
++	feed := packageUpdateFeed
++	if p := customUpdateFeed.Load(); p != nil && *p != "" {
++		feed = *p
++	}
++	return checkUpdate(ctx, feed, packageUpdateKey, App.Version(), prereleases.Load())
+ }
+ 
+ // SetPrereleases makes Check offer prereleases too, such as 1.3.0-beta.1,
