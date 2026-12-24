@@ -1193,7 +1193,8 @@ code { font-family: var(--font-machine); font-size: 12px; }
 }
 
 /* ==== Android touch & safe-area polish (scoped to .desk.platform-android so desktop and
-   browser guests stay unchanged). ==== */
+   browser guests stay unchanged). MyGo already lays Android pages out inside the system
+   bars, so we only set the bottom home-inset variable and tap/overscroll behavior here. ==== */
 :root.desk.platform-android {
   --home-inset: env(safe-area-inset-bottom, 0px);
   -webkit-tap-highlight-color: transparent;
@@ -1206,10 +1207,4 @@ code { font-family: var(--font-machine); font-size: 12px; }
 :root.desk.platform-android .row,
 :root.desk.platform-android .tab {
   touch-action: manipulation;
-}
-:root.desk.platform-android .topbar {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-:root.desk.platform-android .compact-back-button:not([hidden]) {
-  top: calc(6px + env(safe-area-inset-top, 0px));
 }

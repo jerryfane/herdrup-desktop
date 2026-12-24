@@ -1,0 +1,26 @@
+--- a/plugins/camera/android/CameraPlugin.kt
++++ b/plugins/camera/android/CameraPlugin.kt
+@@ -72,6 +72,7 @@
+             }
+             if (!granted) {
+                 c.error = "the app may not use the camera"
++                PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                 return@requestPermissions
+             }
+             val ctx = PluginHost.context
+@@ -83,6 +84,7 @@
+                 val owner = PluginHost.activity as? LifecycleOwner
+                 if (owner == null) {
+                     c.error = "no window to show the camera in"
++                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                     return@addListener
+                 }
+                 val preview = Preview.Builder().build().also { it.surfaceProvider = c.view.surfaceProvider }
+@@ -96,6 +98,7 @@
+                 }.onFailure {
+                     c.error = it.toString()
+                     android.util.Log.e("mygo", "camera: $it")
++                    PluginHost.emit("camera", "error", JSONObject().put("id", c.id).put("message", c.error))
+                 }
+             }, ContextCompat.getMainExecutor(ctx))
+         }

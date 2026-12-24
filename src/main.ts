@@ -1082,6 +1082,11 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
   render();
 }
 events.appUpdateOpen.on(showAppUpdates);
+function showGramFromPush() {
+  void Desk.gramOpened().catch(() => {});
+  selectTab("gram");
+}
+events.gramOpen.on(showGramFromPush);
 
 /** Opens an agent's page; prompt history's Open (promptLog.ts) passes the row's prompt, which the
  *  page then shows in Chat (revealPendingAgent). */
@@ -1238,10 +1243,18 @@ async function init(rendered: () => void) {
   compactBack.append(await symbol("chevron.left", 17, "semibold"), el("span", "", "Settings"));
   compactBack.onclick = () => { settingsPushed = false; render(); };
   document.body.append(compactBack);
+  const canDismissHostChooser = () =>
+    choosingHost && (state.phase === "connected" || state.phase === "connecting" || shareShown(state));
   androidBack = initAndroidBack({
     openDialogs: () => [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")],
-    detailOpen: () => compactQuery.matches && document.body.dataset.detail === "page",
+    detailOpen: () =>
+      canDismissHostChooser() || (compactQuery.matches && (settingsPushed || interactionVisible())),
     closeDetail: () => {
+      if (canDismissHostChooser()) {
+        choosingHost = false;
+        render();
+        return;
+      }
       if (settingsPushed) {
         settingsPushed = false;
         render();
@@ -1355,6 +1368,7 @@ async function init(rendered: () => void) {
   }
   // An App updates request from before the page was ready (desk openAppUpdates).
   if (parts.appUpdates) void Desk.appUpdatesPending().then((pending) => { if (pending) showAppUpdates(); }).catch(() => {});
+  void Desk.pendingGram().then((pending) => { if (pending) showGramFromPush(); }).catch(() => {});
   const version = activationVersion;
   const retained = await Desk.pendingAgent();
   if (version === activationVersion) pendingAgent = retained ? { target: retained } : null;

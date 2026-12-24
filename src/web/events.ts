@@ -70,6 +70,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  gramUpload: event("gramUpload"),
  gramDownload: event("gramDownload"),
  gramMenu: event("gramMenu"),
+ gramOpen: event("gramOpen"),
  folderNamingRequested: event("folderNamingRequested"),
  folderShareRequested: event("folderShareRequested"),
  guestInvitationOpened: event("guestInvitationOpened"),

@@ -160,3 +160,42 @@ test("initAndroidBack observes subtree for nested dialog open attribute changes"
     (globalThis as unknown as { MutationObserver: typeof MutationObserver }).MutationObserver = origObserver;
   }
 });
+
+test("initAndroidBack respects dialogs that prevent cancel and re-arms guard", () => {
+  const { win, doc } = makeFakeEnv();
+  let closed = false;
+  const dialog = {
+    close() { closed = true; },
+    dispatchEvent(ev: Event) {
+      ev.preventDefault();
+      return !ev.defaultPrevented;
+    },
+  } as unknown as HTMLDialogElement;
+
+  const ctl = initAndroidBack(
+    {
+      openDialogs: () => (closed ? [] : [dialog]),
+      detailOpen: () => false,
+      closeDetail: () => {},
+    },
+    { enabled: true, win, doc, observe: false },
+  );
+
+  expect(win.canGoBack()).toBe(true);
+  win.triggerSystemBack();
+  expect(closed).toBe(false);
+  expect(win.canGoBack()).toBe(true);
+  ctl.dispose();
+});
+
+test("initAndroidBack never traps Back on root connect screen when detailOpen is false", () => {
+  const { win, doc } = makeFakeEnv();
+  const ctl = initAndroidBack(
+    { openDialogs: () => [], detailOpen: () => false, closeDetail: () => {} },
+    { enabled: true, win, doc, observe: false },
+  );
+  expect(win.canGoBack()).toBe(false);
+  ctl.sync();
+  expect(win.canGoBack()).toBe(false);
+  ctl.dispose();
+});

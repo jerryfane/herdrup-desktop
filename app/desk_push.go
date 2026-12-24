@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -32,7 +32,14 @@ var (
 	androidPushRelayURL      = defaultPushRelayURL
 )
 
-const defaultPushRelayURL = "https://push.herdrup.app"
+const (
+	defaultPushRelayURL = "https://push.herdrup.app"
+	androidPushPlatform = "android"
+)
+
+// GramOpen asks the page to switch to the Gram tab (e.g. when the user taps a
+// mobile Gram push notification).
+var GramOpen = mygo.NewEvent[bool]("gram:open")
 
 type androidFirebaseConfig struct {
 	ProjectID string
@@ -80,37 +87,63 @@ func androidDeviceTokenID(fcmToken string) string {
 }
 
 // mobilePush manages Android FCM token enrollment with the existing HerdrUp
-// push relay (push.herdrup.app) and syncs device registration over the active
-// herdr owner or guest connection via notifications.register_device.
+// push relay (push.herdrup.app) and serialized device registration over the
+// active herdr owner or guest connection via notifications.register_device.
 type mobilePush struct {
-	mu           sync.Mutex
-	enrollMu     sync.Mutex
-	platform     string
-	relayURL     string
-	httpClient   *http.Client
-	rawToken     string
-	deviceToken  string
-	capability   string
-	lastError    string
-	configured   bool
-	activeClient *engine.Client
+	mu                sync.Mutex
+	enrollMu          sync.Mutex
+	syncMu            sync.Mutex
+	relayURL          string
+	httpClient        *http.Client
+	rawToken          string
+	deviceToken       string
+	capability        string
+	activeClient      *engine.Client
+	syncRunning       bool
+	syncDirty         bool
+	registeredTargets map[string]bool
+	pendingTap        *pushOpenPayload
+	pendingGram       bool
 }
 
-func (p *mobilePush) init(platform, relayURL string) {
+func (p *mobilePush) init(relayURL string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.platform = platform
-	p.relayURL = strings.TrimRight(relayURL, "/")
+	if trimmed := strings.TrimRight(strings.TrimSpace(relayURL), "/"); trimmed != "" {
+		p.relayURL = trimmed
+	} else {
+		p.relayURL = defaultPushRelayURL
+	}
 	if p.httpClient == nil {
 		p.httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
 }
 
-func (p *mobilePush) setUnconfigured(reason string) {
+func (p *mobilePush) markRegistered(targetID string) {
+	if targetID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.registeredTargets == nil {
+		p.registeredTargets = map[string]bool{}
+	}
+	p.registeredTargets[targetID] = true
+	p.mu.Unlock()
+}
+
+func (p *mobilePush) clearRegistered(targetID string) {
+	if targetID == "" {
+		return
+	}
+	p.mu.Lock()
+	delete(p.registeredTargets, targetID)
+	p.mu.Unlock()
+}
+
+func (p *mobilePush) wasRegistered(targetID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.configured = false
-	p.lastError = reason
+	return p.registeredTargets[targetID]
 }
 
 // enrollRelay exchanges an FCM registration token for a sealed hpr1. capability
@@ -119,7 +152,6 @@ func (p *mobilePush) enrollRelay(ctx context.Context, fcmToken string) (string, 
 	p.mu.Lock()
 	relayURL := p.relayURL
 	client := p.httpClient
-	platform := p.platform
 	p.mu.Unlock()
 
 	if relayURL == "" {
@@ -128,9 +160,6 @@ func (p *mobilePush) enrollRelay(ctx context.Context, fcmToken string) (string, 
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	if platform == "" {
-		platform = "android"
-	}
 
 	payload, err := json.Marshal(struct {
 		Kind     string `json:"kind"`
@@ -138,7 +167,7 @@ func (p *mobilePush) enrollRelay(ctx context.Context, fcmToken string) (string, 
 		Token    string `json:"token"`
 	}{
 		Kind:     "device",
-		Platform: platform,
+		Platform: androidPushPlatform,
 		Token:    fcmToken,
 	})
 	if err != nil {
@@ -193,11 +222,6 @@ func (d *Desk) ensureEnrolled(ctx context.Context, rawToken string) (string, str
 
 	capToken, err := d.mobilePush.enrollRelay(ctx, rawToken)
 	if err != nil {
-		d.mobilePush.mu.Lock()
-		if d.mobilePush.rawToken == rawToken {
-			d.mobilePush.lastError = err.Error()
-		}
-		d.mobilePush.mu.Unlock()
 		return "", "", err
 	}
 	d.mobilePush.mu.Lock()
@@ -206,15 +230,13 @@ func (d *Desk) ensureEnrolled(ctx context.Context, rawToken string) (string, str
 		return "", "", nil
 	}
 	d.mobilePush.capability = capToken
-	d.mobilePush.configured = true
-	d.mobilePush.lastError = ""
 	dt := d.mobilePush.deviceToken
 	d.mobilePush.mu.Unlock()
 	return dt, capToken, nil
 }
 
-// onToken records a new or rotated FCM token, enrolls it with the push relay,
-// and syncs the registration onto the active herdr connection (owner or guest).
+// onMobilePushToken records a new or rotated FCM token, enrolls it with the
+// push relay, and syncs the registration onto the active herdr connection.
 // If enrollment fails (e.g. offline at launch), rawToken is retained so the
 // next syncMobilePush retries enrollment automatically.
 func (d *Desk) onMobilePushToken(ctx context.Context, rawToken string) error {
@@ -235,31 +257,52 @@ func (d *Desk) onMobilePushToken(ctx context.Context, rawToken string) error {
 	return d.syncMobilePush(ctx)
 }
 
-// activePushClient returns the *engine.Client for the active owner or guest
-// connection, or nil when disconnected.
-func (d *Desk) activePushClient() *engine.Client {
+type pushTarget struct {
+	client       *engine.Client
+	targetID     string
+	guestMuteKey string
+}
+
+// activePushTarget returns the active owner or guest engine client and its
+// target identity, or a zero pushTarget when disconnected.
+func (d *Desk) activePushTarget() pushTarget {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.link == nil {
-		return nil
+		return pushTarget{}
 	}
 	if d.link.guestClient != nil {
-		return d.link.guestClient
+		key := d.link.guestMuteKey()
+		if key == "" && d.link.grantID != "" {
+			key = "guest:" + d.link.grantID
+		}
+		return pushTarget{
+			client:       d.link.guestClient,
+			targetID:     d.link.id,
+			guestMuteKey: key,
+		}
 	}
-	if d.link.watch != nil {
-		return d.link.watch.client
+	if d.link.watch != nil && d.link.watch.client != nil {
+		return pushTarget{
+			client:   d.link.watch.client,
+			targetID: d.link.id,
+		}
 	}
-	return nil
+	return pushTarget{}
 }
 
 // syncMobilePush pushes the current Android device registration and preferences
 // to the active herdr daemon (owner or guest) using notifications.register_device.
+// All register/unregister calls are serialized under syncMu so concurrent pref
+// or mute changes never overwrite newer settings on the daemon.
 func (d *Desk) syncMobilePush(ctx context.Context) error {
+	d.mobilePush.syncMu.Lock()
+	defer d.mobilePush.syncMu.Unlock()
+
 	d.mobilePush.mu.Lock()
 	rawToken := d.mobilePush.rawToken
 	deviceToken := d.mobilePush.deviceToken
 	capability := d.mobilePush.capability
-	platform := d.mobilePush.platform
 	d.mobilePush.mu.Unlock()
 	if rawToken == "" {
 		return nil
@@ -274,48 +317,66 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 	if deviceToken == "" || capability == "" {
 		return nil
 	}
-	if platform == "" {
-		platform = "android"
-	}
-	ec := d.activePushClient()
-	if ec == nil {
+	target := d.activePushTarget()
+	if target.client == nil {
 		return nil
 	}
-	prefs, muted, err := d.notificationSnapshot()
+	prefs, mutedPanes, mutedGuests, err := d.notificationSnapshot()
 	if err != nil {
 		return err
 	}
-	params := herdrapi.NotificationsRegisterDeviceParams{
-		DeviceToken:      deviceToken,
-		Platform:         platform,
-		NotifyNeedsInput: prefs.NeedsInput,
-		NotifyDies:       prefs.Dies,
-		NotifyFinishes:   prefs.Finishes,
-		NotifyGram:       prefs.Gram,
-		MutedPanes:       muted,
-		RelayCapability:  &capability,
-	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := ec.NotificationsRegisterDevice(callCtx, params); err != nil {
+
+	// A muted guest share must not push to this device: unregister instead of
+	// sending its "guest:<grantID>" key in muted_panes (which only matches pane IDs).
+	if target.guestMuteKey != "" && mutedGuests[target.guestMuteKey] {
+		if err := target.client.NotificationsUnregisterDevice(callCtx, herdrapi.NotificationsUnregisterDeviceParams{
+			DeviceToken: deviceToken,
+		}); err != nil {
+			return err
+		}
 		d.mobilePush.mu.Lock()
-		d.mobilePush.lastError = err.Error()
+		if d.mobilePush.activeClient == target.client {
+			d.mobilePush.activeClient = nil
+		}
 		d.mobilePush.mu.Unlock()
+		d.mobilePush.clearRegistered(target.targetID)
+		return nil
+	}
+
+	mineOnly := prefs.FinishesMineOnly
+	params := herdrapi.NotificationsRegisterDeviceParams{
+		DeviceToken:            deviceToken,
+		Platform:               androidPushPlatform,
+		NotifyNeedsInput:       prefs.NeedsInput,
+		NotifyDies:             prefs.Dies,
+		NotifyFinishes:         prefs.Finishes,
+		NotifyFinishesMineOnly: &mineOnly,
+		NotifyGram:             prefs.Gram,
+		MutedPanes:             mutedPanes,
+		RelayCapability:        &capability,
+	}
+	if err := target.client.NotificationsRegisterDevice(callCtx, params); err != nil {
 		return err
 	}
 	d.mobilePush.mu.Lock()
-	d.mobilePush.activeClient = ec
-	d.mobilePush.lastError = ""
+	d.mobilePush.activeClient = target.client
 	d.mobilePush.mu.Unlock()
+	d.mobilePush.markRegistered(target.targetID)
 	return nil
 }
 
 // unregisterMobilePush removes this device's registration from ec before
-// disconnecting. Best-effort with a short timeout.
-func (d *Desk) unregisterMobilePush(ec *engine.Client) {
+// disconnecting a forgotten machine or left share, serialized with syncMobilePush
+// so an in-flight sync cannot re-register after removal.
+func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID string) {
 	if ec == nil {
 		return
 	}
+	d.mobilePush.syncMu.Lock()
+	defer d.mobilePush.syncMu.Unlock()
+
 	d.mobilePush.mu.Lock()
 	deviceToken := d.mobilePush.deviceToken
 	if d.mobilePush.activeClient == ec {
@@ -330,14 +391,43 @@ func (d *Desk) unregisterMobilePush(ec *engine.Client) {
 	if err := ec.NotificationsUnregisterDevice(ctx, herdrapi.NotificationsUnregisterDeviceParams{
 		DeviceToken: deviceToken,
 	}); err != nil {
-		log.Printf("mobile push unregister: %v", err)
+		log.Printf("mobile push unregister (%s): %v", targetID, err)
+		return
 	}
+	d.mobilePush.clearRegistered(targetID)
 }
 
+// syncMobilePushAsync schedules a serialized, coalesced mobile push sync: at
+// most one worker runs at a time, re-running once if another change arrived
+// while a sync was in flight.
 func (d *Desk) syncMobilePushAsync() {
+	d.mobilePush.mu.Lock()
+	if d.mobilePush.rawToken == "" {
+		d.mobilePush.mu.Unlock()
+		return
+	}
+	d.mobilePush.syncDirty = true
+	if d.mobilePush.syncRunning {
+		d.mobilePush.mu.Unlock()
+		return
+	}
+	d.mobilePush.syncRunning = true
+	d.mobilePush.mu.Unlock()
+
 	go func() {
-		if err := d.syncMobilePush(context.Background()); err != nil {
-			log.Printf("mobile push sync: %v", err)
+		for {
+			d.mobilePush.mu.Lock()
+			if !d.mobilePush.syncDirty {
+				d.mobilePush.syncRunning = false
+				d.mobilePush.mu.Unlock()
+				return
+			}
+			d.mobilePush.syncDirty = false
+			d.mobilePush.mu.Unlock()
+
+			if err := d.syncMobilePush(context.Background()); err != nil {
+				log.Printf("mobile push sync: %v", err)
+			}
 		}
 	}()
 }
@@ -346,12 +436,12 @@ func (d *Desk) syncMobilePushAsync() {
 // active engine client has changed (or has never been synced), avoiding repeat
 // RPCs on periodic guest polls.
 func (d *Desk) syncMobilePushIfNewClientAsync() {
-	ec := d.activePushClient()
-	if ec == nil {
+	target := d.activePushTarget()
+	if target.client == nil {
 		return
 	}
 	d.mobilePush.mu.Lock()
-	alreadySynced := d.mobilePush.activeClient == ec && d.mobilePush.capability != ""
+	alreadySynced := d.mobilePush.activeClient == target.client && d.mobilePush.capability != ""
 	hasToken := d.mobilePush.rawToken != ""
 	d.mobilePush.mu.Unlock()
 	if !hasToken || alreadySynced {
@@ -360,29 +450,95 @@ func (d *Desk) syncMobilePushIfNewClientAsync() {
 	d.syncMobilePushAsync()
 }
 
-// notificationSnapshot reads preferences and sorted muted pane IDs atomically.
-func (d *Desk) notificationSnapshot() (NotificationPreferences, []string, error) {
+// notificationSnapshot reads preferences, pane-only muted IDs (excluding
+// "guest:<grantID>" share keys), and the muted share key set atomically.
+func (d *Desk) notificationSnapshot() (NotificationPreferences, []string, map[string]bool, error) {
 	n := &d.notifications
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := d.loadNotificationsLocked(); err != nil {
-		return NotificationPreferences{}, nil, err
+		return NotificationPreferences{}, nil, nil, err
 	}
-	return n.preferences, slices.Sorted(maps.Keys(n.muted)), nil
+	var paneIDs []string
+	mutedGuests := map[string]bool{}
+	for k := range n.muted {
+		if strings.HasPrefix(k, "guest:") {
+			mutedGuests[k] = true
+		} else {
+			paneIDs = append(paneIDs, k)
+		}
+	}
+	slices.Sort(paneIDs)
+	return n.preferences, paneIDs, mutedGuests, nil
+}
+
+// openGram asks the frontend to switch to the Gram tab, retaining the request
+// until the page acknowledges it (mirrors openAppUpdates).
+func (d *Desk) openGram() {
+	d.mobilePush.mu.Lock()
+	d.mobilePush.pendingGram = true
+	d.mobilePush.mu.Unlock()
+	_ = GramOpen.Broadcast(true)
+}
+
+// PendingGram reports a Gram open request (from a mobile push tap) not yet shown.
+func (d *Desk) PendingGram() bool {
+	d.mobilePush.mu.Lock()
+	defer d.mobilePush.mu.Unlock()
+	return d.mobilePush.pendingGram
+}
+
+// GramOpened acknowledges that the page switched to the Gram tab.
+func (d *Desk) GramOpened() {
+	d.mobilePush.mu.Lock()
+	d.mobilePush.pendingGram = false
+	d.mobilePush.mu.Unlock()
 }
 
 // pushOpenPayload represents the notification data JSON received when the user
 // taps an Android push notification.
 type pushOpenPayload struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Kind        string `json:"kind"`
+	GramID      string `json:"gram_id"`
 	PaneID      string `json:"pane_id"`
 	WorkspaceID string `json:"workspace_id"`
 	MachineID   string `json:"machine_id"`
 	Session     string `json:"session"`
-	ID          string `json:"id"`
+	GrantID     string `json:"grant_id"`
+	HerdrGuest  any    `json:"herdr_guest"`
 }
 
-// handleMobilePushOpened routes a tapped mobile push notification into the same
-// agent activation path used by desktop notifications.
+func (p pushOpenPayload) isGram() bool {
+	t := strings.ToLower(strings.TrimSpace(p.Type))
+	k := strings.ToLower(strings.TrimSpace(p.Kind))
+	return p.GramID != "" || t == "gram" || k == "gram" || strings.HasPrefix(p.ID, "gram:")
+}
+
+func (p pushOpenPayload) guestGrantID() (string, bool) {
+	if g := strings.TrimSpace(p.GrantID); g != "" {
+		return g, true
+	}
+	switch v := p.HerdrGuest.(type) {
+	case string:
+		return strings.TrimSpace(v), true
+	case bool:
+		return "", v
+	case map[string]any:
+		for _, key := range []string{"grant_id", "grantId", "id"} {
+			if s, ok := v[key].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s), true
+			}
+		}
+		return "", true
+	}
+	return "", false
+}
+
+// handleMobilePushOpened routes a tapped mobile push notification into the
+// appropriate agent, guest, or Gram view. Cold-start or ambiguous taps are
+// retained in pendingTap and resolved once a matching connection/board arrives.
 func (d *Desk) handleMobilePushOpened(data []byte) (AgentTarget, bool) {
 	if len(data) == 0 {
 		return AgentTarget{}, false
@@ -391,38 +547,153 @@ func (d *Desk) handleMobilePushOpened(data []byte) (AgentTarget, bool) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return AgentTarget{}, false
 	}
+	return d.routeMobilePushPayload(p, true)
+}
+
+func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (AgentTarget, bool) {
 	if p.ID != "" {
 		if target, ok := notificationTarget(p.ID); ok {
 			d.requestAgent(target)
 			return target, true
 		}
 	}
+	if p.isGram() {
+		d.openGram()
+		return AgentTarget{}, true
+	}
 	paneID := strings.TrimSpace(p.PaneID)
+	grantID, isGuest := p.guestGrantID()
+	if isGuest {
+		if grantID == "" {
+			d.mu.Lock()
+			if d.link != nil && d.link.guest != nil {
+				grantID = d.link.grantID
+			}
+			d.mu.Unlock()
+		}
+		if grantID == "" {
+			if allowDefer {
+				d.storePendingPushTap(p)
+				return AgentTarget{}, true
+			}
+			return AgentTarget{}, false
+		}
+		if paneID == "" {
+			return AgentTarget{}, false
+		}
+		target := AgentTarget{
+			MachineID: "guest:" + grantID,
+			Session:   sessionKey(strings.TrimSpace(p.Session)),
+			PaneID:    paneID,
+		}
+		d.requestAgent(target)
+		return target, true
+	}
 	if paneID == "" {
 		return AgentTarget{}, false
 	}
 	machineID := strings.TrimSpace(p.MachineID)
 	session := strings.TrimSpace(p.Session)
-	if machineID == "" || session == "" {
-		d.mu.Lock()
-		if d.link != nil {
-			if machineID == "" {
-				machineID = d.link.id
-			}
-			if session == "" {
-				session = d.link.session
-			}
+	if machineID != "" {
+		target := AgentTarget{
+			MachineID: machineID,
+			Session:   sessionKey(session),
+			PaneID:    paneID,
 		}
-		d.mu.Unlock()
+		d.requestAgent(target)
+		return target, true
 	}
-	if machineID == "" {
+
+	// No explicit machine_id in payload (herdr agent push carries pane_id +
+	// workspace_id): resolve only against an owner link whose board holds
+	// paneID (or when the board hasn't listed yet on a single-host setup).
+	// Never route onto a guest link or a different host whose board omits paneID.
+	d.mu.Lock()
+	var resolvedMachine, resolvedSession string
+	if d.link != nil && d.link.guest == nil {
+		hasBoard := d.link.agents != nil
+		onBoard := slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID })
+		if onBoard {
+			resolvedMachine = d.link.id
+			resolvedSession = d.link.session
+		} else if !hasBoard {
+			// Connected but board not populated yet: defer until board arrives
+			// unless allowDefer is false.
+			resolvedMachine = ""
+		}
+	}
+	d.mu.Unlock()
+
+	if resolvedMachine == "" {
+		if allowDefer {
+			d.storePendingPushTap(p)
+			return AgentTarget{}, true
+		}
 		return AgentTarget{}, false
 	}
+	if session == "" {
+		session = resolvedSession
+	}
 	target := AgentTarget{
-		MachineID: machineID,
+		MachineID: resolvedMachine,
 		Session:   sessionKey(session),
 		PaneID:    paneID,
 	}
 	d.requestAgent(target)
 	return target, true
+}
+
+func (d *Desk) storePendingPushTap(p pushOpenPayload) {
+	cp := p
+	d.mobilePush.mu.Lock()
+	d.mobilePush.pendingTap = &cp
+	d.mobilePush.mu.Unlock()
+}
+
+// resolvePendingPushTap retries any deferred cold-start or cross-machine push
+// tap once a board or guest link becomes available.
+func (d *Desk) resolvePendingPushTap() {
+	d.mobilePush.mu.Lock()
+	pending := d.mobilePush.pendingTap
+	d.mobilePush.mu.Unlock()
+	if pending == nil {
+		return
+	}
+	if _, ok := d.routeMobilePushPayload(*pending, false); ok {
+		d.mobilePush.mu.Lock()
+		if d.mobilePush.pendingTap == pending {
+			d.mobilePush.pendingTap = nil
+		}
+		d.mobilePush.mu.Unlock()
+	}
+}
+
+// unregisterOfflineGuestShare attempts a short best-effort unregister for a
+// forgotten guest share that was not the active connection when forgotten.
+func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context.Context) (*engine.Client, func(), error)) {
+	targetID := "guest:" + grantID
+	if !d.mobilePush.wasRegistered(targetID) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ec, cleanup, err := dial(ctx)
+		if err != nil {
+			log.Printf("mobile push offline guest unregister (%s): %v", targetID, err)
+			return
+		}
+		defer cleanup()
+		d.unregisterMobilePush(ec, targetID)
+	}()
+}
+
+// warnIfUnregisteredOffline logs when a removed disconnected owner machine
+// still held a push registration that could not be cleared without reconnecting.
+func (d *Desk) noteDisconnectedMachineRemoved(machineID string) {
+	if !d.mobilePush.wasRegistered(machineID) {
+		return
+	}
+	log.Printf("mobile push: removed disconnected machine %s; remote push registration could not be cleared while offline", machineID)
+	d.mobilePush.clearRegistered(machineID)
 }

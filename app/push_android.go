@@ -13,9 +13,10 @@ import (
 
 // startMobilePush configures Firebase Cloud Messaging on Android (when Firebase
 // build config is supplied via -ldflags or dev env vars), enrolls tokens with
-// the existing HerdrUp push relay, and routes tapped notifications to agents.
+// the existing HerdrUp push relay, and routes tapped notifications to agents,
+// guest shares, or Gram.
 func (d *Desk) startMobilePush(win **mygo.Window) {
-	d.mobilePush.init("android", resolvePushRelayURL())
+	d.mobilePush.init(resolvePushRelayURL())
 
 	push.OnOpened(func(data []byte) {
 		if _, ok := d.handleMobilePushOpened(data); ok && win != nil && *win != nil {
@@ -25,7 +26,7 @@ func (d *Desk) startMobilePush(win **mygo.Window) {
 
 	fb := resolveAndroidFirebaseConfig()
 	if !fb.complete() {
-		d.mobilePush.setUnconfigured("Push notifications require Firebase configuration in this build.")
+		log.Printf("android push: Firebase configuration not supplied in this build; remote push disabled")
 		return
 	}
 
@@ -50,13 +51,11 @@ func (d *Desk) startMobilePush(win **mygo.Window) {
 				SenderID:  fb.SenderID,
 			}); err != nil {
 				log.Printf("android push configure: %v", err)
-				d.mobilePush.setUnconfigured(err.Error())
 				return
 			}
 			token, err := push.Register(ctx)
 			if err != nil {
 				log.Printf("android push register: %v", err)
-				d.mobilePush.setUnconfigured(err.Error())
 				return
 			}
 			if err := d.onMobilePushToken(ctx, token); err != nil {

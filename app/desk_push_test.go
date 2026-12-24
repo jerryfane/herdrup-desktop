@@ -14,20 +14,23 @@ import (
 )
 
 type fakePushTransport struct {
-	mu    sync.Mutex
-	calls []struct {
-		method string
-		params json.RawMessage
-	}
+	mu      sync.Mutex
+	onCall  func(method string, params json.RawMessage)
+	calls   []fakePushCall
+}
+
+type fakePushCall struct {
+	method string
+	params json.RawMessage
 }
 
 func (f *fakePushTransport) Call(_ context.Context, method string, params any, out any) error {
 	b, _ := json.Marshal(params)
+	if f.onCall != nil {
+		f.onCall(method, b)
+	}
 	f.mu.Lock()
-	f.calls = append(f.calls, struct {
-		method string
-		params json.RawMessage
-	}{method: method, params: b})
+	f.calls = append(f.calls, fakePushCall{method: method, params: b})
 	f.mu.Unlock()
 	if raw, ok := out.(*json.RawMessage); ok {
 		*raw = json.RawMessage(`{"type":"ok"}`)
@@ -53,7 +56,7 @@ func TestAndroidDeviceTokenIDIsValidHerdrHex(t *testing.T) {
 	}
 }
 
-func TestMobilePushEnrollSyncAndUnregisterOwnerAndGuest(t *testing.T) {
+func TestMobilePushEnrollSyncPrefsMutedGuestAndUnregister(t *testing.T) {
 	var enrollHits int
 	var gotPlatform, gotToken string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,10 +81,10 @@ func TestMobilePushEnrollSyncAndUnregisterOwnerAndGuest(t *testing.T) {
 	defer srv.Close()
 
 	d := newDesk(t.TempDir())
-	d.mobilePush.init("android", srv.URL)
+	d.mobilePush.init(srv.URL)
 	d.mobilePush.httpClient = srv.Client()
 
-	// Owner connection path.
+	// Owner connection path with "Only my requests" finishes + one pane mute + one guest share mute.
 	ownerTr := &fakePushTransport{}
 	ownerClient := engine.New(ownerTr)
 	d.mu.Lock()
@@ -92,7 +95,13 @@ func TestMobilePushEnrollSyncAndUnregisterOwnerAndGuest(t *testing.T) {
 	}
 	d.mu.Unlock()
 
+	if err := d.SetFinishNotifications("mine"); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.SetPaneMuted("p99", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetPaneMuted("guest:g1", true); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.onMobilePushToken(context.Background(), "fcm-tok-1"); err != nil {
@@ -122,11 +131,12 @@ func TestMobilePushEnrollSyncAndUnregisterOwnerAndGuest(t *testing.T) {
 	if reg.RelayCapability == nil || *reg.RelayCapability != "hpr1.sealedAndroidCap123" {
 		t.Fatalf("relay capability = %v", reg.RelayCapability)
 	}
-	if !reg.NotifyNeedsInput || !reg.NotifyDies || !reg.NotifyGram || reg.NotifyFinishes {
-		t.Fatalf("unexpected notification prefs: %+v", reg)
+	if !reg.NotifyFinishes || reg.NotifyFinishesMineOnly == nil || !*reg.NotifyFinishesMineOnly {
+		t.Fatalf("expected notify_finishes=true and notify_finishes_mine_only=true, got %+v", reg)
 	}
+	// Share mute keys ("guest:g1") must never leak into muted_panes.
 	if len(reg.MutedPanes) != 1 || reg.MutedPanes[0] != "p99" {
-		t.Fatalf("muted_panes = %v, want [p99]", reg.MutedPanes)
+		t.Fatalf("muted_panes = %v, want [p99] only (no guest:g1)", reg.MutedPanes)
 	}
 
 	// Same token does not re-hit /v1/enroll.
@@ -137,37 +147,115 @@ func TestMobilePushEnrollSyncAndUnregisterOwnerAndGuest(t *testing.T) {
 		t.Fatalf("enrollHits = %d, want 1 (cached)", enrollHits)
 	}
 
-	// Guest connection path reuses notifications.register_device too.
+	// Connected to muted guest share g1 -> unregisters instead of registering.
 	guestTr := &fakePushTransport{}
 	guestClient := engine.New(guestTr)
 	d.mu.Lock()
 	d.link = &link{id: "guest:g1", grantID: "g1", guestClient: guestClient}
 	d.mu.Unlock()
 	if err := d.syncMobilePush(context.Background()); err != nil {
-		t.Fatalf("guest syncMobilePush: %v", err)
+		t.Fatalf("muted guest syncMobilePush: %v", err)
 	}
 	guestTr.mu.Lock()
-	if len(guestTr.calls) != 1 || guestTr.calls[0].method != "notifications.register_device" {
+	if len(guestTr.calls) != 1 || guestTr.calls[0].method != "notifications.unregister_device" {
 		guestTr.mu.Unlock()
-		t.Fatalf("guest calls = %+v, want 1 notifications.register_device", guestTr.calls)
+		t.Fatalf("muted guest calls = %+v, want 1 notifications.unregister_device", guestTr.calls)
 	}
 	guestTr.mu.Unlock()
 
-	// Unregister sends notifications.unregister_device with the hex token ID.
-	d.unregisterMobilePush(guestClient)
-	guestTr.mu.Lock()
-	if len(guestTr.calls) != 2 || guestTr.calls[1].method != "notifications.unregister_device" {
-		guestTr.mu.Unlock()
-		t.Fatalf("guest calls after unregister = %+v", guestTr.calls)
-	}
-	var unreg herdrapi.NotificationsUnregisterDeviceParams
-	if err := json.Unmarshal(guestTr.calls[1].params, &unreg); err != nil {
-		guestTr.mu.Unlock()
+	// Unmuting share g1 re-registers on the guest connection.
+	if err := d.SetPaneMuted("guest:g1", false); err != nil {
 		t.Fatal(err)
 	}
+	if err := d.syncMobilePush(context.Background()); err != nil {
+		t.Fatalf("unmuted guest syncMobilePush: %v", err)
+	}
+	guestTr.mu.Lock()
+	lastGuest := guestTr.calls[len(guestTr.calls)-1]
 	guestTr.mu.Unlock()
+	if lastGuest.method != "notifications.register_device" {
+		t.Fatalf("unmuted guest last method = %q, want notifications.register_device", lastGuest.method)
+	}
+
+	// Explicit unregister sends notifications.unregister_device with the hex token ID.
+	d.unregisterMobilePush(guestClient, "guest:g1")
+	guestTr.mu.Lock()
+	afterUnreg := guestTr.calls[len(guestTr.calls)-1]
+	guestTr.mu.Unlock()
+	if afterUnreg.method != "notifications.unregister_device" {
+		t.Fatalf("afterUnreg method = %q, want notifications.unregister_device", afterUnreg.method)
+	}
+	var unreg herdrapi.NotificationsUnregisterDeviceParams
+	if err := json.Unmarshal(afterUnreg.params, &unreg); err != nil {
+		t.Fatal(err)
+	}
 	if unreg.DeviceToken != androidDeviceTokenID("fcm-tok-1") {
 		t.Fatalf("unreg token = %q", unreg.DeviceToken)
+	}
+}
+
+func TestMobilePushSerializedSyncPreventsStaleOverwrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"capability":"hpr1.serialCap"}`))
+	}))
+	defer srv.Close()
+
+	d := newDesk(t.TempDir())
+	d.mobilePush.init(srv.URL)
+	d.mobilePush.httpClient = srv.Client()
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var callNum int
+	var mu sync.Mutex
+	tr := &fakePushTransport{
+		onCall: func(method string, _ json.RawMessage) {
+			if method != "notifications.register_device" {
+				return
+			}
+			mu.Lock()
+			callNum++
+			n := callNum
+			mu.Unlock()
+			if n == 2 { // first call is initial onMobilePushToken; second is SetPaneMuted(true)
+				close(firstStarted)
+				<-releaseFirst
+			}
+		},
+	}
+	client := engine.New(tr)
+	d.mu.Lock()
+	d.link = &link{id: "host:22", session: "default", watch: &boardWatch{session: "default", client: client}}
+	d.mu.Unlock()
+
+	if err := d.onMobilePushToken(context.Background(), "fcm-serial"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mute p1 (blocks in flight), then immediately unmute p1 before first finishes.
+	if err := d.SetPaneMuted("p1", true); err != nil {
+		t.Fatal(err)
+	}
+	<-firstStarted
+	if err := d.SetPaneMuted("p1", false); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseFirst)
+
+	// Drain via a synchronous sync so the coalesced worker finishes cleanly.
+	if err := d.syncMobilePush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	tr.mu.Lock()
+	last := tr.calls[len(tr.calls)-1]
+	tr.mu.Unlock()
+	var reg herdrapi.NotificationsRegisterDeviceParams
+	if err := json.Unmarshal(last.params, &reg); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.MutedPanes) != 0 {
+		t.Fatalf("final daemon muted_panes = %v, want [] (stale mute must not overwrite unmute)", reg.MutedPanes)
 	}
 }
 
@@ -178,7 +266,7 @@ func TestMobilePushRejectsInvalidRelayCapability(t *testing.T) {
 	defer srv.Close()
 
 	d := newDesk(t.TempDir())
-	d.mobilePush.init("android", srv.URL)
+	d.mobilePush.init(srv.URL)
 	d.mobilePush.httpClient = srv.Client()
 
 	err := d.onMobilePushToken(context.Background(), "fcm-tok")
@@ -200,7 +288,7 @@ func TestMobilePushRetriesEnrollmentOnReconnect(t *testing.T) {
 	defer srv.Close()
 
 	d := newDesk(t.TempDir())
-	d.mobilePush.init("android", srv.URL)
+	d.mobilePush.init(srv.URL)
 	d.mobilePush.httpClient = srv.Client()
 
 	if err := d.onMobilePushToken(context.Background(), "fcm-offline-tok"); err == nil {
@@ -226,21 +314,58 @@ func TestMobilePushRetriesEnrollmentOnReconnect(t *testing.T) {
 	}
 }
 
-func TestHandleMobilePushOpenedRoutesToPendingAgent(t *testing.T) {
+func TestHandleMobilePushOpenedColdStartWrongMachineGuestAndGram(t *testing.T) {
+	// 1. Cold start (no link yet): tap is held and resolved when board arrives.
 	d := newDesk(t.TempDir())
-	d.mu.Lock()
-	d.link = &link{id: "dev2306:22", session: "default"}
-	d.mu.Unlock()
+	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"p42","workspace_id":"w1"}`)); !ok {
+		t.Fatal("expected cold-start tap to be accepted and deferred")
+	}
+	if d.PendingAgent() != nil {
+		t.Fatal("expected PendingAgent to remain nil until matching board connects")
+	}
 
-	target, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"p42"}`))
-	if !ok {
-		t.Fatal("expected handleMobilePushOpened to succeed")
+	// Connecting to another machine whose board does NOT have p42 must NOT misroute.
+	d.mu.Lock()
+	d.link = &link{
+		id:      "other:22",
+		session: "default",
+		agents:  []herdrapi.AgentInfo{{PaneID: "p99"}},
 	}
-	if target.MachineID != "dev2306:22" || target.Session != sessionKey("default") || target.PaneID != "p42" {
-		t.Fatalf("target = %+v", target)
+	d.mu.Unlock()
+	d.resolvePendingPushTap()
+	if d.PendingAgent() != nil {
+		t.Fatalf("misrouted p42 onto other:22: %+v", d.PendingAgent())
 	}
+
+	// Connecting to the machine whose board DOES have p42 resolves the deferred tap.
+	d.mu.Lock()
+	d.link = &link{
+		id:      "dev2306:22",
+		session: "default",
+		agents:  []herdrapi.AgentInfo{{PaneID: "p42"}},
+	}
+	d.mu.Unlock()
+	d.resolvePendingPushTap()
 	pending := d.PendingAgent()
-	if pending == nil || *pending != target {
-		t.Fatalf("PendingAgent = %+v, want %+v", pending, target)
+	if pending == nil || pending.MachineID != "dev2306:22" || pending.PaneID != "p42" {
+		t.Fatalf("PendingAgent after matching board = %+v", pending)
+	}
+
+	// 2. Guest alert routes to guest:<grantID>.
+	target, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":{"grant_id":"g7"},"pane_id":"p7"}`))
+	if !ok || target.MachineID != "guest:g7" || target.PaneID != "p7" {
+		t.Fatalf("guest tap = (%+v, %v)", target, ok)
+	}
+
+	// 3. Gram alert opens Gram tab.
+	if _, ok := d.handleMobilePushOpened([]byte(`{"type":"gram","gram_id":"gm-1"}`)); !ok {
+		t.Fatal("expected gram tap to succeed")
+	}
+	if !d.PendingGram() {
+		t.Fatal("expected PendingGram() == true after gram tap")
+	}
+	d.GramOpened()
+	if d.PendingGram() {
+		t.Fatal("expected PendingGram() == false after GramOpened()")
 	}
 }

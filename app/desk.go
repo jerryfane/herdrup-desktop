@@ -1331,7 +1331,9 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	}
 	d.mu.Unlock()
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient)
+		d.unregisterMobilePush(pushClient, id)
+	} else {
+		d.noteDisconnectedMachineRemoved(id)
 	}
 	if wasActive || connected {
 		d.Disconnect()
@@ -1733,6 +1735,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, nil
 		d.mu.Unlock()
 		d.syncMobilePushAsync()
+		d.resolvePendingPushTap()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
 			if u.ToolRequested != nil {
@@ -1821,6 +1824,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			d.publishLocked(b)
 			d.boards.store(b)
 			d.gramRoster(l, u.Agents, u.Pong.Capabilities, u.GramReply)
+			d.resolvePendingPushTap()
 		})
 		switched := ctx.Err() == nil && wctx.Err() != nil
 		restart()

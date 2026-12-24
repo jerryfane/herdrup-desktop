@@ -4,6 +4,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -14,7 +17,7 @@ import (
 
 // ScanQR opens a native fullscreen camera scanner window on Android and returns
 // the first QR code it reads, or context.Canceled if the user backs out or ctx
-// is canceled.
+// is canceled, or a permission/camera error if the camera cannot start.
 func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -41,10 +44,15 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 		fill := s.Of(s.Width(s.Fill), s.Height(s.Fill))
 		white := s.RGB(255, 255, 255)
 		scrim := s.RGBA(0, 0, 0, 0.65)
+		cancelScan := func() { finish(w, "", context.Canceled) }
 		w = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Scan QR code",
 			Content: ui.View(func() {
 				ui.Box().Style(fill).Children(func() {
+					// Register Back/Escape so Android system Back cancels the
+					// scanner instead of leaving the app (ui/touch.go tellBack).
+					ui.Shortcut(0, ui.KeyBack, cancelScan)
+					ui.Shortcut(0, ui.KeyEscape, cancelScan)
 					if cam != nil {
 						ui.WebView(cam).Style(fill)
 					}
@@ -55,9 +63,7 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 						s.Padding(10, 16),
 						s.Radius(20),
 						s.Background(scrim),
-					).OnClick(func() {
-						finish(w, "", context.Canceled)
-					}).Children(func() {
+					).OnClick(cancelScan).Children(func() {
 						ui.Text("Cancel").Style(s.TextColor(white))
 					})
 					ui.Box().Style(
@@ -75,6 +81,22 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 			}),
 		})
 
+		// Subscribe to camera permission/bind errors before creating the camera
+		// so a denied permission prompt closes the scanner and reaches the page.
+		offErr := mygo.Native("camera").On("error", func(data []byte) {
+			var e struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(data, &e) == nil && strings.TrimSpace(e.Message) != "" {
+				msg := strings.TrimSpace(e.Message)
+				if strings.Contains(strings.ToLower(msg), "may not use") {
+					finish(w, "", errors.New("camera permission denied: "+msg))
+				} else {
+					finish(w, "", errors.New(msg))
+				}
+			}
+		})
+
 		// Create the camera preview once after the window exists (never inside
 		// ui.View, which re-runs on layout updates and would leak previews).
 		c, err := camera.New(w, camera.Options{
@@ -85,6 +107,7 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 			},
 		})
 		if err != nil {
+			offErr()
 			w.Close()
 			finish(nil, "", err)
 			winReady <- nil
@@ -93,7 +116,10 @@ func (d *Desk) ScanQR(ctx context.Context) (string, error) {
 		cam = c
 		var destroyOnce sync.Once
 		w.OnClosed(func() {
-			destroyOnce.Do(cam.Destroy)
+			destroyOnce.Do(func() {
+				offErr()
+				cam.Destroy()
+			})
 			finish(nil, "", context.Canceled)
 		})
 		w.Update(func() {})

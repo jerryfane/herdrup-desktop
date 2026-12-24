@@ -1,20 +1,12 @@
 import jsQR from "jsqr";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isAndroidApp } from "./androidBack";
 import { Desk } from "./mygo";
-
-function isAndroidNative(): boolean {
-  try {
-    return isMyGo() && (runtime().platform as string) === "android";
-  } catch {
-    return false;
-  }
-}
 
 /** One camera lifetime. On Android uses MyGo's native CameraX + ZXing scanner
  *  (Desk.scanQR); on desktops and web guests uses getUserMedia + jsQR. Disposal
  *  stops an in-flight scan or permission request so no result lands after close. */
 export function scanQR(video: HTMLVideoElement, found: (text: string) => void, unavailable: (message: string) => void): () => void {
-  if (isAndroidNative()) {
+  if (isAndroidApp()) {
     let disposed = false;
     const controller = new AbortController();
     void Desk.scanQR.with({ signal: controller.signal })().then(

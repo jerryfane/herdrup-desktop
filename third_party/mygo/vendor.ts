@@ -50,7 +50,7 @@ for (const file of [
   await copyFile(join(source.Dir, file), destination);
   await chmod(destination, 0o644);
 }
-for (const patch of ["native-drop.patch", "frame-navigation.patch"]) {
+for (const patch of ["native-drop.patch", "frame-navigation.patch", "camera-permission-error.patch"]) {
   run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", join(import.meta.dir, patch)], moduleRoot);
 }
 console.log(run([process.execPath, "run", join(moduleRoot, "packages/bridge/build.ts")]));

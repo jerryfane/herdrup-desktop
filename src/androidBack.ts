@@ -3,9 +3,10 @@ import { isMyGo, runtime } from "mygo-runtime";
 export interface AndroidBackHooks {
   /** Returns open modal dialogs in DOM order (topmost last). */
   openDialogs(): HTMLDialogElement[];
-  /** Whether a phone-layout detail page (agent chat/terminal or Settings detail) is covering the board. */
+  /** Whether a dismissible phone-layout detail page or overlay is open. Must
+   *  return true only when `closeDetail()` will actually close something. */
   detailOpen(): boolean;
-  /** Closes the active phone-layout detail page and returns to the list. */
+  /** Closes the active dismissible layer and returns to the list. */
   closeDetail(): void;
 }
 
@@ -19,18 +20,29 @@ export interface AndroidBackController {
 const GUARD_KEY = "herdrupAndroidBackGuard";
 
 export function isAndroidApp(): boolean {
-  try {
-    return isMyGo() && (runtime().platform as string) === "android";
-  } catch {
-    return false;
+  return isMyGo() && (runtime().platform as string) === "android";
+}
+
+function requestDialogDismiss(dialog: HTMLDialogElement): void {
+  const withRequestClose = dialog as HTMLDialogElement & { requestClose?: () => void };
+  if (typeof withRequestClose.requestClose === "function") {
+    withRequestClose.requestClose();
+    return;
   }
+  if (typeof dialog.dispatchEvent === "function" && typeof Event !== "undefined") {
+    const cancel = new Event("cancel", { cancelable: true });
+    if (!dialog.dispatchEvent(cancel)) {
+      return;
+    }
+  }
+  dialog.close();
 }
 
 /** Coordinates Android's hardware/gesture back button (and predictive back) with
  *  Herdrup's single-page modal and phone detail stack. MyGo's Android host checks
  *  WebView.canGoBack(), so keeping a single history sentinel entry whenever a
- *  dialog or detail view is open routes Back to closing that layer, and clears
- *  the sentinel at the root board so Back cleanly leaves the app. */
+ *  dialog or dismissible detail view is open routes Back to closing that layer,
+ *  and clears the sentinel at the root screen so Back cleanly leaves the app. */
 export function initAndroidBack(
   hooks: AndroidBackHooks,
   options?: {
@@ -82,7 +94,7 @@ export function initAndroidBack(
     const dialogs = hooks.openDialogs();
     if (dialogs.length > 0) {
       const top = dialogs[dialogs.length - 1]!;
-      top.close();
+      requestDialogDismiss(top);
       sync();
       return;
     }
