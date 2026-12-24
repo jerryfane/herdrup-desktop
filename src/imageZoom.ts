@@ -112,7 +112,8 @@ export function attachImageZoom(
   return { dist: Math.hypot(b.x - a.x, b.y - a.y), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
  };
  stage.addEventListener("pointerdown", event => {
-  if (event.pointerType === "mouse" && (view.scale <= 1 || event.button !== 0)) return;
+  // Uncaptured at fit: only a touch is sure to report its release from outside the stage.
+  if (event.pointerType !== "touch" && (view.scale <= 1 || event.button !== 0)) return;
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   // Capture only for a pan or pinch: a captured tap on the picture reports the stage as its
   // click target, which closes the viewer.
@@ -134,8 +135,9 @@ export function attachImageZoom(
   if (pointers.size >= 2) {
    const cur = pinchState();
    if (cur && lastPinch && lastPinch.dist > 0 && cur.dist > 0) {
-    if (view.scale > 1) view = panBy(view, cur.midX - lastPinch.midX, cur.midY - lastPinch.midY, fitted, s);
+    // Before the pan: the point is measured on the image as drawn.
     const p = point({ clientX: cur.midX, clientY: cur.midY });
+    if (view.scale > 1) view = panBy(view, cur.midX - lastPinch.midX, cur.midY - lastPinch.midY, fitted, s);
     view = zoomAt(view, cur.dist / lastPinch.dist, p.x, p.y, fitted, s, max);
     draw();
    }
