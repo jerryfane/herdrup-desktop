@@ -98,7 +98,7 @@ func linuxGTK4FeedURL(arch string) string {
 // onto the MyGo 1.x update-linux-gtk4-<arch>.json feed, and holds older Linux
 // systems (Debian 12, Ubuntu 22.04) safely on 0.7.1 with a clear message.
 func configureLinuxGTK4Bridge(updater *appUpdater, reason *func() (string, bool)) {
-	if kioskEnabled() {
+	if kioskEnabled() || !mygo.Updater.Enabled() {
 		return
 	}
 	if linuxHasGTK414AndWebKit6(defaultLinuxLibDirs) {
