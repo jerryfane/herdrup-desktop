@@ -615,7 +615,7 @@ Each [release](https://github.com/jerryfane/herdrup-desktop/releases) has the in
   - or, on any distribution, without root: download `herdrup-<version>-linux-amd64.tar.gz` and
     `install.sh` into one folder and run `sh install.sh`. It installs the app in
     `~/.local/herdrup.app` with its menu entry (`sh install.sh --uninstall` removes it and keeps your
-    settings). The app needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`); the script says how to install it
+    settings). The app needs GTK 4.14+ and WebKitGTK 6.0 (`libgtk-4-1`, `libwebkitgtk-6.0-4`); the script says how to install them
     when it is missing.
 
 ## How it talks to herdr
@@ -706,7 +706,7 @@ herdr at the pin, or when `types_gen.go` is stale or hand-edited.
 
 ## Develop
 
-Needs Go 1.27.3+ and Bun. On Linux, the app needs WebKitGTK 4.1 at run time (`libwebkit2gtk-4.1-0`), and
+Needs Go 1.27.3+ and Bun. On Linux, the app needs GTK 4.14+ and WebKitGTK 6.0 at run time (`libgtk-4-1`, `libwebkitgtk-6.0-4`), and
 `libayatana-appindicator3-1` for its tray icon.
 
 ```sh

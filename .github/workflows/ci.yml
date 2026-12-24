@@ -131,7 +131,7 @@ jobs:
     # folder stays the literal "~/..." form: actions/cache hashes the literal path into the cache
     # version, so restore and save must see the same text (#418 lost last week's cache that way).
     env:
-      APT_PKGS: libwebkit2gtk-4.1-0 xvfb
+      APT_PKGS: libwebkitgtk-6.0-4 libgtk-4-1 xvfb
       APT_DEBS: ~/.cache/herdrup-apt
     steps:
       - uses: actions/checkout@v5
@@ -170,8 +170,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.APT_DEBS }}
-          key: apt-webkit-v1-${{ runner.os }}-${{ steps.aptweek.outputs.week }}
-          restore-keys: apt-webkit-v1-${{ runner.os }}-
+          key: apt-webkit-v2-${{ runner.os }}-${{ steps.aptweek.outputs.week }}
+          restore-keys: apt-webkit-v2-${{ runner.os }}-
       - name: Download WebKitGTK and a virtual display
         if: runner.os == 'Linux'
         id: aptdl
