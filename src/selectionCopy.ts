@@ -75,3 +75,18 @@ export function selectedTextIn(container: Node, selection?: Selection | null): s
  }
  return null;
 }
+
+/** Reads the selection a message menu should copy. Browsers on macOS select the word under the
+ *  pointer between a right press and its `contextmenu` event, so only a selection that was
+ *  already there at the press counts. A key opens the menu without a press. */
+export function menuSelectionReader(element: HTMLElement): () => string | null {
+ let press: { text: string | null } | null = null;
+ element.addEventListener("pointerdown", () => { press = { text: selectedTextIn(element) }; }, true);
+ element.addEventListener("keydown", () => { press = null; }, true);
+ return () => {
+  const before = press;
+  press = null;
+  const now = selectedTextIn(element);
+  return before && before.text !== now ? null : now;
+ };
+}

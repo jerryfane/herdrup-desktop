@@ -36,7 +36,7 @@ import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
 import type { FolderGramMember } from "./folderGram";
 import { searchField } from "./searchField";
-import { selectedTextIn } from "./selectionCopy";
+import { menuSelectionReader } from "./selectionCopy";
 import {
   Desk,
   events,
@@ -1752,11 +1752,7 @@ function messageRow(
   const hasText = blocks.length > 0 || hasCard;
   const { canReply, preview, canJumpPreview } = replyOpts;
   const items = model.menuItems({ hasFile: !!m.file, hasText: m.text !== "", saved: m.saved, savedCopy: false, canReply, pending: m.pending }).filter(item => !guest || item !== "Delete");
-  const menu = (part: HTMLElement) =>
-    part.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      openMessageMenu(m.id, items, part);
-    });
+  const menu = (part: HTMLElement) => bindMessageMenu(m.id, items, part);
   if (hasText) {
     const part = textPart(m.id, parsed, mine, hasCard, (embedded) => fileCardFor(m, embedded), preview, canJumpPreview);
     if (model.showsTail({ endsGroup, hasText: blocks.length > 0, hasCard, hasImage: !!imageFile })) part.append(tail(mine));
@@ -1852,10 +1848,7 @@ function savedRow(s: SavedGram, parsed: ParsedRowMessage): HTMLElement {
     );
     if (blocks.length > 0 && !hasCard) part.append(tail(mine));
     const items = model.menuItems({ hasFile: !!s.file, hasText: s.text !== "", saved: true, savedCopy: true });
-    part.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      openMessageMenu(s.id, items, part);
-    });
+    bindMessageMenu(s.id, items, part);
     parts.append(part);
     line.append(parts);
   }
@@ -2153,8 +2146,15 @@ function tail(mine: boolean): HTMLElement {
 
 let menuSelection: { id: string; text: string } | null = null;
 
-function openMessageMenu(id: string, items: string[], element: HTMLElement) {
-  const selected = selectedTextIn(element);
+function bindMessageMenu(id: string, items: string[], part: HTMLElement) {
+  const readSelection = menuSelectionReader(part);
+  part.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openMessageMenu(id, items, readSelection());
+  });
+}
+
+function openMessageMenu(id: string, items: string[], selected: string | null) {
   menuSelection = selected !== null ? { id, text: selected } : null;
   void Desk.gramMenu(id, items).then(
     (shown) => { if (shown === false && menuSelection?.id === id) menuSelection = null; },

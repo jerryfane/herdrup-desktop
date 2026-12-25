@@ -309,4 +309,27 @@ test("chat message menu Copy copies selected text remembered on open even if men
  fx.emit("chat:menu", { id: menuOpens[4]!.id, item: "Copy" });
  await fx.flush();
  expect(copied[4]).toBe("Alpha beta gamma");
+
+ // A selection that was there at the press is copied.
+ const beta = () => makeMockSelection({
+  text: "beta",
+  ranges: [{ startContainer: first as unknown as Node, endContainer: first as unknown as Node }],
+ });
+ activeSelection = beta();
+ first.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+ first.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+ await fx.flush();
+ fx.emit("chat:menu", { id: menuOpens[5]!.id, item: "Copy" });
+ await fx.flush();
+ expect(copied[5]).toBe("beta");
+
+ // macOS selects the word under the pointer after the press: that is not the user's selection.
+ activeSelection = null;
+ first.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+ activeSelection = beta();
+ first.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+ await fx.flush();
+ fx.emit("chat:menu", { id: menuOpens[6]!.id, item: "Copy" });
+ await fx.flush();
+ expect(copied[6]).toBe("Alpha beta gamma");
 });

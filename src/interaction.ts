@@ -82,7 +82,7 @@ import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
 import { tooltip } from "./tooltip";
-import { selectedTextIn } from "./selectionCopy";
+import { menuSelectionReader } from "./selectionCopy";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
@@ -5831,9 +5831,10 @@ class Detail {
  }
  bindMessageMenu(element: HTMLElement, text: string, markdown: boolean, offersMarkdown = false) {
   element.tabIndex = 0; element.setAttribute("aria-haspopup", "menu");
+  const readSelection = menuSelectionReader(element);
   const open = () => {
    const id = crypto.randomUUID();
-   const selection = selectedTextIn(element);
+   const selection = readSelection();
    this.messageMenu = { id, text, markdown, selection };
    void Desk.chatMenu(id, offersMarkdown).catch(error => {
     if (!this.disposed && this.messageMenu?.id === id) { this.messageMenu = null; this.setStatus(errorText(error)); }
