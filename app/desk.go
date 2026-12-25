@@ -140,6 +140,8 @@ type ConnState struct {
 	Herdr string `json:"herdr"`
 	// Live is true when events_v2 drives updates, false when polling.
 	Live  bool             `json:"live"`
+	// Demo is true while the app is showing the offline sample workspace.
+	Demo  bool             `json:"demo,omitempty"`
 	Guest *GuestConnection `json:"guest,omitempty"`
 }
 
@@ -425,6 +427,7 @@ type boardWatch struct {
 // Desk.mu, but work, which has its own lock.
 type link struct {
 	id            string // machineID of the machine
+	demo          bool   // true for offline in-memory demo workspace (never saved or synced)
 	agentActionID uint64 // rotated when the client or watch changes
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.
@@ -1606,13 +1609,10 @@ func (d *Desk) remember(m Machine) (saved Machine, err error) {
 	return m, nil
 }
 
-// start connects to m, replacing any current connection. The link knows
-// its profile by m's local id, and names the machine to guests by m until
-// its connection reads the profile as saved then (desk_guest_relabel.go).
-func (d *Desk) start(m Machine, password string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
-	d.mu.Lock()
+// replaceLinkLocked cancels any active connection, installs l, and clears live
+// board, peer, and presence state. Caller holds d.mu and must retire prev after
+// unlocking (via retireDetached).
+func (d *Desk) replaceLinkLocked(l *link, cancel context.CancelFunc) *link {
 	prev := d.link
 	if d.cancel != nil {
 		d.cancel()
@@ -1621,6 +1621,22 @@ func (d *Desk) start(m Machine, password string) {
 	d.link = l
 	d.board, d.peers = nil, nil
 	d.presence.show(nil, "", "")
+	return prev
+}
+
+func (d *Desk) retireDetached(prev *link, x detached) {
+	d.retireLinks(append(x.stop(), prev)...)
+	x.remove()
+}
+
+// start connects to m, replacing any current connection. The link knows
+// its profile by m's local id, and names the machine to guests by m until
+// its connection reads the profile as saved then (desk_guest_relabel.go).
+func (d *Desk) start(m Machine, password string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
+	d.mu.Lock()
+	prev := d.replaceLinkLocked(l, cancel)
 	// Gram belongs to the connection, its downloads to the machine, and the
 	// combined guest Gram ends: all of it changes with d.link, so a
 	// Disconnect detaches either none of it or all of it.
@@ -1632,8 +1648,7 @@ func (d *Desk) start(m Machine, password string) {
 	} else {
 		d.mu.Unlock()
 	}
-	d.retireLinks(append(x.stop(), prev)...)
-	x.remove()
+	d.retireDetached(prev, x)
 	l.work.Go(func() { d.run(ctx, l, m, password) })
 }
 

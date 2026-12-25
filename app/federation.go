@@ -65,6 +65,9 @@ func (l *link) engineLocked() (*engine.Client, error) {
 	if l.guest != nil {
 		return l.guestClient, nil
 	}
+	if l.demo && l.watch != nil && l.watch.client != nil {
+		return l.watch.client, nil
+	}
 	if l.client == nil {
 		return nil, errors.New("not connected")
 	}

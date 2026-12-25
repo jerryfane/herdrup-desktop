@@ -295,11 +295,19 @@ function markCreateButtons() {
   }
   syncAgentSearchVisibility();
 }
+function openHostsScreen() {
+  closeWriter();
+  if (state.demo) { closeInteraction(); void Desk.disconnect(); }
+  choosingHost = true;
+  settingsAsked = false;
+  render();
+}
+
 async function buildTopBar() {
   const generation = ++topBarGeneration, guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   let titleNodes: Node[], actionNodes: HTMLElement[], creates: HTMLButtonElement[] = [];
   let searchToggle: HTMLButtonElement | null = null;
-  const chooseHost = guestView ? guestActions.hosts : () => { closeWriter(); choosingHost = true; settingsAsked = false; render(); };
+  const chooseHost = guestView ? guestActions.hosts : openHostsScreen;
   const back = await barSlot("chevron.left", guestView ? "Machines" : "Choose host", chooseHost);
   if (selectedTab === "gram") {
     // gramSidebar: "Gram" with the amber unread count, then Read all and Refresh.
@@ -900,6 +908,18 @@ onTextSizeChanged(() => {
   if (!field.hidden) drawField();
 });
 
+// Neutral offline demo mode banner: shown whenever ConnState.demo is true so
+// reviewers and users always know the workspace holds sample data only.
+const demoBanner = el("div", "demo-banner");
+demoBanner.setAttribute("role", "status");
+demoBanner.hidden = true;
+const demoBannerLabel = el("span", "demo-banner-label", "Demo mode · sample data only");
+const demoBannerExit = el("button", "demo-banner-exit button-plain", "Exit demo");
+demoBannerExit.type = "button";
+demoBannerExit.onclick = openHostsScreen;
+demoBanner.append(demoBannerLabel, demoBannerExit);
+document.querySelector(".topbar")?.append(demoBanner);
+
 // The first render places the window without motion; later swaps push (render below).
 let renderedOnce = false, pushTimer = 0;
 function render() {
@@ -907,6 +927,8 @@ function render() {
   markCreateButtons();
   updatePromptLog(state, board);
   const showConnect = !(settingsAsked && tab === "settings") && (choosingHost || hostsHold() || (!state.guest && !board && state.phase !== "connecting" && state.phase !== "connected"));
+  demoBanner.hidden = !state.demo || showConnect;
+  $("sidebar").classList.toggle("demo-open", !demoBanner.hidden);
   const guestVisible = shareShown(state) && !showConnect;
   // The guest's Gram is every shared agent's (#697); its tab shows while one shares Gram.
   setGuestGram(guestVisible);

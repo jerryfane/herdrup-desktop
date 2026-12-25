@@ -323,22 +323,14 @@ func (d *Desk) ConnectGuest(id string) error {
 	l := &link{id: "guest:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), guestPoll: make(chan struct{}, 1), guestCtx: ctx}
 	l.access.Store(access)
 	d.mu.Lock()
-	prev := d.link
-	if d.cancel != nil {
-		d.cancel()
-	}
-	d.cancel = cancel
-	d.link = l
-	d.board, d.peers = nil, nil
-	d.presence.show(nil, "", "")
+	prev := d.replaceLinkLocked(l, cancel)
 	// A guest's Gram is every shared agent's at once (desk_guest_gram_hub.go),
 	// installed with the link as start does the owner's: the owner's Gram
 	// ends and the downloads become this connection's.
 	x := detached{composer: d.gramSwap(nil, ""), cache: d.gramClaimCache(l.id)}
 	hub := d.installGuestGram()
 	d.mu.Unlock()
-	d.retireLinks(append(x.stop(), prev)...)
-	x.remove()
+	d.retireDetached(prev, x)
 	hub.sync()
 	if !l.work.Go(func() {
 		defer cancel()

@@ -52,30 +52,32 @@ export function shareShown(state: Pick<ConnState, "guest">, browser = webGuest):
  *  previous connection's (boardOf): the new one shows its loading or its failure until its first
  *  list. One that is already the new connection's stays: the desktop publishes a saved machine's
  *  cached board before it says it is connecting. */
-export function connectionChanged(previous: Pick<ConnState, "guest">, next: Pick<ConnState, "guest">): boolean {
-  return next.guest?.access.guestID !== previous.guest?.access.guestID || next.guest?.access.endpoint.hostID !== previous.guest?.access.endpoint.hostID;
+export function connectionChanged(previous: Pick<ConnState, "guest" | "demo">, next: Pick<ConnState, "guest" | "demo">): boolean {
+  return !!previous.demo !== !!next.demo || next.guest?.access.guestID !== previous.guest?.access.guestID || next.guest?.access.endpoint.hostID !== previous.guest?.access.endpoint.hostID;
 }
 
 /** Whether board is the connection's state describes, by the link id every board carries
  *  (BoardUpdate.machineID, Go's and the browser's link.id alike): a share's
- *  "guest:<hostID>/<guestID>" (guest.Access.ID), a web owner's machine "owner:<hostID>", a saved
- *  SSH machine's its own id (a connection with no guest). */
-export function boardOf(state: Pick<ConnState, "guest">, board: Pick<BoardUpdate, "machineID">): boolean {
+ *  "guest:<hostID>/<guestID>" (guest.Access.ID), a web owner's machine "owner:<hostID>",
+ *  the offline demo's "demo", or a saved SSH machine's its own id. */
+export function boardOf(state: Pick<ConnState, "guest" | "demo">, board: Pick<BoardUpdate, "machineID">): boolean {
+  if (state.demo) return board.machineID === "demo";
   const g = state.guest;
-  if (!g) return !board.machineID.startsWith("guest:") && !board.machineID.startsWith("owner:");
+  if (!g) return !board.machineID.startsWith("guest:") && !board.machineID.startsWith("owner:") && board.machineID !== "demo";
   const host = g.access.endpoint.hostID;
   return board.machineID === `guest:${host}/${g.access.guestID}` || board.machineID === `owner:${host}`;
 }
 
 /** The board the shell keeps as the connection goes from previous to next: none when it is the
  *  previous connection's (connectionChanged), else the one it has. */
-export function boardAfter<B extends Pick<BoardUpdate, "machineID">>(previous: Pick<ConnState, "guest">, next: Pick<ConnState, "guest">, board: B | null): B | null {
+export function boardAfter<B extends Pick<BoardUpdate, "machineID">>(previous: Pick<ConnState, "guest" | "demo">, next: Pick<ConnState, "guest" | "demo">, board: B | null): B | null {
   return board !== null && connectionChanged(previous, next) && boardOf(previous, board) ? null : board;
 }
 
 /** Whether this connection may create, rename, close or administer (herdr#510): on the desktop the
- *  owner always may; a web owner's link only under a terminal-scope grant. */
-export function ownerWrites(state: Pick<ConnState, "guest">, browser = webGuest): boolean {
+ *  owner always may (except in offline demo mode); a web owner's link only under a terminal-scope grant. */
+export function ownerWrites(state: Pick<ConnState, "guest" | "demo">, browser = webGuest): boolean {
+  if (state.demo) return false;
   return !browser || state.guest?.ownerScope === "terminal";
 }
 

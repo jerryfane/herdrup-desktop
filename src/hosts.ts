@@ -28,6 +28,7 @@ import qrIcon from "../third_party/phosphor/web/qr-code.svg?url";
 import clipboardIcon from "../third_party/phosphor/web/clipboard.svg?url";
 import { errorText } from "./errors";
 import { appleSymbols } from "./platform";
+import { deskOffers } from "./shellModel";
 
 function action(text: string, run: () => void) {
  const button = element("button", "", text); button.type = "button"; button.onclick = run; return button;
@@ -299,6 +300,13 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   }
  }
  const inviteActions = element("div", "host-invite-actions"); inviteActions.append(invite, paste);
+ const demo = action("Try offline demo", () => {
+  message.hidden = true;
+  void Desk.connectDemo().then(() => showAgents(), report);
+ });
+ demo.className = "host-demo button-plain";
+ demo.setAttribute("aria-label", "Try offline demo with sample data");
+ demo.hidden = !deskOffers("connectDemo");
  // ConnectView.emptyState (HerdrApp.swift 1018-1069): what the app is, the two
  // prerequisites and the commands that start everything, each copyable.
  const empty = element("div", "host-empty"); empty.hidden = true; // refresh decides
@@ -355,7 +363,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   if (hasShared && pair.parentElement !== ownerBody) { ownerBody.append(empty, pair, add); shared.after(ownerSetup); }
   else if (!hasShared && pair.parentElement !== home) { ownerSetup.remove(); shared.after(empty, pair, add); ownerSetup.open = false; }
  };
- home.append(header.root, pairBox, section, synced, shared, empty, pair, add, inviteActions, message);
+ home.append(header.root, pairBox, section, synced, shared, empty, pair, add, inviteActions, demo, message);
  // The first-launch sign-in (1B) stands in front of the host home until it is answered. (The
  // browser has its own host home, web/hosts.ts.)
  const welcome = new AccountWelcome(() => { home.hidden = false; });

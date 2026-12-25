@@ -30,6 +30,7 @@
   --tabbar-inset: calc(var(--size-tab-bar) + var(--tabbar-bottom) + 6px);
   /* The floating sidebar top bar's resting inset (50 pt bar + 8 pt stack gap). */
   --topbar-inset: calc(var(--size-top-bar) + var(--space-stack-medium));
+  --size-demo-banner: 36px;
   /* Liquid Glass base tinted from Herdrup tokens (@themartianapp/glass). */
   --glass-base: color-mix(in srgb, var(--color-on-accent) 6%, var(--color-surface-raised));
   --glass-fill: color-mix(in srgb, var(--color-on-accent) 5%, var(--color-surface-raised));
@@ -367,6 +368,9 @@ html, body {
   scroll-padding-bottom: calc(var(--tabbar-inset) + var(--foot-notice, 0px));
   scrollbar-width: none;
 }
+.sidebar.demo-open {
+  --topbar-inset: calc(var(--size-top-bar) + var(--space-stack-medium) + var(--size-demo-banner) + var(--space-stack-small));
+}
 .sidebar.search-open .roster {
   padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
   scroll-padding-top: calc(var(--topbar-inset) + var(--size-search-field) + var(--space-stack-small));
@@ -618,6 +622,28 @@ html, body {
    the title exact; moved down by that pixel, measured on the 2x references.
    A relative offset leaves the card's height (and centring) alone. */
 .archived .note { position: relative; top: var(--pixel); color: var(--color-text-faint); overflow: hidden; text-overflow: ellipsis; }
+
+/* Offline demo banner: neutral surface, 1px hairline border, no decorative stripe. */
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--size-demo-banner);
+  margin: var(--space-stack-small) 0 0;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-hairline-quiet);
+  background: var(--color-surface);
+  color: var(--color-text-dim);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  line-height: var(--leading-system);
+  pointer-events: auto;
+}
+.demo-banner[hidden] { display: none; }
+.demo-banner-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-banner-exit { flex: none; padding: 2px 6px; font-size: inherit; font-weight: 600; color: var(--color-text); }
 
 /* emptyLine: 44 pt below the search field's 6 pt. A <p>: its default 1em
    margin collapsed with the search's 6 pt and drew the text 9 pt low. */

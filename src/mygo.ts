@@ -634,6 +634,8 @@ export interface ConnState {
   herdr: string;
   /** Live is true when events_v2 drives updates, false when polling. */
   live: boolean;
+  /** Demo is true while the app is showing the offline sample workspace. */
+  demo?: boolean;
   guest?: GuestConnection;
 }
 
@@ -2706,6 +2708,12 @@ export const Desk = {
    * connection. password is used only when the machine has no key file.
    */
   connect: bind<[Machine, string], void>("Desk.Connect", (m: Machine, password: string) => [m, password]),
+  /**
+   * ConnectDemo opens a self-contained offline demo workspace backed purely by
+   * in-memory invented sample data. It never touches machines.json, board cache,
+   * push registration, Gram storage, account sync, or the network.
+   */
+  connectDemo: bind<[], void>("Desk.ConnectDemo", () => []),
   connectGuest: bind<[string], void>("Desk.ConnectGuest", (id: string) => [id]),
   /**
    * CreateAgent starts kind in a new pane at folder (empty: herdr's default).
