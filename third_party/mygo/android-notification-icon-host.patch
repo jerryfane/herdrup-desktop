@@ -1,0 +1,13 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -862,8 +862,9 @@
+         val id = c.notificationID.ifEmpty { System.nanoTime().toString() }
+         val open = Intent(app, MyGoActivity::class.java).putExtra("mygo.notification", id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+         val pi = PendingIntent.getActivity(app, id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++        val smallIcon = app.resources.getIdentifier("ic_stat_notification", "drawable", app.packageName).takeIf { it != 0 } ?: app.applicationInfo.icon
+         val b = android.app.Notification.Builder(app, channel)
+-            .setSmallIcon(app.applicationInfo.icon)
++            .setSmallIcon(smallIcon)
+             .setContentTitle(c.title)
+             .setContentText(c.body)
+             .setContentIntent(pi)

@@ -180,6 +180,23 @@ esac`)
 		if out, err := acmd.CombinedOutput(); err != nil {
 			t.Fatalf("verify-aab valid failed: %v\n%s", err, out)
 		}
+		// Verify apksigner 37.0.0 output format ("V2 Signer: certificate SHA-256 digest:" / "V3.0 Signer: ...").
+		for _, v37Line := range []string{
+			"V2 Signer: certificate SHA-256 digest: " + wantSHA,
+			"V3.0 Signer: certificate SHA-256 digest: " + wantSHA,
+		} {
+			bin37 := makeStubBin(
+				t, "",
+				"Verifies\nV2 Signer: certificate DN: CN=Herdrup Release\n"+v37Line+"\nV2 Signer: public key SHA-256 digest: "+wrongSHA,
+				"package: name='com.jerryfane.herdrup' versionCode='102029' versionName='0.1.2-preview.29'",
+				"A: android:name=\"com.google.firebase.messaging.default_notification_icon\"",
+			)
+			vcmd37 := exec.Command("bash", script, "verify-apk", apk, sha)
+			vcmd37.Env = append(os.Environ(), "PATH="+bin37+":"+os.Getenv("PATH"))
+			if out, err := vcmd37.CombinedOutput(); err != nil {
+				t.Fatalf("verify-apk with apksigner 37 format (%q) failed: %v\n%s", v37Line, err, out)
+			}
+		}
 	})
 
 	t.Run("verify_rejects_cert_mismatch_and_debuggable", func(t *testing.T) {
@@ -223,6 +240,17 @@ esac`)
 		cmd3.Env = append(os.Environ(), "PATH="+binAABMismatch+":"+os.Getenv("PATH"))
 		if out, err := cmd3.CombinedOutput(); err == nil || !strings.Contains(string(out), "SHA-256 mismatch") {
 			t.Fatalf("expected AAB SHA-256 mismatch failure, err=%v out=\n%s", err, out)
+		}
+
+		// AAB containing unsigned entries must be rejected
+		binUnsigned := makeStubBin(t, "Owner: CN=Herdrup Release\n\t SHA256: 01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF", "", "", "")
+		if err := os.WriteFile(filepath.Join(binUnsigned, "jarsigner"), []byte("#!/usr/bin/env bash\necho 'jar verified.'\necho 'Warning: This jar contains unsigned entries which have not been integrity-checked.'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd4 := exec.Command("bash", script, "verify-aab", aab, sha)
+		cmd4.Env = append(os.Environ(), "PATH="+binUnsigned+":"+os.Getenv("PATH"))
+		if out, err := cmd4.CombinedOutput(); err == nil || !strings.Contains(string(out), "unsigned entries") {
+			t.Fatalf("expected unsigned entries rejection, err=%v out=\n%s", err, out)
 		}
 	})
 }

@@ -19,6 +19,10 @@ normalize_hex() {
 
 find_build_tool() {
   local tool="$1"
+  if [ -n "${ANDROID_BUILD_TOOLS_DIR:-}" ] && [ -x "${ANDROID_BUILD_TOOLS_DIR}/${tool}" ]; then
+    printf '%s\n' "${ANDROID_BUILD_TOOLS_DIR}/${tool}"
+    return 0
+  fi
   if command -v "$tool" >/dev/null 2>&1; then
     command -v "$tool"
     return 0
@@ -32,7 +36,7 @@ find_build_tool() {
       return 0
     fi
   fi
-  echo "::error::Required Android SDK build tool not found: $tool (ANDROID_HOME=${sdk:-unset})" >&2
+  echo "::error::Required Android SDK build tool not found: $tool (ANDROID_BUILD_TOOLS_DIR=${ANDROID_BUILD_TOOLS_DIR:-unset}, ANDROID_HOME=${sdk:-unset})" >&2
   exit 1
 }
 
@@ -123,7 +127,10 @@ cmd_verify_apk() {
   fi
 
   local actual_sha256
-  actual_sha256="$(printf '%s\n' "$sig_out" | awk -F'SHA-256 digest:' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | normalize_hex)"
+  # Match both apksigner <=36 ("Signer #1 certificate SHA-256 digest: ...")
+  # and apksigner 37+ ("V2 Signer: certificate SHA-256 digest: ...",
+  # "V3.0 Signer: certificate SHA-256 digest: ..."), while excluding public key lines.
+  actual_sha256="$(printf '%s\n' "$sig_out" | awk -F'SHA-256 digest:' '/Signer( #[0-9]+|:) certificate SHA-256 digest:/ {print $2; exit}' | normalize_hex)"
   if [ "$actual_sha256" != "$expected_sha256" ]; then
     echo "::error::APK signing cert SHA-256 mismatch: got '${actual_sha256:-none}', expected '$expected_sha256'." >&2
     exit 1
@@ -192,6 +199,11 @@ cmd_verify_aab() {
   fi
   if ! grep -Fq "jar verified." <<<"$js_out"; then
     echo "::error::jarsigner did not report 'jar verified.' for $aab" >&2
+    printf '%s\n' "$js_out" | tail -20 >&2
+    exit 1
+  fi
+  if grep -Fqi "unsigned entries" <<<"$js_out"; then
+    echo "::error::AAB $aab contains unsigned entries; refusing release." >&2
     printf '%s\n' "$js_out" | tail -20 >&2
     exit 1
   fi

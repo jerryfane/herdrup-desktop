@@ -150,6 +150,33 @@ func TestMygoAndroidNotificationIconRegression(t *testing.T) {
 	if err := os.WriteFile(androidPath, []byte(patched), 0o644); err != nil {
 		t.Fatalf("writing patched android.go: %v", err)
 	}
+	for _, kp := range []struct {
+		rel, expectedSha, patchName string
+	}{
+		{"internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt", "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73", "android-notification-icon-host.patch"},
+		{"internal/mobile/android/mygo/src/main/java/dev/mygo/KeepRunningService.kt", "145c461affe81dc3d275d9fe86db7999f478ba1d0dd92600023488df7736258a", "android-notification-icon-service.patch"},
+	} {
+		ktPath := filepath.Join(tmp, filepath.FromSlash(kp.rel))
+		origKt, err := os.ReadFile(ktPath)
+		if err != nil {
+			t.Fatalf("reading %s: %v", kp.rel, err)
+		}
+		ktSum := sha256.Sum256(origKt)
+		if got := hex.EncodeToString(ktSum[:]); got != kp.expectedSha {
+			t.Fatalf("upstream %s sha256 mismatch: got %s want %s", kp.rel, got, kp.expectedSha)
+		}
+		ktPatch, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", kp.patchName))
+		if err != nil {
+			t.Fatalf("reading %s: %v", kp.patchName, err)
+		}
+		patchedKt, err := applyStrictUnifiedPatch(string(origKt), string(ktPatch))
+		if err != nil {
+			t.Fatalf("applying %s: %v", kp.patchName, err)
+		}
+		if err := os.WriteFile(ktPath, []byte(patchedKt), 0o644); err != nil {
+			t.Fatalf("writing patched %s: %v", kp.rel, err)
+		}
+	}
 
 	realIconBytes, err := os.ReadFile(filepath.Join(root, "resources", "android-notification-icon.png"))
 	if err != nil {

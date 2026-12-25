@@ -11,15 +11,15 @@ export function androidVersionCode(version: string): number {
   const minor = Number(m[2]);
   const patch = Number(m[3]);
   const preview = m[4] === undefined ? 999 : Number(m[4]);
-  if (major > 200 || minor > 99 || patch > 99 || preview < 0 || preview > 999) {
+  if (major > 200 || minor > 99 || patch > 99) {
     throw new Error(`Version component out of range for Android versionCode: ${version}`);
   }
   if (m[4] !== undefined && preview >= 999) {
     throw new Error(`Preview number must be < 999 for Android versionCode: ${version}`);
   }
   const code = (major * 10000 + minor * 100 + patch) * 1000 + preview;
-  if (code <= 0 || code > 2_100_000_000) {
-    throw new Error(`Computed Android versionCode out of Play range: ${code}`);
+  if (code <= 0) {
+    throw new Error(`Computed Android versionCode must be positive: ${code}`);
   }
   return code;
 }

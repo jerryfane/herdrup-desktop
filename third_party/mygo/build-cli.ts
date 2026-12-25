@@ -24,9 +24,13 @@ const updatesPatch = join(import.meta.dir, "delta-prerelease-bases.patch");
 const linuxGTK4UpdatesPatch = join(import.meta.dir, "linux-gtk4-updates.patch");
 const linuxGTK4InstallPatch = join(import.meta.dir, "linux-gtk4-installscript.patch");
 const androidNotificationIconPatch = join(import.meta.dir, "android-notification-icon.patch");
+const androidNotificationHostPatch = join(import.meta.dir, "android-notification-icon-host.patch");
+const androidNotificationServicePatch = join(import.meta.dir, "android-notification-icon-service.patch");
 const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251";
 const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729";
 const expectedAndroidSha256 = "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78";
+const expectedAndroidHostSha256 = "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73";
+const expectedAndroidServiceSha256 = "145c461affe81dc3d275d9fe86db7999f478ba1d0dd92600023488df7736258a";
 
 function sha256Hex(data: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -205,6 +209,31 @@ try {
     "third_party/mygo/android-notification-icon.patch",
   );
   await writeFile(androidPath, patchedAndroid, "utf8");
+
+  for (const [rel, expectedSha, patchFile, label] of [
+    [
+      "internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt",
+      expectedAndroidHostSha256,
+      androidNotificationHostPatch,
+      "third_party/mygo/android-notification-icon-host.patch",
+    ],
+    [
+      "internal/mobile/android/mygo/src/main/java/dev/mygo/KeepRunningService.kt",
+      expectedAndroidServiceSha256,
+      androidNotificationServicePatch,
+      "third_party/mygo/android-notification-icon-service.patch",
+    ],
+  ] as const) {
+    const filePath = join(work, rel);
+    const bytes = await readFile(filePath);
+    const actualSha = sha256Hex(bytes);
+    if (actualSha !== expectedSha) {
+      throw new Error(`Upstream ${rel} sha256 mismatch (got ${actualSha}, expected ${expectedSha}); review and update ${label}`);
+    }
+    const patch = await readFile(patchFile, "utf8");
+    const patched = applyUnifiedPatch(new TextDecoder().decode(bytes), patch, label);
+    await writeFile(filePath, patched, "utf8");
+  }
   run(["go", "vet", "./cmd/mygo"], work);
   await mkdir(dirname(outPath), { recursive: true });
   run(["go", "build", "-o", outPath, "./cmd/mygo"], work);
