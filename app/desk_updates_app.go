@@ -184,6 +184,8 @@ func newAppUpdates() *appUpdates {
 		// The Microsoft Store updates its package (store.go): the same.
 		updater = offUpdater{}
 		reason = func() (string, bool) { return storeUpdateReason, false }
+	default:
+		configureLinuxGTK4Bridge(&updater, &reason)
 	}
 	return &appUpdates{
 		updater: updater,
