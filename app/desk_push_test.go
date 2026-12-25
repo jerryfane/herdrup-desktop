@@ -501,3 +501,36 @@ func TestRemoveDisconnectedOwnerMachineUnregistersPush(t *testing.T) {
 		t.Fatal("timed out waiting for offline owner unregister_device")
 	}
 }
+
+func TestResolveAndroidFirebaseConfigDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("HERDRUP_ANDROID_FIREBASE_PROJECT_ID", "")
+	t.Setenv("HERDRUP_ANDROID_FIREBASE_APP_ID", "")
+	t.Setenv("HERDRUP_ANDROID_FIREBASE_API_KEY", "")
+	t.Setenv("HERDRUP_ANDROID_FIREBASE_SENDER_ID", "")
+
+	// Default build config must be complete for com.jerryfane.herdrup / herdrup-9eb83.
+	fb := resolveAndroidFirebaseConfig()
+	if !fb.complete() {
+		t.Fatalf("expected complete default Firebase config, got %+v", fb)
+	}
+	if fb.ProjectID != "herdrup-9eb83" || fb.SenderID != "541830934869" {
+		t.Fatalf("unexpected default Firebase identifiers: %+v", fb)
+	}
+	if fb.AppID != "1:541830934869:android:bf12ddbab8b9308f683fdc" {
+		t.Fatalf("unexpected default AppID: %q", fb.AppID)
+	}
+
+	// Build-time -ldflags override defaults.
+	origProject := androidFirebaseProjectID
+	t.Cleanup(func() { androidFirebaseProjectID = origProject })
+	androidFirebaseProjectID = "ld-project"
+	if got := resolveAndroidFirebaseConfig().ProjectID; got != "ld-project" {
+		t.Fatalf("ld override = %q, want ld-project", got)
+	}
+
+	// Runtime env var overrides both defaults and -ldflags.
+	t.Setenv("HERDRUP_ANDROID_FIREBASE_PROJECT_ID", "env-project")
+	if got := resolveAndroidFirebaseConfig().ProjectID; got != "env-project" {
+		t.Fatalf("env override = %q, want env-project", got)
+	}
+}
