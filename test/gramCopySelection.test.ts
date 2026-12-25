@@ -191,7 +191,9 @@ beforeAll(async () => {
   saved[k] = G[k];
   G[k] = v;
  }
- gram = await importPage(() => import("../src/gram"));
+ // Its own copy: gram.ts holds one page for the process, and gramAutoRead.test.ts mounts that one.
+ const copy = "../src/gram?copySelection";
+ gram = await importPage(() => import(copy) as Promise<typeof GramModule>);
  detail = doc.createElement("div");
  sidebar = doc.createElement("div");
  const anchor = doc.createElement("div");
