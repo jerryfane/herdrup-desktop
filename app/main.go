@@ -14,6 +14,7 @@ import (
 
 func main() {
 	firstRun := armFirstRunDeadline()
+	fitWebKitSandbox()
 	isMobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
 	// Linux keeps the data of the app's former name apart (userdata_rename.go).
 	if !isMobile {
