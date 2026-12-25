@@ -16,7 +16,7 @@ export function pairNotice(r: { deviceName: string }): string {
 
 const PLATFORMS: Record<string, string> = {
  macos: "HerdrUp Desktop on macOS", windows: "HerdrUp Desktop on Windows", linux: "HerdrUp Desktop on Linux",
- ios: "HerdrUp on iPhone", ipados: "HerdrUp on iPad",
+ ios: "HerdrUp on iPhone", ipados: "HerdrUp on iPad", android: "HerdrUp on Android",
 };
 
 /** The app and platform the request came from ("HerdrUp Desktop on macOS"). */

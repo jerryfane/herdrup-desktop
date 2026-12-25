@@ -49,6 +49,8 @@ func accountPlatform(goos string) string {
 		return "macos"
 	case "windows":
 		return "windows"
+	case "android":
+		return "android"
 	}
 	return "linux"
 }

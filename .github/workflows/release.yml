@@ -508,9 +508,119 @@ jobs:
           retention-days: 14
           path: ${{ runner.temp }}/msix-out/
 
+  # Signed Android arm64 release (.aab for Google Play via Play App Signing
+  # upload key, plus signed .apk). Opt-in via repository variable
+  # ANDROID_RELEASE_ENABLED=true so missing Android keys never block Mac,
+  # Windows, or Linux releases. Once enabled, fails immediately if any
+  # upload-key signing secret is missing (never falls back to Android's debug
+  # signing key). Requires repository secrets ANDROID_KEYSTORE_BASE64,
+  # ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS (optional
+  # ANDROID_KEY_PASSWORD defaults to the keystore password).
+  android:
+    name: Build (Android arm64)
+    if: vars.ANDROID_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the tag against the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Prepare Android release keystore (fail closed if missing)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          bash scripts/android-release.sh prepare-keystore \
+            "$RUNNER_TEMP/android-release.keystore" \
+            "$RUNNER_TEMP/android-cert.sha256"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - name: Ensure Android SDK platform 36, build-tools and NDK 27.2.12479018
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$sdk"
+          export ANDROID_SDK_ROOT="$sdk"
+          sdkmanager="${sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(find "$sdk/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -1)"
+          fi
+          yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" --sdk_root="$sdk" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS_DIR=$sdk/build-tools/36.0.0" >> "$GITHUB_ENV"
+      - name: Build patched mygo CLI
+        run: |
+          cli="$RUNNER_TEMP/mygo-cli"
+          bun run third_party/mygo/build-cli.ts "$cli"
+          echo "MYGO_CLI_BINARY=$cli" >> "$GITHUB_ENV"
+      - name: Build signed Android AAB and APK
+        env:
+          HERDRUP_ANDROID_KEYSTORE: ${{ runner.temp }}/android-release.keystore
+          HERDRUP_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MYGO_LDFLAGS: -X main.release=1
+        run: bun run build -- -platform android/arm64
+      - name: Verify signed AAB and APK and collect artifacts
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version package.json)"
+          built_aab="build/android/herdrup-${version}.aab"
+          built_apk="build/android/herdrup-${version}.apk"
+          test -s "$built_aab"
+          test -s "$built_apk"
+          bash scripts/android-release.sh verify-aab "$built_aab" "$RUNNER_TEMP/android-cert.sha256"
+          bash scripts/android-release.sh verify-apk "$built_apk" "$RUNNER_TEMP/android-cert.sha256"
+          mkdir -p "$RUNNER_TEMP/installers"
+          cp "$built_aab" "$RUNNER_TEMP/installers/herdrup-${version}-android-arm64.aab"
+          cp "$built_apk" "$RUNNER_TEMP/installers/herdrup-${version}-android-arm64.apk"
+          ls -lh "$RUNNER_TEMP/installers"
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/android-release.keystore" "$RUNNER_TEMP/android-cert.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdrup-Android
+          if-no-files-found: error
+          retention-days: 14
+          path: ${{ runner.temp }}/installers/
+
   checksums:
     name: Checksums
-    needs: [build, check-windows, check-linux, msix]
+    needs: [build, check-windows, check-linux, msix, android]
+    # Run when every desktop job succeeded and Android either succeeded (when
+    # ANDROID_RELEASE_ENABLED=true) or was skipped (when off). Including
+    # !cancelled() here and on downstream publish / notify-guest-web disables
+    # GitHub Actions' implicit success(), which otherwise skips any job with a
+    # skipped transitive ancestor.
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.check-windows.result == 'success' &&
+      needs.check-linux.result == 'success' &&
+      needs.msix.result == 'success' &&
+      (needs.android.result == 'success' || needs.android.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -536,7 +646,11 @@ jobs:
   publish:
     name: Release of a tag
     needs: checksums
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() &&
+      needs.checksums.result == 'success' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -592,6 +706,7 @@ jobs:
   notify-guest-web:
     name: Trigger Guest Web auto-vendor
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

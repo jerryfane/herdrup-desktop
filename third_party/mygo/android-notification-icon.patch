@@ -1,0 +1,71 @@
+--- a/cmd/mygo/android.go
++++ b/cmd/mygo/android.go
+@@ -463,6 +463,9 @@
+ 	for _, x := range plugins.manifestApplication() {
+ 		b.WriteString(x + "\n")
+ 	}
++	if hasAndroidNotificationIcon(c) {
++		b.WriteString("        <meta-data android:name=\"com.google.firebase.messaging.default_notification_icon\" android:resource=\"@drawable/ic_stat_notification\" />\n")
++	}
+ 	b.WriteString("    </application>\n</manifest>\n")
+ 	return []byte(b.String())
+ }
+@@ -471,6 +474,36 @@
+ // density: 48dp. Those of an adaptive icon's layers are 108dp.
+ var androidIconSizes = map[string]int{"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+ 
++// androidNotificationIconPath is the optional monochrome white-on-transparent
++// status bar / notification silhouette icon (24dp at each density).
++const androidNotificationIconPath = "resources/android-notification-icon.png"
++
++var androidNotificationIconSizes = map[string]int{"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}
++
++func hasAndroidNotificationIcon(c *Config) bool {
++	return c != nil && c.root != "" && fileExists(c.path(androidNotificationIconPath))
++}
++
++func writeAndroidNotificationIcons(c *Config, res string) error {
++	if !hasAndroidNotificationIcon(c) {
++		return nil
++	}
++	src, err := os.ReadFile(c.path(androidNotificationIconPath))
++	if err != nil {
++		return err
++	}
++	img, err := png.Decode(bytes.NewReader(src))
++	if err != nil {
++		return fmt.Errorf("%s: %v", androidNotificationIconPath, err)
++	}
++	for density, size := range androidNotificationIconSizes {
++		if err := writeIconPNG(filepath.Join(res, "drawable-"+density, "ic_stat_notification.png"), resize(img, size)); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
+ // androidIcons writes the launcher icon at each density into res, with the
+ // adaptive icon of Android 8.0 and later over it. It reports whether the app
+ // has one.
+@@ -732,6 +765,9 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	if err := writeAndroidNotificationIcons(dc, res); err != nil {
++		return err
++	}
+ 	if err := writeAndroidTheme(res, dc.Android); err != nil {
+ 		return err
+ 	}
+@@ -1137,6 +1173,11 @@
+ 			return "", err
+ 		}
+ 	}
++	if dc.root != "" {
++		if err := hashIfExists(h, dc.path(androidNotificationIconPath)); err != nil {
++			return "", err
++		}
++	}
+ 	return hex.EncodeToString(h.Sum(nil)), nil
+ }
+ 

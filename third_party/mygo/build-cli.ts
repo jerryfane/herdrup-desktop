@@ -1,6 +1,7 @@
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import patchesManifest from "./patches.json";
 import upstream from "./upstream.json";
 
 // Builds the pinned mygo CLI from its verified Go module source with our
@@ -11,17 +12,15 @@ import upstream from "./upstream.json";
 //     GTK 4 (MyGo 1.x) update manifests under update-linux-gtk4-<arch>.json so
 //     installed MyGo 0.7.1 (GTK 3) Linux builds on Debian 12 / Ubuntu 22.04
 //     never self-update into a GTK 4.14+ binary they cannot start.
+//   - android-notification-icon.patch: emit monochrome drawable-*/ic_stat_notification.png
+//     and FCM default_notification_icon meta-data when resources/android-notification-icon.png
+//     is present.
 const outArg = process.argv[2];
 if (!outArg) {
   throw new Error("Usage: bun run third_party/mygo/build-cli.ts <output-binary-path>");
 }
 const outPath = resolve(outArg);
 const root = resolve(import.meta.dir, "../..");
-const updatesPatch = join(import.meta.dir, "delta-prerelease-bases.patch");
-const linuxGTK4UpdatesPatch = join(import.meta.dir, "linux-gtk4-updates.patch");
-const linuxGTK4InstallPatch = join(import.meta.dir, "linux-gtk4-installscript.patch");
-const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251";
-const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729";
 
 function sha256Hex(data: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -121,69 +120,28 @@ async function makeWritable(dir: string): Promise<void> {
 const work = await mkdtemp(join(tmpdir(), "mygo-cli-build-"));
 try {
   // Copy only what cmd/mygo needs from the verified upstream module cache.
-  for (const rel of [
-    "go.mod",
-    "go.sum",
-    "cmd/mygo",
-    "i18n",
-    "internal/download",
-    "internal/i18ngen",
-    "internal/i18nlink",
-    "internal/l10n",
-    "internal/mobile",
-    "internal/nativegen",
-    "internal/nativelib",
-    "internal/nsis",
-    "internal/squashfs",
-    "internal/uimigrate",
-    "internal/uivet",
-    "internal/update",
-    "internal/wait",
-    "internal/webview2",
-    "locales",
-  ]) {
+  for (const rel of patchesManifest.copyPaths) {
     const dst = join(work, rel);
     await mkdir(dirname(dst), { recursive: true });
     await cp(join(source.Dir, rel), dst, { recursive: true });
   }
   await makeWritable(work);
-  const updatesPath = join(work, "cmd/mygo/updates.go");
-  const updatesBytes = await readFile(updatesPath);
-  const actualSha256 = sha256Hex(updatesBytes);
-  if (actualSha256 !== expectedUpdatesSha256) {
-    throw new Error(
-      `Upstream cmd/mygo/updates.go sha256 mismatch (got ${actualSha256}, expected ${expectedUpdatesSha256}); review and update third_party/mygo/delta-prerelease-bases.patch`,
-    );
+  for (const entry of patchesManifest.files) {
+    const filePath = join(work, entry.path);
+    const origBytes = await readFile(filePath);
+    const actualSha256 = sha256Hex(origBytes);
+    if (actualSha256 !== entry.sha256) {
+      throw new Error(
+        `Upstream ${entry.path} sha256 mismatch (got ${actualSha256}, expected ${entry.sha256}); review and update ${entry.patches.join(", ")}`,
+      );
+    }
+    let content = new TextDecoder().decode(origBytes);
+    for (const patchName of entry.patches) {
+      const patchText = await readFile(join(import.meta.dir, patchName), "utf8");
+      content = applyUnifiedPatch(content, patchText, `third_party/mygo/${patchName}`);
+    }
+    await writeFile(filePath, content, "utf8");
   }
-  const patchText = await readFile(updatesPatch, "utf8");
-  let patchedUpdates = applyUnifiedPatch(
-    new TextDecoder().decode(updatesBytes),
-    patchText,
-    "third_party/mygo/delta-prerelease-bases.patch",
-  );
-  const linuxUpdatesPatchText = await readFile(linuxGTK4UpdatesPatch, "utf8");
-  patchedUpdates = applyUnifiedPatch(
-    patchedUpdates,
-    linuxUpdatesPatchText,
-    "third_party/mygo/linux-gtk4-updates.patch",
-  );
-  await writeFile(updatesPath, patchedUpdates, "utf8");
-
-  const installScriptPath = join(work, "cmd/mygo/installscript.go");
-  const installScriptBytes = await readFile(installScriptPath);
-  const actualInstallSha256 = sha256Hex(installScriptBytes);
-  if (actualInstallSha256 !== expectedInstallScriptSha256) {
-    throw new Error(
-      `Upstream cmd/mygo/installscript.go sha256 mismatch (got ${actualInstallSha256}, expected ${expectedInstallScriptSha256}); review and update third_party/mygo/linux-gtk4-installscript.patch`,
-    );
-  }
-  const linuxInstallPatchText = await readFile(linuxGTK4InstallPatch, "utf8");
-  const patchedInstallScript = applyUnifiedPatch(
-    new TextDecoder().decode(installScriptBytes),
-    linuxInstallPatchText,
-    "third_party/mygo/linux-gtk4-installscript.patch",
-  );
-  await writeFile(installScriptPath, patchedInstallScript, "utf8");
   run(["go", "vet", "./cmd/mygo"], work);
   await mkdir(dirname(outPath), { recursive: true });
   run(["go", "build", "-o", outPath, "./cmd/mygo"], work);

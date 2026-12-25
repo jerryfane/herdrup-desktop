@@ -465,7 +465,8 @@ function enrolmentProblem(code: string): string {
 
 function deviceIcon(platform: string): string {
  switch (platform) {
-  case "ios": return "iphone";
+  case "ios":
+  case "android": return "iphone";
   case "ipados": return "ipad";
   case "macos": return "laptopcomputer";
   case "web": return "globe";
@@ -477,6 +478,7 @@ function platformName(platform: string): string {
  switch (platform) {
   case "ios": return "iPhone";
   case "ipados": return "iPad";
+  case "android": return "Android";
   case "macos": return "Mac";
   case "windows": return "Windows";
   case "linux": return "Linux";

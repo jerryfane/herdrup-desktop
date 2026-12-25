@@ -233,7 +233,7 @@ type refresh struct {
 }
 
 // New returns a client for service (DefaultService when ""). platform is
-// the service's platform name: macos, windows or linux.
+// the service's platform name: macos, windows, linux or android.
 func New(service, platform string, store Store, client *http.Client, opts ...Option) *Client {
 	if service == "" {
 		service = DefaultService
