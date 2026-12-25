@@ -1,6 +1,7 @@
 import { defineConfig } from "mygo-cli";
 import pkg from "./package.json" with { type: "json" };
 import speechResources from "./speech/resources.json" with { type: "json" };
+import { androidVersionCode } from "./scripts/androidVersionCode";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 
@@ -75,6 +76,7 @@ export default defineConfig(({ command }) => ({
     // Android package names cannot contain hyphens; keep desktop's identifier
     // unchanged and give Android a valid Play Store application ID.
     identifier: "com.jerryfane.herdrup",
+    versionCode: androidVersionCode(pkg.version),
     permissions: ["CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS"],
     keystore: process.env.HERDRUP_ANDROID_KEYSTORE,
     keyAlias: process.env.HERDRUP_ANDROID_KEY_ALIAS,

@@ -11,6 +11,9 @@ import upstream from "./upstream.json";
 //     GTK 4 (MyGo 1.x) update manifests under update-linux-gtk4-<arch>.json so
 //     installed MyGo 0.7.1 (GTK 3) Linux builds on Debian 12 / Ubuntu 22.04
 //     never self-update into a GTK 4.14+ binary they cannot start.
+//   - android-notification-icon.patch: emit monochrome drawable-*/ic_stat_notification.png
+//     and FCM default_notification_icon meta-data when resources/android-notification-icon.png
+//     is present.
 const outArg = process.argv[2];
 if (!outArg) {
   throw new Error("Usage: bun run third_party/mygo/build-cli.ts <output-binary-path>");
@@ -20,8 +23,10 @@ const root = resolve(import.meta.dir, "../..");
 const updatesPatch = join(import.meta.dir, "delta-prerelease-bases.patch");
 const linuxGTK4UpdatesPatch = join(import.meta.dir, "linux-gtk4-updates.patch");
 const linuxGTK4InstallPatch = join(import.meta.dir, "linux-gtk4-installscript.patch");
+const androidNotificationIconPatch = join(import.meta.dir, "android-notification-icon.patch");
 const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251";
 const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729";
+const expectedAndroidSha256 = "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78";
 
 function sha256Hex(data: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -184,6 +189,22 @@ try {
     "third_party/mygo/linux-gtk4-installscript.patch",
   );
   await writeFile(installScriptPath, patchedInstallScript, "utf8");
+
+  const androidPath = join(work, "cmd/mygo/android.go");
+  const androidBytes = await readFile(androidPath);
+  const actualAndroidSha256 = sha256Hex(androidBytes);
+  if (actualAndroidSha256 !== expectedAndroidSha256) {
+    throw new Error(
+      `Upstream cmd/mygo/android.go sha256 mismatch (got ${actualAndroidSha256}, expected ${expectedAndroidSha256}); review and update third_party/mygo/android-notification-icon.patch`,
+    );
+  }
+  const androidIconPatchText = await readFile(androidNotificationIconPatch, "utf8");
+  const patchedAndroid = applyUnifiedPatch(
+    new TextDecoder().decode(androidBytes),
+    androidIconPatchText,
+    "third_party/mygo/android-notification-icon.patch",
+  );
+  await writeFile(androidPath, patchedAndroid, "utf8");
   run(["go", "vet", "./cmd/mygo"], work);
   await mkdir(dirname(outPath), { recursive: true });
   run(["go", "build", "-o", outPath, "./cmd/mygo"], work);
