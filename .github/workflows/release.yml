@@ -706,7 +706,7 @@ jobs:
   notify-guest-web:
     name: Trigger Guest Web auto-vendor
     needs: publish
-    if: !cancelled() && needs.publish.result == 'success'
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
