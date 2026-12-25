@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,21 +38,13 @@ func (d *Desk) ConnectDemo() {
 	}
 
 	d.mu.Lock()
-	prev := d.link
-	if d.cancel != nil {
-		d.cancel()
-	}
-	d.cancel = cancel
-	d.link = l
-	d.board, d.peers = nil, nil
-	d.presence.show(nil, "", "")
+	prev := d.replaceLinkLocked(l, cancel)
 	x := detached{composer: d.gramSwap(nil, ""), hub: d.detachGuestGram(), cache: d.gramDetachCache()}
 	d.state = ConnState{Phase: "connecting", Machine: demoLabel, Demo: true}
 	StateChanged.Broadcast(d.state)
 	d.mu.Unlock()
 
-	d.retireLinks(append(x.stop(), prev)...)
-	x.remove()
+	d.retireDetached(prev, x)
 	l.work.Go(func() { d.runDemo(ctx, l, ec) })
 }
 
@@ -262,9 +255,6 @@ func (t *demoTransport) handle(method string, raw []byte) (any, *bridge.APIError
 		Rows   int    `json:"rows"`
 		After  string `json:"after"`
 		Before string `json:"before"`
-		Wait   *struct {
-			Until []string `json:"until"`
-		} `json:"wait"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -286,6 +276,7 @@ func (t *demoTransport) handle(method string, raw []byte) (any, *bridge.APIError
 				"agent_transcript":         true,
 				"agent_prompt":             true,
 				"agent_answer":             true,
+				"ask_dismiss":              true,
 				"pane_send_bracketed_text": true,
 			},
 		}, nil
@@ -330,14 +321,10 @@ func (t *demoTransport) handle(method string, raw []byte) (any, *bridge.APIError
 			map[string]any{"kind": "reply", "id": fmt.Sprintf("dr-%d", n), "ts_ms": now + 1, "final": true, "text": "Offline demo reply: your message was received locally. Connect a machine running `herdr` to talk to live agents."},
 		)
 		t.entries[pane] = cur
-		delivery := "written_to_pty"
-		if p.Wait != nil && len(p.Wait.Until) > 0 {
-			delivery = "submitted"
-		}
 		return map[string]any{
 			"type":     "agent_prompted",
 			"agent":    map[string]any{"pane_id": pane, "agent": "omp", "agent_status": "idle"},
-			"delivery": delivery,
+			"delivery": "submitted",
 		}, nil
 	case "agent.answer":
 		if p.Target != "demo:p1" || t.answered {
@@ -371,13 +358,14 @@ func (t *demoTransport) handle(method string, raw []byte) (any, *bridge.APIError
 		t.notifyBoardLocked()
 		return map[string]any{"type": "ask_dismissed", "dismissed": true}, nil
 	case "pane.send_text", "pane.send_bracketed_text":
-		t.seq[p.Pane] += uint64(len(p.Text))
+		echoed := demoTerminalEcho.Replace(p.Text)
+		t.seq[p.Pane] += uint64(len(echoed))
 		t.emitPTYLocked(p.Pane, map[string]any{
 			"stream":   "pane.bytes",
 			"frame":    "data",
 			"seq":      t.seq[p.Pane],
 			"epoch":    1,
-			"data_b64": base64.StdEncoding.EncodeToString([]byte(p.Text)),
+			"data_b64": base64.StdEncoding.EncodeToString([]byte(echoed)),
 		})
 		return map[string]any{"type": "ok"}, nil
 	case "pane.set_pty_size":
@@ -390,18 +378,12 @@ func (t *demoTransport) handle(method string, raw []byte) (any, *bridge.APIError
 			"rows":   p.Rows,
 		})
 		return map[string]any{"type": "pane_pty_size", "pane_id": p.Pane, "cols": p.Cols, "rows": p.Rows, "locked": true}, nil
-	case "pane.history":
-		return map[string]any{
-			"type":        "pane_history",
-			"pane_id":     p.Pane,
-			"history_b64": base64.StdEncoding.EncodeToString([]byte("Sample terminal session started (offline demo)\r\n")),
-			"cursor":      nil,
-			"rows":        1,
-		}, nil
 	default:
 		return nil, &bridge.APIError{Code: "unknown_method", Message: method}
 	}
 }
+
+var demoTerminalEcho = strings.NewReplacer("\r\n", "\r\n$ ", "\r", "\r\n$ ", "\n", "\r\n$ ")
 
 func (t *demoTransport) OpenStream(ctx context.Context, method string, params any) (engine.Stream, error) {
 	if err := ctx.Err(); err != nil {

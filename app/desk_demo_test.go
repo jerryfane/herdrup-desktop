@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -133,8 +134,8 @@ func TestDemoModeOfflineAndIsolated(t *testing.T) {
 	if hasAsk, _ := decodePage(trPage.Raw); !hasAsk {
 		t.Fatal("expected initial pending_ask on demo:p1")
 	}
-	if _, err := ec.AgentAnswer(ctx, herdrapi.AgentAnswerParams{Target: "demo:p1", Option: demoQuestionOptions[0]}); err != nil {
-		t.Fatalf("AgentAnswer: %v", err)
+	if _, err := d.ChatAnswer(ctx, "tok-demo-1", "demo-q1", demoQuestionOptions[0]); err != nil {
+		t.Fatalf("ChatAnswer: %v", err)
 	}
 	trAfter, err := ec.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: "demo:p1"})
 	if err != nil {
@@ -144,8 +145,20 @@ func TestDemoModeOfflineAndIsolated(t *testing.T) {
 		t.Fatal("expected pending_ask to clear after answering")
 	}
 
-	if _, err := ec.AgentPrompt(ctx, herdrapi.AgentPromptParams{Target: "demo:p1", Text: "Hello demo"}); err != nil {
-		t.Fatalf("AgentPrompt: %v", err)
+	// Verify Desk.ChatPrompt settles immediately with delivery="submitted" (no failing agent.get polls).
+	promptRaw, err := d.ChatPrompt(ctx, "tok-demo-1", "Hello demo")
+	if err != nil {
+		t.Fatalf("ChatPrompt: %v", err)
+	}
+	var promptResp struct {
+		Delivery  string `json:"delivery"`
+		Verifying bool   `json:"verifying"`
+	}
+	if err := json.Unmarshal([]byte(promptRaw), &promptResp); err != nil {
+		t.Fatalf("unmarshal ChatPrompt response %q: %v", promptRaw, err)
+	}
+	if promptResp.Delivery != "submitted" || promptResp.Verifying {
+		t.Fatalf("expected immediate delivery=submitted without verifying in demo mode, got %s", promptRaw)
 	}
 	trPrompted, err := ec.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: "demo:p1"})
 	if err != nil {
@@ -168,20 +181,55 @@ func TestDemoModeOfflineAndIsolated(t *testing.T) {
 	if frame.Frame != "reset" {
 		t.Fatalf("expected reset frame, got %q", frame.Frame)
 	}
-	if err := ec.PaneSendText(ctx, "demo:p1", "echo hi\n"); err != nil {
+	if err := ec.PaneSendText(ctx, "demo:p1", "echo hi\r"); err != nil {
 		t.Fatalf("PaneSendText: %v", err)
 	}
 	echoFrame, err := ps.Next()
 	if err != nil {
 		t.Fatalf("PaneStream echo frame: %v", err)
 	}
-	if echoFrame.Frame != "data" {
-		t.Fatalf("expected data frame after send, got %q", echoFrame.Frame)
+	if echoFrame.Frame != "data" || echoFrame.DataB64 == nil {
+		t.Fatalf("expected data frame with data_b64 after send, got %+v", echoFrame)
+	}
+	echoBytes, err := base64.StdEncoding.DecodeString(*echoFrame.DataB64)
+	if err != nil {
+		t.Fatalf("decode echo data_b64: %v", err)
+	}
+	if got := string(echoBytes); got != "echo hi\r\n$ " {
+		t.Fatalf("expected CR to echo as CRLF + prompt, got %q", got)
 	}
 
 	// Disconnect leaves Desk idle with Demo=false.
 	d.Disconnect()
 	if after := d.State(); after.Phase != "idle" || after.Demo {
 		t.Fatalf("expected idle non-demo state after Disconnect, got %+v", after)
+	}
+
+	// Fresh demo session: verify Desk.ChatDismissAsk works end-to-end (ask_dismiss capability advertised).
+	d.ConnectDemo()
+	select {
+	case <-boardCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for second demo board")
+	}
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: demoMachineID, Session: demoSession, PaneID: "demo:p1"}, "tok-demo-2"); err != nil {
+		t.Fatalf("OpenAgentView(demo:p1) for dismiss: %v", err)
+	}
+	dismissReply, err := d.ChatDismissAsk(ctx, "tok-demo-2", "demo-q1")
+	if err != nil {
+		t.Fatalf("ChatDismissAsk: %v", err)
+	}
+	if !dismissReply.Dismissed || dismissReply.Code != "" {
+		t.Fatalf("expected ChatDismissAsk to succeed, got %+v", dismissReply)
+	}
+	d.mu.Lock()
+	ec2 := d.link.watch.client
+	d.mu.Unlock()
+	trDismissed, err := ec2.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: "demo:p1"})
+	if err != nil {
+		t.Fatalf("AgentTranscript after dismiss: %v", err)
+	}
+	if hasAsk, _ := decodePage(trDismissed.Raw); hasAsk {
+		t.Fatal("expected pending_ask to clear after ChatDismissAsk")
 	}
 }
