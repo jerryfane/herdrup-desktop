@@ -1,6 +1,7 @@
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import patchesManifest from "./patches.json";
 import upstream from "./upstream.json";
 
 // Builds the pinned mygo CLI from its verified Go module source with our
@@ -20,17 +21,6 @@ if (!outArg) {
 }
 const outPath = resolve(outArg);
 const root = resolve(import.meta.dir, "../..");
-const updatesPatch = join(import.meta.dir, "delta-prerelease-bases.patch");
-const linuxGTK4UpdatesPatch = join(import.meta.dir, "linux-gtk4-updates.patch");
-const linuxGTK4InstallPatch = join(import.meta.dir, "linux-gtk4-installscript.patch");
-const androidNotificationIconPatch = join(import.meta.dir, "android-notification-icon.patch");
-const androidNotificationHostPatch = join(import.meta.dir, "android-notification-icon-host.patch");
-const androidNotificationServicePatch = join(import.meta.dir, "android-notification-icon-service.patch");
-const expectedUpdatesSha256 = "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251";
-const expectedInstallScriptSha256 = "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729";
-const expectedAndroidSha256 = "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78";
-const expectedAndroidHostSha256 = "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73";
-const expectedAndroidServiceSha256 = "145c461affe81dc3d275d9fe86db7999f478ba1d0dd92600023488df7736258a";
 
 function sha256Hex(data: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -130,109 +120,27 @@ async function makeWritable(dir: string): Promise<void> {
 const work = await mkdtemp(join(tmpdir(), "mygo-cli-build-"));
 try {
   // Copy only what cmd/mygo needs from the verified upstream module cache.
-  for (const rel of [
-    "go.mod",
-    "go.sum",
-    "cmd/mygo",
-    "i18n",
-    "internal/download",
-    "internal/i18ngen",
-    "internal/i18nlink",
-    "internal/l10n",
-    "internal/mobile",
-    "internal/nativegen",
-    "internal/nativelib",
-    "internal/nsis",
-    "internal/squashfs",
-    "internal/uimigrate",
-    "internal/uivet",
-    "internal/update",
-    "internal/wait",
-    "internal/webview2",
-    "locales",
-  ]) {
+  for (const rel of patchesManifest.copyPaths) {
     const dst = join(work, rel);
     await mkdir(dirname(dst), { recursive: true });
     await cp(join(source.Dir, rel), dst, { recursive: true });
   }
   await makeWritable(work);
-  const updatesPath = join(work, "cmd/mygo/updates.go");
-  const updatesBytes = await readFile(updatesPath);
-  const actualSha256 = sha256Hex(updatesBytes);
-  if (actualSha256 !== expectedUpdatesSha256) {
-    throw new Error(
-      `Upstream cmd/mygo/updates.go sha256 mismatch (got ${actualSha256}, expected ${expectedUpdatesSha256}); review and update third_party/mygo/delta-prerelease-bases.patch`,
-    );
-  }
-  const patchText = await readFile(updatesPatch, "utf8");
-  let patchedUpdates = applyUnifiedPatch(
-    new TextDecoder().decode(updatesBytes),
-    patchText,
-    "third_party/mygo/delta-prerelease-bases.patch",
-  );
-  const linuxUpdatesPatchText = await readFile(linuxGTK4UpdatesPatch, "utf8");
-  patchedUpdates = applyUnifiedPatch(
-    patchedUpdates,
-    linuxUpdatesPatchText,
-    "third_party/mygo/linux-gtk4-updates.patch",
-  );
-  await writeFile(updatesPath, patchedUpdates, "utf8");
-
-  const installScriptPath = join(work, "cmd/mygo/installscript.go");
-  const installScriptBytes = await readFile(installScriptPath);
-  const actualInstallSha256 = sha256Hex(installScriptBytes);
-  if (actualInstallSha256 !== expectedInstallScriptSha256) {
-    throw new Error(
-      `Upstream cmd/mygo/installscript.go sha256 mismatch (got ${actualInstallSha256}, expected ${expectedInstallScriptSha256}); review and update third_party/mygo/linux-gtk4-installscript.patch`,
-    );
-  }
-  const linuxInstallPatchText = await readFile(linuxGTK4InstallPatch, "utf8");
-  const patchedInstallScript = applyUnifiedPatch(
-    new TextDecoder().decode(installScriptBytes),
-    linuxInstallPatchText,
-    "third_party/mygo/linux-gtk4-installscript.patch",
-  );
-  await writeFile(installScriptPath, patchedInstallScript, "utf8");
-
-  const androidPath = join(work, "cmd/mygo/android.go");
-  const androidBytes = await readFile(androidPath);
-  const actualAndroidSha256 = sha256Hex(androidBytes);
-  if (actualAndroidSha256 !== expectedAndroidSha256) {
-    throw new Error(
-      `Upstream cmd/mygo/android.go sha256 mismatch (got ${actualAndroidSha256}, expected ${expectedAndroidSha256}); review and update third_party/mygo/android-notification-icon.patch`,
-    );
-  }
-  const androidIconPatchText = await readFile(androidNotificationIconPatch, "utf8");
-  const patchedAndroid = applyUnifiedPatch(
-    new TextDecoder().decode(androidBytes),
-    androidIconPatchText,
-    "third_party/mygo/android-notification-icon.patch",
-  );
-  await writeFile(androidPath, patchedAndroid, "utf8");
-
-  for (const [rel, expectedSha, patchFile, label] of [
-    [
-      "internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt",
-      expectedAndroidHostSha256,
-      androidNotificationHostPatch,
-      "third_party/mygo/android-notification-icon-host.patch",
-    ],
-    [
-      "internal/mobile/android/mygo/src/main/java/dev/mygo/KeepRunningService.kt",
-      expectedAndroidServiceSha256,
-      androidNotificationServicePatch,
-      "third_party/mygo/android-notification-icon-service.patch",
-    ],
-  ] as const) {
-    const filePath = join(work, rel);
-    const bytes = await readFile(filePath);
-    const actualSha = sha256Hex(bytes);
-    if (actualSha !== expectedSha) {
-      throw new Error(`Upstream ${rel} sha256 mismatch (got ${actualSha}, expected ${expectedSha}); review and update ${label}`);
+  for (const entry of patchesManifest.files) {
+    const filePath = join(work, entry.path);
+    const origBytes = await readFile(filePath);
+    const actualSha256 = sha256Hex(origBytes);
+    if (actualSha256 !== entry.sha256) {
+      throw new Error(
+        `Upstream ${entry.path} sha256 mismatch (got ${actualSha256}, expected ${entry.sha256}); review and update ${entry.patches.join(", ")}`,
+      );
     }
-    const patch = await readFile(patchFile, "utf8");
-    const patched = applyUnifiedPatch(new TextDecoder().decode(bytes), patch, label);
-    await writeFile(filePath, patched, "utf8");
+    let content = new TextDecoder().decode(origBytes);
+    for (const patchName of entry.patches) {
+      const patchText = await readFile(join(import.meta.dir, patchName), "utf8");
+      content = applyUnifiedPatch(content, patchText, `third_party/mygo/${patchName}`);
+    }
+    await writeFile(filePath, content, "utf8");
   }
   run(["go", "vet", "./cmd/mygo"], work);
   await mkdir(dirname(outPath), { recursive: true });

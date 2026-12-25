@@ -1,0 +1,61 @@
+{
+  "copyPaths": [
+    "go.mod",
+    "go.sum",
+    "cmd/mygo",
+    "i18n",
+    "internal/download",
+    "internal/i18ngen",
+    "internal/i18nlink",
+    "internal/l10n",
+    "internal/mobile",
+    "internal/nativegen",
+    "internal/nativelib",
+    "internal/nsis",
+    "internal/squashfs",
+    "internal/uimigrate",
+    "internal/uivet",
+    "internal/update",
+    "internal/wait",
+    "internal/webview2",
+    "locales"
+  ],
+  "files": [
+    {
+      "path": "cmd/mygo/updates.go",
+      "sha256": "29708311a3df358a451e656f01d0e2ba4bbf4b91db41f4a09c2e0d3c40e0d251",
+      "patches": [
+        "delta-prerelease-bases.patch",
+        "linux-gtk4-updates.patch"
+      ]
+    },
+    {
+      "path": "cmd/mygo/installscript.go",
+      "sha256": "b062ea4c4d7c1485ac4c2adb33975ca79dbad48363e50388282192f83296f729",
+      "patches": [
+        "linux-gtk4-installscript.patch"
+      ]
+    },
+    {
+      "path": "cmd/mygo/android.go",
+      "sha256": "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78",
+      "patches": [
+        "android-notification-icon.patch"
+      ]
+    },
+    {
+      "path": "internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt",
+      "sha256": "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73",
+      "patches": [
+        "android-notification-icon-host.patch"
+      ]
+    },
+    {
+      "path": "internal/mobile/android/mygo/src/main/java/dev/mygo/KeepRunningService.kt",
+      "sha256": "145c461affe81dc3d275d9fe86db7999f478ba1d0dd92600023488df7736258a",
+      "patches": [
+        "android-notification-icon-service.patch"
+      ]
+    }
+  ]
+}

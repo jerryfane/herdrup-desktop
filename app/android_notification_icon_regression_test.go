@@ -102,79 +102,52 @@ func TestMygoAndroidNotificationIconRegression(t *testing.T) {
 		t.Fatalf("unexpected module download: sum=%q dir=%q", modInfo.Sum, modInfo.Dir)
 	}
 
+	manifestRaw, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "patches.json"))
+	if err != nil {
+		t.Fatalf("reading third_party/mygo/patches.json: %v", err)
+	}
+	var manifest struct {
+		CopyPaths []string `json:"copyPaths"`
+		Files     []struct {
+			Path    string   `json:"path"`
+			SHA256  string   `json:"sha256"`
+			Patches []string `json:"patches"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("parsing third_party/mygo/patches.json: %v", err)
+	}
+
 	tmp := t.TempDir()
-	for _, rel := range []string{
-		"go.mod",
-		"go.sum",
-		"cmd/mygo",
-		"i18n",
-		"internal/download",
-		"internal/i18ngen",
-		"internal/i18nlink",
-		"internal/l10n",
-		"internal/mobile",
-		"internal/nativegen",
-		"internal/nativelib",
-		"internal/nsis",
-		"internal/squashfs",
-		"internal/uimigrate",
-		"internal/uivet",
-		"internal/update",
-		"internal/wait",
-		"internal/webview2",
-		"locales",
-	} {
+	for _, rel := range manifest.CopyPaths {
 		if err := copyTreeWritable(filepath.Join(modInfo.Dir, rel), filepath.Join(tmp, rel)); err != nil {
 			t.Fatalf("copying %s: %v", rel, err)
 		}
 	}
 
-	androidPath := filepath.Join(tmp, "cmd", "mygo", "android.go")
-	origBytes, err := os.ReadFile(androidPath)
-	if err != nil {
-		t.Fatalf("reading android.go: %v", err)
-	}
-	sum := sha256.Sum256(origBytes)
-	const expectedAndroidSha256 = "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78"
-	if got := hex.EncodeToString(sum[:]); got != expectedAndroidSha256 {
-		t.Fatalf("upstream cmd/mygo/android.go sha256 mismatch: got %s want %s", got, expectedAndroidSha256)
-	}
-	patchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", "android-notification-icon.patch"))
-	if err != nil {
-		t.Fatalf("reading android-notification-icon.patch: %v", err)
-	}
-	patched, err := applyStrictUnifiedPatch(string(origBytes), string(patchBytes))
-	if err != nil {
-		t.Fatalf("applying android-notification-icon.patch: %v", err)
-	}
-	if err := os.WriteFile(androidPath, []byte(patched), 0o644); err != nil {
-		t.Fatalf("writing patched android.go: %v", err)
-	}
-	for _, kp := range []struct {
-		rel, expectedSha, patchName string
-	}{
-		{"internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt", "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73", "android-notification-icon-host.patch"},
-		{"internal/mobile/android/mygo/src/main/java/dev/mygo/KeepRunningService.kt", "145c461affe81dc3d275d9fe86db7999f478ba1d0dd92600023488df7736258a", "android-notification-icon-service.patch"},
-	} {
-		ktPath := filepath.Join(tmp, filepath.FromSlash(kp.rel))
-		origKt, err := os.ReadFile(ktPath)
+	for _, entry := range manifest.Files {
+		filePath := filepath.Join(tmp, filepath.FromSlash(entry.Path))
+		origBytes, err := os.ReadFile(filePath)
 		if err != nil {
-			t.Fatalf("reading %s: %v", kp.rel, err)
+			t.Fatalf("reading %s: %v", entry.Path, err)
 		}
-		ktSum := sha256.Sum256(origKt)
-		if got := hex.EncodeToString(ktSum[:]); got != kp.expectedSha {
-			t.Fatalf("upstream %s sha256 mismatch: got %s want %s", kp.rel, got, kp.expectedSha)
+		sum := sha256.Sum256(origBytes)
+		if got := hex.EncodeToString(sum[:]); got != entry.SHA256 {
+			t.Fatalf("upstream %s sha256 mismatch: got %s want %s", entry.Path, got, entry.SHA256)
 		}
-		ktPatch, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", kp.patchName))
-		if err != nil {
-			t.Fatalf("reading %s: %v", kp.patchName, err)
+		content := string(origBytes)
+		for _, patchName := range entry.Patches {
+			patchBytes, err := os.ReadFile(filepath.Join(root, "third_party", "mygo", patchName))
+			if err != nil {
+				t.Fatalf("reading %s: %v", patchName, err)
+			}
+			content, err = applyStrictUnifiedPatch(content, string(patchBytes))
+			if err != nil {
+				t.Fatalf("applying %s to %s: %v", patchName, entry.Path, err)
+			}
 		}
-		patchedKt, err := applyStrictUnifiedPatch(string(origKt), string(ktPatch))
-		if err != nil {
-			t.Fatalf("applying %s: %v", kp.patchName, err)
-		}
-		if err := os.WriteFile(ktPath, []byte(patchedKt), 0o644); err != nil {
-			t.Fatalf("writing patched %s: %v", kp.rel, err)
+		if err := os.WriteFile(filePath, []byte(content), 0o644); err != nil {
+			t.Fatalf("writing patched %s: %v", entry.Path, err)
 		}
 	}
 

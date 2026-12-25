@@ -611,16 +611,16 @@ jobs:
     needs: [build, check-windows, check-linux, msix, android]
     # Run when every desktop job succeeded and Android either succeeded (when
     # ANDROID_RELEASE_ENABLED=true) or was skipped (when off). Including
-    # !cancelled() disables GitHub Actions' implicit success() so a skipped
-    # optional Android job does not skip desktop checksums/publish.
+    # !cancelled() here and on downstream publish / notify-guest-web disables
+    # GitHub Actions' implicit success(), which otherwise skips any job with a
+    # skipped transitive ancestor.
     if: >-
       !cancelled() &&
       needs.build.result == 'success' &&
       needs.check-windows.result == 'success' &&
       needs.check-linux.result == 'success' &&
       needs.msix.result == 'success' &&
-      (needs.android.result == 'success' ||
-       (vars.ANDROID_RELEASE_ENABLED != 'true' && needs.android.result == 'skipped'))
+      (needs.android.result == 'success' || needs.android.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -646,7 +646,11 @@ jobs:
   publish:
     name: Release of a tag
     needs: checksums
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() &&
+      needs.checksums.result == 'success' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -702,6 +706,7 @@ jobs:
   notify-guest-web:
     name: Trigger Guest Web auto-vendor
     needs: publish
+    if: !cancelled() && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
