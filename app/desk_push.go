@@ -23,19 +23,26 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
-// Build-time Firebase client config injected via -ldflags on release Android
-// builds. No Firebase credentials or project keys are committed to the repo.
+// Public Firebase client identifiers for the Android app
+// (com.jerryfane.herdrup / project herdrup-9eb83). These are non-secret
+// client-side values (equivalent to google-services.json); FCM delivery
+// credentials live exclusively on the PushRelay service. Override at dev/test
+// time via HERDRUP_ANDROID_FIREBASE_* env vars or at build time via -ldflags.
+const (
+	defaultAndroidFirebaseProjectID = "herdrup-9eb83"
+	defaultAndroidFirebaseAppID     = "1:541830934869:android:bf12ddbab8b9308f683fdc"
+	defaultAndroidFirebaseAPIKey    = "AIzaSyA1Pf7kc1F0PSx-hsNaEfqKfM4dpLHYHDU"
+	defaultAndroidFirebaseSenderID  = "541830934869"
+	defaultPushRelayURL             = "https://push.herdrup.app"
+	androidPushPlatform             = "android"
+)
+
 var (
 	androidFirebaseProjectID string
 	androidFirebaseAppID     string
 	androidFirebaseAPIKey    string
 	androidFirebaseSenderID  string
 	androidPushRelayURL      = defaultPushRelayURL
-)
-
-const (
-	defaultPushRelayURL = "https://push.herdrup.app"
-	androidPushPlatform = "android"
 )
 
 // GramOpen asks the page to switch to the Gram tab (e.g. when the user taps a
@@ -55,17 +62,20 @@ func (c androidFirebaseConfig) complete() bool {
 }
 
 func resolveAndroidFirebaseConfig() androidFirebaseConfig {
-	pick := func(ld, env string) string {
+	pick := func(ld, env, def string) string {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v
+		}
 		if v := strings.TrimSpace(ld); v != "" {
 			return v
 		}
-		return strings.TrimSpace(os.Getenv(env))
+		return def
 	}
 	return androidFirebaseConfig{
-		ProjectID: pick(androidFirebaseProjectID, "HERDRUP_ANDROID_FIREBASE_PROJECT_ID"),
-		AppID:     pick(androidFirebaseAppID, "HERDRUP_ANDROID_FIREBASE_APP_ID"),
-		APIKey:    pick(androidFirebaseAPIKey, "HERDRUP_ANDROID_FIREBASE_API_KEY"),
-		SenderID:  pick(androidFirebaseSenderID, "HERDRUP_ANDROID_FIREBASE_SENDER_ID"),
+		ProjectID: pick(androidFirebaseProjectID, "HERDRUP_ANDROID_FIREBASE_PROJECT_ID", defaultAndroidFirebaseProjectID),
+		AppID:     pick(androidFirebaseAppID, "HERDRUP_ANDROID_FIREBASE_APP_ID", defaultAndroidFirebaseAppID),
+		APIKey:    pick(androidFirebaseAPIKey, "HERDRUP_ANDROID_FIREBASE_API_KEY", defaultAndroidFirebaseAPIKey),
+		SenderID:  pick(androidFirebaseSenderID, "HERDRUP_ANDROID_FIREBASE_SENDER_ID", defaultAndroidFirebaseSenderID),
 	}
 }
 
