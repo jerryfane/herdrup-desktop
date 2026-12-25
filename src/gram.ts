@@ -36,6 +36,7 @@ import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
 import type { FolderGramMember } from "./folderGram";
 import { searchField } from "./searchField";
+import { selectedTextIn } from "./selectionCopy";
 import {
   Desk,
   events,
@@ -1754,7 +1755,7 @@ function messageRow(
   const menu = (part: HTMLElement) =>
     part.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      void Desk.gramMenu(m.id, items);
+      openMessageMenu(m.id, items, part);
     });
   if (hasText) {
     const part = textPart(m.id, parsed, mine, hasCard, (embedded) => fileCardFor(m, embedded), preview, canJumpPreview);
@@ -1853,7 +1854,7 @@ function savedRow(s: SavedGram, parsed: ParsedRowMessage): HTMLElement {
     const items = model.menuItems({ hasFile: !!s.file, hasText: s.text !== "", saved: true, savedCopy: true });
     part.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      void Desk.gramMenu(s.id, items);
+      openMessageMenu(s.id, items, part);
     });
     parts.append(part);
     line.append(parts);
@@ -2150,7 +2151,20 @@ function tail(mine: boolean): HTMLElement {
 
 // ---- Context menu choices ----
 
+let menuSelection: { id: string; text: string } | null = null;
+
+function openMessageMenu(id: string, items: string[], element: HTMLElement) {
+  const selected = selectedTextIn(element);
+  menuSelection = selected !== null ? { id, text: selected } : null;
+  void Desk.gramMenu(id, items).then(
+    (shown) => { if (shown === false && menuSelection?.id === id) menuSelection = null; },
+    () => { if (menuSelection?.id === id) menuSelection = null; },
+  );
+}
+
 function chooseMenu(id: string, item: string) {
+  const selected = menuSelection?.id === id ? menuSelection.text : null;
+  menuSelection = null;
   const m = snap?.messages.find((x) => x.id === id);
   const s = snap?.saved.find((x) => x.id === id);
   const text = m?.text ?? s?.text ?? "";
@@ -2162,7 +2176,7 @@ function chooseMenu(id: string, item: string) {
       void Desk.gramSaveFile(id).catch(() => undefined);
       break;
     case "Copy":
-      void Desk.gramCopyText(text);
+      void Desk.gramCopyText(selected ?? text);
       break;
     case "Save":
     case "Unsave":
@@ -2959,7 +2973,7 @@ export function showGram(on: boolean) {
   shown = on;
   clearScrollSweep();
   cancelLanding();
-  if (!on) dictation?.stop();
+  if (!on) { dictation?.stop(); menuSelection = null; }
   page.hidden = !on;
   side.hidden = !on;
   if (!on) prompts?.hide();
