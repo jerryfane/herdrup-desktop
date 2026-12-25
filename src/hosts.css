@@ -172,7 +172,9 @@ body.host-home-visible > .sidebar { display:none; }
    with Use herdr pair beside it. */
 .host-home.host-home-pairing .host-home-synced, .host-home.host-home-pairing .host-empty,
 .host-home.host-home-pairing .host-pair, .host-home.host-home-pairing .host-add, .host-home.host-home-pairing .host-invite-actions,
-.host-home.host-home-pairing .host-owner-setup { display:none; }
+.host-home.host-home-pairing .host-demo, .host-home.host-home-pairing .host-owner-setup { display:none; }
+.host-home .host-demo { align-self:center; min-height:36px; padding:6px 14px; font-size:calc(14px * var(--ui-font-scale, 1)); color:var(--color-text-dim); }
+.host-home .host-demo[hidden] { display:none; }
 .host-home .host-home-pair-request { display:contents; }
 .host-home .host-home-paired-row { cursor:default; }
 .host-home .host-home-paired-row:active { background:none; }

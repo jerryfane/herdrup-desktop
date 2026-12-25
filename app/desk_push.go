@@ -303,7 +303,7 @@ type pushTarget struct {
 func (d *Desk) activePushTarget() pushTarget {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.link == nil {
+	if d.link == nil || d.link.demo {
 		return pushTarget{}
 	}
 	if d.link.guestClient != nil {
@@ -805,7 +805,7 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	}
 	d.mu.Lock()
 	var resolvedMachine, resolvedSession string
-	if d.link != nil && d.link.guest == nil &&
+	if d.link != nil && d.link.guest == nil && !d.link.demo &&
 		slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID }) {
 		resolvedMachine = d.link.id
 		resolvedSession = d.link.session

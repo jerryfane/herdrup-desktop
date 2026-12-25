@@ -140,6 +140,8 @@ type ConnState struct {
 	Herdr string `json:"herdr"`
 	// Live is true when events_v2 drives updates, false when polling.
 	Live  bool             `json:"live"`
+	// Demo is true while the app is showing the offline sample workspace.
+	Demo  bool             `json:"demo,omitempty"`
 	Guest *GuestConnection `json:"guest,omitempty"`
 }
 
@@ -425,6 +427,7 @@ type boardWatch struct {
 // Desk.mu, but work, which has its own lock.
 type link struct {
 	id            string // machineID of the machine
+	demo          bool   // true for offline in-memory demo workspace (never saved or synced)
 	agentActionID uint64 // rotated when the client or watch changes
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.

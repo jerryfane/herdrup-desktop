@@ -619,6 +619,24 @@ html, body {
    A relative offset leaves the card's height (and centring) alone. */
 .archived .note { position: relative; top: var(--pixel); color: var(--color-text-faint); overflow: hidden; text-overflow: ellipsis; }
 
+/* Offline demo banner: neutral surface, 1px hairline border, no decorative stripe. */
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-hairline-quiet);
+  background: var(--color-surface);
+  color: var(--color-text-dim);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  line-height: var(--leading-system);
+}
+.demo-banner[hidden] { display: none; }
+.demo-banner-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-banner-exit { flex: none; padding: 2px 6px; font-size: inherit; font-weight: 600; color: var(--color-text); }
+
 /* emptyLine: 44 pt below the search field's 6 pt. A <p>: its default 1em
    margin collapsed with the search's 6 pt and drew the text 9 pt low. */
 .empty-line {
