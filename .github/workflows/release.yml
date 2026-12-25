@@ -509,13 +509,16 @@ jobs:
           path: ${{ runner.temp }}/msix-out/
 
   # Signed Android arm64 release (.aab for Google Play via Play App Signing
-  # upload key, plus signed .apk). Fails immediately when any upload-key
-  # signing secret is missing (never falls back to Android's debug signing
-  # key). Requires repository secrets ANDROID_KEYSTORE_BASE64,
+  # upload key, plus signed .apk). Opt-in via repository variable
+  # ANDROID_RELEASE_ENABLED=true so missing Android keys never block Mac,
+  # Windows, or Linux releases. Once enabled, fails immediately if any
+  # upload-key signing secret is missing (never falls back to Android's debug
+  # signing key). Requires repository secrets ANDROID_KEYSTORE_BASE64,
   # ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS (optional
   # ANDROID_KEY_PASSWORD defaults to the keystore password).
   android:
     name: Build (Android arm64)
+    if: vars.ANDROID_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -605,6 +608,18 @@ jobs:
   checksums:
     name: Checksums
     needs: [build, check-windows, check-linux, msix, android]
+    # Run when every desktop job succeeded and Android either succeeded (when
+    # ANDROID_RELEASE_ENABLED=true) or was skipped (when off). Including
+    # !cancelled() disables GitHub Actions' implicit success() so a skipped
+    # optional Android job does not skip desktop checksums/publish.
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.check-windows.result == 'success' &&
+      needs.check-linux.result == 'success' &&
+      needs.msix.result == 'success' &&
+      (needs.android.result == 'success' ||
+       (vars.ANDROID_RELEASE_ENABLED != 'true' && needs.android.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

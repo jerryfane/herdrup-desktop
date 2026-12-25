@@ -82,3 +82,21 @@ func TestAccountSignInFinishesFromTheWindowsSpellingOfTheLink(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountPlatform(t *testing.T) {
+	cases := []struct {
+		goos string
+		want string
+	}{
+		{"darwin", "macos"},
+		{"windows", "windows"},
+		{"android", "android"},
+		{"linux", "linux"},
+		{"freebsd", "linux"},
+	}
+	for _, tc := range cases {
+		if got := accountPlatform(tc.goos); got != tc.want {
+			t.Errorf("accountPlatform(%q) = %q, want %q", tc.goos, got, tc.want)
+		}
+	}
+}
