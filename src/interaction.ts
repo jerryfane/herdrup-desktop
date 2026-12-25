@@ -82,6 +82,7 @@ import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
 import { tooltip } from "./tooltip";
+import { menuSelectionReader } from "./selectionCopy";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
@@ -794,7 +795,7 @@ class Detail {
  questionSheet: HTMLDialogElement | null = null;
  noteSheet: HTMLDialogElement | null = null;
  selectionSheet: HTMLDialogElement | null = null;
- messageMenu: { id: string; text: string; markdown: boolean } | null = null;
+ messageMenu: { id: string; text: string; markdown: boolean; selection: string | null } | null = null;
  refreshQuestion: (() => void) | null = null;
  /** The top of the chat (ChatView topSentinel): empty while idle, "Loading earlier messages" while
   *  the older page loads, a Retry after it failed. Reaching it loads earlier rows (checkTop). */
@@ -5830,8 +5831,11 @@ class Detail {
  }
  bindMessageMenu(element: HTMLElement, text: string, markdown: boolean, offersMarkdown = false) {
   element.tabIndex = 0; element.setAttribute("aria-haspopup", "menu");
+  const readSelection = menuSelectionReader(element);
   const open = () => {
-   const id = crypto.randomUUID(); this.messageMenu = { id, text, markdown };
+   const id = crypto.randomUUID();
+   const selection = readSelection();
+   this.messageMenu = { id, text, markdown, selection };
    void Desk.chatMenu(id, offersMarkdown).catch(error => {
     if (!this.disposed && this.messageMenu?.id === id) { this.messageMenu = null; this.setStatus(errorText(error)); }
    });
@@ -5846,9 +5850,14 @@ class Detail {
   if (!message || message.id !== id || this.disposed || this.mode === "terminal" || root.hidden) return;
   this.messageMenu = null;
   if (item === "Copy as Markdown") { await Desk.gramCopyText(message.text); return; }
-  const content = message.markdown ? readableMarkdown(message.text) : el("div", "chat-readable-text", message.text);
-  if (item === "Copy") { await Desk.gramCopyText(content.textContent ?? ""); return; }
+  if (item === "Copy") {
+   if (message.selection !== null) { await Desk.gramCopyText(message.selection); return; }
+   const content = message.markdown ? readableMarkdown(message.text) : el("div", "chat-readable-text", message.text);
+   await Desk.gramCopyText(content.textContent ?? "");
+   return;
+  }
   if (item !== "Select Text") return;
+  const content = message.markdown ? readableMarkdown(message.text) : el("div", "chat-readable-text", message.text);
   this.selectionSheet?.close();
   // An edge sheet at the sidebar's widest (overlay.ts): the text, selectable, under its close.
   // Its body scrolls, so it takes the focus (PageDown scrolls it) and the modal's Tab trap reaches it.
