@@ -204,32 +204,60 @@ func TestDemoModeOfflineAndIsolated(t *testing.T) {
 	if after := d.State(); after.Phase != "idle" || after.Demo {
 		t.Fatalf("expected idle non-demo state after Disconnect, got %+v", after)
 	}
+}
 
-	// Fresh demo session: verify Desk.ChatDismissAsk works end-to-end (ask_dismiss capability advertised).
+// TestDemoModeDismissAsk verifies Desk.ChatDismissAsk works end-to-end against
+// the offline demo transport (ask_dismiss capability advertised) and clears the
+// pending question.
+func TestDemoModeDismissAsk(t *testing.T) {
+	d := newDesk(t.TempDir())
+	t.Cleanup(d.Disconnect)
+
+	boardCh := make(chan BoardUpdate, 8)
+	d.mu.Lock()
+	d.onBoard = func(b BoardUpdate) {
+		select {
+		case boardCh <- b:
+		default:
+		}
+	}
+	d.mu.Unlock()
+
 	d.ConnectDemo()
 	select {
 	case <-boardCh:
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for second demo board")
+		t.Fatal("timed out waiting for demo board")
 	}
-	if _, err := d.OpenAgentView(AgentTarget{MachineID: demoMachineID, Session: demoSession, PaneID: "demo:p1"}, "tok-demo-2"); err != nil {
-		t.Fatalf("OpenAgentView(demo:p1) for dismiss: %v", err)
+
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: demoMachineID, Session: demoSession, PaneID: "demo:p1"}, "tok-demo-dismiss"); err != nil {
+		t.Fatalf("OpenAgentView(demo:p1): %v", err)
 	}
-	dismissReply, err := d.ChatDismissAsk(ctx, "tok-demo-2", "demo-q1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	dismissReply, err := d.ChatDismissAsk(ctx, "tok-demo-dismiss", "demo-q1")
 	if err != nil {
 		t.Fatalf("ChatDismissAsk: %v", err)
 	}
 	if !dismissReply.Dismissed || dismissReply.Code != "" {
 		t.Fatalf("expected ChatDismissAsk to succeed, got %+v", dismissReply)
 	}
+
 	d.mu.Lock()
-	ec2 := d.link.watch.client
+	ec := d.link.watch.client
 	d.mu.Unlock()
-	trDismissed, err := ec2.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: "demo:p1"})
+	trDismissed, err := ec.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: "demo:p1"})
 	if err != nil {
 		t.Fatalf("AgentTranscript after dismiss: %v", err)
 	}
-	if hasAsk, _ := decodePage(trDismissed.Raw); hasAsk {
-		t.Fatal("expected pending_ask to clear after ChatDismissAsk")
+	var page struct {
+		PendingAsk json.RawMessage `json:"pending_ask"`
+	}
+	if err := json.Unmarshal(trDismissed.Raw, &page); err != nil {
+		t.Fatalf("unmarshal transcript page: %v", err)
+	}
+	if len(page.PendingAsk) > 0 && string(page.PendingAsk) != "null" {
+		t.Fatalf("expected pending_ask to clear after ChatDismissAsk, got %s", page.PendingAsk)
 	}
 }
