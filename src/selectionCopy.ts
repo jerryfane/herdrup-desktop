@@ -81,7 +81,11 @@ export function selectedTextIn(container: Node, selection?: Selection | null): s
  *  already there at the press counts. A key opens the menu without a press. */
 export function menuSelectionReader(element: HTMLElement): () => string | null {
  let press: { text: string | null } | null = null;
- element.addEventListener("pointerdown", () => { press = { text: selectedTextIn(element) }; }, true);
+ element.addEventListener("pointerdown", event => {
+  // A plain left press starts a selection, it doesn't open the menu: a key may do that next.
+  const selects = event.pointerType === "mouse" && event.button === 0 && !event.ctrlKey;
+  press = selects ? null : { text: selectedTextIn(element) };
+ }, true);
  element.addEventListener("keydown", () => { press = null; }, true);
  return () => {
   const before = press;

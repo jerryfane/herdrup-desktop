@@ -332,4 +332,14 @@ test("chat message menu Copy copies selected text remembered on open even if men
  fx.emit("chat:menu", { id: menuOpens[6]!.id, item: "Copy" });
  await fx.flush();
  expect(copied[6]).toBe("Alpha beta gamma");
+
+ // Selected with a left drag, then the menu key sent to the message without its keydown.
+ activeSelection = null;
+ first.dispatchEvent(Object.assign(new Event("pointerdown", { bubbles: true, cancelable: true }), { pointerType: "mouse", button: 0, ctrlKey: false }));
+ activeSelection = beta();
+ first.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+ await fx.flush();
+ fx.emit("chat:menu", { id: menuOpens[7]!.id, item: "Copy" });
+ await fx.flush();
+ expect(copied[7]).toBe("beta");
 });
