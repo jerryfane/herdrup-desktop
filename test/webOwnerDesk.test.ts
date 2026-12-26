@@ -104,6 +104,12 @@ const stateWhere = (wanted: (s: ConnState) => boolean) => {
  const off = events.stateChanged.on(s => { if (wanted(s)) { off(); got.resolve(s); } });
  return got.promise;
 };
+/** The states of `all` that are desk's own: events are shared by every desk in the test run, and a
+ *  link an earlier file left open still tells its state. Each desk here has a browser key of its own. */
+const ownStates = async (desk: { state(): Promise<ConnState> }, all: ConnState[]) => {
+ const own = (await desk.state()).guest?.fingerprint;
+ return all.filter(s => !s.guest || s.guest.fingerprint === own);
+};
 /** Opens the owner link to relay's machine, waits for its first board, and opens p1 as view-1. */
 async function openP1(desk: Awaited<ReturnType<typeof deskWithKey>>, relay: TestRelay, session = new AbortController()) {
  const listed = boardOf(relay);
@@ -298,8 +304,8 @@ test("a new link tells the connecting snapshot it was made with, then a new one 
   return got.promise;
  };
  const desk = await deskWithKey();
- const told: ConnState[] = [];
- const offState = events.stateChanged.on(s => told.push(s));
+ const heard: ConnState[] = [];
+ const offState = events.stateChanged.on(s => heard.push(s));
  let seeded: Promise<ConnState> | null = null;
  const offLink = onLinkChanged((_link, owner) => { if (owner) seeded = desk.state(); });
  try {
@@ -309,6 +315,7 @@ test("a new link tells the connecting snapshot it was made with, then a new one 
   // Two more lists, each awaited to its own board (published after the state): the connection
   // hasn't changed, nothing more is told.
   for (let i = 0; i < 2; i++) { const listed = listedWith(++mark); currentOwnerLink()!.relist(); await listed; }
+  const told = await ownStates(desk, heard);
   expect(told.map(s => s.phase)).toEqual(["connecting", "connected"]);
   expect(told[0]).toBe(await seeded!); // the very snapshot the link's watchers read
   expect(await desk.state()).toBe(told[1]!);
@@ -339,8 +346,9 @@ test("a guest's shared agent renamed on the host is the connection's name from t
  const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
  const id = `${relay.hostID}/grant-1`;
  const nextBoard = () => { const got = Promise.withResolvers<void>(); const off = events.boardChanged.on(b => { if (b?.machineID === `guest:${id}`) { off(); got.resolve(); } }); return got.promise; };
- const told: ConnState[] = [];
- const offState = events.stateChanged.on(s => told.push(s));
+ const heard: ConnState[] = [];
+ const offState = events.stateChanged.on(s => heard.push(s));
+ const told = () => ownStates(desk, heard);
  const nameNow = async () => (await desk.state()).guest?.access.agentName;
  try {
   let listed = nextBoard();
@@ -348,12 +356,12 @@ test("a guest's shared agent renamed on the host is the connection's name from t
   await listed;
   expect(await nameNow()).toBe("Renamed");
   await desk.openAgentView({ machineID: `guest:${id}`, session: "", paneID: "p1" }, "view-1");
-  const before = told.length;
+  const before = (await told()).length;
   listed = nextBoard(); await desk.chatAnswer("view-1", "a", "1"); await listed; // the same name again
-  expect([await nameNow(), told.length]).toEqual(["Renamed", before]);
+  expect([await nameNow(), (await told()).length]).toEqual(["Renamed", before]);
   listed = nextBoard(); await desk.chatAnswer("view-1", "a", "1"); await listed;
   expect(await nameNow()).toBe("Renamed again");
-  expect(told.map(s => s.guest?.access.agentName)).toEqual(["Worker", "Renamed", "Renamed again"]);
+  expect((await told()).map(s => s.guest?.access.agentName)).toEqual(["Worker", "Renamed", "Renamed again"]);
  } finally { offState(); await desk.forgetGuestConnection(id); relay.stop(); }
 });
 
@@ -1214,16 +1222,16 @@ test("an ask whose socket the relay closed is asked again on the next render, th
  const avatarImage = Desk.avatarImage;
  Desk.avatarImage = (target, sha256) => desk.avatarImage(target, sha256);
  const a: Avatar = { kind: "image", target: "t1", sha256: sha };
- const states: string[] = [];
+ const heard: ConnState[] = [];
  try {
   await openP1(desk, relay);
-  const off = events.stateChanged.on(s => { states.push(s.phase); });
+  const off = events.stateChanged.on(s => { heard.push(s); });
   try {
    expect(await loadPhoto(a)).toBeNull();
    expect(knownPhoto(a)).toBeUndefined();
    expect(await loadPhoto(a)).toBe(`data:image/png;base64,${PNG_B64_D}`);
   } finally { off(); }
-  expect({ asks, states }).toEqual({ asks: 2, states: [] });
+  expect({ asks, states: await ownStates(desk, heard) }).toEqual({ asks: 2, states: [] });
  } finally {
   Desk.avatarImage = avatarImage;
   desk.disconnectOwner(); relay.stop();

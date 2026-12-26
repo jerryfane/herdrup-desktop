@@ -793,6 +793,7 @@ type writeCancelDetachDuplex struct {
 	once            sync.Once
 	chunk2Once      sync.Once
 	eofOnce         sync.Once
+	ackedOnce       sync.Once
 }
 
 func (d *writeCancelDetachDuplex) WriteLine(line []byte) error {
@@ -801,8 +802,8 @@ func (d *writeCancelDetachDuplex) WriteLine(line []byte) error {
 		// Initial pane.input.stream open handshake.
 		return nil
 	case 2:
-		// Chunk 1 (8 KiB): pass seq to Next() and wait for ACK to be emitted so
-		// lastAcked == 1 before chunk 2 enters WriteLine.
+		// Chunk 1 (8 KiB): pass seq to Next() and wait until readAcks has taken
+		// its ACK, so lastAcked == 1 before chunk 2 enters WriteLine.
 		var frame struct {
 			Seq uint64 `json:"seq"`
 		}
@@ -831,9 +832,12 @@ func (d *writeCancelDetachDuplex) Next() ([]byte, error) {
 	case 2:
 		seq := <-d.chunk1Sent
 		ack, _ := json.Marshal(map[string]any{"seq": seq, "ok": true})
-		close(d.chunk1Acked)
 		return ack, nil
 	default:
+		// Reading again means the ACK was taken. Had chunk 2 started earlier, a
+		// cancel could close the session first and readAcks would return on the
+		// ACK without ever reading EOF.
+		d.ackedOnce.Do(func() { close(d.chunk1Acked) })
 		<-d.closed
 		d.eofOnce.Do(func() { close(d.eofReturned) })
 		return nil, io.EOF
