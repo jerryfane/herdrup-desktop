@@ -2,7 +2,7 @@
 // the desktop's answers unchanged), which page a load runs (bootChoice.ts), and an owner link's
 // folders (groups.ts).
 import { expect, test } from "bun:test";
-import { boardAfter, boardOf, connectionChanged, deskOffers, ownerWrites, shareShown, shellParts } from "../src/shellModel";
+import { boardAfter, boardOf, connectionChanged, deskOffers, isReconnectingDrop, ownerWrites, shareShown, shellParts } from "../src/shellModel";
 import { bootMarks, choosePage, loadPage, signedInBefore } from "../src/web/bootChoice";
 import { GROUPS_REFRESH_MS, OwnerGroups } from "../src/web/groups";
 import { machineLists } from "../src/web/storage";
@@ -440,4 +440,29 @@ test("one machine's damaged entry doesn't hide another machine's saved list; wri
  expect([lists.get("beta"), lists.get("alpha"), lists.get("gamma")]).toEqual([["muted-pane"], [], []]);
  await lists.set("beta", "p2", true);
  expect([lists.get("beta"), shared().getItem("muted")]).toEqual([["muted-pane", "p2"], bad]);
+});
+
+test("isReconnectingDrop distinguishes automatic retries from disconnect, switches, and final errors", () => {
+ const ssh = (phase: string, machine = "dev", message = ""): ConnState => ({
+  phase, machine, message, herdr: "", live: phase === "connected",
+ });
+ const share = (phase: string, hostID: string, guestID: string, availability?: string): ConnState => ({
+  phase, machine: hostID, message: "", herdr: "", live: phase === "connected",
+  guest: {
+   access: { guestID, guestName: "", machineLabel: hostID, ownerName: "", agentName: "", agentTarget: "", endpoint: { relay: "", hostID, hostPublic: "" }, acceptedAt: "" },
+   features: { gram: true, push: false, multi_request: true },
+   fingerprint: "",
+   ...(availability !== undefined ? { availability } : {}),
+  },
+ });
+ expect(isReconnectingDrop(ssh("connected"), ssh("error", "dev", "EOF — retrying in 2s"))).toBe(true);
+ expect(isReconnectingDrop(ssh("error", "dev", "EOF — retrying in 2s"), ssh("connecting", "dev"))).toBe(true);
+ expect(isReconnectingDrop(ssh("connected"), ssh("connecting", "dev"))).toBe(true);
+ expect(isReconnectingDrop(ssh("connected"), ssh("error", "dev", "host key changed"))).toBe(false);
+ expect(isReconnectingDrop(ssh("connected"), ssh("idle", ""))).toBe(false);
+ expect(isReconnectingDrop(ssh("idle", ""), ssh("connecting", "dev"))).toBe(false);
+ expect(isReconnectingDrop(ssh("connected", "dev"), ssh("connecting", "other"))).toBe(false);
+ expect(isReconnectingDrop(share("connected", "h1", "g1"), share("error", "h1", "g1", "offline"))).toBe(true);
+ expect(isReconnectingDrop(share("connected", "h1", "g1"), share("error", "h1", "g1", "lost"))).toBe(false);
+ expect(isReconnectingDrop(share("connected", "h1", "g1"), share("connecting", "h2", "g1"))).toBe(false);
 });

@@ -74,6 +74,23 @@ export function boardAfter<B extends Pick<BoardUpdate, "machineID">>(previous: P
   return board !== null && connectionChanged(previous, next) && boardOf(previous, board) ? null : board;
 }
 
+/** Whether going from `previous` to `next` is an unrequested connection loss on the same machine
+ *  or share with automatic reconnect running (not an explicit disconnect, a machine/share switch,
+ *  or a final connection error). */
+export function isReconnectingDrop(
+  previous: Pick<ConnState, "phase" | "machine" | "guest">,
+  next: Pick<ConnState, "phase" | "machine" | "guest" | "message">,
+): boolean {
+  if (next.phase === "connected" || next.phase === "idle") return false;
+  if (previous.phase === "idle") return false;
+  if (connectionChanged(previous, next)) return false;
+  if (!next.guest && (next.machine === "" || next.machine !== previous.machine)) return false;
+  if (next.phase === "connecting") return true;
+  if (next.phase !== "error") return false;
+  if (next.guest) return next.guest.availability !== "lost";
+  return next.message.includes(" — retrying in ");
+}
+
 /** Whether this connection may create, rename, close or administer (herdr#510): on the desktop the
  *  owner always may (except in offline demo mode); a web owner's link only under a terminal-scope grant. */
 export function ownerWrites(state: Pick<ConnState, "guest" | "demo">, browser = webGuest): boolean {
