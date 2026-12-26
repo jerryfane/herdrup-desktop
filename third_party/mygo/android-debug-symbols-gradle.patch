@@ -1,0 +1,26 @@
+--- a/internal/mobile/android/app/build.gradle.kts
++++ b/internal/mobile/android/app/build.gradle.kts
+@@ -13,6 +13,12 @@
+ android {
+     namespace = "dev.mygo.app"
+     compileSdk = 36
++    prop("mygoNdk")?.let { dir ->
++        ndkPath = dir
++        ndkVersion = file("$dir/source.properties").readLines().firstNotNullOfOrNull {
++            it.substringAfter("Pkg.Revision", "").trimStart(' ', '=').takeIf { v -> v.isNotEmpty() }
++        } ?: ndkVersion
++    }
+     defaultConfig {
+         applicationId = prop("mygoApplicationId") ?: "dev.mygo.app"
+         minSdk = (prop("mygoMinSdk") ?: "26").toInt()
+@@ -42,8 +48,8 @@
+         release {
+             isMinifyEnabled = true
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+-            // Go's libraries are stripped; its stack traces need no symbols.
+-            ndk { debugSymbolLevel = "NONE" }
++            // Package native symbol tables into the AAB for Google Play crash symbolication while AGP strips shipped .so files.
++            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
+             signingConfig = if (prop("mygoKeystore") != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+             // mygo build -debug: run-as and a debugger reach the app, signed
+             // as a release, so that it can update one installed.

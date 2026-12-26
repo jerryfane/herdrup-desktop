@@ -1,5 +1,5 @@
 import jsQR from "jsqr";
-import { isAndroidApp } from "./androidBack";
+import { isAndroidApp } from "./platform";
 import { Desk } from "./mygo";
 
 /** One camera lifetime. On Android uses MyGo's native CameraX + ZXing scanner

@@ -105,6 +105,7 @@ type mobilePush struct {
 	mu                sync.Mutex
 	enrollMu          sync.Mutex
 	syncMu            sync.Mutex
+	originsWriteMu    sync.Mutex
 	relayURL          string
 	httpClient        *http.Client
 	rawToken          string
@@ -116,6 +117,9 @@ type mobilePush struct {
 	registeredTargets map[string]bool
 	unregistered      map[*engine.Client]bool
 	originToMachine   map[string]string
+	originsPath       string
+	originsLoaded     bool
+	originsDirty      bool
 	pendingTap        *pushOpenPayload
 	pendingGram       string
 	dialOfflineOwner  func(ctx context.Context, m Machine) (*engine.Client, func(), error)
@@ -134,6 +138,39 @@ func (p *mobilePush) init(relayURL string) {
 	}
 }
 
+func (p *mobilePush) setOriginsPath(path string) {
+	p.mu.Lock()
+	p.originsPath = path
+	p.originsLoaded = false
+	p.mu.Unlock()
+}
+
+func (p *mobilePush) loadOriginsLocked() {
+	if p.originsLoaded {
+		return
+	}
+	p.originsLoaded = true
+	if p.originsPath == "" {
+		return
+	}
+	data, err := os.ReadFile(p.originsPath)
+	if err != nil {
+		return
+	}
+	var disk map[string]string
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return
+	}
+	if p.originToMachine == nil {
+		p.originToMachine = map[string]string{}
+	}
+	for origin, mid := range disk {
+		if _, exists := p.originToMachine[origin]; !exists && origin != "" && mid != "" {
+			p.originToMachine[origin] = mid
+		}
+	}
+}
+
 func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
 	machineID = strings.TrimSpace(machineID)
 	originMachineID = strings.TrimSpace(originMachineID)
@@ -141,10 +178,52 @@ func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
 		return
 	}
 	p.mu.Lock()
+	p.loadOriginsLocked()
 	if p.originToMachine == nil {
 		p.originToMachine = map[string]string{}
 	}
+	if p.originToMachine[originMachineID] == machineID && !p.originsDirty {
+		p.mu.Unlock()
+		return
+	}
 	p.originToMachine[originMachineID] = machineID
+	p.originsDirty = true
+	path := p.originsPath
+	p.mu.Unlock()
+	if path == "" {
+		return
+	}
+	p.originsWriteMu.Lock()
+	defer p.originsWriteMu.Unlock()
+	p.mu.Lock()
+	snapshot := make(map[string]string, len(p.originToMachine))
+	for k, v := range p.originToMachine {
+		snapshot[k] = v
+	}
+	p.mu.Unlock()
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		log.Printf("mobile push origins marshal: %v", err)
+		return
+	}
+	if err := writeFileAtomic(path, data); err != nil {
+		log.Printf("mobile push origins save: %v", err)
+		return
+	}
+	p.mu.Lock()
+	// Clear dirty only if the in-memory map still matches what we persisted.
+	if len(p.originToMachine) == len(snapshot) {
+		same := true
+		for k, v := range snapshot {
+			if p.originToMachine[k] != v {
+				same = false
+				break
+			}
+		}
+		if same {
+			p.originsDirty = false
+		}
+	}
 	p.mu.Unlock()
 }
 
@@ -155,6 +234,7 @@ func (p *mobilePush) machineForOrigin(originMachineID string) string {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.loadOriginsLocked()
 	return p.originToMachine[originMachineID]
 }
 
@@ -687,12 +767,14 @@ func (d *Desk) resolveOwnerMachineID(id string) string {
 	if id == "" {
 		return ""
 	}
-	if mapped := d.mobilePush.machineForOrigin(id); mapped != "" {
-		return mapped
-	}
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()
+	if mapped := d.mobilePush.machineForOrigin(id); mapped != "" {
+		if err != nil || st.find(mapped) >= 0 {
+			return mapped
+		}
+	}
 	if err == nil {
 		for _, m := range st.Machines {
 			mid := machineID(m)
@@ -712,6 +794,16 @@ func (d *Desk) savedOwnerMachineCount() int {
 		return 0
 	}
 	return len(st.Machines)
+}
+
+func (d *Desk) singleSavedOwnerMachine() (Machine, bool) {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil || len(st.Machines) != 1 {
+		return Machine{}, false
+	}
+	return st.Machines[0], true
 }
 
 func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (AgentTarget, bool) {
@@ -780,13 +872,13 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	if paneID == "" {
 		return AgentTarget{}, false
 	}
-	machineID := strings.TrimSpace(p.MachineID)
-	if machineID == "" {
-		machineID = p.askMachineID()
+	reqMachineID := strings.TrimSpace(p.MachineID)
+	if reqMachineID == "" {
+		reqMachineID = p.askMachineID()
 	}
 	session := strings.TrimSpace(p.Session)
-	if machineID != "" {
-		resolved := d.resolveOwnerMachineID(machineID)
+	if reqMachineID != "" {
+		resolved := d.resolveOwnerMachineID(reqMachineID)
 		target := AgentTarget{
 			MachineID: resolved,
 			Session:   sessionKey(session),
@@ -805,12 +897,23 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	}
 	d.mu.Lock()
 	var resolvedMachine, resolvedSession string
+	hasActiveLink := d.link != nil
 	if d.link != nil && d.link.guest == nil && !d.link.demo &&
 		slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID }) {
 		resolvedMachine = d.link.id
 		resolvedSession = d.link.session
 	}
 	d.mu.Unlock()
+
+	if resolvedMachine == "" && !hasActiveLink {
+		// Cold start with a single saved owner machine: a pane_id-only push is
+		// unambiguous, so resolve directly to that machine and let ActivateAgent
+		// connect (key host) or prompt for its password (password host).
+		if m, ok := d.singleSavedOwnerMachine(); ok {
+			resolvedMachine = machineID(m)
+			resolvedSession = m.Session
+		}
+	}
 
 	if resolvedMachine == "" {
 		if allowDefer {

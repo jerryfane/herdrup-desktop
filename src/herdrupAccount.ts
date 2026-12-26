@@ -11,6 +11,7 @@ import "./herdrupAccount.css";
 import { Desk, events } from "./mygo";
 import type { AccountDeleteInfo, AccountDevice, AccountDevices, AccountState, AccountSyncStatus } from "./mygo";
 import { errorText } from "./errors";
+import { ThisDeviceNoun, thisDeviceNoun } from "./platform";
 import { beginAccountSignOutChatClear } from "./chatMemory";
 import { sameAccountState, syncedLine, syncedView } from "./accountView";
 import { deskOffers } from "./shellModel";
@@ -45,8 +46,8 @@ export function providerButtons(providers: readonly string[], pick: (provider: "
 /** A Settings row's leading glyph: settings.ts glyph() (SF Symbol on macOS, Phosphor elsewhere). */
 export type Glyph = (symbol: string, size?: number, weight?: string) => HTMLElement;
 
-/** Machines and prompts stay here whatever happens to the account (Swift's wording, "computer"). */
-const KEPT = "Your machines and prompts stay on this computer.";
+/** Machines and prompts stay here whatever happens to the account. */
+const keptText = () => `Your machines and prompts stay on ${thisDeviceNoun()}.`;
 
 /** What the account page calls: the app's Desk and events (tests pass their own). */
 export interface AccountBridge { desk: typeof Desk; events: typeof events }
@@ -98,7 +99,7 @@ export class HerdrUpAccountPanel {
    this.deleteNote = r.deleted
     ? r.manualRevoke
      ? "Your HerdrUp account is deleted. Apple didn't confirm it stopped Sign in with Apple for HerdrUp: in your Apple Account settings, open Sign in with Apple, choose HerdrUp and select Stop using."
-     : "Your HerdrUp account is deleted. Your machines and prompts stay on this computer."
+     : `Your HerdrUp account is deleted. ${keptText()}`
     : r.problem ?? "";
    this.draw();
   });
@@ -244,7 +245,7 @@ export class HerdrUpAccountPanel {
    nodes.push(who, signOut);
   } else {
    nodes.push(el("p", "account-lead", this.full
-    ? "Sign in to bring your machines and prompts to every device you use. Keys, passwords and pairing secrets never leave this computer."
+    ? `Sign in to bring your machines and prompts to every device you use. Keys, passwords and pairing secrets never leave ${thisDeviceNoun()}.`
     : "Sign in to your HerdrUp account."));
    const buttons = el("div", "account-providers");
    buttons.append(...providerButtons(this.providers, provider => {
@@ -257,7 +258,7 @@ export class HerdrUpAccountPanel {
   const problem = this.returnProblem || s?.problem;
   if (problem) { const line = el("p", "account-note account-problem", problem); line.setAttribute("role", "status"); nodes.push(line); }
   if (!s?.signedIn && this.deleteNote) { const line = el("p", "account-note account-problem", this.deleteNote); line.setAttribute("role", "status"); nodes.push(line); }
-  if (s && !s.persistent) nodes.push(el("p", "account-note", "This computer has no credential store, so you'll sign in again each time herdrup starts."));
+  if (s && !s.persistent) nodes.push(el("p", "account-note", `${ThisDeviceNoun()} has no credential store, so you'll sign in again each time herdrup starts.`));
   if (!this.full) nodes.push(el("p", "account-note", "Keys and pairing secrets stay on this device."));
   this.root.replaceChildren(...nodes);
  }
@@ -284,7 +285,7 @@ export class HerdrUpAccountPanel {
   const deviceRows: HTMLElement[] = [];
   const enrolment = this.devices?.enrolment ?? "";
   if (enrolment) {
-   const again = row(glyph("exclamationmark.triangle"), "This computer isn't added", enrolmentProblem(enrolment), value("Try again"), () => { void this.enrolAgain(); });
+   const again = row(glyph("exclamationmark.triangle"), `${ThisDeviceNoun()} isn't added`, enrolmentProblem(enrolment), value("Try again"), () => { void this.enrolAgain(); });
    again.disabled = this.busy !== "";
    deviceRows.push(again);
   }
@@ -302,13 +303,13 @@ export class HerdrUpAccountPanel {
    const del = row(glyph("trash"), this.deleting ? "Waiting for the confirmation in your browser…" : "Delete account", "", null, () => { void this.confirmDelete(); });
    del.classList.add("account-row-destructive"); del.disabled = this.busy !== "" || this.deleting;
    nodes.push(group(null, [del]));
-   nodes.push(footnote("Deleting removes the account and everything synced to it from HerdrUp's servers. Machines and prompts stay on this computer."));
+   nodes.push(footnote(`Deleting removes the account and everything synced to it from HerdrUp's servers. Machines and prompts stay on ${thisDeviceNoun()}.`));
   } else {
    nodes.push(group(null, [row(glyph("trash"), "Delete account", "To delete your account, use the HerdrUp app on iPhone or iPad.")]));
   }
   if (this.deleteNote) { const line = footnote(this.deleteNote); line.setAttribute("role", "status"); nodes.push(line); }
   if (s.problem) { const line = footnote(s.problem); line.setAttribute("role", "status"); nodes.push(line); }
-  if (!s.persistent) nodes.push(footnote("This computer has no credential store, so you'll sign in again each time herdrup starts."));
+  if (!s.persistent) nodes.push(footnote(`${ThisDeviceNoun()} has no credential store, so you'll sign in again each time herdrup starts.`));
   return nodes;
  }
 
@@ -319,7 +320,7 @@ export class HerdrUpAccountPanel {
   manage.setAttribute("aria-label", `Manage ${device.name}`); manage.setAttribute("aria-haspopup", "menu");
   manage.disabled = this.busy !== "";
   manage.onclick = event => { event.stopPropagation(); this.deviceMenu(device, manage); };
-  return row(glyph(deviceIcon(device.platform)), device.name, device.current ? "This computer" : platformName(device.platform), manage);
+  return row(glyph(deviceIcon(device.platform)), device.name, device.current ? ThisDeviceNoun() : platformName(device.platform), manage);
  }
 
  /** The device's ⋯ menu (menu.ts, Swift's Menu): Rename…, Remove…; each opens its dialog. */
@@ -352,7 +353,7 @@ export class HerdrUpAccountPanel {
 
  private async remove(device: AccountDevice) {
   const ok = await confirmAlert(`Remove ${device.name}?`,
-   device.current ? `This signs this computer out of the account. ${KEPT.replace("Your machines", "Its machines")}`
+   device.current ? `This signs ${thisDeviceNoun()} out of the account. ${keptText().replace("Your machines", "Its machines")}`
     : `${device.name} is signed out of the account and can no longer open shares bound to it.`, "Remove device");
   if (ok) {
    const finishSignOut = device.current ? beginAccountSignOutChatClear(true) : null;
@@ -391,7 +392,7 @@ export class HerdrUpAccountPanel {
  }
 
  private async confirmSignOut() {
-  if (await confirmAlert("Sign out of your HerdrUp account?", `${KEPT} Changes stop syncing until you sign in again.`, "Sign out")) await this.signOut();
+  if (await confirmAlert("Sign out of your HerdrUp account?", `${keptText()} Changes stop syncing until you sign in again.`, "Sign out")) await this.signOut();
  }
 
  /** Delete account (Swift confirmDelete): the confirmation, then a fresh sign-in in the browser
@@ -400,7 +401,7 @@ export class HerdrUpAccountPanel {
  private async confirmDelete() {
   const known = this.deleteInfo?.provider ?? "";
   const name = (p: string) => p === "google" ? "Google" : "Apple";
-  const message = `This deletes the account, its devices and everything synced to it. ${known ? `To confirm, sign in with ${name(known)} again.` : "To confirm, sign in again with the provider you used."} ${KEPT}`;
+  const message = `This deletes the account, its devices and everything synced to it. ${known ? `To confirm, sign in with ${name(known)} again.` : "To confirm, sign in again with the provider you used."} ${keptText()}`;
   let provider = known;
   if (known) {
    if (!await confirmAlert("Delete your HerdrUp account?", message, "Delete account")) return;
@@ -503,7 +504,7 @@ export class AccountWelcome {
  private providers: string[] = [];
  private shownFor = false;
 
- constructor(private readonly done: () => void, private readonly other: WelcomeWay | null = null) {
+ constructor(private readonly done: () => void, private readonly other: WelcomeWay | null = null, private readonly onDemo: (() => void) | null = null) {
   this.root.hidden = true;
   this.root.setAttribute("aria-label", "Sign in");
   this.root.dataset.smoke = "welcome"; // the first-run smoke's hook (app/smoke.go)
@@ -551,9 +552,15 @@ export class AccountWelcome {
   const skip = el("button", "account-welcome-skip button-plain button-large", this.other?.label ?? "Set up without an account"); skip.type = "button"; skip.dataset.smoke = "welcome-skip";
   skip.onclick = () => { if (this.other) this.other.take(); else this.finish(); };
   actions.append(skip);
+  if (this.onDemo && !this.other) {
+   const demo = el("button", "account-welcome-demo button-plain", "Try offline demo"); demo.type = "button"; demo.dataset.smoke = "welcome-demo";
+   demo.setAttribute("aria-label", "Try offline demo with sample data");
+   demo.onclick = () => { this.finish(); this.onDemo?.(); };
+   actions.append(demo);
+  }
   if (this.waiting) actions.append(el("p", "account-note", "Finish signing in in your browser."));
   if (problem) { const line = el("p", "account-note account-problem", problem); line.setAttribute("role", "status"); actions.append(line); }
-  const foot = el("p", "account-welcome-foot", this.other?.foot ?? "Keys and pairing secrets stay on this computer. You can sign in later in Settings.");
+  const foot = el("p", "account-welcome-foot", this.other?.foot ?? `Keys and pairing secrets stay on ${thisDeviceNoun()}. You can sign in later in Settings.`);
   this.root.replaceChildren(top, actions, foot);
  }
 }

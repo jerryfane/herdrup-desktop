@@ -47,3 +47,36 @@ test("the focus a click gives shows no tooltip", () => {
  expect(doc.getElementById("tooltip")).toBeNull();
  expect(b.getAttribute("aria-describedby")).toBeNull();
 });
+
+test("tapping Back (touchstart/click) dismisses any open tooltip and suppresses synthetic hover/focus", () => {
+ const { doc, b } = page();
+ tooltip(b, "Back");
+ // Show via keyboard first, then tap: tooltip must hide immediately.
+ windowEvent("keydown", "Tab"); b.dispatchEvent(new Event("focus"));
+ const tip = doc.getElementById("tooltip")!;
+ expect(tip.hidden).toBe(false);
+ windowEvent("touchstart");
+ b.dispatchEvent(new Event("click"));
+ expect(tip.hidden).toBe(true);
+ // Synthetic mouse pointerenter or focus right after touch must not reopen it.
+ b.dispatchEvent(Object.assign(new Event("pointerenter"), { pointerType: "mouse" }));
+ b.dispatchEvent(new Event("focus"));
+ expect(tip.hidden).toBe(true);
+});
+
+test("Android soft-keyboard Unidentified keydown does not enable focus tooltips on tap", () => {
+ const { doc, b } = page();
+ tooltip(b, "Back");
+ windowEvent("pointerdown");
+ windowEvent("keydown", "Unidentified");
+ b.dispatchEvent(new Event("focus"));
+ expect(doc.getElementById("tooltip")).toBeNull();
+});
+
+test("a hidden trigger never shows a tooltip", () => {
+ const { doc, b } = page();
+ tooltip(b, "Back");
+ b.hidden = true;
+ windowEvent("keydown", "Tab"); b.dispatchEvent(new Event("focus"));
+ expect(doc.getElementById("tooltip")).toBeNull();
+});

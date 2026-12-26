@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
 import type { AppUpdateState } from "../src/mygo";
 import { appUpdateCheckedLine, appUpdateProgress, appUpdateSummary } from "../src/appUpdates";
+import { shellParts } from "../src/shellModel";
 
 const state = (fields: Partial<AppUpdateState>): AppUpdateState => ({
   current: "0.1.0-preview.5", phase: "idle", reason: "", version: "", notes: "", downloaded: 0, total: 0, error: "", checkedAt: 0, ...fields,
+});
+
+test("App updates are hidden on Android (Google Play updates the app) and browser, shown on desktop", () => {
+  expect(shellParts(false, false).appUpdates).toBe(true);
+  expect(shellParts(false, true).appUpdates).toBe(false);
+  expect(shellParts(true, false).appUpdates).toBe(false);
 });
 
 test("the App updates row says what the last check found", () => {

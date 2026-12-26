@@ -21,10 +21,12 @@ describe("host editor view", () => {
     expect(hostEditorView({ editing: true, signIn: "password", connect: true })).toEqual({ passwordField: false, connectSwitch: false, submit: "Save", connects: false });
   });
 
-  test("a saved or prefilled host without a key file signs in with a password; a blank Add starts on the key file", () => {
+  test("a saved or prefilled host without a key file signs in with a password; a blank Add uses its platform default", () => {
     expect(signInOf({ keyPath: "" })).toBe("password");
     expect(signInOf({ keyPath: "  " })).toBe("password");
     expect(signInOf({ keyPath: "~/.ssh/id" })).toBe("key");
+    expect(signInOf(undefined)).toBe("key");
+    expect(signInOf(undefined, "password")).toBe("password");
   });
 
   test("the port is a whole number from 1 to 65535; only an empty field means 22", () => {
@@ -113,7 +115,7 @@ describe("the Add host dialog on the host screen", () => {
       elements: { namedItem: (name: string) => form.all().find(n => n.tagName === "input" && n.name === name) ?? null },
       reportValidity: () => inputs().every(valid),
     });
-    initHosts(container as unknown as HTMLElement, form as unknown as HTMLFormElement, () => {}, async () => doc.createElement("span") as unknown as HTMLElement, () => {}, () => {});
+    const hostsHandle = initHosts(container as unknown as HTMLElement, form as unknown as HTMLFormElement, () => {}, async () => doc.createElement("span") as unknown as HTMLElement, () => {}, () => {});
     await settle();
     const field = (name: string) => (form as unknown as HTMLFormElement).elements.namedItem(name) as unknown as FakeElement;
     /** Select all, then type key by key: each key an input event, none past the field's maxlength. */
@@ -136,8 +138,8 @@ describe("the Add host dialog on the host screen", () => {
       return b;
     };
     const submit = async () => { form.dispatchEvent(new Event("submit")); await settle(); };
-    const sent = () => calls.filter(c => ["Desk.Connect", "Desk.SaveMachine", "Desk.EditMachine", "Desk.EditPairedMachine"].includes(c[0] as string));
-    return { doc, container, field, type, button, submit, sent };
+    const sent = () => calls.filter(c => ["Desk.Connect", "Desk.SaveMachine", "Desk.EditMachine", "Desk.EditPairedMachine", "Desk.SelectMachine", "Desk.ConnectDemo"].includes(c[0] as string));
+    return { doc, container, field, type, button, submit, sent, hostsHandle };
   }
 
   /** Add host with nickname, user and host filled. */
@@ -475,6 +477,108 @@ describe("the Add host dialog on the host screen", () => {
     expect(replies).toHaveLength(2);
     replies[1]!.resolve(undefined); await settle();
     expect(s.sent()).toEqual([["Desk.EditMachine", "local-a", "a@h:22", { nickname: "alpha2" }], ["Desk.EditMachine", "local-b", "b@h:22", { nickname: "beta2" }]]);
+  });
+
+  test("first-launch AccountWelcome offers Try offline demo and connects demo when tapped", async () => {
+    const savedStorage = G.localStorage;
+    const store = new Map<string, string>();
+    G.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+    try {
+      const s = await screen({
+        "Desk.Machines": [], "Desk.SharedConnections": [],
+        "Desk.AccountProviders": ["google"], "Desk.AccountState": { signedIn: false, persistent: true },
+        "Desk.ConnectDemo": undefined,
+      });
+      const demoBtn = s.doc.body.all().find(n => n.tagName === "button" && n.dataset.smoke === "welcome-demo" && n.shown());
+      expect(demoBtn).toBeDefined();
+      expect(demoBtn!.text()).toBe("Try offline demo");
+      demoBtn!.click();
+      await settle();
+      expect(s.sent()).toEqual([["Desk.ConnectDemo"]]);
+    } finally {
+      G.localStorage = savedStorage;
+    }
+  });
+
+  test("promptPassword opens Connect dialog, distinguishes connected/cancelled/error, and aborts on signal", async () => {
+    const pwMachine = { ...host("lab", "ops"), keyPath: "" };
+    let failSelect = false;
+    const s = await screen({
+      "Desk.Machines": [pwMachine], "Desk.SharedConnections": [], "Desk.AccountProviders": [],
+      "Desk.SelectMachine": () => { if (failSelect) throw new Error("a password is required"); },
+    });
+    const pending = s.hostsHandle.promptPassword(pwMachine);
+    await settle();
+    const dialog = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+    expect(dialog).toBeDefined();
+    expect(dialog.text()).toContain("Connect to lab");
+    const pwInput = dialog.all().find(n => n.tagName === "input" && n.type === "password")!;
+    pwInput.value = "hunter2";
+    dialog.returnValue = "connect";
+    dialog.close();
+    expect(await pending).toBe("connected");
+    await settle();
+    expect(s.sent()).toEqual([["Desk.SelectMachine", "ops@h:22", "hunter2"]]);
+
+    // Cancelling returns "cancelled" without calling Desk.SelectMachine.
+    const cancelled = s.hostsHandle.promptPassword(pwMachine);
+    await settle();
+    const dialog2 = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+    dialog2.returnValue = "";
+    dialog2.close();
+    expect(await cancelled).toBe("cancelled");
+    expect(s.sent()).toHaveLength(1);
+
+    // A selectMachine failure returns "error" (not "cancelled") so pending activations survive retry.
+    failSelect = true;
+    const errored = s.hostsHandle.promptPassword(pwMachine);
+    await settle();
+    const dialog3 = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+    dialog3.returnValue = "connect";
+    dialog3.close();
+    expect(await errored).toBe("error");
+
+    // Aborting the signal closes the open prompt immediately.
+    failSelect = false;
+    const ac = new AbortController();
+    const aborted = s.hostsHandle.promptPassword(pwMachine, ac.signal);
+    await settle();
+    expect(s.doc.body.all().filter(n => n.tagName === "dialog" && n.open)).toHaveLength(1);
+    ac.abort();
+    expect(await aborted).toBe("cancelled");
+    expect(s.doc.body.all().filter(n => n.tagName === "dialog" && n.open)).toHaveLength(0);
+  });
+
+  test("on Android, blank Add host defaults to Password and Tailscale wording says this device", async () => {
+    const doc = new FakeDocument();
+    const create = doc.createElement.bind(doc);
+    doc.createElement = (tag: string) => Object.assign(create(tag), { cloneNode(this: FakeElement) { const copy = create(tag); copy.className = this.className; return copy; } });
+    Object.assign(G, {
+      document: doc, window: doc.defaultView, ResizeObserver: class { observe() {} }, innerWidth: 800, innerHeight: 600,
+      HTMLInputElement: { [Symbol.hasInstance]: (n: unknown) => (n as FakeElement)?.tagName === "input" },
+      mygo: {
+        platform: "android",
+        callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
+        on: () => () => {},
+        call: async (method: string) => method === "Desk.Machines" || method === "Desk.SharedConnections" || method === "Desk.AccountProviders" ? [] : undefined,
+      },
+    });
+    const container = doc.createElement("div"); doc.body.append(container);
+    const form = doc.createElement("form"); form.id = "connect-form-android";
+    for (const name of ["host", "port", "user", "keyPath", "password", "session"]) {
+      const inp = doc.createElement("input"); inp.name = name;
+      Object.assign(inp, { setCustomValidity() {} });
+      form.append(inp);
+    }
+    Object.assign(form, { elements: { namedItem: (name: string) => form.all().find(n => n.tagName === "input" && n.name === name) ?? null }, reportValidity: () => true });
+    initHosts(container as unknown as HTMLElement, form as unknown as HTMLFormElement, () => {}, async () => doc.createElement("span") as unknown as HTMLElement, () => {}, () => {});
+    await settle();
+    expect(container.text()).toContain("Tailscale is connected on this device and your computer.");
+    const addBtn = doc.body.all().find(n => n.tagName === "button" && n.text() === "Add host" && n.shown())!;
+    addBtn.click();
+    await settle();
+    const pwRadio = doc.body.all().find(n => n.tagName === "button" && n.text() === "Password" && n.shown())!;
+    expect(pwRadio.getAttribute("aria-checked")).toBe("true");
   });
 });
 

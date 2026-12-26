@@ -40,7 +40,15 @@
       "path": "cmd/mygo/android.go",
       "sha256": "c82860755f262ef527077e20e141d4296025f898962960c5d0058cf806f56f78",
       "patches": [
-        "android-notification-icon.patch"
+        "android-notification-icon.patch",
+        "android-play-features-and-symbols.patch"
+      ]
+    },
+    {
+      "path": "internal/mobile/android/app/build.gradle.kts",
+      "sha256": "5d71fcdf65e89f2b4d8daa8b4289fa5d2a16ccce7734077162874849e9ed8958",
+      "patches": [
+        "android-debug-symbols-gradle.patch"
       ]
     },
     {

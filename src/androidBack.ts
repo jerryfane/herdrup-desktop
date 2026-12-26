@@ -1,4 +1,4 @@
-import { isMyGo, runtime } from "mygo-runtime";
+import { isAndroidApp } from "./platform";
 
 export interface AndroidBackHooks {
   /** Returns open modal dialogs in DOM order (topmost last). */
@@ -18,10 +18,6 @@ export interface AndroidBackController {
 }
 
 const GUARD_KEY = "herdrupAndroidBackGuard";
-
-export function isAndroidApp(): boolean {
-  return isMyGo() && (runtime().platform as string) === "android";
-}
 
 function requestDialogDismiss(dialog: HTMLDialogElement): void {
   const withRequestClose = dialog as HTMLDialogElement & { requestClose?: () => void };

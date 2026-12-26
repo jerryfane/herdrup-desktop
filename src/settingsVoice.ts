@@ -5,6 +5,7 @@
 // events.voiceSettingsChanged.
 import { Voice, events, type VoiceSettings } from "./mygo";
 import { errorText } from "./errors";
+import { thisDeviceNoun } from "./platform";
 import { formField, type FormField } from "./formField";
 import {
   DEFAULT_LISTEN_SPEED,
@@ -38,15 +39,21 @@ export function voiceSummary(settings: VoiceSettings | null): string {
   return settings.keySaved ? "OpenRouter" : "Needs key";
 }
 
-const KEY_STORES: Record<string, string> = {
-  keychain: "Saved in this computer's keychain.",
-  icloud: "Saved in iCloud Keychain, shared with your iPhone.",
-  memory: "Kept until herdrup quits: this computer has no keychain.",
-};
-const ENGINES = [
-  { engine: "on_device", title: "On-device", subtitle: "Free and offline. Runs on this computer." },
-  { engine: "openrouter", title: "OpenRouter (BYOK)", subtitle: "Sends voice audio to OpenRouter with your API key and cleans up speech." },
-] as const;
+function keyStoreText(store: string): string {
+  const dev = thisDeviceNoun();
+  switch (store) {
+    case "keychain": return `Saved in ${dev}'s keychain.`;
+    case "icloud": return "Saved in iCloud Keychain, shared with your iPhone.";
+    case "memory": return `Kept until herdrup quits: ${dev} has no keychain.`;
+    default: return "";
+  }
+}
+function voiceEngines() {
+  return [
+    { engine: "on_device", title: "On-device", subtitle: `Free and offline. Runs on ${thisDeviceNoun()}.` },
+    { engine: "openrouter", title: "OpenRouter (BYOK)", subtitle: "Sends voice audio to OpenRouter with your API key and cleans up speech." },
+  ] as const;
+}
 /** The personal dictionary saves this long after the last keystroke, or when it loses focus. */
 const DICTIONARY_DELAY = 800;
 /** A custom model ID saves this long after the last keystroke, or when it is committed. */
@@ -104,7 +111,7 @@ export class VoiceSettingsPage {
     this.error.setAttribute("role", "alert");
 
     const engines = el("div", "settings-group"); engines.setAttribute("role", "radiogroup"); engines.setAttribute("aria-label", "Engine");
-    for (const { engine, title, subtitle } of ENGINES) {
+    for (const { engine, title, subtitle } of voiceEngines()) {
       const row = el("button", "settings-row settings-voice-engine"); row.type = "button"; row.id = `voice-engine-${engine}`;
       row.setAttribute("role", "radio");
       const lines = el("span", "settings-row-lines");
@@ -226,7 +233,7 @@ export class VoiceSettingsPage {
       this.keyStatusLine.append(dot, status.text);
     }
     this.keyStatusLine.hidden = !status;
-    this.keyStore.textContent = KEY_STORES[settings?.keyStore ?? ""] ?? ""; this.keyStore.hidden = !this.keyStore.textContent;
+    this.keyStore.textContent = keyStoreText(settings?.keyStore ?? ""); this.keyStore.hidden = !this.keyStore.textContent;
 
     const model = settings?.model || DEFAULT_MODEL;
     const modelKey = `${model}\0${this.customMode}`;

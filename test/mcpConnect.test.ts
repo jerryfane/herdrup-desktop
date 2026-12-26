@@ -198,6 +198,88 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
   await settings.refresh();
   const remote = findAll(root, el => el.className === "settings-mcp-remote")[0]!;
   expect(remote.hidden).toBe(false);
+});
+
+test("McpSettings on Android (localOffered=false) hides local config/binary and skips mcpConfig()", async () => {
+  installFakeDom();
+  let mcpConfigCalls = 0;
+  let offered = true;
+  const api: McpSettingsApi = {
+    mcpConfig: async () => { mcpConfigCalls++; return { binaryPath: "/data/user/0/herdrup-mcp", binaryPresent: false, configJson: "{}" }; },
+    accountState: async () => ({ signedIn: false }),
+    mcpConnectionsOffered: async () => offered,
+    mcpConnectionsList: async () => [],
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async () => {},
+  };
+  const settings = new McpSettings(() => {}, api, () => {}, false);
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  expect(mcpConfigCalls).toBe(0);
+  const text = allText(root);
+  expect(text).toContain("CONNECT AN AI APP");
+  expect(text).not.toContain("MCP CONFIGURATION");
+  expect(text).not.toContain("Binary not found");
+  expect(text).not.toContain("apps running on this computer");
+
+  // Even if remote MCP is not offered yet, Android shows a clean fallback rather than an empty page.
+  offered = false;
+  await settings.refresh();
+  const remote = findAll(root, el => el.className === "settings-mcp-remote")[0]!;
+  expect(remote.hidden).toBe(false);
+  expect(allText(root)).toContain("not available");
+});
+
+test("McpSettings gates remote section on mcp_connections + signed-in (full flow)", async () => {
+  installFakeDom();
+
+  let signedIn = false;
+  let offered = true;
+  let offeredError: Error | null = null;
+  let accountChangedCb: ((signedIn: boolean) => void) | null = null;
+  let conns: MCPConnection[] = [
+    {
+      cid: "c1",
+      label: "Claude Desktop",
+      client_name: "Claude",
+      machines: [{ host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 2 }],
+      created_ms: 1000,
+      last_used_ms: Date.now() - 60_000,
+    },
+  ];
+  const renamed: Array<{ cid: string; label: string }> = [];
+  const revoked: Array<{ cid: string; grants: string[] }> = [];
+  let openedAccount = 0;
+
+  const api: McpSettingsApi = {
+    mcpConfig: async () => ({ binaryPath: "/bin/herdrup-mcp", binaryPresent: true, configJson: "{}" }),
+    accountState: async () => ({ signedIn }),
+    mcpConnectionsOffered: async () => {
+      if (offeredError) throw offeredError;
+      return offered;
+    },
+    mcpConnectionsList: async () => conns,
+    mcpConnectionRename: async (cid, label) => {
+      renamed.push({ cid, label });
+      conns = conns.map(c => (c.cid === cid ? { ...c, label } : c));
+    },
+    mcpConnectionRevoke: async (cid, machines) => {
+      revoked.push({ cid, grants: machines.map(m => m.grant_id) });
+      conns = conns.filter(c => c.cid !== cid);
+    },
+    copyText: async () => {},
+    onAccountChanged: cb => {
+      accountChangedCb = cb;
+      return () => { accountChangedCb = null; };
+    },
+  };
+
+  const settings = new McpSettings(() => {}, api, () => { openedAccount++; });
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  const remote = findAll(root, el => el.className === "settings-mcp-remote")[0]!;
+  expect(remote.hidden).toBe(false);
   expect(allText(remote)).toContain("CONNECT AN AI APP");
   expect(allText(remote)).toContain("Sign in to your HerdrUp account to connect Claude, Grok or ChatGPT.");
   expect(allText(remote)).not.toContain(MCP_REMOTE_URL);

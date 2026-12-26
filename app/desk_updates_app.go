@@ -184,6 +184,10 @@ func newAppUpdates() *appUpdates {
 		// The Microsoft Store updates its package (store.go): the same.
 		updater = offUpdater{}
 		reason = func() (string, bool) { return storeUpdateReason, false }
+	case runtime.GOOS == "android":
+		// Google Play updates the Android package; self-update is not allowed.
+		updater = offUpdater{}
+		reason = func() (string, bool) { return "Google Play updates herdrup.", false }
 	}
 	return &appUpdates{
 		updater: updater,

@@ -534,3 +534,55 @@ func TestResolveAndroidFirebaseConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("env override = %q, want env-project", got)
 	}
 }
+
+func TestHandleMobilePushOpenedColdStartPasswordHostAndPersistedOrigin(t *testing.T) {
+	// 1. Single saved password-only owner host on cold start (d.link == nil):
+	// legacy push carrying only pane_id resolves directly to that host so the
+	// frontend prompts for its password instead of stalling on the host list.
+	dir1 := t.TempDir()
+	d1 := newDesk(dir1)
+	pwHost := Machine{Host: "pw.example", Port: 22, User: "dev", Session: "work"}
+	if err := d1.store(machineStore{Machines: []Machine{pwHost}, Active: machineID(pwHost)}); err != nil {
+		t.Fatal(err)
+	}
+	target, ok := d1.handleMobilePushOpened([]byte(`{"pane_id":"%12","workspace_id":"w1"}`))
+	if !ok {
+		t.Fatal("expected cold-start tap on single password host to resolve")
+	}
+	wantID := machineID(pwHost)
+	if target.MachineID != wantID || target.Session != "work" || target.PaneID != "%12" {
+		t.Fatalf("target = %+v, want {MachineID:%s Session:work PaneID:%%12}", target, wantID)
+	}
+	pending := d1.PendingAgent()
+	if pending == nil || *pending != target {
+		t.Fatalf("PendingAgent() = %+v, want %+v", pending, target)
+	}
+
+	// 2. Multi-machine cold start across app restart: origin machine mapping
+	// persisted by an earlier session resolves a tapped push for a password host.
+	dir2 := t.TempDir()
+	d2 := newDesk(dir2)
+	mKey := Machine{Host: "paired.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	mPw := Machine{Host: "pw2.example", Port: 2222, User: "ops"}
+	if err := d2.store(machineStore{Machines: []Machine{mKey, mPw}}); err != nil {
+		t.Fatal(err)
+	}
+	d2.mobilePush.noteOriginMachine(machineID(mPw), "origin-pw2")
+
+	// Simulate app killed and relaunched cleanly with fresh in-memory Desk.
+	d2Restarted := newDesk(dir2)
+	target2, ok := d2Restarted.handleMobilePushOpened([]byte(`{"pane_id":"%7","machine_id":"origin-pw2","session":"main"}`))
+	if !ok {
+		t.Fatal("expected persisted origin tap after restart to resolve")
+	}
+	if target2.MachineID != machineID(mPw) || target2.Session != "main" || target2.PaneID != "%7" {
+		t.Fatalf("restarted target = %+v, want machine %s session main pane %%7", target2, machineID(mPw))
+	}
+	// ActivateAgent fails unattended because mPw has no key file, keeping PendingAgent intact.
+	if err := d2Restarted.ActivateAgent(target2); err == nil {
+		t.Fatal("expected ActivateAgent without password to fail for password-only host")
+	}
+	if got := d2Restarted.PendingAgent(); got == nil || *got != target2 {
+		t.Fatalf("PendingAgent lost after ActivateAgent error: %+v", got)
+	}
+}

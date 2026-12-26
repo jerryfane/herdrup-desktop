@@ -163,10 +163,12 @@ interface VoiceDraft { text: string; send: boolean }
 let selectedAgent: AgentTarget | null = null;
 let activationVersion = 0;
 let activationWork = Promise.resolve();
+let passwordPromptAbort: AbortController | null = null;
 let pageReady = false;
 // Connection events retain state immediately; drawing waits for every view's dependencies.
 let renderReady = false;
 let guestHome: ReturnType<typeof initGuestHome> | null = null;
+let hosts: ReturnType<typeof initHosts> | null = null;
 let guestTab: "agents" | "gram" | "settings" = "agents";
 let accountSignedIn = false;
 let autoOpenShareID: string | null = null;
@@ -1169,9 +1171,12 @@ events.gramOpen.on(showGramFromPush);
  *  page then shows in Chat (revealPendingAgent). */
 function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraft) {
   // A notification or prompt-log activation can switch the owner while a
-  // menu's dialog still names an agent from the previous connection.
+  // menu's dialog still names an agent from the previous connection, or while
+  // an earlier password prompt is still waiting for the user.
   closeAgentActionDialogs();
   cancelReconnectRestore();
+  passwordPromptAbort?.abort();
+  passwordPromptAbort = null;
   pendingAgent = { target, prompt, draft };
   const version = ++activationVersion;
   if (!pageReady) return;
@@ -1183,6 +1188,8 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
   render();
   // Serialize connection/session changes; a superseded request must not
   // finish after the latest one and leave the wrong connection selected.
+  // Human prompts run outside this chain so an open password dialog never
+  // blocks a later notification tap.
   activationWork = activationWork.then(async () => {
     if (version !== activationVersion) return;
     try {
@@ -1200,10 +1207,25 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
           if (input instanceof HTMLInputElement) input.value = String(value ?? "");
         }
       }
-      // Password-only machines cannot reconnect unattended. Show the hosts;
-      // the activation stays pending, and connecting its machine with the
-      // password (Desk.selectMachine) opens the activation's session.
+      // Password-only machines cannot reconnect unattended. Show the hosts and
+      // ask directly for that host's password outside the serialized chain; the
+      // activation stays pending on errors so retrying from the host list still
+      // opens the target agent, and clears only on explicit cancel.
       choosingHost = true;
+      if (saved && !saved.keyPath && hosts) {
+        render();
+        const controller = new AbortController();
+        passwordPromptAbort = controller;
+        void hosts.promptPassword(saved, controller.signal).then((outcome) => {
+          if (passwordPromptAbort === controller) passwordPromptAbort = null;
+          if (version !== activationVersion) return;
+          if (outcome === "cancelled" && pendingAgent?.target === target) {
+            pendingAgent = null;
+            void Desk.agentOpened(target).catch(() => undefined);
+          }
+        });
+        return;
+      }
       state = { ...state, phase: "error", message: errorText(err) };
       render();
     }
@@ -1233,6 +1255,7 @@ function revealPendingAgent() {
     void selectInteraction(target, undefined, false, undefined, { focus: false, animate: false, rebuild: true }).then(() => { render(); });
     return;
   }
+  if (choosingHost || hostsHold()) return;
   const target = pending.target;
   const isGuestTarget = target.machineID.startsWith("guest:");
   if (isGuestTarget) {
@@ -1401,7 +1424,7 @@ async function init(rendered: () => void) {
     // layout returns to the list when the agent's page closes.
     if (shareShown(state) || compactQuery.matches) render();
   }, () => openSettingsPage("voice"));
-  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
+  hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
   initMcpConnect(() => openSettingsPage("herdrupAccount"), () => settings?.refreshMcp());

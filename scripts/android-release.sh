@@ -147,10 +147,24 @@ cmd_verify_apk() {
     echo "::error::Release APK $apk has application-debuggable set; refusing release." >&2
     exit 1
   fi
+  for feat in android.hardware.camera android.hardware.camera.autofocus android.hardware.microphone; do
+    if ! grep -Fq "uses-feature-not-required: name='${feat}'" <<<"$badging"; then
+      echo "::error::Release APK $apk is missing optional uses-feature-not-required for ${feat}." >&2
+      exit 1
+    fi
+    if grep -Fq "uses-feature: name='${feat}'" <<<"$badging"; then
+      echo "::error::Release APK $apk declares ${feat} as required; Play would filter out devices without it." >&2
+      exit 1
+    fi
+  done
 
   manifest_tree="$("$aapt2" dump xmltree "$apk" --file AndroidManifest.xml)"
   if ! grep -Fq "com.google.firebase.messaging.default_notification_icon" <<<"$manifest_tree"; then
     echo "::error::Release APK $apk is missing com.google.firebase.messaging.default_notification_icon meta-data." >&2
+    exit 1
+  fi
+  if ! grep -Eq 'android:allowBackup(\(0x[0-9a-f]+\))?=(false|\(type 0x12\)0x0|"false")([[:space:]]|$)' <<<"$manifest_tree"; then
+    echo "::error::Release APK $apk must set android:allowBackup=\"false\" so SSH keys are not backed up." >&2
     exit 1
   fi
 
@@ -236,8 +250,12 @@ cmd_verify_aab() {
     echo "::error::Release AAB $aab is missing base/manifest/AndroidManifest.xml." >&2
     exit 1
   fi
+  if ! python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(0 if any(i.filename == "BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmygoapp.so.sym" and i.file_size > 0 for i in z.infolist()) else 1)' "$aab"; then
+    echo "::error::Release AAB $aab is missing non-empty native debug symbols (BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmygoapp.so.sym)." >&2
+    exit 1
+  fi
 
-  echo "Verified release AAB $aab (upload key cert sha256=${actual_sha256:0:12}..., arm64-v8a present)"
+  echo "Verified release AAB $aab (upload key cert sha256=${actual_sha256:0:12}..., arm64-v8a + debug symbols present)"
 }
 
 case "${1:-}" in

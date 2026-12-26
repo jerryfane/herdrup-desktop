@@ -15,19 +15,18 @@ import { dialogShell, footerButton } from "./overlay";
 import { formField } from "./formField";
 import { hostEditorView, keyPathOf, latestProfile, moreSummary, parsePort, patchOf, profileKey, signInOf, type HostFields, type SignIn } from "./hostEditor";
 
-// HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this computer"
-// (coordinator 379911); the rest of the copy is the native text.
+// HerdrSetup (HerdrApp.swift 746-760). Only "this iPhone" becomes "this device" (Android)
+// or "this computer" (desktop); the rest of the copy is the native text.
 const setup = {
  install: "curl -fsSL https://herdrup.app/install.sh | sh",
  pair: "herdr pair",
  start: "herdr",
- tailscale: "Tailscale is connected on this computer and your computer.",
  ssh: "SSH is enabled on the computer. On Mac, turn on Remote Login.",
 };
 import qrIcon from "../third_party/phosphor/web/qr-code.svg?url";
 import clipboardIcon from "../third_party/phosphor/web/clipboard.svg?url";
 import { errorText } from "./errors";
-import { appleSymbols } from "./platform";
+import { appleSymbols, isAndroidApp, thisDeviceNoun } from "./platform";
 import { deskOffers } from "./shellModel";
 
 function action(text: string, run: () => void) {
@@ -59,7 +58,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  const nickname = element("input", ""); nickname.name = "nickname"; nickname.placeholder = "My Mac"; nickname.autocomplete = "off";
  const userHost = element("div", "host-editor-pair host-editor-pair--wide");
  userHost.append(formField("User", userInput).root, formField("Host", hostInput).root);
- let signIn: SignIn = "key";
+ const defaultSignIn: SignIn = isAndroidApp() ? "password" : "key";
+ let signIn: SignIn = defaultSignIn;
  const signInCaption = element("span", "form-field-label", "Sign in with"); signInCaption.id = "host-editor-sign-in";
  const signInChoice = element("div", "host-editor-segmented"); signInChoice.setAttribute("role", "radiogroup"); signInChoice.setAttribute("aria-labelledby", signInCaption.id);
  const choose = (value: SignIn) => { signIn = value; draw(); signInChoice.querySelector<HTMLElement>('[aria-checked="true"]')?.focus(); };
@@ -300,10 +300,11 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   }
  }
  const inviteActions = element("div", "host-invite-actions"); inviteActions.append(invite, paste);
- const demo = action("Try offline demo", () => {
+ const startDemo = () => {
   message.hidden = true;
   void Desk.connectDemo().then(() => showAgents(), report);
- });
+ };
+ const demo = action("Try offline demo", startDemo);
  demo.className = "host-demo button-plain";
  demo.setAttribute("aria-label", "Try offline demo with sample data");
  demo.hidden = !deskOffers("connectDemo");
@@ -340,7 +341,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   };
   const before = element("div", "host-empty-before");
   before.append(element("h3", "", "BEFORE PAIRING"),
-   prerequisite(setup.tailscale, "network", networkIcon, "pairing-prerequisite-tailscale"),
+   prerequisite(`Tailscale is connected on ${thisDeviceNoun()} and your computer.`, "network", networkIcon, "pairing-prerequisite-tailscale"),
    prerequisite(setup.ssh, "lock.open", lockOpenIcon, "pairing-prerequisite-ssh"));
   const steps = element("div", "host-empty-steps");
   steps.append(command(setup.install), element("span", "host-empty-step", "then"), command(setup.pair),
@@ -366,7 +367,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  home.append(header.root, pairBox, section, synced, shared, empty, pair, add, inviteActions, demo, message);
  // The first-launch sign-in (1B) stands in front of the host home until it is answered. (The
  // browser has its own host home, web/hosts.ts.)
- const welcome = new AccountWelcome(() => { home.hidden = false; });
+ const welcome = new AccountWelcome(() => { home.hidden = false; }, null, deskOffers("connectDemo") ? startDemo : null);
  container.replaceChildren(welcome.root, home);
  // "settled" once the first refresh has decided whether the first-launch welcome shows (its
  // provider lookup can take a while); the home stays visible meanwhile, so a launch without a
@@ -448,7 +449,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    const input = form.elements.namedItem(key);
    if (input instanceof HTMLInputElement) input.value = key === "port" ? String(from?.port ?? 22) : String(from?.[key as keyof Machine] ?? "");
   }
-  signIn = signInOf(from);
+  signIn = signInOf(from, defaultSignIn);
  }
  /** The form's fields as a save reads them, and as an edit's baseline is read when its editor
   *  opens, so a control left as it opened is never an edit: trimmed, the port parsePort's (null:
@@ -509,7 +510,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  }
  form.addEventListener("submit", event => { event.preventDefault(); void save(); });
  /** The password a password host connects with: its address at the end of the label row. */
- function password(machine: SavedMachine): Promise<string | null> {
+ function password(machine: SavedMachine, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return Promise.resolve(null);
   const { promise, resolve } = Promise.withResolvers<string | null>();
   const shell = dialogShell({ kind: "dialog", title: `Connect to ${machine.nickname || machine.host}`, cls: "host-password", form: true });
   const input = element("input", ""); input.type = "password"; input.autocomplete = "current-password";
@@ -517,8 +519,30 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   shell.add(field);
   const connect = footerButton("Connect", "primary"); connect.type = "submit"; connect.value = "connect";
   shell.footer.append(footerButton("Cancel", "ghost", () => shell.dialog.close()), connect);
-  shell.dialog.addEventListener("close", () => { resolve(shell.dialog.returnValue === "connect" ? input.value : null); input.value = ""; shell.dialog.remove(); }, { once: true });
+  const onAbort = () => shell.dialog.close();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  shell.dialog.addEventListener("close", () => {
+   signal?.removeEventListener("abort", onAbort);
+   resolve(shell.dialog.returnValue === "connect" ? input.value : null);
+   input.value = "";
+   shell.dialog.remove();
+  }, { once: true });
   shell.show({ initial: input }); return promise;
+ }
+ /** Connects a saved host, asking for its password first when it has no key file. Reports cancel
+  *  separately from a connect/store failure so a failed attempt keeps any pending push target. */
+ async function connectSavedMachine(machine: SavedMachine, signal?: AbortSignal): Promise<"connected" | "cancelled" | "error"> {
+  message.hidden = true;
+  try {
+   const secret = machine.keyPath ? "" : await password(machine, signal);
+   if (secret === null) return "cancelled";
+   beginAttempt();
+   await Desk.selectMachine(machine.id, secret);
+   return "connected";
+  } catch (failure) {
+   report(failure);
+   return "error";
+  }
  }
  /** The remove confirm: the host as a list row ("Connected" when active), Cancel focused. */
  function remove(machine: SavedMachine, at: MachineAt = machine.id) {
@@ -568,9 +592,8 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    const next: HTMLElement[] = [];
    for (const machine of listed) {
     const row = action("", () => { void (async () => {
-     row.disabled = true; message.hidden = true;
-     try { const secret = machine.keyPath ? "" : await password(machine); if (secret === null) return; beginAttempt(); await Desk.selectMachine(machine.id, secret); }
-     catch (failure) { report(failure); }
+     row.disabled = true;
+     try { await connectSavedMachine(machine); }
      finally { row.disabled = connecting; }
     })(); });
     const busy = holding && labelOf(machine) === target;
@@ -614,6 +637,9 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
    *  account's approval budget with initWebAccess. Once pairing reaches phase "done" (even with
    *  the optional 10-minute resend window open), approval discovery resumes. */
   pairingActive: () => pairView !== null && pairView.phase !== "done" && pairNextStep(pairView, 0, 0) !== null,
+  promptPassword(machine: SavedMachine, signal?: AbortSignal): Promise<"connected" | "cancelled" | "error"> {
+   return connectSavedMachine(machine, signal);
+  },
   async reconnect() {
    const machine = (await Desk.machines()).find(machine => machine.active);
    if (!machine) throw new Error("Choose a saved host before reconnecting.");

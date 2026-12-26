@@ -11,7 +11,7 @@
 import { Voice, events, type ListenAudio, type ListenRequest, type VoiceSettings } from "./mygo";
 import { browserListenSupported } from "./browserSpeech";
 import { errorText } from "./errors";
-import { webGuest } from "./platform";
+import { thisDeviceNoun, webGuest } from "./platform";
 import { spokenPlainTextFromMarkdown } from "./replyPlainText";
 
 export interface ListenVoiceOption {
@@ -651,7 +651,7 @@ export class ReplyListener {
     }
     const speech = this.resolveSpeech();
     if (!speech) {
-      this.fail("Device voice isn't available on this computer.", attempt);
+      this.fail(`Device voice isn't available on ${thisDeviceNoun()}.`, attempt);
       return;
     }
     this.stopPlaybackOnly();
