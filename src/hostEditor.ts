@@ -22,10 +22,11 @@ export function hostEditorView(o: { editing: boolean; signIn: SignIn; connect: b
 }
 
 /** The sign-in the editor starts on: a saved host, or a known one prefilled (an account machine
- *  to pair), without a key file uses a password asked at each connect; a blank Add starts on the
- *  key file. */
-export function signInOf(host: { keyPath?: string } | undefined): SignIn {
-  return host && !host.keyPath?.trim() ? "password" : "key";
+ *  to pair), without a key file uses a password asked at each connect; a blank Add starts on
+ *  `defaultSignIn` (key file on desktop, password on Android). */
+export function signInOf(host: { keyPath?: string } | undefined, defaultSignIn: SignIn = "key"): SignIn {
+  if (!host) return defaultSignIn;
+  return !host.keyPath?.trim() ? "password" : "key";
 }
 
 /** The port field's one rule (the field, its read-back and the save): surrounding spaces trimmed,

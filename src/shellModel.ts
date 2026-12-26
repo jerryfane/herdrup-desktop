@@ -4,7 +4,7 @@
 // was, which the tests hold.
 
 import { Desk, type BoardUpdate, type ConnState, type PeerSummary, type SavedMachineStatus } from "./mygo";
-import { webGuest } from "./platform";
+import { isAndroidApp, webGuest } from "./platform";
 import { ACCESS_CHOICES, choiceLabel } from "./webAccessModel";
 import type { BrowserAccess } from "./hostHome";
 
@@ -31,13 +31,13 @@ export interface ShellParts {
   federation: boolean;
 }
 
-export function shellParts(browser: boolean): ShellParts {
+export function shellParts(browser: boolean, android = false): ShellParts {
   const desktop = !browser;
-  return { sessionPills: desktop, appUpdates: desktop, starAsk: desktop, federation: desktop };
+  return { sessionPills: desktop, appUpdates: desktop && !android, starAsk: desktop, federation: desktop };
 }
 
 /** This build's parts. */
-export const parts = shellParts(webGuest);
+export const parts = shellParts(webGuest, isAndroidApp());
 
 /** Whether the window shows a share (the guest home) rather than the owner's machine. On the desktop
  *  a guest connection is a share. In the browser, an owner link always carries `ownerScope` ("" while

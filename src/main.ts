@@ -160,6 +160,7 @@ let pageReady = false;
 // Connection events retain state immediately; drawing waits for every view's dependencies.
 let renderReady = false;
 let guestHome: ReturnType<typeof initGuestHome> | null = null;
+let hosts: ReturnType<typeof initHosts> | null = null;
 let guestTab: "agents" | "gram" | "settings" = "agents";
 let accountSignedIn = false;
 let autoOpenShareID: string | null = null;
@@ -1155,10 +1156,20 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
           if (input instanceof HTMLInputElement) input.value = String(value ?? "");
         }
       }
-      // Password-only machines cannot reconnect unattended. Show the hosts;
-      // the activation stays pending, and connecting its machine with the
-      // password (Desk.selectMachine) opens the activation's session.
+      // Password-only machines cannot reconnect unattended. Show the hosts and
+      // ask directly for that host's password; the activation stays pending,
+      // and connecting its machine (Desk.selectMachine) opens the target agent.
       choosingHost = true;
+      if (saved && !saved.keyPath && hosts) {
+        render();
+        const submitted = await hosts.promptPassword(saved);
+        if (version !== activationVersion) return;
+        if (!submitted && pendingAgent?.target === target) {
+          pendingAgent = null;
+          void Desk.agentOpened(target).catch(() => undefined);
+        }
+        return;
+      }
       state = { ...state, phase: "error", message: errorText(err) };
       render();
     }
@@ -1168,6 +1179,7 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
 function revealPendingAgent() {
   const pending = pendingAgent;
   if (!pageReady || !pending || !board?.listedAt) return;
+  if (choosingHost || hostsHold()) return;
   const target = pending.target;
   const isGuestTarget = target.machineID.startsWith("guest:");
   if (isGuestTarget) {
@@ -1335,7 +1347,7 @@ async function init(rendered: () => void) {
     // layout returns to the list when the agent's page closes.
     if (shareShown(state) || compactQuery.matches) render();
   }, () => openSettingsPage("voice"));
-  const hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
+  hosts = initHosts(connectView, form, () => { closeInteraction(); choosingHost = false; tab = "agents"; buildTabBar(); void buildTopBar(); render(); }, symbol, () => render(), () => openSettingsPage("herdrupAccount"));
   hostsHold = hosts.holdsHome;
   initWebAccess(undefined, hosts.pairingActive);
   initMcpConnect(() => openSettingsPage("herdrupAccount"), () => settings?.refreshMcp());

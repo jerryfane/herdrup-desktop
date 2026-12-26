@@ -139,13 +139,21 @@ esac`)
 		}
 	})
 
+	const validFeatures = "\nuses-feature-not-required: name='android.hardware.camera'\nuses-feature-not-required: name='android.hardware.camera.autofocus'\nuses-feature-not-required: name='android.hardware.microphone'"
+	const validXMLTree = "A: android:allowBackup(0x01010280)=(type 0x12)0x0\nA: android:name=\"com.google.firebase.messaging.default_notification_icon\""
+	validAABFiles := []string{
+		"base/lib/arm64-v8a/libmygoapp.so",
+		"base/manifest/AndroidManifest.xml",
+		"BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmygoapp.so.sym",
+	}
+
 	t.Run("prepare_and_verify_valid_release_apk", func(t *testing.T) {
 		bin := makeStubBin(
 			t,
 			"Owner: CN=Herdrup Release\n\t SHA256: 01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF",
 			"Verifies\nSigner #1 certificate DN: CN=Herdrup Release\nSigner #1 certificate SHA-256 digest: "+wantSHA,
-			"package: name='com.jerryfane.herdrup' versionCode='102' versionName='0.1.2-preview.29'",
-			"A: android:name=\"com.google.firebase.messaging.default_notification_icon\"",
+			"package: name='com.jerryfane.herdrup' versionCode='102' versionName='0.1.2-preview.29'"+validFeatures,
+			validXMLTree,
 		)
 		tmp := t.TempDir()
 		ks := filepath.Join(tmp, "release.keystore")
@@ -173,8 +181,8 @@ esac`)
 		if out, err := vcmd2.CombinedOutput(); err != nil {
 			t.Fatalf("verify-apk with shortened res/ path failed: %v\n%s", err, out)
 		}
-		// Verify signed AAB passes when upload key cert matches and base/ arm64 files exist.
-		aab := makeFakeAPK(t, []string{"base/lib/arm64-v8a/libmygoapp.so", "base/manifest/AndroidManifest.xml"})
+		// Verify signed AAB passes when upload key cert matches, base/ arm64 files exist, and debug symbols are packaged.
+		aab := makeFakeAPK(t, validAABFiles)
 		acmd := exec.Command("bash", script, "verify-aab", aab, sha)
 		acmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 		if out, err := acmd.CombinedOutput(); err != nil {
@@ -188,8 +196,8 @@ esac`)
 			bin37 := makeStubBin(
 				t, "",
 				"Verifies\nV2 Signer: certificate DN: CN=Herdrup Release\n"+v37Line+"\nV2 Signer: public key SHA-256 digest: "+wrongSHA,
-				"package: name='com.jerryfane.herdrup' versionCode='102029' versionName='0.1.2-preview.29'",
-				"A: android:name=\"com.google.firebase.messaging.default_notification_icon\"",
+				"package: name='com.jerryfane.herdrup' versionCode='102029' versionName='0.1.2-preview.29'"+validFeatures,
+				validXMLTree,
 			)
 			vcmd37 := exec.Command("bash", script, "verify-apk", apk, sha)
 			vcmd37.Env = append(os.Environ(), "PATH="+bin37+":"+os.Getenv("PATH"))
@@ -251,6 +259,40 @@ esac`)
 		cmd4.Env = append(os.Environ(), "PATH="+binUnsigned+":"+os.Getenv("PATH"))
 		if out, err := cmd4.CombinedOutput(); err == nil || !strings.Contains(string(out), "unsigned entries") {
 			t.Fatalf("expected unsigned entries rejection, err=%v out=\n%s", err, out)
+		}
+
+		// APK missing optional uses-feature declarations must be rejected
+		binMissingFeat := makeStubBin(
+			t, "",
+			"Verifies\nSigner #1 certificate DN: CN=Herdrup Release\nSigner #1 certificate SHA-256 digest: "+wantSHA,
+			"package: name='com.jerryfane.herdrup'",
+			validXMLTree,
+		)
+		cmd5 := exec.Command("bash", script, "verify-apk", apk, sha)
+		cmd5.Env = append(os.Environ(), "PATH="+binMissingFeat+":"+os.Getenv("PATH"))
+		if out, err := cmd5.CombinedOutput(); err == nil || !strings.Contains(string(out), "uses-feature-not-required") {
+			t.Fatalf("expected missing uses-feature-not-required failure, err=%v out=\n%s", err, out)
+		}
+
+		// APK without android:allowBackup="false" must be rejected
+		binAllowBackup := makeStubBin(
+			t, "",
+			"Verifies\nSigner #1 certificate DN: CN=Herdrup Release\nSigner #1 certificate SHA-256 digest: "+wantSHA,
+			"package: name='com.jerryfane.herdrup'"+validFeatures,
+			"A: android:name=\"com.google.firebase.messaging.default_notification_icon\"",
+		)
+		cmd6 := exec.Command("bash", script, "verify-apk", apk, sha)
+		cmd6.Env = append(os.Environ(), "PATH="+binAllowBackup+":"+os.Getenv("PATH"))
+		if out, err := cmd6.CombinedOutput(); err == nil || !strings.Contains(string(out), "allowBackup") {
+			t.Fatalf("expected allowBackup failure, err=%v out=\n%s", err, out)
+		}
+
+		// AAB missing native debug symbols must be rejected
+		binValidCert := makeStubBin(t, "Owner: CN=Herdrup Release\n\t SHA256: 01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF", "", "", "")
+		cmd7 := exec.Command("bash", script, "verify-aab", aab, sha)
+		cmd7.Env = append(os.Environ(), "PATH="+binValidCert+":"+os.Getenv("PATH"))
+		if out, err := cmd7.CombinedOutput(); err == nil || !strings.Contains(string(out), "debugsymbols") {
+			t.Fatalf("expected missing debugsymbols failure, err=%v out=\n%s", err, out)
 		}
 	})
 }

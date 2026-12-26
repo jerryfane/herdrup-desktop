@@ -1,0 +1,34 @@
+--- a/cmd/mygo/android.go
++++ b/cmd/mygo/android.go
+@@ -200,7 +200,7 @@
+ 	if overlay != "" {
+ 		buildFlags = append(buildFlags, "-overlay", overlay)
+ 	}
+-	ldflags := "-s -w" + packageFlags(dc)
++	ldflags := "-w" + packageFlags(dc)
+ 	if !opts.debug {
+ 		ldflags += " -X github.com/egoist/mygo.production=1"
+ 	}
+@@ -351,6 +351,14 @@
+ 	for _, p := range perms {
+ 		fmt.Fprintf(&b, "    <uses-permission android:name=\"%s\" />\n", xmlEscape(p))
+ 	}
++	if slices.Contains(perms, "android.permission.CAMERA") {
++		b.WriteString(`    <uses-feature android:name="android.hardware.camera" android:required="false" />
++    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
++`)
++	}
++	if slices.Contains(perms, "android.permission.RECORD_AUDIO") {
++		b.WriteString("    <uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />\n")
++	}
+ 	banner, leanback := "", ""
+ 	if c.Android.TVBanner != "" {
+ 		// Android TV: an entry on its launcher, and no touchscreen needed.
+@@ -378,6 +386,7 @@
+ 	b.WriteString(`    <application
+         android:label="${mygoAppName}"
+         android:icon="${mygoIcon}"` + banner + security + `
++        android:allowBackup="false"
+         android:supportsRtl="true"
+         android:enableOnBackInvokedCallback="true"
+         android:theme="@style/` + theme + `">

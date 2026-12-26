@@ -742,6 +742,7 @@ func newDesk(dir string) *Desk {
 	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
 	d.publishPromptSend = func(o PromptSendOutcome) { _ = PromptSendSettled.Broadcast(o) }
 	d.crash = newCrashReporter(filepath.Join(dir, "crash-reports"), d.usage, mygo.App.Version())
+	d.mobilePush.setOriginsPath(filepath.Join(dir, "push-origins.json"))
 	d.undurable = true
 	return d
 }

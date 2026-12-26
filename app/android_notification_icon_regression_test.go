@@ -199,11 +199,26 @@ func TestAndroidNotificationIconManifestAndDrawables(t *testing.T) {
 	if err := os.WriteFile(dst, iconBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{root: iconRoot, Name: "herdrup", Identifier: "com.jerryfane.herdrup"}
+	cfg := &Config{
+		root:       iconRoot,
+		Name:       "herdrup",
+		Identifier: "com.jerryfane.herdrup",
+	}
+	cfg.Android.Permissions = []string{"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}
 	m := string(androidManifest(cfg, nil))
 	wantMeta := "android:name=\"com.google.firebase.messaging.default_notification_icon\" android:resource=\"@drawable/ic_stat_notification\""
 	if !strings.Contains(m, wantMeta) {
 		t.Fatalf("manifest missing %q:\n%s", wantMeta, m)
+	}
+	for _, want := range []string{
+		"android:allowBackup=\"false\"",
+		"<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
+		"<uses-feature android:name=\"android.hardware.camera.autofocus\" android:required=\"false\" />",
+		"<uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />",
+	} {
+		if !strings.Contains(m, want) {
+			t.Fatalf("manifest missing %q:\n%s", want, m)
+		}
 	}
 
 	res := t.TempDir()
@@ -233,6 +248,21 @@ func TestAndroidNotificationIconManifestAndDrawables(t *testing.T) {
 `
 	if err := os.WriteFile(filepath.Join(tmp, "cmd", "mygo", "android_notification_icon_test.go"), []byte(harness), 0o644); err != nil {
 		t.Fatal(err)
+	}
+
+	gradleBytes, err := os.ReadFile(filepath.Join(tmp, "internal", "mobile", "android", "app", "build.gradle.kts"))
+	if err != nil {
+		t.Fatalf("reading patched build.gradle.kts: %v", err)
+	}
+	if !bytes.Contains(gradleBytes, []byte(`debugSymbolLevel = "SYMBOL_TABLE"`)) {
+		t.Fatalf("patched build.gradle.kts missing debugSymbolLevel = \"SYMBOL_TABLE\"")
+	}
+	androidGoBytes, err := os.ReadFile(filepath.Join(tmp, "cmd", "mygo", "android.go"))
+	if err != nil {
+		t.Fatalf("reading patched cmd/mygo/android.go: %v", err)
+	}
+	if bytes.Contains(androidGoBytes, []byte(`ldflags := "-s -w"`)) || !bytes.Contains(androidGoBytes, []byte(`ldflags := "-w"`)) {
+		t.Fatalf("patched cmd/mygo/android.go must keep symbol table (ldflags := \"-w\") for Play debug symbols")
 	}
 
 	vet := exec.Command("go", "vet", "./cmd/mygo")

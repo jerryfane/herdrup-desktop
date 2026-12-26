@@ -6,7 +6,7 @@
 // It closes when the pointer leaves, on a press, on blur, on scroll and on Escape, which closes
 // only the tooltip (a dialog under it stays open).
 
-const OPEN_DELAY = 700, SKIP_DELAY = 300;
+const OPEN_DELAY = 700, SKIP_DELAY = 300, TOUCH_SUPPRESS_MS = 800;
 
 type Tip = { text: string; shortcut?: string };
 const tips = new WeakMap<HTMLElement, Tip>();
@@ -15,8 +15,28 @@ let owner: HTMLElement | null = null;
 let opening: ReturnType<typeof setTimeout> | undefined;
 let watching: ReturnType<typeof setInterval> | undefined;
 let closedAt = -Infinity;
+let lastTouchAt = -Infinity;
 /** Whether the last input was a key (focus then shows the tooltip) rather than a pointer. */
 let keyboard = false;
+
+function isTriggerVisible(trigger: HTMLElement): boolean {
+  if (!trigger.isConnected) return false;
+  if (typeof trigger.getClientRects === "function" && trigger.getClientRects().length === 0) return false;
+  return true;
+}
+
+function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  if (el.isContentEditable) return true;
+  const tag = el.tagName?.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select";
+}
+
+function isTouchHoverSuppressed(): boolean {
+  if (performance.now() - lastTouchAt < TOUCH_SUPPRESS_MS) return true;
+  return typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(hover: none)").matches;
+}
 
 /** Whether a tooltip shows: it takes the next Escape before anything under it. */
 export function tooltipVisible(): boolean { return owner !== null; }
@@ -28,10 +48,15 @@ export function tooltip(trigger: HTMLElement, text: string, shortcut?: string): 
   tips.set(trigger, shortcut ? { text, shortcut } : { text });
   if (owner === trigger) { fill(trigger); place(trigger); }
   if (wired) return;
-  trigger.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") schedule(trigger); });
+  trigger.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch" || isTouchHoverSuppressed()) return;
+    schedule(trigger);
+  });
   trigger.addEventListener("pointerleave", () => hide(trigger));
   trigger.addEventListener("pointerdown", () => hide(trigger));
-  trigger.addEventListener("focus", () => { if (keyboard) show(trigger); });
+  trigger.addEventListener("pointercancel", () => hide(trigger));
+  trigger.addEventListener("click", () => hide(trigger));
+  trigger.addEventListener("focus", () => { if (keyboard && !isTouchHoverSuppressed()) show(trigger); });
   trigger.addEventListener("blur", () => hide(trigger));
 }
 
@@ -46,12 +71,28 @@ export function wireTooltipWindow(win: Window): void {
   if (windowWired) return;
   windowWired = true;
   win.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!owner) return;
+      hide(owner);
+      event.preventDefault(); event.stopPropagation();
+      return;
+    }
+    // Android soft keyboards and IMEs emit Unidentified/Process/composing keydowns
+    // that must not turn on keyboard-focus tooltips after a touch tap.
+    if (event.isComposing || event.key === "Unidentified" || event.key === "Process") return;
+    if (event.key !== "Tab" && isTextInputTarget(event.target)) return;
     keyboard = true;
-    if (event.key !== "Escape" || !owner) return;
-    hide(owner);
-    event.preventDefault(); event.stopPropagation();
   }, true);
-  win.addEventListener("pointerdown", () => { keyboard = false; }, true);
+  win.addEventListener("pointerdown", (event) => {
+    keyboard = false;
+    if (event.pointerType === "touch") lastTouchAt = performance.now();
+    if (owner) hide(owner);
+  }, true);
+  win.addEventListener("touchstart", () => {
+    keyboard = false;
+    lastTouchAt = performance.now();
+    if (owner) hide(owner);
+  }, { capture: true, passive: true });
   win.addEventListener("scroll", () => { if (owner) hide(owner); }, true);
   win.addEventListener("blur", () => { if (owner) hide(owner); });
 }
@@ -64,7 +105,7 @@ function schedule(trigger: HTMLElement): void {
 
 function show(trigger: HTMLElement): void {
   clearTimeout(opening);
-  if (!trigger.isConnected || !tips.has(trigger)) return;
+  if (!isTriggerVisible(trigger) || !tips.has(trigger)) return;
   if (owner && owner !== trigger) hide(owner);
   bubble ??= created();
   host(trigger).append(bubble);
@@ -74,9 +115,9 @@ function show(trigger: HTMLElement): void {
   const described = trigger.getAttribute("aria-describedby");
   if (!described?.split(" ").includes(bubble.id)) trigger.setAttribute("aria-describedby", described ? `${described} ${bubble.id}` : bubble.id);
   place(trigger);
-  // A control taken out of the page takes no pointerleave or blur with it.
+  // A control taken out of the page or hidden via display:none takes no pointerleave or blur with it.
   clearInterval(watching);
-  watching = setInterval(() => { if (owner && !owner.isConnected) hide(owner); }, 250);
+  watching = setInterval(() => { if (owner && !isTriggerVisible(owner)) hide(owner); }, 250);
 }
 
 function hide(trigger: HTMLElement): void {

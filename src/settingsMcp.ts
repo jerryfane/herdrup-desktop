@@ -9,6 +9,7 @@ import type {
   MCPMachineGrantEditState,
 } from "./mygo";
 import { errorText } from "./errors";
+import { isAndroidApp } from "./platform";
 import { showMcpEditAgentsDialog } from "./mcpConnect";
 import {
   MCP_REMOTE_URL,
@@ -76,12 +77,14 @@ export class McpSettings {
   private readonly connsSection: HTMLElement;
   private readonly signedOutGroup: HTMLElement;
   private readonly offlineGroup: HTMLElement;
+  private readonly unavailableGroup: HTMLElement;
   private readonly connectionsBox = el("div", "settings-mcp-connections");
   private readonly copyRemoteBtn: HTMLButtonElement;
   private readonly code = el("pre", "settings-mcp-code", "");
   private readonly binaryNote = el("p", "settings-voice-footer", "");
   private readonly copyConfigBtn: HTMLButtonElement;
   private readonly copyPathBtn: HTMLButtonElement;
+  private readonly localOffered: boolean;
   private current: MCPConfig | null = null;
   private connections: MCPConnection[] = [];
   private liveCounts: Record<string, MCPGrantSummary> = {};
@@ -99,10 +102,12 @@ export class McpSettings {
     report: (error: unknown) => void,
     api: McpSettingsApi = defaultApi,
     openAccount: () => void = () => {},
+    localOffered = !isAndroidApp(),
   ) {
     this.report = report;
     this.api = api;
     this.openAccount = openAccount;
+    this.localOffered = localOffered;
 
     // Remote AI app section (above local snippet; hidden until feature check succeeds).
     const urlRow = el("div", "settings-mcp-url-row");
@@ -156,6 +161,12 @@ export class McpSettings {
     offlineRow.append(offlineHint, retryBtn);
     this.offlineGroup = group("CONNECT AN AI APP", [offlineRow]);
 
+    const unavailableRow = el("div", "settings-mcp-url-row");
+    unavailableRow.append(
+      el("span", "settings-mcp-conn-client", "AI app connections are not available right now."),
+    );
+    this.unavailableGroup = group("CONNECT AN AI APP", [unavailableRow]);
+
     this.remoteContainer.hidden = true;
 
     // Existing local bundled herdrup-mcp snippet.
@@ -193,12 +204,16 @@ export class McpSettings {
     };
 
     this.binaryNote.hidden = true;
-    this.root.append(
-      this.remoteContainer,
-      intro,
-      group("MCP CONFIGURATION", [codeWrap, this.copyConfigBtn, this.copyPathBtn]),
-      this.binaryNote,
-    );
+    if (this.localOffered) {
+      this.root.append(
+        this.remoteContainer,
+        intro,
+        group("MCP CONFIGURATION", [codeWrap, this.copyConfigBtn, this.copyPathBtn]),
+        this.binaryNote,
+      );
+    } else {
+      this.root.append(this.remoteContainer);
+    }
 
     this.api.onAccountChanged?.(() => {
       void this.refreshRemote();
@@ -454,8 +469,13 @@ export class McpSettings {
 
     if (offeredResult.value !== true) {
       this.clearConnections(true);
-      this.remoteContainer.replaceChildren();
-      this.remoteContainer.hidden = true;
+      if (this.localOffered) {
+        this.remoteContainer.replaceChildren();
+        this.remoteContainer.hidden = true;
+      } else {
+        this.remoteContainer.replaceChildren(this.unavailableGroup);
+        this.remoteContainer.hidden = false;
+      }
       return;
     }
 
@@ -486,6 +506,10 @@ export class McpSettings {
   }
 
   async refresh(): Promise<void> {
+    if (!this.localOffered) {
+      await this.refreshRemote();
+      return;
+    }
     const localPromise = this.api.mcpConfig().then(cfg => {
       this.current = cfg;
       this.code.textContent = cfg.configJson;

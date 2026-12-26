@@ -4,6 +4,7 @@ import { dialogShell, footerButton } from "./overlay";
 import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
 import "./pairing.css";
 import { errorText } from "./errors";
+import { isAndroidApp, thisDeviceNoun } from "./platform";
 import { removeChatMachine } from "./chatMemory";
 import { setBusy, spinner } from "./spinner";
 
@@ -124,11 +125,12 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
 // card and the result section are host-home parts (hostHome.ts), drawn as the browser's approval
 // (web/ownerScreen.ts approvalParts) is: neutral card, status as muted text, capsule buttons.
 
-/** How this computer names itself in the sheet's words: "this Mac", "this PC", "this computer". */
-export function thisDevice(platform: string): string {
+/** How this device names itself in the sheet's words: "this Mac", "this PC", "this device" (Android), "this computer". */
+export function thisDevice(platform: string, android = isAndroidApp()): string {
+  if (android) return "this device";
   if (platform.startsWith("Mac")) return "this Mac";
   if (platform.startsWith("Win")) return "this PC";
-  return "this computer";
+  return thisDeviceNoun(android);
 }
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 

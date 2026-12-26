@@ -10,6 +10,7 @@ import "./webAccess.css";
 import { Desk, events } from "./mygo";
 import type { PairApproveResult, WebAccessMachine } from "./mygo";
 import { errorText } from "./errors";
+import { thisDeviceNoun } from "./platform";
 import { symbolNow } from "./symbol";
 import { codeField } from "./codeField";
 import { dialogPanel } from "./overlay";
@@ -27,9 +28,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: stri
  return n;
 }
 
-/** This computer, as a machine it can't reach says it. */
+/** This computer/device, as a machine it can't reach says it. */
 function here(): string {
- return globalThis.navigator?.platform?.startsWith("Mac") ? "this Mac" : "this computer";
+ return globalThis.navigator?.platform?.startsWith("Mac") ? "this Mac" : thisDeviceNoun();
 }
 
 type Step = "code" | "machines" | "adding" | "result" | "ended";
