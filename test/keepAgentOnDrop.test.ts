@@ -50,3 +50,15 @@ test("final connection error closes the page and cancels restore", () => {
 test("absent agent after reconnect falls back to the list", () => {
   runShellScenario("drop-agent-gone");
 });
+
+test("a send that fails after the drop leaves Send disabled and gives the text back", () => {
+  runShellScenario("drop-while-sending");
+});
+
+test("pressing the suspended agent's own row keeps its restore", () => {
+  runShellScenario("drop-same-row-pressed");
+});
+
+test("a plain terminal is restored when its list did not change", () => {
+  runShellScenario("drop-plain-terminal");
+});
