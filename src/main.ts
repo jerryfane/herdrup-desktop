@@ -16,7 +16,7 @@ import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAg
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, interactionShowing, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, interactionShowing, interactionReconnecting, suspendInteractionForReconnect, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
 import { initVoiceKey } from "./voiceKey";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
@@ -37,7 +37,7 @@ import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, updateRowAvatar } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
-import { boardAfter, connectionChanged, deskOffers, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
+import { boardAfter, connectionChanged, deskOffers, isReconnectingDrop, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
@@ -117,6 +117,7 @@ function selectTab(next: typeof tab) {
     else guestActions.agents();
     return;
   }
+  if (next !== "agents") cancelReconnectRestore();
   tab = next; choosingHost = false; settingsAsked = false; settingsPushed = false;
   buildTabBar(); void buildTopBar(); render();
 }
@@ -149,8 +150,13 @@ function placeOwnerDetail(showConnect: boolean) {
   else placeDetail(settingsPushed ? "page" : "", settingsPushed);
 }
 /** The agent to open once its board is listed, with the prompt to show it at when prompt
- *  history's Open asked for one (promptLog.ts; interaction.ts selectInteraction). */
-let pendingAgent: { target: AgentTarget; prompt?: OpenedPrompt; draft?: VoiceDraft } | null = null;
+ *  history's Open asked for one (promptLog.ts; interaction.ts selectInteraction). Also holds
+ *  an open agent suspended across an automatic reconnect (`reconnect`). */
+let pendingAgent: { target: AgentTarget; prompt?: OpenedPrompt; draft?: VoiceDraft; plainTerminal?: boolean; reconnect?: { staleBoard: BoardUpdate | null } } | null = null;
+function cancelReconnectRestore() {
+  if (pendingAgent?.reconnect) pendingAgent = null;
+  if (interactionReconnecting()) closeInteraction();
+}
 /** A voice command's "tell" (voiceKey.ts): its words go in the opened agent's composer. */
 interface VoiceDraft { text: string; send: boolean }
 let selectedAgent: AgentTarget | null = null;
@@ -184,11 +190,11 @@ function setAccountSignedIn(next: boolean) {
 let guestBar: { tab: "agents" | "gram" | "settings"; gram: boolean } | null = null;
 const guestActions = {
   agents: () => { guestTab = "agents"; settingsPushed = false; render(); },
-  settings: () => { closeWriter(); guestTab = "settings"; settingsPushed = false; render(); },
+  settings: () => { closeWriter(); cancelReconnectRestore(); guestTab = "settings"; settingsPushed = false; render(); },
   // The guest's one Gram (#697): every shared agent's, with one selected or All agents.
-  gram: (grant: string | null = null) => { closeWriter(); selectGuestGram(grant); guestTab = "gram"; settingsPushed = false; render(); },
+  gram: (grant: string | null = null) => { closeWriter(); cancelReconnectRestore(); selectGuestGram(grant); guestTab = "gram"; settingsPushed = false; render(); },
   hosts: () => {
-    closeWriter(); closeInteraction();
+    closeWriter(); cancelReconnectRestore(); closeInteraction();
     if (webGuest && !accountSignedIn) {
       void Desk.sharedConnections().then(grants => {
         const next = grants[0];
@@ -204,9 +210,9 @@ const guestActions = {
     }
     choosingHost = true; render();
   },
-  open: (target: AgentTarget) => { guestTab = "agents"; void selectInteraction(target).then(render); },
+  open: (target: AgentTarget) => { if (pendingAgent?.reconnect) pendingAgent = null; guestTab = "agents"; void selectInteraction(target).then(render); },
   switchShare: async (open: ShareOpen, paneID?: string) => {
-    closeWriter(); closeInteraction();
+    closeWriter(); cancelReconnectRestore(); closeInteraction();
     autoOpenShareID = open.id;
     autoOpenPaneID = paneID ?? null;
     guestTab = "agents";
@@ -297,6 +303,7 @@ function markCreateButtons() {
 }
 function openHostsScreen() {
   closeWriter();
+  cancelReconnectRestore();
   if (state.demo) { closeInteraction(); void Desk.disconnect(); }
   choosingHost = true;
   settingsAsked = false;
@@ -959,6 +966,7 @@ function render() {
     // between the bars as the owner's does; the shared agent's page covers them.
     if (guestTab === "settings") placeDetail(settingsPushed ? "page" : "", settingsPushed);
     else placeDetail(guestTab === "gram" ? "bars" : interactionVisible() ? "page" : "");
+    revealPendingAgent();
     return;
   }
   const showsGram = tab === "gram" && !showConnect;
@@ -1017,13 +1025,26 @@ events.stateChanged.on((s) => {
   // Another connection (a share, or a web owner's machine switched): its own tab, and the last
   // connection's agents must not show as this one's until its first list (boardAfter).
   const changedConnection = connectionChanged(state, s);
+  const reconnectingDrop = s.phase !== "connected" && isReconnectingDrop(state, s);
   if (changedConnection) guestTab = "agents";
   if (changedConnection || s.machine !== state.machine || s.phase !== "connected") endAgentActionScope();
   const staleShares = sharedListStale(state, s);
+  const prevBoard = board;
   board = boardAfter(state, s, board);
   state = s;
   if (writesChanged) void buildTopBar();
-  if (s.phase !== "connected") { closeWriter(); closeInteraction(); }
+  if (s.phase !== "connected") {
+    closeWriter();
+    if (reconnectingDrop && (interactionShowing() || interactionReconnecting())) {
+      const kept = suspendInteractionForReconnect();
+      if (kept && !pendingAgent?.reconnect) {
+        pendingAgent = { target: kept.target, plainTerminal: kept.plainTerminal, reconnect: { staleBoard: prevBoard } };
+      }
+    } else {
+      if (pendingAgent?.reconnect) pendingAgent = null;
+      closeInteraction();
+    }
+  }
   if (s.phase === "idle") board = null;
   if (staleShares) void refreshShared();
   render();
@@ -1033,6 +1054,10 @@ events.stateChanged.on((s) => {
 function adoptBoard(b: BoardUpdate | null) {
   if (!b) { board = null; return; }
   if (board && (board.machineID !== b.machineID || board.session !== b.session)) endAgentActionScope();
+  const nextSession = b.session === "default" ? "" : b.session;
+  if (pendingAgent?.reconnect && (b.machineID !== pendingAgent.target.machineID || nextSession !== pendingAgent.target.session)) {
+    cancelReconnectRestore();
+  }
   boardShown(b.session);
   board = b;
   expireSwitchToast();
@@ -1041,6 +1066,25 @@ function adoptBoard(b: BoardUpdate | null) {
 }
 onTerminalsChanged(({ scope, snapshot, listChanged }) => {
   terminalsListUpdated(scope, snapshot);
+  if (
+    pendingAgent?.reconnect &&
+    pendingAgent.plainTerminal &&
+    state.phase === "connected" &&
+    !choosingHost &&
+    (shareShown(state) ? guestTab === "agents" : tab === "agents") &&
+    scope.machineID === pendingAgent.target.machineID &&
+    scope.session === pendingAgent.target.session
+  ) {
+    const target = pendingAgent.target;
+    if (snapshot.panes.some(p => p.paneID === target.paneID)) {
+      pendingAgent = null;
+      void selectInteraction(target, undefined, true, undefined, { focus: false, animate: false, rebuild: true }).then(() => { render(); });
+    } else if (!snapshot.error) {
+      pendingAgent = null;
+      closeInteraction();
+      render();
+    }
+  }
   if (!board || board.machineID !== scope.machineID || (board.session === "default" ? "" : board.session) !== scope.session) return;
   if (listChanged) void renderRows();
 });
@@ -1090,6 +1134,7 @@ function showAppUpdates() {
 function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["openPage"]>[0]) {
   if (!settings) return;
   closeWriter();
+  cancelReconnectRestore();
   choosingHost = false;
   if (shareShown(state)) {
     guestTab = "settings";
@@ -1127,6 +1172,7 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
   // A notification or prompt-log activation can switch the owner while a
   // menu's dialog still names an agent from the previous connection.
   closeAgentActionDialogs();
+  cancelReconnectRestore();
   pendingAgent = { target, prompt, draft };
   const version = ++activationVersion;
   if (!pageReady) return;
@@ -1168,6 +1214,26 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
 function revealPendingAgent() {
   const pending = pendingAgent;
   if (!pageReady || !pending || !board?.listedAt) return;
+  if (pending.reconnect) {
+    const onAgentsTab = shareShown(state) ? guestTab === "agents" : tab === "agents";
+    if (!onAgentsTab || choosingHost || state.phase !== "connected" || board === pending.reconnect.staleBoard) return;
+    if (pending.plainTerminal) return;
+    const target = pending.target;
+    const session = board.session === "default" ? "" : board.session;
+    if (board.machineID !== target.machineID || session !== target.session) {
+      cancelReconnectRestore();
+      return;
+    }
+    if (revealStep(board.board, target.paneID, open) === "absent") {
+      pendingAgent = null;
+      closeInteraction();
+      render();
+      return;
+    }
+    pendingAgent = null;
+    void selectInteraction(target, undefined, false, undefined, { focus: false, animate: false, rebuild: true }).then(() => { render(); });
+    return;
+  }
   const target = pending.target;
   const isGuestTarget = target.machineID.startsWith("guest:");
   if (isGuestTarget) {
@@ -1330,6 +1396,7 @@ async function init(rendered: () => void) {
   guestHome = initGuestHome($("sidebar"), $("detail"), { symbol, rowAvatar, placeInitials }, guestActions, { settings: false, invalidateChat: !webGuest });
   void refreshShared();
   initInteraction($("detail"), symbol, target => {
+    if (target === null && pendingAgent?.reconnect) pendingAgent = null;
     selectedAgent = target; refreshRowSelection();
     // The guest home's row shows the open agent selected, as the roster's does; the phone
     // layout returns to the list when the agent's page closes.

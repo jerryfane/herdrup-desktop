@@ -219,10 +219,10 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   // The relay refuses this network's connects for now (429): the page stays and says so until
   // a list goes through (desk_guest.go runGuest), without erasing active send receipts.
   if (state.guest?.availability === "reconnecting") current.setConnectionStatus(RELAY_RECONNECTING);
-  else if (current.connectionStatus === RELAY_RECONNECTING) current.setConnectionStatus("");
+  else if (!current.reconnecting && current.connectionStatus === RELAY_RECONNECTING) current.setConnectionStatus("");
   // Paused or running again once a list goes through (desk_guest.go runGuest); offline, lost and
   // reconnecting leave the page as it was.
-  if (state.phase === "connected" && state.guest?.availability !== "reconnecting") current.applyGuestAvailability(state.guest?.availability);
+  if (!current.reconnecting && state.phase === "connected" && state.guest?.availability !== "reconnecting") current.applyGuestAvailability(state.guest?.availability);
  });
  onTextSizeChanged(() => current?.resizeText());
  window.addEventListener("keydown", event => {
@@ -254,6 +254,15 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
 export function interactionVisible() { return current !== null; }
 /** Whether an agent's page is currently open and drawn (not hidden behind Gram, Settings, or host home). */
 export function interactionShowing(): boolean { return current !== null && !root.hidden; }
+/** Whether the open agent page is suspended while the connection automatically reconnects. */
+export function interactionReconnecting(): boolean { return !!current?.reconnecting; }
+/** Keeps the open agent page visible with a neutral "Reconnecting…" state while stopping its
+ *  streams and disabling sending until the connection returns. */
+export function suspendInteractionForReconnect(): { target: AgentTarget; plainTerminal: boolean } | null {
+ if (!current || current.disposed) return null;
+ current.suspendForReconnect();
+ return { target: current.target, plainTerminal: current.plainTerminal };
+}
 /** ⌘F (Ctrl+F off the Mac) routed here by the shell (main.ts): opens Chat/Terminal Find when
  *  shown and not on Topics (Topics has no header Find bar). */
 export function openInteractionFind(): boolean {
@@ -342,12 +351,21 @@ export function interactionBoard(board: BoardUpdate | null) {
   }
  }
 }
+export interface SelectInteractionOptions {
+ /** Focus the terminal when it opens (default true). False on automatic reconnect restore so
+  *  mobile/Android does not pop up the software keyboard. */
+ focus?: boolean;
+ /** Slide-in animation when opening (default true). False when rebuilding an already-visible page. */
+ animate?: boolean;
+ /** Rebuild the Detail even when it is already open on the same target (after reconnect). */
+ rebuild?: boolean;
+}
 /** `prompt`: prompt history's Open (promptLog.ts, through main.ts openAgent): once the page is
  *  open (an agent's, not a plain terminal's), it shows Chat at that prompt (Detail.revealPrompt).
  *  The chat reads that page's chat started before the press are told by number from the press,
  *  before the page opens: a page opened by the press has none, so its first read serves Open. */
-export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt) {
- if (current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
+export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt, opts: SelectInteractionOptions = {}) {
+ if (!opts.rebuild && current && !current.reconnecting && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
   root.hidden = false; shownChatListener();
   // Shown already: its chat is not read again, only scrolled to the prompt.
   const shown = current, pressed = shown.chatPoll;
@@ -356,9 +374,13 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
   return;
  }
  closeInteraction();
- const next = new Detail(target, initialDraft, plainTerminal); current = next; root.hidden = false; shownChatListener();
- // HerdrApp.swift 3160-3179: opening an agent fades its page in from 40 pt to the right.
- root.classList.remove("opening"); void root.offsetWidth; root.classList.add("opening");
+ const next = new Detail(target, initialDraft, plainTerminal, opts.focus !== false); current = next; root.hidden = false; shownChatListener();
+ if (opts.animate !== false) {
+  // HerdrApp.swift 3160-3179: opening an agent fades its page in from 40 pt to the right.
+  root.classList.remove("opening"); void root.offsetWidth; root.classList.add("opening");
+ } else {
+  root.classList.remove("opening");
+ }
  selectionChanged?.(target);
  opening = opening.then(async () => { if (!next.disposed) await next.open(); });
  await opening;
@@ -374,7 +396,7 @@ function revealPromptOn(page: Detail, prompt: OpenedPrompt, pressed: number) {
  *  (voiceTellComposer). False when target's agent page is not the one open. */
 export function fillComposer(target: AgentTarget, text: string, send: boolean): boolean {
  const page = current;
- if (!page || page.disposed || page.plainTerminal || JSON.stringify(page.target) !== JSON.stringify(target)) return false;
+ if (!page || page.disposed || page.reconnecting || page.plainTerminal || JSON.stringify(page.target) !== JSON.stringify(target)) return false;
  const filled = voiceTellComposer(page.input.value, page.attachments.length, text, send);
  if (!filled) return true;
  page.input.value = filled.text; page.input.dispatchEvent(new Event("input")); page.input.focus();
@@ -577,6 +599,9 @@ class Detail {
  streamGrid: { cols: number; rows: number } | null = null;
  // The shared agent isn't running (GuestPaneView availability .paused); null while it runs.
  guestPaused: GuestPausedPage | null = null;
+ /** Connection dropped and automatic reconnect is running: page stays visible with
+  *  RELAY_RECONNECTING, streams stopped and sending disabled until rebuilt on reconnect. */
+ reconnecting = false;
  // This page types into the terminal (typesInTerminal): the owner's own, or a terminal-scope web
  // owner's; a guest and a chat-scope owner only watch it.
  terminalTyping = true;
@@ -838,8 +863,8 @@ class Detail {
  picking = false;
  attach = button("", () => { void this.pickFiles(); });
  dictation = new ComposerDictation(this.input, () => {
-  const busy = this.dictation?.busy ?? false, paused = !!this.guestPaused;
-  this.send.disabled = paused || this.sending || busy; this.prompts.button.disabled = paused || this.sending || busy;
+  const busy = this.dictation?.busy ?? false, blocked = !!this.guestPaused || this.reconnecting;
+  this.send.disabled = blocked || this.sending || busy; this.prompts.button.disabled = blocked || this.sending || busy;
   // Dictation reports its busy state; the field's disabled state is this page's to render, from
   // the page's pause, the topic's (closed) and dictation's together (fieldDisabled, #533).
   this.input.disabled = this.fieldDisabled();
@@ -873,7 +898,7 @@ class Detail {
  olderText = el("span", "composer-older-text");
  olderCopy = el("button", "composer-line-action", "Copy");
  olderDismiss = el("button", "composer-line-action", "Dismiss");
- constructor(readonly target: AgentTarget, initialDraft?: string, readonly plainTerminal = false) {
+ constructor(readonly target: AgentTarget, initialDraft?: string, readonly plainTerminal = false, private readonly initialFocus = true) {
   this.chatWriteTokens = beginChatWriteAll(target);
   this.status.setAttribute("role", "status");
   this.draftKey = JSON.stringify(target);
@@ -921,7 +946,7 @@ class Detail {
  }
  /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
  private canPressEnter(): boolean {
-  return this.terminalTyping && !this.inputFailed && !this.guestPaused;
+  return this.terminalTyping && !this.inputFailed && !this.guestPaused && !this.reconnecting;
  }
  /** Disarms inline Press Enter recovery synchronously when the held transcript cursor expires
   *  so CR is never dispatched before a replacement newest-page reload confirms the session. */
@@ -1373,7 +1398,7 @@ class Detail {
   this.enqueuePendingTerminalInput(text, eventBytes, false);
  }
  queueTerminalInput(text: string, isPaste = false) {
-  if (this.disposed || !this.terminalTyping || this.guestPaused || !text) return;
+  if (this.disposed || this.reconnecting || !this.terminalTyping || this.guestPaused || !text) return;
   if (!this.isTerminalReady()) {
    if (!this.canBufferTerminalInput()) return;
    this.appendPreReadyInput(text);
@@ -1391,7 +1416,7 @@ class Detail {
    while (!this.disposed && this.paneMutationQueue.length > 0) {
     const head = this.paneMutationQueue[0]!;
     if (head.kind === "terminal") {
-     if (!this.terminalTyping || this.guestPaused) {
+     if (this.reconnecting || !this.terminalTyping || this.guestPaused) {
       this.clearPendingTerminalInput();
       continue;
      }
@@ -1610,7 +1635,7 @@ class Detail {
   this.body.append(this.status);
   try {
    const view = await (this.plainTerminal ? Desk.openTerminalView(this.target, this.token) : Desk.openAgentView(this.target, this.token));
-   if (this.disposed) { await Desk.closeAgentView(this.token); return; }
+   if (this.disposed || this.reconnecting) { await Desk.closeAgentView(this.token); return; }
    this.view = view; this.title.textContent = view.heading;
    // A guest's page starts watching only; a terminal-scope web owner's learns it may type from
    // the connection below, before the terminal opens.
@@ -1623,14 +1648,14 @@ class Detail {
    void Desk.paneMuted(muteKey).then(muted => this.showMuted(muted), () => undefined);
    // A failed check (null) is no answer: Refresh asks again (#584).
    const chat = chatHarness(view.harness) && view.guest ? await Desk.guestChatAvailable(this.token).catch(() => null) : undefined;
-   if (this.disposed) return;
+   if (this.disposed || this.reconnecting) return;
    this.syncAttachButton();
    if (view.guest) {
     const connection = (await Desk.state().catch(() => null))?.guest;
     this.guestPaused = guestPausedPage(connection?.availability, view.name);
     this.terminalTyping = typesInTerminal(view, connection);
     this.ownerScope = connection?.ownerScope;
-    if (this.disposed) return;
+    if (this.disposed || this.reconnecting) return;
     this.guestModes = modes;
     // The guest's one Gram with this shared agent selected (#697); the grant is Access.ID().
     const share = (await Desk.state().catch(() => null))?.guest?.access;
@@ -1640,7 +1665,7 @@ class Detail {
    }
    await this.acceptChat(view, chat, modes);
    if (view.guest) this.showGuestPaused();
-  } catch (e) { if (!this.disposed) this.setStatus(errorText(e)); }
+  } catch (e) { if (!this.disposed && !this.reconnecting) this.setStatus(errorText(e)); }
  }
  /** A web owner's grant scope as last admitted (GuestConnection.ownerScope). */
  ownerScope: string | undefined;
@@ -2624,6 +2649,47 @@ class Detail {
   this.prediction?.dispose(); this.prediction = null;
   this.disposeTerminal(); this.fit = null;
  }
+ suspendForReconnect() {
+  if (this.disposed || this.reconnecting) return;
+  this.reconnecting = true;
+  this.stored(this.draft.flush());
+  closeWriter();
+  this.generation++;
+  this.beginChatNav();
+  this.promptSeek.cancel();
+  clearInterval(this.statusTimer);
+  this.dismissChatSheets();
+  this.askRecovery.clear();
+  this.dictation.stop();
+  this.listenPlayer?.dispose(); this.listenPlayer = null;
+  this.toolTerminals?.dispose(); this.toolTerminals = undefined;
+  this.topics?.dispose();
+  clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
+  this.clearColdCiDeadlineTimer();
+  clearInterval(this.subagentTick); this.subagentTick = undefined;
+  clearInterval(this.reviewTick); this.reviewTick = undefined;
+  if (this.ciCheckTick !== undefined) { window.clearInterval(this.ciCheckTick); this.ciCheckTick = undefined; }
+  clearTimeout(this.resizeTimer);
+  clearTimeout(this.historyTimer); this.historyRequest++;
+  this.terminalReplaceSeq++;
+  const oldStreamID = this.terminalID;
+  this.terminalID = "";
+  this.setTerminalState({ kind: "closed" });
+  clearTimeout(this.terminalStatusTimer); this.terminalStatusTimer = undefined;
+  this.terminalStatus = ""; this.terminalStatusKind = "";
+  this.statusText = "";
+  this.prunePaneMutationQueue({ mode: "teardown" });
+  this.clearPendingTerminalInput();
+  this.prediction?.reset();
+  if (this.terminal) this.terminal.options.disableStdin = true;
+  if (oldStreamID) void Desk.stopTerminal(this.token, oldStreamID).catch(() => undefined);
+  void Desk.closeAgentView(this.token).catch(() => undefined);
+  this.send.disabled = true;
+  this.prompts.button.disabled = true;
+  this.attach.disabled = true;
+  this.keyRow.hidden = true;
+  this.setConnectionStatus(RELAY_RECONNECTING);
+ }
  dispose() { this.disposed = true; this.paneSends.clear(); this.verifyingSends.clear(); this.earlyPromptOutcomes.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface {
@@ -3036,7 +3102,7 @@ class Detail {
    this.mounted = true;
    this.body.append(this.terminalSurface, this.chatSurface, ...this.column.handles, this.column.readout);
    this.openChat(generation);
-   if (mode === "terminal") await this.ensureTerminal(generation);
+   if (mode === "terminal") await this.ensureTerminal(generation, { focus: this.initialFocus });
   } else if (mode === "chat") {
    // A chat restored from memory while Terminal showed (openChat draws only in Chat) draws now,
    // at its tail, rather than after the read (review of #212). Retained rows also redraw in place
@@ -3045,11 +3111,11 @@ class Detail {
    if (prevMode !== "chat") {
     if (this.chat) this.drawChat(!this.transcript.querySelector("[data-id]"));
     else this.showChatLoading();
-    void this.refreshChat(generation);
+    if (!this.reconnecting) void this.refreshChat(generation);
    }
   } else if (!this.terminalOpened) {
-   await this.ensureTerminal(generation);
-  } else {
+   if (!this.reconnecting) await this.ensureTerminal(generation);
+  } else if (!this.reconnecting) {
    this.focusTerminal();
   }
   if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
@@ -3058,7 +3124,7 @@ class Detail {
  /** Opens the terminal the first time it is shown (herdrup slow-network fix 6): under Chat its
   *  stream, backfill and input stream would compete with the chat's first page on the link. */
  async ensureTerminal(generation: number, opts: { focus?: boolean } = {}) {
-  if (this.terminalOpened) return;
+  if (this.terminalOpened || this.disposed || this.reconnecting) return;
   this.terminalOpened = true;
   if (this.guestPaused) await this.replaceTerminal(opts);
   else await this.openTerminal(generation, opts);
@@ -3066,7 +3132,7 @@ class Detail {
  // One opening stream at a time: a manual Refresh while a stream is already opening joins it
  // instead of canceling the healthy replacement stream. A terminal not yet shown opens fresh when shown.
  reconnectTerminal(): Promise<void> {
-  if (!this.terminalOpened || this.disposed) return Promise.resolve();
+  if (!this.terminalOpened || this.disposed || this.reconnecting) return Promise.resolve();
   if (this.guestPaused || this.terminalPaused || !this.terminal) {
    return this.replaceTerminal();
   }
@@ -3080,6 +3146,7 @@ class Detail {
   generation: number,
   opts: { streamID?: string; stopPrevious: boolean; focusOnReady: boolean; reconnecting: boolean },
  ): Promise<void> {
+  if (this.disposed || this.reconnecting) return Promise.resolve();
   const oldStreamID = opts.stopPrevious ? this.terminalID : "";
   const oldStreamEpoch = this.terminalStreamEpoch;
   const streamID = opts.streamID ?? crypto.randomUUID();
@@ -3497,11 +3564,11 @@ class Detail {
   this.relayout();
  }
  async pickFiles(paths?: string[]) {
-  if (this.disposed || this.sending || this.picking || !this.token) return;
+  if (this.disposed || this.reconnecting || this.sending || this.picking || !this.token) return;
   this.picking = true; this.attach.disabled = true;
   try { if (paths) await Desk.paneAttachFiles(this.token, paths); else await Desk.panePickFiles(this.token); }
   catch(error) { if (!this.disposed) this.composerNote(errorText(error)); }
-  finally { this.picking = false; this.attach.disabled = this.sending || !!this.guestPaused; }
+  finally { this.picking = false; this.attach.disabled = this.sending || !!this.guestPaused || this.reconnecting; }
  }
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
@@ -3688,6 +3755,7 @@ class Detail {
  *  failed Chat check it asks for Chat first (#584), and the terminal reconnects only if the
  *  page stays on it (#587). */
  refresh() {
+  if (this.disposed || this.reconnecting) return;
   if (this.chatUnknown) void this.recheckChat();
   else if (this.mode === "terminal") { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); }
   else if (this.topicOpen) this.topics?.refresh();
@@ -3745,6 +3813,7 @@ class Detail {
  // lands. A read that supersedes one still out carrying one (Open's over a pending Refresh)
  // carries it on, so only that same refusal goes once a page lands.
  async refreshChat(generation: number, refusal: AnswerProblem | null = null, pollFollowUp = false) {
+  if (this.disposed || this.reconnecting) return;
   if (refusal) this.readRefusal = refusal; else refusal = this.readRefusal;
   const epoch = this.chatEpoch, poll = ++this.chatPoll;
   if (this.chatRestart) this.newestPoll = poll;
@@ -3992,7 +4061,7 @@ class Detail {
   *  window focus, or returning to an Inbox that missed a wakeup while covered by a topic) by
   *  queueing behind an in-flight read or replacing the scheduled timer. */
  wakeChatPoll() {
-  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat") return;
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || this.mode !== "chat") return;
   if (isDocumentHidden()) return;
   if (this.topicOpen) { this.inboxWakeDirty = true; this.topics?.wake(); return; }
   this.inboxWakeDirty = false;
@@ -4008,7 +4077,7 @@ class Detail {
  }
  /** Slows polling when the window is occluded and wakes immediately on return to visible. */
  onVisibilityChange() {
-  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat") return;
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || this.mode !== "chat") return;
   if (isDocumentHidden()) {
    if (this.refreshTimer !== undefined && this.refreshTimerDelay < CHAT_POLL_IDLE_MS) {
     const generation = this.generation;
@@ -4023,7 +4092,7 @@ class Detail {
  }
  /** Wakes an idle/backed-off poll immediately when the window regains focus. */
  onWindowFocus() {
-  if (this.disposed || this.guestPaused || !this.mounted || this.mode !== "chat" || isDocumentHidden()) return;
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || this.mode !== "chat" || isDocumentHidden()) return;
   if (this.topicOpen) { this.inboxWakeDirty = true; this.topics?.wake(); return; }
   if (this.refreshTimer !== undefined && (this.refreshTimerDelay > CHAT_POLL_OWNER_MS || Date.now() - this.lastChatLandedAt >= CHAT_POLL_OWNER_MS)) {
    this.wakeChatPoll();
@@ -5995,7 +6064,7 @@ class Detail {
   const text = this.input.value;
   // Under an open topic the same send goes to the topic (topicCall); a closed topic takes none.
   const topic = this.sendsToTopic();
-  if (this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
+  if (this.disposed || this.reconnecting || this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
   if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE); return; }

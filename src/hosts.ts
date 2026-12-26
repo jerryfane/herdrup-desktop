@@ -596,6 +596,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  }
  events.stateChanged.on(state => {
   connecting = state.phase === "connecting";
+  if (state.phase === "connected") revealed = true;
   if (connecting && !revealed && !state.guest) {
    target = state.machine;
    if (!holding) { holding = true; holdTimer = setTimeout(() => release(true), 10_000); markBusy(); holdChanged(); }
@@ -604,6 +605,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   else message.hidden = true;
   void refresh();
  });
+ void Desk.state().then(s => { if (s?.phase === "connected") revealed = true; }, () => undefined);
  void refresh();
  return {
   refresh,
