@@ -19,10 +19,35 @@ env:
   BUN_VERSION: 1.3.14
 
 jobs:
+  # A push to main whose exact tree this workflow already passed on, usually as the pull request
+  # just merged, repeats nothing but the macOS smoke, which pull requests skip. Fails safe: with
+  # no answer from GitHub, or no such run, everything runs.
+  tested:
+    name: Tree already tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_commit.tree_id == \"$TREE\")][0].html_url // \"\"") || run=
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "already tested by: ${run:-nothing, everything runs}"
+
   # The former single "check" job, split into three parallel jobs; "check"
   # remains as an aggregate so the "Test and cross-build" status still posts.
   go:
     name: Go vet, tests and codegen checks
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,6 +66,8 @@ jobs:
 
   bun:
     name: Bun bindings, typecheck and tests
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -70,6 +97,8 @@ jobs:
 
   build:
     name: Cross-build
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -99,18 +128,20 @@ jobs:
 
   check:
     name: Test and cross-build
-    needs: [go, bun, build]
+    needs: [tested, go, bun, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # Every job in needs, read from needs itself: a job added there can't be left out.
+      # They may be skipped only when `tested` found the run that already passed on this tree.
       - name: All split jobs succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
+          jq -e '(.tested.outputs.run // "") as $run
+            | all(.[]; .result == "success" or ($run != "" and .result == "skipped"))' <<<"$NEEDS" >/dev/null
 
   # Opens the real window on each OS against cmd/fakeherdr, a canned herdr
   # served over SSH, and saves a screenshot once the board shows agents.
@@ -120,11 +151,13 @@ jobs:
     # run them on main, on demand, and on pull requests labelled
     # macos-smoke. (The MacBook Air runner, mcb-air-herdrup-desktop, is
     # offline since its macOS update on 2026-10-29; jobs pinned to it would
-    # wait forever.)
+    # wait forever.) On main it is the only job left when the tree is already tested.
+    needs: tested
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-smoke')) && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') || fromJSON('["ubuntu-latest","windows-latest"]') }}
+        os: ${{ needs.tested.outputs.run != '' && fromJSON('["macos-latest"]') || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-smoke')) && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') || fromJSON('["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     # The WebKitGTK packages and their cache folder, defined once for the apt steps below. The
