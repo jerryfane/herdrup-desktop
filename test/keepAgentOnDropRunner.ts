@@ -90,6 +90,10 @@ Object.assign(doc, {
   querySelectorAll: (selector: string) => doc.body.querySelectorAll(selector),
 });
 
+/** What Desk.ChatPrompt answers; a scenario sets a promise it settles later. */
+let promptAnswer: unknown = undefined;
+/** The machine's plain terminals; null keeps the machine without them. */
+const plainPanes: { paneID: string; label: string }[] | null = scenario === "drop-plain-terminal" ? [{ paneID: "t1", label: "shell" }] : null;
 const stored = new Map<string, string>();
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
 
@@ -329,10 +333,15 @@ Object.assign(globalThis, {
         }),
         "Desk.ChatPrompt": () => {
           chatPromptCalls.push({ token: String(args[0] ?? ""), text: String(args[1] ?? "") });
-          return undefined;
+          return promptAnswer;
         },
         "Desk.SavedPrompts": () => [],
-        "Desk.Terminals": () => [],
+        "Desk.Terminals": () => plainPanes ? { supported: true, panes: plainPanes } : [],
+        "Desk.OpenTerminalView": () => {
+          const target = args[0] as { machineID: string; session: string; paneID: string }, token = String(args[1] ?? "tok");
+          openViewCalls.push({ target, token });
+          return { token, paneID: target.paneID, name: "shell", harness: "", heading: "shell", group: "", status: "", guest: false, guestGram: false, plainTerminal: true, askForm: false, topicSessions: [] };
+        },
         "Desk.VoiceSettings": () => ({ listenEnabled: false, listenVoice: "", listenSpeed: 1, keySaved: false }),
         "Desk.ReportPageError": () => undefined,
       };
@@ -541,6 +550,51 @@ if (scenario === "drop-reconnect-chat") {
   assert.equal(openViewCalls.length, 1, "absent agent is not reopened");
   assert.equal(interactionRoot().hidden, true, "falls back to agent list when agent is gone");
   assert.equal(doc.body.dataset.detail, "", "phone layout returns to list when agent is gone");
+} else if (scenario === "drop-while-sending") {
+  await openAlpha();
+  let fail!: (error: Error) => void;
+  promptAnswer = new Promise((_, reject) => { fail = reject; });
+  composerTextarea().value = "in flight";
+  composerTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  sendButton().dispatchEvent(new Event("click", { bubbles: true }));
+  await settle(20);
+  assert.equal(chatPromptCalls.length, 1, "the send is in flight");
+  emit("state:changed", { phase: "error", message: "broken pipe — retrying in 2s", machine: "dev", herdr: "", live: false });
+  await settle(20);
+  fail(new Error("broken pipe"));
+  await settle(40);
+  assert.equal(sendButton().disabled, true, "a failed send must not enable Send while reconnecting");
+  assert.equal(composerTextarea().value, "in flight", "the text comes back");
+} else if (scenario === "drop-same-row-pressed") {
+  await openAlpha();
+  emit("state:changed", { phase: "error", message: "broken pipe — retrying in 2s", machine: "dev", herdr: "", live: false });
+  emit("state:changed", { phase: "connecting", message: "", machine: "dev", herdr: "", live: false });
+  await settle(20);
+  doc.getElementById("roster-row-a1")!.dispatchEvent(new Event("click", { bubbles: true }));
+  await settle(40);
+  assert.equal(openViewCalls.length, 1, "nothing opens on the dead connection");
+  assert.equal(statusCaption().textContent, "Reconnecting…");
+  emit("state:changed", { phase: "connected", message: "", machine: "dev", herdr: "1.0", live: true });
+  emit("board:changed", makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09:00:05Z"));
+  await settle(80);
+  assert.equal(openViewCalls.length, 2, "the page is rebuilt once the connection is back");
+  assert.equal(sendButton().disabled, false);
+} else if (scenario === "drop-plain-terminal") {
+  const row = doc.body.all().find(n => n.classList.contains("saved-terminal-row") && n.dataset.id === "t1");
+  assert.ok(row, "the plain terminal's row should render");
+  row.dispatchEvent(new Event("click", { bubbles: true }));
+  await settle(60);
+  assert.equal(openViewCalls.length, 1);
+  emit("state:changed", { phase: "error", message: "EOF — retrying in 2s", machine: "dev", herdr: "", live: false });
+  // The web link outlives the error: a board and the same terminal list still arrive before "connected".
+  emit("board:changed", makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09:00:02Z"));
+  await settle(1200);
+  assert.equal(openViewCalls.length, 1, "nothing opens while the connection is down");
+  emit("state:changed", { phase: "connected", message: "", machine: "dev", herdr: "1.0", live: true });
+  emit("board:changed", makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09:00:05Z"));
+  await new Promise(resolve => setTimeout(resolve, 1500)); // the cache asks at most once a second
+  assert.equal(openViewCalls.length, 2, "an unchanged terminal list still restores the terminal");
+  assert.equal(openViewCalls[1]!.target.paneID, "t1");
 } else {
   throw new Error(`unknown scenario: ${scenario}`);
 }

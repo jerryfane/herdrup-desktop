@@ -365,8 +365,10 @@ export interface SelectInteractionOptions {
  *  The chat reads that page's chat started before the press are told by number from the press,
  *  before the page opens: a page opened by the press has none, so its first read serves Open. */
 export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt, opts: SelectInteractionOptions = {}) {
- if (!opts.rebuild && current && !current.reconnecting && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
+ if (!opts.rebuild && current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
   root.hidden = false; shownChatListener();
+  // Suspended by a dropped connection: main.ts rebuilds this page once it returns (revealPendingAgent).
+  if (current.reconnecting) return;
   // Shown already: its chat is not read again, only scrolled to the prompt.
   const shown = current, pressed = shown.chatPoll;
   await opening;
@@ -863,7 +865,7 @@ class Detail {
  picking = false;
  attach = button("", () => { void this.pickFiles(); });
  dictation = new ComposerDictation(this.input, () => {
-  const busy = this.dictation?.busy ?? false, blocked = !!this.guestPaused || this.reconnecting;
+  const busy = this.dictation?.busy ?? false, blocked = this.composerBlocked;
   this.send.disabled = blocked || this.sending || busy; this.prompts.button.disabled = blocked || this.sending || busy;
   // Dictation reports its busy state; the field's disabled state is this page's to render, from
   // the page's pause, the topic's (closed) and dictation's together (fieldDisabled, #533).
@@ -1737,10 +1739,12 @@ class Detail {
   if (next) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; this.clearColdCiDeadlineTimer(); }
   else if (this.mode === "chat") void this.refreshChat(this.generation);
  }
+ /** Nothing can be sent or attached: the share is paused, or the connection dropped. */
+ private get composerBlocked() { return !!this.guestPaused || this.reconnecting; }
  /** Pill, note line and composer for the share's availability: paused, the composer is off and
   *  says "Agent unavailable" (canCompose, placeholder: GuestPaneView.swift:515, 587-596). */
  showGuestPaused() {
-  const paused = !!this.guestPaused;
+  const paused = !!this.guestPaused, blocked = this.composerBlocked;
   // The mic is also the running dictation's stop button: disabling it would leave capture on
   // with no way to end it (#113 review). Stop first; its words stay in the field, and its
   // render must not re-enable the input after the lines below.
@@ -1749,9 +1753,9 @@ class Detail {
   this.updateStatus(...this.shownStatus);
   this.input.disabled = this.fieldDisabled();
   this.input.placeholder = this.guestPaused?.placeholder ?? this.composerPlaceholder();
-  this.send.disabled = paused || this.sending || this.dictation.busy;
-  this.attach.disabled = paused || this.sending || this.picking;
-  this.prompts.button.disabled = paused || this.sending || this.dictation.busy;
+  this.send.disabled = blocked || this.sending || this.dictation.busy;
+  this.attach.disabled = blocked || this.sending || this.picking;
+  this.prompts.button.disabled = blocked || this.sending || this.dictation.busy;
   this.dictation.button.disabled = paused || this.sending;
   // The working row goes with the poll (ChatView live).
   if (this.chat && this.mode === "chat") this.drawChat(false);
@@ -3568,7 +3572,7 @@ class Detail {
   this.picking = true; this.attach.disabled = true;
   try { if (paths) await Desk.paneAttachFiles(this.token, paths); else await Desk.panePickFiles(this.token); }
   catch(error) { if (!this.disposed) this.composerNote(errorText(error)); }
-  finally { this.picking = false; this.attach.disabled = this.sending || !!this.guestPaused || this.reconnecting; }
+  finally { this.picking = false; this.attach.disabled = this.sending || this.composerBlocked; }
  }
  openChat(generation: number) {
   this.entries = []; this.drawFrom = null; this.drawnIndex = 0; this.drawnRowsById.clear(); this.openRows.clear(); this.unfoldedRelays.clear(); this.chat = null; this.chatEpoch++; this.historyEpoch++; this.sendFollow = null; this.outgoing = []; this.olderLoad = "idle"; this.topReached = false; this.lastJumpedMineId = null; this.jumpSettling = false; this.setPaging(undefined, false);
@@ -3579,7 +3583,7 @@ class Detail {
   this.chatLandedPoll = 0;
   this.chatResetLanded = null;
   this.answerProblem = null; this.askRecovery.clear(); this.legacyRetrying = null; this.localAnswers.clear(); this.localDismissed.clear();
-  this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || !!this.guestPaused;
+  this.input.disabled = this.fieldDisabled(); this.send.disabled = this.sending || this.composerBlocked;
   const composer = this.composerCard = el("div", "chat-composer");
   const actions = el("div", "composer-actions");
   this.attach.className = "composer-action";
@@ -6264,8 +6268,8 @@ class Detail {
   finally {
    send?.cancel();
    if (this.queuedSend === send) this.queuedSend = null;
-   const paused = !!this.guestPaused;
-   this.sending = false; this.dictation.button.disabled = paused; this.send.disabled = paused || this.dictation.busy; this.attach.disabled = paused || this.picking; this.prompts.button.disabled = paused || this.dictation.busy;
+   const blocked = this.composerBlocked;
+   this.sending = false; this.dictation.button.disabled = !!this.guestPaused; this.send.disabled = blocked || this.dictation.busy; this.attach.disabled = blocked || this.picking; this.prompts.button.disabled = blocked || this.dictation.busy;
    if (!this.disposed) this.renderAttachments();
   }
  }

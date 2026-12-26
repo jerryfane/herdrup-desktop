@@ -25,6 +25,7 @@ import { onTextSizeChanged } from "./textSize";
 import { initSidebarRail } from "./sidebar";
 import { showNewAgent, showNewTerminal } from "./create";
 import { emptyRosterNewTerminal, onTerminalsChanged, refreshTerminals, terminalRows } from "./terminals";
+import type { TerminalCacheSnapshot } from "./terminalListModel";
 import { initGuestHome } from "./guestHome";
 import { COMPOSER_TEXT_OFFSET, COMPOSER_TEXT_PITCH } from "./composerMetrics";
 import { animateDisclosures, applyFlip, applyMotions, motionHoldMs, motionMode, motionSeconds, reconcileChildren, SPEC } from "./motion";
@@ -210,7 +211,7 @@ const guestActions = {
     }
     choosingHost = true; render();
   },
-  open: (target: AgentTarget) => { if (pendingAgent?.reconnect) pendingAgent = null; guestTab = "agents"; void selectInteraction(target).then(render); },
+  open: (target: AgentTarget) => { guestTab = "agents"; void selectInteraction(target).then(render); },
   switchShare: async (open: ShareOpen, paneID?: string) => {
     closeWriter(); cancelReconnectRestore(); closeInteraction();
     autoOpenShareID = open.id;
@@ -1062,29 +1063,27 @@ function adoptBoard(b: BoardUpdate | null) {
   board = b;
   expireSwitchToast();
   interactionBoard(b);
-  void refreshTerminals({ machineID: b.machineID, session: b.session });
+  const scope = { machineID: b.machineID, session: nextSession };
+  void refreshTerminals(scope).then(list => { if (list) restorePlainTerminal(scope, list); });
+}
+/** A plain terminal suspended by a dropped connection opens again on the first terminal list asked
+ *  for with a board after the connection returned. Not on a list change: the list can be the same. */
+function restorePlainTerminal(scope: { machineID: string; session: string }, list: TerminalCacheSnapshot) {
+  const pending = pendingAgent;
+  if (!pending?.reconnect || !pending.plainTerminal || !list.loaded || list.error || state.phase !== "connected" || choosingHost) return;
+  if ((shareShown(state) ? guestTab : tab) !== "agents") return;
+  const target = pending.target;
+  if (scope.machineID !== target.machineID || scope.session !== target.session) return;
+  pendingAgent = null;
+  if (list.panes.some(p => p.paneID === target.paneID)) {
+    void selectInteraction(target, undefined, true, undefined, { focus: false, animate: false, rebuild: true }).then(render);
+  } else {
+    closeInteraction();
+    render();
+  }
 }
 onTerminalsChanged(({ scope, snapshot, listChanged }) => {
   terminalsListUpdated(scope, snapshot);
-  if (
-    pendingAgent?.reconnect &&
-    pendingAgent.plainTerminal &&
-    state.phase === "connected" &&
-    !choosingHost &&
-    (shareShown(state) ? guestTab === "agents" : tab === "agents") &&
-    scope.machineID === pendingAgent.target.machineID &&
-    scope.session === pendingAgent.target.session
-  ) {
-    const target = pendingAgent.target;
-    if (snapshot.panes.some(p => p.paneID === target.paneID)) {
-      pendingAgent = null;
-      void selectInteraction(target, undefined, true, undefined, { focus: false, animate: false, rebuild: true }).then(() => { render(); });
-    } else if (!snapshot.error) {
-      pendingAgent = null;
-      closeInteraction();
-      render();
-    }
-  }
   if (!board || board.machineID !== scope.machineID || (board.session === "default" ? "" : board.session) !== scope.session) return;
   if (listChanged) void renderRows();
 });
