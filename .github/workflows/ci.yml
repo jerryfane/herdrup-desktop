@@ -31,12 +31,15 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
       run: ${{ steps.look.outputs.run }}
       smoke: ${{ steps.smoke.outputs.os }}
     steps:
       # A pull request's run tested its head merged into the base. That is the head's own tree
-      # only when the head already held all of main, so such a run counts only then.
+      # only when the head already held all of main, so such a run counts only then. And only when
+      # the base was main all along: a stacked pull request moved to main starts no new run.
       - id: look
         if: github.event_name == 'push'
         env:
@@ -49,6 +52,13 @@ jobs:
             if [ "$event" = pull_request ]; then
               status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$sha" --jq .status) || continue
               [ "$status" = ahead ] || [ "$status" = identical ] || continue
+              prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[] | "\(.number) \(.base.ref)"') && [ -n "$prs" ] || continue
+              while read -r number base; do
+                [ "$base" = main ] || continue 2
+                moved=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/events?per_page=100" \
+                  --jq '.[].event | select(. == "base_ref_changed" or . == "automatic_base_change_succeeded")') || continue 2
+                [ -z "$moved" ] || continue 2
+              done <<< "$prs"
             fi
             run=$url
             break
