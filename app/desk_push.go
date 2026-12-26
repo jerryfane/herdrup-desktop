@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -120,6 +119,7 @@ type mobilePush struct {
 	originToMachine   map[string]string
 	originsPath       string
 	originsLoaded     bool
+	originsDirty      bool
 	pendingTap        *pushOpenPayload
 	pendingGram       string
 	dialOfflineOwner  func(ctx context.Context, m Machine) (*engine.Client, func(), error)
@@ -182,11 +182,12 @@ func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
 	if p.originToMachine == nil {
 		p.originToMachine = map[string]string{}
 	}
-	if p.originToMachine[originMachineID] == machineID {
+	if p.originToMachine[originMachineID] == machineID && !p.originsDirty {
 		p.mu.Unlock()
 		return
 	}
 	p.originToMachine[originMachineID] = machineID
+	p.originsDirty = true
 	path := p.originsPath
 	p.mu.Unlock()
 	if path == "" {
@@ -202,34 +203,28 @@ func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
 	p.mu.Unlock()
 	data, err := json.Marshal(snapshot)
 	if err != nil {
+		log.Printf("mobile push origins marshal: %v", err)
 		return
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := writeFileAtomic(path, data); err != nil {
+		log.Printf("mobile push origins save: %v", err)
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".push-origins-*")
-	if err != nil {
-		return
+	p.mu.Lock()
+	// Clear dirty only if the in-memory map still matches what we persisted.
+	if len(p.originToMachine) == len(snapshot) {
+		same := true
+		for k, v := range snapshot {
+			if p.originToMachine[k] != v {
+				same = false
+				break
+			}
+		}
+		if same {
+			p.originsDirty = false
+		}
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	p.mu.Unlock()
 }
 
 func (p *mobilePush) machineForOrigin(originMachineID string) string {
@@ -776,7 +771,7 @@ func (d *Desk) resolveOwnerMachineID(id string) string {
 	st, err := d.load()
 	d.storeMu.Unlock()
 	if mapped := d.mobilePush.machineForOrigin(id); mapped != "" {
-		if err != nil || len(st.Machines) == 0 || st.find(mapped) >= 0 {
+		if err != nil || st.find(mapped) >= 0 {
 			return mapped
 		}
 	}
@@ -801,18 +796,14 @@ func (d *Desk) savedOwnerMachineCount() int {
 	return len(st.Machines)
 }
 
-func (d *Desk) singleSavedPasswordOwnerMachine() (Machine, bool) {
+func (d *Desk) singleSavedOwnerMachine() (Machine, bool) {
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()
 	if err != nil || len(st.Machines) != 1 {
 		return Machine{}, false
 	}
-	m := st.Machines[0]
-	if strings.TrimSpace(m.KeyPath) != "" {
-		return Machine{}, false
-	}
-	return m, true
+	return st.Machines[0], true
 }
 
 func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (AgentTarget, bool) {
@@ -915,10 +906,10 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	d.mu.Unlock()
 
 	if resolvedMachine == "" && !hasActiveLink {
-		// Cold start with a single saved password-only owner machine: startup
-		// cannot auto-connect unattended, so resolve directly to that machine
-		// so the UI prompts for its password and then opens the target agent.
-		if m, ok := d.singleSavedPasswordOwnerMachine(); ok {
+		// Cold start with a single saved owner machine: a pane_id-only push is
+		// unambiguous, so resolve directly to that machine and let ActivateAgent
+		// connect (key host) or prompt for its password (password host).
+		if m, ok := d.singleSavedOwnerMachine(); ok {
 			resolvedMachine = machineID(m)
 			resolvedSession = m.Session
 		}

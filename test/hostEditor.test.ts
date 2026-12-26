@@ -500,9 +500,13 @@ describe("the Add host dialog on the host screen", () => {
     }
   });
 
-  test("promptPassword opens Connect dialog for a password host and calls Desk.SelectMachine", async () => {
+  test("promptPassword opens Connect dialog, distinguishes connected/cancelled/error, and aborts on signal", async () => {
     const pwMachine = { ...host("lab", "ops"), keyPath: "" };
-    const s = await screen({ "Desk.Machines": [pwMachine], "Desk.SharedConnections": [], "Desk.AccountProviders": [], "Desk.SelectMachine": undefined });
+    let failSelect = false;
+    const s = await screen({
+      "Desk.Machines": [pwMachine], "Desk.SharedConnections": [], "Desk.AccountProviders": [],
+      "Desk.SelectMachine": () => { if (failSelect) throw new Error("a password is required"); },
+    });
     const pending = s.hostsHandle.promptPassword(pwMachine);
     await settle();
     const dialog = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
@@ -512,18 +516,37 @@ describe("the Add host dialog on the host screen", () => {
     pwInput.value = "hunter2";
     dialog.returnValue = "connect";
     dialog.close();
-    expect(await pending).toBe(true);
+    expect(await pending).toBe("connected");
     await settle();
     expect(s.sent()).toEqual([["Desk.SelectMachine", "ops@h:22", "hunter2"]]);
 
-    // Cancelling returns false without calling Desk.SelectMachine.
+    // Cancelling returns "cancelled" without calling Desk.SelectMachine.
     const cancelled = s.hostsHandle.promptPassword(pwMachine);
     await settle();
     const dialog2 = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
     dialog2.returnValue = "";
     dialog2.close();
-    expect(await cancelled).toBe(false);
+    expect(await cancelled).toBe("cancelled");
     expect(s.sent()).toHaveLength(1);
+
+    // A selectMachine failure returns "error" (not "cancelled") so pending activations survive retry.
+    failSelect = true;
+    const errored = s.hostsHandle.promptPassword(pwMachine);
+    await settle();
+    const dialog3 = s.doc.body.all().find(n => n.tagName === "dialog" && n.open)!;
+    dialog3.returnValue = "connect";
+    dialog3.close();
+    expect(await errored).toBe("error");
+
+    // Aborting the signal closes the open prompt immediately.
+    failSelect = false;
+    const ac = new AbortController();
+    const aborted = s.hostsHandle.promptPassword(pwMachine, ac.signal);
+    await settle();
+    expect(s.doc.body.all().filter(n => n.tagName === "dialog" && n.open)).toHaveLength(1);
+    ac.abort();
+    expect(await aborted).toBe("cancelled");
+    expect(s.doc.body.all().filter(n => n.tagName === "dialog" && n.open)).toHaveLength(0);
   });
 
   test("on Android, blank Add host defaults to Password and Tailscale wording says this device", async () => {

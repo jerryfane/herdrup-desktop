@@ -254,8 +254,10 @@ func TestAndroidNotificationIconManifestAndDrawables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading patched build.gradle.kts: %v", err)
 	}
-	if !bytes.Contains(gradleBytes, []byte(`debugSymbolLevel = "SYMBOL_TABLE"`)) {
-		t.Fatalf("patched build.gradle.kts missing debugSymbolLevel = \"SYMBOL_TABLE\"")
+	for _, want := range []string{`debugSymbolLevel = "SYMBOL_TABLE"`, `ndkPath = dir`, `ndkVersion =`} {
+		if !bytes.Contains(gradleBytes, []byte(want)) {
+			t.Fatalf("patched build.gradle.kts missing %q", want)
+		}
 	}
 	androidGoBytes, err := os.ReadFile(filepath.Join(tmp, "cmd", "mygo", "android.go"))
 	if err != nil {

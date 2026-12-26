@@ -140,7 +140,8 @@ esac`)
 	})
 
 	const validFeatures = "\nuses-feature-not-required: name='android.hardware.camera'\nuses-feature-not-required: name='android.hardware.camera.autofocus'\nuses-feature-not-required: name='android.hardware.microphone'"
-	const validXMLTree = "A: android:allowBackup(0x01010280)=(type 0x12)0x0\nA: android:name=\"com.google.firebase.messaging.default_notification_icon\""
+	// Real aapt2 dump xmltree format (build-tools 36.0.0).
+	const validXMLTree = "A: http://schemas.android.com/apk/res/android:allowBackup(0x01010280)=false\nA: android:name=\"com.google.firebase.messaging.default_notification_icon\""
 	validAABFiles := []string{
 		"base/lib/arm64-v8a/libmygoapp.so",
 		"base/manifest/AndroidManifest.xml",

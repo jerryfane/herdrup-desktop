@@ -2,6 +2,8 @@
 // tests it: when the approval sheet opens on its own, what the typed code may be, and what an
 // approval's result says.
 
+import { thisDeviceNoun } from "./platform";
+
 /** One browser waiting for approval (Desk.approvalRequests). */
 export interface WebAccessRequestView { id: string; browserName: string; claimed: string; expiresIn: number }
 
@@ -170,5 +172,5 @@ export function resultLines(r: WebAccessResultView): { done: boolean; unsure: bo
 export function wrongCode(c: { left: number; denied: boolean; problem?: string }, party = "the browser"): string {
  if (c.left > 0) return `That code doesn't match ${party}'s. ${c.left} ${c.left === 1 ? "try" : "tries"} left.`;
  if (c.denied) return "Too many wrong codes. The request was denied.";
- return `Too many wrong codes, so this computer won't approve it. Telling ${party} failed${c.problem ? ` (${c.problem})` : ""}: Deny to try again.`;
+ return `Too many wrong codes, so ${thisDeviceNoun()} won't approve it. Telling ${party} failed${c.problem ? ` (${c.problem})` : ""}: Deny to try again.`;
 }

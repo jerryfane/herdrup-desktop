@@ -1,5 +1,4 @@
 import { isAndroidApp } from "./platform";
-export { isAndroidApp };
 
 export interface AndroidBackHooks {
   /** Returns open modal dialogs in DOM order (topmost last). */

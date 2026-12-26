@@ -163,7 +163,7 @@ cmd_verify_apk() {
     echo "::error::Release APK $apk is missing com.google.firebase.messaging.default_notification_icon meta-data." >&2
     exit 1
   fi
-  if ! grep -Eq 'android:allowBackup(\(0x[0-9a-f]+\))?=\(type 0x12\)0x0\b|android:allowBackup="false"' <<<"$manifest_tree"; then
+  if ! grep -Eq 'android:allowBackup(\(0x[0-9a-f]+\))?=(false|\(type 0x12\)0x0|"false")([[:space:]]|$)' <<<"$manifest_tree"; then
     echo "::error::Release APK $apk must set android:allowBackup=\"false\" so SSH keys are not backed up." >&2
     exit 1
   fi

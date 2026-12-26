@@ -53,7 +53,7 @@ import warningIcon from "../third_party/phosphor/web/warning.svg?url";
 import { agentGuideFooter } from "./copyForAgent";
 import { federationAddCommand, federationAgentPrompt } from "./agentPrompts";
 import { errorText } from "./errors";
-import { appleSymbols, isAndroidApp, thisDeviceNoun, webGuest } from "./platform";
+import { appleSymbols, thisDeviceNoun, webGuest } from "./platform";
 import { admittedAccess, browserAccessRows, deskOffers, ownerWrites, parts, promptLogOffered } from "./shellModel";
 import type { BrowserAccess } from "./hostHome";
 import { changeIncludeGuestPrompts, includeGuestPrompts } from "./promptLogPreference";
@@ -352,7 +352,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     }
   }
   function choose(next: Page) {
-    if (next === "appUpdates" && (!appUpdatesShown || isAndroidApp())) next = "machines";
+    if (next === "appUpdates" && !appUpdatesShown) next = "machines";
     if (next !== "accounts") accounts.closeDialogs();
     if (next !== "sharedAccess") { guests.closeDialogs(); guests.back(); }
     const changed = next !== selected;
@@ -512,7 +512,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "notifications") { body.append(notifications.root); void notifications.refresh(); return; }
     if (selected === "voice" && voice) { body.append(voice.root); void voice.refresh(); void voiceKey?.refresh(); return; }
     if (selected === "mcp" && mcp) { body.append(mcp.root); void mcp.refresh(); return; }
-    if (selected === "appUpdates" && appUpdatesShown && !isAndroidApp()) { body.append(appUpdates.root, appPreviewsGroup); void appPreviews.refresh(); return; }
+    if (selected === "appUpdates" && appUpdatesShown) { body.append(appUpdates.root, appPreviewsGroup); void appPreviews.refresh(); return; }
     if (selected === "typingLatency") {
       const results = el("div");
       const instruction = el("p", "settings-latency-hint", "Type normally in a terminal, then come back here.");
