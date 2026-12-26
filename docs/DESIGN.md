@@ -932,7 +932,9 @@ changing identity, for checking that the app does not falsely confirm sign-in.
 
 ## CI
 
-Every push runs the Go and TypeScript checks and cross-builds macOS, Windows and Linux on Ubuntu. The
+Every push runs the Go and TypeScript checks and cross-builds macOS, Windows and Linux on Ubuntu,
+except a push to `main` whose exact tree already passed (usually on its pull request): that runs only
+the macOS window smoke. The
 window smoke job builds the app with a test hook (`-X main.smoke=1`, never in releases), opens the real
 window against `cmd/fakeherdr` on Linux and Windows, and on macOS on `main`, on demand and on pull
 requests labelled `macos-smoke` (GitHub's hosted Macs are shared with herdrup's iOS CI), and uploads a

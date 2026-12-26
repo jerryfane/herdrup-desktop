@@ -20,34 +20,60 @@ env:
 
 jobs:
   # A push to main whose exact tree this workflow already passed on, usually as the pull request
-  # just merged, repeats nothing but the macOS smoke, which pull requests skip. Fails safe: with
-  # no answer from GitHub, or no such run, everything runs.
+  # just merged, repeats nothing but the smokes pull requests leave out. Fails safe: with no
+  # answer from GitHub, or no such run, everything runs. Main's Linux and Windows caches are then
+  # saved only by the pushes that do run everything; a cold pull request run costs less than the
+  # repeats did.
   tested:
     name: Tree already tested
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       run: ${{ steps.look.outputs.run }}
+      smoke: ${{ steps.smoke.outputs.os }}
     steps:
+      # A pull request's run tested its head merged into the base. That is the head's own tree
+      # only when the head already held all of main, so such a run counts only then.
       - id: look
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.head_commit.tree_id }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100" \
-            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_commit.tree_id == \"$TREE\")][0].html_url // \"\"") || run=
+          run=
+          while read -r event sha url; do
+            if [ "$event" = pull_request ]; then
+              status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$sha" --jq .status) || continue
+              [ "$status" = ahead ] || [ "$status" = identical ] || continue
+            fi
+            run=$url
+            break
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_commit.tree_id == \"$TREE\") | \"\(.event) \(.head_sha) \(.html_url)\"")
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "already tested by: ${run:-nothing, everything runs}"
+      # The systems the window smoke runs on. macOS runners are GitHub's hosted ones, shared with
+      # herdrup's iOS CI: pull requests leave them out unless labelled macos-smoke.
+      - id: smoke
+        env:
+          RUN: ${{ steps.look.outputs.run }}
+          LEAVES_OUT: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'macos-smoke') }}
+        run: |
+          jq -cn --arg run "$RUN" --argjson leavesOut "$LEAVES_OUT" '
+            ["ubuntu-latest", "windows-latest", "macos-latest"] as $all | ["macos-latest"] as $notOnPRs
+            | if $run != "" then $notOnPRs elif $leavesOut then $all - $notOnPRs else $all end
+            | "os=\(tojson)"' -r >> "$GITHUB_OUTPUT"
 
   # The former single "check" job, split into three parallel jobs; "check"
   # remains as an aggregate so the "Test and cross-build" status still posts.
   go:
     name: Go vet, tests and codegen checks
     needs: tested
-    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
+    if: needs.tested.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,7 +93,7 @@ jobs:
   bun:
     name: Bun bindings, typecheck and tests
     needs: tested
-    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
+    if: needs.tested.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -98,7 +124,7 @@ jobs:
   build:
     name: Cross-build
     needs: tested
-    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
+    if: needs.tested.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -147,17 +173,13 @@ jobs:
   # served over SSH, and saves a screenshot once the board shows agents.
   smoke:
     name: Window smoke (${{ matrix.os }})
-    # macOS runners are GitHub's hosted ones, shared with herdrup's iOS CI:
-    # run them on main, on demand, and on pull requests labelled
-    # macos-smoke. (The MacBook Air runner, mcb-air-herdrup-desktop, is
-    # offline since its macOS update on 2026-10-29; jobs pinned to it would
-    # wait forever.) On main it is the only job left when the tree is already tested.
+    # Which systems: the tested job. (The MacBook Air runner, mcb-air-herdrup-desktop, is
+    # offline since its macOS update on 2026-10-29; jobs pinned to it would wait forever.)
     needs: tested
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ needs.tested.outputs.run != '' && fromJSON('["macos-latest"]') || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-smoke')) && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') || fromJSON('["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON(needs.tested.outputs.smoke) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     # The WebKitGTK packages and their cache folder, defined once for the apt steps below. The
