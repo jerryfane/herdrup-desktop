@@ -1,4 +1,6 @@
 name: CI
+# A pull request's run says which branch it was tested into; `tested` below reads that.
+run-name: ${{ github.event_name == 'pull_request' && format('{0} (into {1})', github.event.pull_request.title, github.base_ref) || '' }}
 
 on:
   push:
@@ -36,7 +38,9 @@ jobs:
       smoke: ${{ steps.smoke.outputs.os }}
     steps:
       # A pull request's run tested its head merged into the base. That is the head's own tree
-      # only when the head already held all of main, so such a run counts only then.
+      # only when the base was main and the head already held all of it, so such a run counts only
+      # then. The base is read from the run's name: a pull request can change it later without a
+      # new run.
       - id: look
         if: github.event_name == 'push'
         env:
@@ -53,7 +57,7 @@ jobs:
             run=$url
             break
           done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100" \
-            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_commit.tree_id == \"$TREE\") | \"\(.event) \(.head_sha) \(.html_url)\"")
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_commit.tree_id == \"$TREE\" and (.event != \"pull_request\" or (.display_title | endswith(\" (into main)\")))) | \"\(.event) \(.head_sha) \(.html_url)\"")
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "already tested by: ${run:-nothing, everything runs}"
       # The systems the window smoke runs on. macOS runners are GitHub's hosted ones, shared with
