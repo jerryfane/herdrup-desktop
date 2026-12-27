@@ -207,11 +207,6 @@ func (h *guestGramHub) watchRoster(w *rosterWatch) {
 			if wait, stop = h.pollRoster(w, wait); stop {
 				return
 			}
-			h.mu.Lock()
-			if h.liveShares[w.link.grantID] == w {
-				w.nextPoll = d.guestClock.Now().Add(wait)
-			}
-			h.mu.Unlock()
 		}
 		select {
 		case <-w.ctx.Done():
@@ -259,18 +254,19 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 	switch {
 	case errors.Is(err, guest.ErrRateLimited):
 		wait = max(wait, l.guest.RateLimitedUntil().Sub(d.guestClock.Now()))
-		h.setRoster(w, func(s *GuestRosterShare) {
+		h.setRoster(w, wait, func(s *GuestRosterShare) {
 			s.Availability = guestAvailability(err)
 			s.Message = fmt.Sprintf("The relay is receiving too many connections from this network. Trying again in %d s.", int((wait+time.Second-1)/time.Second))
 		})
 		return wait, false
 	case err != nil:
-		h.setRoster(w, func(s *GuestRosterShare) {
+		h.setRoster(w, wait, func(s *GuestRosterShare) {
 			s.Phase, s.Availability, s.Message = "error", guestAvailability(err), err.Error()
 		})
 		return wait, errors.Is(err, guest.ErrRevoked)
 	case res.overtaken:
 		// The last listing stays, as the open share's does (runGuest).
+		h.setRoster(w, wait, func(*GuestRosterShare) {})
 		return wait, false
 	}
 	// Under d.mu, as a rebind (guestRebound) stores the target under it.
@@ -305,16 +301,17 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 	}
 	board := herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation})
 	listed.Board = &board
-	h.setRoster(w, func(s *GuestRosterShare) { *s = listed })
+	h.setRoster(w, wait, func(s *GuestRosterShare) { *s = listed })
 	return wait, false
 }
 
 // setRoster changes w's listing, while it is still watched, and publishes.
-func (h *guestGramHub) setRoster(w *rosterWatch, change func(*GuestRosterShare)) {
+func (h *guestGramHub) setRoster(w *rosterWatch, wait time.Duration, change func(*GuestRosterShare)) {
 	h.mu.Lock()
 	current := h.liveShares[w.link.grantID] == w
 	if current {
 		change(&w.share)
+		w.nextPoll = h.d.guestClock.Now().Add(wait)
 	}
 	h.mu.Unlock()
 	if current {

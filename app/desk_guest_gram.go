@@ -120,7 +120,13 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 	if l.gram != nil && errors.Is(listErr, guest.ErrRevoked) {
 		l.gram.mu.Lock()
 		l.gram.revoked = true
+		wake := l.gram.wake
 		l.gram.mu.Unlock()
+		// watchGram withdraws the share now, whoever asked for this list.
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 	}
 	if listErr != nil && len(page.Messages) == 0 {
 		return gramstore.Answer{}, listErr

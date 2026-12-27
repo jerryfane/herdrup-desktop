@@ -22,6 +22,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -494,6 +495,10 @@ func (d *Desk) gramEngine(l *link) (*engine.Client, error) {
 			d.mu.Unlock()
 			return nil, errors.New("Gram is not enabled for this shared agent")
 		}
+		if l.gram != nil && l.gramRevoked() {
+			d.mu.Unlock()
+			return nil, guest.ErrRevoked
+		}
 		client, err := l.engineLocked()
 		d.mu.Unlock()
 		return client, err
@@ -841,10 +846,14 @@ func (d *Desk) gramSetVisibleOn(g *gramDesk, visible bool) {
 
 // sharesGram reports whether hub link l's owner still shares its Gram.
 func (l *link) sharesGram() bool {
+	return !l.gramRevoked() && l.guest.Features().Gram
+}
+
+// gramRevoked reports whether hub link l's host said the share is gone.
+func (l *link) gramRevoked() bool {
 	l.gram.mu.Lock()
-	revoked := l.gram.revoked
-	l.gram.mu.Unlock()
-	return !revoked && l.guest.Features().Gram
+	defer l.gram.mu.Unlock()
+	return l.gram.revoked
 }
 
 // watchGram polls Gram for connection ctx of l until it ends, or, for a

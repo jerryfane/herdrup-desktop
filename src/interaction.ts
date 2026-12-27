@@ -1900,13 +1900,19 @@ class Detail {
  async wakeSleepingAgent() {
   if (this.disposed || !this.view || this.hibernation.phase === "awake" || this.hibernation.phase === "waking") return;
   this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_start" }));
-  try {
-   await Desk.wakeAgent(this.token);
-   if (this.disposed) return;
-   this.wakeChatPoll();
-  } catch (e) {
-   if (this.disposed) return;
-   this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_failed", error: errorText(e) }));
+  const isWaking = () => !this.disposed && this.hibernation.phase === "waking";
+  while (isWaking()) {
+   try {
+    await Desk.wakeAgent(this.token);
+    if (!this.disposed) this.wakeChatPoll();
+    return;
+   } catch (e) {
+    const error = errorText(e);
+    // herdr waits 30 s per request, while a wake's tries can take minutes: asking again waits on.
+    if (error.includes("pane_waking")) continue;
+    if (!this.disposed) this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_failed", error }));
+    return;
+   }
   }
  }
  updateStatus(group: string, label: string, since?: number) {
@@ -3686,7 +3692,7 @@ class Detail {
   this.chatFollowing = true;
   setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
-  this.sleepingNote.hidden = true;
+  this.renderSleepingBanner();
   this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.sleepingNote, this.chatJump); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap. A scroll the
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
@@ -6353,9 +6359,9 @@ class Detail {
    this.outgoing = this.outgoing.map(o => o.id === outgoingID ? { ...o, state: "unconfirmed", until } : o);
    if (this.mode === "chat") this.drawChat(false);
   }
-  // A footer text here is newer than this send (a later send's refusal), and so is a later send's
-  // own receipt: they stay.
-  if (this.statusText || (record !== this.latestPaneSend && this.statusSend && this.statusSend !== record)) return false;
+  // After a later send, what the footer says is that send's (its refusal or receipt) and stays.
+  if (record !== this.latestPaneSend && (this.statusText || this.statusSend && this.statusSend !== record)) return false;
+  this.statusText = "";
   this.statusSend = record;
   this.renderStatus();
   return true;

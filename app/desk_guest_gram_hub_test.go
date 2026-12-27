@@ -496,6 +496,27 @@ func TestGuestGramWithdrawsARevokedShare(t *testing.T) {
 	}
 }
 
+// #1417: a refresh that finds the share revoked withdraws it at once, not at
+// the watcher's next poll, and until then nothing is posted to it.
+func TestGuestGramRefreshWithdrawsARevokedShare(t *testing.T) {
+	was := gramPollVisible
+	gramPollVisible = time.Minute
+	t.Cleanup(func() { gramPollVisible = was })
+	d, fx, _ := guestGramFixtureOf(t, "market|Jerry|Mac Studio|gram")
+	d.GuestGramSetVisible(true)
+	market := func() GuestGramState {
+		g, _ := grantState(d.GuestGramState(), "market")
+		return g
+	}
+	waitFor(t, "market's Gram", func() bool { return market().Gram.Phase == "loaded" })
+	fx.Grants[0].Relay.Revoke()
+	d.GuestGramRefresh(context.Background(), nil)
+	waitFor(t, "market's Gram withdrawn with the reason", func() bool {
+		g := market()
+		return !g.Grant.Gram && g.Grant.Error == guest.ErrRevoked.Error()
+	})
+}
+
 // #233 review: when the recipient's owner stops sharing Gram, its attached
 // files (uploaded to a host that now refuses Gram) are dropped and it stops
 // being the recipient, so the guest can write to another agent.
