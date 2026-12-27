@@ -57,6 +57,22 @@ func (d *Desk) SetSiteWindow(win *mygo.Window) {
 	st.mu.Unlock()
 }
 
+// siteProxyAccessAllowed states who may use the desktop live-site proxy:
+// only the direct owner's own local/SSH agents — never guests and never
+// federated peer agents.
+func siteProxyAccessAllowed(v *interaction, l *link) error {
+	if v == nil || l == nil {
+		return errors.New("Live browser is only available for your own connections.")
+	}
+	if v.Guest || l.guest != nil {
+		return errors.New("Live browser is not available for guest sessions.")
+	}
+	if !v.guestShare.own {
+		return errors.New("Live browser is not available for federated peer agents.")
+	}
+	return nil
+}
+
 func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, func(), error) {
 	st := d.siteState()
 	st.mu.Lock()
@@ -67,6 +83,9 @@ func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.
 	}
 	v, l, _, err := d.chatFileView(token)
 	if err != nil {
+		return nil, "", func() {}, err
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
 		return nil, "", func() {}, err
 	}
 	client := v.client
@@ -96,6 +115,9 @@ func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
 	}
 	v, l, _, err := d.chatFileView(token)
 	if err != nil {
+		return false, nil
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
 		return false, nil
 	}
 	client := v.client

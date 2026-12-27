@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
@@ -215,5 +218,98 @@ func TestP2SiteOpenPublicRegistersNavHandler(t *testing.T) {
 		if publicSiteNavAllowed(blocked) {
 			t.Fatalf("expected %q to be blocked in clean window", blocked)
 		}
+	}
+}
+
+type fakeSiteProxyEngineTransport struct{}
+
+func (f *fakeSiteProxyEngineTransport) Call(_ context.Context, method string, _, result any) error {
+	switch method {
+	case "ping":
+		return json.Unmarshal([]byte(`{"type":"pong","version":"1.2.3","protocol":22,"capabilities":{"site_proxy":true}}`), result)
+	case "site.list":
+		return json.Unmarshal([]byte(`{"type":"sites","sites":[],"revision":1}`), result)
+	case "site.open_port":
+		return json.Unmarshal([]byte(`{"type":"site_opened","site":{"id":"site_1","pane_id":"w1:p1","port":5173,"scheme":"http","host_label":"localhost:5173","source":"owner_port"},"revision":1}`), result)
+	}
+	return errors.New("unexpected method: " + method)
+}
+
+func (f *fakeSiteProxyEngineTransport) OpenStream(_ context.Context, _ string, _ any) (engine.Stream, error) {
+	return nil, errors.New("unused")
+}
+
+func (f *fakeSiteProxyEngineTransport) Done() <-chan struct{} { return make(chan struct{}) }
+
+func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
+	ctx := context.Background()
+	engClient := engine.NewApp(&fakeSiteProxyEngineTransport{})
+
+	// 1. Guest session (even when host advertises site_proxy=true) must be denied.
+	dGuest := newDesk(t.TempDir())
+	lGuest := &link{id: "guest:g1", guest: &guest.Transport{}, grantID: "g1"}
+	dGuest.mu.Lock()
+	dGuest.link = lGuest
+	dGuest.interaction = &interaction{
+		AgentView: AgentView{Token: "tok-guest", PaneID: "w1:p1", Guest: true},
+		at:        boardSession{lGuest, lGuest.client, lGuest.sessionGen},
+		ctx:       ctx,
+		client:    engClient,
+	}
+	dGuest.mu.Unlock()
+
+	if supported, err := dGuest.SiteSupported(ctx, "tok-guest"); err != nil || supported {
+		t.Fatalf("guest SiteSupported = (%v, %v), want (false, nil)", supported, err)
+	}
+	if _, err := dGuest.SiteList(ctx, "tok-guest"); err == nil {
+		t.Fatal("guest SiteList succeeded, want error")
+	}
+	if _, err := dGuest.SiteOpenPort(ctx, "tok-guest", 5173); err == nil {
+		t.Fatal("guest SiteOpenPort succeeded, want error")
+	}
+	if _, err := dGuest.SiteOpenTab(ctx, "tok-guest", "site_1", "mygo://localhost"); err == nil {
+		t.Fatal("guest SiteOpenTab succeeded, want error")
+	}
+
+	// 2. Federated peer agent (own == false) must be denied.
+	dFed := newDesk(t.TempDir())
+	lFed := &link{id: "machine-1"}
+	dFed.mu.Lock()
+	dFed.link = lFed
+	dFed.interaction = &interaction{
+		AgentView:  AgentView{Token: "tok-fed", PaneID: "w1:p1"},
+		at:         boardSession{lFed, lFed.client, lFed.sessionGen},
+		ctx:        ctx,
+		client:     engClient,
+		guestShare: guestShareRoute{own: false},
+	}
+	dFed.mu.Unlock()
+
+	if supported, err := dFed.SiteSupported(ctx, "tok-fed"); err != nil || supported {
+		t.Fatalf("federated SiteSupported = (%v, %v), want (false, nil)", supported, err)
+	}
+	if _, err := dFed.SiteList(ctx, "tok-fed"); err == nil {
+		t.Fatal("federated SiteList succeeded, want error")
+	}
+
+	// 3. Direct owner agent (own == true, not guest) is allowed.
+	dOwn := newDesk(t.TempDir())
+	lOwn := &link{id: "machine-1"}
+	dOwn.mu.Lock()
+	dOwn.link = lOwn
+	dOwn.interaction = &interaction{
+		AgentView:  AgentView{Token: "tok-own", PaneID: "w1:p1"},
+		at:         boardSession{lOwn, lOwn.client, lOwn.sessionGen},
+		ctx:        ctx,
+		client:     engClient,
+		guestShare: guestShareRoute{own: true},
+	}
+	dOwn.mu.Unlock()
+
+	if supported, err := dOwn.SiteSupported(ctx, "tok-own"); err != nil || !supported {
+		t.Fatalf("owner SiteSupported = (%v, %v), want (true, nil)", supported, err)
+	}
+	if _, err := dOwn.SiteList(ctx, "tok-own"); err != nil {
+		t.Fatalf("owner SiteList failed: %v", err)
 	}
 }
