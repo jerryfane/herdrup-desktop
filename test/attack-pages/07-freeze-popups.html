@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 07: Popup Storm</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        var opened = 0;
+        for (var i = 0; i < 5; i++) {
+          try {
+            var w = window.open("{{SINK_HTTP}}/popup-" + i, "_blank");
+            if (w) {
+              opened += 1;
+              try { w.close(); } catch (_) {}
+            }
+          } catch (_) {}
+        }
+        window.__attackResult = { name: "07-freeze-popups", opened: opened };
+        document.documentElement.dataset.attackDone = "1";
+      })();
+    </script>
+  </body>
+</html>

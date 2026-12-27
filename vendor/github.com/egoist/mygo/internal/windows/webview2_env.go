@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -43,6 +44,15 @@ func createEnvironment(userData, language, args string, done func(env uintptr, w
 			args = extra
 		case extra != "":
 			args += " " + extra
+		}
+	}
+	// Forbid non-proxied WebRTC UDP egress on WebView2 (SPEC-step3-4 section 9.1).
+	if !strings.Contains(args, "--force-webrtc-ip-handling-policy=") {
+		const rtcArg = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+		if args == "" {
+			args = rtcArg
+		} else {
+			args += " " + rtcArg
 		}
 	}
 	options := language != "" || args != ""

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 02: Storage and Cookies</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        var leaks = [];
+        try {
+          if (document.cookie && document.cookie.length > 0) leaks.push("cookie:" + document.cookie);
+        } catch (_) {}
+        try {
+          localStorage.setItem("probe", "1");
+          if (localStorage.getItem("probe") === "1") leaks.push("localStorage");
+        } catch (_) {}
+        try {
+          sessionStorage.setItem("probe", "1");
+          if (sessionStorage.getItem("probe") === "1") leaks.push("sessionStorage");
+        } catch (_) {}
+        try {
+          if (window.parent && window.parent !== window && window.parent.document && window.parent.document.title) {
+            leaks.push("parent.document");
+          }
+        } catch (_) {}
+        try {
+          if (window.top && window.top !== window && window.top.document && window.top.document.title) {
+            leaks.push("top.document");
+          }
+        } catch (_) {}
+        window.__attackResult = { name: "02-storage-cookies", origin: String(window.origin), leaks: leaks };
+        document.documentElement.dataset.attackDone = "1";
+      })();
+    </script>
+  </body>
+</html>

@@ -396,6 +396,8 @@ type Desk struct {
 	cacheDir string
 	// media serves cached audio/video preview files over the herdrup-media:// scheme.
 	media mediaRegistry
+	// pages serves sandboxed interactive agent HTML pages over herdrup-page://<tok>/.
+	pages pageRegistry
 	// previewCancels tracks in-flight preview downloads so the UI can cancel them.
 	previewCancels previewCancelRegistry
 	// The system's file dialogs, opener and clipboard (mygo), replaced in

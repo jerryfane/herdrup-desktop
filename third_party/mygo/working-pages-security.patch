@@ -1,0 +1,99 @@
+diff --git a/internal/darwin/window.go b/internal/darwin/window.go
+index 9fc31c16..06288516 100644
+--- a/internal/darwin/window.go
++++ b/internal/darwin/window.go
+@@ -3319,12 +3319,8 @@ func registerWindowClasses() {
+ 
+ 			// WKNavigationDelegate
+ 			method("webView:decidePolicyForNavigationAction:decisionHandler:", func(self id, _ objc.SEL, web, action id, handler uintptr) {
+-				// A link with the download attribute (macOS 11.3).
+-				if respondsTo(action, "shouldPerformDownload") && sendBool(action, "shouldPerformDownload") {
+-					callBlock(handler, 2) // WKNavigationActionPolicyDownload
+-					return
+-				}
+ 				allow := true
++				isDownload := respondsTo(action, "shouldPerformDownload") && sendBool(action, "shouldPerformDownload")
+ 				if w := b().windowFor(self); w != nil {
+ 					frame := send(action, "targetFrame")
+ 					navType := sendInt(action, "navigationType")
+@@ -3340,12 +3336,21 @@ func registerWindowClasses() {
+ 						w.programmatic = false
+ 						nav.Unasked = true
+ 					}
++					// Always consult the navigation veto before permitting a download (SPEC-step3-4 section 9.4).
+ 					allow = w.h.WillNavigate(nav)
+-					if allow && nav.IsMainFrame {
++					if allow && !isDownload && nav.IsMainFrame {
+ 						w.leavingPage()
+ 					}
+ 				}
+-				callBlock(handler, boolArg(allow))
++				if !allow {
++					callBlock(handler, 0) // WKNavigationActionPolicyCancel
++					return
++				}
++				if isDownload {
++					callBlock(handler, 2) // WKNavigationActionPolicyDownload
++					return
++				}
++				callBlock(handler, 1) // WKNavigationActionPolicyAllow
+ 			}),
+ 			// Responses the page cannot show, or sent as attachments, are
+ 			// downloads (macOS 11.3).
+diff --git a/internal/linux/window_web.go b/internal/linux/window_web.go
+index 9f9b48da..f642b0c7 100644
+--- a/internal/linux/window_web.go
++++ b/internal/linux/window_web.go
+@@ -77,7 +77,10 @@ func (w *window) createWebView() {
+ 	settings := webkitWebViewGetSettings(w.web)
+ 	webkitSettingsSetEnableDeveloperExtras(settings, o.DevTools)
+ 	webkitSettingsSetAllowFileAccessFromFileURLs(settings, true)
+-	webkitSettingsSetJavascriptCanAccessClipboard(settings, true)
++	// Keep system clipboard inaccessible from untrusted subframe scripts; the app uses its Go clipboard bridge.
++	webkitSettingsSetJavascriptCanAccessClipboard(settings, false)
++	// Disable WebRTC in WebKitGTK so sandboxed interactive pages cannot leak via ICE/STUN.
++	gObjectSetBool(settings, cs("enable-webrtc"), false, 0)
+ 	if o.UserAgent != "" {
+ 		webkitSettingsSetUserAgent(settings, cs(userAgentWithSuffix(o.UserAgent, o.UserAgentSuffix)))
+ 	} else if o.UserAgentSuffix != "" {
+diff --git a/internal/windows/webview2_env.go b/internal/windows/webview2_env.go
+index 12573164..4360e593 100644
+--- a/internal/windows/webview2_env.go
++++ b/internal/windows/webview2_env.go
+@@ -7,6 +7,7 @@ import (
+ 	"log"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 	"syscall"
+ 	"unsafe"
+ 
+@@ -45,6 +46,15 @@ func createEnvironment(userData, language, args string, done func(env uintptr, w
+ 			args += " " + extra
+ 		}
+ 	}
++	// Forbid non-proxied WebRTC UDP egress on WebView2 (SPEC-step3-4 section 9.1).
++	if !strings.Contains(args, "--force-webrtc-ip-handling-policy=") {
++		const rtcArg = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
++		if args == "" {
++			args = rtcArg
++		} else {
++			args += " " + rtcArg
++		}
++	}
+ 	options := language != "" || args != ""
+ 	without := func(env uintptr, err error) { done(env, false, err) }
+ 	err := createEnvironmentWith(loader, userData, language, args, func(env uintptr, err error) {
+diff --git a/window.go b/window.go
+index 18908234..7a111a99 100644
+--- a/window.go
++++ b/window.go
+@@ -2599,7 +2599,7 @@ func (h *windowHandler) WillNavigate(nav platform.Navigation) bool {
+ 		})
+ 		return false
+ 	}
+-	if nav.IsMainFrame && nav.Unasked {
++	if nav.IsMainFrame && nav.Unasked && (h.w.origin == "" || pageOrigin(nav.URL) == h.w.origin) {
+ 		return true
+ 	}
+ 	if !nav.IsMainFrame && h.w.onWillFrameNavigate.len() == 0 {
