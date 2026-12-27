@@ -757,3 +757,30 @@ for (const outcome of ["loads", "fails"] as const) {
   expect(calls.filter(c => c.method === "Desk.ChatFile").map(c => c.args[1])).toEqual(["/work/b.md"]);
  });
 }
+
+// #1488: Chat's tools reopen the agent's stream without leaving Chat.
+test("in Chat, 'Pane exited.' leaves the footer once the terminal reconnects", async () => {
+ setupHandlers();
+ await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "pane-a" });
+ await settle();
+ toolsToggleBtn().click();
+ toolTabBtn("terminal").click();
+ await settle();
+ const footer = () => agentDetailEl().all().find(n => n.className === "interaction-status")!.text();
+ const started = () => calls.filter(c => c.method === "Desk.StartTerminal");
+ const frame = async (frame: object) => {
+  const [token, streamID] = started().at(-1)!.args;
+  emitEvent("terminal:changed", { token, streamID, frame });
+  await settle();
+ };
+ await frame({ frame: "reset", epoch: 1, seq: 1, data_b64: "" });
+ await frame({ frame: "exited", epoch: 1, seq: 2 });
+ expect(footer()).toBe("Pane exited.");
+
+ const before = started().length;
+ toolsEl()!.all().find(n => n.getAttribute("aria-label") === "Reconnect terminal")!.click();
+ await settle();
+ expect(started()).toHaveLength(before + 1);
+ await frame({ frame: "reset", epoch: 1, seq: 1, data_b64: "" });
+ expect(footer()).toBe("");
+});

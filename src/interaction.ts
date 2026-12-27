@@ -464,7 +464,7 @@ type PaneQueuePrune =
 type TerminalStatusKind = "" | "reconnect" | "warning" | "pasteRefused" | "asyncInputError";
 /** Until when a footer text stays through a send's outcome. "send": it says why the newest message
  *  wasn't sent, until the next is. "stream": it says why the terminal stopped, until another stream
- *  opens. "": it doesn't stay. */
+ *  opens (see `statusStays`). "": it doesn't stay. */
 type StatusHold = "" | "send" | "stream";
 const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
@@ -1020,9 +1020,11 @@ class Detail {
   this.statusSend = null;
   this.renderStatus();
  }
- /** Why the terminal has no stream. Chat sends, and presses Enter, without one: there a send's
-  *  receipt may replace it. */
- private setStreamEnd(text: string) { this.setStatus(text, this.mode === "terminal" ? "stream" : ""); }
+ /** Whether the footer text stays through a send's outcome. Chat sends, and presses Enter, without
+  *  the terminal's stream: there a "stream" text gives way, unless failed input blocks sending. */
+ private get statusStays(): boolean {
+  return this.statusHold === "send" || this.statusHold === "stream" && (this.mode === "terminal" || this.inputFailed);
+ }
  /** Takes a held text away; the receipt that waited under it shows. */
  private endHold() {
   this.statusText = "";
@@ -1031,7 +1033,7 @@ class Detail {
  }
  /** Shows `send`'s receipt: now, or under a held text until that ends. */
  private showReceipt(send: PaneSendRecord) {
-  if (!this.statusHold) this.statusText = "";
+  if (!this.statusStays) { this.statusText = ""; this.statusHold = ""; }
   this.statusSend = send;
   this.renderStatus();
  }
@@ -1582,7 +1584,7 @@ class Detail {
    try {
     const reply = await Desk.guestMenuKey(this.token, key);
     if (this.disposed || generation !== this.generation) return;
-    if (!this.statusHold) this.setStatus("");
+    if (!this.statusStays) this.setStatus("");
     if (reply.ownerAnswers) this.refuseAnswers();
    } catch (error) { if (!this.disposed) this.setStatus(errorText(error)); }
   });
@@ -3290,7 +3292,7 @@ class Detail {
     // Refused at the start because the agent isn't running (guest_paused, a chat-scope owner's
     // owner_paused): paused, as when the stream ends for it (frame), not an error line.
     if (this.view?.guest && isGuestPaused(errorText(e))) this.applyGuestAvailability("paused");
-    else this.setStreamEnd(errorText(e));
+    else this.setStatus(errorText(e), "stream");
    }
   })().finally(resolve);
   return promise;
@@ -3523,7 +3525,7 @@ class Detail {
   if (event.error) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStreamEnd("Terminal disconnected: " + event.error);
+   this.setStatus("Terminal disconnected: " + event.error, "stream");
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
    this.updateHistoryPaging(true);
@@ -3533,7 +3535,7 @@ class Detail {
   if (!this.sequence.accept(f)) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStreamEnd("Terminal stream changed. Reconnect to obtain a fresh screen.");
+   this.setStatus("Terminal stream changed. Reconnect to obtain a fresh screen.", "stream");
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
    this.updateHistoryPaging(true);
@@ -3563,14 +3565,14 @@ class Detail {
    else if (f.frame === "exited") {
     this.prediction?.reset();
     this.setTerminalStatus("");
-    this.setStreamEnd("Pane exited.");
+    this.setStatus("Pane exited.", "stream");
     this.setTerminalState({ kind: "disconnected" });
     this.clearPendingTerminalInput();
    }
   } catch(e) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStreamEnd("Invalid terminal frame: " + errorText(e));
+   this.setStatus("Invalid terminal frame: " + errorText(e), "stream");
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
   }
@@ -6528,7 +6530,7 @@ class Detail {
       if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
      } else if (record.receipt === "needsEnter" || record.receipt === "unconfirmed" || record.note || (record.receipt === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal)) {
       this.showReceipt(record);
-     } else if (!this.statusHold) {
+     } else if (!this.statusStays) {
       this.setStatus("");
      }
     }
