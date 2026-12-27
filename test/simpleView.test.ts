@@ -133,7 +133,8 @@ test("shared activity-words.json conformance cases all pass", () => {
  for (const tc of activityWordsTable.cases) {
   if ("expectLive" in tc && typeof tc.expectLive === "string") {
    const liveIntent = "liveIntent" in tc && typeof tc.liveIntent === "string" ? tc.liveIntent : undefined;
-   expect(liveStepLabel(tc.liveTool, tc.hasThoughts ?? false, liveIntent)).toBe(tc.expectLive);
+   const liveDetail = "liveDetail" in tc && typeof tc.liveDetail === "string" ? tc.liveDetail : undefined;
+   expect(liveStepLabel(tc.liveTool, tc.hasThoughts ?? false, liveIntent, liveDetail)).toBe(tc.expectLive);
   } else if ("expect" in tc && typeof tc.expect === "string") {
    const res = summarizeWorkSteps((tc.steps ?? []) as ActivityStepLike[], tc.hasThoughts ?? false);
    expect(res.text).toBe(tc.expect);
@@ -332,4 +333,116 @@ test("unchanged poll keeps the same simple work DOM node attached (no rebuild pe
  await settle();
  const workAfter = doc.body.all().find(n => n.className.includes("chat-work-is-simple"))!;
  expect(workAfter).toBe(workBefore);
+});
+
+test("regression #1471: thoughts-only row switches between Thinking and Thought when liveness changes", async () => {
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Check the numbers" },
+   { kind: "thinking", id: "th1", ts_ms: 1_100, text: "Looking over the ledger." },
+  ],
+  working: { tool: "", intent: "", since_ms: 1_100 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Thinking");
+ expect(doc.body.all().some(n => n.className.includes("working-dots"))).toBe(true);
+
+ // Agent stops while the transcript snapshot is unchanged: row must become Thought without dots.
+ page.interactionBoard({
+  machineID: "m1",
+  session: "",
+  board: { sections: [{ key: "stopped", label: "Stopped", rows: [{ id: "p1", name: "shop-helper" }] }] },
+ } as never);
+ page.refreshInteraction?.();
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Thought");
+ expect(doc.body.all().some(n => n.className.includes("working-dots"))).toBe(false);
+
+ // Agent becomes live again: row must switch back to Thinking with dots.
+ page.interactionBoard({
+  machineID: "m1",
+  session: "",
+  board: { sections: [{ key: "working", label: "Working", rows: [{ id: "p1", name: "shop-helper" }] }] },
+ } as never);
+ page.refreshInteraction?.();
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Thinking");
+ expect(doc.body.all().some(n => n.className.includes("working-dots"))).toBe(true);
+});
+
+test("regression #1472: live simple work row reports failed step counts", async () => {
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Sync stock" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "bash", intent: "First try", status: "failed" },
+   { kind: "step", id: "s2", ts_ms: 1_200, tool: "bash", intent: "Retry supplier check", detail: "python3 scripts/sync.py", status: "running" },
+  ],
+  working: { tool: "bash", intent: "Retry supplier check", since_ms: 1_200 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Retry supplier check · 1 failed");
+
+ page.closeInteraction();
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Sync stock" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "bash", status: "error" },
+   { kind: "step", id: "s2", ts_ms: 1_150, tool: "bash", error: "exit 1", status: "done" },
+   { kind: "step", id: "s3", ts_ms: 1_200, tool: "bash", intent: "Retry supplier check", status: "running" },
+  ],
+  working: { tool: "bash", intent: "Retry supplier check", since_ms: 1_200 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Retry supplier check · 2 failed");
+});
+
+test("regression #1473: live simple work row falls back to page.working sentence when no step is running", async () => {
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Check sales" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "read", status: "done" },
+  ],
+  working: { tool: "", intent: "Checking December sales", since_ms: 1_200 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Checking December sales");
+ expect(doc.body.all().some(n => n.className === "chat-working")).toBe(false);
+
+ // Raw command in page.working still goes through the plain-sentence filter.
+ page.closeInteraction();
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Check sales" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "read", status: "done" },
+  ],
+  working: { tool: "bash", intent: "bun test", since_ms: 1_200 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Running a command");
+});
+
+test("regression #1474: raw commands matching step detail are rejected while ordinary find/make/go sentences stay allowed", async () => {
+ expect(liveStepLabel("bash", false, "systemctl status nginx", "systemctl status nginx")).toBe("Running a command");
+ expect(liveStepLabel("bash", false, "systemctl status", "systemctl status nginx")).toBe("Running a command");
+ expect(liveStepLabel("bash", false, "uptime pretty", "uptime")).toBe("Running a command");
+ expect(liveStepLabel("bash", false, "find the slow query", "rg slow_query src/")).toBe("find the slow query");
+ expect(liveStepLabel("edit", false, "make the header smaller", "src/header.css")).toBe("make the header smaller");
+ expect(liveStepLabel("read", false, "go over the release notes", "README.md")).toBe("go over the release notes");
+
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Check server" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "bash", intent: "systemctl status nginx", detail: "systemctl status nginx", status: "running" },
+  ],
+  working: { tool: "bash", intent: "systemctl status nginx", since_ms: 1_100 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Running a command");
 });

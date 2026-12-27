@@ -36,7 +36,7 @@ import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, typ
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
 import { ASK_FOCUS, ASK_FOCUS_ATTR, AskRecoveryFocus, animateAskFormStep, askFormAnswered, askFormCard, askFormState, captureAskCardFocus, draftAnswers, restoreAskCardFocus, type AnswerCredit, type AskCardFocus, type AskFormState } from "./askFormCard";
 import type { AskForm, AskFormAnswer, AskFormStatus, FieldValue } from "./askFormModel";
-import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, WorkRow } from "./interactionModel";
+import type { ByteFrame, ChatRow, ComposerReceipt, Entry, PlanItem, TranscriptCiCheck, TranscriptPage, TranscriptReview, TranscriptSubagent, TranscriptWorking, WorkRow } from "./interactionModel";
 import { beginChatWriteAll, commitChatWrite, forgetChatsOnIdle, observeAccountChatState, recallChat, seedAccountChatState, type ChatMemoryScope, type ChatWriteTokenSnapshot } from "./chatMemory";
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, firstDrawnIndex, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
@@ -45,7 +45,7 @@ import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
-import { isStepFailed, liveStepLabel, shouldHideWorkingFooter, summarizeWorkSteps } from "./activityWords";
+import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { openModal, sheetShell } from "./overlay";
@@ -2950,7 +2950,7 @@ class Detail {
    ownerDetails: () => this.hasOwnerDetails(),
    topicTranscriptUnsupported: () => this.topicTranscriptUnsupported,
    topicSessions: view.topicSessions,
-   renderRow: (row, unfolded, live, topicID) => this.renderRow(row, unfolded, live, topicID ? { topic: topicID, subagent: "", review: "" } : undefined),
+   renderRow: (row, unfolded, live, topicID, working) => this.renderRow(row, unfolded, live, topicID ? { topic: topicID, subagent: "", review: "" } : undefined, working),
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
@@ -4669,10 +4669,11 @@ class Detail {
   };
   const nodes = rows.slice(start).map(row => {
    const old = existingById.get(row.id) ?? null;
-   const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && live;
+   const rowLive = row.kind === "work" && row.live && live;
+   const rowWorking = rowLive && !showDetails ? (this.chat?.working ?? null) : null;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
-    : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails]
+    : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -4684,7 +4685,7 @@ class Detail {
     skipControlRestore = state?.focusOther === "chat" || state?.focusOption?.surface === "chat";
    }
    const node = row.kind === "suggestion" || row.kind === "mark" ? this.renderSuggestionRow(row, true)
-    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live);
+    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live, undefined, rowWorking);
    if (row.kind === "entry" && row.entry.kind === "ask") {
     captureAsk(row.entry.id, old, node);
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
@@ -5799,7 +5800,7 @@ class Detail {
   void symbol("chevron.right", 10, "bold").then(icon => chevron.replaceChildren(icon));
   return summary;
  }
- renderWork(work: WorkRow, liveChat = this.chatLive(), showDetails = chatShowDetails()): HTMLElement {
+ renderWork(work: WorkRow, liveChat = this.chatLive(), showDetails = chatShowDetails(), working?: TranscriptWorking | null): HTMLElement {
   const renderStepList = (runningIds: ReadonlySet<string>) => {
    const list = el("div", "chat-work-list");
    for (const step of work.steps) {
@@ -5822,9 +5823,8 @@ class Detail {
    const runningIds = new Set(running.map(step => step.id));
    const hasThoughts = work.thoughts.length > 0;
    const summaryInfo = summarizeWorkSteps(work.steps, hasThoughts);
-   const activeStep = running.at(-1);
    const lineText = live
-    ? liveStepLabel(activeStep?.tool, work.steps.length === 0 && hasThoughts, activeStep?.intent)
+    ? liveWorkLabel(work, working, summaryInfo.failedCount)
     : summaryInfo.text;
    if (!lineText) return group;
    const details = el("details", "chat-work-simple"); details.dataset.id = `w:${work.id}`;
@@ -6239,9 +6239,9 @@ class Detail {
   const row = el("div", "chat-day"); row.append(el("strong", "", day), document.createTextNode(` ${time}`));
   return row;
  }
- renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }): HTMLElement {
+ renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
-  if (row.kind === "work") return this.renderWork(row, live);
+  if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
   return this.renderEntry(row.entry, unfolded, imageScope);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */
