@@ -423,7 +423,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       try { changeChatShowDetails(showDetailsSwitch.checked); }
       catch (error) { showDetailsSwitch.checked = chatShowDetails(); report(error); }
     };
-    showDetailsRow.append(glyph("list.bullet", 18), showDetailsLines, showDetailsSwitch);
+    showDetailsRow.append(glyph("doc.text", 18), showDetailsLines, showDetailsSwitch);
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
     typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";

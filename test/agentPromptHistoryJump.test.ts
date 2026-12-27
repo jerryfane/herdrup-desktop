@@ -17,6 +17,11 @@ mock.module("../src/chatMarkdown", () => ({
   body.textContent = text;
   return body;
  },
+ inlineMarkdown: (text: string) => {
+  const span = document.createElement("span");
+  span.textContent = text;
+  return span;
+ },
 }));
 
 const doc = new FakeDocument();
@@ -1266,6 +1271,7 @@ test("P1 (#1085 review [0]): prepending older work entries that rekey the top Wo
  ];
 
  let livePollCount = 0;
+ localStorage.setItem("chat.showDetails", "true");
  try {
   const { detail, scroll } = await mountAgentChat("alpha", (_token, after, before) => {
    if (before === "b-work") {
@@ -1322,6 +1328,7 @@ test("P1 (#1085 review [0]): prepending older work entries that rekey the top Wo
    layout.restore();
   }
  } finally {
+  localStorage.removeItem("chat.showDetails");
   pageMod.closeInteraction();
   doc.createElement = origCreate;
   win.setTimeout = realSet;
