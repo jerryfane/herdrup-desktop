@@ -3113,7 +3113,7 @@ class Detail {
   modeChoices.set(JSON.stringify(this.target), this.asked);
   await this.switchMode(this.resolvedChoice());
  }
- async switchMode(choice: PageChoice, opts: { preserveFocus?: boolean } = {}) {
+ async switchMode(choice: PageChoice) {
   const { mode, sidebar } = choice;
   const generation = this.generation;
   const wasMounted = this.mounted;
@@ -3168,8 +3168,8 @@ class Detail {
     if (!this.reconnecting) void this.refreshChat(generation);
    }
   } else if (!this.terminalOpened) {
-   if (!this.reconnecting) await this.ensureTerminal(generation, opts.preserveFocus ? { focus: false } : {});
-  } else if (!this.reconnecting && !opts.preserveFocus && !this.focusInOtherTextField()) {
+   if (!this.reconnecting) await this.ensureTerminal(generation, { focus: this.initialFocus });
+  } else if (!this.reconnecting && !this.focusInOtherTextField()) {
    this.focusTerminal();
   }
   if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
@@ -3369,6 +3369,10 @@ class Detail {
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
   term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
+  term.textarea?.addEventListener("input", () => {
+   if (generation !== this.generation || term !== this.terminal) return;
+   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+  });
   term.textarea?.addEventListener("compositionend", event => {
    if (generation !== this.generation || term !== this.terminal) return;
    if (this.chatRecoveryNeeded && (event as CompositionEvent).data) this.terminalTypedSinceFallback = true;
@@ -3904,7 +3908,7 @@ class Detail {
   void this.syncPromptHistoryControl();
   this.asked = { mode: "terminal", sidebar: false };
   this.renderStatus();
-  void this.switchMode({ mode: "terminal", sidebar: false }, { preserveFocus: true });
+  void this.switchMode({ mode: "terminal", sidebar: false });
   this.syncToolbarInset();
   this.positionModeThumb(true);
   this.chatRecoveryNeeded = true;
