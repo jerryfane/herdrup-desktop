@@ -302,4 +302,89 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       G.HTMLElement = saved.HTMLElement;
     }
   });
+
+  test("interactivePageViewer stop+reload while first load is pending mounts once and closes stale token", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+    try {
+      const pending: Array<{
+        resolve: (h: { token: string; url: string; origin: string; entryPath: string }) => void;
+      }> = [];
+      const closedTokens: string[] = [];
+
+      const viewer = openInteractivePageViewer(
+        {
+          id: "f2",
+          paneId: "w1:p1",
+          path: "/work/index.html",
+          name: "index.html",
+          title: "index.html",
+          kind: "page",
+          source: "ssh",
+        },
+        {
+          viewToken: "vt1",
+          runawayTimeoutMs: 0,
+          desktopBridge: {
+            openInteractivePage() {
+              return new Promise((resolve) => {
+                pending.push({ resolve });
+              });
+            },
+            async closeInteractivePage(token) {
+              closedTokens.push(token);
+            },
+          },
+        },
+      );
+
+      expect(pending.length).toBe(1);
+      // Stop while first open is still pending, then click the banner's Reload.
+      const stopCtrl = viewer.controls().find((c) => c.id === "stop");
+      expect(stopCtrl).toBeDefined();
+      stopCtrl!.run();
+
+      const root = viewer.element as unknown as FakeElement;
+      const reloadBtn = root.all().find((n) => n.tagName === "button" && n.textContent === "Reload");
+      expect(reloadBtn).toBeDefined();
+      reloadBtn!.click();
+
+      expect(pending.length).toBe(2);
+
+      // First (stale) open resolves first, then second (current) open resolves.
+      pending[0]!.resolve({
+        token: "tok1",
+        url: "herdrup-page://tok1/index.html",
+        origin: "herdrup-page://tok1",
+        entryPath: "index.html",
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      pending[1]!.resolve({
+        token: "tok2",
+        url: "herdrup-page://tok2/index.html",
+        origin: "herdrup-page://tok2",
+        entryPath: "index.html",
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const frames = root.all().filter((n) => n.tagName === "iframe");
+      expect(frames.length).toBe(1);
+      expect(frames[0]!.src).toBe("herdrup-page://tok2/index.html");
+      expect(closedTokens).toEqual(["tok1"]);
+
+      viewer.dispose();
+      expect(closedTokens).toEqual(["tok1", "tok2"]);
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
 });
