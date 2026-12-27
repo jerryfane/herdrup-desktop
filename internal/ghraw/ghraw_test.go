@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,5 +44,23 @@ func TestFetchAsksAgainOnlyWhenGitHubIsBusy(t *testing.T) {
 				t.Errorf("%d requests, want %d", requests, c.requests)
 			}
 		})
+	}
+}
+
+func TestFetchOutOfTimeSaysWhatGitHubAnswered(t *testing.T) {
+	oldHost, oldPause := host, firstPause
+	t.Cleanup(func() { host, firstPause = oldHost, oldPause })
+	firstPause = time.Hour
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	host = server.URL
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := Fetch(ctx, "owner/repo", "abc", "dir/file")
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("got %v, want the 503", err)
 	}
 }
