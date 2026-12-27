@@ -39,7 +39,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   function find(source: CodeSource = "scan", note?: string, kept?: string) {
     if (disposed) return;
     phase = "find";
-    step(1, "Find the pairing code", "Run ", inlineCommand("herdr pair"), " on your computer. It prints a QR code and a pairing code; scan one or paste the other.");
+    step(1, "Find the pairing code", "Run ", inlineCommand("herdr pair"), ", then scan or paste the code.");
     const add = footerButton("Add host manually", "ghost", () => { dialog.close(); manual(); }); add.classList.add("pairing-start");
     const next = footerButton("Continue", "primary");
     shell.footer.replaceChildren(add, next);
@@ -65,7 +65,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   function confirm(preview: PairingPreview, redeem: () => Promise<PairedMachine>, back: () => void, once = false) {
     if (disposed) return;
     phase = "confirm";
-    step(2, "Check the computer", "Herdrup adds a key of its own to this computer's SSH login. Compare the host key, group by group, with the one ", inlineCommand("herdr pair"), " printed.");
+    step(2, "Check the computer", "Adds a key for HerdrUp to this computer's SSH login. Check that this host key matches the one ", inlineCommand("herdr pair"), " printed.");
     const facts = pairingFacts([["Computer", inlineCommand(`${preview.user}@${preview.host}`)], ["Host key", fingerprintView(preview.fingerprint)]]);
     const status = el("p", "form-field-error"); status.setAttribute("role", "alert"); status.hidden = true;
     body.replaceChildren(facts, status);
@@ -92,7 +92,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   }
   function connected(machine: PairedMachine) {
     phase = "result";
-    step(3, `${machine.label} is paired`, "It's saved on this device. If herdr isn't running on that computer yet, start it there:");
+    step(3, `${machine.label} is paired`, "If herdr isn't running there yet, run:");
     const status = el("p", "form-field-error"); status.setAttribute("role", "alert"); status.hidden = true;
     const report = (message: string) => { status.textContent = message; status.hidden = false; };
     const command = el("div", "pairing-command");
@@ -132,7 +132,6 @@ export function thisDevice(platform: string, android = isAndroidApp()): string {
   if (platform.startsWith("Win")) return "this PC";
   return thisDeviceNoun(android);
 }
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** Names in a sentence: "a", "a and b", "a, b and c". */
 export function nameList(names: readonly string[]): string {
@@ -204,17 +203,14 @@ export interface PairChoice {
 
 /** n2's words and two actions: Approve from another device (filled), Use herdr pair (QR). */
 export function pairChoiceParts(choice: PairChoice, qrIcon: HTMLElement | null, close: () => void): HTMLElement[] {
-  const machines = choice.count === 1 ? "1 machine" : `${choice.count} machines`;
   const approve = button("Approve from another device", () => { close(); choice.approve(); }); approve.className = "button-filled button-large pairing-choice";
   const qr = button("Use herdr pair (QR)", () => { close(); choice.qr(); }); qr.className = "button-secondary button-large pairing-choice";
   if (qrIcon) { qrIcon.setAttribute("aria-hidden", "true"); qr.prepend(qrIcon); }
-  const parts = [
-    el("p", "pairing-choice-lead", `${capital(choice.here)} has ${machines} from your account, but no key for them yet. Choose how to add one.`),
-    approve, el("p", "pairing-choice-note", `Your iPhone, iPad or Mac adds ${choice.here}'s key to the machines you tick. Nothing to type on the machines.`),
-    qr, el("p", "pairing-choice-note", "On each machine run herdr pair, then scan the code it prints."),
+  return [
+    el("p", "pairing-choice-lead", "Add a key here for your synced machines."),
+    approve, el("p", "pairing-choice-note", "Approve on another signed-in device."),
+    qr, el("p", "pairing-choice-note", "Run herdr pair on each machine and scan."),
   ];
-  if (choice.password) parts.push(el("p", "pairing-choice-note pairing-choice-footnote", `Machines that log in with a password switch to a key on ${choice.here}.`));
-  return parts;
 }
 
 /** n2: the sheet "Pair this device". */
@@ -283,8 +279,6 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
   if (card === "approved") {
     const names = view.machines.filter(m => m.result === "saved").map(m => m.label);
     head.append(pairStatus(names.length ? `Connecting to ${nameList(names)}…` : `${approver} is adding the key…`), title(`Approved on ${approver}`),
-      lead(names.length ? `${capital(here)}'s key is on ${nameList(names)}. ${capital(here)} connects to each one now.`
-        : `Adding ${here}'s key to the machines you ticked. ${capital(here)} connects to each one as soon as its key is there.`),
       pairDigits(view.code));
     if (view.problem) head.append(pairProblem(view.problem));
     return [root];
@@ -299,9 +293,9 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
   const tick = setInterval(() => { if (!left.isConnected) clearInterval(tick); else left.textContent = minutesLeft((expiresAt - Date.now()) / 1000); }, 1000);
   const expiry = el("span", "host-home-approval-expiry", "Expires in"); expiry.append(left);
   const row = el("div", "host-home-approval-actions"); row.append(cancel, expiry); head.append(row);
-  const steps: [string, string][] = [
+  const steps: [string, string | null][] = [
     ["Open HerdrUp", account ? `On your iPhone, iPad or Mac, signed in as ${account}.` : "On your iPhone, iPad or Mac, signed in to your account."],
-    [`Pair ${view.device}?`, `Opens by itself and names ${here}.`],
+    [`Pair ${view.device}?`, null],
     [view.code ? `Type ${view.code}` : "Type the code", "Then tick the machines and Approve."],
   ];
   for (const [i, [name, rest]] of steps.entries()) {
@@ -309,7 +303,7 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
     step.append(hostRowIcon(String(i + 1)), hostRowLines(name, rest));
     rows.append(step);
   }
-  return [root, el("p", "host-home-note", `${capital(here)} made its own key. Your machines accept it only after you approve it.`)];
+  return [root];
 }
 
 export interface PairResultActions {
@@ -433,7 +427,7 @@ export function pairResultSection(view: PairRequestView, here: string, synced: r
     rows.append(row);
   }
   const out = rows.childElementCount ? [root] : [];
-  if (away.length) out.push(el("p", "host-home-note", `${nameList(away)} ${away.length === 1 ? "is" : "are"} on another network. Join it from ${here} (same Wi-Fi or Tailscale), then open ${away.length === 1 ? away[0] : "them"}. Nothing to approve again.`));
+  if (away.length) out.push(el("p", "host-home-note", `${nameList(away)} ${away.length === 1 ? "is" : "are"} on another network. Join it, then open ${away.length === 1 ? "the machine" : "the machines"}.`));
   return out;
 }
 

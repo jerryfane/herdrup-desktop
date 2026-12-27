@@ -34,7 +34,6 @@ const MAX_RETAINED_TOPIC_CHATS = 16;
 const ABOUT_TOPICS: readonly [string, string][] = [
  ["One subject each", "Topics are separate conversations with the same agent, one per subject (for example “Q4 board pack”). Each keeps its own history, so subjects don’t mix."],
  ["The Inbox", "The Inbox is the agent’s main conversation. Messages from outside (other agents, Gram, reviews) arrive there. Replies to something a topic started go back to that topic."],
- ["Starting a topic", "Tap New topic and give it a title and a first message. Topics are not created automatically. The short summary under each topic is written automatically after each reply."],
  ["Working in parallel", "Several topics can work at the same time. A topic can look at another topic’s conversation, and the Inbox knows what every topic is doing."],
  ["Closing", "Closing a topic keeps everything: it writes a closing note, and you can reopen it later. Nothing is deleted."],
 ];
@@ -566,7 +565,8 @@ export class TopicsPane {
   const query = this.searchInput.value;
   this.drawNotice();
   this.drawOrganise();
-  this.inboxActivity.textContent = this.inbox || "The agent's own conversation";
+  this.inboxActivity.textContent = this.inbox;
+  if (this.inboxActivity.parentElement) this.inboxActivity.parentElement.hidden = !this.inbox;
   if (inboxSelected(this.selected, this.drafting)) this.inboxRow.setAttribute("aria-current", "true"); else this.inboxRow.removeAttribute("aria-current");
   const nodes: HTMLElement[] = [this.inboxRow];
   const suggestions = this.suggestions();
@@ -596,7 +596,7 @@ export class TopicsPane {
   }
   for (const [id, kept] of this.rowNodes) if (kept.seq !== seq) this.rowNodes.delete(id);
   // The draft is a row: neither empty line applies beside it.
-  if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
+  if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet."));
   else if (!draft && query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
   const active = document.activeElement as HTMLElement | null;
   const held = active && this.rows.contains(active) ? active : null;
@@ -874,7 +874,7 @@ export class TopicsPane {
   *  back to New topic when the list shows, else to the toolbar's Topics button (a narrow page has
   *  put the list away, and what had the focus went with the draft). */
  private async discardDraft(draft: TopicDraft) {
-  if (draft.hasContent() && !await confirmAlert("Discard this draft?", "The title and first message you wrote are not kept.", "Discard")) return;
+  if (draft.hasContent() && !await confirmAlert("Discard this draft?", "Your draft will be deleted.", "Discard")) return;
   if (this.disposed || this.draft !== draft) return;
   this.draft = null;
   if (!this.drafting) { this.drawList(); return; }
@@ -991,7 +991,7 @@ class TopicDraft {
   const head = el("div", "topic-draft-head");
   head.append(this.list, this.title, discard);
   const empty = el("div", "topic-draft-empty");
-  empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"), el("p", "", "Its own conversation beside the Inbox. The first message starts its first turn."));
+  empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"));
   const body = el("div", "topic-draft-body");
   body.append(empty);
   this.problem.setAttribute("role", "alert"); this.problem.hidden = true;

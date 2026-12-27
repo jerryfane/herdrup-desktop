@@ -56,10 +56,10 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(sheet.className).toContain("pairing-sheet");
  expect(sheet.querySelector("h2")!.text()).toBe("Pair this device");
  const text = sheet.text();
- expect(text).toContain("This Mac has 2 machines from your account, but no key for them yet. Choose how to add one.");
- expect(text).toContain("Your iPhone, iPad or Mac adds this Mac's key to the machines you tick. Nothing to type on the machines.");
- expect(text).toContain("On each machine run herdr pair, then scan the code it prints.");
- expect(text).toContain("Machines that log in with a password switch to a key on this Mac.");
+ expect(text).toContain("Add a key here for your synced machines.");
+ expect(text).toContain("Approve on another signed-in device.");
+ expect(text).toContain("Run herdr pair on each machine and scan.");
+ expect(text).not.toContain("password");
  const approve = buttonNamed(sheet, "Approve from another device")!, qr = buttonNamed(sheet, "Use herdr pair (QR)")!;
  // Owner rules: capsules, the first way filled, the second secondary.
  expect(approve.className).toContain("button-filled");
@@ -71,7 +71,7 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(doc.body.contains(sheet)).toBe(false);
  // Cancel closes it with nothing chosen; herdr pair is the scanner.
  const again = asFake(showPairChoice({ count: 1, password: false, here: "this Mac", approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
- expect(again.text()).toContain("This Mac has 1 machine from your account");
+ expect(again.text()).toContain("Add a key here for your synced machines.");
  expect(again.text()).not.toContain("password");
  buttonNamed(again, "Cancel")!.click();
  expect(picked).toEqual(["approve"]);
@@ -83,7 +83,7 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  const parts = pairChoiceParts({ count: 1, password: false, here: "this PC", approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
  const qrButton = parts.find(p => p.text() === "Use herdr pair (QR)")!;
  expect(qrButton.children[0]).toBe(icon);
- expect(parts[0]!.text()).toStartWith("This PC has 1 machine");
+ expect(parts[0]!.text()).toBe("Add a key here for your synced machines.");
 });
 
 test("n3: the request waits with dots, then shows the code once the other device opened it", () => {
@@ -99,9 +99,7 @@ test("n3: the request waits with dots, then shows the code once the other device
  expect(waiting.querySelector(".host-home-approval-expiry")!.text()).toMatch(/^Expires in(9:5\d|9:58)$/);
  expect(text).toContain("On your iPhone, iPad or Mac, signed in as jerry@example.com.");
  expect(text).toContain("Pair Jerry's MacBook Pro?");
- expect(text).toContain("Opens by itself and names this Mac.");
  expect(text).toContain("Then tick the machines and Approve.");
- expect(text).toContain("This Mac made its own key. Your machines accept it only after you approve it.");
  const cancel = buttonNamed(waiting, "Cancel")!;
  expect(cancel.className).toContain("button-secondary");
  cancel.click();
@@ -130,7 +128,7 @@ test("n3b: approved, the card says where and what it connects to, without Cancel
  expect(pairLayout(list)).toEqual({ card: "approved", results: false });
  const connecting = holder(doc, pairRequestCard(list, "this Mac", "", 0, actions));
  expect(connecting.querySelector(".host-home-approval-status")!.text()).toBe("Connecting to studio and mini…");
- expect(connecting.text()).toContain("This Mac's key is on studio and mini.");
+ expect(connecting.querySelector("h3")!.text()).toBe("Approved on Jerry's iPhone");
 });
 
 test("n4: the saved machines open with their menu; one off this network says so with Use herdr pair; the rest say why", () => {
@@ -184,7 +182,7 @@ test("n4: the saved machines open with their menu; one off this network says so 
  expect(mini.querySelector(".host-home-paired-body")!.className).toContain("host-home-row-off");
  buttonNamed(mini, "Use herdr pair")!.click();
  expect(qr).toEqual(["qr"]);
- expect(box.text()).toContain("mini is on another network. Join it from this Mac (same Wi-Fi or Tailscale), then open mini. Nothing to approve again.");
+ expect(box.text()).toContain("mini is on another network. Join it, then open the machine.");
  expect(rowOf("old").querySelector(".host-home-address")!.text()).toBe("It didn't accept this device's key.");
  expect(rowOf("kept").querySelector(".host-home-address")!.text()).toBe("Already saved on this Mac, kept as it was");
  expect(rowOf("kept").querySelector(".host-home-paired-body")!.className).not.toContain("host-home-row-off");

@@ -89,7 +89,6 @@ export class AccountSettings {
     if (!this.accounts.length) {
       const empty = el("div", "settings-account-empty");
       empty.append(el("p", "", this.loading ? "Loading accounts…" : this.token ? "No accounts configured." : "Connect to a home box to see its accounts."));
-      if (!this.loading && this.token) empty.append(el("p", "settings-row-subtitle", "Subscriptions set up on your home box appear here."));
       card.append(empty);
     }
     const add = button("Add account", () => this.add()); add.className = "settings-plain-row"; add.disabled = !this.token || this.busy;
@@ -148,12 +147,12 @@ export class AccountSettings {
         const result = await Desk.swapSettingsAccount(token, account.id); if (token === this.token) { this.report(result); await this.refresh(); }
       });
     } else if (action === "logout") {
-      this.confirm(`Log out ${account.label}?`, "This clears this account's Claude sign-in, not its registration or other accounts.", "Log out", async token => {
+      this.confirm(`Log out ${account.label}?`, "Clears sign-in only; sign back in anytime.", "Log out", async token => {
         const accounts = accountsFrom(await Desk.logoutSettingsAccount(token, account.id));
-        if (token === this.token) { this.accounts = accounts; this.report("Logout command sent. The refreshed account identity is shown below."); }
+        if (token === this.token) this.accounts = accounts;
       });
     } else if (action === "remove") {
-      this.confirm(`Remove ${account.label}?`, "Remove its registration from the home box. Its config directory and credentials stay in place and can be registered again.", "Remove account", async token => {
+      this.confirm(`Remove ${account.label}?`, "Removes from list; credentials stay on your box.", "Remove account", async token => {
         const accounts = accountsFrom(await Desk.removeSettingsAccount(token, account.id)); if (token === this.token) this.accounts = accounts;
       });
     }
@@ -173,7 +172,7 @@ export class AccountSettings {
     // The select is only the value model; the field labels the picker's button drawn for it.
     const kindField = formField("Kind", selectPicker(kind, this.glyph("chevron.up.chevron.down", 13, "medium"), "settings-account-kind"));
     const label = el("input"); label.placeholder = "Claude · work"; label.required = true;
-    const labelField = formField("Label", label, "You can log in to it next, or later from Accounts.");
+    const labelField = formField("Label", label);
     label.oninput = () => labelField.invalid(null);
     const submit = footerButton("Add account", "primary"); submit.type = "submit";
     shell.add(kindField.root, labelField.root);
@@ -260,7 +259,7 @@ export class AccountSettings {
   }
   private guide() {
     const modal = this.dialog("How accounts work");
-    modal.append(el("p", "", "Accounts are subscriptions registered on your home box. Their credentials stay in separate config directories on that box, never in this app."), el("p", "", "Add an account, then sign in. Claude supports in-app sign-in; for Codex or Kimi, sign in on the box using that account's config directory."), el("p", "", "Use an account's menu to move all agents of the same kind, log out, or remove its registration. Moving agents restarts their current turns. Readiness and usage are checked by the home box."));
+    modal.append(el("p", "", "Accounts are subscriptions registered on your home box. Their credentials stay in separate config directories on that box, never in this app."), el("p", "", "Add an account, then sign in. Claude supports in-app sign-in; for Codex or Kimi, sign in on the box using that account's config directory."));
     modal.append(agentGuideFooter(accountsAgentPrompt, this.glyph, this.report, () => modal.close())); modal.showModal();
   }
 }

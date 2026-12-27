@@ -112,12 +112,12 @@ function manageTerminal(target: AgentTarget, terminal: TerminalPane, row: HTMLEl
   active?.close();
   let disposed = false, busy = false, changed = false, step: "form" | "confirm" = "form";
   const where = machine || "this machine";
-  const shell = dialogShell({ kind: "dialog", title: "Manage terminal", description: `A shell on ${where}.`, form: true, cls: "terminal-manage-dialog" });
+  const shell = dialogShell({ kind: "dialog", title: "Manage terminal", form: true, cls: "terminal-manage-dialog" });
   const { dialog } = shell, form = shell.form!;
   const x = dialog.querySelector<HTMLButtonElement>(".dialog-close")!;
   const input = el("input"); input.id = "terminal-manage-name"; input.value = terminal.label;
   input.autocomplete = "off"; input.spellcheck = false; input.setAttribute("autocapitalize", "off");
-  const field = formField("Name", input, "Shown in the Agents list.");
+  const field = formField("Name", input);
   shell.add(field.root);
   const closeAsk = footerButton("Close terminal…", "ghost", () => ask());
   closeAsk.classList.add("terminal-manage-start");

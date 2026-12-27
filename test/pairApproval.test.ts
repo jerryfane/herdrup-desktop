@@ -34,7 +34,7 @@ test("the sheet's words: platform, time left, reasons, the approve count, result
  // Each row says the label herdr stored (its reply's), not the one sent; the note says how to remove it.
  expect(keyListedAs("MacBook Air via Mac Studio")).toBe("Listed as “MacBook Air via Mac Studio”");
  expect(keyNote("MacBook Air", [{ id: "1", label: "x", status: "added", keyLabel: "MacBook Air via Mac Studio" }]))
-  .toBe("Remove a key with herdr pair --revoke and the name it's listed as.");
+  .toBe("Revoke with herdr pair --revoke <name>.");
 });
 
 // ---- The sheet in the shared fake document (fakeDom.ts) ----
@@ -289,7 +289,7 @@ test("a2 step 2: every machine; the probes fill the rows in as they land, tickin
  expect(w.button("Approve 1 machine")).toBeDefined();
  w.box("studio").click();
  expect(w.button("Approve 2 machines")).toBeDefined();
- expect(w.dialog()!.text()).toContain("Approving adds MacBook Air's key to the machines you tick, with a herdr command on each. Remove it with herdr pair --revoke.");
+ expect(w.dialog()!.text()).toContain("Adds MacBook Air's key to the ticked machines. Undo with herdr pair --revoke.");
 });
 
 test("a3 and a4: keys are added one machine at a time with a spinner per row; a failure offers Try ‹machine› again", async () => {
@@ -300,7 +300,7 @@ test("a3 and a4: keys are added one machine at a time with a spinner per row; a 
  await until("three ticked", () => w.button("Approve 3 machines") !== undefined);
  w.button("Approve 3 machines")!.click();
  await until("adding", () => w.button("Adding keys…")?.disabled === true);
- expect(w.lead()).toBe("Adding MacBook Air's key, one machine at a time.");
+ expect(w.lead()).toBe("");
  expect(w.sent("Desk.PairApproveAdd")).toEqual([["p1", ["s", "f", "o"]]]);
  expect(w.button("Deny")!.disabled).toBe(true);
  expect(w.rowText("studio")).toBe("studio | Waiting");
@@ -321,7 +321,7 @@ test("a3 and a4: keys are added one machine at a time with a spinner per row; a 
  expect(w.row("fleet-hel1").all().some(n => n.className === "pair-approve-dot")).toBe(true);
  expect(w.rowText("old-pi")).toBe("old-pi | Listed as “MacBook Air approved on Mac Studio” | Already added");
  expect(w.problem()).toBe("fleet-hel1 didn't answer. Try again from here later, or use herdr pair there.");
- expect(w.dialog()!.text()).toContain("Remove a key with herdr pair --revoke and the name it's listed as.");
+ expect(w.dialog()!.text()).toContain("Revoke with herdr pair --revoke <name>.");
  expect(w.buttons()).toEqual(["Try fleet-hel1 again", "Done"]);
  // a4: Try again re-adds that machine only.
  w.button("Try fleet-hel1 again")!.click();

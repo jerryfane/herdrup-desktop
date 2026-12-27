@@ -124,7 +124,6 @@ export class AppUpdateSettings {
     const checked = s ? appUpdateCheckedLine(s.checkedAt) : "";
     const header = (text: string) => this.root.append(node("h2", text));
     const actions = node("div", "", "settings-update-actions");
-    const every = `herdrup checks for new versions every ${appUpdateIntervalHours} hours.`;
     switch (s?.phase) {
       case "disabled":
         header(`herdrup ${current}`);
@@ -145,7 +144,6 @@ export class AppUpdateSettings {
         break;
       case "upToDate":
         header("herdrup is up to date");
-        this.text(`You have ${current}, the newest version.`);
         break;
       case "failed":
         header("Couldn't check for updates");
@@ -178,7 +176,7 @@ export class AppUpdateSettings {
         if (s.phase === "installing" && bar && status) {
           this.installView = { version: s.version, bar, status, installBtn, notesBtn };
         }
-        if (!busy) this.text("herdrup quits and opens the new version. Your agents keep running on their machines.", "settings-update-faint");
+        if (!busy) this.text("Your agents keep running during restart.", "settings-update-faint");
         return;
       }
       default:
@@ -187,6 +185,6 @@ export class AppUpdateSettings {
         if (!s) return;
     }
     actions.append(this.button("Check now", () => Desk.checkAppUpdate(), "app-update-check", s.phase === "checking")); this.root.append(actions);
-    this.text([checked, every].filter(Boolean).join(" "), "settings-update-faint");
+    if (checked) this.text(checked, "settings-update-faint");
   }
 }

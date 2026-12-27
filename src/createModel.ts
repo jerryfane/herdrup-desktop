@@ -63,7 +63,7 @@ export function accountLabel(accounts: readonly AccountInfo[], id: string): stri
 /** Why a typed folder can't be used, or "" when it can (empty: herdr's default folder). */
 export function folderProblem(path: string): string {
   const p = path.trim();
-  return p === "" || p.startsWith("/") ? "" : "Use an absolute path on the remote machine, or leave this empty.";
+  return p === "" || p.startsWith("/") ? "" : "Absolute path, or leave blank for current folder.";
 }
 
 /** The folder above path ("/" stays "/"). */

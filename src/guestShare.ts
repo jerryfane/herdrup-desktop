@@ -176,7 +176,7 @@ export function openGuestShare(token: string, agentName: string): HTMLDialogElem
 /** The members line of a folder share (GuestShareSheet.swift folderSummaryLine): the live members a
  *  guest would see now (folderLiveMembers), the first four by name, or what none means. */
 export function folderShareSummary(members: readonly string[]): string {
-  if (members.length === 0) return "No live agents in this folder · agents you move into it will appear automatically.";
+  if (members.length === 0) return "Empty folder. Added agents appear automatically.";
   const extra = members.length > 4 ? ` +${members.length - 4}` : "";
   return `${members.length} agent${members.length === 1 ? "" : "s"} in folder: ${members.slice(0, 4).join(", ")}${extra}`;
 }
@@ -188,10 +188,10 @@ export function openGuestFolderShare(folder: FolderShare): HTMLDialogElement {
   const summary = el("div", "guest-share-group");
   const line = el("div", "guest-share-row"); line.append(folderIcon(), rowText(folderShareSummary(folder.members ?? []), ""));
   summary.append(line);
-  const access = GUEST_ACCESS.map(a => a.verb === "watch" ? { ...a, label: "Watch live terminals in this folder", detail: `Follows agents added to or removed from ${folderName}` } : a);
+  const access = GUEST_ACCESS.map(a => a.verb === "watch" ? { ...a, label: "Watch live terminals in this folder", detail: "" } : a);
   return shareDialog({
     title: `Share folder ${folderName}`,
-    description: `They see live agents in this folder on ${folder.machineLabel || "this machine"}. Access tracks folder membership automatically — no SSH, no other folders.`,
+    description: "Live agents in this folder only; updates automatically.",
     summary, access, loaded: true,
     gramDetail: `They also see what agents in ${folderName} send you from now on, files included.`,
     seenBy: () => `Agents in ${folderName} see`,

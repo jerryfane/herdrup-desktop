@@ -189,10 +189,10 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
   const settings = new McpSettings(() => {}, api, () => { openedAccount++; });
   const root = settings.root as unknown as FakeElement;
 
-  // Local config intro clarifies it is for apps on this computer and reaches all saved machines.
+  // Local config intro clarifies it is for local MCP clients and reaches all machines and shares.
   const rootText = allText(root);
-  expect(rootText).toContain("apps running on this computer");
-  expect(rootText).toContain("all your saved machines");
+  expect(rootText).toContain("For local MCP clients.");
+  expect(rootText).toContain("Reaches all machines and shares.");
 
   // Signed out + offered: shows CONNECT AN AI APP with sign-in hint & button, no URL or connections.
   await settings.refresh();
@@ -221,7 +221,7 @@ test("McpSettings on Android (localOffered=false) hides local config/binary and 
   expect(text).toContain("CONNECT AN AI APP");
   expect(text).not.toContain("MCP CONFIGURATION");
   expect(text).not.toContain("Binary not found");
-  expect(text).not.toContain("apps running on this computer");
+  expect(text).not.toContain("For local MCP clients.");
 
   // Even if remote MCP is not offered yet, Android shows a clean fallback rather than an empty page.
   offered = false;
@@ -788,7 +788,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
   const dlg = doc.body.querySelector("dialog")!;
   expect(dlg).not.toBeNull();
   expect(allText(dlg)).toContain("No longer running · untick to remove");
-  expect(allText(dlg)).toContain("Machine is offline. Its current agents will be kept unchanged.");
+  expect(allText(dlg)).toContain("Offline. Current agents unchanged.");
   expect(allText(dlg)).toContain("3 selected");
 
   // Untick gone agent (index 2 on m1), tick Reviewer (index 1 on m1), tick Monitor (index 4 on m2).
@@ -850,7 +850,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
   const cbOnly = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox")[0]!;
   cbOnly.checked = false;
   cbOnly.onchange?.({} as Event);
-  expect(allText(dlgEmpty)).toContain("No agents selected.");
+  expect(allText(dlgEmpty)).toContain("Saving removes access to all agents.");
   const revokeInDlg = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "button" && el.textContent === "Revoke")[0]!;
   expect(revokeInDlg.hidden).toBe(false);
   const saveInDlg = findAll(dlgEmpty, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!;

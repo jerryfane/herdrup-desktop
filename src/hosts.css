@@ -146,7 +146,6 @@ body.host-home-visible > .sidebar { display:none; }
    insets); CopyableCommand surfaces: machine 13 pt, 14/10 pt insets, 14 pt radius. */
 .host-home .host-empty { display:flex; flex-direction:column; gap:12px; padding:8px 0; }
 .host-home .host-empty[hidden] { display:none; }
-.host-empty-lead { margin:0; font-size:calc(17px * var(--ui-font-scale, 1)); font-weight:600; line-height:var(--leading-system); color:var(--color-text); }
 .host-empty-before { display:flex; flex-direction:column; gap:7px; padding:14px 18px; border-radius:18px; outline:1px solid var(--color-hairline-quiet); outline-offset:-.5px; background:var(--color-surface); }
 .host-empty-before h3 { margin:0; font-size:calc(12px * var(--ui-font-scale, 1)); font-weight:600; letter-spacing:1.1px; line-height:var(--leading-system); color:var(--color-text-dim); }
 .host-empty-prerequisite { display:flex; align-items:baseline; gap:9px; font-size:calc(12.5px * var(--ui-font-scale, 1)); line-height:var(--leading-system); color:var(--color-text-dim); }

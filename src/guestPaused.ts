@@ -20,7 +20,7 @@ export function guestPausedPage(availability: string | undefined, agent: string)
  if (availability !== "paused") return null;
  return {
   pill: "NOT RUNNING",
-  center: { icon: "pause.fill", title: `${agent} isn't running`, detail: "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript." },
+  center: { icon: "pause.fill", title: `${agent} isn't running`, detail: "Past messages and files stay in Chat." },
   placeholder: "Agent unavailable",
  };
 }

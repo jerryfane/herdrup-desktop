@@ -57,8 +57,8 @@ export function plainWelcome(state: WelcomeState): boolean {
 export function welcome(state: WelcomeState): Welcome {
  const { owner, error } = state;
  const words = owner !== null
-  ? { title: `Ask ${owner} for a new invite`, body: "This browser no longer holds the shared access. Open the new invite link here to use the agent again." }
-  : { title: "Open the invite link the owner sent you", body: "It opens the agent they share with you here. If you used this page before and this browser's data was cleared, ask them for a new invite." };
+  ? { title: `Ask ${owner} for a new invite`, body: "Open a new invite link here to reconnect." }
+  : { title: "Open the invite link the owner sent you", body: "Cleared browser data? Ask for a new invite." };
  return { ...words, ...(error ? { error } : {}) };
 }
 

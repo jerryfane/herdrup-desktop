@@ -197,7 +197,7 @@ export class GuestSettings {
     let saved = ""; try { saved = localStorage.getItem("guest.ownerName") ?? ""; } catch { /* empty until a name can be saved */ }
     input.value = saved;
     const describe = () => {
-      explanation.textContent = `People you share with see “Shared by ${guestOwnerName(input.value) ?? "you"}”. New invites use it.`;
+      explanation.textContent = `Shown on new invites as “Shared by ${guestOwnerName(input.value) ?? "you"}”.`;
     };
     input.oninput = () => { try { localStorage.setItem("guest.ownerName", input.value); saved = input.value; } catch (error) { input.value = saved; this.report(error); } describe(); };
     describe(); const owner = el("div", "settings-guest-owner"); owner.append(input, explanation);
@@ -284,14 +284,14 @@ export class GuestSettings {
     const peopleRows = [...people.map(({ machine, person }) => this.personRow(machine, person)), ...ungrouped.map(({ machine, guest }) => this.guestRow(machine, guest))];
     if (!peopleRows.length) peopleRows.push(note(!this.token ? "Connect to a home box to manage shared access." : !this.loaded ? "Loading…" : failures.length ? "Shared access could not be loaded from every machine." : "Nobody has access. Share an agent from its ••• menu."));
     this.content.replaceChildren(group("PEOPLE", peopleRows));
-    if (people.some(({ person }) => person.accountBound)) this.content.append(note("With a HerdrUp account, a person is one row whatever devices they use. Removing them removes every device."));
+    if (people.some(({ person }) => person.accountBound)) this.content.append(note("Removing a person removes all their devices."));
     for (const result of failures) this.content.append(note(`${result.machine.label}: ${result.error}`));
     for (const result of this.results) if (result.listing?.link?.state === "retrying") this.content.append(note(`Relay link on ${result.machine.label} is retrying${result.listing.link.last_error ? ": " + result.listing.link.last_error : ""}`));
     if (invites.length) this.content.append(group("PENDING INVITES", invites.map(({ machine, invite }) => this.inviteRow(machine, invite))));
     const logRows: HTMLElement[] = this.results.filter(result => result.auditError).map(result => note(`Couldn't load the activity log${result.machine.alias ? " from " + result.machine.label : ""}: ${result.auditError}`));
     const log = this.results.flatMap(result => (result.entries ?? []).map(entry => ({ entry, guest: result.listing?.guests?.find(guest => guest.guest_id === entry.guest_id) }))).sort((a, b) => b.entry.ts_ms - a.entry.ts_ms);
     logRows.push(...log.map(({ entry, guest }) => this.logRow(entry, guest)));
-    if (!logRows.length) logRows.push(note(!this.token ? "Connect to load the activity log." : !this.loaded ? "Loading…" : failures.length ? "The activity log is unavailable for machines whose shared access could not be loaded." : "Nothing yet. Every message and file a guest sends is recorded here."));
+    if (!logRows.length) logRows.push(note(!this.token ? "Connect to load the activity log." : !this.loaded ? "Loading…" : failures.length ? "The activity log is unavailable for machines whose shared access could not be loaded." : "No activity yet."));
     this.content.append(group("ACTIVITY LOG", logRows));
     const refresh = button("Refresh", () => { if (this.token) void this.refresh(); }); refresh.disabled = !this.token; this.content.append(refresh);
     this.playSlide();
@@ -327,8 +327,7 @@ export class GuestSettings {
     remove.disabled = this.revoking.has(this.key(machine, "person:" + person.id)); remove.onclick = () => this.confirmRemovePerson(machine, person);
     const folders = person.guests.some(guest => isFolderGrant(guest.grant)), plain = person.guests.some(guest => !isFolderGrant(guest.grant));
     this.content.replaceChildren(head, group(folders && plain ? "AGENTS & FOLDERS" : folders ? "FOLDERS" : "AGENTS", agents), group("DEVICES", devices));
-    if (person.accountBound) this.content.append(note(`A device is added when ${person.name} signs in to HerdrUp there and opens a share.`));
-    this.content.append(remove, note(person.accountBound ? `Removes every agent ${person.name} has on ${machine.label}, on all ${person.devices.length === 1 ? "their device" : `${person.devices.length} devices`}.` : `Removes every agent ${person.name} has on ${machine.label}.`));
+    this.content.append(remove, note(person.accountBound ? `Removes access on ${person.devices.length === 1 ? "1 device" : `${person.devices.length} devices`}.` : "Removes access on this device."));
     this.playSlide();
   }
   private agentRow(machine: Machine, person: Person, guest: Guest) {
@@ -406,7 +405,7 @@ export class GuestSettings {
         // The device's controls wait from here through the check and the removals: one removal of
         // this person's device at a time, another person's on the same device apart.
         const key = this.key(machine, deviceID(person, device));
-        if (this.revoking.has(key)) { this.report(new Error(`${person.name}'s ${device.name} is being removed already. Nothing more was sent.`)); return; }
+        if (this.revoking.has(key)) { this.report(new Error(`Already removing ${device.name}.`)); return; }
         this.revoking.add(key); this.render();
         void this.recheckRemoveDevice(machine, person, device, targets, key);
       });

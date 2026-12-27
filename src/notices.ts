@@ -187,7 +187,7 @@ export function accountShareWords(access: Pick<Access, "accountShare" | "account
 /** The words after a share went into the HerdrUp account (frame com-g3). */
 export const accountShareNotice = (agentName: string) => `${agentName} is in your HerdrUp account.`;
 /** What to do next, for someone who has HerdrUp only here. */
-export const ACCOUNT_SHARE_NEXT = "To open it on your phone or computer, get the app and sign in there.";
+export const ACCOUNT_SHARE_NEXT = "Also on your phone or another computer: download HerdrUp and sign in with the same account.";
 /** The site's first page: the App Store and the Mac, Windows and Linux downloads. */
 export const DOWNLOAD_URL = "https://herdrup.app/";
 

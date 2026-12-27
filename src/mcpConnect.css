@@ -99,11 +99,6 @@ dialog.overlay-dialog.mcp-connect h2 {
   outline: 2px solid var(--color-brand);
   outline-offset: -1px;
 }
-.mcp-connect-hint {
-  margin: 0;
-  color: var(--color-text-faint);
-  font: 400 12px/1.4 var(--font-app);
-}
 .mcp-connect-machines {
   display: flex;
   flex-direction: column;

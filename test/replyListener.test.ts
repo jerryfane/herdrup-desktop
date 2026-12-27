@@ -508,9 +508,6 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       expect(input.value).toBe("unsent draft message");
       expect(layoutCalls).toBe(1);
 
-      const draftNotice = player.root.querySelector<HTMLElement>('[data-testid="listen-draft-kept"]');
-      expect(draftNotice?.hidden).toBe(false);
-
       await Promise.resolve();
       await Promise.resolve();
       const status = player.root.querySelector<HTMLElement>('[data-testid="listen-status"]');

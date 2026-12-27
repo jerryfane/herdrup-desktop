@@ -455,7 +455,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
   back.setAttribute(ASK_FOCUS_ATTR, ASK_FOCUS.back);
   back.append(symbolNow("chevron.left", 10, "bold"), el("span", "", "Back"));
   back.disabled = input.sending;
-  foot.append(back, ...dismissLink(input), el("span", "ask-form-hint", "Click an answer to change it"));
+  foot.append(back, ...dismissLink(input));
   nodes.push(foot);
   return nodes;
  }

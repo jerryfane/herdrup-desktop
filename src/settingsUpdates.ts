@@ -129,8 +129,8 @@ export class ServerUpdateSettings {
     modal.id = "server-update-confirm";
     modal.append(node("h2", restartLater ? `Download herdr ${next} to ${this.host}?` : `Update herdr on ${this.host}?`));
     modal.append(node("p", restartLater
-      ? "It installs now and starts the next time herdr restarts. Restarting herdr closes terminals; your layout comes back."
-      : `From ${old} to ${next}. Terminals and agents keep running; the app reconnects in a few seconds.`));
+      ? "Starts on next restart. Restarting closes terminals."
+      : "Terminals stay open; app reconnects automatically."));
     modal.append(this.button("Cancel", () => modal.close()), this.button(restartLater ? "Download" : "Update", () => {
       modal.close();
       if (at === this.generation) void this.action("apply", token => Desk.applySettingsServerUpdate(token, buildID, restartLater));
@@ -141,13 +141,13 @@ export class ServerUpdateSettings {
   private failed(s: UpdateState, outcome?: string) {
     const old = baseVersion(s.attempt?.from || s.check?.running.version || s.version);
     if (s.flow === "lostTrack") {
-      this.header("Lost track of the update"); this.text(`${this.host} stopped answering while it switched. Your terminals keep running there.`);
+      this.header("Lost track of the update"); this.text(`${this.host} stopped answering; check in a minute.`);
     } else if (outcome === "needs_attention") {
-      this.header(`herdr may need a hand on ${this.host}`); this.text("Open a terminal there and run herdr status server. Nothing was closed.");
+      this.header(`herdr may need a hand on ${this.host}`); this.text(`Run herdr status server on ${this.host}.`);
     } else {
       this.header("Update didn't finish");
-      this.text(outcome === "rolled_back" ? `The new version didn't pass its checks, so herdr switched back to ${old}. Your terminals are fine.`
-        : old ? `Nothing changed. herdr ${old} is still running, and your terminals are fine.` : "Nothing changed. Your terminals are fine.");
+      this.text(outcome === "rolled_back" ? `Update failed; kept herdr ${old}.`
+        : old ? `Nothing changed. herdr ${old} is still running.` : "Nothing changed.");
     }
     const why = s.attempt?.message || s.message; if (why) this.text(why, true);
     const actions = node("div", "", "settings-update-actions");
@@ -201,7 +201,7 @@ export class ServerUpdateSettings {
       }
       this.root.append(steps);
       const status = this.text(statusText);
-      this.text("Your terminals stay open. You can leave this screen.", true);
+      this.text("You can leave this screen.", true);
       this.runningView = { bars, status };
       return;
     }
@@ -212,7 +212,6 @@ export class ServerUpdateSettings {
     if (s.flow === "finished" && a?.outcome && a.outcome !== "downloaded_restart_required") {
       if (a.outcome === "updated" || a.outcome === "updated_disk_stale") {
         this.header(`herdr ${labels(a.from, a.to)[1]} is running`);
-        this.text(a.panes === undefined ? "Your terminals and agents kept running." : `${a.panes} ${a.panes === 1 ? "terminal stayed" : "terminals stayed"} open.`);
         const caps = s.capabilities;
         const nowOn = (s.missing || []).filter(feature => feature === "folders" ? caps?.agent_groups : feature === "avatars" ? caps?.agent_avatar : caps?.agent_answer);
         if (nowOn.length) this.text(`Now on: ${nowOn.join(", ")}.`);
@@ -224,7 +223,7 @@ export class ServerUpdateSettings {
       this.header(`Update herdr once on ${this.host}`);
       this.text(`herdr ${baseVersion(s.version)} can't update itself from the app. Run this once on ${this.host}:`);
       this.command("herdr update --handoff");
-      this.text("It asks before closing any terminal. After this, updates take one tap here.", true);
+      this.text("After this, future updates take one tap.", true);
       this.text("If that doesn't work, reinstall and restart herdr. Restarting closes terminals:", true);
       this.command("curl -fsSL https://herdrup.app/install.sh | sh"); this.command("herdr server stop"); this.command("herdr"); return;
     }
@@ -256,6 +255,6 @@ export class ServerUpdateSettings {
     const buildID = c.latest.build_id;
     const label = this.acting === "apply" && s.flow === "idle" ? "Updating…" : restart ? "Download now, finish on restart" : "Update herdr";
     this.root.append(this.button(label, () => this.confirm(buildID, restart, old, next), "server-update-apply"));
-    this.text(restart ? "Restarting herdr closes terminals. Your layout comes back." : "Takes about a minute. Terminals and agents keep running; the app reconnects by itself.", true);
+    this.text(restart ? "Restarting herdr closes terminals. Your layout comes back." : "Takes about a minute. Terminals stay open.", true);
   }
 }

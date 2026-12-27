@@ -65,8 +65,8 @@ export function guestShareFormState(f: GuestShareForm): GuestShareFormState {
  *  `verb` is the phrase the summary joins ("Watch and send messages", "Can't type into the terminal"). */
 export const GUEST_ACCESS = [
   { label: "Watch the live terminal", detail: "", verb: "watch", on: true },
-  { label: "Send messages and files", detail: "Through the composer, always labeled", verb: "send messages", on: true },
-  { label: "Type into the terminal", detail: "Off: keystrokes can't carry a name", verb: "type into the terminal", on: false },
+  { label: "Send messages and files", detail: "", verb: "send messages", on: true },
+  { label: "Type into the terminal", detail: "", verb: "type into the terminal", on: false },
 ] as const;
 export function guestAccessSummary(access: readonly { verb: string; on: boolean }[] = GUEST_ACCESS): { name: string; detail: string } {
   const join = (verbs: string[], word: string) => verbs.length > 1 ? `${verbs.slice(0, -1).join(", ")} ${word} ${verbs.at(-1)}` : verbs[0] ?? "";

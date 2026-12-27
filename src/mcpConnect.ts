@@ -175,10 +175,7 @@ export async function showMcpConnectSheet(
   codeInput.spellcheck = false;
   codeInput.placeholder = "ABCD-2345";
   codeInput.maxLength = 16;
-  codeField.append(
-    codeInput,
-    el("p", "mcp-connect-hint", "Enter the 8-character code shown in your browser."),
-  );
+  codeField.append(codeInput);
 
   // Label field (default client_name)
   const labelField = el("label", "mcp-connect-field");
@@ -473,7 +470,7 @@ export async function showMcpEditAgentsDialog(
       offline: s.offline,
       revoked: s.revoked,
       statusNote: s.offline
-        ? "Machine is offline. Its current agents will be kept unchanged."
+        ? "Offline. Current agents unchanged."
         : s.error,
       unchangeableCount: s.offline ? s.gatewayAgentCount : undefined,
     });
@@ -488,22 +485,17 @@ export async function showMcpEditAgentsDialog(
     onChange: () => syncButtons(),
   });
 
-  const liveNote = el(
-    "p",
-    "mcp-connect-note",
-    "Changes apply live on your machines without reconnecting.",
-  );
   const emptySelectionNote = el(
     "p",
     "mcp-connect-note",
-    "No agents selected. Saving removes access to all agents without disconnecting, or you can revoke this connection.",
+    "Saving removes access to all agents.",
   );
   emptySelectionNote.hidden = true;
 
   const problemLine = el("p", "mcp-connect-problem", "");
   problemLine.hidden = true;
 
-  form.append(picker.root, liveNote, emptySelectionNote, problemLine);
+  form.append(picker.root, emptySelectionNote, problemLine);
 
   const buttons = el("div", "buttons");
   const cancelBtn = el("button", "button-secondary", "Cancel");

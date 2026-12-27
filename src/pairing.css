@@ -148,4 +148,3 @@
 .pairing-content .pairing-choice { display: flex; align-items: center; justify-content: center; gap: var(--space-stack-medium); width: 100%; margin-top: var(--space-stack-small); }
 .pairing-content .pairing-choice-lead { color: var(--color-text-dim); margin-bottom: var(--space-stack-small); }
 .pairing-content .pairing-choice-note { color: var(--color-text-faint); font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/var(--leading-app) var(--font-app); }
-.pairing-content .pairing-choice-footnote { margin-top: var(--space-stack-medium); }

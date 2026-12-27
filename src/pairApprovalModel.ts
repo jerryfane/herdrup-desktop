@@ -109,8 +109,8 @@ export function retryLabel(failed: readonly string[]): string {
 /** The line under the machines: what Approve does, and once keys exist, how to remove one (each row
  *  says the label herdr stored it under, keyListedAs). */
 export function keyNote(name: string, rows: readonly PairRowView[] = []): string {
- if (rows.some(r => r.keyLabel)) return "Remove a key with herdr pair --revoke and the name it's listed as.";
- return `Approving adds ${name}'s key to the machines you tick, with a herdr command on each. Remove it with herdr pair --revoke.`;
+ if (rows.some(r => r.keyLabel)) return "Revoke with herdr pair --revoke <name>.";
+ return `Adds ${name}'s key to the ticked machines. Undo with herdr pair --revoke.`;
 }
 
 /** A row's line once its key is there: the label herdr stored it under (its reply's, which may

@@ -49,27 +49,26 @@ export class NotificationsSettings {
     const android = isAndroidApp();
     const delivery = el("div", "settings-row"), lines = el("div", "settings-row-lines");
     lines.append(el("span", "settings-row-label", this.state?.supported ? (android ? "Notifications" : "Desktop notifications") : this.state ? "Notifications unavailable" : "Loading notification settings…"));
-    this.status = el("p", "settings-row-subtitle", this.state?.lastError || (this.state?.supported
-      ? (android ? "This build can send push and local alerts. Use the test below to check this device; Android controls banners, sound and Do Not Disturb." : "This build can request desktop alerts. Use the test below to check this session; your operating system controls banners, sound and Do Not Disturb.")
-      : (android ? "Notifications cannot be requested in this session. Your choices are still saved on this device." : "Desktop alerts cannot be requested in this session. Your choices are still saved on this device.")));
+    const statusText = this.state?.lastError || (this.state?.supported
+      ? ""
+      : (android ? "Notifications cannot be requested in this session. Your choices are still saved on this device." : "Desktop alerts cannot be requested in this session. Your choices are still saved on this device."));
+    this.status = el("p", "settings-row-subtitle", statusText);
+    this.status.hidden = !statusText;
     lines.append(this.status); delivery.append(lines); card.append(delivery);
     const test = el("button", "settings-plain-row", "Send test notification"); test.type = "button"; test.disabled = !this.state?.supported;
     test.onclick = async () => {
       test.disabled = true;
       try {
         await Desk.testNotification();
-        this.status.textContent = android
-          ? "Test sent. Check your device's notification shade; delivery does not prove a banner was shown."
-          : "Test sent to the desktop service. Check your system's notification centre; delivery does not prove a banner was shown.";
+        this.status.textContent = "Test sent. Check your system notifications.";
+        this.status.hidden = false;
       }
-      catch (error) { this.status.textContent = errorText(error); }
+      catch (error) { this.status.textContent = errorText(error); this.status.hidden = false; }
       finally { test.disabled = !this.state?.supported; }
     };
     card.append(test);
     this.root.replaceChildren(el("h2", "settings-section-label", "NOTIFY ME WHEN"), card,
-      el("p", "settings-section-footer", android
-        ? "Push alerts work even while herdrup is in the background or closed when notifications are enabled. Exit and finished-turn alerts require live events from the home box. Gram arrivals are checked while its page is closed; existing unread messages do not alert when you connect."
-        : "Alerts work while herdrup is running and connected. Exit and finished-turn alerts require live events from the home box. Gram arrivals are checked while its page is closed; existing unread messages do not alert when you connect."));
+      el("p", "settings-section-footer", "Exit and finish alerts need a live connection."));
     if (focused) this.root.querySelector<HTMLElement>(`[data-preference="${focused}"]`)?.focus();
   }
   private async save(key: keyof NotificationPreferences) {
@@ -96,7 +95,7 @@ export class NotificationsSettings {
     select.onchange = () => { this.finishPending = select.value as FinishChoice; if (!this.finishRunning) void this.saveFinishes(); else this.render(); };
     lines.append(el("span", "settings-row-label", "An agent finishes"));
     if (choice === "mine" && this.state?.turnOrigin === false) {
-      const note = el("span", "settings-row-subtitle", "Herdr on this machine can't tell your requests apart yet, so you'll hear about every agent that finishes.");
+      const note = el("span", "settings-row-subtitle", "Update Herdr to filter to your requests.");
       note.id = "settings-notify-finishes-fallback"; lines.append(note);
     }
     row.append(lines, this.picker(select));

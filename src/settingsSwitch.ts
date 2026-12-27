@@ -2,7 +2,7 @@ import { errorText } from "./errors";
 
 export interface SavedSwitchOptions {
   title: string;
-  subtitle: (on: boolean) => string;
+  subtitle?: (on: boolean) => string;
   /** Shown, disabled, until the saved value arrives. */
   fallback: boolean;
   load: () => Promise<boolean>;
@@ -57,7 +57,8 @@ export class SavedSwitch {
   private render() {
     const enabled = this.pending ?? this.saved ?? this.options.fallback;
     this.input.checked = enabled; this.input.disabled = this.saved === undefined;
-    this.subtitle.textContent = this.options.subtitle(enabled);
+    const sub = this.options.subtitle?.(enabled) ?? "";
+    this.subtitle.textContent = sub; this.subtitle.hidden = !sub;
   }
   private async save() {
     this.running = true;

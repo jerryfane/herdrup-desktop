@@ -172,8 +172,9 @@ export async function showNewAgent(scope: Scope) {
     else if (!offered.length) note.textContent = `No agent is installed on ${machine || "this machine"}. Install one there, then open New agent again.`;
     else if (accountList.state === "loading") note.textContent = "Listing the accounts…";
     else if (accountList.state === "failed" && unlistedAccounts()) note.textContent = `Couldn't list the accounts on ${machine || "this machine"}: ${accountList.message || "no reason given"}. Retry from the account menu, or choose the default account there.`;
-    else if (!task.value.trim()) note.textContent = "Write a task to start.";
-    else note.textContent = "The task waits in the composer until you send it.";
+    else if (!task.value.trim()) note.textContent = "";
+    else note.textContent = "Opens in the chat. You send it.";
+    note.hidden = note.childNodes.length === 0 || (note.childNodes.length === 1 && note.textContent === "");
   }
   function update() {
     folderChip.disabled = busy || !ready;
