@@ -55,7 +55,8 @@
       "path": "internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt",
       "sha256": "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73",
       "patches": [
-        "android-notification-icon-host.patch"
+        "android-notification-icon-host.patch",
+        "android-popup-menu-at-touch.patch"
       ]
     },
     {

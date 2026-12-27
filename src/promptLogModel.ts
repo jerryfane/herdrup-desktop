@@ -309,6 +309,38 @@ export function updateUnsupportedPeers(
   return next ?? new Map(previous);
 }
 
+function clearReconnectedEntries<T>(
+  previous: ReadonlyMap<string, number>,
+  prevItems: readonly T[],
+  nextItems: readonly T[],
+  key: (item: T) => string,
+  changed: (before: T, after: T) => boolean,
+  isReachable: (item: T) => boolean,
+  pruneRemoved: boolean,
+): { map: Map<string, number>; cleared: string[] } {
+  const map = new Map(previous);
+  const cleared: string[] = [];
+  const prevByKey = new Map(prevItems.map(item => [key(item), item]));
+  const nextKeys = pruneRemoved ? new Set<string>() : null;
+  for (const after of nextItems) {
+    const id = key(after);
+    nextKeys?.add(id);
+    const before = prevByKey.get(id);
+    if (!before || changed(before, after)) {
+      const wasUnsupported = map.delete(id);
+      if (wasUnsupported || isReachable(after)) {
+        cleared.push(id);
+      }
+    }
+  }
+  if (nextKeys) {
+    for (const alias of previous.keys()) {
+      if (!nextKeys.has(alias)) map.delete(alias);
+    }
+  }
+  return { map, cleared };
+}
+
 /** Clears cached unsupported peers whose live `PeerSummary.reachability` changed (from
  *  `boardChanged` -> `Desk.peers()`), and also reports peers that transitioned to `"reachable"`
  *  even when `previous` is empty so `readPeers` stamps `unsupportedClearedSeq` and blocks a stale
@@ -320,46 +352,36 @@ export function clearReconnectedPeers(
   prevPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
   nextPeers: readonly Pick<PeerSummary, "alias" | "reachability">[],
 ): { map: Map<string, number>; cleared: string[] } {
-  const map = new Map(previous);
-  const cleared: string[] = [];
-  const prevByAlias = new Map(prevPeers.map(p => [p.alias, p]));
-  for (const after of nextPeers) {
-    const before = prevByAlias.get(after.alias);
-    if (!before || before.reachability !== after.reachability) {
-      const wasUnsupported = map.delete(after.alias);
-      if (wasUnsupported || after.reachability === "reachable") {
-        cleared.push(after.alias);
-      }
-    }
-  }
-  return { map, cleared };
+  return clearReconnectedEntries(
+    previous,
+    prevPeers,
+    nextPeers,
+    p => p.alias,
+    (before, after) => before.reachability !== after.reachability,
+    p => p.reachability === "reachable",
+    false,
+  );
 }
 
 /** Clears cached unsupported peers whose saved-machine status or reachability changed (e.g. peer
- *  restarted/upgraded and reconnected) or that were removed from `nextSaved`. */
+ *  restarted/upgraded and reconnected) or that were removed from `nextSaved`. Also reports saved
+ *  machines that transitioned to `federationReachability === "reachable"` even when `previous` is
+ *  empty so `machineStatusChanged` stamps `unsupportedClearedSeq` for idle saved machines absent
+ *  from `Desk.peers()` (#1325). */
 export function clearReconnectedUnsupportedPeers(
   previous: ReadonlyMap<string, number>,
   prevSaved: readonly Pick<SavedMachineStatus, "profileID" | "savedState" | "federationReachability">[],
   nextSaved: readonly Pick<SavedMachineStatus, "profileID" | "savedState" | "federationReachability">[],
 ): { map: Map<string, number>; cleared: string[] } {
-  const map = new Map(previous);
-  const cleared: string[] = [];
-  if (!map.size) return { map, cleared };
-  const prevByID = new Map(prevSaved.map(s => [s.profileID, s]));
-  const nextByID = new Map(nextSaved.map(s => [s.profileID, s]));
-  for (const alias of previous.keys()) {
-    const after = nextByID.get(alias);
-    if (!after) {
-      map.delete(alias);
-      continue;
-    }
-    const before = prevByID.get(alias);
-    if (!before || before.savedState !== after.savedState || before.federationReachability !== after.federationReachability) {
-      map.delete(alias);
-      cleared.push(alias);
-    }
-  }
-  return { map, cleared };
+  return clearReconnectedEntries(
+    previous,
+    prevSaved,
+    nextSaved,
+    s => s.profileID,
+    (before, after) => before.savedState !== after.savedState || before.federationReachability !== after.federationReachability,
+    s => s.federationReachability === "reachable",
+    true,
+  );
 }
 
 /** Merges per-machine read errors across partial refreshes so a local-only `prompt_log.changed`

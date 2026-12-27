@@ -735,6 +735,49 @@ test("unsupported peers are skipped until re-probe interval or saved-machine sta
     firstClearedSeq,
   );
   expect(afterStaleFirst.has("pi-burj")).toBe(false);
+
+  // Same first-probe fence for a saved machine with no agents on the board (absent from
+  // Desk.peers()): machineStatusChanged transitions federationReachability to "reachable" while
+  // unsupportedPeers is still empty (#1325).
+  const firstSavedReconnect = clearReconnectedUnsupportedPeers(
+    new Map(),
+    [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "unreachable" }],
+    [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "reachable" }],
+  );
+  expect(firstSavedReconnect.cleared).toEqual(["pi-burj"]);
+  const afterStaleSavedFirst = updateUnsupportedPeers(
+    firstSavedReconnect.map,
+    [{ machine: burj, guests: false, pages: 0, page: page([], { missingFeature: true }) }],
+    scope,
+    t0 + 10_000,
+    1,
+    new Map([["pi-burj", 2]]),
+  );
+  expect(afterStaleSavedFirst.has("pi-burj")).toBe(false);
+
+  // Unchanged or non-reachable saved-machine updates when uncached do not report a clear, and
+  // removed saved machines are pruned from unsupportedPeers without triggering a refresh.
+  expect(
+    clearReconnectedUnsupportedPeers(
+      new Map(),
+      [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "reachable" }],
+      [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "reachable" }],
+    ).cleared,
+  ).toEqual([]);
+  expect(
+    clearReconnectedUnsupportedPeers(
+      new Map(),
+      [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "reachable" }],
+      [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "unreachable" }],
+    ).cleared,
+  ).toEqual([]);
+  const removedSaved = clearReconnectedUnsupportedPeers(
+    unsupported,
+    [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "unreachable" }],
+    [],
+  );
+  expect(removedSaved.cleared).toEqual([]);
+  expect(removedSaved.map.has("pi-burj")).toBe(false);
 });
 
 test("partial local refresh preserves remote batches, pending marks, and remote error banners", () => {

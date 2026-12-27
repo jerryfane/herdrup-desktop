@@ -15,6 +15,8 @@ import upstream from "./upstream.json";
 //   - android-notification-icon.patch: emit monochrome drawable-*/ic_stat_notification.png
 //     and FCM default_notification_icon meta-data when resources/android-notification-icon.png
 //     is present.
+//   - android-popup-menu-at-touch.patch: open a menu without a point where the screen was
+//     last touched; Android put it in the window's top left corner.
 const outArg = process.argv[2];
 if (!outArg) {
   throw new Error("Usage: bun run third_party/mygo/build-cli.ts <output-binary-path>");
