@@ -1,4 +1,5 @@
 import type { MarkedExtension, Token } from "marked";
+import { parseChartDirective, type ChartModel } from "./chatChartParse";
 
 // Block directives in chat replies (omp's `:::name Title` … `:::`), as callouts, collapsed details
 // and titled sections. Pure: no DOM; chatMarkdown.ts draws the icons into the slots left here.
@@ -39,12 +40,30 @@ export type DirectiveToken = {
  name: string;
  /** The title as written, else the name's default (a callout's capitalized name, "Details"). */
  title: string;
+ /** False when the opener ran to the end of the text without a matching closer (streaming). */
+ closed: boolean;
  titleTokens: Token[];
  tokens: Token[];
 };
 
+let activeChartCollector: { key: string; charts: ChartModel[] } | null = null;
+let chartRenderSeq = 0;
+
+/** Runs a synchronous marked.parse pass while collecting parsed `:::chart` models once per block. */
+export function withChartCollector<T>(fn: () => T): { result: T; key: string; charts: ChartModel[] } {
+ const key = `c${++chartRenderSeq}`;
+ const charts: ChartModel[] = [];
+ const prev = activeChartCollector;
+ activeChartCollector = { key, charts };
+ try {
+  return { result: fn(), key, charts };
+ } finally {
+  activeChartCollector = prev;
+ }
+}
+
 /** The directive at the start of `src`: its whole source and body, or a stray closer, or null. */
-export function directiveAt(src: string): { raw: string; name: string; title: string; body: string } | null {
+export function directiveAt(src: string): { raw: string; name: string; title: string; body: string; closed: boolean } | null {
  let i = 0;
  while (i < 3 && src[i] === " ") i++;
  if (src[i] !== ":") return null;
@@ -53,7 +72,7 @@ export function directiveAt(src: string): { raw: string; name: string; title: st
  const first = src.slice(0, firstEnd);
  const next = Math.min(firstEnd + 1, src.length);
  const opener = OPENER.exec(first);
- if (!opener) return CLOSER.test(first) ? { raw: src.slice(0, next), name: "", title: "", body: "" } : null;
+ if (!opener) return CLOSER.test(first) ? { raw: src.slice(0, next), name: "", title: "", body: "", closed: true } : null;
  const colons = opener[1]!.length;
  let depth = 1, fence: string | null = null;
  for (let start = next; start < src.length;) {
@@ -70,12 +89,12 @@ export function directiveAt(src: string): { raw: string; name: string; title: st
    if (nested && nested[1]!.length === colons) depth++;
    const closer = !nested && CLOSER.exec(line);
    if (closer && closer[1]!.length === colons && --depth === 0) {
-    return { raw: src.slice(0, after), name: opener[2]!, title: (opener[3] ?? "").trim(), body: src.slice(next, start) };
+    return { raw: src.slice(0, after), name: opener[2]!, title: (opener[3] ?? "").trim(), body: src.slice(next, start), closed: true };
    }
   }
   start = after;
  }
- return { raw: src, name: opener[2]!, title: (opener[3] ?? "").trim(), body: src.slice(next) };
+ return { raw: src, name: opener[2]!, title: (opener[3] ?? "").trim(), body: src.slice(next), closed: false };
 }
 
 /** Whether the line starting at `src[i]` is a directive opener or a line of only colons. */
@@ -110,7 +129,7 @@ export const chatDirectiveExtension: MarkedExtension = {
    const found = directiveAt(src);
    if (!found) return undefined;
    const title = found.title || (isCallout(found.name) ? found.name[0]!.toUpperCase() + found.name.slice(1) : found.name === "details" ? "Details" : "");
-   const token: DirectiveToken = { type: "chatDirective", raw: found.raw, name: found.name, title, titleTokens: [], tokens: [] };
+   const token: DirectiveToken = { type: "chatDirective", raw: found.raw, name: found.name, title, closed: found.closed, titleTokens: [], tokens: [] };
    if (!found.name) return token;
    this.lexer.inline(title, token.titleTokens);
    this.lexer.blockTokens(found.body, token.tokens);
@@ -119,6 +138,36 @@ export const chatDirectiveExtension: MarkedExtension = {
   renderer(generic) {
    const token = generic as DirectiveToken;
    if (!token.name) return "";
+   if (token.name === "chart" && activeChartCollector) {
+    const parsed = parseChartDirective(token);
+    if (parsed.kind === "chart") {
+     const idx = activeChartCollector.charts.length;
+     activeChartCollector.charts.push(parsed.chart);
+     const beforeTokens: Token[] = [];
+     for (let i = 0; i < parsed.tableTokenIndex; i++) {
+      if (i === parsed.optionsTokenIndex) {
+       if (parsed.optionsParagraphPrefix) {
+        const prefix = parsed.optionsParagraphPrefix;
+        beforeTokens.push({
+         type: "paragraph",
+         raw: prefix,
+         text: prefix,
+         tokens: [{ type: "text", raw: prefix, text: prefix }],
+        } as Token);
+       }
+       continue;
+      }
+      beforeTokens.push(token.tokens[i]!);
+     }
+     const beforeHtml = beforeTokens.length ? this.parser.parse(beforeTokens) : "";
+     const tableHtml = this.parser.parse([token.tokens[parsed.tableTokenIndex]!]);
+     const afterTokens = token.tokens.slice(parsed.tableTokenIndex + 1);
+     const afterHtml = afterTokens.length ? this.parser.parse(afterTokens) : "";
+     return `<section class="chat-directive chat-directive-chart" data-directive="chart">${beforeHtml}`
+      + `<div class="chat-chart-slot" data-chart-ref="${activeChartCollector.key}:${idx}">${tableHtml}</div>`
+      + `${afterHtml}</section>\n`;
+    }
+   }
    const title = token.titleTokens.length ? this.parser.parseInline(token.titleTokens) : "";
    const body = this.parser.parse(token.tokens);
    if (isCallout(token.name)) {

@@ -361,6 +361,65 @@
 .chat-markdown .chat-details[open] > .chat-details-summary > .chat-work-chevron { transform: rotate(90deg); }
 .chat-markdown .chat-details-body { padding: 0 12px 10px; }
 .chat-markdown .chat-directive-group { gap: 12px; }
+/* Chat visuals: charts, stats, steps, tree (SPEC-charts.md). No box, border or shadow around a chart. */
+.chat-markdown .chat-directive-chart { gap: 8px; }
+.chat-markdown .chat-chart { margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.chat-markdown .chat-chart-head { display: flex; align-items: baseline; gap: 8px 12px; flex-wrap: wrap; }
+.chat-markdown .chat-chart-title { font: 600 calc(15px * var(--markdown-scale, 1))/1.35 var(--font-app); color: var(--color-text); }
+.chat-markdown .chat-chart-unit { margin-left: auto; font: 400 calc(13px * var(--markdown-scale, 1))/1.35 var(--font-app); color: var(--color-text-dim); }
+.chat-markdown .chat-chart-stage { position: relative; width: 100%; min-width: 0; touch-action: pan-y; border-radius: var(--radius-badge-square); }
+.chat-markdown .chat-chart-stage:focus-visible { outline: var(--size-focus-ring) solid var(--color-brand); outline-offset: 4px; }
+.chat-markdown .chat-chart-stage[hidden], .chat-markdown .chat-chart-table[hidden], .chat-markdown .chat-chart-readout[hidden], .chat-markdown .chat-chart-legend[hidden] { display: none; }
+.chat-markdown .chat-chart-svg { width: 100%; }
+.chat-markdown .chat-chart-svg-el { display: block; width: 100%; height: auto; font-family: var(--font-app); font-variant-numeric: tabular-nums; user-select: none; overflow: visible; }
+.chat-markdown .chat-chart-halo { paint-order: stroke; stroke: var(--color-ground-machine); stroke-width: 6px; stroke-linejoin: round; }
+.chat-markdown .chat-chart-readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 9px; margin-bottom: 6px; border-radius: var(--radius-badge-square); background: var(--color-surface-raised); border: 1px solid var(--color-hairline-quiet); font: 400 12px/1.35 var(--font-app); font-variant-numeric: tabular-nums; color: var(--color-text); }
+.chat-markdown .chat-chart-readout-label { font-weight: 600; color: var(--color-text); }
+.chat-markdown .chat-chart-readout-item { display: inline-flex; align-items: center; gap: 5px; color: var(--color-text-dim); }
+.chat-markdown .chat-chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; font: 400 13px/1.3 var(--font-app); color: var(--color-text-dim); }
+.chat-markdown .chat-chart-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.chat-markdown .chat-chart-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+.chat-markdown .chat-chart-foot { display: flex; align-items: baseline; gap: 8px 12px; flex-wrap: wrap; }
+.chat-markdown .chat-chart-note { font: 400 calc(12.5px * var(--markdown-scale, 1))/1.4 var(--font-app); color: var(--color-text-faint); }
+.chat-markdown .chat-chart-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; }
+.chat-markdown .chat-chart-action { padding: 2px 0; border: 0; background: transparent; cursor: pointer; font: 500 12px/1.4 var(--font-app); color: var(--color-text-faint); }
+.chat-markdown .chat-chart-action:hover, .chat-markdown .chat-chart-action:focus-visible { color: var(--color-text); }
+.chat-markdown .chat-chart-action:focus-visible { outline: var(--size-focus-ring) solid var(--color-brand); outline-offset: 2px; border-radius: 4px; }
+/* :::stats — row of facts with hairlines (v2-A), max 4 per row then wrap */
+.chat-markdown .chat-stats { display: grid; grid-template-columns: repeat(var(--stats-cols, 3), minmax(0, 1fr)); border-top: 1px solid var(--color-hairline-quiet); border-bottom: 1px solid var(--color-hairline-quiet); margin: 4px 0; }
+.chat-markdown .chat-stat { padding: 11px 14px 11px 16px; border-left: 1px solid var(--color-hairline-quiet); border-top: 1px solid var(--color-hairline-quiet); margin-top: -1px; min-width: 0; }
+.chat-markdown .chat-stat:nth-child(4n + 1), .chat-markdown .chat-stat:first-child { border-left: 0; padding-left: 0; }
+.chat-markdown .chat-stat-value { font: 600 calc(19px * var(--markdown-scale, 1))/1.3 var(--font-app); font-variant-numeric: tabular-nums; color: var(--color-text); overflow-wrap: anywhere; }
+.chat-markdown .chat-stat-before { color: var(--color-text-faint); font-weight: 500; }
+.chat-markdown .chat-stat-arrow { color: var(--color-text-faint); font-weight: 400; }
+.chat-markdown .chat-stat-after { color: var(--color-text); font-weight: 600; }
+.chat-markdown .chat-stat-label { margin-top: 2px; font: 400 calc(13px * var(--markdown-scale, 1))/1.35 var(--font-app); color: var(--color-text-dim); }
+@media (max-width: 480px) {
+ .chat-markdown .chat-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+ .chat-markdown .chat-stat:nth-child(4n + 1) { border-left: 1px solid var(--color-hairline-quiet); padding-left: 14px; }
+ .chat-markdown .chat-stat:nth-child(2n + 1) { border-left: 0; padding-left: 0; }
+}
+/* :::steps — checklist with status icons */
+.chat-markdown .chat-checklist { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.chat-markdown .chat-checklist-item { display: flex; align-items: baseline; gap: 9px; margin: 0; min-width: 0; }
+.chat-markdown :is(.chat-checklist, .chat-tree, .chat-tree-branch) > li::before { content: none; }
+.chat-markdown .chat-checklist-icon { flex: none; width: 16px; text-align: center; font-weight: 700; font-size: 13px; line-height: 1.4; }
+.chat-markdown .chat-checklist-item[data-step-status="done"] .chat-checklist-icon { color: var(--status-done); }
+.chat-markdown .chat-checklist-item[data-step-status="failed"] .chat-checklist-icon { color: var(--status-died); }
+.chat-markdown .chat-checklist-item[data-step-status="pending"] .chat-checklist-icon { color: var(--color-text-faint); }
+.chat-markdown .chat-checklist-text { min-width: 0; color: var(--color-text); }
+.chat-markdown .chat-checklist-item[data-step-status="pending"] .chat-checklist-text { color: var(--color-text-dim); }
+/* :::tree — nested directory/file list */
+.chat-markdown .chat-tree, .chat-markdown .chat-tree-branch { list-style: none; margin: 0; padding: 0; gap: 2px; font: 400 calc(13.5px * var(--markdown-scale, 1))/1.55 var(--font-machine); }
+.chat-markdown .chat-tree-branch { margin-top: 2px; margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--color-hairline-quiet); }
+.chat-markdown .chat-tree-item { margin: 0; }
+.chat-markdown .chat-tree-row { display: flex; align-items: baseline; gap: 6px; padding: 1px 0; min-width: 0; }
+.chat-markdown .chat-tree-marker { flex: none; width: 10px; text-align: center; color: var(--color-text-faint); font-size: 11px; }
+.chat-markdown .chat-tree-dir { font-weight: 600; color: var(--color-text); }
+.chat-markdown .chat-tree-file { color: var(--color-text-dim); }
+@media (prefers-reduced-motion: reduce) {
+ .chat-markdown .chat-chart * { transition: none !important; animation: none !important; }
+}
 /* Full-screen inline reply image viewer (1C: full-bleed scrim, top-right floating glass actions, bottom 42px filmstrip). */
 .chat-reply-image-lightbox { box-sizing: border-box; position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; margin: 0; padding: 0; border: 0; border-radius: 0; background: color-mix(in srgb, var(--color-scrim) 88%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: var(--color-text); overflow: hidden; }
 .chat-reply-image-lightbox[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; }

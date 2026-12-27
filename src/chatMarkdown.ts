@@ -8,7 +8,9 @@ import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./sv
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
 import { chatReplyImageExtension, hydrateReplyImages, type ReplyImageLoader } from "./chatReplyImage";
-import { CALLOUT_ICONS, chatDirectiveExtension, type CalloutKind, type DirectiveToken } from "./chatDirectives";
+import { CALLOUT_ICONS, chatDirectiveExtension, withChartCollector, type CalloutKind, type DirectiveToken } from "./chatDirectives";
+import { buildChartElement } from "./chatChartRender";
+import { hydrateVisualDirectives } from "./chatVisualBlocks";
 import { appleSymbols } from "./platform";
 import { symbol } from "./symbol";
 import infoIcon from "../third_party/phosphor/web/info.svg?url";
@@ -81,7 +83,8 @@ function mermaid(): Promise<Mermaid> {
 }
 export function markdown(text: string, options?: { replyImageLoader?: ReplyImageLoader }): HTMLElement {
  const body = document.createElement("div"); body.className = "chat-markdown";
- body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MESSAGE_SANITIZE_CONFIG);
+ const { result: rawHtml, key: chartKey, charts } = withChartCollector(() => marked.parse(text, { async: false }) as string);
+ body.innerHTML = DOMPurify.sanitize(rawHtml, MESSAGE_SANITIZE_CONFIG);
  body.addEventListener("click", (e) => {
   const link = (e.target as HTMLElement).closest("a");
   if (!link) return;
@@ -137,6 +140,22 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
   gain: "chat-table-gain",
   math: "chat-math",
  });
+ if (charts.length > 0) {
+  const used = new Set<number>();
+  for (const slot of body.querySelectorAll<HTMLElement>(".chat-chart-slot[data-chart-ref]")) {
+   const ref = slot.dataset.chartRef ?? "";
+   const prefix = `${chartKey}:`;
+   if (!ref.startsWith(prefix)) continue;
+   const idx = Number(ref.slice(prefix.length));
+   if (!Number.isInteger(idx) || idx < 0 || idx >= charts.length || used.has(idx)) continue;
+   used.add(idx);
+   const tableEl = slot.querySelector<HTMLElement>(".chat-table");
+   slot.replaceWith(buildChartElement(charts[idx]!, tableEl));
+  }
+ }
+ if (body.querySelector('section[data-directive="stats"], section[data-directive="steps"], section[data-directive="tree"]')) {
+  hydrateVisualDirectives(body);
+ }
  if (body.querySelector(".chat-math")) typesetMath(body);
  hydrateReplyImages(body, options?.replyImageLoader);
  if (body.querySelector(".chat-callout-icon, [data-directive-chevron]")) hydrateDirectiveIcons(body);
