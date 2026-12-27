@@ -3,13 +3,13 @@
  *  app/desk_chat_file.go secretExactNames and key prefixes. */
 
 const SECRET_EXTENSIONS = new Set([
-  "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets",
+  "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "passwd", "secret", "secrets",
 ]);
 
 const SECRET_BASENAMES = new Set([
   "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
   "authorized_keys", "known_hosts",
-  "shadow", "gshadow", "passwd", "master.passwd", "sudoers",
+  "shadow", "gshadow", "passwd", "sudoers",
   "htpasswd", "netrc", "_netrc", "pgpass",
   ".env", ".netrc", ".npmrc",
 ]);
