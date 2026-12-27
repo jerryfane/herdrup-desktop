@@ -115,18 +115,24 @@ func interactivePageCSP(origin string) string {
 
 const interactivePagePermissionsPolicy = "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), bluetooth=(), payment=()"
 
-// interactivePageContentRulesJSON returns WebKit/Windows content blocker rules
-// that provide defense-in-depth blocking of external network and file:// loads
-// while preserving the app's own mygo:// and *.localhost custom-scheme origins.
+// interactivePageContentRulesJSON returns WebKit content blocker rules that
+// provide defense-in-depth blocking of external network and file:// loads
+// (http, https, ws, wss, ftp, file) while preserving the app's custom-scheme
+// origins (mygo://, herdrup-page://, herdrup-media://) and exempting the
+// per-tab live-site loopback listener (127.0.0.1:<port>) via
+// ignore-previous-rules. Avoids unless-domain (which matches the top page's
+// "localhost" host and would disable blocking on mygo://localhost/).
 // WebKit regex rules: ASCII only, no "|", no "{n}", no "\d".
 func interactivePageContentRulesJSON() string {
 	return `[` +
 		`{"trigger":{"url-filter":"^file://"},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},` +
+		`{"trigger":{"url-filter":"^http://"},"action":{"type":"block"}},` +
+		`{"trigger":{"url-filter":"^https://"},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^ws://"},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^wss://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^http://","unless-domain":["localhost","*.localhost","mygo","*.mygo"]},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^https://","unless-domain":["localhost","*.localhost","mygo","*.mygo"]},"action":{"type":"block"}}` +
+		`{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:[0-9]+/"},"action":{"type":"ignore-previous-rules"}},` +
+		`{"trigger":{"url-filter":"^ws://127\\.0\\.0\\.1:[0-9]+/"},"action":{"type":"ignore-previous-rules"}}` +
 		`]`
 }
 
@@ -867,28 +873,48 @@ func appOriginFromPageURL(pageURL string) string {
 	}
 }
 
-// pageMainNavAllowed enforces OnWillNavigate (SPEC-step3-4 section 9.2):
-// on Linux WebKitGTK < 2.56, subframe navigations may be routed through
-// OnWillNavigate instead of OnWillFrameNavigate. Allow only the app's own
-// origin or an active registered interactive page URL (plus about:blank/srcdoc).
-func (d *Desk) pageMainNavAllowed(appOrigin, rawURL string) bool {
-	if d.pageFrameNavAllowed(rawURL) {
-		return true
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Opaque != "" || u.User != nil {
-		return false
-	}
-	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+func isAppOrigin(appOrigin, origin string) bool {
 	if appOrigin != "" && origin == strings.ToLower(appOrigin) {
 		return true
 	}
 	// Also allow canonical mygo://localhost, http://mygo.localhost, https://mygo.localhost
 	// when the app runs on its default asset origin.
-	if origin == "mygo://localhost" || origin == "http://mygo.localhost" || origin == "https://mygo.localhost" {
+	return origin == "mygo://localhost" || origin == "http://mygo.localhost" || origin == "https://mygo.localhost"
+}
+
+// pageMainNavAllowed enforces OnWillNavigate (SPEC-step3-4 section 9.2):
+// on Linux WebKitGTK < 2.56, subframe navigations may be routed through
+// OnWillNavigate instead of OnWillFrameNavigate. Allow only the app's own
+// origin, main-frame blob: URLs whose inner origin is the app's own origin
+// (for <a download href="blob:..."> saves), or an active registered interactive
+// page URL (plus about:blank/srcdoc).
+func (d *Desk) pageMainNavAllowed(appOrigin, rawURL string) bool {
+	if d.pageFrameNavAllowed(rawURL) {
 		return true
 	}
-	return false
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "blob") {
+		if u.Opaque == "" || u.User != nil {
+			return false
+		}
+		inner, err := url.Parse(u.Opaque)
+		if err != nil || inner.Opaque != "" || inner.User != nil || inner.Scheme == "" || inner.Host == "" {
+			return false
+		}
+		if strings.EqualFold(inner.Scheme, "blob") {
+			return false
+		}
+		innerOrigin := strings.ToLower(inner.Scheme) + "://" + strings.ToLower(inner.Host)
+		return isAppOrigin(appOrigin, innerOrigin)
+	}
+	if u.Opaque != "" || u.User != nil {
+		return false
+	}
+	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	return isAppOrigin(appOrigin, origin)
 }
 
 // pageFrameNavAllowed enforces OnWillFrameNavigate: child frames may navigate

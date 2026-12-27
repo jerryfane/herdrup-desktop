@@ -112,6 +112,7 @@ export function openInteractivePageViewer(
   let narrowPanel = measureNarrowPanel();
   let stopped = false;
   let loading = false;
+  let loadSeq = 0;
   let activeToken = "";
   let activeOrigin = "";
   let activeFrame: HTMLIFrameElement | null = null;
@@ -205,6 +206,7 @@ export function openInteractivePageViewer(
 
   async function loadPage() {
     if (disposed) return;
+    const seq = ++loadSeq;
     teardownFrame();
     stopped = false;
     loading = true;
@@ -220,7 +222,7 @@ export function openInteractivePageViewer(
           return;
         }
         const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
-        if (disposed || stopped) return;
+        if (disposed || stopped || seq !== loadSeq) return;
         const mounted = mountWebSandboxFrame({
           sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
           bundle,
@@ -234,7 +236,7 @@ export function openInteractivePageViewer(
       } else {
         const viewToken = options.viewToken ?? file.paneId;
         const handle = await bridge.openInteractivePage(viewToken, file.path);
-        if (disposed || stopped) {
+        if (disposed || stopped || seq !== loadSeq) {
           void bridge.closeInteractivePage(handle.token).catch(() => {});
           return;
         }
@@ -261,7 +263,7 @@ export function openInteractivePageViewer(
         armRunawayTimer();
       }
     } catch (err) {
-      if (!disposed) {
+      if (!disposed && seq === loadSeq) {
         const raw = err instanceof Error ? err.message.trim() : "";
         const msg = raw && raw.length <= 160 && !raw.includes("\n")
           ? raw
@@ -269,14 +271,18 @@ export function openInteractivePageViewer(
         showBanner(msg, { showSave: true });
       }
     } finally {
-      loading = false;
-      if (!disposed) notifyControls();
+      if (seq === loadSeq) {
+        loading = false;
+        if (!disposed) notifyControls();
+      }
     }
   }
 
   function stopPage() {
     if (disposed) return;
+    ++loadSeq;
     stopped = true;
+    loading = false;
     teardownFrame();
     showBanner("Page stopped.");
     notifyControls();
@@ -369,6 +375,7 @@ export function openInteractivePageViewer(
     dispose() {
       if (disposed) return;
       disposed = true;
+      ++loadSeq;
       resizeObserver?.disconnect();
       resizeObserver = null;
       if (typeof window !== "undefined") {

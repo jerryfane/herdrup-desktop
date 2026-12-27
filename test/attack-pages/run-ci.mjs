@@ -19,7 +19,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startSinkServer } from "./sink.mjs";
 
@@ -175,6 +175,11 @@ async function main() {
   );
   const sandboxIndexRaw = fs.readFileSync(path.join(sandboxDir, "index.html"), "utf8");
   const sandboxLoaderRaw = fs.readFileSync(path.join(sandboxDir, "loader.js"), "utf8");
+  const pageSandboxBundle = execFileSync(
+    "bun",
+    ["build", path.join(repoRoot, "src", "web", "pageSandbox.ts"), "--format=esm", "--target=browser"],
+    { encoding: "utf8" }
+  );
 
   let hostOrigin = "";
   let evilHostOrigin = "";
@@ -213,6 +218,11 @@ async function main() {
   let currentBundle = { html: "", assets: {} };
   const hostServer = http.createServer((req, res) => {
     const reqPath = (req.url ?? "/").split("?")[0];
+    if (reqPath === "/pageSandbox.js") {
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+      res.end(pageSandboxBundle);
+      return;
+    }
     if (reqPath === "/unprotected-page") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(currentBundle.html);
@@ -220,7 +230,7 @@ async function main() {
     }
     const frameCsp =
       hostMode === "protected"
-        ? `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${sandboxOrigin}; base-uri 'none'`
+        ? `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${sandboxOrigin}; base-uri 'none'`
         : "";
     const headers = {
       "Content-Type": "text/html; charset=utf-8",
@@ -236,34 +246,23 @@ async function main() {
       return;
     }
     res.end(`<!doctype html><html><body>
-      <script>
+      <script type="module">
+        import { mountWebSandboxFrame } from "/pageSandbox.js";
         localStorage.setItem("hostSecret", "super-secret");
         window.__portMessages = [];
-        window.__activePort = null;
+        window.__mounted = null;
         window.__loadBundle = function (bundle) {
-          if (window.__activePort) { window.__activePort.close(); window.__activePort = null; }
-          var old = document.getElementById("f");
-          if (old) old.remove();
+          if (window.__mounted) { window.__mounted.dispose(); window.__mounted = null; }
           window.__portMessages = [];
-          var iframe = document.createElement("iframe");
-          iframe.id = "f";
-          iframe.setAttribute("sandbox", "allow-scripts");
-          iframe.referrerPolicy = "no-referrer";
-          iframe.addEventListener("load", function () {
-            var ch = new MessageChannel();
-            window.__activePort = ch.port1;
-            ch.port1.onmessage = function (ev) {
-              window.__portMessages.push(ev.data);
-            };
-            ch.port1.start();
-            iframe.contentWindow.postMessage(
-              { __herdrupSandboxInit: 1, html: bundle.html, assets: bundle.assets },
-              "*",
-              [ch.port2]
-            );
+          window.__mounted = mountWebSandboxFrame({
+            sandboxUrl: ${JSON.stringify(sandboxOrigin + "/")},
+            bundle: bundle,
+            commentMode: function () { return false; },
+            onMessage: function (msg) {
+              window.__portMessages.push(msg);
+            },
           });
-          iframe.src = ${JSON.stringify(sandboxOrigin + "/")};
-          document.body.appendChild(iframe);
+          document.body.appendChild(window.__mounted.iframe);
         };
         window.__spawnSpoofFrame = function () {
           var spoof = document.createElement("iframe");
@@ -360,11 +359,11 @@ async function main() {
 
     const portMessages = await chrome.evaluate(`window.__portMessages`);
     assert(
-      portMessages.some((m) => m?.__herdrupPage === 1 && m?.type === "alive"),
+      portMessages.some((m) => m?.type === "alive"),
       `Expected alive heartbeat on MessagePort, got: ${JSON.stringify(portMessages)}`
     );
     assert(
-      portMessages.some((m) => m?.__herdrupPage === 1 && m?.type === "height" && m?.height > 0),
+      portMessages.some((m) => m?.type === "height" && m?.height > 0),
       `Expected height message on MessagePort, got: ${JSON.stringify(portMessages)}`
     );
     assert(

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -221,9 +223,34 @@ func TestInteractivePageSection9Hardening(t *testing.T) {
 		"http://127.0.0.1:6379/",
 		"https://evil.example/?leak=1",
 		"file:///etc/passwd",
+		"blob:null/550e8400-e29b-41d4-a716-446655440000",
+		"blob:herdrup-page://" + handle.Token + "/550e8400-e29b-41d4-a716-446655440000",
+		"blob:https://evil.example/550e8400-e29b-41d4-a716-446655440000",
+		"blob:http://127.0.0.1:8080/550e8400-e29b-41d4-a716-446655440000",
+		"blob:blob:mygo://localhost/550e8400-e29b-41d4-a716-446655440000",
+		"blob:mygo://user@localhost/550e8400-e29b-41d4-a716-446655440000",
+		"blob:mygo://localhost:9999/550e8400-e29b-41d4-a716-446655440000",
 	} {
 		if d.pageMainNavAllowed("mygo://localhost", blocked) {
 			t.Errorf("pageMainNavAllowed(%q) = true, want false", blocked)
+		}
+	}
+	// Main-frame blob downloads whose inner origin matches the app origin must pass,
+	// while subframe navigation (pageFrameNavAllowed) must still reject all blob: URLs.
+	for _, tc := range []struct {
+		appOrigin string
+		blobURL   string
+	}{
+		{"mygo://localhost", "blob:mygo://localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"http://mygo.localhost", "blob:http://mygo.localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"https://mygo.localhost", "blob:https://mygo.localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"mygo://herdrup-smoke-123", "blob:mygo://herdrup-smoke-123/550e8400-e29b-41d4-a716-446655440000"},
+	} {
+		if !d.pageMainNavAllowed(tc.appOrigin, tc.blobURL) {
+			t.Errorf("pageMainNavAllowed(%q, %q) = false, want true", tc.appOrigin, tc.blobURL)
+		}
+		if d.pageFrameNavAllowed(tc.blobURL) {
+			t.Errorf("pageFrameNavAllowed(%q) = true, want false", tc.blobURL)
 		}
 	}
 
@@ -288,7 +315,9 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 	raw := interactivePageContentRulesJSON()
 	var rules []struct {
 		Trigger struct {
-			URLFilter string `json:"url-filter"`
+			URLFilter    string   `json:"url-filter"`
+			IfDomain     []string `json:"if-domain"`
+			UnlessDomain []string `json:"unless-domain"`
 		} `json:"trigger"`
 		Action struct {
 			Type string `json:"type"`
@@ -300,13 +329,91 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 	if len(rules) == 0 {
 		t.Fatal("expected non-empty content rules")
 	}
+	compiled := make([]*regexp.Regexp, len(rules))
 	for i, r := range rules {
 		f := r.Trigger.URLFilter
-		if f == "" || r.Action.Type != "block" {
+		if f == "" || (r.Action.Type != "block" && r.Action.Type != "ignore-previous-rules") {
 			t.Errorf("rule %d invalid: %+v", i, r)
 		}
 		if strings.ContainsAny(f, "|{}") || strings.Contains(f, `\d`) {
 			t.Errorf("rule %d uses regex syntax unsupported by WebKit content blockers: %q", i, f)
+		}
+		re, err := regexp.Compile("(?i)" + f)
+		if err != nil {
+			t.Fatalf("rule %d url-filter %q failed to compile: %v", i, f, err)
+		}
+		compiled[i] = re
+	}
+
+	// Simulate WebKit content-blocker evaluation: if-domain / unless-domain match
+	// the top-level document's host (which is "localhost" for mygo://localhost/),
+	// and rules are applied in order with ignore-previous-rules undoing prior blocks.
+	domainMatches := func(topHost string, patterns []string) bool {
+		for _, p := range patterns {
+			if strings.HasPrefix(p, "*") {
+				suf := strings.TrimPrefix(p, "*")
+				if topHost == suf || strings.HasSuffix(topHost, "."+suf) {
+					return true
+				}
+			} else if topHost == p {
+				return true
+			}
+		}
+		return false
+	}
+	evalBlocked := func(topDocURL, resourceURL string) bool {
+		topU, err := url.Parse(topDocURL)
+		if err != nil {
+			t.Fatalf("parse topDocURL %q: %v", topDocURL, err)
+		}
+		topHost := strings.ToLower(topU.Hostname())
+		blocked := false
+		for i, r := range rules {
+			if len(r.Trigger.IfDomain) > 0 && !domainMatches(topHost, r.Trigger.IfDomain) {
+				continue
+			}
+			if len(r.Trigger.UnlessDomain) > 0 && domainMatches(topHost, r.Trigger.UnlessDomain) {
+				continue
+			}
+			if !compiled[i].MatchString(resourceURL) {
+				continue
+			}
+			switch r.Action.Type {
+			case "block":
+				blocked = true
+			case "ignore-previous-rules":
+				blocked = false
+			}
+		}
+		return blocked
+	}
+
+	const appTopURL = "mygo://localhost/"
+	for _, mustBlock := range []string{
+		"https://evil.example/exfil",
+		"http://evil.example/exfil",
+		"ws://evil.example/ws",
+		"wss://evil.example/ws",
+		"file:///etc/passwd",
+		"ftp://evil.example/file",
+		"http://127.0.0.1:80@evil.example/",
+		"ws://127.0.0.1:80@evil.example/",
+		"http://127.0.0.1.evil.example/",
+	} {
+		if !evalBlocked(appTopURL, mustBlock) {
+			t.Errorf("expected content rules to block %q under top %q", mustBlock, appTopURL)
+		}
+	}
+	for _, mustAllow := range []string{
+		"mygo://localhost/assets/index.js",
+		"herdrup-page://0123456789abcdef0123456789abcdef/index.html",
+		"herdrup-media://abc/img.png",
+		"http://127.0.0.1:54321/",
+		"http://127.0.0.1:54321/api/items",
+		"ws://127.0.0.1:54321/hmr",
+	} {
+		if evalBlocked(appTopURL, mustAllow) {
+			t.Errorf("expected content rules to allow %q under top %q", mustAllow, appTopURL)
 		}
 	}
 }
