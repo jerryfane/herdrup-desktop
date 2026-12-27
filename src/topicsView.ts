@@ -24,7 +24,7 @@ import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
 import { chatShowDetails } from "./chatPreference";
-import { liveStepLabel } from "./activityWords";
+import { liveStepLabel, shouldHideWorkingFooter } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
 const TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
@@ -1469,7 +1469,8 @@ class TopicChat {
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
-  const nodes = groupTranscript(this.entries, page?.working).map(row => {
+  const rows = groupTranscript(this.entries, page?.working);
+  const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && working;
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails] : rowShown(row, now));
    const old = kept.get(row.id);
@@ -1493,8 +1494,17 @@ class TopicChat {
   const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, ciSnap.checkingIds) ?? null;
   if (ciCard) nodes.push(ciCard);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
-  const workingLabel = showDetails ? (page?.working?.intent || "") : (page?.working ? liveStepLabel(page.working.tool) : "");
-  const tail = [this.tail.working(working, workingLabel), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
+  const hideWorking = shouldHideWorkingFooter({
+   lastRow: rows.at(-1),
+   live: working,
+   showDetails,
+   workingIntent: page?.working?.intent || "",
+   hasTrailingRows: this.outgoing.length > 0,
+  });
+  const workingLabel = showDetails
+   ? (page?.working?.intent || "")
+   : (page?.working ? liveStepLabel(page.working.tool, false, page.working.intent) : "");
+  const tail = [this.tail.working(working && !hideWorking, workingLabel), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.
   placeRows(this.messages, [this.earlier, ...nodes]);

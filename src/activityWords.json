@@ -8,6 +8,14 @@
   "failedOne": "1 failed",
   "failedMany": "{n} failed",
   "mcpPrefixes": ["mcp__", "mcp_"],
+  "shellCommandPrefixes": [
+    "awk", "bash", "bun", "cargo", "cat", "cd", "chmod", "chown", "cmake",
+    "cp", "curl", "docker", "env", "find", "git", "go", "grep", "jest",
+    "kubectl", "ls", "make", "mkdir", "mv", "node", "npm", "npx", "pnpm",
+    "pytest", "python", "python3", "rg", "rm", "rsync", "rustc", "scp",
+    "sed", "sh", "ssh", "sudo", "tar", "unzip", "vitest", "wget", "yarn",
+    "zip", "zsh"
+  ],
   "groups": [
     {
       "id": "read",
@@ -398,6 +406,84 @@
       "liveTool": "",
       "hasThoughts": true,
       "expectLive": "Thinking"
+    },
+    {
+      "name": "live agent sentence is shown for shell tool",
+      "liveTool": "bash",
+      "liveIntent": "Run supplier stock check",
+      "expectLive": "Run supplier stock check"
+    },
+    {
+      "name": "live agent sentence is shown for read tool",
+      "liveTool": "read",
+      "liveIntent": "Checking December sales",
+      "expectLive": "Checking December sales"
+    },
+    {
+      "name": "live agent sentence is shown for mcp tool",
+      "liveTool": "mcp__shop__list_orders",
+      "liveIntent": "Checking recent shop orders",
+      "expectLive": "Checking recent shop orders"
+    },
+    {
+      "name": "live agent sentence is shown without tool",
+      "liveTool": "",
+      "liveIntent": "Reading the deck",
+      "expectLive": "Reading the deck"
+    },
+    {
+      "name": "live command with path and flag falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "python3 scripts/sync_stock.py --retry",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live command with shell operator falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "git status && git diff",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live command with short flag falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "pytest -q",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live raw shell command falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "bun test",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live absolute path falls back to table",
+      "liveTool": "read",
+      "liveIntent": "/etc/hosts",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live relative path falls back to table",
+      "liveTool": "read",
+      "liveIntent": "src/interaction.ts",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live raw tool name falls back to table",
+      "liveTool": "read_file",
+      "liveIntent": "read_file",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live unknown raw tool name falls back to table",
+      "liveTool": "private_db_query",
+      "liveIntent": "private_db_query",
+      "expectLive": "Using a tool"
+    },
+    {
+      "name": "live mcp raw tool name falls back to table",
+      "liveTool": "mcp__shop__list_orders",
+      "liveIntent": "mcp__shop__list_orders",
+      "expectLive": "Using a tool"
     }
   ]
 }

@@ -45,7 +45,7 @@ import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
-import { isStepFailed, liveStepLabel, summarizeWorkSteps } from "./activityWords";
+import { isStepFailed, liveStepLabel, shouldHideWorkingFooter, summarizeWorkSteps } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { openModal, sheetShell } from "./overlay";
@@ -4724,7 +4724,15 @@ class Detail {
   const ciCard = this.renderCiChecks(ciChecks, this.transcript, this.opensAgentDetails(), "", ciSnap.checkingIds);
   if (ciCard) nodes.push(ciCard);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
-  const working = this.renderWorking();
+  const lastRow = rows.at(-1);
+  const hideWorking = shouldHideWorkingFooter({
+   lastRow: lastRow?.kind === "work" ? lastRow : undefined,
+   live,
+   showDetails,
+   workingIntent: this.chat?.working?.intent || "",
+   hasTrailingRows: !!(pending && pendingCardShown(rows, start, pending.id)) || this.outgoing.length > 0,
+  });
+  const working = this.renderWorking(hideWorking);
   if (working) nodes.push(working);
   const recap = this.renderRecap();
   if (recap) nodes.push(recap);
@@ -4794,10 +4802,11 @@ class Detail {
  }
  /** ChatView.sessionFooter's ChatWorkingDots (ChatWorkingDots.swift): while the agent works —
   * its board status, or the transcript's working turn unless the pane is definitively stopped. */
- private renderWorking(): HTMLElement | null {
+ private renderWorking(suppress = false): HTMLElement | null {
+  if (suppress) return null;
   const intent = chatShowDetails()
    ? (this.chat?.working?.intent || "")
-   : (this.chat?.working ? liveStepLabel(this.chat.working.tool) : "");
+   : (this.chat?.working ? liveStepLabel(this.chat.working.tool, false, this.chat.working.intent) : "");
   return this.tail.working(this.agentWorking(), intent);
  }
  /** ChatView.outgoingBubble: a prompt sent from here, at the tail until the transcript shows it,
@@ -5800,8 +5809,9 @@ class Detail {
    const runningIds = new Set(running.map(step => step.id));
    const hasThoughts = work.thoughts.length > 0;
    const summaryInfo = summarizeWorkSteps(work.steps, hasThoughts);
+   const activeStep = running.at(-1);
    const lineText = live
-    ? liveStepLabel(running.at(-1)?.tool, work.steps.length === 0 && hasThoughts)
+    ? liveStepLabel(activeStep?.tool, work.steps.length === 0 && hasThoughts, activeStep?.intent)
     : summaryInfo.text;
    if (!lineText) return group;
    const details = el("details", "chat-work-simple"); details.dataset.id = `w:${work.id}`;

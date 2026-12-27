@@ -129,10 +129,11 @@ function setupChat(transcript: string | (() => string), viewOver: Record<string,
 }
 
 test("shared activity-words.json conformance cases all pass", () => {
- expect(activityWordsTable.cases.length).toBeGreaterThanOrEqual(20);
+ expect(activityWordsTable.cases.length).toBeGreaterThanOrEqual(30);
  for (const tc of activityWordsTable.cases) {
   if ("expectLive" in tc && typeof tc.expectLive === "string") {
-   expect(liveStepLabel(tc.liveTool, tc.hasThoughts ?? false)).toBe(tc.expectLive);
+   const liveIntent = "liveIntent" in tc && typeof tc.liveIntent === "string" ? tc.liveIntent : undefined;
+   expect(liveStepLabel(tc.liveTool, tc.hasThoughts ?? false, liveIntent)).toBe(tc.expectLive);
   } else if ("expect" in tc && typeof tc.expect === "string") {
    const res = summarizeWorkSteps((tc.steps ?? []) as ActivityStepLike[], tc.hasThoughts ?? false);
    expect(res.text).toBe(tc.expect);
@@ -221,28 +222,47 @@ test("simple view is default, hides raw tool details while collapsed, expands on
  expect(doc.body.all().some(n => n.className === "chat-work-simple")).toBe(true);
 });
 
-test("while work runs, simple view shows plain-word live step without leaking raw command or tool name", async () => {
+test("while work runs, simple view prefers agent intent sentence, rejects raw commands, and hides duplicate working footer in both views", async () => {
+ // Case 1: agent gives a plain sentence ("Run supplier stock check") -> shown once in simple view, footer hidden in both views when identical.
  setupChat(makePage({
   entries: [
    { kind: "user", id: "u1", ts_ms: 1_000, text: "Check the numbers" },
-   { kind: "step", id: "s1", ts_ms: 1_200, tool: "bash", intent: "Run pytest --verbose", detail: "pytest --verbose", status: "running" },
+   { kind: "step", id: "s1", ts_ms: 1_200, tool: "bash", intent: "Run supplier stock check", detail: "python3 scripts/sync_stock.py --retry", status: "running" },
   ],
-  working: { tool: "bash", intent: "Run pytest --verbose", since_ms: 1_200 },
+  working: { tool: "bash", intent: "Run supplier stock check", since_ms: 1_200 },
  }));
  await page.selectInteraction(target);
  await settle();
 
- const simpleSummary = doc.body.all().find(n => n.className === "chat-work-simple-text");
- expect(simpleSummary?.text()).toBe("Running a command");
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Run supplier stock check");
  expect(doc.body.all().some(n => n.className === "chat-running-steps")).toBe(false);
- const workingTail = doc.body.all().find(n => n.className === "chat-working-text");
- expect(workingTail?.text()).toBe("Running a command");
+ expect(doc.body.all().some(n => n.className === "chat-working")).toBe(false);
 
- // Switching to Show details reveals the running command and intent.
+ // Switching to Show details reveals the running command and still hides the duplicate working footer because both say the same.
  changeChatShowDetails(true);
  await settle();
  expect(doc.body.all().some(n => n.className === "chat-running-steps")).toBe(true);
- expect(doc.body.all().find(n => n.className === "chat-working-text")?.text()).toBe("Run pytest --verbose");
+ expect(doc.body.all().some(n => n.className === "chat-working")).toBe(false);
+
+ // Case 2: raw command in intent ("pytest --verbose") -> simple view falls back to table ("Running a command"), still hiding footer.
+ page.closeInteraction();
+ changeChatShowDetails(false);
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Check the numbers" },
+   { kind: "step", id: "s1", ts_ms: 1_200, tool: "bash", intent: "pytest --verbose", detail: "pytest --verbose", status: "running" },
+  ],
+  working: { tool: "bash", intent: "Finishing up", since_ms: 1_200 },
+ }));
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Running a command");
+ expect(doc.body.all().some(n => n.className === "chat-working")).toBe(false);
+
+ // In Show details, when the working footer says something different from the running step, both remain visible.
+ changeChatShowDetails(true);
+ await settle();
+ expect(doc.body.all().find(n => n.className === "chat-working-text")?.text()).toBe("Finishing up");
 });
 
 test("questions, stopped runs and failed runs are always visible in both simple and details views", async () => {

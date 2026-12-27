@@ -158,7 +158,6 @@ const topicsContent = () => doc.body.all().find(n => n.className === "topics-con
 const inboxRow = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-inbox"))!;
 
 test("an open topic draws the Inbox's working dots and model line under its conversation", async () => {
- stored.set("chat.showDetails", "true");
  const { transcript } = await openTopic(topicPage({ working: { intent: "Reading the deck" }, model: { id: "claude-opus-4", provider: "anthropic", thinking_level: "high" } }));
  const working = withClass(transcript, "chat-working");
  expect(working).toHaveLength(1);
