@@ -1,0 +1,42 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -58,6 +58,9 @@
+     /** The context of the views, which follows the Activity. */
+     private lateinit var context: MutableContextWrapper
+     lateinit var root: FrameLayout
++    // Where the last touch began, in pixels of root: a menu without a point shows there.
++    private var touchX = 0
++    private var touchY = 0
+         private set
+     val windows = HashMap<Long, HostWindow>()
+     private var started = false
+@@ -80,7 +83,15 @@
+         run {
+             app = c.applicationContext
+             context = MutableContextWrapper(c)
+-            root = FrameLayout(context)
++            root = object : FrameLayout(context) {
++                override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
++                    if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
++                        touchX = ev.x.toInt()
++                        touchY = ev.y.toInt()
++                    }
++                    return super.dispatchTouchEvent(ev)
++                }
++            }
+             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+                 bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                 ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+@@ -1107,8 +1118,10 @@
+         val anchor = View(a)
+         val d = density
+         val lp = FrameLayout.LayoutParams(1, 1)
+-        lp.leftMargin = (c.x * d).toInt()
+-        lp.topMargin = (c.y * d).toInt()
++        // Menu.Popup has no point (0, 0): desktops show it at the pointer, a phone where it was touched.
++        val atTouch = c.x == 0.0 && c.y == 0.0
++        lp.leftMargin = if (atTouch) touchX else (c.x * d).toInt()
++        lp.topMargin = if (atTouch) touchY else (c.y * d).toInt()
+         root.addView(anchor, lp)
+         val menu = android.widget.PopupMenu(a, anchor)
+         val r = WireReader(c.items)

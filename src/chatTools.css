@@ -166,6 +166,17 @@
  .interaction-toolbar:has(> .tools-toggle:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
  .interaction-toolbar > .tools-toggle { grid-column: 4; grid-row: 1; }
 }
+/* A phone: five buttons beside Back left the agent's name about 60 px. The tools button takes the
+   free end of the Chat | Terminal row; the negative margin keeps that row its 36 px. */
+@container agent-detail (max-width: 480px) {
+ .interaction-toolbar { column-gap: var(--space-stack-small); }
+ .interaction-toolbar:has(> .tools-toggle:not([hidden])):has(> .chat-terminal-switch:not([hidden])):not([data-find-open="true"]) { grid-template-columns: auto minmax(0, 1fr) auto; }
+ .interaction-toolbar:has(> .chat-terminal-switch:not([hidden])):not([data-find-open="true"]) > .tools-toggle { grid-column: 3; grid-row: 2; justify-self: end; margin-block: -4px; }
+}
+/* 320 px: a centred Topics | Chat | Terminal would reach under the tools button. */
+@container agent-detail (max-width: 350px) {
+ .interaction-toolbar:has(> .tools-toggle:not([hidden])) > .chat-terminal-switch { justify-self: start; }
+}
 @container agent-detail (min-width: 840px) {
  .tools-narrow-chat .interaction-toolbar:has(.tools-toggle[aria-expanded="true"]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; row-gap: 6px; }
  .tools-narrow-chat .interaction-toolbar:has(.tools-toggle[aria-expanded="true"]) > .chat-terminal-switch { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
