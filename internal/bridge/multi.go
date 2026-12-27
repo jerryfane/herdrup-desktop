@@ -171,6 +171,7 @@ func (c *Client) probeCapability() {
 func (c *Client) learnCapability(reply []byte) {
 	var r struct {
 		Result *struct {
+			Version      string `json:"version"`
 			Capabilities *struct {
 				APIBridgeMulti  bool `json:"api_bridge_multi"`
 				APIBridgeFrames bool `json:"api_bridge_frames"`
@@ -181,6 +182,13 @@ func (c *Client) learnCapability(reply []byte) {
 		return
 	}
 	supported := r.Result.Capabilities != nil && r.Result.Capabilities.APIBridgeMulti
+	if supported {
+		// Host now advertises api-bridge --multi (e.g. after updating from
+		// ordinary herdr to our fork): return to the fork's bridge path.
+		c.clearRemoteBridge()
+	} else if c.remoteBridge.Load() {
+		c.noteRemoteBridgeVersion(r.Result.Version)
+	}
 	p := &c.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()

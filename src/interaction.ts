@@ -1785,7 +1785,7 @@ class Detail {
   void Desk.paneMenu({
    paneID: view.paneID, plain: this.plainTerminal,
    hasSelection: this.terminalVisible && !!this.terminal?.hasSelection(),
-   canShare: !this.plainTerminal && sharesAgent(view.guest, this.ownerScope),
+   canShare: !this.plainTerminal && !view.shareUnsupported && sharesAgent(view.guest, this.ownerScope),
    ...(canPromptHistory ? { canPromptHistory: true } : {}),
    ...(canNewTerminal ? { canNewTerminal: true } : {}),
   }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
@@ -2728,11 +2728,17 @@ class Detail {
  private syncToolTerminalCapabilities() {
   this.toolTerminals?.setCapabilities(this.toolTerminalCapabilities());
  }
+ private syncTerminalPollVisibility() {
+  if (!this.terminalID || !deskOffers("setTerminalVisible")) return;
+  const visible = !this.disposed && !this.reconnecting && this.terminalVisible && !isDocumentHidden();
+  void Desk.setTerminalVisible(this.token, this.terminalID, visible).catch(() => undefined);
+ }
  private placeTerminal(opts: { focus?: boolean } = {}) {
   const visible = this.terminalVisible;
   this.terminalSurface.inert = !visible;
   this.terminalSurface.setAttribute("aria-hidden", String(!visible));
   this.terminalSurface.classList.toggle("covered", !visible);
+  this.syncTerminalPollVisibility();
   if (!this.mounted) return;
   if (this.tools?.docked && this.toolTerminals) {
    const targetSlot = this.toolTerminals.agentSlot;
@@ -3211,6 +3217,7 @@ class Detail {
      return;
     }
     this.setTerminalState({ kind: "ready", streamID });
+    this.syncTerminalPollVisibility();
     if (this.terminalStatusKind === "reconnect") this.setTerminalStatus("");
     this.fitTerminal?.();
     if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.terminalVisible && !this.findOpen && !this.focusInOtherTextField()) {
@@ -3787,7 +3794,7 @@ class Detail {
   *  skip them for an older prompt sent from the app (#575). A failed check has neither. */
  async acceptChat(view: AgentView, chat: GuestChat | null | undefined, modes: HTMLElement) {
   this.chatUnknown = chat === null;
-  const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
+  const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat, view.chatUnsupported);
   this.chatAvailable = chatAvailable;
   this.guestTools = !!chat?.guestTools;
   this.syncAttachButton();
@@ -4086,6 +4093,7 @@ class Detail {
  }
  /** Slows polling when the window is occluded and wakes immediately on return to visible. */
  onVisibilityChange() {
+  this.syncTerminalPollVisibility();
   if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || this.mode !== "chat") return;
   if (isDocumentHidden()) {
    if (this.refreshTimer !== undefined && this.refreshTimerDelay < CHAT_POLL_IDLE_MS) {

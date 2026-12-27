@@ -31,7 +31,9 @@ export function chatAvailableFor(
  guest: boolean,
  transcriptAgy: boolean | undefined,
  guestChat: { available: boolean; transcriptAgy?: boolean } | null | undefined,
+ chatUnsupported = false,
 ): boolean {
+ if (!guest && chatUnsupported) return false;
  if (ompHarness(harness)) return !guest || !!guestChat?.available;
  if (agyHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptAgy) : !!transcriptAgy;
  return false;

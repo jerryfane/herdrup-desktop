@@ -17,7 +17,7 @@ export interface UpdateSuggestion { title: string; subtitle: string }
 /** ServerUpdate.swift badgeKey and HerdrApp.swift 8131-8153: the Settings suggestion for a
  * card that asks for something (available, restart pending, failed, too old), else null. */
 export function updateSuggestion(s: UpdateState | undefined, host: string): UpdateSuggestion | null {
-  if (!s || s.forbidden || !s.known || s.flow === "running") return null;
+  if (!s || s.forbidden || !s.known || s.flow === "running" || s.ordinaryHerdr) return null;
   const a = s.attempt, c = s.check;
   const failed = { title: "herdr update needs attention", subtitle: "Open Machines for the update status and next steps." };
   if (s.flow === "lostTrack" || s.flow === "refused") return failed;
@@ -220,6 +220,15 @@ export class ServerUpdateSettings {
       } else this.failed(s, a.outcome);
       return;
     }
+    if (s.ordinaryHerdr) {
+      this.root.className = "settings-update-card settings-ordinary-extra";
+      const line = node("p", "Optional: our herdr adds chat, live terminal streaming, Gram and push.", "settings-ordinary-extra-text");
+      const more = this.button("Learn more", () => { void Desk.openExternalURL("https://github.com/jerryfane/herdr").catch(this.report); }, "server-ordinary-herdr-link");
+      more.className = "button-plain button-compact";
+      this.root.append(line, more);
+      return;
+    }
+    this.root.className = "settings-update-card";
     if (!s.capabilities?.server_update) {
       this.header(`Update herdr once on ${this.host}`);
       this.text(`herdr ${baseVersion(s.version)} can't update itself from the app. Run this once on ${this.host}:`);

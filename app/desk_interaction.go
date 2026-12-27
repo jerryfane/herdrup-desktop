@@ -51,6 +51,13 @@ type AgentView struct {
 	// A guest's gate advertises no capabilities, so for a guest herdr's
 	// form_answerable on the pending ask decides alone.
 	AskForm bool `json:"askForm"`
+	// ChatUnsupported is true when the host's capabilities are known and do
+	// not advertise agent_transcript (e.g. ordinary herdr), so agents open
+	// directly in the terminal without attempting agent.transcript.
+	ChatUnsupported bool `json:"chatUnsupported,omitempty"`
+	// ShareUnsupported is true when the host runs ordinary herdr without
+	// guest sharing support, so Share actions are hidden.
+	ShareUnsupported bool `json:"shareUnsupported,omitempty"`
 	// TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
 	// (capabilities.agent_transcript && capabilities.transcript_agy).
 	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
@@ -132,6 +139,8 @@ type interaction struct {
 	terminalCancel      context.CancelFunc
 	terminalID          string
 	terminalCtx         context.Context
+	pollVisible         *atomic.Bool
+	pollNudge           chan struct{}
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
 	recipient           string
@@ -324,7 +333,9 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			WakeError:         wakeErr,
 			Guest:             l.guest != nil, GuestGram: l.guest != nil && l.guest.Features().Gram,
 			GuestOwner: guestOwner(l), GuestSelf: guestSelf(l),
-			AskForm: l.guest != nil || herdrapi.CapabilityAskForm.Supported(l.caps),
+			AskForm:          l.guest != nil || herdrapi.CapabilityAskForm.Supported(l.caps),
+			ChatUnsupported:  l.guest == nil && l.caps != nil && !herdrapi.CapabilityAgentTranscript.Supported(l.caps),
+			ShareUnsupported: l.guest == nil && l.client != nil && l.client.UsingRemoteBridge(),
 			TranscriptAgy: l.guest == nil &&
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
@@ -482,7 +493,204 @@ var (
 	terminalBatchWindow      = defaultTerminalBatchWindow
 	terminalBatchMaxBytes    = defaultTerminalBatchMaxBytes
 	emitTerminalEvent        = func(ev TerminalEvent) { _ = TerminalChanged.Broadcast(ev) }
+	// Adaptive polling cadence when pane.stream is unsupported (ordinary herdr).
+	panePollFastInterval = 350 * time.Millisecond
+	panePollCalmSteps    = []time.Duration{
+		500 * time.Millisecond,
+		1000 * time.Millisecond,
+		1500 * time.Millisecond,
+		2500 * time.Millisecond,
+	}
+	panePollNudgeDelay = 80 * time.Millisecond
 )
+
+func (v *interaction) nudgePoll() {
+	v.mu.Lock()
+	ch := v.pollNudge
+	v.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// normalizePaneReadANSI converts bare LF to CRLF so xterm starts every line
+// at column 0 when rendering a pane.read ANSI snapshot.
+func normalizePaneReadANSI(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.ReplaceAll(text, "\n", "\r\n")
+}
+
+// formatPaneReadRedraw redraws the visible screen in place without resetting
+// xterm state, clearing trailing cells on each line and below the last line.
+func formatPaneReadRedraw(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	var b strings.Builder
+	b.Grow(len(text) + len(lines)*6 + 20)
+	b.WriteString("\x1b[?25l\x1b[H")
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString(line)
+		b.WriteString("\x1b[K")
+	}
+	b.WriteString("\x1b[J\x1b[?25h")
+	return b.String()
+}
+
+// startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
+// supported by the server. It emits the initial screen as a reset frame, then
+// redraws in place only when revision or text changes, slows down calmly when
+// idle, wakes promptly on input via nudge, and pauses completely while visible
+// is false.
+func startPaneReadPoller(
+	ctx context.Context,
+	client *engine.Client,
+	paneID string,
+	initial herdrapi.ResponseResultPaneRead,
+	token, streamID string,
+	visible *atomic.Bool,
+	nudge <-chan struct{},
+	emit func(TerminalEvent),
+) {
+	go func() {
+		var seq uint64 = 1
+		lastRev := initial.Read.Revision
+		lastText := initial.Read.Text
+		initData := base64.StdEncoding.EncodeToString([]byte(normalizePaneReadANSI(lastText)))
+		emit(TerminalEvent{
+			Token:    token,
+			StreamID: streamID,
+			Frame: &herdrapi.PaneStreamFrame{
+				Stream:  herdrapi.PaneStreamTag,
+				Frame:   herdrapi.PaneStreamFrameReset,
+				Epoch:   1,
+				Seq:     seq,
+				DataB64: &initData,
+			},
+		})
+
+		idleStep := 0
+		nextDelay := panePollFastInterval
+		format := herdrapi.ReadFormatAnsi
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			// Pause polling completely while the terminal is not visible.
+			if !visible.Load() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-nudge:
+					if visible.Load() {
+						idleStep = 0
+						nextDelay = panePollFastInterval
+					} else {
+						continue
+					}
+				}
+			} else {
+				timer := time.NewTimer(nextDelay)
+				nudged := false
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-nudge:
+					timer.Stop()
+					nudged = true
+				case <-timer.C:
+				}
+				if nudged {
+					if !visible.Load() {
+						continue
+					}
+					idleStep = 0
+					if panePollNudgeDelay > 0 {
+						settle := time.NewTimer(panePollNudgeDelay)
+						select {
+						case <-ctx.Done():
+							settle.Stop()
+							return
+						case <-settle.C:
+						}
+					}
+				}
+			}
+
+			if ctx.Err() != nil || !visible.Load() {
+				continue
+			}
+
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			res, err := client.PaneRead(rctx, herdrapi.PaneReadParams{
+				PaneID: paneID,
+				Source: herdrapi.ReadSourceVisible,
+				Format: &format,
+			})
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				var api *bridge.APIError
+				if errors.As(err, &api) && (api.Code == "pane_not_found" || api.Code == "agent_not_found") {
+					emit(TerminalEvent{
+						Token:    token,
+						StreamID: streamID,
+						Frame: &herdrapi.PaneStreamFrame{
+							Stream: herdrapi.PaneStreamTag,
+							Frame:  herdrapi.PaneStreamFrameExited,
+							Epoch:  1,
+							Seq:    seq + 1,
+						},
+					})
+					return
+				}
+				// Transient read error: step back calmly.
+				if idleStep < len(panePollCalmSteps)-1 {
+					idleStep++
+				}
+				nextDelay = panePollCalmSteps[idleStep]
+				continue
+			}
+
+			if res.Read.Revision != lastRev || res.Read.Text != lastText {
+				lastRev = res.Read.Revision
+				lastText = res.Read.Text
+				seq++
+				data := base64.StdEncoding.EncodeToString([]byte(formatPaneReadRedraw(lastText)))
+				emit(TerminalEvent{
+					Token:    token,
+					StreamID: streamID,
+					Frame: &herdrapi.PaneStreamFrame{
+						Stream:  herdrapi.PaneStreamTag,
+						Frame:   herdrapi.PaneStreamFrameData,
+						Epoch:   1,
+						Seq:     seq,
+						DataB64: &data,
+					},
+				})
+				idleStep = 0
+				nextDelay = panePollFastInterval
+			} else {
+				if idleStep < len(panePollCalmSteps) {
+					nextDelay = panePollCalmSteps[idleStep]
+					if idleStep < len(panePollCalmSteps)-1 {
+						idleStep++
+					}
+				}
+			}
+		}
+	}()
+}
 
 type paneStreamRead struct {
 	frame *herdrapi.PaneStreamFrame
@@ -703,8 +911,8 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 			return viewCtx.Err()
 		}
 	}
-	if v.terminalID != "" || v.stream != nil {
-		same := v.stream != nil && v.terminalID == streamID
+	if v.terminalID != "" || v.stream != nil || v.pollVisible != nil {
+		same := (v.stream != nil || v.pollVisible != nil) && v.terminalID == streamID
 		v.mu.Unlock()
 		if same {
 			return nil
@@ -730,6 +938,24 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 
 	history := uint64(1000)
 	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
+	var pollInitial *herdrapi.ResponseResultPaneRead
+	if err != nil {
+		var unsupported *engine.ErrUnsupported
+		if errors.As(err, &unsupported) {
+			format := herdrapi.ReadFormatAnsi
+			readRes, readErr := client.PaneRead(ctx, herdrapi.PaneReadParams{
+				PaneID: paneID,
+				Source: herdrapi.ReadSourceVisible,
+				Format: &format,
+			})
+			if readErr == nil {
+				pollInitial = &readRes
+				err = nil
+			} else {
+				err = readErr
+			}
+		}
+	}
 	if err != nil {
 		v.mu.Lock()
 		if v.terminalOpen == open {
@@ -753,7 +979,9 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		}
 		v.mu.Unlock()
 		cancel()
-		_ = stream.Close()
+		if stream != nil {
+			_ = stream.Close()
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -763,9 +991,20 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	v.stream = stream
 	v.terminalCtx = ctx
 	v.unconfirmedInputErr = nil
-	// Start draining pane.stream immediately before opening pane.input.stream,
-	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
-	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	if pollInitial != nil {
+		visible := &atomic.Bool{}
+		visible.Store(true)
+		nudge := make(chan struct{}, 1)
+		v.pollVisible = visible
+		v.pollNudge = nudge
+		startPaneReadPoller(ctx, client, paneID, *pollInitial, token, streamID, visible, nudge, emitTerminalEvent)
+	} else {
+		v.pollVisible = nil
+		v.pollNudge = nil
+		// Start draining pane.stream immediately before opening pane.input.stream,
+		// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
+		startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	}
 	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
 			return
@@ -778,6 +1017,29 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	})
 	v.mu.Unlock()
 	return nil
+}
+
+// SetTerminalVisible pauses or resumes pane.read polling when the terminal
+// surface is hidden or shown. No-op for streaming terminals.
+func (d *Desk) SetTerminalVisible(token, streamID string, visible bool) {
+	v, err := d.terminalView(token)
+	if err != nil {
+		return
+	}
+	v.mu.Lock()
+	if v.terminalID != streamID || v.pollVisible == nil {
+		v.mu.Unlock()
+		return
+	}
+	prev := v.pollVisible.Swap(visible)
+	nudge := v.pollNudge
+	v.mu.Unlock()
+	if visible && !prev && nudge != nil {
+		select {
+		case nudge <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (d *Desk) StopTerminal(token, streamID string) {
@@ -807,6 +1069,8 @@ func (d *Desk) StopTerminal(token, streamID string) {
 		v.terminalOpen = nil
 	}
 	v.stream = nil
+	v.pollVisible = nil
+	v.pollNudge = nil
 	v.terminalID, v.terminalCtx = "", nil
 	v.mu.Unlock()
 	if unconfirmed != nil {
@@ -870,9 +1134,13 @@ func (d *Desk) fencedTerminalText(ctx context.Context, token, streamID, text str
 	}
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
-	return v.withFencedPaneWrite(ctx, func() error {
+	err = v.withFencedPaneWrite(ctx, func() error {
 		return v.client.PaneSendText(ctx, target, text)
 	})
+	if err == nil {
+		v.nudgePoll()
+	}
+	return err
 }
 
 // TerminalPressEnter sends an explicit fenced CR (\r) for ChatView's inline
@@ -908,7 +1176,11 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
-	return input.Send(ctx, text)
+	err = input.Send(ctx, text)
+	if err == nil {
+		v.nudgePoll()
+	}
+	return err
 }
 
 func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, rows int) error {
@@ -934,7 +1206,12 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	}
 	ctx, cancel := viewRequest(ctx, terminalCtx)
 	defer cancel()
-	return v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &target, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
+	err = v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &target, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
+	var unsupported *engine.ErrUnsupported
+	if errors.As(err, &unsupported) {
+		return nil
+	}
+	return err
 }
 
 // TerminalHistoryPage distinguishes an expired/unsupported server cursor from a

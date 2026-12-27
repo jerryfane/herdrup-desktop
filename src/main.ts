@@ -418,10 +418,13 @@ function setTabBadge() {
   lastAppUpdateWaiting = appUpdateWaiting;
 }
 /** The tabs, each an icon over its label (bars.ts tabNode): built and committed at once. */
+let ownerGramHidden = false;
 function buildTabBar() {
   const guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   // A guest's TabView: Agents, Gram while a shared agent shares it (#697), and Settings.
-  const items: Array<[typeof tab, string]> = [["agents", "Agents"], ...(!guestView || guestView.gram ? [["gram", "Gram"] as [typeof tab, string]] : []), ["settings", "Settings"]];
+  // An ordinary herdr host has no Gram, so hide the Gram tab there too.
+  const showGramTab = guestView ? guestView.gram : !ownerGramHidden;
+  const items: Array<[typeof tab, string]> = [["agents", "Agents"], ...(showGramTab ? [["gram", "Gram"] as [typeof tab, string]] : []), ["settings", "Settings"]];
   const nodes = items.map(([key, label]) =>
     // The guest's Settings is its own page, without the app update.
     tabNode(key, label, key === selectedTab, key === "gram" || key === "settings" && !guestView && appUpdatesShown, () => {
@@ -977,7 +980,13 @@ function render() {
     revealPendingAgent();
     return;
   }
-  const showsGram = tab === "gram" && !showConnect;
+  const nextOwnerGramHidden = !!state.ordinaryHerdr;
+  if (nextOwnerGramHidden !== ownerGramHidden) {
+    ownerGramHidden = nextOwnerGramHidden;
+    if (ownerGramHidden && tab === "gram") tab = "agents";
+    buildTabBar();
+  }
+  const showsGram = tab === "gram" && !showConnect && !ownerGramHidden;
   const showsSettings = tab === "settings" && !showConnect;
   connectView.hidden = !showConnect;
   // HerdrApp.swift 229-233, 637: opening a machine pushes in from the trailing edge;

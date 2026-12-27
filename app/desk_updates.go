@@ -16,18 +16,19 @@ import (
 const updateMinCommitTime int64 = 1793108998
 
 type serverUpdateState struct {
-	Known        bool                                `json:"known"`
-	Capabilities *herdrapi.ServerCapabilities        `json:"capabilities,omitempty"`
-	Version      string                              `json:"version"`
-	Check        *herdrapi.ResponseResultUpdateCheck `json:"check,omitempty"`
-	Pending      *herdrapi.UpdateAttempt             `json:"pending,omitempty"`
-	Attempt      *herdrapi.UpdateAttempt             `json:"attempt,omitempty"`
-	Flow         string                              `json:"flow"`
-	Code         string                              `json:"code"`
-	Message      string                              `json:"message"`
-	RestartLater bool                                `json:"restartLater"`
-	Missing      []string                            `json:"missing"`
-	Forbidden    bool                                `json:"forbidden"`
+	Known         bool                                `json:"known"`
+	Capabilities  *herdrapi.ServerCapabilities        `json:"capabilities,omitempty"`
+	Version       string                              `json:"version"`
+	Check         *herdrapi.ResponseResultUpdateCheck `json:"check,omitempty"`
+	Pending       *herdrapi.UpdateAttempt             `json:"pending,omitempty"`
+	Attempt       *herdrapi.UpdateAttempt             `json:"attempt,omitempty"`
+	Flow          string                              `json:"flow"`
+	Code          string                              `json:"code"`
+	Message       string                              `json:"message"`
+	RestartLater  bool                                `json:"restartLater"`
+	Missing       []string                            `json:"missing"`
+	Forbidden     bool                                `json:"forbidden"`
+	OrdinaryHerdr bool                                `json:"ordinaryHerdr,omitempty"`
 }
 
 // An update belongs to the machine/session, not to a Settings sheet or SSH
@@ -106,13 +107,13 @@ func updateOffer(s serverUpdateState) bool {
 
 // refresh must be called under op. It never erases a running attempt; a
 // finished one stays until a newer build than it installed is offered.
-func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client) error {
+func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client, ordinary bool) error {
 	pong, err := client.Ping(ctx)
 	if err != nil {
 		return err
 	}
 	u.mu.Lock()
-	u.state.Known, u.state.Capabilities, u.state.Version = true, pong.Capabilities, pong.Version
+	u.state.Known, u.state.Capabilities, u.state.Version, u.state.OrdinaryHerdr = true, pong.Capabilities, pong.Version, ordinary
 	u.mu.Unlock()
 	if pong.Capabilities == nil || !pong.Capabilities.ServerUpdate {
 		return nil
@@ -163,7 +164,8 @@ func (d *Desk) SettingsServerUpdate(ctx context.Context, token string, refresh b
 	if refresh {
 		u.op.Lock()
 		ctx, cancel := viewRequest(ctx, view.ctx)
-		err = d.refreshUpdate(ctx, u, view.client)
+		ordinary := view.at.client != nil && view.at.client.UsingRemoteBridge()
+		err = d.refreshUpdate(ctx, u, view.client, ordinary)
 		cancel()
 		u.op.Unlock()
 		if err != nil {
@@ -263,7 +265,8 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	u.mu.Unlock()
 	ctx, cancel := viewRequest(ctx, view.ctx)
 	defer cancel()
-	if err = d.refreshUpdate(ctx, u, view.client); err != nil {
+	ordinary := view.at.client != nil && view.at.client.UsingRemoteBridge()
+	if err = d.refreshUpdate(ctx, u, view.client, ordinary); err != nil {
 		u.mu.Lock()
 		u.state.Flow, u.state.Attempt = old.Flow, old.Attempt
 		u.mu.Unlock()
@@ -320,7 +323,7 @@ func (d *Desk) followUpdate(u *serverUpdate) {
 				if client := d.updateClient(u); client != nil {
 					u.op.Lock()
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					_ = d.refreshUpdate(ctx, u, client)
+					_ = d.refreshUpdate(ctx, u, client, false)
 					cancel()
 					u.op.Unlock()
 				}

@@ -121,3 +121,13 @@ test("Try again disables the card's buttons while it runs, and only an apply rea
     expect(button(root, "server-update-apply")).toEqual(["Update herdr", false]);
   });
 });
+
+test("ordinary herdr shows no sidebar suggestion and one quiet line in machine settings", async () => {
+  const ordinary = state({ ordinaryHerdr: true, capabilities: { live_handoff: true } });
+  expect(updateSuggestion(ordinary, "Workstation")).toBeNull();
+  await withCard({ settingsServerUpdate: async () => JSON.stringify(ordinary) }, async ({ root }) => {
+    expect(root.hidden).toBe(false);
+    expect(root.className).toContain("settings-ordinary-extra");
+    expect(button(root, "server-ordinary-herdr-link")).toEqual(["Learn more", false]);
+  });
+});

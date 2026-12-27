@@ -141,6 +141,9 @@ type ConnState struct {
 	Herdr string `json:"herdr"`
 	// Live is true when events_v2 drives updates, false when polling.
 	Live bool `json:"live"`
+	// OrdinaryHerdr is true when the connected host runs upstream herdr
+	// without our fork's api-bridge (connected via remote-api-bridge).
+	OrdinaryHerdr bool `json:"ordinaryHerdr,omitempty"`
 	// Demo is true while the app is showing the offline sample workspace.
 	Demo  bool             `json:"demo,omitempty"`
 	Guest *GuestConnection `json:"guest,omitempty"`
@@ -1813,7 +1816,8 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				}
 				d.setState(wctx, ConnState{
 					Phase: "connected", Machine: label, Live: u.Live,
-					Herdr: fmt.Sprintf("herdr %s · protocol %d", u.Pong.Version, u.Pong.Protocol),
+					OrdinaryHerdr: view.UsingRemoteBridge(),
+					Herdr:         fmt.Sprintf("herdr %s · protocol %d", u.Pong.Version, u.Pong.Protocol),
 				})
 			}
 			// The first list loads the folders, later ones refresh them at

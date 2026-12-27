@@ -139,6 +139,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   // Accounts, Shared access and the herdr update card: herdr lets a web owner's browser administer
   // them under a terminal-scope grant only (shellModel.ts ownerWrites); always on the desktop.
   const administers = () => state !== null && ownerWrites(state);
+  const ordinary = () => !!state?.ordinaryHerdr;
   let settingsToken = "";
   const accountSummary = el("span", "settings-row-value"), guestSummary = el("span", "settings-row-value"), notificationSummary = el("span", "settings-row-value");
   const textSizeSummary = el("span", "settings-row-value"), voiceSummary = el("span", "settings-row-value");
@@ -233,8 +234,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     try {
       await Desk.openSettings(target.machineID, target.session, token);
       if (at !== generation || !visible) { void Desk.closeSettings(token); return; }
-      if (served.accounts && administers()) accounts.setScope(token);
-      if (served.sharedAccess && administers()) { guests.setMachines(name(), statuses, peers); guests.setScope(token); }
+      if (served.accounts && administers() && !ordinary()) accounts.setScope(token);
+      if (served.sharedAccess && administers() && !ordinary()) { guests.setMachines(name(), statuses, peers); guests.setScope(token); }
       if (served.serverUpdate && administers()) updates.setScope(token, name());
       const version = await Desk.settingsMachineVersion(token);
       if (at !== generation || !visible || settingsToken !== token) return;
@@ -437,9 +438,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     // accounts, sharing, notifications and typing measurements) waits for one.
     const herd = share
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
-      : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
-    const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+      : group("YOUR HERD", [...(served.accounts && administers() && !ordinary() ? [accountRow] : []), ...(served.sharedAccess && administers() && !ordinary() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
+    const herdShown = herd !== null && (share !== null || ((served.accounts || served.sharedAccess) && administers() && !ordinary()) || served.notifications);
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(!ordinary() ? [chatPreferenceRow] : []), ...(!share && !ordinary() && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -610,8 +611,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       accessView = { row, value, group: box, approval: approvalRows.length > 0 };
       accessGroup = [box];
     }
-    body.append(hero, ...accessGroup, ...(served.serverUpdate && administers() ? [updates.root] : []), group("CONNECTION", [reconnectButton, copy]), ...(parts.federation ? [federation()] : []));
-    if (parts.federation) { reach = el("p", "settings-reach"); body.append(reach); }
+    body.append(hero, ...accessGroup, ...(served.serverUpdate && administers() ? [updates.root] : []), group("CONNECTION", [reconnectButton, copy]), ...(parts.federation && !ordinary() ? [federation()] : []));
+    if (parts.federation && !ordinary()) { reach = el("p", "settings-reach"); body.append(reach); }
     updateConnection();
   }
   function federation() {
@@ -691,7 +692,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (share) { renderIndex(); renderPage(); return; }
     void openScope(at);
     // Federation is the desktop's (saved SSH machines): the browser reads none of it.
-    const [saved, machines, remotePeers] = await Promise.allSettled([Desk.machine(), parts.federation ? Desk.machineStatuses() : [], parts.federation ? Desk.peers() : []]);
+    const loadFed = parts.federation && !ordinary();
+    const [saved, machines, remotePeers] = await Promise.allSettled([Desk.machine(), loadFed ? Desk.machineStatuses() : [], loadFed ? Desk.peers() : []]);
     if (at !== generation || !visible) return;
     machine = saved.status === "fulfilled" ? saved.value : null;
     statuses = machines.status === "fulfilled" ? machines.value : [];
@@ -742,9 +744,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     show(show: boolean, nextState: ConnState, nextBoard: BoardUpdate | null, nextShare: ShareSettings | null = null) {
       const nextID = `${nextShare ? `share\0${nextShare.key}` : ""}\0${nextBoard?.machineID ?? ""}\0${nextBoard?.session ?? ""}`;
       // A web owner link's scope decides the pages herdr administers (accounts, guests, its update).
-      const reload = show && (!visible || identity !== nextID || state?.phase !== nextState.phase || (state !== null && ownerWrites(state)) !== ownerWrites(nextState));
+      const reload = show && (!visible || identity !== nextID || state?.phase !== nextState.phase || (state !== null && ownerWrites(state)) !== ownerWrites(nextState) || !!state?.ordinaryHerdr !== !!nextState.ordinaryHerdr);
       if (nextShare && !shareLeaves.has(selected)) selected = "machines";
-      if (!ownerWrites(nextState) && (selected === "accounts" || selected === "sharedAccess")) selected = "machines";
+      if ((!ownerWrites(nextState) || nextState.ordinaryHerdr) && (selected === "accounts" || selected === "sharedAccess")) selected = "machines";
       state = nextState; board = nextBoard; identity = nextID; visible = show; index.hidden = !show; page.hidden = !show; share = nextShare;
       if (!show) { generation++; busy = ""; openDialog?.close(); closeScope(); clearInterval(latencyTimer); }
       updateConnection();

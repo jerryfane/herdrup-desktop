@@ -130,12 +130,79 @@ type conn struct {
 	done        chan struct{}
 	pool        pool
 	lastInbound *atomic.Int64
+	// remoteBridge is true when this host's herdr has no `api-bridge`
+	// subcommand and requests must ride `remote-api-bridge` instead.
+	remoteBridge atomic.Bool
 	// hostKey is the key the server proved it holds in the first
 	// handshake, after it matched the pin kept under hostAddr (the exact
 	// "host:port" dialled), or was pinned there. A rekey never changes it.
 	hostKey  ssh.PublicKey
 	hostAddr string
 }
+
+var (
+	remoteBridgeHostsMu sync.Mutex
+	// remoteBridgeHosts remembers hosts (by "host:port") whose herdr lacked
+	// `api-bridge`, storing the last ping version seen (or "" before ping).
+	// Cleared automatically when ping advertises api_bridge_multi or a
+	// different version after an update.
+	remoteBridgeHosts = map[string]string{}
+)
+
+func hostUsesRemoteBridge(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	remoteBridgeHostsMu.Lock()
+	_, ok := remoteBridgeHosts[addr]
+	remoteBridgeHostsMu.Unlock()
+	return ok
+}
+
+func (c *Client) markRemoteBridge() {
+	c.remoteBridge.Store(true)
+	if c.hostAddr == "" {
+		return
+	}
+	remoteBridgeHostsMu.Lock()
+	if _, exists := remoteBridgeHosts[c.hostAddr]; !exists {
+		remoteBridgeHosts[c.hostAddr] = ""
+	}
+	remoteBridgeHostsMu.Unlock()
+}
+
+func (c *Client) clearRemoteBridge() {
+	c.remoteBridge.Store(false)
+	if c.hostAddr == "" {
+		return
+	}
+	remoteBridgeHostsMu.Lock()
+	delete(remoteBridgeHosts, c.hostAddr)
+	remoteBridgeHostsMu.Unlock()
+}
+
+func (c *Client) noteRemoteBridgeVersion(version string) {
+	if version == "" || c.hostAddr == "" {
+		return
+	}
+	remoteBridgeHostsMu.Lock()
+	prev, ok := remoteBridgeHosts[c.hostAddr]
+	if ok {
+		if prev == "" {
+			remoteBridgeHosts[c.hostAddr] = version
+		} else if prev != version {
+			// Herdr's version changed on this host: probe api-bridge again
+			// on the next request in case it was updated to a fork build.
+			delete(remoteBridgeHosts, c.hostAddr)
+			c.remoteBridge.Store(false)
+		}
+	}
+	remoteBridgeHostsMu.Unlock()
+}
+
+// UsingRemoteBridge reports whether this host is using `remote-api-bridge`
+// because `api-bridge` is absent (ordinary herdr).
+func (c *Client) UsingRemoteBridge() bool { return c.remoteBridge.Load() }
 
 // Dial connects and authenticates. The host key is pinned on first contact
 // and must match afterwards.
@@ -203,6 +270,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		pool:        pool{openRetryAfter: defaultOpenRetryAfter},
 		lastInbound: lastInbound,
 	}}
+	if hostUsesRemoteBridge(hostAddr) {
+		c.remoteBridge.Store(true)
+	}
 	go func() {
 		_ = c.ssh.Wait()
 		close(c.done)
@@ -498,22 +568,57 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 }
 
 func (c *Client) oneShot(ctx context.Context, line []byte) ([]byte, error) {
-	s, err := c.openStream(ctx, line)
+	if c.remoteBridge.Load() {
+		return c.oneShotViaRemote(ctx, line)
+	}
+	s, err := c.openStreamAPIBridge(ctx, line)
 	if err != nil {
 		return nil, err
 	}
-	defer s.Close()
-	return s.Next()
+	reply, err := s.Next()
+	missing := s.missingAPIBridge
+	_ = s.Close()
+	if err != nil && missing && ctx.Err() == nil {
+		reply2, err2 := c.oneShotViaRemote(ctx, line)
+		if err2 == nil || !errors.Is(err2, ErrHerdrIncompatible) {
+			c.markRemoteBridge()
+		}
+		return reply2, err2
+	}
+	return reply, err
+}
+
+func (c *Client) oneShotViaRemote(ctx context.Context, line []byte) ([]byte, error) {
+	d, err := c.OpenDuplex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	writeErr := d.WriteLine(line)
+	if writeErr == nil {
+		writeErr = d.CloseWrite()
+	}
+	reply, err := d.Next()
+	if err != nil {
+		return nil, err
+	}
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	return reply, nil
 }
 
 // Stream is a long-lived request, such as events.subscribe, on its own exec
 // channel. Every line herdr writes is returned by Next.
 type Stream struct {
-	sess   *ssh.Session
-	r      *bufio.Reader
-	stderr *tailBuffer
-	stop   func() bool
-	once   sync.Once
+	sess             *ssh.Session
+	r                *bufio.Reader
+	stderr           *tailBuffer
+	stop             func() bool
+	once             sync.Once
+	missingAPIBridge bool
+	gotLine          bool
+	fallback         func() (*Stream, error)
 }
 
 // OpenStream starts a streaming request. The stream closes when ctx ends.
@@ -530,6 +635,29 @@ func (c *Client) OpenStream(ctx context.Context, method string, params any) (*St
 // a line too large for one exec argument (ErrRequestTooLarge), an invalid
 // session, or a channel that would not open (newSession, start).
 func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
+	if c.remoteBridge.Load() {
+		return c.openStreamViaRemote(ctx, line)
+	}
+	s, err := c.openStreamAPIBridge(ctx, line)
+	if err != nil {
+		return nil, err
+	}
+	// If OpenStream is called before any oneShot discovered that api-bridge
+	// is missing, Next() falls back transparently on the first line.
+	s.fallback = func() (*Stream, error) {
+		if ctx.Err() != nil {
+			return nil, Unsent(ctx, nil)
+		}
+		next, err := c.openStreamViaRemote(ctx, line)
+		if err == nil {
+			c.markRemoteBridge()
+		}
+		return next, err
+	}
+	return s, nil
+}
+
+func (c *Client) openStreamAPIBridge(ctx context.Context, line []byte) (*Stream, error) {
 	if len(line) > maxArgRequestBytes {
 		return nil, Unsent(ctx, fmt.Errorf("request of %d bytes: %w", len(line), ErrRequestTooLarge))
 	}
@@ -539,6 +667,18 @@ func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
 	}
 	s, _, err := c.start(ctx, cmd, false)
 	return s, err
+}
+
+func (c *Client) openStreamViaRemote(ctx context.Context, line []byte) (*Stream, error) {
+	d, err := c.OpenDuplex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.WriteLine(line); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d.Stream, nil
 }
 
 // newSession opens an exec channel, failing unsent (Unsent) when it cannot
@@ -648,16 +788,35 @@ func (d *Duplex) CloseWrite() error { return d.in.Close() }
 func (s *Stream) Next() ([]byte, error) {
 	line, err := readLine(s.r)
 	if err == nil {
+		s.gotLine = true
 		return line, nil
 	}
 	if !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	waitErr := s.sess.Wait()
-	if waitErr == nil && s.stderr.String() == "" {
+	stderr := s.stderr.String()
+	if !s.gotLine && isMissingAPIBridge(stderr, waitErr) {
+		s.missingAPIBridge = true
+		if fb := s.fallback; fb != nil {
+			s.fallback = nil
+			next, ferr := fb()
+			if ferr == nil {
+				s.stop()
+				_ = s.sess.Close()
+				s.sess = next.sess
+				s.r = next.r
+				s.stderr = next.stderr
+				s.stop = next.stop
+				s.missingAPIBridge = false
+				return s.Next()
+			}
+		}
+	}
+	if waitErr == nil && stderr == "" {
 		return nil, io.EOF
 	}
-	return nil, classifyExit(s.stderr.String(), waitErr)
+	return nil, classifyExit(stderr, waitErr)
 }
 
 // Close ends the stream.
