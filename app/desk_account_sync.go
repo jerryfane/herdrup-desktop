@@ -1053,25 +1053,27 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	// without writing anything (sync.ts UPSERT), and the late upload would
 	// bring the item back. Once a copy shows, the merge deletes it.
 	deleteWaits := false
+	keepWaiting := func(deletes, pending []string, saved func(string) bool, attempts map[string][]promptAttempt) []string {
+		for _, id := range pending {
+			// Settled above: an attempt left is one that may still land.
+			if !slices.Contains(deletes, id) && !saved(id) && len(attempts[id]) > 0 {
+				deletes = append(deletes, id)
+				deleteWaits = true
+			}
+		}
+		return deletes
+	}
 	machineSaved := func(id string) bool {
 		return slices.ContainsFunc(st.Machines, func(m Machine) bool { return m.SyncID == id })
 	}
-	for _, id := range pending {
-		if !slices.Contains(deletes, id) && !machineSaved(id) && len(hostAttempts[id]) > 0 {
-			deletes = append(deletes, id)
-			deleteWaits = true
-		}
+	promptSaved := func(id string) bool {
+		return slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id })
 	}
+	deletes = keepWaiting(deletes, pending, machineSaved, hostAttempts)
+	promptDeletes = keepWaiting(promptDeletes, pendingPrompts, promptSaved, attempts)
 	maps.DeleteFunc(hostAttempts, func(id string, _ []promptAttempt) bool {
 		return !machineSaved(id) && !slices.Contains(deletes, id)
 	})
-	for _, id := range pendingPrompts {
-		if !slices.Contains(promptDeletes, id) && !slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id }) &&
-			slices.ContainsFunc(attempts[id], func(a promptAttempt) bool { return len(a.Open) > 0 && a.Base == revs["prompts/"+id] }) {
-			promptDeletes = append(promptDeletes, id)
-			deleteWaits = true
-		}
-	}
 	// Deletes go first (they free room); the writes start where the last
 	// round the rate limit stopped left off (PushFrom).
 	var dels, writes []account.Change
@@ -1090,7 +1092,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	// left, it goes too. An agreement known by its hash goes once a fields
 	// baseline replaces it, or with its prompt.
 	for id := range attempts {
-		if !slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id }) && !slices.Contains(promptDeletes, id) {
+		if !promptSaved(id) && !slices.Contains(promptDeletes, id) {
 			delete(attempts, id)
 		}
 	}
