@@ -34,6 +34,17 @@ export function chatHarness(harness: string): boolean {
  return ompHarness(harness) || agyHarness(harness) || claudeHarness(harness) || codexHarness(harness);
 }
 
+/** Whether a harness uses external transcript files (Claude Code, Codex) whose session may not
+ *  be readable yet; these fall back quietly to Terminal on `transcript_unsupported` and recover
+ *  in the background, while omp and agy keep their existing chat-poll retry behavior. */
+export function externalChatHarness(harness: string): boolean {
+ return claudeHarness(harness) || codexHarness(harness);
+}
+
+/** Minimum interval between calm background recovery checks after an external harness falls back
+ *  to Terminal on `transcript_unsupported`. */
+export const CHAT_RECOVERY_INTERVAL_MS = 10_000;
+
 /** Per-harness transcript capabilities advertised by the server (absent = false). */
 export interface TranscriptCapabilities {
  transcriptAgy?: boolean;

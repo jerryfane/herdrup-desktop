@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agyHarness, chatAvailableFor, chatHarness, claudeHarness, codexHarness, ompHarness } from "../src/topicsModel";
+import { agyHarness, chatAvailableFor, chatHarness, claudeHarness, codexHarness, externalChatHarness, ompHarness } from "../src/topicsModel";
 
 test("agyHarness, claudeHarness, and codexHarness match plain or named builds and stay distinct", () => {
   expect(["agy", "AGY", "agy-cli", "agy 1.5", "agyx", "omp", "claude", ""].map(agyHarness)).toEqual([
@@ -19,6 +19,10 @@ test("agyHarness, claudeHarness, and codexHarness match plain or named builds an
   expect(chatHarness("claude")).toBe(true);
   expect(chatHarness("codex")).toBe(true);
   expect(chatHarness("gemini")).toBe(false);
+  expect(externalChatHarness("claude")).toBe(true);
+  expect(externalChatHarness("codex")).toBe(true);
+  expect(externalChatHarness("omp")).toBe(false);
+  expect(externalChatHarness("agy")).toBe(false);
 });
 
 test("chatAvailableFor gates agy, claude, and codex on their server capabilities for desktop and web/guest views", () => {

@@ -411,7 +411,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       catch (error) { chatChoice.value = defaultChatMode(); report(error); }
     };
     const chatPreferenceRow = el("label", "settings-row"), chatPreferenceLines = el("span", "settings-row-lines");
-    chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat transcript open in the terminal. Topics applies to omp."));
+    chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat open in the terminal. Topics is for omp."));
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
