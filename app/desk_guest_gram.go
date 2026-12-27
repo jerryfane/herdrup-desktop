@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
@@ -116,6 +117,11 @@ func (d *Desk) gramAnswer(ctx context.Context, l *link, params herdrapi.GramList
 		lister = &pacedLister{guestGramLister: l.guest, g: l.gram}
 	}
 	page, listErr := guestGramPage(ctx, lister, limit, params)
+	if l.gram != nil && errors.Is(listErr, guest.ErrRevoked) {
+		l.gram.mu.Lock()
+		l.gram.revoked = true
+		l.gram.mu.Unlock()
+	}
 	if listErr != nil && len(page.Messages) == 0 {
 		return gramstore.Answer{}, listErr
 	}

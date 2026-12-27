@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,8 +71,8 @@ func TestGramLoadsPostsMarksAndDeletes(t *testing.T) {
 	if s.Phase != "loaded" || !slices.Equal(snapIDs(s), []string{"a2", "a1"}) || s.UnreadCount != 1 || s.Status != "Refreshed" {
 		t.Fatalf("after load: %+v", s)
 	}
-	if s.Messages[0].Machine != "127.0.0.1" || len(s.Agents) != 1 || s.Agents[0].From != "vetrina" {
-		t.Fatalf("local sender machine %q agents %+v", s.Messages[0].Machine, s.Agents)
+	if s.Messages[0].Machine != "127.0.0.1" {
+		t.Fatalf("local sender machine %q", s.Messages[0].Machine)
 	}
 	// A second refresh is answered unchanged against the digest.
 	if err := d.GramRefresh(ctx); err != nil {
@@ -1102,12 +1103,39 @@ func TestGramMarkAllReadReportsAnIncompleteList(t *testing.T) {
 	}
 }
 
-// Review P3 on #197: when only a past sender's eligibility changes (its
-// machine's Gram relay is turned off while the peer is degraded, so no
-// roster recipient changes), the agent list is published again without it.
-func TestGramRepublishesWhenOnlyASendersEligibilityChanges(t *testing.T) {
+// #380: a sender whose agent is gone, archived or on a machine that is away
+// keeps its message, but herdr would refuse a post to it, so it is not
+// offered. The senders that remain come first, by their agent's name.
+func TestGramOffersOnlySendersThatStillExist(t *testing.T) {
+	g := fakeherdr.NewGram("store-1")
+	for i, from := range []string{"lab/w2:p3/scout", "kept", "away/pilot", "old", "gone"} {
+		m := agentMsg(fmt.Sprintf("m%d", i), "hello", false)
+		m.From = from
+		g.Add(m, nil)
+	}
+	d := gramRosterDesk(t, g, true, []any{
+		map[string]any{"pane_id": "w1:p1", "agent_status": "idle", "name": "quiet"},
+		map[string]any{"pane_id": "w1:p2", "agent_status": "idle", "name": "kept"},
+		map[string]any{"pane_id": "w1:p3", "agent_status": "idle", "name": "old", "archived": map[string]any{"at": "2026-01-01T00:00:00Z", "by": "api"}},
+		map[string]any{"pane_id": "lab/w2:p3", "agent_status": "idle", "name": "lab/scout", "machine_id": "lab", "reachability": "reachable", "gram_reachable": true},
+		map[string]any{"pane_id": "away/w1:p1", "agent_status": "idle", "name": "away/pilot", "machine_id": "away", "reachability": "degraded", "gram_reachable": true},
+	})
+	local := d.GramState().LocalMachine
+	gramAgentsBecome(t, d, []GramAgent{
+		{From: "kept", Name: "kept", Machine: local},
+		{From: "lab/scout", Name: "scout", Machine: "lab"},
+		{From: "quiet", Name: "quiet", Machine: local},
+	})
+	if s := d.GramState(); len(s.Messages) != 5 {
+		t.Fatalf("messages %v, want all five kept", snapIDs(s))
+	}
+}
+
+// Review P3 on #197: when a past sender stops being offered (its machine's
+// Gram relay is turned off), the agent list is published again without it.
+func TestGramRepublishesWhenASendersEligibilityChanges(t *testing.T) {
 	lab := func(reachable bool) []any {
-		return []any{map[string]any{"pane_id": "lab/w1:p1", "agent_status": "idle", "name": "lab/scout", "machine_id": "lab", "reachability": "degraded", "gram_reachable": reachable}}
+		return []any{map[string]any{"pane_id": "lab/w1:p1", "agent_status": "idle", "name": "lab/scout", "machine_id": "lab", "reachability": "reachable", "gram_reachable": reachable}}
 	}
 	g := fakeherdr.NewGram("store-1")
 	m := agentMsg("l1", "from the lab", false)

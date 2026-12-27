@@ -271,7 +271,10 @@ type gramDesk struct {
 	// scope counts a folder share's member-set changes (gramRetireScope): a
 	// list asked under an earlier scope was authorized for other terminals,
 	// so its answer is dropped.
-	scope   int
+	scope int
+	// revoked: the host answered a shared agent's list that the share is
+	// gone (guest.ErrRevoked, gramAnswer); watchGram hands back on it.
+	revoked bool
 	machine string // the connection's machine, for local senders
 	// roster is the connection's agent list (desk.go session, gramRoster),
 	// for the agents a message can go to beyond the ones that wrote.
@@ -374,6 +377,7 @@ func (d *Desk) gramSwap(l *link, machine string) *gramstore.Composer {
 	g.link, g.machine, g.roster, g.rosterMarksGram, g.replySupported = l, machine, nil, false, false
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	g.epoch++
+	g.revoked = false
 	g.inbox = gramstore.Inbox{}
 	g.pending, g.pendingExtras, g.deleted, g.markingRead = nil, map[string]herdrapi.GramMessageExtras{}, map[string]bool{}, map[string]bool{}
 	g.pendingWakeAt = time.Time{}
@@ -411,19 +415,18 @@ func (d *Desk) gramRoster(l *link, agents []herdrapi.AgentInfo, caps *herdrapi.S
 	before := g.agentsLocked()
 	replyChanged := g.replySupported != reply
 	g.roster, g.rosterMarksGram, g.replySupported = agents, marks, reply
-	// The whole list, past senders included: a sender's eligibility can
-	// change while the roster's own recipients don't.
 	if replyChanged || !slices.Equal(before, g.agentsLocked()) {
 		d.publishGramLocked(g)
 	}
 }
 
-// agentsLocked are the agents a message can go to: the ones that wrote,
-// newest first, then every other agent herdr would deliver to
-// (gramRecipients). A sender herdr says it can't relay to keeps its messages
+// agentsLocked are the agents a message can go to (gramRecipients): the ones
+// that wrote, newest first, then the rest. A sender herdr would refuse
+// (removed, archived, its machine away or not relayed to) keeps its messages
 // but is not offered. g.mu must be held.
 func (g *gramDesk) agentsLocked() []GramAgent {
 	agents := []GramAgent{}
+	rest := gramRecipients(g.roster, g.machine, g.rosterMarksGram)
 	seen := map[string]bool{}
 	for _, m := range g.visibleLocked() {
 		if m.Direction != herdrapi.GramDirectionAgentToOwner || seen[m.From] {
@@ -431,22 +434,15 @@ func (g *gramDesk) agentsLocked() []GramAgent {
 		}
 		seen[m.From] = true
 		a, ok := gramstore.AgentForSender(m.From, g.roster)
-		if ok && a.Name != nil {
-			seen[*a.Name] = true
-		}
-		if ok && gramRelayDenied(a, g.rosterMarksGram) {
+		if !ok {
 			continue
 		}
-		row := gramRow(m, g.machine, false, false, herdrapi.GramMessageExtras{})
-		agents = append(agents, GramAgent{From: m.From, Name: row.Name, Machine: row.Machine})
-	}
-	for _, a := range gramRecipients(g.roster, g.machine, g.rosterMarksGram) {
-		if !seen[a.From] {
-			seen[a.From] = true
-			agents = append(agents, a)
+		if i := slices.IndexFunc(rest, func(r GramAgent) bool { return a.Name != nil && r.From == *a.Name }); i >= 0 {
+			agents = append(agents, rest[i])
+			rest = slices.Delete(rest, i, i+1)
 		}
 	}
-	return agents
+	return append(agents, rest...)
 }
 
 // gramRecipients are the roster agents a gram.post to: names: every named,
@@ -843,15 +839,23 @@ func (d *Desk) gramSetVisibleOn(g *gramDesk, visible bool) {
 	}
 }
 
+// sharesGram reports whether hub link l's owner still shares its Gram.
+func (l *link) sharesGram() bool {
+	l.gram.mu.Lock()
+	revoked := l.gram.revoked
+	l.gram.mu.Unlock()
+	return !revoked && l.guest.Features().Gram
+}
+
 // watchGram polls Gram for connection ctx of l until it ends, or, for a
 // shared agent in the combined guest Gram, until its owner stops sharing
-// Gram (the hub then asks again: guestGramHub.run).
+// Gram or the agent (the hub then asks again: guestGramHub.run).
 func (d *Desk) watchGram(ctx context.Context, l *link) {
 	g := d.gramFor(l)
 	// A hub link's discovery (guestGramHub.discoverGram) has just read them.
 	membersAt := time.Now()
 	for {
-		if l.gram != nil && !l.guest.Features().Gram {
+		if l.gram != nil && !l.sharesGram() {
 			return
 		}
 		g.mu.Lock()
@@ -891,8 +895,8 @@ func (d *Desk) watchGram(ctx context.Context, l *link) {
 			}
 			wait = pollBadge
 		}
-		// The poll's admission may have said the owner stopped sharing Gram.
-		if l.gram != nil && !l.guest.Features().Gram {
+		// The poll's admission may have said the owner stopped sharing.
+		if l.gram != nil && !l.sharesGram() {
 			return
 		}
 		// A shared agent without session reuse polls no sooner than its next

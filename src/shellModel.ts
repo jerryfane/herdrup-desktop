@@ -168,7 +168,12 @@ export function createGuestGramPush(deps: GuestGramPushDeps) {
   let pendingGrant: string | null = null;
   return {
     pending: () => pendingGrant,
-    clear: () => { pendingGrant = null; },
+    /** The user went elsewhere: the tap is over, so the share opened later stays where they put it. */
+    clear: () => {
+      if (pendingGrant === null) return;
+      pendingGrant = null;
+      deps.ackGramOpened();
+    },
     handleTap: (target: string) => {
       if (!target.startsWith("guest:")) {
         pendingGrant = null;

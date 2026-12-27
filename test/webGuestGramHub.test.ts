@@ -15,6 +15,7 @@ import {
 import { registerFiles } from "../src/web/files";
 import { setLink, type GuestAccess, type WebLink } from "../src/web/link";
 import { setSharedAgents } from "../src/web/view";
+import { revoked } from "../src/webguest/errors";
 import type { Access as TransportAccess } from "../src/webguest/transport";
 
 const store = new Map<string, string>();
@@ -527,6 +528,121 @@ test("sibling discovery recovers from transient failures, rediscovers later-enab
   jest.advanceTimersByTime(120_000 + 1);
   await flushMicrotasks();
   expect((await guestGramDesk.guestGramState!()).grants.find(item => item.grant.id === transientID)?.grant.gram).toBe(true);
+ } finally {
+  jest.useRealTimers();
+ }
+});
+
+test("a share revoked while its Gram is watched is withdrawn at once, shown or hidden, and is not asked again (#694)", async () => {
+ const active = makeAccess("g-act", "active", "H1");
+ const shown = makeAccess("g-shown", "shown", "H2");
+ const hidden = makeAccess("g-hidden", "hidden", "H3");
+ const taken = new Set<string>();
+ const asked: string[] = [];
+ const link = (grant: TransportAccess) => makeMockLinkWithFeatures(
+  grant,
+  () => ({ gram: true, push: false, multiRequest: true }),
+  method => {
+   asked.push(grant.guestID);
+   if (taken.has(grant.guestID)) throw revoked();
+   if (method === "agent.list") return { type: "agent_list", agents: [{ terminal_id: grant.agentTarget, name: grant.agentName }] };
+   if (method === "gram.list") return { messages: [{ id: "m1", direction: "agent_to_owner", from: grant.agentName, text: "hi", created_unix_ms: 1000, read: false }], has_more: false };
+   throw new Error("unexpected " + method);
+  },
+ );
+ jest.useFakeTimers();
+ try {
+  setGuestGramSource({
+   listGrants: async () => [active, shown, hidden],
+   openGrant: async grant => ({ link: link(grant), close: () => {} }),
+   onChange: () => () => {},
+  });
+  setLink(link(active), null);
+  await guestGramDesk.guestGramSetVisible!(true);
+  await flushMicrotasks();
+  const state = async (access: TransportAccess) => (await guestGramDesk.guestGramState!()).grants.find(item => item.grant.id === grantKey(access))!;
+  const quietAfter = async (access: TransportAccess) => {
+   const before = asked.filter(id => id === access.guestID).length;
+   jest.advanceTimersByTime(300_000);
+   await flushMicrotasks();
+   expect(asked.filter(id => id === access.guestID).length).toBe(before);
+  };
+
+  // Gram shows: its head list is what learns of it.
+  await guestGramDesk.guestGramSetRecipient!(grantKey(shown));
+  expect((await state(shown)).gram.messages).toHaveLength(1);
+  taken.add(shown.guestID);
+  jest.advanceTimersByTime(GRAM_POLL_VISIBLE_MS + 1);
+  await flushMicrotasks();
+  expect((await state(shown)).grant).toMatchObject({ gram: false, ready: true, error: revoked().message });
+  expect((await state(shown)).gram.messages).toEqual([]);
+  expect((await guestGramDesk.guestGramState!()).recipient).toBe("");
+  await expect(guestGramDesk.guestGramSetRecipient!(grantKey(shown))).rejects.toThrow("doesn't share Gram");
+  expect((await state(hidden)).grant.gram).toBe(true);
+  await quietAfter(shown);
+
+  // Gram hidden: its unread badge is.
+  await guestGramDesk.guestGramSetVisible!(false);
+  await flushMicrotasks();
+  taken.add(hidden.guestID);
+  jest.advanceTimersByTime(60_000);
+  await flushMicrotasks();
+  expect((await state(hidden)).grant).toMatchObject({ gram: false, ready: true, error: revoked().message });
+  await quietAfter(hidden);
+
+  // The connected share goes the same way.
+  await guestGramDesk.guestGramSetRecipient!(grantKey(active));
+  taken.add(active.guestID);
+  jest.advanceTimersByTime(60_000);
+  await flushMicrotasks();
+  expect((await state(active)).grant.gram).toBe(false);
+  expect((await guestGramDesk.guestGramState!()).recipient).toBe("");
+ } finally {
+  jest.useRealTimers();
+ }
+});
+
+test("a held grant whose link cannot be opened, or whose list cannot be read, is listed with the error and tried again (#1389)", async () => {
+ const active = makeAccess("g-act", "active", "H1");
+ const late = makeAccess("g-late", "late", "H2");
+ const lateID = grantKey(late);
+ let listFails = true, openFails = true;
+ const link = (grant: TransportAccess) => makeMockLinkWithFeatures(
+  grant,
+  () => ({ gram: true, push: false, multiRequest: true }),
+  method => {
+   if (method === "agent.list") return { type: "agent_list", agents: [{ terminal_id: grant.agentTarget, name: grant.agentName }] };
+   if (method === "gram.list") return { messages: [], has_more: false };
+   throw new Error("unexpected " + method);
+  },
+ );
+ jest.useFakeTimers();
+ try {
+  setGuestGramSource({
+   listGrants: async () => { if (listFails) throw new Error("storage failed"); return [active, late]; },
+   openGrant: async grant => { if (openFails) throw new Error("storage failed"); return { link: link(grant), close: () => {} }; },
+   onChange: () => () => {},
+  });
+  setLink(link(active), null);
+  await guestGramDesk.guestGramSetVisible!(true);
+  await flushMicrotasks();
+  const lateState = async () => (await guestGramDesk.guestGramState!()).grants.find(item => item.grant.id === lateID);
+  expect(await lateState()).toBeUndefined();
+
+  // The list reads again on its own; the link still fails: listed, with why.
+  listFails = false;
+  jest.advanceTimersByTime(30_000 + 1);
+  await flushMicrotasks();
+  expect((await lateState())?.grant).toMatchObject({ agent: "late", ready: true, gram: false, error: "storage failed" });
+
+  // A refresh tries it now, and the timer does later.
+  await guestGramDesk.guestGramRefresh!([]);
+  expect((await lateState())?.grant.error).toBe("storage failed");
+  openFails = false;
+  jest.advanceTimersByTime(30_000 + 1);
+  await flushMicrotasks();
+  expect((await lateState())?.grant).toMatchObject({ ready: true, gram: true });
+  expect((await lateState())?.grant.error).toBeUndefined();
  } finally {
   jest.useRealTimers();
  }

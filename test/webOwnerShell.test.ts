@@ -536,4 +536,17 @@ test("guest Gram push from another connection waits until the share offers Gram,
  expect(acks).toBe(3);
  expect(errors.map(String)).toEqual(["Error: relay offline"]);
  expect(renders).toBeGreaterThan(0);
+
+ // 4. Tap for a share that does not load, then going elsewhere (#1389): the tap is over, so the
+ //    app does not replay it on a reload, and opening that share later leaves the user there.
+ ctrl.handleTap("guest:h3/g5");
+ await Promise.resolve();
+ expect(ctrl.pending()).toBe("h3/g5");
+ ctrl.clear();
+ ctrl.clear();
+ expect(acks).toBe(4);
+ state = shareState("h3", "g5");
+ offeredGrants.add("h3/g5");
+ expect(ctrl.revealIfReady()).toBe(false);
+ expect(activated).toEqual(["h1/g7", "h1/g7"]);
 });

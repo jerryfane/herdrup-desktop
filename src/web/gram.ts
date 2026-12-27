@@ -65,6 +65,8 @@ interface State {
  link: WebLink | null;
  /** The owner link link belongs to: the owner's Gram; null for a guest's. */
  owner: OwnerLink | null;
+ /** The owner no longer shares this agent (GuestError "revoked"): its Gram is withdrawn for good. */
+ revoked: boolean;
  life: AbortController;
  inbox: Inbox;
  /** The owner's posts acknowledged but not yet in an accepted head list (gramInbox.ts). */
@@ -129,7 +131,7 @@ interface State {
 
 function fresh(link: WebLink | null, visible: boolean, owner: OwnerLink | null = null): State {
  return {
-  link, owner, life: new AbortController(), inbox: new Inbox(), pending: [], phase: link ? "loading" : "idle", unavailable: "",
+  link, owner, revoked: false, life: new AbortController(), inbox: new Inbox(), pending: [], phase: link ? "loading" : "idle", unavailable: "",
   notes: new Map(), refreshAck: "", refreshNote: "",
   saved: new SavedStore(owner ? OWNER_SAVED_KEY : "herdrup.gram.saved." + (link?.access.guestID ?? ""), () => typeof localStorage === "undefined" ? null : localStorage), expiryOwed: new Map(),
   ackToken: 0, failures: 0,
@@ -157,7 +159,6 @@ interface HubEntry {
  agentNameRev: number;
  ready: boolean;
  admitted: boolean;
- revoked: boolean;
  error: string;
  wakeDiscovery: (() => void) | null;
  probeInFlight: Promise<void> | null;
@@ -166,6 +167,9 @@ interface HubEntry {
 let guestSource: GuestGrantSource | null = null;
 let guestSourceOff: (() => void) | null = null;
 const guestHub = new Map<string, HubEntry>();
+/** Held grants whose link could not be opened: listed with the error, opened again by hubRetry. */
+const guestUnopened = new Map<string, { access: TransportAccess; error: string }>();
+let hubRetry: ReturnType<typeof setTimeout> | undefined;
 let guestOrder: string[] = [];
 let guestRecipient = "";
 let hubSyncVersion = 0;
@@ -199,7 +203,7 @@ function entrySharesGram(entry: HubEntry): boolean {
 function stateSharesGram(state: State): boolean {
  if (!state.link || !isLive(state)) return false;
  if (state.owner) return true;
- if (state === g) return state.link.features().gram;
+ if (state === g) return !state.revoked && state.link.features().gram;
  const entry = hubEntryFor(state);
  return entry !== null && entrySharesGram(entry);
 }
@@ -301,6 +305,9 @@ function clearGuestHub() {
  hubSyncVersion++;
  for (const entry of guestHub.values()) closeHubEntry(entry);
  guestHub.clear();
+ guestUnopened.clear();
+ clearTimeout(hubRetry);
+ hubRetry = undefined;
  guestOrder = [];
  guestRecipient = "";
 }
@@ -381,12 +388,28 @@ async function refreshFolderMembers(state: State, link: WebLink): Promise<void> 
  observeRoster(state, seq, folderID, list);
 }
 
-/** Resets a sibling whose host stopped sharing Gram: attached files and recipient selection drop
- *  so the composer never posts to a withdrawn grant, and discovery resumes at bounded cadence. */
+/** A guest's failed Gram read: when it says the share is revoked, its Gram is withdrawn now and its
+ *  watch ends (true). */
+function withdrawnRevoked(state: State, error: unknown): boolean {
+ if (state.owner || !(error instanceof GuestError) || error.kind !== "revoked") return false;
+ state.revoked = true;
+ const entry = hubEntryFor(state);
+ if (entry) { entry.error = error.message; withdrawSibling(entry); }
+ else withdrawGram(state);
+ state.wake?.();
+ return true;
+}
+
+/** Withdraws a sibling whose host stopped sharing Gram; discovery resumes at bounded cadence. */
 function withdrawSibling(entry: HubEntry) {
  entry.admitted = false;
- if (guestRecipient === entry.id) guestRecipient = "";
- const st = entry.state;
+ withdrawGram(entry.state);
+}
+
+/** Resets a shared agent's Gram: attached files and recipient selection drop so the composer never
+ *  posts to a withdrawn grant. */
+function withdrawGram(st: State) {
+ if (st.link && guestRecipient === grantKey(st.link.access)) guestRecipient = "";
  st.inbox = new Inbox();
  st.pending = [];
  st.phase = "idle";
@@ -411,7 +434,7 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
  if (entry.probeInFlight) return entry.probeInFlight;
  const signal = entry.state.life.signal;
  const run = (async () => {
-  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
+  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.state.revoked) return;
   try {
    type SiblingListReply = { agents?: { name?: string; terminal_id?: string; pane_id?: string }[] };
    const confirmed = await confirmGuestList({
@@ -449,7 +472,7 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
    entry.ready = true;
    entry.admitted = false;
    entry.error = error instanceof Error ? error.message : String(error);
-   if (error instanceof GuestError && error.kind === "revoked") entry.revoked = true;
+   if (error instanceof GuestError && error.kind === "revoked") entry.state.revoked = true;
    publish();
   }
  })().finally(() => {
@@ -464,12 +487,12 @@ function discoverSiblingOnce(entry: HubEntry): Promise<void> {
  *  hands back to bounded rediscovery if Gram sharing is withdrawn. */
 async function runSibling(entry: HubEntry) {
  const signal = entry.state.life.signal;
- while (guestHub.get(entry.id) === entry && !signal.aborted && !entry.revoked) {
+ while (guestHub.get(entry.id) === entry && !signal.aborted && !entry.state.revoked) {
   if (!entrySharesGram(entry)) await discoverSiblingOnce(entry);
-  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.revoked) return;
+  if (guestHub.get(entry.id) !== entry || signal.aborted || entry.state.revoked) return;
   if (entrySharesGram(entry)) {
    await watch(entry.state, entry.link);
-   if (guestHub.get(entry.id) !== entry || signal.aborted) return;
+   if (guestHub.get(entry.id) !== entry || signal.aborted || entry.state.revoked) return;
    withdrawSibling(entry);
   }
   const baseWait = entry.error ? GUEST_GRAM_DISCOVERY_RETRY_MS : GUEST_GRAM_REDISCOVER_MS;
@@ -479,14 +502,25 @@ async function runSibling(entry: HubEntry) {
  }
 }
 
+/** Runs syncGuestHub again later: the browser's storage failed it, and nothing else would. */
+function retryGuestHub() {
+ clearTimeout(hubRetry);
+ hubRetry = setTimeout(() => void syncGuestHub(), GUEST_GRAM_DISCOVERY_RETRY_MS);
+}
+
 async function syncGuestHub() {
  const source = guestSource;
  const activeLink = g.owner ? null : g.link;
  if (!source || !activeLink) return;
  const at = ++hubSyncVersion;
+ clearTimeout(hubRetry);
+ hubRetry = undefined;
  const activeID = grantKey(activeLink.access);
  let grants: TransportAccess[];
- try { grants = await source.listGrants(); } catch { return; }
+ try { grants = await source.listGrants(); } catch {
+  if (at === hubSyncVersion) retryGuestHub();
+  return;
+ }
  if (at !== hubSyncVersion || g.owner || g.link !== activeLink) return;
  const wanted = new Set<string>();
  const order: string[] = [];
@@ -504,6 +538,7 @@ async function syncGuestHub() {
    closeHubEntry(entry);
   }
  }
+ for (const id of [...guestUnopened.keys()]) if (id === activeID || !wanted.has(id)) guestUnopened.delete(id);
  if (guestRecipient !== "" && guestRecipient !== activeID && !wanted.has(guestRecipient)) guestRecipient = "";
  const toOpen = grants.filter(grant => {
   const id = grantKey(grant);
@@ -513,7 +548,13 @@ async function syncGuestHub() {
  await Promise.all(toOpen.map(async grant => {
   const id = grantKey(grant);
   let opened: { link: WebLink; close(): void };
-  try { opened = await source.openGrant(grant); } catch { return; }
+  try { opened = await source.openGrant(grant); } catch (error) {
+   if (at !== hubSyncVersion) return;
+   guestUnopened.set(id, { access: grant, error: error instanceof Error ? error.message : String(error) });
+   publish();
+   retryGuestHub();
+   return;
+  }
   if (at !== hubSyncVersion || g.owner || g.link !== activeLink || guestHub.has(id)) {
    opened.close();
    return;
@@ -523,9 +564,10 @@ async function syncGuestHub() {
   if (!state.visible) state.composer.pause();
   const entry: HubEntry = {
    id, state, link: opened.link, agentName: "", agentNameRev: 0,
-   ready: false, admitted: false, revoked: false, error: "",
+   ready: false, admitted: false, error: "",
    wakeDiscovery: null, probeInFlight: null, close: opened.close,
   };
+  guestUnopened.delete(id);
   guestHub.set(id, entry);
   publish();
   void runSibling(entry);
@@ -741,7 +783,7 @@ function prefixGuestSnap(s: GramSnapshot, id: string): GramSnapshot {
  return { ...s, messages: s.messages.map(m => ({ ...m, id: prefix + m.id })) };
 }
 
-function failedLaneSnapshot(state: State, local: string): GramSnapshot {
+function failedLaneSnapshot(state: Pick<State, "headSeq" | "visible">, local: string): GramSnapshot {
  return {
   phase: "unavailable", unavailable: NOT_DEPLOYED_OR_LOST, messages: [], unreadCount: 0, headSeq: state.headSeq, hasMore: false,
   loadingOlder: false, refreshing: false, markingAllRead: false, agents: [], saved: [], localMachine: local,
@@ -793,8 +835,18 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
  for (const id of guestOrder) {
   if (id === activeID) addActive();
   else {
-   const entry = guestHub.get(id);
+   const entry = guestHub.get(id), unopened = guestUnopened.get(id);
    if (entry) addEntry(entry);
+   else if (unopened) {
+    const { access, error } = unopened;
+    grants.push({
+     grant: {
+      id, agent: access.folderName || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget,
+      gram: false, ready: true, ...(access.folderID ? { folder: true, members: [] } : {}), error,
+     },
+     gram: failedLaneSnapshot({ headSeq: 0, visible: g.visible }, access.machineLabel),
+    });
+   }
   }
  }
  addActive();
@@ -852,11 +904,12 @@ export const guestGramDesk: Partial<DeskFns> = {
   return grew;
  },
  async guestGramRefresh(grants?: string[]) {
+  if (hubRetry !== undefined) await syncGuestHub();
   const targets = guestTargetStates(grants);
   const filter = grants && grants.length > 0 ? new Set(grants) : null;
   const rediscover: HubEntry[] = [];
   for (const [id, entry] of guestHub) {
-   if ((!filter || filter.has(id)) && !entrySharesGram(entry) && !entry.revoked) rediscover.push(entry);
+   if ((!filter || filter.has(id)) && !entrySharesGram(entry) && !entry.state.revoked) rediscover.push(entry);
   }
   const runs: Promise<unknown>[] = targets.map(state => {
    const link = state.link;
@@ -951,6 +1004,7 @@ async function headAnswer(state: State, link: WebLink, limit: number, sent: Writ
  state.loading = false;
  const queued = state.refreshQueued;
  state.refreshQueued = false;
+ if (withdrawnRevoked(state, error)) return "failed";
  if (queued) queueMicrotask(() => void refresh(state, link));
  if (discarded) { queueMicrotask(() => recover(state)); publish(); return "discarded"; }
  if (!answer) {
@@ -1010,7 +1064,10 @@ async function refresh(state: State, link: WebLink) {
 async function badge(state: State, link: WebLink, signal: AbortSignal = state.life.signal) {
  const sent = { ...state.writes }, counted = state.counted;
  let answer;
- try { ({ answer } = await gramAnswer(state, link, 0, true, undefined, signal)); } catch { return; }
+ try { ({ answer } = await gramAnswer(state, link, 0, true, undefined, signal)); } catch (error) {
+  if (isLive(state)) withdrawnRevoked(state, error);
+  return;
+ }
  if (!state.owner && answer.hasMore) return;
  if (!isLive(state) || !accepted(state, sent, "badge")) return;
  // A head list or page accepted since this was asked set a newer count.

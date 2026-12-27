@@ -119,6 +119,7 @@ function selectTab(next: typeof tab) {
     else guestActions.agents();
     return;
   }
+  guestGramPush.clear();
   if (next !== "agents") cancelReconnectRestore();
   tab = next; choosingHost = false; settingsAsked = false; settingsPushed = false;
   buildTabBar(); void buildTopBar(); render();
@@ -192,13 +193,14 @@ function setAccountSignedIn(next: boolean) {
 // The guest home's top and tab bars as last built (render): its tab and whether its Gram tab is
 // offered; null while the owner's bars show.
 let guestBar: { tab: "agents" | "gram" | "settings"; gram: boolean } | null = null;
+const openGuestAgent = (target: AgentTarget) => { guestTab = "agents"; void selectInteraction(target).then(render); };
 const guestActions = {
   agents: () => { guestGramPush.clear(); guestTab = "agents"; settingsPushed = false; render(); },
   settings: () => { guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); guestTab = "settings"; settingsPushed = false; render(); },
   // The guest's one Gram (#697): every shared agent's, with one selected or All agents.
   gram: (grant: string | null = null) => { guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); selectGuestGram(grant); guestTab = "gram"; settingsPushed = false; render(); },
   hosts: () => {
-    closeWriter(); cancelReconnectRestore(); closeInteraction();
+    guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); closeInteraction();
     if (webGuest && !accountSignedIn) {
       void Desk.sharedConnections().then(grants => {
         const next = grants[0];
@@ -214,9 +216,9 @@ const guestActions = {
     }
     choosingHost = true; render();
   },
-  open: (target: AgentTarget) => { guestTab = "agents"; void selectInteraction(target).then(render); },
+  open: (target: AgentTarget) => { guestGramPush.clear(); openGuestAgent(target); },
   switchShare: async (open: ShareOpen, paneID?: string) => {
-    closeWriter(); cancelReconnectRestore(); closeInteraction();
+    guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); closeInteraction();
     autoOpenShareID = open.id;
     autoOpenPaneID = paneID ?? null;
     guestTab = "agents";
@@ -306,6 +308,7 @@ function markCreateButtons() {
   syncAgentSearchVisibility();
 }
 function openHostsScreen() {
+  guestGramPush.clear();
   closeWriter();
   cancelReconnectRestore();
   if (state.demo) { closeInteraction(); void Desk.disconnect(); }
@@ -1102,7 +1105,7 @@ events.boardChanged.on((b) => {
     const first = rows.find(r => r.id === autoOpenPaneID) ?? rows[0];
     if (first) {
       autoOpenShareID = null; autoOpenPaneID = null;
-      guestActions.open({ machineID: b.machineID, session: b.session, paneID: first.id });
+      openGuestAgent({ machineID: b.machineID, session: b.session, paneID: first.id });
       return;
     }
   }
