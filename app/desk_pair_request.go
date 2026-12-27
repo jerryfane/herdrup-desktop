@@ -485,7 +485,7 @@ func (d *Desk) tryPairedMachine(ctx context.Context, m Machine, approver string)
 			approver = "your other device"
 		}
 		return PairRefused, fmt.Sprintf("Its host key isn't the one %s pinned, so this device didn't connect.", approver)
-	case isAuthError(err):
+	case bridge.AuthFailed(err):
 		return PairRefused, "It didn't accept this device's key."
 	}
 	return PairUnreachable, ""

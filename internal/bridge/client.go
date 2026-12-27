@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -209,6 +210,20 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}()
 	go c.keepAlive()
 	return c, nil
+}
+
+// AuthFailed reports a login the machine refused, or a private key that
+// cannot be used.
+func AuthFailed(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "unable to authenticate") ||
+		strings.Contains(err.Error(), "read private key"))
+}
+
+// Permanent reports a failure that connecting again cannot fix.
+func Permanent(err error) bool {
+	var changed *HostKeyChangedError
+	return errors.As(err, &changed) || errors.Is(err, ErrHerdrNotInstalled) ||
+		errors.Is(err, ErrHerdrIncompatible) || AuthFailed(err)
 }
 
 func authMethods(cfg Config) ([]ssh.AuthMethod, error) {
