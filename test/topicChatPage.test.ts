@@ -1323,6 +1323,33 @@ test("a message that didn't go out to a sleeping agent brings its Wake button ba
  expect(calls.filter(c => c.method === "Desk.WakeAgent")).toHaveLength(1);
 });
 
+test("an agent opened asleep shows its strip and Wake button", async () => {
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true });
+ expect(withClass(doc.body, "sleeping-wake-btn").map(n => n.shown())).toEqual([true]);
+});
+
+// #1414: herdr waits 30 s per request for a wake that can take minutes; only another answer ends it.
+test("a wake that outlasts herdr's wait stays waking until herdr says how it ended", async () => {
+ const waits: PromiseWithResolvers<void>[] = [];
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true }, { "Desk.WakeAgent": () => { const wait = Promise.withResolvers<void>(); waits.push(wait); return wait.promise; } });
+ withClass(doc.body, "sleeping-wake-btn")[0]!.click();
+ await settle();
+ const stillWaking = () => new Error("herdr: pane_waking: the pane's agent is waking from hibernation; retry");
+ waits[0]!.reject(stillWaking());
+ await settle();
+ expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
+ waits[1]!.reject(new Error("herdr: pane_wake_failed: disk full"));
+ await settle();
+ expect(sleepingStrip()).toEqual({ phase: "wake_failed", button: "Retry" });
+ // The board says the agent runs: nothing asks again.
+ withClass(doc.body, "sleeping-wake-btn")[0]!.click();
+ await settle();
+ page.interactionBoard({ machineID: "m1", session: "", board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p1" }] }] } } as unknown as Parameters<typeof page.interactionBoard>[0]);
+ waits[2]!.reject(stillWaking());
+ await settle();
+ expect(waits).toHaveLength(3);
+});
+
 test("a message the draft store refuses wakes nothing", async () => {
  await openPage("chat", topicPage(), topicPage(), { hibernated: true });
  const store = G.localStorage as { setItem: (k: string, v: string) => void }, setItem = store.setItem;
@@ -5778,5 +5805,18 @@ test("background prompt-send verification keeps neutral state until settled, sur
    await settle();
    expect(status().text()).toBe("second prompt refused");
   }
+
+  // 9. The latest send's own outcome replaces a footer text that isn't about a send (#1416).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-10" });
+  send("latest prompt");
+  await settle();
+  answers["Desk.ReadAgentText"] = () => Promise.reject(new Error("screen not readable"));
+  emit("paneActionChosen", { paneID: "p1", action: "copy-screen", sheet: null });
+  await settle();
+  expect(status().text()).toBe("screen not readable");
+  emit("prompt-send:settled", { token, verifyID: "pv-10", delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  await settle();
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+  expect(pressBtn()).toBeDefined();
  });
 });
