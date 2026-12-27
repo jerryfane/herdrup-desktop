@@ -134,6 +134,55 @@ interface ValueFormat {
   decimals: number | null;
 }
 
+const MAX_FORMAT_DECIMALS = 10;
+
+/** Counts fractional digits in a raw numeric cell using the same separator rules as
+ *  `parseChartNumber` (so `12,480` has 0 decimals while `$0.003` and `1.234` have 3). */
+function countDecimalDigits(raw: string): number {
+  let s = raw.trim();
+  s = s.replace(/^[+\-−]\s*/, "");
+  s = s.replace(/^[€$£¥]\s*/, "");
+  s = s.replace(/^[+\-−]\s*/, "");
+  s = s.replace(/\s*(?:%|[€$£¥])$/, "");
+  s = s.replace(/[\s\u00a0\u202f]+/g, "");
+  if (!s || !/^\d[\d.,]*$/.test(s)) return 0;
+
+  const commas = (s.match(/,/g) ?? []).length;
+  const dots = (s.match(/\./g) ?? []).length;
+  if (commas > 0 && dots > 0) {
+    const lastSep = Math.max(s.lastIndexOf(","), s.lastIndexOf("."));
+    return Math.min(MAX_FORMAT_DECIMALS, s.length - lastSep - 1);
+  }
+  if (commas > 1 || dots > 1) return 0;
+  if (commas === 1) {
+    const [head, tail] = s.split(",") as [string, string];
+    if (/^\d{1,3}$/.test(head) && /^\d{3}$/.test(tail)) return 0;
+    return Math.min(MAX_FORMAT_DECIMALS, tail.length);
+  }
+  if (dots === 1) {
+    const [, tail] = s.split(".") as [string, string];
+    return Math.min(MAX_FORMAT_DECIMALS, tail.length);
+  }
+  return 0;
+}
+
+function decimalPlacesOfNumber(abs: number): number {
+  if (!Number.isFinite(abs) || Number.isInteger(abs)) return 0;
+  const s = Number(abs.toPrecision(12)).toString();
+  if (s.includes("e-")) {
+    const [mant, exp] = s.split("e-") as [string, string];
+    const fracLen = mant.includes(".") ? mant.split(".")[1]!.length : 0;
+    return Math.min(MAX_FORMAT_DECIMALS, Number(exp) + fracLen);
+  }
+  const dot = s.indexOf(".");
+  return dot < 0 ? 0 : Math.min(MAX_FORMAT_DECIMALS, s.length - dot - 1);
+}
+
+function tickDecimals(step: number): number {
+  if (!Number.isFinite(step) || step <= 0 || step >= 1) return 0;
+  return decimalPlacesOfNumber(step);
+}
+
 function detectFormat(chart: ChartModel): ValueFormat {
   let prefix = "";
   let suffix = "";
@@ -157,17 +206,17 @@ function detectFormat(chart: ChartModel): ValueFormat {
         if (!suffix) suffix = suf[1]!;
         if (suffix === suf[1]) suffixCount++;
       }
-      const dec = /[.,](\d{1,2})(?:\s*(?:%|[€$£¥]))?$/.exec(s);
-      if (dec) {
+      const decLen = countDecimalDigits(s);
+      if (decLen > 0) {
         hasFrac = true;
-        maxDec = Math.max(maxDec, dec[1]!.length);
+        maxDec = Math.max(maxDec, decLen);
       }
     }
   }
   return {
     prefix: seen > 0 && prefixCount === seen ? prefix : "",
     suffix: seen > 0 && suffixCount === seen ? suffix : "",
-    decimals: hasFrac ? Math.min(2, maxDec) : null,
+    decimals: hasFrac ? Math.min(MAX_FORMAT_DECIMALS, maxDec) : null,
   };
 }
 
@@ -180,13 +229,22 @@ export function formatNum(v: number, fmt: ValueFormat, compact = false, stripTra
   if (compact && abs >= 10_000) {
     return `${sign}${fmt.prefix}${(abs / 1_000).toFixed(1).replace(/\.0$/, "")}k${fmt.suffix}`;
   }
-  const maxFrac = fmt.decimals !== null ? fmt.decimals : Number.isInteger(abs) ? 0 : 2;
+  const maxFrac = fmt.decimals !== null ? fmt.decimals : decimalPlacesOfNumber(abs);
   const minFrac = !stripTrailingZeros && fmt.decimals !== null && abs < 1000 ? fmt.decimals : 0;
   const body = abs.toLocaleString("en-US", {
-    minimumFractionDigits: minFrac,
+    minimumFractionDigits: Math.min(minFrac, maxFrac),
     maximumFractionDigits: maxFrac,
   });
   return `${sign}${fmt.prefix}${body}${fmt.suffix}`;
+}
+
+function formatTick(v: number, fmt: ValueFormat, step: number): string {
+  const tickFmt: ValueFormat = {
+    prefix: fmt.prefix,
+    suffix: fmt.suffix,
+    decimals: Math.max(tickDecimals(step), decimalPlacesOfNumber(Math.abs(v))),
+  };
+  return formatNum(v, tickFmt, true, true);
 }
 
 function niceStep(range: number, targetTicks: number): number {
@@ -198,21 +256,44 @@ function niceStep(range: number, targetTicks: number): number {
   return nice * pow;
 }
 
-function niceTicks(minVal: number, maxVal: number, target = 4): { min: number; max: number; ticks: number[] } {
+const MAX_AXIS_TICKS = 20;
+
+function niceTicks(
+  minVal: number,
+  maxVal: number,
+  target = 4,
+): { min: number; max: number; step: number; ticks: number[] } {
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+    return { min: 0, max: 1, step: 1, ticks: [0, 1] };
+  }
+  if (minVal > maxVal) [minVal, maxVal] = [maxVal, minVal];
   if (minVal === maxVal) {
-    if (minVal === 0) return { min: 0, max: 1, ticks: [0, 1] };
+    if (minVal === 0) return { min: 0, max: 1, step: 1, ticks: [0, 1] };
     const pad = Math.abs(minVal) * 0.2 || 1;
     minVal = minVal > 0 ? 0 : minVal - pad;
     maxVal = maxVal < 0 ? 0 : maxVal + pad;
   }
-  const step = niceStep(maxVal - minVal, target);
+  const range = maxVal - minVal;
+  if (!Number.isFinite(range) || range <= 0) {
+    return { min: minVal, max: maxVal, step: 1, ticks: [minVal] };
+  }
+  const step = niceStep(range, target);
+  if (!Number.isFinite(step) || step <= 0) {
+    return { min: minVal, max: maxVal, step: 1, ticks: [minVal, maxVal] };
+  }
   const lo = Math.floor(minVal / step) * step;
   const hi = Math.ceil(maxVal / step) * step;
+  const rawCount = Math.round((hi - lo) / step);
+  const count = Math.max(1, Math.min(MAX_AXIS_TICKS, Number.isFinite(rawCount) ? rawCount : 1));
   const ticks: number[] = [];
-  for (let v = lo; v <= hi + step * 1e-6; v += step) {
-    ticks.push(Math.abs(v) < step * 1e-9 ? 0 : Number(v.toPrecision(12)));
+  for (let i = 0; i <= count; i++) {
+    const v = i === count ? hi : lo + i * step;
+    const rounded = Math.abs(v) < step * 1e-9 ? 0 : Number(v.toPrecision(12));
+    if (ticks.length === 0 || ticks[ticks.length - 1] !== rounded) {
+      ticks.push(rounded);
+    }
   }
-  return { min: lo, max: hi, ticks };
+  return { min: lo, max: hi, step, ticks };
 }
 
 /** Fritsch-Carlson monotone cubic spline SVG path (matches v2.src.html `curve(p)`). */
@@ -450,7 +531,7 @@ function layoutLine(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
         kind: "text",
         x: 0,
         y: y - 5,
-        text: formatNum(tick, fmt, true, true),
+        text: formatTick(tick, fmt, yScale.step),
         fill: CHART_COLORS.textFaint,
         anchor: "start",
         size: 12,
@@ -1292,20 +1373,22 @@ function layoutTimeline(chart: ChartModel, w: number): ChartLayout {
   const primitives: SvgPrimitive[] = [];
   const hits: ChartHitTarget[] = [];
 
-  // Choose tick interval so week/date labels never overlap.
+  // Choose tick interval so week/date labels never overlap and stay bounded for wide spans.
   const minTickPx = 54;
   const candidates = [7, 14, 28, 60, 90, 180, 365];
-  let stepDays = 7;
+  let stepDays = Math.max(7, Math.ceil((minTickPx * totalDays) / Math.max(1, w - 18)));
   for (const cand of candidates) {
     if (((w - 18) * cand) / totalDays >= minTickPx) {
       stepDays = cand;
       break;
     }
-    stepDays = cand;
   }
+  const tickCount = Math.min(40, Math.floor(totalDays / stepDays));
 
   let prevMonth = -1;
-  for (let day = domainStart; day <= domainEnd; day += stepDays) {
+  for (let ti = 0; ti <= tickCount; ti++) {
+    const day = domainStart + ti * stepDays;
+    if (day > domainEnd) break;
     const x = xAt(day);
     const dt = new Date(day * 86_400_000);
     const month = dt.getUTCMonth();
@@ -1331,10 +1414,11 @@ function layoutTimeline(chart: ChartModel, w: number): ChartLayout {
     const eIso = ends[i];
     const y = headerH + i * rowH + 6;
     const isHl = i === hlLabel;
-    if (!sIso) continue;
-    const sDay = isoToDay(sIso);
-    const eDay = eIso ? Math.max(sDay, isoToDay(eIso)) : sDay;
-    const isMilestone = !eIso || eDay === sDay;
+    const effectiveStart = sIso ?? eIso;
+    if (!effectiveStart) continue;
+    const sDay = isoToDay(effectiveStart);
+    const eDay = sIso && eIso ? Math.max(sDay, isoToDay(eIso)) : sDay;
+    const isMilestone = !sIso || !eIso || eDay === sDay;
     const label = chart.labels[i]!;
 
     if (isMilestone) {
@@ -1360,7 +1444,7 @@ function layoutTimeline(chart: ChartModel, w: number): ChartLayout {
         y: cy,
         rect: { x: 0, y, width: w, height: rowH - 6 },
         label,
-        items: [{ name: chart.series[0]!.name, value: sIso, color: isHl ? CHART_COLORS.brand : CHART_COLORS.text }],
+        items: [{ name: sIso ? chart.series[0]!.name : (chart.series[1]?.name ?? "End"), value: effectiveStart, color: isHl ? CHART_COLORS.brand : CHART_COLORS.text }],
       });
     } else {
       const bx = xAt(sDay);
@@ -1519,8 +1603,10 @@ function layoutScatter(chart: ChartModel, w: number, fmt: ValueFormat): ChartLay
   const yMin = pts.length ? Math.min(...pts.map((p) => p.y)) : 0;
   const yMax = pts.length ? Math.max(...pts.map((p) => p.y)) : 1;
 
-  const xScale = niceTicks(xMin === xMax ? xMin - 1 : xMin, xMin === xMax ? xMax + 1 : xMax, 4);
-  const yScale = niceTicks(yMin === yMax ? yMin - 1 : yMin, yMin === yMax ? yMax + 1 : yMax, 3);
+  const xPad = Math.max(1, Math.abs(xMin) * 0.05);
+  const yPad = Math.max(1, Math.abs(yMin) * 0.05);
+  const xScale = niceTicks(xMin === xMax ? xMin - xPad : xMin, xMin === xMax ? xMax + xPad : xMax, 4);
+  const yScale = niceTicks(yMin === yMax ? yMin - yPad : yMin, yMin === yMax ? yMax + yPad : yMax, 3);
   const xSpan = xScale.max - xScale.min || 1;
   const ySpan = yScale.max - yScale.min || 1;
 
@@ -1542,10 +1628,10 @@ function layoutScatter(chart: ChartModel, w: number, fmt: ValueFormat): ChartLay
   for (const t of yScale.ticks) {
     const y = yAt(t);
     primitives.push({ kind: "path", d: `M${L} ${y.toFixed(1)}H${w - R}`, stroke: t === 0 ? CHART_COLORS.axis : CHART_COLORS.grid, strokeWidth: 1 });
-    primitives.push({ kind: "text", x: L - 8, y: y + 4, text: formatNum(t, fmt, true), fill: CHART_COLORS.textFaint, anchor: "end", size: 12, weight: 400 });
+    primitives.push({ kind: "text", x: L - 8, y: y + 4, text: formatTick(t, fmt, yScale.step), fill: CHART_COLORS.textFaint, anchor: "end", size: 12, weight: 400 });
   }
   // X ticks (thinned).
-  const xTickLabels = xScale.ticks.map((t) => formatNum(t, fmt, true));
+  const xTickLabels = xScale.ticks.map((t) => formatTick(t, fmt, xScale.step));
   const xTickPx = xScale.ticks.map((t) => xAt(t));
   for (const xl of thinXLabels(xTickLabels, xTickPx, L, w - R, 12, -1)) {
     primitives.push({ kind: "text", x: xl.x, y: h - 18, text: xl.text, fill: CHART_COLORS.textFaint, anchor: xl.anchor, size: 12, weight: 400 });

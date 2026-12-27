@@ -44,6 +44,8 @@ export type DirectiveToken = {
  closed: boolean;
  titleTokens: Token[];
  tokens: Token[];
+ /** Inline tokens for a paragraph prefix directly above a consumed `:::chart` options line. */
+ chartPrefixTokens?: Token[];
 };
 
 let activeChartCollector: { key: string; charts: ChartModel[] } | null = null;
@@ -133,6 +135,13 @@ export const chatDirectiveExtension: MarkedExtension = {
    if (!found.name) return token;
    this.lexer.inline(title, token.titleTokens);
    this.lexer.blockTokens(found.body, token.tokens);
+   if (found.name === "chart" && found.closed) {
+    const parsed = parseChartDirective(token);
+    if (parsed.kind === "chart" && parsed.optionsParagraphPrefix) {
+     token.chartPrefixTokens = [];
+     this.lexer.inline(parsed.optionsParagraphPrefix, token.chartPrefixTokens);
+    }
+   }
    return token;
   },
   renderer(generic) {
@@ -148,11 +157,12 @@ export const chatDirectiveExtension: MarkedExtension = {
       if (i === parsed.optionsTokenIndex) {
        if (parsed.optionsParagraphPrefix) {
         const prefix = parsed.optionsParagraphPrefix;
+        const inlineTokens = token.chartPrefixTokens ?? [{ type: "text", raw: prefix, text: prefix }];
         beforeTokens.push({
          type: "paragraph",
          raw: prefix,
          text: prefix,
-         tokens: [{ type: "text", raw: prefix, text: prefix }],
+         tokens: inlineTokens,
         } as Token);
        }
        continue;
@@ -183,8 +193,9 @@ export const chatDirectiveExtension: MarkedExtension = {
      + `<div class="chat-details-body">${body}</div></details>\n`;
    }
    const heading = title ? `<div class="chat-directive-title">${title}</div>` : "";
-   return `<section class="${LAYOUT[token.name] ?? "chat-directive"}" data-directive="${token.name}">${heading}${body}</section>\n`;
+   const layoutClass = Object.hasOwn(LAYOUT, token.name) ? LAYOUT[token.name]! : "chat-directive";
+   return `<section class="${layoutClass}" data-directive="${token.name}">${heading}${body}</section>\n`;
   },
-  childTokens: ["titleTokens", "tokens"],
+  childTokens: ["titleTokens", "tokens", "chartPrefixTokens"],
  }],
 };
