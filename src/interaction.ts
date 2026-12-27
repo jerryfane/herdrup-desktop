@@ -2002,7 +2002,7 @@ class Detail {
   if (since !== undefined) this.statusTimer = window.setInterval(updateAge, 1000);
   // The working row and the recap follow the board status (ChatView's agentStatus) between
   // polls, failed ones included: each redraws when whether it shows no longer matches the page.
-  if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || !!this.renderWorking() !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
+  if (this.chat && this.mode === "chat" && (wasLive !== this.chatLive() || (this.agentWorking() && !this.workingHidden) !== this.tail.shows().working || !!this.renderRecap() !== this.tail.shows().recap)) this.drawChat(false);
  }
  /** User-triggered Find toggle (Search button, ⌘F, Escape, topic covering): supersedes any
   *  in-flight chat navigation when Find opens or closes (herdrup #637, review F2). */
@@ -4751,6 +4751,7 @@ class Detail {
    workingIntent: this.chat?.working?.intent || "",
    hasTrailingRows: !!(pending && pendingCardShown(rows, start, pending.id)) || this.outgoing.length > 0,
   });
+  this.workingHidden = hideWorking;
   const working = this.renderWorking(hideWorking, freeWorking);
   if (working) nodes.push(working);
   const recap = this.renderRecap();
@@ -4815,13 +4816,15 @@ class Detail {
  private chatLive(): boolean {
   return !this.guestPaused && !this.chatFailed && this.shownStatus[0] !== "stopped";
  }
+ /** Whether the last draw left the working row out, since the live work row above shows the same. */
+ private workingHidden = false;
  /** Whether the agent is actively working on a turn (board status or transcript working turn). */
  private agentWorking(): boolean {
   return this.chatLive() && (this.shownStatus[0] === "working" || !!this.chat?.working);
  }
  /** ChatView.sessionFooter's ChatWorkingDots (ChatWorkingDots.swift): while the agent works —
   * its board status, or the transcript's working turn unless the pane is definitively stopped. */
- private renderWorking(suppress = false, freeWorking = this.chat?.working): HTMLElement | null {
+ private renderWorking(suppress: boolean, freeWorking: TranscriptWorking | null): HTMLElement | null {
   if (suppress) return null;
   const intent = chatShowDetails()
    ? (this.chat?.working?.intent || "")

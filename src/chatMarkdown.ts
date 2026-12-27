@@ -44,8 +44,8 @@ export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtensio
   html: ({ text }) => /^<br\s*\/?>$/i.test(text) ? "<br>" : escapeHtml(text),
  },
 });
-/** Tags that need no closing tag, so a bare one is no type argument. */
-const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img", "p", "li"]);
+/** Tags without a closing tag that are no type argument. `p` is left out: "FC<P>" is one. */
+const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img"]);
 /** Turns type arguments that share a name with an HTML tag ("Promise<object>") into text: a bare
  *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. */
 function keepTypeArguments(tokens: Token[]): Token[] {

@@ -484,5 +484,14 @@ test("the footer does not repeat the sentence of a background command above a re
  await page.selectInteraction(target);
  await settle();
  expect(doc.body.all().filter(n => n.className === "chat-work-simple-text").map(n => n.text())).toEqual(["Importing all orders"]);
- expect(doc.body.all().find(n => n.className === "chat-working-text")?.text()).toBe("Working");
+ const footer = () => doc.body.all().find(n => n.className === "chat-working-text")?.text();
+ expect(footer()).toBe("Working");
+
+ // A board update with nothing new for this agent leaves it so (#1494).
+ page.interactionBoard({
+  machineID: "m1",
+  session: "",
+  board: { sections: [{ key: "working", label: "Working", rows: [{ id: "p1", name: "shop-helper" }] }] },
+ } as never);
+ expect(footer()).toBe("Working");
 });

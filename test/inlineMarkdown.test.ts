@@ -81,7 +81,7 @@ test("readableMarkdown drops formatting tags and HTML comments while keeping Pro
 
 test("copied text keeps type arguments that share a name with an HTML tag (#1482)", () => {
  const copy = (text: string) => (readableMarkdown(text) as unknown as FakeElement).text();
- for (const text of ["Returns Promise<object> and Array<Object>.", "List<Button> or Vec<Option> or Signal<Data>"]) expect(copy(text)).toBe(text);
+ for (const text of ["Returns Promise<object> and Array<Object>.", "List<Button> or Vec<Option> or Signal<Data>", "React.FC<P> takes props."]) expect(copy(text)).toBe(text);
  expect(copy("**Promise<object>** and H<sub>2</sub>O")).toBe("Promise<object> and H2O");
  expect(copy("- Returns Promise<object>.\n  - Nested List<Button>")).toContain("Promise<object>");
  expect(copy("- Returns Promise<object>.\n  - Nested List<Button>")).toContain("List<Button>");
