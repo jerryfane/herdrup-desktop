@@ -46,6 +46,8 @@ export interface GramInfo {
  replyPreview?: GramReplyPreviewInfo;
  notification?: GramNotificationInfo;
  replyTarget?: string;
+ /** herdr refuses every reply to it from this browser (reply_allowed: false). */
+ replyRefused?: boolean;
 }
 
 export const AGENT_TO_OWNER = "agent_to_owner";
@@ -77,6 +79,8 @@ export interface OwnerGramMessage {
  reply_preview?: WireReplyPreview | null;
  notification?: WireNotification | null;
  reply_target?: string | null;
+ /** false: herdr refuses every reply to it from this browser. Absent otherwise and from an older herdr. */
+ reply_allowed?: boolean | null;
 }
 /** herdrapi.ResponseResultGramList, or ResponseResultGramListUnchanged (type gram_list_unchanged). */
 export interface OwnerGramList { type?: string; messages?: OwnerGramMessage[] | null; has_more?: boolean; unread_count?: number; digest?: string; store_id?: string }
@@ -108,6 +112,7 @@ export function ownerInfo(m: OwnerGramMessage): GramInfo {
   };
  }
  if (m.reply_target) item.replyTarget = m.reply_target;
+ if (m.reply_allowed === false) item.replyRefused = true;
  return item;
 }
 
@@ -227,7 +232,7 @@ export function projectGuestPage(page: GuestGramPage, agent: string, unreadOnly:
 function same(a: GramInfo, b: GramInfo): boolean {
  return a.id === b.id && a.direction === b.direction && a.from === b.from && a.to === b.to && a.text === b.text &&
   a.createdUnixMs === b.createdUnixMs && a.readByOwner === b.readByOwner && a.grabbedBy === b.grabbedBy && a.machineLabel === b.machineLabel &&
-  a.replyTo === b.replyTo && a.replyTarget === b.replyTarget &&
+  a.replyTo === b.replyTo && a.replyTarget === b.replyTarget && a.replyRefused === b.replyRefused &&
   JSON.stringify(a.replyPreview ?? null) === JSON.stringify(b.replyPreview ?? null) &&
   JSON.stringify(a.notification ?? null) === JSON.stringify(b.notification ?? null) &&
   JSON.stringify(a.file ?? null) === JSON.stringify(b.file ?? null) && JSON.stringify(a.expiredFile ?? null) === JSON.stringify(b.expiredFile ?? null);

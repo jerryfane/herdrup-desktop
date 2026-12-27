@@ -140,6 +140,9 @@ type GramMessage struct {
 	// ReplyTarget is the server-computed live agent target hint for replying
 	// to this message; empty when the sender has no live agent target.
 	ReplyTarget string `json:"replyTarget,omitempty"`
+	// ReplyRefused is a message herdr refuses every reply to from this
+	// session, so the page offers no Reply on it.
+	ReplyRefused bool `json:"replyRefused,omitempty"`
 }
 
 // GramAgent is an agent that has written in Gram, for the @ list and the
@@ -609,6 +612,7 @@ func gramRow(m herdrapi.GramMessageInfo, local string, saved, pending bool, extr
 		CreatedUnixMs: m.CreatedUnixMs, Unread: gramstore.IsUnread(m), File: gramFile(m.File),
 		AttachmentPreview: gramstore.AttachmentPreview(m), Saved: saved, Pending: pending,
 		ReplyTo: extra.ReplyTo, ReplyTarget: extra.ReplyTarget,
+		ReplyRefused: extra.ReplyAllowed != nil && !*extra.ReplyAllowed,
 	}
 	if extra.ReplyPreview != nil {
 		r.ReplyPreview = &GramReplyPreview{

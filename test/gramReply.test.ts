@@ -309,6 +309,18 @@ test("Reply hover button and context menu are gated on gramReplySupported and no
   expect(detail.querySelectorAll(".greply-btn").length).toBe(0);
 });
 
+test("a message herdr refuses replies to has no Reply button and no Reply in its menu", async () => {
+  const relayed = makeMsg("m1", { from: "studio/docs", name: "docs", replyRefused: true });
+  const local = makeMsg("m2");
+  emit("gram:changed", makeSnap([local, relayed]));
+
+  const rows = detail.querySelectorAll(".grow");
+  expect(rows.map((r) => [(r as FakeElement).dataset.readId, r.querySelectorAll(".greply-btn").length])).toEqual([["m1", 0], ["m2", 1]]);
+  for (const part of detail.querySelectorAll(".gpart")) part.dispatchEvent(ev("contextmenu"));
+  const menus = calls.filter((c) => c.method === "Desk.GramMenu").map((c) => [c.args[0], (c.args[1] as string[]).includes("Reply")]);
+  expect(menus).toEqual([["m1", false], ["m2", true]]);
+});
+
 test("clicking Reply shows banner (with target badge, explicit @recipient override, and neutral absent target), focuses input, sends replyTo, and clears on send or cancel", async () => {
   const mDiff = makeMsg("m1", { from: "studio/docs", name: "docs", text: "deploy ready", replyTarget: "mac-studio/docs" });
   const mNoPane = makeMsg("m2", { from: "nightly-cron", name: "nightly-cron", text: "backup complete" });

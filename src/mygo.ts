@@ -951,6 +951,11 @@ export interface GramMessage {
    * to this message; empty when the sender has no live agent target.
    */
   replyTarget?: string;
+  /**
+   * ReplyRefused is a message herdr refuses every reply to from this
+   * session, so the page offers no Reply on it.
+   */
+  replyRefused?: boolean;
 }
 
 /**
