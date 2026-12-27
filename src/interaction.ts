@@ -71,6 +71,7 @@ import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.s
 import { errorText, herdrErrorCode } from "./errors";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
+import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
@@ -2883,12 +2884,33 @@ class Detail {
    paneId: this.view?.paneID ?? this.target.paneID,
    agentName: this.view?.name || this.target.paneID,
    siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
-   sendComment: async (message, _attachments) => {
+   sendComment: async (message, attachments) => {
     if (this.input.disabled || this.topicOpen) {
      this.composerNote("The composer is unavailable.");
-     return;
+     throw new Error("The composer is unavailable.");
     }
-    this.input.value = message;
+    const attachedNames = new Map<string, string>();
+    if (attachments.length > 0 && deskOffers("paneAttachBytes")) {
+     const scope = this.composerScope();
+     for (const att of attachments) {
+      try {
+       const dataBase64 = await blobToBase64(att.blob);
+       const stagedName = await Desk.paneAttachBytes(
+        this.token,
+        scope,
+        att.name,
+        att.blob.type || "image/png",
+        dataBase64,
+       );
+       if (stagedName) attachedNames.set(att.name, stagedName);
+      } catch {
+       // Attachment failed (guest without upload right, size limit, or error):
+       // keep going so the comment text is still sent without a false attachment claim.
+      }
+     }
+    }
+    const { message: finalMessage } = reconcileCommentAttachments(message, attachedNames);
+    this.input.value = finalMessage;
     this.input.dispatchEvent(new Event("input"));
     await this.sendPrompt();
    },
@@ -2926,7 +2948,14 @@ class Detail {
    },
    terminalView: toolTerminals,
   }, this.view!, root);
-  if (saved) tools.prime(saved.tab, saved.previewPath);
+  if (saved) {
+   tools.prime(saved.tab, saved.previewPath, {
+    openTabs: saved.openTabs,
+    activeTabId: saved.activeTabId,
+    expanded: saved.expanded,
+    scrollPositions: saved.scrollPositions,
+   });
+  }
   this.modeResize?.observe(tools.element);
   tools.update(this.entries, this.paging);
   return tools;
@@ -6877,4 +6906,14 @@ class Detail {
    }
   }
  }
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+ const bytes = new Uint8Array(await blob.arrayBuffer());
+ let binary = "";
+ const chunk = 0x8000;
+ for (let i = 0; i < bytes.length; i += chunk) {
+  binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+ }
+ return btoa(binary);
 }

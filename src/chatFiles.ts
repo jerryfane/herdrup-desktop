@@ -607,14 +607,8 @@ function stableFileId(paneId: string, path: string): string {
 }
 
 /** Format a human-readable title from a file path (shared by reply cards, tabs, and start page). */
-export function formatChatFileTitle(path: string): string {
- const base = path.slice(path.lastIndexOf("/") + 1) || path;
- const dot = base.lastIndexOf(".");
- const stem = dot > 0 ? base.slice(0, dot) : base;
- const cleaned = stem.replace(/[-_]+/g, " ").trim();
- if (!cleaned) return base;
- return cleaned[0]!.toUpperCase() + cleaned.slice(1);
-}
+import { formatChatFileTitle } from "./chatToolsModel";
+export { formatChatFileTitle };
 
 /** Build a ChatFile descriptor from a normalized path and optional metadata. */
 export function chatFileFromPath(

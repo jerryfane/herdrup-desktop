@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,6 +152,44 @@ func (d *Desk) PaneAttachFiles(token, scope string, paths []string) error {
 	_, note := d.gramStage(d.composerFor(v, scope, true), paths)
 	d.publishPaneAttachmentsFor(v, scope, note)
 	return nil
+}
+
+// PaneAttachBytes stages in-memory bytes (for example a cropped comment screenshot)
+// onto the pane composer using the same staging and upload path as clipboard paste.
+// Returns the sanitized filename staged on the composer.
+func (d *Desk) PaneAttachBytes(token, scope, name, mediaType, dataBase64 string) (string, error) {
+	v, err := d.agentView(token)
+	if err != nil {
+		return "", err
+	}
+	if _, err := d.paneRecipient(v); err != nil {
+		return "", err
+	}
+	if !v.sendMu.TryLock() {
+		return "", gramstore.ErrSending
+	}
+	defer v.sendMu.Unlock()
+	data, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil {
+		return "", errors.New("attachment data is not valid base64")
+	}
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	c := d.composerFor(v, scope, true)
+	if c.Room() == 0 {
+		return "", errors.New("attachment composer is full")
+	}
+	a, err := gramstore.StageBytes(name, mediaType, data)
+	if err != nil {
+		return "", err
+	}
+	c.Add([]gramstore.Attachment{a})
+	if !c.Has(a.Path) {
+		return "", errors.New("the attachment composer closed or filled before attach completed")
+	}
+	d.publishPaneAttachmentsFor(v, scope, "")
+	return a.Name, nil
 }
 
 func (d *Desk) PaneRemoveAttachment(token, scope, path string) error {

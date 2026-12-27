@@ -2134,6 +2134,29 @@ export const gramDesk: Partial<DeskFns> = {
   publishPane(token, scope, stage(c, paths).note);
  },
 
+ async paneAttachBytes(token: string, scope: string, name: string, mediaType: string, dataBase64: string): Promise<string> {
+  const v = agentView(token);
+  paneRecipient(v);
+  const c = paneComposer(v, scope);
+  if (c.snapshot().sending) throw new Error(ERR_SENDING);
+  if (!dataBase64) throw new Error("attachment data is empty");
+  const bytes = fromBase64(dataBase64);
+  if (!bytes) throw new Error("attachment data is not valid base64");
+  if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES) {
+   throw new Error("attachment file must contain 1 byte to 100 MB");
+  }
+  const safeName = safeFileName(name || "attachment.png");
+  const file = new File([new Uint8Array(bytes)], safeName, { type: mediaType || "application/octet-stream" });
+  const paths = registerFiles([file]);
+  const { staged, note } = stage(c, paths);
+  if (!staged.length) {
+   for (const p of paths) forgetFile(p);
+   throw new Error(note || "could not attach file");
+  }
+  publishPane(token, scope, note);
+  return safeName;
+ },
+
  async panePasteClipboard(token: string, scope: string) {
   const v = agentView(token);
   paneRecipient(v);

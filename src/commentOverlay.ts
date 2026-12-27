@@ -617,6 +617,9 @@ export class CommentOverlay {
     this.highlightEl.hidden = true;
     this.activeTarget = null;
     this.activeLocalRect = null;
+    this.activeBlob = null;
+    this.activeDataUrl = null;
+    this.activeCapturePromise = null;
   }
 
   private renderBatchBar(): void {
@@ -765,14 +768,19 @@ function cropMediaElement(
     try {
       const natW = media instanceof HTMLImageElement ? media.naturalWidth : media.width;
       const natH = media instanceof HTMLImageElement ? media.naturalHeight : media.height;
-      if (!natW || !natH || !overlayBounds.width || !overlayBounds.height) {
+      const mediaBounds = media.getBoundingClientRect();
+      const refBounds =
+        mediaBounds.width > 0 && mediaBounds.height > 0 ? mediaBounds : overlayBounds;
+      if (!natW || !natH || !refBounds.width || !refBounds.height) {
         resolve(null);
         return;
       }
-      const scaleX = natW / overlayBounds.width;
-      const scaleY = natH / overlayBounds.height;
-      const sx = Math.max(0, Math.round(localRect.x * scaleX));
-      const sy = Math.max(0, Math.round(localRect.y * scaleY));
+      const relX = overlayBounds.left + localRect.x - refBounds.left;
+      const relY = overlayBounds.top + localRect.y - refBounds.top;
+      const scaleX = natW / refBounds.width;
+      const scaleY = natH / refBounds.height;
+      const sx = Math.max(0, Math.min(natW - 1, Math.round(relX * scaleX)));
+      const sy = Math.max(0, Math.min(natH - 1, Math.round(relY * scaleY)));
       const sw = Math.max(1, Math.min(natW - sx, Math.round(localRect.w * scaleX)));
       const sh = Math.max(1, Math.min(natH - sy, Math.round(localRect.h * scaleY)));
 

@@ -1,5 +1,5 @@
 import { parseAttachmentPrompt } from "./chatAttachments";
-import { formatChatFileTitle, type ChatFile, type ChatFileKind } from "./chatFiles";
+import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { isMine } from "./chatJumpMine";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
@@ -424,6 +424,15 @@ function normalizeMentionPath(raw: string): string | null {
 
 function stripFencedCodeBlocks(text: string): string {
  return text.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[ \t]*(?=\n|$)|$)/g, "\n");
+}
+
+export function formatChatFileTitle(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1) || path;
+ const dot = base.lastIndexOf(".");
+ const stem = dot > 0 ? base.slice(0, dot) : base;
+ const cleaned = stem.replace(/[-_]+/g, " ").trim();
+ if (!cleaned) return base;
+ return cleaned[0]!.toUpperCase() + cleaned.slice(1);
 }
 
 function defaultTitleForPath(path: string): string {
