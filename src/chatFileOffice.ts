@@ -1,0 +1,373 @@
+/** Small, bounded Office Open XML readers (XLSX, DOCX, PPTX) over ZipArchive + DOMParser.
+ *  Never executes scripts, never loads external references, and enforces strict limits
+ *  on sheets, rows, cells, blocks, and slides. */
+
+import { openZip } from "./chatFileZip";
+import { MAX_SHEET_CELLS, MAX_SHEET_COLS, MAX_SHEET_ROWS, type ParsedSheet } from "./chatFileCsv";
+
+const MAX_XLSX_SHEETS = 50;
+const MAX_DOCX_BLOCKS = 5000;
+const MAX_PPTX_SLIDES = 300;
+
+function parseXml(xml: string): Document {
+  if (typeof DOMParser === "undefined") {
+    throw new Error("XML parsing is unavailable in this environment.");
+  }
+  // Strip DOCTYPE/ENTITY declarations defensively before XML parsing.
+  const safeXml = xml.replace(/<!DOCTYPE[\s\S]*?>/gi, "");
+  const doc = new DOMParser().parseFromString(safeXml, "application/xml");
+  if (doc.querySelector("parsererror")) {
+    throw new Error("This file contains damaged XML and cannot be opened.");
+  }
+  return doc;
+}
+
+function elementsByLocalName(root: Document | Element, localName: string): Element[] {
+  const out: Element[] = [];
+  const all = root.getElementsByTagName("*");
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i]!;
+    if (el.localName === localName) out.push(el);
+  }
+  return out;
+}
+
+function directChildrenByLocalName(parent: Element, localName: string): Element[] {
+  const out: Element[] = [];
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.localName === localName) out.push(child);
+  }
+  return out;
+}
+
+function firstChildByLocalName(parent: Element, localName: string): Element | null {
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.localName === localName) return child;
+  }
+  return null;
+}
+
+function attrAny(el: Element, localName: string): string {
+  for (let i = 0; i < el.attributes.length; i++) {
+    const a = el.attributes[i]!;
+    if (a.localName === localName) return a.value;
+  }
+  return "";
+}
+
+function resolveRelTarget(baseDir: string, target: string): string {
+  const cleanTarget = target.replace(/^\/+/, "");
+  if (target.startsWith("/")) return cleanTarget;
+  const parts = (baseDir ? `${baseDir}/${cleanTarget}` : cleanTarget).split("/");
+  const stack: string[] = [];
+  for (const p of parts) {
+    if (!p || p === ".") continue;
+    if (p === "..") stack.pop();
+    else stack.push(p);
+  }
+  return stack.join("/");
+}
+
+function parseRels(xml: string | null, baseDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!xml) return map;
+  const doc = parseXml(xml);
+  for (const rel of elementsByLocalName(doc, "Relationship")) {
+    const id = attrAny(rel, "Id");
+    const target = attrAny(rel, "Target");
+    const mode = attrAny(rel, "TargetMode");
+    if (id && target && mode.toLowerCase() !== "external") {
+      map.set(id, resolveRelTarget(baseDir, target));
+    }
+  }
+  return map;
+}
+
+// ---- XLSX ----
+
+function colRefToIndex(ref: string): number {
+  let col = 0;
+  for (let i = 0; i < ref.length; i++) {
+    const code = ref.charCodeAt(i);
+    if (code >= 65 && code <= 90) col = col * 26 + (code - 64);
+    else if (code >= 97 && code <= 122) col = col * 26 + (code - 96);
+    else break;
+  }
+  return Math.max(0, col - 1);
+}
+
+export async function parseXlsx(bytes: Uint8Array): Promise<ParsedSheet[]> {
+  const zip = openZip(bytes);
+  const wbXml = await zip.readText("xl/workbook.xml");
+  if (!wbXml) throw new Error("This spreadsheet is missing its workbook data.");
+  const wbDoc = parseXml(wbXml);
+  const rels = parseRels(await zip.readText("xl/_rels/workbook.xml.rels"), "xl");
+
+  const sharedStrings: string[] = [];
+  const ssXml = await zip.readText("xl/sharedStrings.xml");
+  if (ssXml) {
+    const ssDoc = parseXml(ssXml);
+    for (const si of elementsByLocalName(ssDoc, "si")) {
+      const texts = elementsByLocalName(si, "t").map(t => t.textContent ?? "");
+      sharedStrings.push(texts.join(""));
+    }
+  }
+
+  const sheetEls = elementsByLocalName(wbDoc, "sheet").slice(0, MAX_XLSX_SHEETS);
+  const sheets: ParsedSheet[] = [];
+  let totalCells = 0;
+
+  for (let idx = 0; idx < sheetEls.length; idx++) {
+    const sEl = sheetEls[idx]!;
+    const name = attrAny(sEl, "name") || `Sheet ${idx + 1}`;
+    const rId = attrAny(sEl, "id");
+    const target = rels.get(rId) ?? `xl/worksheets/sheet${idx + 1}.xml`;
+    const sheetXml = await zip.readText(target);
+    if (!sheetXml) continue;
+
+    const sheetDoc = parseXml(sheetXml);
+    const rowEls = elementsByLocalName(sheetDoc, "row");
+    const rows: string[][] = [];
+    let truncated = false;
+
+    for (const rowEl of rowEls) {
+      if (rows.length >= MAX_SHEET_ROWS || totalCells >= MAX_SHEET_CELLS) {
+        truncated = true;
+        break;
+      }
+      const cells = directChildrenByLocalName(rowEl, "c");
+      const outRow: string[] = [];
+      let nextCol = 0;
+      for (const c of cells) {
+        const ref = attrAny(c, "r");
+        const colIdx = ref ? colRefToIndex(ref) : nextCol;
+        nextCol = colIdx + 1;
+        if (colIdx >= MAX_SHEET_COLS) continue;
+
+        const type = attrAny(c, "t");
+        let val = "";
+        if (type === "s") {
+          const v = firstChildByLocalName(c, "v")?.textContent ?? "";
+          const sIdx = Number(v);
+          val = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx]! : "";
+        } else if (type === "inlineStr") {
+          val = elementsByLocalName(c, "t").map(t => t.textContent ?? "").join("");
+        } else if (type === "b") {
+          val = firstChildByLocalName(c, "v")?.textContent === "1" ? "TRUE" : "FALSE";
+        } else {
+          val = firstChildByLocalName(c, "v")?.textContent ?? "";
+        }
+
+        while (outRow.length < colIdx) outRow.push("");
+        outRow[colIdx] = val;
+        totalCells++;
+      }
+      rows.push(outRow);
+    }
+
+    sheets.push({ name, rows, truncated });
+  }
+
+  if (sheets.length === 0) {
+    throw new Error("No readable sheets were found in this file.");
+  }
+  return sheets;
+}
+
+// ---- DOCX ----
+
+export interface DocRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+}
+
+export type DocBlock =
+  | { kind: "heading"; level: 1 | 2 | 3; runs: DocRun[] }
+  | { kind: "paragraph"; runs: DocRun[]; listItem?: boolean }
+  | { kind: "table"; rows: string[][] };
+
+function extractWordRuns(pEl: Element): DocRun[] {
+  const runs: DocRun[] = [];
+  for (const child of Array.from(pEl.children)) {
+    if (child.localName === "r") {
+      const rPr = firstChildByLocalName(child, "rPr");
+      const bold = Boolean(rPr && firstChildByLocalName(rPr, "b"));
+      const italic = Boolean(rPr && firstChildByLocalName(rPr, "i"));
+      const underline = Boolean(rPr && firstChildByLocalName(rPr, "u"));
+      let text = "";
+      for (const part of Array.from(child.children)) {
+        if (part.localName === "t") text += part.textContent ?? "";
+        else if (part.localName === "tab") text += "\t";
+        else if (part.localName === "br") text += "\n";
+      }
+      if (text) runs.push({ text, bold, italic, underline });
+    } else if (child.localName === "hyperlink") {
+      runs.push(...extractWordRuns(child));
+    }
+  }
+  return runs;
+}
+
+export async function parseDocx(bytes: Uint8Array): Promise<{ blocks: DocBlock[]; truncated: boolean }> {
+  const zip = openZip(bytes);
+  const xml = await zip.readText("word/document.xml");
+  if (!xml) throw new Error("This Word document is missing its body.");
+  const doc = parseXml(xml);
+  const body = elementsByLocalName(doc, "body")[0];
+  if (!body) throw new Error("This Word document has no readable content.");
+
+  const blocks: DocBlock[] = [];
+  let truncated = false;
+
+  for (const child of Array.from(body.children)) {
+    if (blocks.length >= MAX_DOCX_BLOCKS) {
+      truncated = true;
+      break;
+    }
+    if (child.localName === "p") {
+      const runs = extractWordRuns(child);
+      const plain = runs.map(r => r.text).join("").trim();
+      if (!plain) continue;
+      const pPr = firstChildByLocalName(child, "pPr");
+      const pStyle = pPr ? firstChildByLocalName(pPr, "pStyle") : null;
+      const styleVal = (pStyle ? attrAny(pStyle, "val") : "").toLowerCase();
+      const numPr = pPr ? firstChildByLocalName(pPr, "numPr") : null;
+
+      if (styleVal === "title" || styleVal === "heading1" || styleVal === "1") {
+        blocks.push({ kind: "heading", level: 1, runs });
+      } else if (styleVal === "subtitle" || styleVal === "heading2" || styleVal === "2") {
+        blocks.push({ kind: "heading", level: 2, runs });
+      } else if (styleVal.startsWith("heading") || styleVal === "3") {
+        blocks.push({ kind: "heading", level: 3, runs });
+      } else {
+        blocks.push({ kind: "paragraph", runs, listItem: Boolean(numPr) });
+      }
+    } else if (child.localName === "tbl") {
+      const rows: string[][] = [];
+      for (const tr of directChildrenByLocalName(child, "tr")) {
+        const row: string[] = [];
+        for (const tc of directChildrenByLocalName(tr, "tc")) {
+          const text = directChildrenByLocalName(tc, "p")
+            .map(p => extractWordRuns(p).map(r => r.text).join(""))
+            .filter(Boolean)
+            .join("\n");
+          row.push(text);
+        }
+        if (row.length > 0) rows.push(row);
+      }
+      if (rows.length > 0) blocks.push({ kind: "table", rows });
+    }
+  }
+
+  return { blocks, truncated };
+}
+
+// ---- PPTX ----
+
+export interface SlideData {
+  index: number;
+  title: string;
+  paragraphs: string[];
+  tables: string[][][];
+  notes: string;
+}
+
+export async function parsePptx(bytes: Uint8Array): Promise<{ slides: SlideData[]; truncated: boolean }> {
+  const zip = openZip(bytes);
+  const presXml = await zip.readText("ppt/presentation.xml");
+  if (!presXml) throw new Error("This presentation is missing its slide list.");
+  const presDoc = parseXml(presXml);
+  const rels = parseRels(await zip.readText("ppt/_rels/presentation.xml.rels"), "ppt");
+
+  const slideTargets: string[] = [];
+  for (const sldId of elementsByLocalName(presDoc, "sldId")) {
+    const rId = attrAny(sldId, "id");
+    const target = rels.get(rId);
+    if (target) slideTargets.push(target);
+  }
+  if (slideTargets.length === 0) {
+    // Fallback: sorted ppt/slides/slide*.xml entries.
+    const found = zip.entries
+      .map(e => e.name)
+      .filter(n => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
+      .sort((a, b) => Number(a.replace(/\D+/g, "")) - Number(b.replace(/\D+/g, "")));
+    slideTargets.push(...found);
+  }
+
+  const truncated = slideTargets.length > MAX_PPTX_SLIDES;
+  const limited = slideTargets.slice(0, MAX_PPTX_SLIDES);
+  const slides: SlideData[] = [];
+
+  for (let i = 0; i < limited.length; i++) {
+    const target = limited[i]!;
+    const slideXml = await zip.readText(target);
+    if (!slideXml) continue;
+    const slideDoc = parseXml(slideXml);
+
+    let title = "";
+    const paragraphs: string[] = [];
+    const tables: string[][][] = [];
+
+    for (const sp of elementsByLocalName(slideDoc, "sp")) {
+      const ph = elementsByLocalName(sp, "ph")[0];
+      const phType = ph ? attrAny(ph, "type").toLowerCase() : "";
+      const isTitle = phType === "title" || phType === "ctrtitle";
+      const spTexts: string[] = [];
+      for (const p of elementsByLocalName(sp, "p")) {
+        const line = elementsByLocalName(p, "t").map(t => t.textContent ?? "").join("").trim();
+        if (line) spTexts.push(line);
+      }
+      if (spTexts.length === 0) continue;
+      if (isTitle && !title) {
+        title = spTexts.join(" ");
+      } else {
+        paragraphs.push(...spTexts);
+      }
+    }
+
+    for (const tbl of elementsByLocalName(slideDoc, "tbl")) {
+      const rows: string[][] = [];
+      for (const tr of directChildrenByLocalName(tbl, "tr")) {
+        const row: string[] = [];
+        for (const tc of directChildrenByLocalName(tr, "tc")) {
+          const text = elementsByLocalName(tc, "t").map(t => t.textContent ?? "").join("").trim();
+          row.push(text);
+        }
+        if (row.length > 0) rows.push(row);
+      }
+      if (rows.length > 0) tables.push(rows);
+    }
+
+    if (!title && paragraphs.length > 0) {
+      title = paragraphs.shift()!;
+    }
+
+    // Optional speaker notes via slide rels.
+    let notes = "";
+    const slideDir = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    const slideFile = target.slice(target.lastIndexOf("/") + 1);
+    const slideRels = parseRels(await zip.readText(`${slideDir}/_rels/${slideFile}.rels`), slideDir);
+    for (const relTarget of slideRels.values()) {
+      if (relTarget.includes("notesSlide")) {
+        const notesXml = await zip.readText(relTarget);
+        if (notesXml) {
+          const notesDoc = parseXml(notesXml);
+          const noteLines = elementsByLocalName(notesDoc, "p")
+            .map(p => elementsByLocalName(p, "t").map(t => t.textContent ?? "").join("").trim())
+            .filter(Boolean);
+          notes = noteLines.join("\n");
+        }
+        break;
+      }
+    }
+
+    slides.push({ index: i + 1, title: title || `Slide ${i + 1}`, paragraphs, tables, notes });
+  }
+
+  if (slides.length === 0) {
+    throw new Error("No readable slides were found in this presentation.");
+  }
+  return { slides, truncated };
+}

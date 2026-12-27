@@ -1,3 +1,69 @@
+import { openViewer, thumbnail } from "./chatFileViewers";
+import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
+import {
+  setActiveChatFileToken,
+  setChatFileSource,
+  saveChatFile,
+  shareChatFile,
+  type ChatFileByteSource,
+} from "./chatFileReader";
+
+export type ChatFileKind =
+  | "image"
+  | "pdf"
+  | "sheet"
+  | "document"
+  | "slides"
+  | "audio"
+  | "video"
+  | "page"
+  | "text"
+  | "archive"
+  | "other";
+
+export interface ChatFile {
+  id: string;
+  title: string;
+  path: string;
+  kind: ChatFileKind;
+  mime: string;
+  size?: number;
+  namedAt: number;
+  exists: boolean;
+  paneId: string;
+  hostId: string;
+}
+
+export interface ViewerControl {
+  id: string;
+  label: string;
+  icon: string;
+  run(): void;
+  value?: string;
+  disabled?: boolean;
+}
+
+export interface ChatFileViewer {
+  element: HTMLElement;
+  controls(): ViewerControl[];
+  onControlsChanged(cb: () => void): void;
+  dispose(): void;
+}
+
+export {
+  openViewer,
+  thumbnail,
+  buildChatFileCard,
+  renderChatFileCards,
+  cardSubtitle,
+  kindLabel,
+  setActiveChatFileToken,
+  setChatFileSource,
+  saveChatFile,
+  shareChatFile,
+  type ChatFileByteSource,
+};
+
 const MAX_PATH_LEN = 4096;
 
 /** Curated extensions allowed for bare filenames without a directory separator.
@@ -12,7 +78,11 @@ const BARE_EXTENSIONS = new Set([
  "cc", "cpp", "cxx", "hh", "hpp", "cs", "zig", "nim",
  "ex", "exs", "erl", "hrl", "hs", "ml", "mli", "clj", "cljs", "lua", "dart",
  "sql", "graphql", "gql", "proto", "tf", "hcl", "nix", "cmake", "diff", "patch",
- "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "png", "jpg", "jpeg", "gif", "webp",
+ "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
+ "png", "jpg", "jpeg", "gif", "webp", "svg",
+ "pdf", "xlsx", "xls", "ods", "docx", "doc", "odt", "pptx", "ppt", "odp",
+ "mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "webm", "mov", "m4v",
+ "zip", "tar", "gz", "tgz", "7z", "bz2", "xz",
 ]);
 
 const PATH_ONLY_EXTENSIONS = new Set(["c", "h", "r", "log", "cfg", "conf", "mk", "awk", "sed", "vim", "el", "org"]);
@@ -429,75 +499,115 @@ export function linkChatFiles(container: HTMLElement, open: (path: string) => vo
  walk(container);
 }
 
-// ---------------------------------------------------------------------------
-// Step 2 seam (owned by the viewers helper; minimal stub here until merge).
-// ---------------------------------------------------------------------------
+const MIME_BY_EXT: Record<string, string> = {
+ pdf: "application/pdf",
+ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+ csv: "text/csv", tsv: "text/tab-separated-values",
+ xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+ xls: "application/vnd.ms-excel",
+ ods: "application/vnd.oasis.opendocument.spreadsheet",
+ docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+ doc: "application/msword",
+ odt: "application/vnd.oasis.opendocument.text",
+ pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+ ppt: "application/vnd.ms-powerpoint",
+ odp: "application/vnd.oasis.opendocument.presentation",
+ mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
+ mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", m4v: "video/mp4",
+ html: "text/html", htm: "text/html",
+ md: "text/markdown", markdown: "text/markdown", mdx: "text/markdown",
+ json: "application/json", xml: "application/xml", yaml: "text/yaml", yml: "text/yaml", toml: "application/toml",
+ zip: "application/zip", tar: "application/x-tar", gz: "application/gzip", tgz: "application/gzip",
+ bz2: "application/x-bzip2", xz: "application/x-xz", "7z": "application/x-7z-compressed",
+};
 
-export type ChatFileKind =
- | "image"
- | "pdf"
- | "sheet"
- | "document"
- | "slides"
- | "audio"
- | "video"
- | "page"
- | "text"
- | "archive"
- | "other";
-
-export interface ChatFile {
- id: string;
- title: string;
- path: string;
- kind: ChatFileKind;
- mime: string;
- size?: number;
- namedAt: number;
- exists: boolean;
- paneId: string;
- hostId: string;
+export function guessChatFileMime(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+ if (ext && MIME_BY_EXT[ext]) return MIME_BY_EXT[ext]!;
+ if (BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext) || PATH_EXTENSIONLESS.has(base)) {
+  return "text/plain";
+ }
+ return "application/octet-stream";
 }
 
-export interface ViewerControl {
- id: string;
- label: string;
- icon: string;
- run(): void;
- value?: string;
- disabled?: boolean;
+export function classifyChatFileKind(path: string, mime?: string): ChatFileKind {
+ const m = (mime ?? "").split(";")[0]!.trim().toLowerCase();
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+
+ if (m === "application/pdf" || ext === "pdf") return "pdf";
+ if (m.startsWith("image/") || ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp" || ext === "svg") return "image";
+ if (m === "text/csv" || m === "text/tab-separated-values" || m.includes("spreadsheet") || ext === "csv" || ext === "tsv" || ext === "xlsx" || ext === "xls" || ext === "ods") return "sheet";
+ if (m.includes("wordprocessing") || m === "application/msword" || ext === "docx" || ext === "doc" || ext === "odt") return "document";
+ if (m.includes("presentation") || m === "application/vnd.ms-powerpoint" || ext === "pptx" || ext === "ppt" || ext === "odp") return "slides";
+ if (m.startsWith("audio/") || ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "m4a" || ext === "aac" || ext === "flac") return "audio";
+ if (m.startsWith("video/") || ext === "mp4" || ext === "webm" || ext === "mov" || ext === "m4v") return "video";
+ if (m === "text/html" || ext === "html" || ext === "htm") return "page";
+ if (m === "application/zip" || m.includes("compressed") || m === "application/gzip" || m === "application/x-tar" || ext === "zip" || ext === "tar" || ext === "gz" || ext === "tgz" || ext === "7z" || ext === "bz2" || ext === "xz") return "archive";
+ if (m.startsWith("text/") || m === "application/json" || m === "application/xml" || BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext) || PATH_EXTENSIONLESS.has(base)) return "text";
+ return "other";
 }
 
-export interface ChatFileViewer {
- element: HTMLElement;
- controls(): ViewerControl[];
- onControlsChanged(cb: () => void): void;
- dispose(): void;
+function stableFileId(paneId: string, path: string): string {
+ let hash = 2166136261;
+ const input = `${paneId}\0${path}`;
+ for (let i = 0; i < input.length; i++) {
+  hash ^= input.charCodeAt(i);
+  hash = Math.imul(hash, 16777619);
+ }
+ return `cf-${(hash >>> 0).toString(36)}`;
 }
 
-export function openViewer(file: ChatFile): ChatFileViewer {
- const el = document.createElement("div");
- el.className = "chat-file-viewer-stub";
- const heading = document.createElement("strong");
- heading.textContent = file.title || file.path.slice(file.path.lastIndexOf("/") + 1);
- const detail = document.createElement("span");
- detail.textContent = file.path;
- el.append(heading, detail);
- let listener: (() => void) | null = null;
+/** Build a ChatFile descriptor from a normalized path and optional metadata. */
+export function chatFileFromPath(
+ path: string,
+ meta: { paneId?: string; hostId?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
+): ChatFile {
+ const mime = meta.mime || guessChatFileMime(path);
+ const base = path.slice(path.lastIndexOf("/") + 1) || path;
+ const paneId = meta.paneId ?? "";
  return {
-  element: el,
-  controls: () => [],
-  onControlsChanged(cb: () => void) { listener = cb; },
-  dispose() { listener = null; el.replaceChildren(); },
+  id: stableFileId(paneId, path),
+  title: meta.title || base,
+  path,
+  kind: classifyChatFileKind(path, mime),
+  mime,
+  size: meta.size,
+  namedAt: meta.namedAt ?? Date.now(),
+  exists: meta.exists ?? true,
+  paneId,
+  hostId: meta.hostId ?? "",
  };
 }
 
-export function thumbnail(file: ChatFile): HTMLElement {
- const box = document.createElement("div");
- box.className = "chat-file-thumb-stub";
- const badge = document.createElement("span");
- badge.className = "chat-file-thumb-kind";
- badge.textContent = file.kind.toUpperCase();
- box.append(badge);
- return box;
+/** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
+export function collectReplyChatFiles(
+ container: HTMLElement,
+ meta: { paneId?: string; hostId?: string; namedAt?: number } = {},
+): ChatFile[] {
+ const seen = new Set<string>();
+ const files: ChatFile[] = [];
+ for (const el of container.querySelectorAll<HTMLElement>(".chat-file-link[data-file-path]")) {
+  const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
+  if (!path || seen.has(path)) continue;
+  seen.add(path);
+  files.push(chatFileFromPath(path, meta));
+ }
+ return files;
+}
+
+/** Append one deduplicated neutral file card per unique file named in a rendered reply. */
+export function attachReplyFileCards(
+ container: HTMLElement,
+ meta: { paneId?: string; hostId?: string; namedAt?: number },
+ onOpen: (file: ChatFile) => void,
+): HTMLElement | null {
+ container.querySelector(":scope > .cf-card-list")?.remove();
+ const files = collectReplyChatFiles(container, meta);
+ const strip = renderChatFileCards(files, onOpen);
+ if (strip) container.append(strip);
+ return strip;
 }

@@ -601,6 +601,25 @@ export interface ChatFile {
   mediaUrl?: string;
 }
 
+/** ChatFileStat holds metadata for one regular file without reading its content. */
+export interface ChatFileStat {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+  modifiedUnixMs: number;
+  version: string;
+}
+
+/** ChatFileRange holds one bounded byte range (up to 1 MiB) of a regular file. */
+export interface ChatFileRange {
+  offset: number;
+  size: number;
+  dataBase64: string;
+  eof: boolean;
+  version: string;
+}
+
 /**
  * ChatFileProgress carries chunked download progress for a ChatTools file or
  * Gram attachment preview.
@@ -2703,6 +2722,10 @@ export const Desk = {
    * file types are refused.
    */
   chatFile: bind<[string, string], ChatFile>("Desk.ChatFile", (token: string, filePath: string) => [token, filePath]),
+  /** ChatFileStat returns metadata for one regular file without transferring its bytes. */
+  chatFileStat: bind<[string, string], ChatFileStat>("Desk.ChatFileStat", (token: string, filePath: string) => [token, filePath]),
+  /** ChatFileRange reads one bounded byte range (up to 1 MiB) from a regular file. */
+  chatFileRange: bind<[string, string, number, number, string], ChatFileRange>("Desk.ChatFileRange", (token: string, filePath: string, offset: number, length: number, version: string) => [token, filePath, offset, length, version]),
   /** ChatMenu uses an OS menu so transcript polling cannot replace an open menu. */
   chatMenu: bind<[string, boolean], void>("Desk.ChatMenu", (id: string, offersMarkdown: boolean) => [id, offersMarkdown]),
   chatPrompt: bind<[string, string], string>("Desk.ChatPrompt", (token: string, text: string) => [token, text]),
