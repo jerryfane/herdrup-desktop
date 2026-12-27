@@ -471,3 +471,18 @@ test("a later work row does not take the sentence of an earlier background comma
  await settle();
  expect(doc.body.all().filter(n => n.className === "chat-work-simple-text").map(n => n.text())).toEqual(["Importing all orders", "Thinking"]);
 });
+
+test("the footer does not repeat the sentence of a background command above a reply (#1492)", async () => {
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Import the orders" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "bash", intent: "Importing all orders", status: "running" },
+   { kind: "reply", id: "r1", ts_ms: 1_200, text: "It runs in the background." },
+  ],
+  working: { tool: "bash", intent: "Importing all orders", since_ms: 1_100 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().filter(n => n.className === "chat-work-simple-text").map(n => n.text())).toEqual(["Importing all orders"]);
+ expect(doc.body.all().find(n => n.className === "chat-working-text")?.text()).toBe("Working");
+});

@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
-import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, liveWorkSteps, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
+import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -24,7 +24,7 @@ import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
 import { chatShowDetails } from "./chatPreference";
-import { liveStepLabel, shouldHideWorkingFooter } from "./activityWords";
+import { liveStepLabel, shouldHideWorkingFooter, unshownWorking } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
 const TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
@@ -1470,10 +1470,10 @@ class TopicChat {
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
   const rows = groupTranscript(this.entries, page?.working);
-  const stepRunning = rows.some(row => row.kind === "work" && liveWorkSteps(row, working).length > 0);
+  const freeWorking = unshownWorking(rows, working, page?.working);
   const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.live && working;
-   const rowWorking = rowLive && !showDetails && !stepRunning ? (page?.working ?? null) : null;
+   const rowWorking = rowLive && !showDetails ? freeWorking : null;
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null] : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
@@ -1505,7 +1505,7 @@ class TopicChat {
   });
   const workingLabel = showDetails
    ? (page?.working?.intent || "")
-   : (page?.working ? liveStepLabel(page.working.tool, false, page.working.intent) : "");
+   : (freeWorking ? liveStepLabel(freeWorking.tool, false, freeWorking.intent) : "");
   const tail = [this.tail.working(working && !hideWorking, workingLabel), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.

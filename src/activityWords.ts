@@ -203,6 +203,12 @@ export function liveWorkLabel(
   return `${base} · ${formatFailedCount(failed)}`;
 }
 
+/** The working snapshot, for a line that has no running step of its own. It describes a running
+ *  step: while one of `drawn` shows that step, no other line may repeat its sentence. */
+export function unshownWorking(drawn: (ChatRow | { kind: "suggestion" | "mark" })[], live: boolean, working?: TranscriptWorking | null): TranscriptWorking | null {
+  return drawn.some(row => row.kind === "work" && liveWorkSteps(row, live).length > 0) ? null : working ?? null;
+}
+
 /** Whether the working footer at the tail of a chat would duplicate the final live work row.
  *  In simple view, always hide when the last row is already the live work row.
  *  In detailed view, hide when both display the same running step text. */
