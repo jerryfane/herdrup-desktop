@@ -35,6 +35,33 @@ func unsetSandboxSwitch(t *testing.T) {
 	})
 }
 
+// The page opens a link, which waits for the main thread, while the main thread opens one from the tray.
+func TestOpeningTwoLinksAtOnceDoesNotFreeze(t *testing.T) {
+	unsetSandboxSwitch(t)
+	fakeBubblewrap(t, "exit 1")
+	fitWebKitSandbox()
+	inherited := func() bool { _, set := os.LookupEnv(webkitSandboxOff); return set }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = withoutWebKitSandboxOff(func() error {
+			_ = withoutWebKitSandboxOff(func() error { return nil })
+			if inherited() {
+				t.Error("the first link's browser would start without its sandbox")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second link waits for the first for ever")
+	}
+	if !inherited() {
+		t.Error("the switch was not restored for this app's own WebKit")
+	}
+}
+
 func TestWebKitSandboxStaysOnWhereItWorks(t *testing.T) {
 	unsetSandboxSwitch(t)
 	fakeBubblewrap(t, "exit 0")

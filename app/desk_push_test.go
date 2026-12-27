@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,9 +19,10 @@ import (
 )
 
 type fakePushTransport struct {
-	mu      sync.Mutex
-	onCall  func(method string, params json.RawMessage)
-	calls   []fakePushCall
+	mu     sync.Mutex
+	err    error // what every call fails with, a host out of reach
+	onCall func(method string, params json.RawMessage)
+	calls  []fakePushCall
 }
 
 type fakePushCall struct {
@@ -34,6 +38,9 @@ func (f *fakePushTransport) Call(_ context.Context, method string, params any, o
 	f.mu.Lock()
 	f.calls = append(f.calls, fakePushCall{method: method, params: b})
 	f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
 	if raw, ok := out.(*json.RawMessage); ok {
 		*raw = json.RawMessage(`{"type":"ok"}`)
 	}
@@ -190,7 +197,7 @@ func TestMobilePushEnrollSyncPrefsMutedGuestAndUnregister(t *testing.T) {
 	}
 
 	// Explicit unregister sends notifications.unregister_device with the hex token ID.
-	d.unregisterMobilePush(guestClient, "guest:g1")
+	d.unregisterMobilePush(guestClient, "guest:g1", "g1")
 	guestTr.mu.Lock()
 	afterUnreg := guestTr.calls[len(guestTr.calls)-1]
 	guestTr.mu.Unlock()
@@ -367,14 +374,14 @@ func TestHandleMobilePushOpenedColdStartWrongMachineGuestAndGram(t *testing.T) {
 	// both as native JSON objects and stringified FCM data).
 	hostID := "AAAAAAAAAAAAAAAAAAAAAA" // 16 zero bytes, base64url unpadded
 	access := guest.Access{
-		GuestID:     "g7",
-		GuestName:   "visitor",
+		GuestID:      "g7",
+		GuestName:    "visitor",
 		MachineLabel: "Lab",
-		OwnerName:   "Owner",
-		AgentName:   "builder",
-		AgentTarget: "%3",
-		Endpoint:    guest.Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
-		AcceptedAt:  time.Now(),
+		OwnerName:    "Owner",
+		AgentName:    "builder",
+		AgentTarget:  "%3",
+		Endpoint:     guest.Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
+		AcceptedAt:   time.Now(),
 	}
 	if err := d.guestStore.Save(access); err != nil {
 		t.Fatal(err)
@@ -779,12 +786,98 @@ func TestRemoveDisconnectedOwnerMachineUnregistersAfterRestart(t *testing.T) {
 	}
 
 	// Removing a disconnected password-only machine after restart surfaces a visible notice.
+	// It is the last-used one, as usual, so removing it also resets the connection's state.
 	d2.mobilePush.dialOfflineOwner = nil
+	if err := d2.store(machineStore{Machines: []Machine{mPw}, Active: idPw}); err != nil {
+		t.Fatal(err)
+	}
+	notices := make(chan PushStillRegistered, 1)
+	d2.publishPushStillRegistered = func(p PushStillRegistered) { notices <- p }
 	if err := d2.RemoveMachine(idPw); err != nil {
 		t.Fatalf("RemoveMachine(pw): %v", err)
 	}
-	st := d2.State()
-	if st.Phase != "error" || !strings.Contains(strings.ToLower(st.Message), "notification") {
-		t.Fatalf("State() after password-only offline remove = %+v, want visible notification warning", st)
+	expectStillRegistered(t, notices, "pw.example")
+}
+
+func expectStillRegistered(t *testing.T, notices <-chan PushStillRegistered, label string) {
+	t.Helper()
+	select {
+	case got := <-notices:
+		if got.Label != label {
+			t.Fatalf("notice names %q, want %q", got.Label, label)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no notice that alerts are still on")
+	}
+}
+
+func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
+	alpha := Machine{Host: "alpha.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	beta := Machine{Host: "beta.example", Port: 22, User: "root", KeyPath: "/tmp/k2"}
+	gone := Machine{Host: "gone.example", Port: 22, User: "root"}
+	alert := []byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`)
+	for name, origins := range map[string]string{
+		"earlier build's file": `{"origin-a":"` + machineID(alpha) + `","origin-b":"` + machineID(beta) + `"}`,
+		"earlier build, none":  "",
+	} {
+		dir := t.TempDir()
+		if err := newDesk(dir).store(machineStore{Machines: []Machine{alpha, beta}}); err != nil {
+			t.Fatal(err)
+		}
+		if origins != "" {
+			if err := os.WriteFile(filepath.Join(dir, "push-origins.json"), []byte(origins), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		newDesk(dir).mobilePush.markRegistered(machineID(alpha))
+		// Read back from the new format too.
+		if target, ok := newDesk(dir).handleMobilePushOpened(alert); ok {
+			t.Errorf("%s: alert of unknown origin opened %+v", name, target)
+		}
+	}
+
+	// A removed machine whose alerts stayed on may still send one.
+	d := newDesk(t.TempDir())
+	d.publishPushStillRegistered = func(PushStillRegistered) {}
+	if err := d.store(machineStore{Machines: []Machine{alpha, beta, gone}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.onMobilePushToken(context.Background(), ""); err == nil {
+		t.Fatal("empty token accepted")
+	}
+	d.mobilePush.mu.Lock()
+	d.mobilePush.deviceToken = "device"
+	d.mobilePush.mu.Unlock()
+	d.mobilePush.markRegistered(machineID(alpha))
+	if target, ok := d.handleMobilePushOpened(alert); !ok || target.MachineID != machineID(alpha) {
+		t.Fatalf("one known registration = (%+v, %v), want alpha", target, ok)
+	}
+	d.mobilePush.markRegistered(machineID(gone))
+	if err := d.RemoveMachine(machineID(gone)); err != nil {
+		t.Fatal(err)
+	}
+	if target, ok := d.handleMobilePushOpened(alert); ok {
+		t.Errorf("alert opened %+v though the removed machine may have sent it", target)
+	}
+}
+
+func TestFailedUnregisterRequestIsReportedAndForgotten(t *testing.T) {
+	d := newDesk(t.TempDir())
+	notices := make(chan PushStillRegistered, 1)
+	d.publishPushStillRegistered = func(p PushStillRegistered) { notices <- p }
+	d.mobilePush.mu.Lock()
+	d.mobilePush.deviceToken = "device"
+	d.mobilePush.mu.Unlock()
+	d.mobilePush.markRegistered("guest:g1")
+	offline := &fakePushTransport{err: errors.New("host offline")}
+	d.unregisterOfflineGuestShare("g1", "studio", func(context.Context) (*engine.Client, func(), error) {
+		return engine.New(offline), func() {}, nil
+	})
+	expectStillRegistered(t, notices, "studio")
+	if d.mobilePush.wasRegistered("guest:g1") {
+		t.Error("a share that is gone still counts as registered")
+	}
+	if !d.mobilePush.allRegistrationsKnown() {
+		t.Error("a share's alerts name the share, so machines stay known")
 	}
 }

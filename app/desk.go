@@ -139,7 +139,7 @@ type ConnState struct {
 	// Herdr is the version and protocol of the connected herdr.
 	Herdr string `json:"herdr"`
 	// Live is true when events_v2 drives updates, false when polling.
-	Live  bool             `json:"live"`
+	Live bool `json:"live"`
 	// Demo is true while the app is showing the offline sample workspace.
 	Demo  bool             `json:"demo,omitempty"`
 	Guest *GuestConnection `json:"guest,omitempty"`
@@ -309,6 +309,8 @@ type Desk struct {
 	// publishPromptSend sends PromptSendSettled to the page when background
 	// verification of an owner prompt send finishes; replaced in tests.
 	publishPromptSend func(PromptSendOutcome)
+	// publishPushStillRegistered sends PushStillRegisteredEvent to the page.
+	publishPushStillRegistered func(PushStillRegistered)
 	// promptVerifySeq mints unique IDs for background prompt verifications.
 	promptVerifySeq atomic.Uint64
 	// promptVerifyDelays overrides defaultPromptVerifyDelays in tests.
@@ -326,20 +328,20 @@ type Desk struct {
 	mcpHostMachines map[string]string
 	// mcpClientFor overrides ownerClient in tests for MCP grant RPCs.
 	mcpClientFor func(ctx context.Context, m Machine) (*engine.Client, func(), error)
-	state       ConnState
-	board       *BoardUpdate
+	state        ConnState
+	board        *BoardUpdate
 	// peers are the federation peers of board's agents.
-	peers         []engine.PeerSummary
-	cancel        context.CancelFunc
-	link          *link   // the current connection; nil when disconnected
-	retiring      []*link // links detached outside Disconnect whose work is still draining
-	interaction   *interaction
-	toolTerminals map[string]*interaction
-	settings      *settingsSession
+	peers          []engine.PeerSummary
+	cancel         context.CancelFunc
+	link           *link   // the current connection; nil when disconnected
+	retiring       []*link // links detached outside Disconnect whose work is still draining
+	interaction    *interaction
+	toolTerminals  map[string]*interaction
+	settings       *settingsSession
 	creation       *creationSession
 	terminalsMigMu sync.Mutex
-	updates       map[string]*serverUpdate
-	appUpdates    *appUpdates // the app's own updates (desk_updates_app.go)
+	updates        map[string]*serverUpdate
+	appUpdates     *appUpdates // the app's own updates (desk_updates_app.go)
 	// onBoard observes boards for the CI smoke capture.
 	onBoard func(BoardUpdate)
 	// presence takes the agents needing you to the tray and notifications
@@ -742,7 +744,9 @@ func newDesk(dir string) *Desk {
 	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
 	d.publishPromptSend = func(o PromptSendOutcome) { _ = PromptSendSettled.Broadcast(o) }
 	d.crash = newCrashReporter(filepath.Join(dir, "crash-reports"), d.usage, mygo.App.Version())
-	d.mobilePush.setOriginsPath(filepath.Join(dir, "push-origins.json"))
+	d.publishPushStillRegistered = func(p PushStillRegistered) { _ = PushStillRegisteredEvent.Broadcast(p) }
+	saved := func(path string) bool { _, err := os.Stat(path); return !errors.Is(err, os.ErrNotExist) }
+	d.mobilePush.setOriginsPath(filepath.Join(dir, "push-origins.json"), saved(d.machinesPath()) || saved(d.legacyMachinePath()))
 	d.undurable = true
 	return d
 }
@@ -1336,7 +1340,7 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	}
 	d.mu.Unlock()
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, id)
+		d.unregisterMobilePush(pushClient, id, pushMachineLabel(removedMachine))
 	} else {
 		d.unregisterOfflineOwnerMachine(id, removedMachine)
 	}

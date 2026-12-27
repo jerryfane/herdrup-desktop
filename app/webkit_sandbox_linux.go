@@ -21,6 +21,7 @@ const webkitSandboxOff = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
 var (
 	webkitSandboxMu           sync.Mutex
 	webkitSandboxDisabledByUs bool
+	webkitSandboxLaunches     int // withoutWebKitSandboxOff calls now running
 	bwrapProbeTimeout         = 3 * time.Second
 )
 
@@ -81,15 +82,24 @@ func clearWebKitSandboxOff() {
 // withoutWebKitSandboxOff runs fn with our own sandbox-off switch unset so
 // child programs (such as a WebKitGTK browser opened from a link) do not
 // inherit a disabled sandbox, then restores it for any later WebKit process
-// this app starts. A value set by the user is kept.
+// this app starts. A value set by the user is kept. fn may wait for the main
+// thread, which may itself be in here (the tray's download item), so the lock
+// is not held while it runs; the last call to end restores the switch.
 func withoutWebKitSandboxOff(fn func() error) error {
 	webkitSandboxMu.Lock()
-	defer webkitSandboxMu.Unlock()
-	if !webkitSandboxDisabledByUs {
-		return fn()
+	webkitSandboxLaunches++
+	if webkitSandboxDisabledByUs {
+		_ = os.Unsetenv(webkitSandboxOff)
 	}
-	_ = os.Unsetenv(webkitSandboxOff)
-	defer func() { _ = os.Setenv(webkitSandboxOff, "1") }()
+	webkitSandboxMu.Unlock()
+	defer func() {
+		webkitSandboxMu.Lock()
+		defer webkitSandboxMu.Unlock()
+		webkitSandboxLaunches--
+		if webkitSandboxLaunches == 0 && webkitSandboxDisabledByUs {
+			_ = os.Setenv(webkitSandboxOff, "1")
+		}
+	}()
 	return fn()
 }
 

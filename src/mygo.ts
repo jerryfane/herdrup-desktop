@@ -1883,6 +1883,11 @@ export interface PromptSendOutcome {
   needsEnter?: boolean;
 }
 
+/** PushStillRegistered names a removed machine or share that may keep sending alerts here. */
+export interface PushStillRegistered {
+  label: string;
+}
+
 /**
  * ResponseResultPaneHistory is the "pane_history" variant of ResponseResult.
  *
@@ -3885,6 +3890,11 @@ export const events = {
    * "guest:<grantID>" for a shared guest Gram.
    */
   gramOpen: event<string>("gram:open"),
+  /**
+   * PushStillRegisteredEvent is a notice of its own: removing the machine also changes the
+   * connection's state, which would replace a message kept there.
+   */
+  pushStillRegistered: event<PushStillRegistered>("push:still-registered"),
   /**
    * SessionsChanged is sent with the session pills: none while fewer than
    * two sessions run, as herdrup hides them then.

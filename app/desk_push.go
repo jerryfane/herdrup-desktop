@@ -115,14 +115,17 @@ type mobilePush struct {
 	syncRunning       bool
 	syncDirty         bool
 	registeredTargets map[string]bool
-	unregistered      map[*engine.Client]bool
-	originToMachine   map[string]string
-	originsPath       string
-	originsLoaded     bool
-	originsDirty      bool
-	pendingTap        *pushOpenPayload
-	pendingGram       string
-	dialOfflineOwner  func(ctx context.Context, m Machine) (*engine.Client, func(), error)
+	// registrationsUnknown: a machine outside registeredTargets may still send alerts here. An
+	// earlier build registered without saving it, or turning a removed machine's alerts off failed.
+	registrationsUnknown bool
+	unregistered         map[*engine.Client]bool
+	originToMachine      map[string]string
+	originsPath          string
+	originsLoaded        bool
+	originsDirty         bool
+	pendingTap           *pushOpenPayload
+	pendingGram          string
+	dialOfflineOwner     func(ctx context.Context, m Machine) (*engine.Client, func(), error)
 }
 
 func (p *mobilePush) init(relayURL string) {
@@ -138,10 +141,13 @@ func (p *mobilePush) init(relayURL string) {
 	}
 }
 
-func (p *mobilePush) setOriginsPath(path string) {
+// setOriginsPath names the push state file. hadMachines says machines were saved before this
+// start: without a state file, an earlier build may have registered with any of them.
+func (p *mobilePush) setOriginsPath(path string, hadMachines bool) {
 	p.mu.Lock()
 	p.originsPath = path
 	p.originsLoaded = false
+	p.registrationsUnknown = hadMachines
 	p.mu.Unlock()
 }
 
@@ -149,6 +155,8 @@ type pushStateFile struct {
 	Origins     map[string]string `json:"origins,omitempty"`
 	Registered  map[string]bool   `json:"registered,omitempty"`
 	DeviceToken string            `json:"device_token,omitempty"`
+	// RegistrationsKnown: Registered names every machine that may send alerts here.
+	RegistrationsKnown bool `json:"registrations_known,omitempty"`
 }
 
 func (p *mobilePush) loadOriginsLocked() {
@@ -191,8 +199,10 @@ func (p *mobilePush) loadOriginsLocked() {
 		if p.deviceToken == "" && structured.DeviceToken != "" {
 			p.deviceToken = structured.DeviceToken
 		}
+		p.registrationsUnknown = !structured.RegistrationsKnown
 		return
 	}
+	p.registrationsUnknown = true
 	var disk map[string]string
 	if err := json.Unmarshal(data, &disk); err != nil {
 		return
@@ -225,11 +235,13 @@ func (p *mobilePush) saveOrigins(path string) {
 		}
 	}
 	deviceToken := p.deviceToken
+	unknown := p.registrationsUnknown
 	p.mu.Unlock()
 	data, err := json.Marshal(pushStateFile{
-		Origins:     origins,
-		Registered:  registered,
-		DeviceToken: deviceToken,
+		Origins:            origins,
+		Registered:         registered,
+		DeviceToken:        deviceToken,
+		RegistrationsKnown: !unknown,
 	})
 	if err != nil {
 		log.Printf("mobile push origins marshal: %v", err)
@@ -241,7 +253,7 @@ func (p *mobilePush) saveOrigins(path string) {
 	}
 	p.mu.Lock()
 	// Clear dirty only if the in-memory state still matches what we persisted.
-	same := p.deviceToken == deviceToken && len(p.originToMachine) == len(origins)
+	same := p.deviceToken == deviceToken && p.registrationsUnknown == unknown && len(p.originToMachine) == len(origins)
 	if same {
 		for k, v := range origins {
 			if p.originToMachine[k] != v {
@@ -339,6 +351,26 @@ func (p *mobilePush) clearRegistered(targetID string) {
 	path := p.originsPath
 	p.mu.Unlock()
 	p.saveOrigins(path)
+}
+
+// forgetStillRegistered drops a removed target whose alerts could not be turned off. A removed
+// machine may keep sending, so an alert that names no machine is no longer unambiguous.
+func (p *mobilePush) forgetStillRegistered(targetID string) {
+	p.mu.Lock()
+	p.loadOriginsLocked()
+	if !strings.HasPrefix(targetID, "guest:") {
+		p.registrationsUnknown = true
+	}
+	p.originsDirty = true
+	p.mu.Unlock()
+	p.clearRegistered(targetID)
+}
+
+func (p *mobilePush) allRegistrationsKnown() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loadOriginsLocked()
+	return !p.registrationsUnknown
 }
 
 func (p *mobilePush) wasRegistered(targetID string) bool {
@@ -591,8 +623,9 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 
 // unregisterMobilePush removes this device's registration from ec before
 // disconnecting a forgotten machine or left share, serialized with syncMobilePush
-// so an in-flight sync cannot re-register after removal.
-func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID string) {
+// so an in-flight sync cannot re-register after removal. label names it to the user when its
+// alerts could not be turned off.
+func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID, label string) {
 	if ec == nil {
 		return
 	}
@@ -618,7 +651,7 @@ func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID string) {
 	if err := ec.NotificationsUnregisterDevice(ctx, herdrapi.NotificationsUnregisterDeviceParams{
 		DeviceToken: deviceToken,
 	}); err != nil {
-		log.Printf("mobile push unregister (%s): %v", targetID, err)
+		d.reportPushStillRegistered(targetID, label, err)
 		return
 	}
 	d.mobilePush.clearRegistered(targetID)
@@ -1063,7 +1096,7 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	// alert. When exactly one saved owner machine holds a push registration,
 	// that machine is unambiguous even if other unregistered machines are saved.
 	registered := d.registeredSavedOwnerMachines()
-	if len(registered) == 1 {
+	if len(registered) == 1 && (d.savedOwnerMachineCount() == 1 || d.mobilePush.allRegistrationsKnown()) {
 		sole := registered[0]
 		soleID := machineID(sole)
 		d.mu.Lock()
@@ -1159,24 +1192,24 @@ func (d *Desk) resolvePendingPushTap() {
 	}
 }
 
-func (d *Desk) reportPushUnregisterWarning(label, reason string) {
-	msg := "Removed, but notifications could not be turned off automatically (" + reason + ")."
-	log.Printf("mobile push: %s: %s", label, msg)
-	d.mu.Lock()
-	if d.link == nil {
-		d.state = ConnState{
-			Phase:   "error",
-			Machine: label,
-			Message: msg,
-		}
-		StateChanged.Broadcast(d.state)
-	}
-	d.mu.Unlock()
+// PushStillRegistered names a removed machine or share that may keep sending alerts here.
+type PushStillRegistered struct {
+	Label string `json:"label"`
+}
+
+// PushStillRegisteredEvent is a notice of its own: removing the machine also changes the
+// connection's state, which would replace a message kept there.
+var PushStillRegisteredEvent = mygo.NewEvent[PushStillRegistered]("push:still-registered")
+
+func (d *Desk) reportPushStillRegistered(targetID, label string, reason error) {
+	log.Printf("mobile push: turning off alerts of removed %s: %v", targetID, reason)
+	d.mobilePush.forgetStillRegistered(targetID)
+	d.publishPushStillRegistered(PushStillRegistered{Label: label})
 }
 
 // unregisterOfflineGuestShare attempts a short best-effort unregister for a
 // forgotten guest share that was not the active connection when forgotten.
-func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context.Context) (*engine.Client, func(), error)) {
+func (d *Desk) unregisterOfflineGuestShare(grantID, label string, dial func(ctx context.Context) (*engine.Client, func(), error)) {
 	targetID := "guest:" + grantID
 	if !d.mobilePush.wasRegistered(targetID) {
 		return
@@ -1190,12 +1223,11 @@ func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context
 		defer cancel()
 		ec, cleanup, err := dial(ctx)
 		if err != nil {
-			d.mobilePush.clearRegistered(targetID)
-			d.reportPushUnregisterWarning(grantID, err.Error())
+			d.reportPushStillRegistered(targetID, label, err)
 			return
 		}
 		defer cleanup()
-		d.unregisterMobilePush(ec, targetID)
+		d.unregisterMobilePush(ec, targetID, label)
 	}()
 }
 
@@ -1215,17 +1247,10 @@ func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 		d.mobilePush.clearRegistered(machineID)
 		return
 	}
-	label := m.Nickname
-	if label == "" {
-		label = m.Host
-	}
-	if label == "" {
-		label = machineID
-	}
+	label := pushMachineLabel(m)
 	if dial == nil {
 		if m.KeyPath == "" {
-			d.mobilePush.clearRegistered(machineID)
-			d.reportPushUnregisterWarning(label, "password-only host cannot be reached unattended")
+			d.reportPushStillRegistered(machineID, label, errors.New("password-only host cannot be reached unattended"))
 			return
 		}
 		dial = d.dialOwnerForUnregister
@@ -1235,13 +1260,19 @@ func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 		defer cancel()
 		ec, cleanup, err := dial(ctx, m)
 		if err != nil {
-			d.mobilePush.clearRegistered(machineID)
-			d.reportPushUnregisterWarning(label, err.Error())
+			d.reportPushStillRegistered(machineID, label, err)
 			return
 		}
 		defer cleanup()
-		d.unregisterMobilePush(ec, machineID)
+		d.unregisterMobilePush(ec, machineID, label)
 	}()
+}
+
+func pushMachineLabel(m Machine) string {
+	if m.Nickname != "" {
+		return m.Nickname
+	}
+	return m.Host
 }
 
 func (d *Desk) dialOwnerForUnregister(ctx context.Context, m Machine) (*engine.Client, func(), error) {

@@ -370,11 +370,15 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 		pushClient = d.link.guestClient
 	}
 	d.mu.Unlock()
+	label := "the shared agent"
+	if removedAccess != nil && removedAccess.MachineLabel != "" {
+		label = removedAccess.MachineLabel
+	}
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, "guest:"+id)
+		d.unregisterMobilePush(pushClient, "guest:"+id, label)
 	} else if removedAccess != nil {
 		access := *removedAccess
-		d.unregisterOfflineGuestShare(id, func(ctx context.Context) (*engine.Client, func(), error) {
+		d.unregisterOfflineGuestShare(id, label, func(ctx context.Context) (*engine.Client, func(), error) {
 			identity, err := guest.ExistingIdentity(filepath.Join(d.dir, "guest-identity"))
 			if err != nil {
 				return nil, nil, err
