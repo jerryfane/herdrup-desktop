@@ -171,34 +171,80 @@ func (d *Desk) gramFileMeta(l *link, id, key string) (name, mime string, size ui
 }
 
 type gramFlight struct {
-	done      chan struct{}
-	cancel    context.CancelFunc
-	maxBytes  uint64 // 0 = uncapped; >0 = thumbnail preview cap
-	waiters   int
-	listeners []func(done, total uint64)
-	path      string
-	name      string
-	mime      string
-	err       error
+	done            chan struct{}
+	sizeKnown       chan struct{}
+	sizeKnownClosed bool
+	totalSize       uint64
+	cancel          context.CancelFunc
+	maxBytes        uint64 // 0 = uncapped; >0 = thumbnail preview cap
+	waiters         int
+	listeners       []func(done, total uint64)
+	path            string
+	name            string
+	mime            string
+	err             error
 }
 
-func waitGramFlight(ctx context.Context, g *gramDesk, key string, f *gramFlight) (path, name, mime string, err error) {
-	select {
-	case <-f.done:
-		return f.path, f.name, f.mime, f.err
-	case <-ctx.Done():
-		g.mu.Lock()
-		f.waiters--
-		shouldCancel := f.waiters <= 0 && g.flights[key] == f
-		if shouldCancel {
-			delete(g.flights, key)
+func newGramFlight(cancel context.CancelFunc, size, maxBytes uint64) *gramFlight {
+	f := &gramFlight{
+		done:      make(chan struct{}),
+		sizeKnown: make(chan struct{}),
+		cancel:    cancel,
+		maxBytes:  maxBytes,
+		totalSize: size,
+	}
+	if size > 0 {
+		f.sizeKnownClosed = true
+		close(f.sizeKnown)
+	}
+	return f
+}
+
+func (f *gramFlight) setTotalSizeLocked(size uint64) {
+	if size == 0 || f.sizeKnownClosed {
+		return
+	}
+	f.totalSize = size
+	f.sizeKnownClosed = true
+	close(f.sizeKnown)
+}
+
+func leaveGramFlight(g *gramDesk, key string, f *gramFlight) {
+	g.mu.Lock()
+	f.waiters--
+	shouldCancel := f.waiters <= 0 && g.flights[key] == f
+	if shouldCancel {
+		delete(g.flights, key)
+	}
+	cancel := f.cancel
+	g.mu.Unlock()
+	if shouldCancel && cancel != nil {
+		cancel()
+	}
+}
+
+func waitGramFlight(ctx context.Context, g *gramDesk, key string, f *gramFlight, maxBytes uint64) (path, name, mime string, err error) {
+	var sizeKnown <-chan struct{}
+	if maxBytes > 0 {
+		sizeKnown = f.sizeKnown
+	}
+	for {
+		select {
+		case <-f.done:
+			return f.path, f.name, f.mime, f.err
+		case <-sizeKnown:
+			sizeKnown = nil
+			g.mu.Lock()
+			totalSize := f.totalSize
+			g.mu.Unlock()
+			if totalSize > maxBytes {
+				leaveGramFlight(g, key, f)
+				return "", "", "", gramThumbnailTooLargeError("")
+			}
+		case <-ctx.Done():
+			leaveGramFlight(g, key, f)
+			return "", "", "", ctx.Err()
 		}
-		cancel := f.cancel
-		g.mu.Unlock()
-		if shouldCancel && cancel != nil {
-			cancel()
-		}
-		return "", "", "", ctx.Err()
 	}
 }
 
@@ -226,7 +272,7 @@ func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, si
 		f := g.flights[key]
 		if f == nil {
 			dctx, cancel := context.WithCancel(g.ctx)
-			f = &gramFlight{done: make(chan struct{}), cancel: cancel}
+			f = newGramFlight(cancel, size, 0)
 			epoch := g.epoch
 			if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, 0, f) }) {
 				cancel()
@@ -241,7 +287,7 @@ func (d *Desk) gramFetchWithProgress(ctx context.Context, l *link, id string, si
 		}
 		joinedCap := f.maxBytes
 		g.mu.Unlock()
-		path, name, mime, err = waitGramFlight(ctx, g, key, f)
+		path, name, mime, err = waitGramFlight(ctx, g, key, f, 0)
 		if err != nil && joinedCap > 0 && errors.Is(err, errGramThumbnailTooLarge) {
 			// A preview-capped flight aborted because the file exceeds the thumbnail limit;
 			// retry once as an uncapped download.
@@ -269,6 +315,10 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 	progress := func(done, tot uint64, state string) {
 		if tot > 0 {
 			total = tot
+			g := d.gramFor(l)
+			g.mu.Lock()
+			f.setTotalSizeLocked(tot)
+			g.mu.Unlock()
 		}
 		if !preview {
 			GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
@@ -447,7 +497,7 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 	f := g.flights[key]
 	if f == nil {
 		dctx, cancel := context.WithCancel(g.ctx)
-		f = &gramFlight{done: make(chan struct{}), cancel: cancel, maxBytes: maxBytes}
+		f = newGramFlight(cancel, size, maxBytes)
 		epoch := g.epoch
 		if !l.work.Go(func() { d.gramDownload(dctx, l, epoch, id, key, size, maxBytes, f) }) {
 			cancel()
@@ -455,15 +505,22 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 			return "", "", "", errNotConnected
 		}
 		g.flights[key] = f
+	} else if f.sizeKnownClosed && f.totalSize > maxBytes {
+		g.mu.Unlock()
+		return "", "", "", gramThumbnailTooLargeError("")
 	}
 	f.waiters++
 	joinedCap := f.maxBytes
 	g.mu.Unlock()
-	path, name, mime, err = waitGramFlight(ctx, g, key, f)
+	waitCap := uint64(0)
+	if joinedCap == 0 || joinedCap > maxBytes {
+		waitCap = maxBytes
+	}
+	path, name, mime, err = waitGramFlight(ctx, g, key, f, waitCap)
 	if err != nil {
 		return "", "", "", err
 	}
-	if joinedCap == 0 || joinedCap > maxBytes {
+	if waitCap > 0 {
 		if fi, statErr := os.Stat(path); statErr == nil && uint64(fi.Size()) > maxBytes {
 			return "", "", "", gramThumbnailTooLargeError(name)
 		}

@@ -145,6 +145,10 @@ export function guestGramOffer(): { offered: boolean; badge: number } {
   return { offered: guest?.view.offered ?? false, badge: guest?.view.badge ?? 0 };
 }
 
+export function guestGramOffersGrant(grantID: string): boolean {
+  return !!guest?.raw.grants.some(g => g.grant.id === grantID && g.grant.gram);
+}
+
 let autoPaging = false;
 function onGuestSnapshot(s: GuestGramSnapshot) {
   if (!guest) return;

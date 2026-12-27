@@ -350,3 +350,159 @@ func TestGramFetchWithProgressJoiningPreviewReceivesProgress(t *testing.T) {
 		t.Fatalf("progress updates = %v, want final done=%d", updates, len(payload))
 	}
 }
+
+func TestGramFetchPreviewJoiningOversizedUncappedLeavesAtFirstChunk(t *testing.T) {
+	g := fakeherdr.NewGram("store-preview-oversized")
+	payload := bytes.Repeat([]byte("big-image-"), 64*1024) // ~640 KiB (2 chunks)
+	msg := agentMsg("f-big-img", "photo", false)
+	msg.File = &herdrapi.GramFileInfo{Name: "huge.png", Mime: "image/png"}
+	g.Add(msg, payload)
+
+	chunk0Started := make(chan struct{}, 1)
+	releaseChunk0 := make(chan struct{})
+	chunk1Started := make(chan struct{}, 1)
+	releaseChunk1 := make(chan struct{})
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		inner := s.Handle
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "gram.get_file_chunk" {
+				var p struct {
+					Offset uint64 `json:"offset"`
+				}
+				_ = json.Unmarshal(params, &p)
+				if p.Offset == 0 {
+					select {
+					case chunk0Started <- struct{}{}:
+					default:
+					}
+					<-releaseChunk0
+				} else {
+					select {
+					case chunk1Started <- struct{}{}:
+					default:
+					}
+					<-releaseChunk1
+				}
+			}
+			if res, err, ok := g.Handle(method, params); ok {
+				return res, err
+			}
+			return inner(method, params)
+		}
+		s.Duplex = g.Duplex
+	})
+	d.cacheDir = filepath.Join(t.TempDir(), "cache")
+	t.Cleanup(func() {
+		select {
+		case <-releaseChunk0:
+		default:
+			close(releaseChunk0)
+		}
+		select {
+		case <-releaseChunk1:
+		default:
+			close(releaseChunk1)
+		}
+		d.Disconnect()
+	})
+
+	if err := d.GramRefresh(context.Background()); err != nil {
+		t.Fatalf("GramRefresh: %v", err)
+	}
+	l, _, err := d.gramLinkFor("f-big-img")
+	if err != nil {
+		t.Fatalf("gramLinkFor: %v", err)
+	}
+
+	// Start an uncapped download whose size is not known up front (size == 0).
+	type fetchRes struct {
+		path string
+		err  error
+	}
+	uncappedDone := make(chan fetchRes, 1)
+	go func() {
+		p, _, _, err := d.gramFetch(context.Background(), l, "f-big-img", 0)
+		uncappedDone <- fetchRes{path: p, err: err}
+	}()
+
+	select {
+	case <-chunk0Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for uncapped chunk 0")
+	}
+
+	// Join the in-flight uncapped download with a smaller preview cap.
+	const previewCap = 100 << 10
+	previewDone := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.gramFetchPreview(context.Background(), l, "f-big-img", 0, previewCap)
+		previewDone <- err
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		gs := d.gramFor(l)
+		gs.mu.Lock()
+		f := gs.flights["f-big-img"]
+		waiters := 0
+		if f != nil {
+			waiters = f.waiters
+		}
+		gs.mu.Unlock()
+		if waiters >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for preview waiter to join flight")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Allow chunk 0 through while holding chunk 1: the preview waiter must leave
+	// as soon as chunk 0 reports the oversized total, without waiting for chunk 1.
+	close(releaseChunk0)
+
+	select {
+	case <-chunk1Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for uncapped chunk 1")
+	}
+
+	select {
+	case err := <-previewDone:
+		if !errors.Is(err, errGramThumbnailTooLarge) {
+			t.Fatalf("gramFetchPreview err = %v, want errGramThumbnailTooLarge", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gramFetchPreview waited for full uncapped download instead of leaving at first chunk")
+	}
+
+	// A second preview waiter joining after chunk 0 must also leave immediately.
+	lateErrCh := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.gramFetchPreview(context.Background(), l, "f-big-img", 0, previewCap)
+		lateErrCh <- err
+	}()
+	select {
+	case err := <-lateErrCh:
+		if !errors.Is(err, errGramThumbnailTooLarge) {
+			t.Fatalf("late gramFetchPreview err = %v, want errGramThumbnailTooLarge", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late gramFetchPreview did not leave immediately when total size was already known")
+	}
+
+	// Releasing chunk 1 must let the uncapped download complete unharmed.
+	close(releaseChunk1)
+	res := <-uncappedDone
+	if res.err != nil {
+		t.Fatalf("uncapped gramFetch failed after capped waiter left: %v", res.err)
+	}
+	got, err := os.ReadFile(res.path)
+	if err != nil {
+		t.Fatalf("read uncapped file: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("uncapped file bytes mismatch: got %d, want %d", len(got), len(payload))
+	}
+}

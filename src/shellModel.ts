@@ -140,3 +140,73 @@ export function federatedMachines(localLabel: string, saved: Pick<SavedMachineSt
   for (const machine of saved) if (machine.hasFederationPolicy || labels.has(machine.profileID)) labels.set(machine.profileID, machine.displayLabel.trim() || labels.get(machine.profileID) || machine.profileID);
   return [{ alias: "", label: localLabel }, ...Array.from(labels, ([alias, label]) => ({ alias, label })).sort((a, b) => a.label.localeCompare(b.label) || a.alias.localeCompare(b.alias))];
 }
+
+/** The active guest connection's grant id ("<hostID>/<guestID>"), or null when not on a guest link. */
+export function guestGrantID(state: Pick<ConnState, "guest">): string | null {
+  const g = state.guest;
+  if (!g) return null;
+  return `${g.access.endpoint.hostID}/${g.access.guestID}`;
+}
+
+export interface GuestGramPushDeps {
+  getState: () => Pick<ConnState, "guest">;
+  isGuestVisible: () => boolean;
+  isGrantOffered: (grantID: string) => boolean;
+  connectGuest: (grantID: string) => Promise<void>;
+  openOwnerGram: () => void;
+  activateGuestGram: (grantID: string) => void;
+  ackGramOpened: () => void;
+  showConnectError: (err: unknown) => void;
+  prepareGuestSwitch: () => void;
+  requestRender: () => void;
+}
+
+/** Coordinates mobile Gram push taps so a guest Gram tap arriving from another connection waits
+ *  until that share is visible and its Gram hub offers that grant, without reconnecting an
+ *  already-open share or swallowing connect errors. */
+export function createGuestGramPush(deps: GuestGramPushDeps) {
+  let pendingGrant: string | null = null;
+  return {
+    pending: () => pendingGrant,
+    clear: () => { pendingGrant = null; },
+    handleTap: (target: string) => {
+      if (!target.startsWith("guest:")) {
+        pendingGrant = null;
+        deps.openOwnerGram();
+        deps.ackGramOpened();
+        return;
+      }
+      const grantID = target.slice("guest:".length);
+      pendingGrant = grantID;
+      deps.prepareGuestSwitch();
+      const alreadyOpen = shareShown(deps.getState()) && guestGrantID(deps.getState()) === grantID;
+      if (alreadyOpen) {
+        if (deps.isGuestVisible() && deps.isGrantOffered(grantID)) {
+          pendingGrant = null;
+          deps.activateGuestGram(grantID);
+          deps.ackGramOpened();
+        }
+        deps.requestRender();
+        return;
+      }
+      void deps.connectGuest(grantID).then(() => {
+        deps.requestRender();
+      }).catch((err) => {
+        if (pendingGrant !== grantID) return;
+        pendingGrant = null;
+        deps.ackGramOpened();
+        deps.showConnectError(err);
+      });
+    },
+    revealIfReady: (): boolean => {
+      if (!pendingGrant || !deps.isGuestVisible()) return false;
+      if (guestGrantID(deps.getState()) !== pendingGrant) return false;
+      if (!deps.isGrantOffered(pendingGrant)) return false;
+      const grant = pendingGrant;
+      pendingGrant = null;
+      deps.activateGuestGram(grant);
+      deps.ackGramOpened();
+      return true;
+    },
+  };
+}

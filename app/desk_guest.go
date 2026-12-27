@@ -490,7 +490,6 @@ func (d *Desk) listGuestAgent(ctx context.Context, l *link) (guestAgentMatch, er
 			return guestAgentMatch{}, err
 		}
 		d.syncMobilePushIfNewClientAsync()
-		d.resolvePendingPushTap()
 		d.mu.Lock()
 		currentRev := l.guest.AgentRev()
 		// Under d.mu with the rev: a rebind stores the target under it.
@@ -632,6 +631,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			l.hibernation = res.hibernation
 			StateChanged.Broadcast(d.state)
 			d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+			d.resolvePendingPushTap()
 			startToolWatch()
 		} else {
 			features := l.guest.Features()
@@ -671,6 +671,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				d.state = ConnState{Phase: "connected", Machine: access.MachineLabel, Guest: &GuestConnection{Access: access, Features: features, Fingerprint: fingerprint, Availability: availability}}
 				StateChanged.Broadcast(d.state)
 				d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation}), ListedAt: time.Now().Format(time.RFC3339), MachineID: l.id})
+				d.resolvePendingPushTap()
 				startToolWatch()
 			}
 		}

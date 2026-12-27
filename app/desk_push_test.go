@@ -586,3 +586,205 @@ func TestHandleMobilePushOpenedColdStartPasswordHostAndPersistedOrigin(t *testin
 		t.Fatalf("PendingAgent lost after ActivateAgent error: %+v", got)
 	}
 }
+
+func TestHandleMobilePushOpenedGuestTerminalIDResolvesToPaneID(t *testing.T) {
+	d := newDesk(t.TempDir())
+	hostID := "BBBBBBBBBBBBBBBBBBBBBB"
+	grantID := hostID + "/g7"
+	access := guest.Access{
+		GuestID:      "g7",
+		GuestName:    "visitor",
+		MachineLabel: "Lab",
+		OwnerName:    "Owner",
+		AgentName:    "builder",
+		AgentTarget:  "term_1",
+		Endpoint:     guest.Endpoint{Relay: "https://relay.example", HostID: hostID, HostPublicKey: make([]byte, 32)},
+		AcceptedAt:   time.Now(),
+	}
+	if err := d.guestStore.Save(access); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Already connected to the guest share with a board: terminal_id resolves immediately to pane_id.
+	d.mu.Lock()
+	d.link = &link{
+		id:      "guest:" + grantID,
+		grantID: grantID,
+		guest:   &guest.Transport{},
+		agents:  []herdrapi.AgentInfo{{TerminalID: "term_1", PaneID: "w1:p1"}},
+	}
+	d.mu.Unlock()
+
+	target, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":{"host_id":"` + hostID + `","guest_id":"g7","kind":"status"}}`))
+	if !ok || target.MachineID != "guest:"+grantID || target.PaneID != "w1:p1" {
+		t.Fatalf("connected guest tap = (%+v, %v), want PaneID w1:p1", target, ok)
+	}
+
+	// 2. Tap arrives before the guest board (disconnected): held and resolved to pane_id when board arrives.
+	d.mu.Lock()
+	d.link = nil
+	d.pendingAgent = nil
+	d.mu.Unlock()
+
+	if _, ok := d.handleMobilePushOpened([]byte(`{"herdr_guest":{"host_id":"` + hostID + `","guest_id":"g7","kind":"status","folder_id":"f1","target":"term_2"}}`)); !ok {
+		t.Fatal("expected pre-board guest tap to be accepted")
+	}
+	d.mu.Lock()
+	d.link = &link{
+		id:      "guest:" + grantID,
+		grantID: grantID,
+		guest:   &guest.Transport{},
+		agents:  []herdrapi.AgentInfo{{TerminalID: "term_2", PaneID: "w2:p9"}},
+	}
+	d.mu.Unlock()
+	d.resolvePendingPushTap()
+	pending := d.PendingAgent()
+	if pending == nil || pending.MachineID != "guest:"+grantID || pending.PaneID != "w2:p9" {
+		t.Fatalf("PendingAgent after guest board = %+v, want PaneID w2:p9", pending)
+	}
+}
+
+func TestHandleMobilePushOpenedColdStartUnknownAskMachineHeldUntilBoard(t *testing.T) {
+	d := newDesk(t.TempDir())
+	m := Machine{Host: "alpha.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	if err := d.store(machineStore{Machines: []Machine{m}}); err != nil {
+		t.Fatal(err)
+	}
+	id := machineID(m)
+
+	// Cold start: herdr_ask.machine_id is not yet in push-origins.json.
+	// Must be held instead of passing raw machine_<hex> to ActivateAgent.
+	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","herdr_ask":"{\"pane_id\":\"w1:p1\",\"machine_id\":\"machine_0123456789abcdef\"}"}`)); !ok {
+		t.Fatal("expected cold-start unknown herdr_ask.machine_id tap to be held")
+	}
+	if pending := d.PendingAgent(); pending != nil {
+		t.Fatalf("PendingAgent before board = %+v, want nil (must not pass raw origin id)", pending)
+	}
+
+	// Board arrives with origin machine id -> mapping saved and held tap resolves.
+	d.mobilePush.noteOriginMachine(id, "machine_0123456789abcdef")
+	d.resolvePendingPushTap()
+	pending := d.PendingAgent()
+	if pending == nil || pending.MachineID != id || pending.PaneID != "w1:p1" {
+		t.Fatalf("PendingAgent after board = %+v, want machine %s pane w1:p1", pending, id)
+	}
+}
+
+func TestHandleMobilePushOpenedTwoSavedMachinesOneRegistered(t *testing.T) {
+	d := newDesk(t.TempDir())
+	m1 := Machine{Host: "alpha.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	m2 := Machine{Host: "beta.example", Port: 22, User: "root", KeyPath: "/tmp/k2"}
+	if err := d.store(machineStore{Machines: []Machine{m1, m2}}); err != nil {
+		t.Fatal(err)
+	}
+	id1, id2 := machineID(m1), machineID(m2)
+	d.mobilePush.markRegistered(id1)
+
+	d.mu.Lock()
+	d.link = &link{
+		id:      id1,
+		session: "default",
+		agents:  []herdrapi.AgentInfo{{PaneID: "w1:p1"}},
+	}
+	d.mu.Unlock()
+
+	// Only m1 holds a push registration, so a plain pane_id alert is unambiguous.
+	target, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`))
+	if !ok || target.MachineID != id1 || target.PaneID != "w1:p1" {
+		t.Fatalf("two saved, one registered tap = (%+v, %v), want machine %s", target, ok, id1)
+	}
+
+	// Once both machines hold push registrations, plain pane_id is genuinely ambiguous.
+	d.mobilePush.markRegistered(id2)
+	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`)); ok {
+		t.Fatal("expected ambiguous tap when both machines hold push registrations to be rejected")
+	}
+}
+
+func TestHandleMobilePushOpenedNewerTapClearsOlderHeldTap(t *testing.T) {
+	d := newDesk(t.TempDir())
+	// Cold start: tap 1 is held.
+	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`)); !ok {
+		t.Fatal("expected first tap to be held")
+	}
+	// Tap 2 routes immediately to owner Gram and is acknowledged.
+	if _, ok := d.handleMobilePushOpened([]byte(`{"gram":true}`)); !ok {
+		t.Fatal("expected owner gram tap to succeed")
+	}
+	d.GramOpened()
+
+	// Owner board arrives later with w1:p1: the superseded tap 1 must NOT open.
+	d.mu.Lock()
+	d.link = &link{
+		id:      "alpha:22",
+		session: "default",
+		agents:  []herdrapi.AgentInfo{{PaneID: "w1:p1"}},
+	}
+	d.mu.Unlock()
+	d.resolvePendingPushTap()
+	if pending := d.PendingAgent(); pending != nil {
+		t.Fatalf("older held tap reopened after newer Gram tap: %+v", pending)
+	}
+}
+
+func TestRemoveDisconnectedOwnerMachineUnregistersAfterRestart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"capability":"hpr1.restartCap"}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	d1 := newDesk(dir)
+	d1.mobilePush.init(srv.URL)
+	d1.mobilePush.httpClient = srv.Client()
+
+	mKey := Machine{Host: "key.example", Port: 22, User: "root", KeyPath: "/tmp/key"}
+	mPw := Machine{Host: "pw.example", Port: 22, User: "root"}
+	if err := d1.store(machineStore{Machines: []Machine{mKey, mPw}}); err != nil {
+		t.Fatal(err)
+	}
+	idKey, idPw := machineID(mKey), machineID(mPw)
+	if err := d1.onMobilePushToken(context.Background(), "fcm-restart-tok"); err != nil {
+		t.Fatal(err)
+	}
+	d1.mobilePush.markRegistered(idKey)
+	d1.mobilePush.markRegistered(idPw)
+
+	// Simulate app restart with a fresh Desk on the same data dir.
+	d2 := newDesk(dir)
+	unregDone := make(chan string, 1)
+	offlineTr := &fakePushTransport{
+		onCall: func(method string, params json.RawMessage) {
+			if method == "notifications.unregister_device" {
+				var p herdrapi.NotificationsUnregisterDeviceParams
+				_ = json.Unmarshal(params, &p)
+				unregDone <- p.DeviceToken
+			}
+		},
+	}
+	d2.mobilePush.dialOfflineOwner = func(_ context.Context, got Machine) (*engine.Client, func(), error) {
+		return engine.New(offlineTr), func() {}, nil
+	}
+
+	if err := d2.RemoveMachine(idKey); err != nil {
+		t.Fatalf("RemoveMachine(key): %v", err)
+	}
+	select {
+	case tok := <-unregDone:
+		if tok != androidDeviceTokenID("fcm-restart-tok") {
+			t.Fatalf("unregistered token = %q, want %q", tok, androidDeviceTokenID("fcm-restart-tok"))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for offline owner unregister after restart")
+	}
+
+	// Removing a disconnected password-only machine after restart surfaces a visible notice.
+	d2.mobilePush.dialOfflineOwner = nil
+	if err := d2.RemoveMachine(idPw); err != nil {
+		t.Fatalf("RemoveMachine(pw): %v", err)
+	}
+	st := d2.State()
+	if st.Phase != "error" || !strings.Contains(strings.ToLower(st.Message), "notification") {
+		t.Fatalf("State() after password-only offline remove = %+v, want visible notification warning", st)
+	}
+}
