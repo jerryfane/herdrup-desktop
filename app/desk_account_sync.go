@@ -250,7 +250,7 @@ type syncState struct {
 // machine changed here after a send whose answer was lost, even back to its
 // baseline, is an edit over that send once it shows as landed. A send
 // leaves the machine's baseline as it is, and maxVariants doesn't hold its
-// edit back.
+// edit back. A machine removed here waits as a deleted prompt does.
 type promptAttempt struct {
 	Base int64    `json:"base"`
 	Hash string   `json:"hash,omitempty"`
@@ -774,10 +774,10 @@ var (
 	// errEditHeldBack is a round that held a prompt's edit back: earlier
 	// sends of it are unsettled up to the journal's bound (maxVariants).
 	errEditHeldBack = errors.New("account sync: an edit waits for earlier uploads of its prompt to settle; it goes next time")
-	// errDeleteHeldBack is a round that kept a prompt's delete back behind
-	// an upload of it that may still land (it goes once a copy shows, or
-	// once nothing can land).
-	errDeleteHeldBack = errors.New("account sync: a delete waits for an earlier upload of its prompt to settle; it goes next time")
+	// errDeleteHeldBack is a round that kept a prompt's or machine's delete
+	// back behind an upload of it that may still land (it goes once a copy
+	// shows, or once nothing can land).
+	errDeleteHeldBack = errors.New("account sync: a delete waits for an earlier upload of its item to settle; it goes next time")
 	// errDeleteUndone is a round whose readback found a restored account
 	// holding an item it deleted: the delete goes again next time.
 	errDeleteUndone = errors.New("account sync: a restore of the account brought back a deleted item; it is deleted again next time")
@@ -1046,16 +1046,25 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	attempts = settleAttempts("prompts", attempts, revs, pull.NowMs)
 	settingAttempts = settleAttempts("settings", settingAttempts, revs, pull.NowMs)
 	hostAttempts = settleAttempts("hosts", hostAttempts, revs, pull.NowMs)
-	maps.DeleteFunc(hostAttempts, func(id string, _ []promptAttempt) bool {
-		return !slices.ContainsFunc(st.Machines, func(m Machine) bool { return m.SyncID == id })
-	})
-	// A delete made here of a prompt whose upload may still land (sent,
-	// unanswered, and based on the revision the account still holds, 0
-	// for none) stays pending, unsent while the account holds no live
+	// A delete made here of a prompt or machine whose upload may still land
+	// (sent, unanswered, and based on the revision the account still holds,
+	// 0 for none) stays pending, unsent while the account holds no live
 	// copy: the service takes a delete of an item it doesn't hold as done
 	// without writing anything (sync.ts UPSERT), and the late upload would
-	// bring the prompt back. Once a copy shows, the merge deletes it.
+	// bring the item back. Once a copy shows, the merge deletes it.
 	deleteWaits := false
+	machineSaved := func(id string) bool {
+		return slices.ContainsFunc(st.Machines, func(m Machine) bool { return m.SyncID == id })
+	}
+	for _, id := range pending {
+		if !slices.Contains(deletes, id) && !machineSaved(id) && len(hostAttempts[id]) > 0 {
+			deletes = append(deletes, id)
+			deleteWaits = true
+		}
+	}
+	maps.DeleteFunc(hostAttempts, func(id string, _ []promptAttempt) bool {
+		return !machineSaved(id) && !slices.Contains(deletes, id)
+	})
 	for _, id := range pendingPrompts {
 		if !slices.Contains(promptDeletes, id) && !slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id }) &&
 			slices.ContainsFunc(attempts[id], func(a promptAttempt) bool { return len(a.Open) > 0 && a.Base == revs["prompts/"+id] }) {

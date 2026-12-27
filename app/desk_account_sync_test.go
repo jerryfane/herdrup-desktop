@@ -1061,6 +1061,34 @@ func TestAMachineChangeAfterAnUnansweredPushIsKept(t *testing.T) {
 	}
 }
 
+// A machine removed here after its first push went unanswered stays removed
+// when that push lands after a later sync: the removal waits for a copy to
+// delete, and the round that leaves it waiting is incomplete.
+func TestALateFirstPushDoesNotBringBackAMachineRemovedHere(t *testing.T) {
+	quietSync(t)
+	w, srv := newWorker(t, "")
+	mac := device(t, srv)
+	if err := mac.SaveMachine(Machine{Nickname: "pi", Host: "pi", User: "root", KeyPath: "/k"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	syncGivingUpTheUpload(t, w, mac)
+	if err := mac.RemoveMachine("root@pi:22"); err != nil {
+		t.Fatal(err)
+	}
+	waited := mac.SyncMachines(context.Background())
+	w.landHeld()
+	syncEach(t, mac)
+	if back, err := mac.SyncedMachines(); err != nil || len(back) != 0 {
+		t.Fatalf("the account's machines: %+v, %v; want the removed one gone", back, err)
+	}
+	if live := w.live(); len(live) != 0 {
+		t.Fatalf("the account still holds %+v", live)
+	}
+	if !errors.Is(waited, errDeleteHeldBack) {
+		t.Fatalf("%v; want the round incomplete while the removal waits", waited)
+	}
+}
+
 // #257 review P2: the sync state belongs to one account. Signing in to
 // another doesn't read the first one's machines as deleted, and shows none
 // of them.
