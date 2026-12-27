@@ -31,6 +31,9 @@ type ChatReplyImage struct {
 	Width      uint32 `json:"width,omitempty"`
 	Height     uint32 `json:"height,omitempty"`
 	DataBase64 string `json:"dataBase64"`
+	// Full marks a thumbnail answer that is the whole file, because herdr has
+	// no thumbnail for it.
+	Full bool `json:"full,omitempty"`
 }
 
 // ChatReplyImageThumbnail fetches a JPEG thumbnail of an assistant-referenced
@@ -70,7 +73,12 @@ func (d *Desk) ChatReplyImageThumbnail(ctx context.Context, token, path, topic, 
 		var apiErr *bridge.APIError
 		if errors.As(err, &apiErr) {
 			if apiErr.Code == "thumbnail_unavailable" {
-				return fetchReplyImageChunks(ctx, v.client, target, path, topic, subagent, review)
+				img, err := fetchReplyImageChunks(ctx, v.client, target, path, topic, subagent, review)
+				if err != nil {
+					return nil, err
+				}
+				img.Full = true
+				return img, nil
 			}
 			if apiErr.Code == "busy" && attempt+1 < replyImageBusyTries {
 				lastErr = err

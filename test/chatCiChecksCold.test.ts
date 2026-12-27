@@ -100,6 +100,7 @@ async function mountChatWithCiChecks(
   "Desk.CloseAgentView": () => undefined,
   "Desk.ChatTranscript": transcriptFn,
   "Desk.OpenExternalURL": () => undefined,
+  "Voice.Settings": () => ({ listenEnabled: false, listenVoice: "", listenSpeed: 1, keySaved: false }),
   "Desk.TopicsAvailable": () => false,
   "Desk.PaneMuted": () => false,
   "Desk.SavedPrompts": () => [],
@@ -1974,5 +1975,63 @@ test("P1 regression (herdrup#1220) in TopicChat: approved browser owners get Che
   pageMod.closeInteraction();
   timers.restore();
   Date.now = realDateNow;
+ }
+});
+
+test("a GitHub link the browser cannot open says why in the checks window", async () => {
+ const check: TranscriptCiCheck = {
+  id: "pr:jerryfane/herdr#921",
+  kind: "pull_request",
+  repo: "jerryfane/herdr",
+  pull_request: 921,
+  title: "Say why a link stays shut",
+  branch: "fix/ci-link",
+  head_sha: "abcdef1234567890",
+  pr_state: "open",
+  status: "passed",
+  passed: 1,
+  failed: 0,
+  running: 0,
+  skipped: 0,
+  total: 1,
+  updated_ms: 1_700_000_000_000,
+  url: "https://github.com/jerryfane/herdr/pull/921",
+  jobs: [{ name: "lint", status: "passed", started_ms: 1_699_999_900_000, completed_ms: 1_700_000_000_000, url: "https://github.com/jerryfane/herdr/actions/runs/1/job/2" }],
+ };
+ let currentChecks: TranscriptCiCheck[] = [check];
+ let opens = false, polls = 0;
+ try {
+  const { root } = await mountChatWithCiChecks(() => JSON.stringify({ after: `l${++polls}`, session_id: "s1", entries: [], ci_checks: currentChecks }), {
+   answers: { "Desk.OpenExternalURL": () => { if (!opens) throw new Error("no browser found"); } },
+  });
+  const card = root.all().find(n => n.classList.contains("chat-ci"))!;
+  card.all().find(n => n.classList.contains("chat-subagents-finished"))!.click();
+  card.all().find(n => n.classList.contains("chat-ci-row"))!.click();
+  await settle();
+  const sheet = ciSheet()!;
+  const notice = sheet.all().find(n => n.classList.contains("ci-sheet-notice"))!;
+  const link = (name: string) => sheet.all().find(n => n.tagName === "a" && n.classList.contains(name))!;
+  expect(notice.hidden).toBe(true);
+
+  for (const name of ["ci-sheet-link", "ci-job-row"]) {
+   opens = false;
+   link(name).click();
+   await settle();
+   expect({ name, hidden: notice.hidden, text: notice.text() }).toEqual({ name, hidden: false, text: "no browser found" });
+
+   // The next poll redraws the window and keeps the reason.
+   currentChecks = [{ ...check, passed: currentChecks[0]!.passed! + 1, total: 9 }];
+   root.all().find(n => n.tagName === "button" && n.getAttribute("aria-label") === "Refresh")!.click();
+   await settle();
+   expect(notice.text()).toBe("no browser found");
+
+   opens = true;
+   link(name).click();
+   await settle();
+   expect(notice.hidden).toBe(true);
+  }
+  sheet.close();
+ } finally {
+  pageMod.closeInteraction();
  }
 });

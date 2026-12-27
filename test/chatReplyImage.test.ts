@@ -303,6 +303,32 @@ describe("hydrateReplyImages", () => {
   (dialog as unknown as HTMLDialogElement).close();
  });
 
+ test("opening a picture the chat already holds whole does not download it again", async () => {
+  const { l, thumbs } = loader();
+  const fulls: string[] = [];
+  // herdr has no thumbnail for a WebP: the thumbnail call answers with the whole file.
+  l.loadThumbnail = async path => { thumbs.push(path); return path.endsWith(".webp") ? { ...image(path), mime: "image/webp", full: true } : image(path); };
+  l.loadFull = async path => { fulls.push(path); return image(path); };
+  const body = reply(["/tmp/anim.webp", "/tmp/shot.png"]);
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  const [webp, png] = body.all().filter(n => n.classList.contains("chat-reply-image-btn"));
+
+  webp!.click();
+  await flush();
+  expect(fulls).toEqual([]);
+  expect(thumbs).toEqual(["/tmp/anim.webp", "/tmp/shot.png"]);
+  const shown = lightbox()!.querySelector("img.chat-reply-image-lightbox-img")!;
+  expect(shown.src).toBe(webp!.querySelector("img")!.src);
+  expect(lightbox()!.querySelector("p.chat-reply-image-lightbox-status")!.hidden).toBe(true);
+  (lightbox() as unknown as HTMLDialogElement).close();
+
+  png!.click();
+  await flush();
+  expect(fulls).toEqual(["/tmp/shot.png"]);
+  (lightbox() as unknown as HTMLDialogElement).close();
+ });
+
  test("lightbox filmstrip refreshes evicted thumbnails instead of showing revoked URLs", async () => {
   const { l } = loader();
   const first = reply(["/tmp/a.png", "/tmp/b.png"]);

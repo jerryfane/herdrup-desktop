@@ -31,7 +31,8 @@ describe("delimiters", () => {
    "$20,000 and $30,000", "a $ b $ c", "$ x$", "$x $", "\\$x\\$", "pay \\$5 not \\$6", "$$", "$$ $$", "\\(\\)", "$x$5",
    "cp $dir/$file $out", "mv $src:$dst", "echo $foo$bar", "for f in $files; do echo $f; done", "echo ${HOME}/${dir}", "$x${y}",
    "{\"$ref\": \"#/a\", \"$id\": \"b\"}", "{\"$schema\": 1, \"$defs\": {}}", "use $user_name and $_private", "$f'$s", "$2n$th", "shift $1$rest", "costs $5 or x$file", "$0.99x$file", "$id\": and x$user_name",
-   "echo $my_var_1$x", "echo $ab_cd$ef", "$foo_1$bar", "$x+1$s", "set $_a$b"]) {
+   "echo $my_var_1$x", "echo $ab_cd$ef", "$foo_1$bar", "$x+1$s", "set $_a$b",
+   "cp ${dir}$file out", "write to ${base}_1$ext", "${dir}$_private", "${a}_x$b and ${files[0]}$suffix"]) {
    expect({ text, math: maths(text) }).toEqual({ text, math: [] });
   }
  });
@@ -254,6 +255,27 @@ describe("delimiter scanner fuzz (seeded)", () => {
    const text = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(glue) + pick([...amounts, ...lowercase])).join("") + pick(glue);
    expect({ text, math: maths(text) }).toEqual({ text, math: [] });
    expect({ text, html: spans(text) }).toEqual({ text, html: [] });
+  }
+ });
+
+ test("a shell path of braced variables reads as written", () => {
+  const names = ["dir", "base", "n", "x_1", "HOME", "file_name", "1", "files[0]", "name%.txt", "x:-y"];
+  const tails = ["", "", "_1", "_x", "_v2", "-2", "/", ".", "/bin", "-", ":"];
+  const lasts = ["$file", "$ext", "$_tmp", "$x", "$suffix_1", "$HOME", "$1", "${out}"];
+  const around = ["", "cp ", "echo ", "(", "see ", "a/"];
+  for (let n = 0; n < 400; n++) {
+   const path = Array.from({ length: 1 + Math.floor(next() * 4) }, () => "${" + pick(names) + "}" + pick(tails)).join("") + pick(lasts);
+   const text = pick(around) + path + pick(["", " now", ".", ")"]);
+   expect({ text, segments: scanMath(text) }).toEqual({ text, segments: [{ kind: "text", text }] });
+   expect(html(text)).toBe(`<p>${text}</p>\n`);
+  }
+ });
+
+ test("a formula starting with a brace still closes before anything but a letter, digit or brace", () => {
+  const formulas = ["{n}", "{x}_1", "{a+b}^{2}", "{\\bf x}", "{x_i}", "{a \\over b}"];
+  for (let n = 0; n < 200; n++) {
+   const tex = pick(formulas), text = pick(["", "the ", "("]) + `$${tex}$` + pick(["", " is", ".", ",", ")", "-axis", ":", "\n"]);
+   expect({ text, math: maths(text).map(m => m.tex) }).toEqual({ text, math: [tex] });
   }
  });
 });

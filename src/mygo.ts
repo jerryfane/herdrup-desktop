@@ -622,6 +622,11 @@ export interface ChatReplyImage {
   width?: number;
   height?: number;
   dataBase64: string;
+  /**
+   * Full marks a thumbnail answer that is the whole file, because herdr has
+   * no thumbnail for it.
+   */
+  full?: boolean;
 }
 
 /** ConnState is the connection as the window shows it. */
