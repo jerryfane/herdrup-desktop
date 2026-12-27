@@ -1661,6 +1661,25 @@ test("owner web Gram gates reply_to on capabilities.gram_reply and maps reply/no
  expect(legacyCalls.find(c => c[0] === "gram.post")?.[1]).toEqual({ text: "plain" });
 });
 
+test("owner web Gram marks only the messages herdr refuses replies to, also after a herdr update", async () => {
+ // An older herdr sends no reply_allowed: every message stays replyable.
+ let relayed = row("m1", { from: "far/api" });
+ ownerLink(method => {
+  if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  if (method === "gram.list") return list([row("m2"), relayed]);
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.gramReplySupported && s.messages.length === 2);
+ const before = await gramDesk.gramState!();
+ expect(before.messages.map(m => [m.id, !!m.replyRefused])).toEqual([["m2", false], ["m1", false]]);
+
+ relayed = { ...relayed, reply_allowed: false };
+ await gramDesk.gramRefresh!();
+ const after = await gramDesk.gramState!();
+ expect(after.messages.map(m => [m.id, !!m.replyRefused])).toEqual([["m2", false], ["m1", true]]);
+});
+
 test("owner web Gram polls rapidly while a notification is pending until it settles", async () => {
  gramTesting.setPendingPollMs(20);
  try {

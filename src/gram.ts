@@ -1304,7 +1304,7 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
     const gaps = model.rowGaps(index, entry);
     const dl = downloads.get(m.id);
     const cached = rowNodes.get(m.id);
-    const canReply = replySupported && !m.pending;
+    const canReply = replySupported && !m.pending && !m.replyRefused;
     const resolvedPreview = model.resolveReplyPreview(m, loadedByID);
     const canJumpPreview = resolvedPreview !== null && !showingSaved && loadedByID.has(resolvedPreview.id);
     const sigOf = (hasCode: boolean) =>
@@ -2175,7 +2175,7 @@ function chooseMenu(id: string, item: string) {
   const text = m?.text ?? s?.text ?? "";
   switch (item) {
     case "Reply":
-      if (m && !m.pending && !guest && snap?.gramReplySupported) startReply(m);
+      if (m && !m.pending && !m.replyRefused && !guest && snap?.gramReplySupported) startReply(m);
       break;
     case "Save to Files":
       void Desk.gramSaveFile(id).catch(() => undefined);
