@@ -38,6 +38,7 @@ let timers: ScheduledTimer[] = [];
 let nextTimerId = 1;
 let lastTerminalOnData: ((data: string) => void) | null = null;
 let lastTerminalOnKey: ((ev: { key: string; domEvent: KeyboardEvent }) => void) | null = null;
+let lastTerminalTextarea: FakeElement | null = null;
 let terminalFocusCalls = 0;
 const mygoListeners = new Map<string, Set<(...args: unknown[]) => void>>();
 const docListeners = new Map<string, Set<() => void>>();
@@ -167,8 +168,12 @@ beforeAll(async () => {
  Terminal.prototype.open = function (parent: HTMLElement) {
   const screen = doc.createElement("div");
   screen.className = "xterm-screen";
-  (parent as unknown as FakeElement).append(screen);
+  const textarea = doc.createElement("textarea");
+  textarea.className = "xterm-helper-textarea";
+  (parent as unknown as FakeElement).append(screen, textarea);
   Object.defineProperty(this, "element", { value: parent, configurable: true });
+  Object.defineProperty(this, "textarea", { value: textarea, configurable: true });
+  lastTerminalTextarea = textarea;
  };
  Terminal.prototype.focus = function () {
   terminalFocusCalls++;
@@ -214,7 +219,9 @@ beforeEach(() => {
  docHidden = false;
  lastTerminalOnData = null;
  lastTerminalOnKey = null;
+ lastTerminalTextarea = null;
  terminalFocusCalls = 0;
+ doc.activeElement = null;
 });
 
 async function openAgent(
@@ -630,4 +637,106 @@ test("mid-session fallback to terminal does not steal focus from the reply compo
  expect(bodyEl().dataset.mode).toBe("terminal");
  expect(terminalFocusCalls).toBe(0);
  expect(doc.activeElement).toBe(composer);
+});
+
+test("first-open fallback focuses the terminal unless another text field has focus or reconnect asked not to (#1468)", async () => {
+ await openAgent("p-claude-first-open-focus", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   throw new Error("herdr: transcript_unsupported: no session yet");
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBeGreaterThan(0);
+
+ // When another text field already has focus, first-open fallback must not steal it.
+ page.closeInteraction();
+ terminalFocusCalls = 0;
+ const otherField = doc.createElement("input");
+ doc.body.append(otherField);
+ otherField.focus();
+ expect(doc.activeElement).toBe(otherField);
+
+ await openAgent("p-claude-other-field", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   throw new Error("herdr: transcript_unsupported: no session yet");
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBe(0);
+ expect(doc.activeElement).toBe(otherField);
+
+ // Reconnect with focus: false while writing in another field must also keep the cursor there.
+ page.closeInteraction();
+ terminalFocusCalls = 0;
+ otherField.focus();
+ stored.set("chat.ompOpensIn", "chat");
+ answers = {
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({
+   token,
+   paneID: "p-codex-reconnect-quiet",
+   name: "helper",
+   harness: "codex",
+   heading: "helper · codex",
+   group: "idle",
+   status: "idle",
+   guest: false,
+   guestGram: false,
+   plainTerminal: false,
+   askForm: false,
+   topicSessions: [],
+   transcriptCodex: true,
+  }),
+  "Desk.PaneMuted": () => false,
+  "Desk.TopicsAvailable": () => false,
+  "Desk.SavedPrompts": () => [],
+  "Desk.CloseAgentView": () => undefined,
+  "Desk.TerminalHistory": () => ({ data: "" }),
+  "Desk.StartTerminal": () => undefined,
+  "Desk.StopTerminal": () => undefined,
+  "Desk.TerminalSize": () => undefined,
+  "Desk.TerminalInput": () => undefined,
+  "Desk.ChatTranscript": () => {
+   throw new Error("herdr: transcript_unsupported: no rollout yet");
+  },
+ };
+ await page.selectInteraction(makeTarget("p-codex-reconnect-quiet"), undefined, false, undefined, { focus: false, animate: false, rebuild: true });
+ await settle();
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBe(0);
+ expect(doc.activeElement).toBe(otherField);
+ otherField.remove();
+});
+
+test("soft-keyboard, emoji and dictated textarea input counts as terminal typing for recovery (#1469)", async () => {
+ let attempt = 0;
+ await openAgent("p-claude-soft-input", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   attempt++;
+   if (attempt === 1) throw new Error("herdr: transcript_unsupported: no session yet");
+   return pageJSON({
+    entries: [{ id: "e1", kind: "reply", text: "Recovered reply.", ts_ms: 1_700_000_000_000 }],
+    model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+   });
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(lastTerminalTextarea).not.toBeNull();
+ expect(lastTerminalOnData).not.toBeNull();
+
+ // Soft keyboard (keydown 229), emoji picker, or dictation raises textarea input + onData without onKey/compositionend.
+ lastTerminalTextarea!.dispatchEvent(new Event("input"));
+ lastTerminalOnData!("😀");
+
+ const recovery = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(recovery.length).toBe(1);
+ fireTimer(recovery[0]!);
+ await settle();
+
+ expect(attempt).toBe(2);
+ expect(modeSwitchEl().hidden).toBe(false);
+ expect(bodyEl().dataset.mode).toBe("terminal");
 });

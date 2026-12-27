@@ -1,7 +1,48 @@
-import { expect, test } from "bun:test";
-import { inlineMarked } from "../src/chatMarkdown";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import DOMPurify from "dompurify";
+import { FakeDocument, FakeElement } from "./fakeDom";
+import { inlineMarked, readableMarkdown } from "../src/chatMarkdown";
 
 const line = (text: string) => inlineMarked.parseInline(text, { async: false });
+
+class HtmlFakeElement extends FakeElement {
+ constructor(tagName: string, ownerDocument: FakeDocument) {
+  super(tagName, ownerDocument);
+  let value = "";
+  Object.defineProperty(this, "innerHTML", {
+   configurable: true,
+   get: () => value,
+   set: (html: string) => {
+    value = html;
+    this.textContent = html
+     .replace(/<br\s*\/?>/gi, "\n")
+     .replace(/<[^>]+>/g, "")
+     .replace(/&lt;/g, "<")
+     .replace(/&gt;/g, ">")
+     .replace(/&amp;/g, "&")
+     .replace(/&quot;/g, "\"");
+   },
+  });
+ }
+}
+
+class HtmlFakeDocument extends FakeDocument {
+ override createElement(tag: string) { return new HtmlFakeElement(tag, this); }
+}
+
+const G = globalThis as Record<string, unknown>;
+const savedDoc = G.document;
+const savedSanitize = (DOMPurify as unknown as { sanitize: unknown }).sanitize;
+
+beforeAll(() => {
+ G.document = new HtmlFakeDocument();
+ (DOMPurify as unknown as { sanitize: (html: string) => string }).sanitize = (html: string) => html;
+});
+
+afterAll(() => {
+ G.document = savedDoc;
+ (DOMPurify as unknown as { sanitize: unknown }).sanitize = savedSanitize;
+});
 
 test("a line keeps words in angle brackets as text", () => {
  expect(line("Return Promise<string> from load()")).toBe("Return Promise&lt;string&gt; from load()");
@@ -11,4 +52,27 @@ test("a line keeps words in angle brackets as text", () => {
 test("a line shows an active tag as text and keeps line breaks and Markdown", () => {
  expect(line("<img src=x onerror=alert(1)> done")).toBe("&lt;img src=x onerror=alert(1)&gt; done");
  expect(line("one<br>*two*")).toBe("one<br><em>two</em>");
+});
+
+test("readableMarkdown drops formatting tags and HTML comments while keeping Promise<string> (#1470)", () => {
+ const reply = [
+  "Water is H<sub>2</sub>O and x<sup>2</sup>.",
+  "<!-- hidden note -->",
+  "<details><summary>More</summary>",
+  "Body with <!-- inline comment --> **bold**.",
+  "</details>",
+  "Return Promise<string> from load().",
+ ].join("\n\n");
+ const text = (readableMarkdown(reply) as unknown as FakeElement).text();
+ expect(text).not.toContain("<sub>");
+ expect(text).not.toContain("<sup>");
+ expect(text).not.toContain("<details>");
+ expect(text).not.toContain("<summary>");
+ expect(text).not.toContain("<!--");
+ expect(text).not.toContain("hidden note");
+ expect(text).not.toContain("inline comment");
+ expect(text).toContain("Water is H2O and x2.");
+ expect(text).toContain("More");
+ expect(text).toContain("Body with");
+ expect(text).toContain("Return Promise<string> from load().");
 });
