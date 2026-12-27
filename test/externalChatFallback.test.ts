@@ -229,6 +229,7 @@ async function openAgent(
  view: Record<string, unknown>,
  extraAnswers: Record<string, Answer> = {},
  machineID = "m1",
+ options?: Parameters<typeof page.selectInteraction>[4],
 ) {
  stored.set("chat.ompOpensIn", "chat");
  answers = {
@@ -258,7 +259,7 @@ async function openAgent(
   "Desk.TerminalInput": () => undefined,
   ...extraAnswers,
  };
- await page.selectInteraction(makeTarget(paneID, machineID));
+ await page.selectInteraction(makeTarget(paneID, machineID), undefined, false, undefined, options);
  await settle();
 }
 
@@ -708,6 +709,21 @@ test("first-open fallback focuses the terminal unless another text field has foc
  expect(terminalFocusCalls).toBe(0);
  expect(doc.activeElement).toBe(otherField);
  otherField.remove();
+});
+
+test("after a quiet rebuild on Chat, pressing Terminal puts the cursor there (#1481)", async () => {
+ await openAgent("p-claude-rebuilt", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => pageJSON({
+   entries: [{ id: "e1", kind: "reply", text: "A reply.", ts_ms: 1_700_000_000_000 }],
+   model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+  }),
+ }, "m1", { focus: false, animate: false, rebuild: true });
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(terminalFocusCalls).toBe(0);
+ modeSwitchEl().all().find(b => b.tagName.toLowerCase() === "button" && b.text().trim() === "Terminal")!.click();
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBeGreaterThan(0);
 });
 
 test("soft-keyboard, emoji and dictated textarea input counts as terminal typing for recovery (#1469)", async () => {

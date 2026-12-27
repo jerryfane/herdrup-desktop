@@ -141,19 +141,22 @@ interface ValueLabel {
   size: number;
 }
 
-/** Texts for values drawn above bars. A number is never cut, since its first digits would read
- *  as another value: all in full, else all short ("12.5k", "90%"), else only those that fit
- *  ("" = none). The readout still has every exact value. */
-function fitValueLabels(labels: ValueLabel[]): string[] {
-  const short = (l: ValueLabel) =>
-    formatNum(l.value, Math.abs(l.value) >= 10 ? { ...l.fmt, maxDecimals: 0, uniformDecimals: null } : l.fmt, true);
-  const fits = (text: string, i: number) => {
-    const l = labels[i]!;
-    return estimateTextWidth(text, l.size, l.weight) <= l.maxPx;
-  };
+/** Texts for values drawn above bars. A number is never cut or rounded to a whole one, since it
+ *  would read as another value: all in full, if needed in smaller digits; else all with k or M;
+ *  else only those that fit. The readout still has every exact value. */
+function fitValueLabels(labels: ValueLabel[]): Array<{ text: string; size: number } | null> {
+  const smallest = 12;
   const full = labels.map((l) => formatNum(l.value, l.fmt));
-  if (full.every(fits)) return full;
-  return labels.map(short).map((text, i) => (fits(text, i) ? text : ""));
+  const short = labels.map((l) => formatNum(l.value, l.fmt, true));
+  const fits = (l: ValueLabel, text: string, size: number) => estimateTextWidth(text, size, l.weight) <= l.maxPx;
+  for (const texts of [full, short]) {
+    for (const max of [Infinity, 13, smallest]) {
+      if (labels.every((l, i) => fits(l, texts[i]!, Math.min(max, l.size)))) {
+        return labels.map((l, i) => ({ text: texts[i]!, size: Math.min(max, l.size) }));
+      }
+    }
+  }
+  return labels.map((l, i) => (fits(l, short[i]!, smallest) ? { text: short[i]!, size: smallest } : null));
 }
 
 interface ValueFormat {
@@ -456,7 +459,7 @@ function thinXLabels(
       break;
     }
   }
-  if (chosen.length === 0) chosen = [0];
+  if (chosen.length === 0) chosen = [priorityIdx >= 0 && priorityIdx < n ? priorityIdx : 0];
 
   return chosen.map((index) => {
     const b = bounds(index);
@@ -870,7 +873,7 @@ function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartL
   const barW = Math.max(2, (groupW - innerGap * (sCount - 1)) / sCount);
   const radius = Math.min(8, barW / 2);
   const showValues = sCount === 1 ? slotW >= 32 : barW >= 26;
-  const valueRoom = (sCount === 1 ? slotW : barW + innerGap) - 4;
+  const valueRoom = (sCount === 1 ? slotW : barW + innerGap) - 2;
   const valueLabels = new Map<string, { text: string; size: number; weight: number }>();
   if (showValues) {
     const keys: string[] = [];
@@ -881,8 +884,8 @@ function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartL
       keys.push(`${sIdx}:${i}`);
       wanted.push({ value: v, fmt: formats.cols[sIdx]!, maxPx: valueRoom, size: isHl ? 15 : 13, weight: isHl ? 600 : 400 });
     }));
-    fitValueLabels(wanted).forEach((text, k) => {
-      if (text) valueLabels.set(keys[k]!, { text, size: wanted[k]!.size, weight: wanted[k]!.weight });
+    fitValueLabels(wanted).forEach((label, k) => {
+      if (label) valueLabels.set(keys[k]!, { ...label, weight: wanted[k]!.weight });
     });
   }
 
@@ -1031,10 +1034,9 @@ function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): Cha
   const slotW = w / Math.max(1, n);
   const barW = Math.max(2, Math.min(56, slotW * 0.68));
   const radius = Math.min(8, barW / 2);
-  // "" where a column has no total to show or it does not fit.
-  const totalTexts = slotW >= 36
-    ? fitValueLabels(totals.map((value) => ({ value, fmt, maxPx: slotW - 4, size: 13, weight: 500 })))
-    : totals.map(() => "");
+  const totalLabels = slotW >= 36
+    ? fitValueLabels(totals.map((value) => ({ value, fmt, maxPx: slotW - 2, size: 13, weight: 500 })))
+    : totals.map(() => null);
   const xs: number[] = [];
   const hits: ChartHitTarget[] = [];
 
@@ -1065,18 +1067,18 @@ function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): Cha
       }
     }
     const topY = yAt(acc);
-    const totalText = totalTexts[i]!;
-    if (totalText && acc > 0) {
-      const halfW = estimateTextWidth(totalText, 13) / 2;
+    const total = totalLabels[i];
+    if (total && acc > 0) {
+      const halfW = estimateTextWidth(total.text, total.size) / 2;
       const cx = Math.max(halfW, Math.min(w - halfW, bx + barW / 2));
       primitives.push({
         kind: "text",
         x: cx,
         y: topY - 7,
-        text: totalText,
+        text: total.text,
         fill: CHART_COLORS.textDim,
         anchor: "middle",
-        size: 13,
+        size: total.size,
         weight: 500,
       });
     }

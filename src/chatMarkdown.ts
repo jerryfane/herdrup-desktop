@@ -44,9 +44,22 @@ export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtensio
   html: ({ text }) => /^<br\s*\/?>$/i.test(text) ? "<br>" : escapeHtml(text),
  },
 });
+/** Turns type arguments that share a name with an HTML tag ("Promise<object>") into text: a bare
+ *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. */
+function keepTypeArguments(tokens: Token[]): Token[] {
+ return tokens.map((token, index) => {
+  if ("tokens" in token && token.tokens) token.tokens = keepTypeArguments(token.tokens);
+  if (token.type !== "html") return token;
+  const name = /^<([a-z][a-z0-9]*)>$/i.exec(token.raw)?.[1]?.toLowerCase();
+  if (!name || name === "br" || !/\w$/.test(tokens[index - 1]?.raw ?? "")) return token;
+  const closed = tokens.slice(index + 1).some(later => later.type === "html" && later.raw.toLowerCase().startsWith(`</${name}`));
+  return closed ? token : { type: "text", raw: token.raw, text: token.raw, escaped: false } as Tokens.Text;
+ });
+}
 /** For readable reply copy/selection: drops HTML comments and formatting tags the chat does not
  *  show, while keeping non-HTML angle-bracket text like "Promise<string>". */
 export const readableMarked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, {
+ hooks: { processAllTokens: keepTypeArguments },
  renderer: {
   html: ({ text }) => {
    if (/^<!--[\s\S]*?-->$/.test(text)) return "";
