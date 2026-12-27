@@ -20,6 +20,7 @@ var (
 
 // Fetch reads path in repo at commit. GitHub now and then answers CI runners
 // with 503 or 429 for a few seconds, so those are asked again.
+// When ctx ends during a pause, the error is GitHub's last answer.
 func Fetch(ctx context.Context, repo, commit, path string) ([]byte, error) {
 	url := fmt.Sprintf("%s/%s/%s/%s", host, repo, commit, path)
 	pause := firstPause
@@ -30,7 +31,7 @@ func Fetch(ctx context.Context, repo, commit, path string) ([]byte, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, err
 		case <-time.After(pause):
 		}
 		pause *= 2
