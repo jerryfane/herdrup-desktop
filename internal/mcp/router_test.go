@@ -765,6 +765,77 @@ func TestWaitForReplySurvivesDrop(t *testing.T) {
 	}
 }
 
+// A reply that could not be read is not an empty reply.
+func TestWaitForReplyReportsAnUnreadableReply(t *testing.T) {
+	var mu sync.Mutex
+	broken := false
+	_, _, srv, agent := ownMachineRouter(t, func(_ *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+		mu.Lock()
+		defer mu.Unlock()
+		if method == "agent.transcript" && broken {
+			return nil, &fakeherdr.APIError{Code: "transcript_failed", Message: "transcript file is gone"}
+		}
+		return nil, nil
+	})
+	mu.Lock()
+	broken = true
+	mu.Unlock()
+
+	text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": 10})
+	if isErr {
+		t.Fatalf("wait_for_reply: %s", text)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if reason, _ := got["reply_error"].(string); got["status"] != "idle" || !strings.Contains(reason, "transcript file is gone") {
+		t.Fatalf("wait_for_reply = %s; want status idle and why the reply is missing", text)
+	}
+}
+
+// max_chars never cuts through a character, which would arrive as U+FFFD.
+func TestReadAgentCutsBetweenCharacters(t *testing.T) {
+	long := strings.Repeat("é", 200) + "x" // 401 bytes: the last 256 start inside an é
+	want := strings.Repeat("é", 127) + "x"
+	for _, source := range []string{"transcript", "screen"} {
+		t.Run(source, func(t *testing.T) {
+			_, _, srv, agent := ownMachineRouter(t, func(_ *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+				switch {
+				case method == "agent.transcript" && source == "screen":
+					return nil, &fakeherdr.APIError{Code: "unsupported", Message: "no transcript"}
+				case method == "agent.transcript":
+					return map[string]any{
+						"type": "agent_transcript", "pane_id": "w1:p1", "agent": "omp", "session_id": "own-sess", "after": "c1",
+						"entries": []map[string]any{{"kind": "reply", "id": "r1", "final": true, "text": long, "ts_ms": 100}},
+					}, nil
+				case method == "agent.read":
+					return map[string]any{"type": "pane_read", "read": map[string]any{
+						"format": "text", "pane_id": "w1:p1", "revision": 1, "source": "recent", "tab_id": "t1",
+						"text": long, "truncated": false, "workspace_id": "w1",
+					}}, nil
+				}
+				return nil, nil
+			})
+			text, isErr := callTool(t, srv, "read_agent", map[string]any{"agent": agent, "max_chars": 256})
+			if isErr {
+				t.Fatalf("read_agent: %s", text)
+			}
+			var res ReadAgentResult
+			if err := json.Unmarshal([]byte(text), &res); err != nil {
+				t.Fatal(err)
+			}
+			got := res.Text
+			if source == "transcript" && len(res.Entries) == 1 {
+				got = res.Entries[0].Text
+			}
+			if res.Source != source || got != want || !res.Truncated {
+				t.Fatalf("source %q, truncated %v, text %q; want %q", res.Source, res.Truncated, got, want)
+			}
+		})
+	}
+}
+
 // A message whose answer was lost may have arrived, so it is reported as
 // failed and never sent again. The next call works.
 func TestSendMessageNotResentAfterLostAnswer(t *testing.T) {

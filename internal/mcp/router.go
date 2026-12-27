@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
@@ -154,7 +155,7 @@ func (r *Router) RegisterTools(srv *Server) {
 
 	srv.RegisterTool(Tool{
 		Name:        "wait_for_reply",
-		Description: "Wait until an own or guest agent finishes its current turn (status returns to idle/done/blocked) and return its latest reply.",
+		Description: "Wait until an own or guest agent finishes its current turn (status returns to idle/done/blocked) and return its latest reply. If reply_error is set, the reply could not be read: try read_agent.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"agent":{"type":"string","description":"Stable agent ID from list_agents (own:<machine>:<pane> or guest:<share>:<pane>)."},"timeout_seconds":{"type":"integer","description":"Maximum seconds to wait (default 300, max 1800).","minimum":1,"maximum":1800}},"required":["agent"],"additionalProperties":false}`),
 	}, r.handleWaitForReply)
 }
@@ -629,7 +630,7 @@ func (r *Router) readAgent(ctx context.Context, agentID string, ra *resolvedAgen
 	text := readRes.Read.Text
 	truncated := false
 	if len(text) > maxChars {
-		text = text[len(text)-maxChars:]
+		text = tail(text, maxChars)
 		truncated = true
 	}
 	return ReadAgentResult{
@@ -667,6 +668,16 @@ func extractTurns(entries []herdrapi.TranscriptEntry) []TranscriptTurn {
 	return turns
 }
 
+// tail returns at most the last n bytes of s, which is longer, from the
+// start of a character.
+func tail(s string, n int) string {
+	start := len(s) - n
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
 func boundTurnsByChars(turns []TranscriptTurn, maxChars int) ([]TranscriptTurn, bool) {
 	if len(turns) == 0 || maxChars <= 0 {
 		return turns, false
@@ -680,7 +691,7 @@ func boundTurnsByChars(turns []TranscriptTurn, maxChars int) ([]TranscriptTurn, 
 				// Always keep at least the latest turn, tail-truncated to maxChars.
 				t := turns[i]
 				if len(t.Text) > maxChars {
-					t.Text = t.Text[len(t.Text)-maxChars:]
+					t.Text = tail(t.Text, maxChars)
 				}
 				return []TranscriptTurn{t}, true
 			}
@@ -746,11 +757,13 @@ func (r *Router) handleSendMessage(ctx context.Context, raw json.RawMessage) (Ca
 
 // WaitForReplyResult is the JSON payload returned by wait_for_reply.
 type WaitForReplyResult struct {
-	Agent    string `json:"agent"`
-	Status   string `json:"status"`
-	Reply    string `json:"reply"`
-	TimedOut bool   `json:"timed_out,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
+	Agent  string `json:"agent"`
+	Status string `json:"status"`
+	Reply  string `json:"reply"`
+	// ReplyError says why the reply could not be read; Reply is then empty.
+	ReplyError string `json:"reply_error,omitempty"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
 }
 
 func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (CallToolResult, error) {
@@ -784,26 +797,13 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 		status, err := r.agentStatus(waitCtx, ra)
 		if err != nil {
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				reply, cursor := r.latestReply(ctx, args.Agent, ra)
-				return JSONResult(WaitForReplyResult{
-					Agent:    args.Agent,
-					Status:   string(lastStatus),
-					Reply:    reply,
-					TimedOut: true,
-					Cursor:   cursor,
-				})
+				return r.waitResult(ctx, args.Agent, ra, lastStatus, true)
 			}
 			return CallToolResult{}, formatGuestError(err)
 		}
 		lastStatus = status
 		if status != herdrapi.AgentStatusWorking {
-			reply, cursor := r.latestReply(ctx, args.Agent, ra)
-			return JSONResult(WaitForReplyResult{
-				Agent:  args.Agent,
-				Status: string(status),
-				Reply:  reply,
-				Cursor: cursor,
-			})
+			return r.waitResult(ctx, args.Agent, ra, status, false)
 		}
 
 		timer := time.NewTimer(r.pollInterval)
@@ -811,14 +811,7 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 		case <-waitCtx.Done():
 			timer.Stop()
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				reply, cursor := r.latestReply(ctx, args.Agent, ra)
-				return JSONResult(WaitForReplyResult{
-					Agent:    args.Agent,
-					Status:   string(lastStatus),
-					Reply:    reply,
-					TimedOut: true,
-					Cursor:   cursor,
-				})
+				return r.waitResult(ctx, args.Agent, ra, lastStatus, true)
 			}
 			return CallToolResult{}, waitCtx.Err()
 		case <-timer.C:
@@ -864,26 +857,38 @@ func (r *Router) agentStatus(ctx context.Context, ra *resolvedAgent) (herdrapi.A
 	return "", fmt.Errorf("shared agent %s not found", ra.target)
 }
 
-func (r *Router) latestReply(ctx context.Context, agentID string, ra *resolvedAgent) (string, string) {
+// waitResult is wait_for_reply's answer: the agent's status with its latest
+// reply, or with why that could not be read.
+func (r *Router) waitResult(ctx context.Context, agentID string, ra *resolvedAgent, status herdrapi.AgentStatus, timedOut bool) (CallToolResult, error) {
+	out := WaitForReplyResult{Agent: agentID, Status: string(status), TimedOut: timedOut}
+	reply, cursor, err := r.latestReply(ctx, agentID, ra)
+	if err != nil {
+		out.ReplyError = formatGuestError(err).Error()
+	}
+	out.Reply, out.Cursor = reply, cursor
+	return JSONResult(out)
+}
+
+func (r *Router) latestReply(ctx context.Context, agentID string, ra *resolvedAgent) (reply, cursor string, err error) {
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := r.refresh(readCtx, ra); err != nil {
-		return "", ""
+		return "", "", err
 	}
 	res, err := r.readAgent(readCtx, agentID, ra, DefaultReadLimit, DefaultReadMaxChars)
 	if err != nil {
-		return "", ""
+		return "", "", err
 	}
 	if res.Source == "screen" {
-		return res.Text, ""
+		return res.Text, "", nil
 	}
 	for i := len(res.Entries) - 1; i >= 0; i-- {
 		if res.Entries[i].Type == "reply" {
-			return res.Entries[i].Text, res.Cursor
+			return res.Entries[i].Text, res.Cursor, nil
 		}
 	}
 	if len(res.Entries) > 0 {
-		return res.Entries[len(res.Entries)-1].Text, res.Cursor
+		return res.Entries[len(res.Entries)-1].Text, res.Cursor, nil
 	}
-	return "", res.Cursor
+	return "", res.Cursor, nil
 }
