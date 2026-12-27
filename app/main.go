@@ -191,6 +191,7 @@ func main() {
 			go func() {
 				rules, err := mygo.CompileContentRules("herdrup-page-sandbox", interactivePageContentRulesJSON())
 				if err != nil {
+					log.Printf("interactive page content rules: %v", err)
 					return
 				}
 				win.Page().SetContentRules(rules)
