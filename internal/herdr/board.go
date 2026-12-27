@@ -4,6 +4,7 @@
 package herdr
 
 import (
+	"cmp"
 	"path"
 	"sort"
 	"strings"
@@ -326,12 +327,18 @@ func rowOf(a herdrapi.AgentInfo, g Group) Row {
 	return r
 }
 
+// WorkingDirectory is the folder the agent works in now: it moves (omp's
+// /move) while the pane keeps its first one.
+func WorkingDirectory(a herdrapi.AgentInfo) string {
+	return cmp.Or(str(a.ForegroundCwd), str(a.Cwd))
+}
+
 // Preview is herdrup's row subtitle: the folder's last path component and
 // the activity, joined by " · ", or whichever exists, else the pane id.
 func Preview(a herdrapi.AgentInfo) string {
 	folder := ""
-	if a.Cwd != nil {
-		if f := path.Base(*a.Cwd); f != "/" && f != "." {
+	if dir := WorkingDirectory(a); dir != "" {
+		if f := path.Base(dir); f != "/" && f != "." {
 			folder = f
 		}
 	}

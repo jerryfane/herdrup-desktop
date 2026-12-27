@@ -19,7 +19,7 @@ import { fromB64url } from "../webguest/b64url";
 import { ownerLink } from "../webguest/owner";
 import type { StatementSource } from "../webguest/accountStatement";
 import type { EnvelopeMachine } from "../webguest/approve";
-import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, type AgentInfo } from "./board";
+import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, workingDirectory, type AgentInfo } from "./board";
 import { decodeAgentHibernation } from "../hibernation";
 import { checkTag, ErrUnsupported, GuestClient, ResultTagError, untagged } from "./engine";
 import { emit, type PanePlainAction, type PaneSheetAction } from "./events";
@@ -1428,8 +1428,9 @@ export function createGuestDesk(env: DeskEnv) {
    const name = displayName(agent), harness = agent.agent ?? "";
    const parts = [name];
    if (harness !== "" && harness !== name) parts.push(harness);
-   if (agent.cwd != null) {
-    const folder = pathBase(agent.cwd);
+   const dir = workingDirectory(agent);
+   if (dir !== "") {
+    const folder = pathBase(dir);
     if (folder !== "" && folder !== "/" && folder !== "." && !parts.includes(folder)) parts.push(folder);
    }
    const group = liveGroup(agent);
