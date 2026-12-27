@@ -191,7 +191,13 @@ func main() {
 			go func() {
 				rules, err := mygo.CompileContentRules("herdrup-page-sandbox", interactivePageContentRulesJSON())
 				if err != nil {
+					// A WebKit without if-frame-url (before macOS 13) refuses the whole list:
+					// keep at least the file:// and ftp:// block; the page's own CSP blocks the rest.
 					log.Printf("interactive page content rules: %v", err)
+					rules, err = mygo.CompileContentRules("herdrup-page-files", localFileContentRulesJSON())
+				}
+				if err != nil {
+					log.Printf("local file content rules: %v", err)
 					return
 				}
 				win.Page().SetContentRules(rules)

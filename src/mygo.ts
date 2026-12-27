@@ -2649,12 +2649,6 @@ export interface WebAccessUpdate {
   problem?: string;
 }
 
-/**
- * Window is a native window hosting a web page, or the Content of package
- * ui. Create windows with NewWindow once the application is ready.
- */
-export interface Window {}
-
 // ---- Services ----
 
 /**
@@ -3221,12 +3215,6 @@ export const Desk = {
    * and relaunches the app into it; AppUpdateChanged reports the progress.
    */
   installAppUpdate: bind<[], void>("Desk.InstallAppUpdate", () => []),
-  /**
-   * IsAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
-   * loopback listener registered by this Desk. main.go's OnWillFrameNavigate
-   * calls this alongside PagesDesktop's page-origin allowlist.
-   */
-  isAllowedSiteFrameURL: bind<[string], boolean>("Desk.IsAllowedSiteFrameURL", (rawURL: string) => [rawURL]),
   logoutSettingsAccount: bind<[string, string], string>("Desk.LogoutSettingsAccount", (token: string, id: string) => [token, id]),
   /**
    * MCPConfig returns the absolute path of the bundled herdrup-mcp binary and a
@@ -3644,16 +3632,6 @@ export const Desk = {
    */
   setShareUsageCount: bind<[boolean], void>("Desk.SetShareUsageCount", (on: boolean) => [on]),
   /**
-   * SetSiteBackend attaches a siteproxy.Backend (e.g. herdr bridge adapter or
-   * test fake) and main window handle to this Desk.
-   */
-  setSiteBackend: bind<[unknown, Window | null], void>("Desk.SetSiteBackend", (backend: unknown, win: Window | null) => [backend, win]),
-  /**
-   * SetSiteWindow records the main native window so SiteCaptureCrop can capture
-   * screenshots via Page.CapturePage().
-   */
-  setSiteWindow: bind<[Window | null], void>("Desk.SetSiteWindow", (win: Window | null) => [win]),
-  /**
    * SettingsAccountMenu snapshots one account. A menu selection is only an intent;
    * the actual mutation still requires a current Settings token and confirmation.
    */
@@ -3714,8 +3692,8 @@ export const Desk = {
   siteOpenPublic: bind<[string], void>("Desk.SiteOpenPublic", (rawURL: string) => [rawURL]),
   /**
    * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
-   * distinct HttpOnly SameSite=Strict cookie from a one-time start address)
-   * bound to one agent site.
+   * one-time start address, and in-memory per-tab cookie jar) bound to one
+   * agent site.
    */
   siteOpenTab: bind<[string, string, string], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string) => [token, siteID, appOrigin]),
   /**

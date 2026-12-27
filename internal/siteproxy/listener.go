@@ -604,6 +604,11 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		if enc == "gzip" || enc == "deflate" {
 			w.Header().Del("Content-Encoding")
 		}
+		// The helper carries this response's nonce and this tab's cookie token. A cached copy
+		// would meet the headers of a later 304 (another nonce, or none) and be blocked.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Del("ETag")
+		w.Header().Del("Last-Modified")
 		p.streamHTMLWithHelper(reqCtx, w, stream, status, enc, scriptNonce)
 		return
 	}

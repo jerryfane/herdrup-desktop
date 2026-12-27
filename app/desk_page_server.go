@@ -115,6 +115,13 @@ func interactivePageCSP(origin string) string {
 
 const interactivePagePermissionsPolicy = "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), bluetooth=(), payment=()"
 
+const localFileContentRules = `{"trigger":{"url-filter":"^file://"},"action":{"type":"block"}},` +
+	`{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}`
+
+// localFileContentRulesJSON is the part of interactivePageContentRulesJSON that every WebKit
+// version accepts.
+func localFileContentRulesJSON() string { return `[` + localFileContentRules + `]` }
+
 // interactivePageContentRulesJSON returns WebKit content blocker rules that
 // block file:// and ftp:// globally and provide defense-in-depth blocking of
 // external network loads (http, https, ws, wss) strictly inside herdrup-page://
@@ -124,9 +131,7 @@ const interactivePagePermissionsPolicy = "camera=(), microphone=(), geolocation=
 // and APIs normally.
 // WebKit regex rules: ASCII only, no "|", no "{n}", no "\d".
 func interactivePageContentRulesJSON() string {
-	return `[` +
-		`{"trigger":{"url-filter":"^file://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},` +
+	return `[` + localFileContentRules + `,` +
 		`{"trigger":{"url-filter":"^http://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^https://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^ws://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +

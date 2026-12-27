@@ -732,6 +732,9 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	mux.HandleFunc("/strict-csp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'")
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Mon, 21 Dec 2026 10:00:00 GMT")
+		w.Header().Set("Cache-Control", "public, max-age=600")
 		_, _ = io.WriteString(w, "<!doctype html><html><head></head><body>StrictCSP</body></html>")
 	})
 
@@ -841,5 +844,10 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	}
 	if !strings.Contains(string(cBody), `<script nonce="`) {
 		t.Fatalf("strict CSP HTML helper missing nonce attribute")
+	}
+	// A cached copy would keep this nonce while a 304 brings another policy.
+	if got := cResp.Header.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" ||
+		cResp.Header.Get("ETag") != "" || cResp.Header.Get("Last-Modified") != "" {
+		t.Fatalf("a page with the helper must not be cached: %v", cResp.Header)
 	}
 }
