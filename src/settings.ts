@@ -4,7 +4,7 @@ import { changeTextSize, changeUIFontScale, onTextSizeChanged, textSize, uiFontS
 import { predictionMode, changePredictionMode } from "./typingPreference";
 import type { PredictionMode } from "./predictiveEcho";
 import { typingLatency, latencyLines } from "./typingLatency";
-import { chatModeOf, defaultChatMode, changeDefaultChatMode } from "./chatPreference";
+import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged } from "./chatPreference";
 import { AccountSettings } from "./settingsAccounts";
 import { ACCOUNT_TITLE, HerdrUpAccountPanel } from "./herdrupAccount";
 import accountIcon from "../third_party/phosphor/web/key.svg?url";
@@ -413,6 +413,17 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat open in the terminal. Topics is for omp."));
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
+    const showDetailsRow = el("label", "settings-row"), showDetailsLines = el("span", "settings-row-lines");
+    showDetailsLines.append(el("span", "settings-row-label", "Show details"), el("span", "settings-row-subtitle", "Show every step, command and path in chat."));
+    const showDetailsSwitch = el("input", "settings-switch");
+    showDetailsSwitch.type = "checkbox"; showDetailsSwitch.id = "settings-show-details";
+    showDetailsSwitch.setAttribute("role", "switch"); showDetailsSwitch.setAttribute("aria-label", "Show details");
+    showDetailsSwitch.checked = chatShowDetails();
+    showDetailsSwitch.onchange = () => {
+      try { changeChatShowDetails(showDetailsSwitch.checked); }
+      catch (error) { showDetailsSwitch.checked = chatShowDetails(); report(error); }
+    };
+    showDetailsRow.append(glyph("list.bullet", 18), showDetailsLines, showDetailsSwitch);
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
     typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";
@@ -438,7 +449,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.())]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, chatPreferenceRow, showDetailsRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -697,7 +708,11 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (machines.status === "rejected") federationError = String(machines.reason);
     if (saved.status === "rejected") report(saved.reason);
     guests.setMachines(name(), statuses, peers);
-    renderIndex(); renderPage();
+    onChatShowDetailsChanged(show => {
+    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
+    if (toggle) toggle.checked = show;
+  });
+  renderIndex(); renderPage();
   }
   events.machineStatusChanged.on(next => {
     if (!visible || share) return;
@@ -726,6 +741,10 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const focused = (document.activeElement as HTMLElement | null)?.dataset.textControl;
     renderPage();
     if (focused) body.querySelector<HTMLButtonElement>(`[data-text-control="${focused}"]`)?.focus();
+  });
+  onChatShowDetailsChanged(show => {
+    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
+    if (toggle) toggle.checked = show;
   });
   renderIndex(); renderPage();
   return {

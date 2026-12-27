@@ -44,7 +44,8 @@ import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
-import { defaultChatMode, type ChatMode } from "./chatPreference";
+import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
+import { isStepFailed, liveStepLabel, summarizeWorkSteps } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { openModal, sheetShell } from "./overlay";
@@ -225,6 +226,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   if (!current.reconnecting && state.phase === "connected" && state.guest?.availability !== "reconnecting") current.applyGuestAvailability(state.guest?.availability);
  });
  onTextSizeChanged(() => current?.resizeText());
+ onChatShowDetailsChanged(() => current?.refreshShowDetails());
  window.addEventListener("keydown", event => {
   if (!current || root.hidden) return;
   if ((event.metaKey || event.ctrlKey) && !event.altKey && ["=", "+", "-", "0"].includes(event.key)) {
@@ -1819,6 +1821,7 @@ class Detail {
    canShare: !this.plainTerminal && sharesAgent(view.guest, this.ownerScope),
    ...(canPromptHistory ? { canPromptHistory: true } : {}),
    ...(canNewTerminal ? { canNewTerminal: true } : {}),
+   ...(!this.plainTerminal && this.mode === "chat" ? { inChat: true, showDetails: chatShowDetails() } : {}),
   }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
  }
  /** Carries out the ••• item Go reports (HerdrApp.swift 6227-6281); the sheet an item opens is
@@ -1837,6 +1840,7 @@ class Detail {
    case "text-increase": this.changeTextSize(this.textSurface(), 1); break;
    case "text-decrease": this.changeTextSize(this.textSurface(), -1); break;
    case "text-reset": this.changeTextSize(this.textSurface(), "reset"); break;
+   case "toggle-details": changeChatShowDetails(!chatShowDetails()); break;
    case "prompt-history":
     if (this.chatAvailable && this.opensAgentDetails() && this.more) this.openAgentPromptHistory(this.more);
     break;
@@ -1886,6 +1890,11 @@ class Detail {
   this.promptLayoutDirty = true;
   this.relayout();
   this.followChat();
+ }
+ refreshShowDetails() {
+  if (this.disposed) return;
+  if (this.chat && this.mode === "chat") this.drawChat(false);
+  this.topics?.refreshLiveness();
  }
  syncHibernation(hibernated: boolean, sinceUnixMs?: number, wakeError?: string): boolean {
   const prev = this.hibernation;
@@ -4633,6 +4642,7 @@ class Detail {
   }
   const now = new Date();
   const live = this.chatLive();
+  const showDetails = chatShowDetails();
   const askSteps: { card: HTMLElement; prevHeight: number | null; state: AskFormState }[] = [];
   const askRestores: { askID: string; node: HTMLElement; captured: AskCardFocus; skipControlRestore: boolean }[] = [];
   const oldAskRow = (id: string, exact: HTMLElement | null) =>
@@ -4649,7 +4659,7 @@ class Detail {
    const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && live;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
-    : row.kind === "work" ? [rowShown(row, now), rowLive]
+    : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails]
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -4785,7 +4795,10 @@ class Detail {
  /** ChatView.sessionFooter's ChatWorkingDots (ChatWorkingDots.swift): while the agent works —
   * its board status, or the transcript's working turn unless the pane is definitively stopped. */
  private renderWorking(): HTMLElement | null {
-  return this.tail.working(this.agentWorking(), this.chat?.working?.intent || "");
+  const intent = chatShowDetails()
+   ? (this.chat?.working?.intent || "")
+   : (this.chat?.working ? liveStepLabel(this.chat.working.tool) : "");
+  return this.tail.working(this.agentWorking(), intent);
  }
  /** ChatView.outgoingBubble: a prompt sent from here, at the tail until the transcript shows it,
   *  with its receipt under it. It enters once (motion spec §1.3: from opacity 0, 14 px down and
@@ -5764,7 +5777,62 @@ class Detail {
   void symbol("chevron.right", 10, "bold").then(icon => chevron.replaceChildren(icon));
   return summary;
  }
- renderWork(work: WorkRow, liveChat = this.chatLive()): HTMLElement {
+ renderWork(work: WorkRow, liveChat = this.chatLive(), showDetails = chatShowDetails()): HTMLElement {
+  const renderStepList = (runningIds: ReadonlySet<string>) => {
+   const list = el("div", "chat-work-list");
+   for (const step of work.steps) {
+    const detail = el("details", "chat-tool"); detail.dataset.id = step.id;
+    const title = el("summary");
+    const statusCls = isStepFailed(step) ? `${step.status ?? ""} failed`.trim() : (step.status ?? "");
+    const marker = runningIds.has(step.id) ? workingDots(true) : el("span", `tool-dot ${statusCls}`.trim());
+    title.append(marker, el("code", "", step.tool ?? ""), el("span", "", step.intent ?? ""));
+    detail.append(title);
+    if (step.detail) detail.append(el("pre", "", step.detail));
+    else if (step.error) detail.append(el("pre", "", step.error));
+    list.append(detail);
+   }
+   return list;
+  };
+  if (!showDetails) {
+   const group = el("section", "chat-work chat-work-is-simple");
+   const live = liveChat && work.live;
+   const running = liveWorkSteps(work, liveChat);
+   const runningIds = new Set(running.map(step => step.id));
+   const hasThoughts = work.thoughts.length > 0;
+   const summaryInfo = summarizeWorkSteps(work.steps, hasThoughts);
+   const lineText = live
+    ? liveStepLabel(running.at(-1)?.tool, work.steps.length === 0 && hasThoughts)
+    : summaryInfo.text;
+   if (!lineText) return group;
+   const details = el("details", "chat-work-simple"); details.dataset.id = `w:${work.id}`;
+   if (summaryInfo.failedCount > 0) details.dataset.failed = "true";
+   const summary = el("summary");
+   if (live) summary.append(workingDots(true));
+   summary.append(el("span", "chat-work-simple-text", lineText));
+   const chevron = el("span", "chat-work-chevron");
+   chevron.setAttribute("aria-hidden", "true");
+   void symbol("chevron.right", 10, "bold").then(icon => chevron.replaceChildren(icon));
+   summary.append(chevron);
+   details.append(summary);
+   if (work.steps.length) details.append(renderStepList(runningIds));
+   if (hasThoughts) {
+    const text = work.thoughts.join("\n\n"), content = markdown(text);
+    this.bindMessageMenu(content, text, true);
+    if (work.steps.length) {
+     const thought = el("details", "chat-thought"); thought.dataset.id = `t:${work.id}`;
+     const ts = this.workSummary(thought);
+     ts.append(el("strong", "", "Thought"));
+     thought.append(ts, content);
+     details.append(thought);
+    } else {
+     const thoughtBody = el("div", "chat-work-simple-thought");
+     thoughtBody.append(content);
+     details.append(thoughtBody);
+    }
+   }
+   group.append(details);
+   return group;
+  }
   const group = el("section", "chat-work");
   const thought = work.thoughts.at(-1);
   if (thought) {
@@ -5787,17 +5855,7 @@ class Detail {
    const heading = live ? "Working" : work.live ? "Activity" : `Worked for ${duration}`;
    label.append(el("span", "", heading), el("span", "work-count", ` · ${work.steps.length} step${work.steps.length === 1 ? "" : "s"}`));
    summary.append(label);
-   const list = el("div", "chat-work-list");
-   for (const step of work.steps) {
-    const detail = el("details", "chat-tool"); detail.dataset.id = step.id;
-    const title = el("summary");
-    const marker = runningIds.has(step.id) ? workingDots(true) : el("span", `tool-dot ${step.status ?? ""}`);
-    title.append(marker, el("code", "", step.tool ?? ""), el("span", "", step.intent ?? ""));
-    detail.append(title);
-    if (step.detail) detail.append(el("pre", "", step.detail));
-    list.append(detail);
-   }
-   details.append(summary, list); group.append(details);
+   details.append(summary, renderStepList(runningIds)); group.append(details);
    if (running.length) {
     const active = el("div", "chat-running-steps");
     for (const step of running) {

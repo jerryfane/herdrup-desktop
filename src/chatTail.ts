@@ -47,7 +47,7 @@ export class ChatTail {
      text.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: SPEC.receipt.duration, easing: "ease-out" });
     }
    }
-   row.setAttribute("aria-label", intent ? `Working: ${intent}` : "Working");
+   row.setAttribute("aria-label", intent && intent !== "Working" ? `Working: ${intent}` : "Working");
   }
   return row;
  }

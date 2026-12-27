@@ -113,6 +113,10 @@ type PaneMenuOptions struct {
 	CanPromptHistory bool `json:"canPromptHistory,omitempty"`
 	// CanNewTerminal adds New terminal when the right toolbar's Terminals "+" is not reachable.
 	CanNewTerminal bool `json:"canNewTerminal,omitempty"`
+	// InChat offers Show details / Hide details in the pane menu.
+	InChat bool `json:"inChat,omitempty"`
+	// ShowDetails is the current device-wide chat detail preference when InChat is true.
+	ShowDetails bool `json:"showDetails,omitempty"`
 }
 
 // AvatarChoice is a picture from the avatar sheet: Kind default, mascot
@@ -332,6 +336,13 @@ func paneMenu(o PaneMenuOptions, owner, canEditAvatar, muted bool) []menuEntry {
 			out = append(out, menuEntry{Separator: true}, menuEntry{Label: "New terminal", Icon: "terminal", Pane: pane("new-terminal")})
 		}
 		return out
+	}
+	if o.InChat {
+		label, icon := "Show details", "list.bullet"
+		if o.ShowDetails {
+			label, icon = "Hide details", "text.line.first.and.arrowtriangle.forward"
+		}
+		out = append(out, menuEntry{Separator: true}, menuEntry{Label: label, Icon: icon, Pane: pane("toggle-details")})
 	}
 	out = append(out, menuEntry{Separator: true})
 	if owner && o.CanPromptHistory {

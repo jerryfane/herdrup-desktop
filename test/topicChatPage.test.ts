@@ -158,6 +158,7 @@ const topicsContent = () => doc.body.all().find(n => n.className === "topics-con
 const inboxRow = () => doc.body.all().find(n => n.tagName === "button" && n.className.includes("topics-inbox"))!;
 
 test("an open topic draws the Inbox's working dots and model line under its conversation", async () => {
+ stored.set("chat.showDetails", "true");
  const { transcript } = await openTopic(topicPage({ working: { intent: "Reading the deck" }, model: { id: "claude-opus-4", provider: "anthropic", thinking_level: "high" } }));
  const working = withClass(transcript, "chat-working");
  expect(working).toHaveLength(1);
@@ -3006,6 +3007,7 @@ test("loading Earlier messages after a live read failure keeps the live-read not
 // dead ("Stopped") or closed ("Closed"), live previews and working footer clear while retaining
 // the transcript as history.
 test("a running command stays visible past a later reply (#890) and clears when a Topic stops or closes (#891)", async () => {
+ stored.set("chat.showDetails", "true");
  const page = topicPage({
   working: { intent: "Run command", tool: "run_command", since_ms: 1000 },
   entries: [

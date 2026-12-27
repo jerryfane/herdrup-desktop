@@ -319,6 +319,12 @@ export function webPaneMenu(o: PaneMenuOptions, muted: boolean | null, owner = {
   { label: "Decrease", action: "text-decrease" },
   { label: "Reset", action: "text-reset" },
  ];
+ if (!o.plain && o.inChat) {
+  entries.push(
+   { label: "", separator: true },
+   { label: o.showDetails ? "Hide details" : "Show details", action: "toggle-details" },
+  );
+ }
  if (muted === null) return entries;
  if (o.plain) {
   return o.canNewTerminal ? [...entries, { label: "", separator: true }, { label: "New terminal", action: "new-terminal" }] : entries;
