@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -452,18 +453,66 @@ func (r *Router) dropOwn(id string, client *engine.Client) {
 	_ = c.bridge.Close()
 }
 
-// refresh gives ra a live client again: wait_for_reply holds ra far longer
-// than a connection may last. Guest transports dial for themselves.
+// refresh gives ra, an own agent, a live client again: wait_for_reply holds
+// ra far longer than a connection may last.
 func (r *Router) refresh(ctx context.Context, ra *resolvedAgent) error {
-	if ra.kind != "own" {
-		return nil
-	}
 	client, err := r.ownClient(ctx, *ra.machine)
 	if err != nil {
 		return err
 	}
 	ra.client = client
 	return nil
+}
+
+// outageError is a read that failed because the user's own machine could not
+// be reached: the same read may work a moment later.
+type outageError struct{ error }
+
+func (e *outageError) Unwrap() error { return e.error }
+
+// asOutage marks err as an outageError unless asking again would give the
+// same answer.
+func asOutage(err error) error {
+	if err == nil || answered(err) {
+		return err
+	}
+	return &outageError{err}
+}
+
+// answered reports an error that a new connection does not change: herdr's
+// own answer, a refused login, a file here that cannot be read, or a reply
+// this version cannot decode.
+func answered(err error) bool {
+	var (
+		api         *bridge.APIError
+		unsupported *engine.ErrUnsupported
+		file        *fs.PathError
+		syntax      *json.SyntaxError
+		mismatch    *json.UnmarshalTypeError
+	)
+	return errors.As(err, &api) || errors.As(err, &unsupported) || bridge.Permanent(err) ||
+		errors.As(err, &file) || errors.As(err, &syntax) || errors.As(err, &mismatch)
+}
+
+// repeatRead runs read with a live ra.client, and once more on a new
+// connection when the first one dropped under it. read must change nothing
+// on the machine. Guest transports dial for themselves.
+func (r *Router) repeatRead(ctx context.Context, ra *resolvedAgent, read func() error) error {
+	if ra.kind != "own" {
+		return read()
+	}
+	if err := r.refresh(ctx, ra); err != nil {
+		return asOutage(err)
+	}
+	err := read()
+	if err == nil || ctx.Err() != nil || answered(err) {
+		return err
+	}
+	r.dropOwn(ra.machine.ID(), ra.client)
+	if err := r.refresh(ctx, ra); err != nil {
+		return asOutage(err)
+	}
+	return asOutage(read())
 }
 
 func (r *Router) guestClient(access guest.Access, identity guest.Identity) (*guestConn, error) {
@@ -592,7 +641,15 @@ func (r *Router) handleReadAgent(ctx context.Context, raw json.RawMessage) (Call
 	return JSONResult(res)
 }
 
-func (r *Router) readAgent(ctx context.Context, agentID string, ra *resolvedAgent, limit, maxChars int) (ReadAgentResult, error) {
+func (r *Router) readAgent(ctx context.Context, agentID string, ra *resolvedAgent, limit, maxChars int) (res ReadAgentResult, err error) {
+	err = r.repeatRead(ctx, ra, func() error {
+		res, err = readAgentOnce(ctx, agentID, ra, limit, maxChars)
+		return err
+	})
+	return res, err
+}
+
+func readAgentOnce(ctx context.Context, agentID string, ra *resolvedAgent, limit, maxChars int) (ReadAgentResult, error) {
 	page, err := ra.client.AgentTranscript(ctx, herdrapi.AgentTranscriptParams{Target: ra.target})
 	if err == nil {
 		var parsed herdrapi.ResponseResultAgentTranscript
@@ -793,25 +850,37 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 	defer cancel()
 
 	var lastStatus herdrapi.AgentStatus
+	// A machine that cannot be reached is a missed poll, not the end of the
+	// wait: ask again, less and less often, until the time is up.
+	outage := engine.Backoff{Initial: r.pollInterval}
 	for {
+		pause := r.pollInterval
+		var lost *outageError
 		status, err := r.agentStatus(waitCtx, ra)
-		if err != nil {
-			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				return r.waitResult(ctx, args.Agent, ra, lastStatus, true)
+		if err == nil {
+			lastStatus = status
+			if status != herdrapi.AgentStatusWorking {
+				res, err := r.waitResult(ctx, args.Agent, ra, status, false)
+				if !errors.As(err, &lost) || waitCtx.Err() != nil {
+					return JSONResult(res)
+				}
 			}
+		} else if !errors.As(err, &lost) && waitCtx.Err() == nil {
 			return CallToolResult{}, formatGuestError(err)
 		}
-		lastStatus = status
-		if status != herdrapi.AgentStatusWorking {
-			return r.waitResult(ctx, args.Agent, ra, status, false)
+		if lost != nil {
+			pause = outage.Next()
+		} else {
+			outage.Reset()
 		}
 
-		timer := time.NewTimer(r.pollInterval)
+		timer := time.NewTimer(pause)
 		select {
 		case <-waitCtx.Done():
 			timer.Stop()
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				return r.waitResult(ctx, args.Agent, ra, lastStatus, true)
+				res, _ := r.waitResult(ctx, args.Agent, ra, lastStatus, true)
+				return JSONResult(res)
 			}
 			return CallToolResult{}, waitCtx.Err()
 		case <-timer.C:
@@ -821,20 +890,11 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 
 func (r *Router) agentStatus(ctx context.Context, ra *resolvedAgent) (herdrapi.AgentStatus, error) {
 	if ra.kind == "own" {
-		if err := r.refresh(ctx, ra); err != nil {
-			return "", err
-		}
-		list, err := ra.client.AgentList(ctx, herdrapi.AgentListParams{})
-		var apiErr *bridge.APIError
-		if err != nil && ctx.Err() == nil && !errors.As(err, &apiErr) {
-			// The connection dropped under this poll. Listing changes
-			// nothing, so ask once more on a new connection.
-			r.dropOwn(ra.machine.ID(), ra.client)
-			if err := r.refresh(ctx, ra); err != nil {
-				return "", err
-			}
+		var list herdrapi.ResponseResultAgentList
+		err := r.repeatRead(ctx, ra, func() (err error) {
 			list, err = ra.client.AgentList(ctx, herdrapi.AgentListParams{})
-		}
+			return err
+		})
 		if err != nil {
 			return "", err
 		}
@@ -858,23 +918,20 @@ func (r *Router) agentStatus(ctx context.Context, ra *resolvedAgent) (herdrapi.A
 }
 
 // waitResult is wait_for_reply's answer: the agent's status with its latest
-// reply, or with why that could not be read.
-func (r *Router) waitResult(ctx context.Context, agentID string, ra *resolvedAgent, status herdrapi.AgentStatus, timedOut bool) (CallToolResult, error) {
+// reply, or with why that could not be read. That error is also returned.
+func (r *Router) waitResult(ctx context.Context, agentID string, ra *resolvedAgent, status herdrapi.AgentStatus, timedOut bool) (WaitForReplyResult, error) {
 	out := WaitForReplyResult{Agent: agentID, Status: string(status), TimedOut: timedOut}
 	reply, cursor, err := r.latestReply(ctx, agentID, ra)
 	if err != nil {
 		out.ReplyError = formatGuestError(err).Error()
 	}
 	out.Reply, out.Cursor = reply, cursor
-	return JSONResult(out)
+	return out, err
 }
 
 func (r *Router) latestReply(ctx context.Context, agentID string, ra *resolvedAgent) (reply, cursor string, err error) {
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := r.refresh(readCtx, ra); err != nil {
-		return "", "", err
-	}
 	res, err := r.readAgent(readCtx, agentID, ra, DefaultReadLimit, DefaultReadMaxChars)
 	if err != nil {
 		return "", "", err

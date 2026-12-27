@@ -1675,9 +1675,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 		if listed {
 			backoff = 2 * time.Second
 		}
-		var changed *bridge.HostKeyChangedError
-		permanent := errors.As(err, &changed) || errors.Is(err, bridge.ErrHerdrNotInstalled) ||
-			errors.Is(err, bridge.ErrHerdrIncompatible) || isAuthError(err)
+		permanent := bridge.Permanent(err)
 		msg := err.Error()
 		if !permanent {
 			msg += fmt.Sprintf(" — retrying in %s", backoff)
@@ -1905,11 +1903,6 @@ func (d *Desk) setState(ctx context.Context, s ConnState) {
 	}
 	d.state = s
 	StateChanged.Broadcast(s)
-}
-
-func isAuthError(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "unable to authenticate") ||
-		strings.Contains(err.Error(), "read private key"))
 }
 
 // entriesNamed lists the entries of dir whose names start with prefix and

@@ -765,6 +765,122 @@ func TestWaitForReplySurvivesDrop(t *testing.T) {
 	}
 }
 
+// waitForReply calls wait_for_reply and decodes its result.
+func waitForReply(t *testing.T, srv *Server, agent string, seconds int) (got WaitForReplyResult, text string) {
+	t.Helper()
+	text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": seconds})
+	if isErr {
+		t.Fatalf("wait_for_reply: %s", text)
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got, text
+}
+
+// A connection that drops during the final read, or a machine that is away
+// for a moment, does not cost the caller the reply.
+func TestWaitForReplyRidesOutAnOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name, method string
+		away         bool // no new connection for a while after the drop
+	}{
+		{"drop during the reply", "agent.transcript", false},
+		{"away during a poll", "agent.list", true},
+		{"away during the reply", "agent.transcript", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			armed := false
+			struck := make(chan struct{})
+			fake, _, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+				mu.Lock()
+				defer mu.Unlock()
+				if armed && method == tc.method {
+					armed = false
+					if tc.away {
+						_ = fake.Close()
+					}
+					fake.DropConns()
+					close(struck)
+				}
+				return nil, nil
+			})
+			back := make(chan error, 1)
+			go func() {
+				<-struck
+				if !tc.away {
+					back <- nil
+					return
+				}
+				time.Sleep(150 * time.Millisecond)
+				_, err := fake.Listen(strings.TrimSuffix(strings.TrimPrefix(agent, "own:dev@"), ":w1:p1"))
+				back <- err
+			}()
+			mu.Lock()
+			armed = true
+			mu.Unlock()
+
+			got, text := waitForReply(t, srv, agent, 20)
+			if err := <-back; err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "idle" || got.Reply != "all done" || strings.Contains(text, "reply_error") || got.TimedOut {
+				t.Fatalf("wait_for_reply = %s", text)
+			}
+		})
+	}
+}
+
+// A machine that stays away ends the wait at its own time limit, with the
+// last known status and why there is no reply.
+func TestWaitForReplyTimesOutDuringAnOutage(t *testing.T) {
+	_, _, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+		if method != "agent.list" {
+			return nil, nil
+		}
+		// This poll is answered; the machine is gone before the next one.
+		_ = fake.Close()
+		time.AfterFunc(10*time.Millisecond, fake.DropConns)
+		return ownAgentWithStatus("working"), nil
+	})
+	if got, text := waitForReply(t, srv, agent, 1); got.Status != "working" || !got.TimedOut || !strings.Contains(text, "reply_error") {
+		t.Fatalf("wait_for_reply = %s; want a timeout that says why the reply is missing", text)
+	}
+}
+
+// Waiting longer does not change what the machine itself answers.
+func TestWaitForReplyEndsOnAnAnsweredError(t *testing.T) {
+	t.Run("herdr error", func(t *testing.T) {
+		_, _, srv, agent := ownMachineRouter(t, func(_ *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+			if method == "agent.list" {
+				return nil, &fakeherdr.APIError{Code: "internal", Message: "list failed"}
+			}
+			return nil, nil
+		})
+		text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": 5})
+		if !isErr || !strings.Contains(text, "list failed") {
+			t.Fatalf("wait_for_reply = %s; want herdr's error", text)
+		}
+	})
+	t.Run("changed host key", func(t *testing.T) {
+		_, router, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+			if method == "agent.list" {
+				fake.DropConns()
+			}
+			return nil, nil
+		})
+		addr := strings.TrimSuffix(strings.TrimPrefix(agent, "own:dev@"), ":w1:p1")
+		if err := bridge.NewFilePinStore(filepath.Join(router.dataDir, "host-keys.json")).SetPin(addr, "another key"); err != nil {
+			t.Fatal(err)
+		}
+		text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": 5})
+		if !isErr || !strings.Contains(text, "refusing to connect") {
+			t.Fatalf("wait_for_reply = %s; want the host key refusal", text)
+		}
+	})
+}
+
 // A reply that could not be read is not an empty reply.
 func TestWaitForReplyReportsAnUnreadableReply(t *testing.T) {
 	var mu sync.Mutex

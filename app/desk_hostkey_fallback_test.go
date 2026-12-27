@@ -211,8 +211,8 @@ func TestSessionSurfacesAuthFailureAfterPinFallback(t *testing.T) {
 	if errors.As(err, &changed) {
 		t.Fatalf("auth failure masked as HostKeyChangedError: %v", err)
 	}
-	if !isAuthError(err) {
-		t.Fatalf("err = %v, want isAuthError == true", err)
+	if !bridge.AuthFailed(err) {
+		t.Fatalf("err = %v, want bridge.AuthFailed", err)
 	}
 }
 
