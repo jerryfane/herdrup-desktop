@@ -252,16 +252,17 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params siteproxy.HTTPStreamP
 
 	if extRedirect != nil {
 		_ = resp.Body.Close()
-		return &fakeHTTPStream{
+		stream := &fakeHTTPStream{
 			opened: siteproxy.HTTPStreamOpened{
 				Type:             "site_http_stream_opened",
 				Status:           resp.StatusCode,
 				Headers:          headers,
 				ExternalRedirect: extRedirect,
 			},
-			done:   true,
 			cancel: tunnelCancel,
-		}, nil
+		}
+		stream.done.Store(true)
+		return stream, nil
 	}
 
 	maxBytes := f.maxRespBytes
@@ -290,14 +291,14 @@ type fakeHTTPStream struct {
 	chunkSize int
 	maxBytes  int64
 	sent      int64
-	done      bool
+	done      atomic.Bool // Close may run while NextFrame reads
 	cancel    context.CancelFunc
 }
 
 func (s *fakeHTTPStream) Opened() siteproxy.HTTPStreamOpened { return s.opened }
 
 func (s *fakeHTTPStream) NextFrame(_ context.Context) (siteproxy.HTTPStreamFrame, error) {
-	if s.done {
+	if s.done.Load() {
 		return siteproxy.HTTPStreamFrame{}, io.EOF
 	}
 	buf := make([]byte, s.chunkSize)
@@ -307,13 +308,13 @@ func (s *fakeHTTPStream) NextFrame(_ context.Context) (siteproxy.HTTPStreamFrame
 			keep := int(s.maxBytes - s.sent)
 			if keep > 0 {
 				s.sent += int64(keep)
-				s.done = true
+				s.done.Store(true)
 				return siteproxy.HTTPStreamFrame{
 					Type:       "chunk",
 					DataBase64: base64.StdEncoding.EncodeToString(buf[:keep]),
 				}, nil
 			}
-			s.done = true
+			s.done.Store(true)
 			return siteproxy.HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: true}, nil
 		}
 		s.sent += int64(n)
@@ -323,7 +324,7 @@ func (s *fakeHTTPStream) NextFrame(_ context.Context) (siteproxy.HTTPStreamFrame
 		}, nil
 	}
 	if err != nil {
-		s.done = true
+		s.done.Store(true)
 		if errors.Is(err, io.EOF) {
 			return siteproxy.HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: false}, nil
 		}
@@ -336,7 +337,7 @@ func (s *fakeHTTPStream) NextFrame(_ context.Context) (siteproxy.HTTPStreamFrame
 }
 
 func (s *fakeHTTPStream) Close() error {
-	s.done = true
+	s.done.Store(true)
 	if s.cancel != nil {
 		s.cancel()
 	}
