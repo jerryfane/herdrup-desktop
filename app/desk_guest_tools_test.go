@@ -236,6 +236,14 @@ func TestPaneAttachBytesStagingAndGuestPermission(t *testing.T) {
 	if _, err := dOn.PaneAttachBytes(viewOn.Token, "", "comment-2.png", "image/png", ""); err == nil {
 		t.Fatal("expected PaneAttachBytes to reject empty bytes")
 	}
+	// Traversal + control characters in filename are stripped/sanitized on all OSes.
+	cleanName, err := dOn.PaneAttachBytes(viewOn.Token, "", "../../evil\x00\r\n.png", "image/png", pngB64)
+	if err != nil {
+		t.Fatalf("PaneAttachBytes(sanitized name): %v", err)
+	}
+	if strings.ContainsAny(cleanName, "/\\\x00\r\n") || strings.Contains(cleanName, "..") {
+		t.Fatalf("PaneAttachBytes returned unsafe filename %q", cleanName)
+	}
 }
 
 func TestGuestGramAgentFileSaveEmptyFallsBackToTempFile(t *testing.T) {

@@ -169,18 +169,39 @@ func (d *Desk) PaneAttachBytes(token, scope, name, mediaType, dataBase64 string)
 		return "", gramstore.ErrSending
 	}
 	defer v.sendMu.Unlock()
+	if len(dataBase64) == 0 {
+		return "", errors.New("attachment data is empty")
+	}
+	if base64.StdEncoding.DecodedLen(len(dataBase64)) > gramstore.MaxFileBytes {
+		return "", errors.New("attachment exceeds maximum allowed size")
+	}
 	data, err := base64.StdEncoding.DecodeString(dataBase64)
 	if err != nil {
 		return "", errors.New("attachment data is not valid base64")
 	}
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
+	if len(data) == 0 || len(data) > gramstore.MaxFileBytes {
+		return "", errors.New("attachment exceeds maximum allowed size")
+	}
+	cleanName := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+	cleanMediaType := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, mediaType))
+	if cleanMediaType == "" {
+		cleanMediaType = "application/octet-stream"
 	}
 	c := d.composerFor(v, scope, true)
 	if c.Room() == 0 {
 		return "", errors.New("attachment composer is full")
 	}
-	a, err := gramstore.StageBytes(name, mediaType, data)
+	a, err := gramstore.StageBytes(cleanName, cleanMediaType, data)
 	if err != nil {
 		return "", err
 	}
