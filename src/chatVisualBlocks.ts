@@ -1,0 +1,175 @@
+// Pure parsers and DOM hydrators for `:::stats`, `:::steps`, and `:::tree` directives (SPEC-charts.md).
+// Agent text stays in built DOM nodes, never innerHTML.
+
+export type StatItem =
+  | { kind: "single"; value: string; label: string }
+  | { kind: "delta"; before: string; after: string; label: string };
+
+/** Parses a `:::stats` list item: `value · label` or `before → after · label`. */
+export function parseStatItem(raw: string): StatItem | null {
+  const s = raw.trim();
+  const sepIdx = s.indexOf("·");
+  if (sepIdx <= 0) return null;
+  const left = s.slice(0, sepIdx).trim();
+  const label = s.slice(sepIdx + 1).trim();
+  if (!left || !label) return null;
+  const arrowMatch = /^(.+?)\s*(?:→|->)\s*(.+)$/.exec(left);
+  if (arrowMatch) {
+    const before = arrowMatch[1]!.trim();
+    const after = arrowMatch[2]!.trim();
+    if (before && after) return { kind: "delta", before, after, label };
+  }
+  return { kind: "single", value: left, label };
+}
+
+export type StepStatus = "done" | "failed" | "pending";
+
+/** Parses a `:::steps` list item starting with `✓`, `✗`, or `○`. */
+export function parseStepPrefix(raw: string): { status: StepStatus; rest: string } | null {
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith("✓")) return { status: "done", rest: trimmed.slice(1).trimStart() };
+  if (trimmed.startsWith("✗")) return { status: "failed", rest: trimmed.slice(1).trimStart() };
+  if (trimmed.startsWith("○")) return { status: "pending", rest: trimmed.slice(1).trimStart() };
+  return null;
+}
+
+function hydrateStats(section: HTMLElement): void {
+  const list = section.querySelector<HTMLUListElement>(":scope > ul");
+  if (!list) return;
+  const lis = [...list.querySelectorAll<HTMLLIElement>(":scope > li")];
+  if (lis.length === 0) return;
+  const items: StatItem[] = [];
+  for (const li of lis) {
+    const parsed = parseStatItem(li.textContent ?? "");
+    if (!parsed) return; // Keep plain list if not valid stats syntax.
+    items.push(parsed);
+  }
+  const grid = document.createElement("div");
+  grid.className = "chat-stats";
+  const cols = Math.min(items.length, 4);
+  grid.style.setProperty("--stats-cols", String(cols));
+
+  for (const item of items) {
+    const cell = document.createElement("div");
+    cell.className = "chat-stat";
+    const valueEl = document.createElement("div");
+    valueEl.className = "chat-stat-value";
+    if (item.kind === "delta") {
+      const beforeEl = document.createElement("span");
+      beforeEl.className = "chat-stat-before";
+      beforeEl.textContent = item.before;
+      const arrowEl = document.createElement("span");
+      arrowEl.className = "chat-stat-arrow";
+      arrowEl.setAttribute("aria-hidden", "true");
+      arrowEl.textContent = " → ";
+      const afterEl = document.createElement("span");
+      afterEl.className = "chat-stat-after";
+      afterEl.textContent = item.after;
+      valueEl.append(beforeEl, arrowEl, afterEl);
+    } else {
+      valueEl.textContent = item.value;
+    }
+    const labelEl = document.createElement("div");
+    labelEl.className = "chat-stat-label";
+    labelEl.textContent = item.label;
+    cell.append(valueEl, labelEl);
+    grid.append(cell);
+  }
+  list.replaceWith(grid);
+}
+
+const STEP_GLYPHS: Record<StepStatus, { glyph: string; label: string }> = {
+  done: { glyph: "✓", label: "Done" },
+  failed: { glyph: "✗", label: "Failed" },
+  pending: { glyph: "○", label: "Pending" },
+};
+
+function stripLeadingMarkerFromNode(li: HTMLLIElement, status: StepStatus): void {
+  const marker = STEP_GLYPHS[status].glyph;
+  const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+  const firstText = walker.nextNode() as Text | null;
+  if (!firstText || !firstText.nodeValue) return;
+  const idx = firstText.nodeValue.indexOf(marker);
+  if (idx >= 0) {
+    firstText.nodeValue = firstText.nodeValue.slice(0, idx) + firstText.nodeValue.slice(idx + marker.length).replace(/^[ \t]+/, "");
+  }
+}
+
+function hydrateSteps(section: HTMLElement): void {
+  const list = section.querySelector<HTMLUListElement>(":scope > ul");
+  if (!list) return;
+  const lis = [...list.querySelectorAll<HTMLLIElement>(":scope > li")];
+  if (lis.length === 0) return;
+  const parsed = lis.map((li) => parseStepPrefix(li.textContent ?? ""));
+  if (!parsed.some((p) => p !== null)) return;
+
+  list.classList.add("chat-checklist");
+  lis.forEach((li, i) => {
+    const info = parsed[i];
+    if (!info) return;
+    stripLeadingMarkerFromNode(li, info.status);
+    li.classList.add("chat-checklist-item");
+    li.dataset.stepStatus = info.status;
+
+    const icon = document.createElement("span");
+    icon.className = "chat-checklist-icon";
+    icon.textContent = STEP_GLYPHS[info.status].glyph;
+    icon.setAttribute("aria-label", STEP_GLYPHS[info.status].label);
+
+    const body = document.createElement("span");
+    body.className = "chat-checklist-text";
+    while (li.firstChild) body.append(li.firstChild);
+    li.append(icon, body);
+  });
+}
+
+function decorateTreeList(ul: HTMLUListElement, depth: number): void {
+  ul.classList.add(depth === 0 ? "chat-tree" : "chat-tree-branch");
+  for (const li of ul.querySelectorAll<HTMLLIElement>(":scope > li")) {
+    li.classList.add("chat-tree-item");
+    const nested = li.querySelector<HTMLUListElement>(":scope > ul");
+    // Collect direct label nodes before any nested <ul>.
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "chat-tree-label";
+    let labelText = "";
+    const toMove: Node[] = [];
+    for (const child of [...li.childNodes]) {
+      if (child === nested) break;
+      toMove.push(child);
+      labelText += child.textContent ?? "";
+    }
+    const isDir = labelText.trim().endsWith("/") || nested !== null;
+    labelSpan.classList.add(isDir ? "chat-tree-dir" : "chat-tree-file");
+    for (const node of toMove) labelSpan.append(node);
+
+    const row = document.createElement("div");
+    row.className = "chat-tree-row";
+    const marker = document.createElement("span");
+    marker.className = "chat-tree-marker";
+    marker.setAttribute("aria-hidden", "true");
+    marker.textContent = isDir ? "▸" : "·";
+    row.append(marker, labelSpan);
+    li.insertBefore(row, nested);
+
+    if (nested) decorateTreeList(nested, depth + 1);
+  }
+}
+
+function hydrateTree(section: HTMLElement): void {
+  const list = section.querySelector<HTMLUListElement>(":scope > ul");
+  if (!list) return;
+  decorateTreeList(list, 0);
+}
+
+/** Hydrates `:::stats`, `:::steps`, and `:::tree` directive sections inside `root`. */
+export function hydrateVisualDirectives(root: HTMLElement): void {
+  for (const sec of root.querySelectorAll<HTMLElement>('section[data-directive="stats"]')) {
+    hydrateStats(sec);
+  }
+  for (const sec of root.querySelectorAll<HTMLElement>('section[data-directive="steps"]')) {
+    hydrateSteps(sec);
+  }
+  for (const sec of root.querySelectorAll<HTMLElement>('section[data-directive="tree"]')) {
+    hydrateTree(sec);
+  }
+}
