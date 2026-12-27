@@ -444,3 +444,76 @@ test("ChatTools 'Back to preview' after a failed load restores currentPreviewPat
  expect(previewUpdates.at(-1)).toBe("/work/a.txt");
  tools.dispose();
 });
+
+test("ChatTools gates Browser button and browser tool_requested on site_proxy capability", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = doc.createElement("div") as unknown as HTMLElement;
+ (root.style as unknown as Record<string, unknown>).removeProperty = () => "";
+ const termEl = doc.createElement("div") as unknown as HTMLElement;
+ let siteOpened = 0;
+
+ // 1. Without site_proxy capability (e.g. guest without share_sites): no Browser button, tool_requested ignored.
+ const toolsOff = new ChatTools({
+  changed: () => {},
+  siteSupported: async () => false,
+  openSiteViewer: () => {
+   siteOpened++;
+   return { element: doc.createElement("div") as unknown as HTMLElement, controls: () => [], onControlsChanged: () => {}, dispose: () => {} };
+  },
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "YQ==" }),
+  jump: () => {},
+  latest: () => {},
+  reuse: () => {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "guest-tok", guest: true } as never, root);
+ doc.body.append(toolsOff.element as unknown as FakeElement);
+ toolsOff.openStartPage();
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(findAll(toolsOff.element, ".panel-other-label").map(n => n.textContent)).not.toContain("Browser");
+ toolsOff.showRequest({ paneID: "w1:p1", tool: "browser", url: "http://localhost:5173", requestedAtMs: 1 });
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(siteOpened).toBe(0);
+ toolsOff.dispose();
+
+ // 2. With site_proxy capability: Browser button appears, opens site tab with no Share in floating bar.
+ const toolsOn = new ChatTools({
+  changed: () => {},
+  siteSupported: async () => true,
+  openSiteViewer: () => {
+   siteOpened++;
+   return {
+    element: doc.createElement("div") as unknown as HTMLElement,
+    controls: () => [
+     { id: "back", label: "Back", icon: "chevron-left", run: () => {} },
+     { id: "reload", label: "Reload", icon: "reload", run: () => {} },
+     { id: "width", label: "Phone width", icon: "phone", run: () => {} },
+     { id: "comment", label: "Comment", icon: "comment", value: "off", run: () => {} },
+    ],
+    onControlsChanged: () => {},
+    dispose: () => {},
+   };
+  },
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "YQ==" }),
+  jump: () => {},
+  latest: () => {},
+  reuse: () => {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "owner-tok" } as never, root);
+ doc.body.append(toolsOn.element as unknown as FakeElement);
+ toolsOn.openStartPage();
+ await Promise.resolve();
+ await Promise.resolve();
+ const labels = findAll(toolsOn.element, ".panel-other-label").map(n => n.textContent);
+ expect(labels).toContain("Browser");
+ const browserRow = findAll(toolsOn.element, ".panel-other-row").find(b => b.querySelector(".panel-other-label")?.textContent === "Browser");
+ browserRow!.click();
+ expect(siteOpened).toBe(1);
+ const floatIds = findAll(toolsOn.element, ".panel-float-btn").map(b => b.dataset.controlId);
+ expect(floatIds).toEqual(["back", "reload", "width", "comment"]);
+ expect(floatIds).not.toContain("share");
+ toolsOn.dispose();
+});

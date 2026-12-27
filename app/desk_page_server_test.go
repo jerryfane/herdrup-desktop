@@ -304,3 +304,30 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestIsBlockedPageRootDir(t *testing.T) {
+	blocked := []string{
+		"/",
+		"/etc",
+		"/etc/nginx",
+		"/var/log",
+		"/private/var/folders/x",
+		"/Users/owner/.ssh",
+		"/work/.git/hooks",
+		"/proc/self",
+	}
+	for _, dir := range blocked {
+		if !isBlockedPageRootDir(dir) {
+			t.Errorf("isBlockedPageRootDir(%q) = false, want true", dir)
+		}
+	}
+	allowed := []string{
+		"/Users/owner/work/shop",
+		"/home/dev/project/dist",
+	}
+	for _, dir := range allowed {
+		if isBlockedPageRootDir(dir) {
+			t.Errorf("isBlockedPageRootDir(%q) = true, want false", dir)
+		}
+	}
+}

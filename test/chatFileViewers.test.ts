@@ -332,7 +332,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(page.kind).toBe("page");
     const viewer = openViewer(page);
     expect(viewer.element.className).toContain("ipv-root");
-    expect(viewer.controls().map(c => c.id)).toEqual(["width", "reload", "stop"]);
+    expect(viewer.controls().map(c => c.id)).toEqual(["width", "reload", "stop", "comment"]);
     viewer.dispose();
   });
 });

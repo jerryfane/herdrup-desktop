@@ -478,3 +478,13 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+:root[data-theme="light"] .lb-btn-primary,
+:root[data-theme="light"] .lb-pill-comment.is-active {
+  background: var(--color-text);
+  color: var(--color-on-accent);
+}
+
+:root[data-theme="light"] .lb-comment-preview-backdrop {
+  background: rgba(19, 22, 42, 0.36);
+}

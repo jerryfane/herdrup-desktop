@@ -270,7 +270,14 @@ export class CommentOverlay {
   /** Programmatic pick helper for tests and keyboard accessibility. */
   async pickAt(localRect: RectTuple, fallbackSubtitle?: string): Promise<void> {
     if (!this.gate.isActive()) return;
-    await this.commitSelectionRect(localRect, fallbackSubtitle);
+    const bounds = this.overlayEl.getBoundingClientRect();
+    const maxW = bounds.width || this.desc.container.clientWidth || 640;
+    const maxH = bounds.height || this.desc.container.clientHeight || 480;
+    const x = Math.max(0, Math.min(maxW - 1, localRect.x));
+    const y = Math.max(0, Math.min(maxH - 1, localRect.y));
+    const w = Math.max(1, Math.min(maxW - x, localRect.w));
+    const h = Math.max(1, Math.min(maxH - y, localRect.h));
+    await this.commitSelectionRect({ x, y, w, h }, fallbackSubtitle);
   }
 
   private onPointerDown = (ev: PointerEvent) => {

@@ -368,7 +368,35 @@ func (r *guestPageReader) ReadPageFile(ctx context.Context, relPath string, maxB
 	}, nil
 }
 
+var blockedPageRootPrefixes = []string{
+	"/etc", "/var", "/private/etc", "/private/var",
+	"/proc", "/sys", "/dev", "/boot",
+	"/system", "/library", "/windows",
+}
+
+func isBlockedPageRootDir(dir string) bool {
+	cleaned := path.Clean(strings.ReplaceAll(dir, "\\", "/"))
+	if cleaned == "/" || cleaned == "." || cleaned == "" {
+		return true
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if seg != "" && strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	lower := strings.ToLower(cleaned)
+	for _, prefix := range blockedPageRootPrefixes {
+		if lower == prefix || strings.HasPrefix(lower, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
+	if isBlockedPageRootDir(rootDir) {
+		return InteractivePageHandle{}, errors.New("interactive page cannot be served from a hidden or system directory")
+	}
 	var raw [pageTokenByteCount]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return InteractivePageHandle{}, err

@@ -26,12 +26,17 @@ import (
 )
 
 const (
-	bootstrapPath         = "/_herdrup_start"
-	maxProxyRequestBody   = 10 << 20 // 10 MiB (SITE-API.md)
-	maxWSFrameBytes       = 4 << 20  // 4 MiB (SITE-API.md)
-	maxHTMLInjectBytes    = 2 << 20  // Only inject picker helper into HTML <= 2 MiB
-	defaultShutdownWait   = 2 * time.Second
-	cookieNamePrefix      = "__herdrup_site_"
+	bootstrapPath          = "/_herdrup_start"
+	maxProxyRequestBody    = 10 << 20 // 10 MiB (SITE-API.md)
+	maxAggregateBodyBytes  = 32 << 20 // 32 MiB aggregate in-flight body cap across concurrent requests
+	maxConcurrentConns     = 32       // Max concurrent TCP connections per per-tab loopback listener
+	maxWSFrameBytes        = 4 << 20  // 4 MiB (SITE-API.md)
+	maxHTMLInjectBytes     = 2 << 20  // Only inject picker helper into HTML <= 2 MiB
+	readHeaderTimeout      = 5 * time.Second
+	readBodyTimeout        = 15 * time.Second
+	idleTimeout            = 30 * time.Second
+	defaultShutdownWait    = 2 * time.Second
+	cookieNamePrefix       = "__herdrup_site_"
 )
 
 // SecurityPolicy controls the loopback listener's defenses. Every field defaults
@@ -113,9 +118,42 @@ type TabProxy struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	closeOnce sync.Once
-	wsMu      sync.Mutex
-	wsConns   map[*websocket.Conn]struct{}
+	closeOnce       sync.Once
+	inFlightBody    atomic.Int64
+	wsMu            sync.Mutex
+	wsConns         map[*websocket.Conn]struct{}
+}
+
+// limitListener caps concurrent accepted TCP connections on the loopback listener.
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func newLimitListener(ln net.Listener, max int) net.Listener {
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	l.sem <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.sem
+		return nil, err
+	}
+	return &limitConn{Conn: c, sem: l.sem}, nil
+}
+
+type limitConn struct {
+	net.Conn
+	sem  chan struct{}
+	once sync.Once
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { <-c.sem })
+	return err
 }
 
 // NewTabProxy starts an ephemeral loopback listener on 127.0.0.1:0 for one tab.
@@ -174,12 +212,15 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		wsConns:    make(map[*websocket.Conn]struct{}),
 	}
 
+	limitedLn := newLimitListener(ln, maxConcurrentConns)
+	p.ln = limitedLn
 	p.srv = &http.Server{
 		Handler:           p,
-		ReadHeaderTimeout: 15 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 	go func() {
-		_ = p.srv.Serve(ln)
+		_ = p.srv.Serve(limitedLn)
 	}()
 	return p, nil
 }
@@ -226,8 +267,21 @@ func (p *TabProxy) Close() error {
 }
 
 func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Always set baseline security headers first.
+	// Always set baseline security headers first (frame-ancestors + Referrer-Policy on every response).
 	p.setBaseSecurityHeaders(w)
+
+	// 0. Reject request smuggling / duplicate security headers (ATTACK-ios-code #7).
+	if len(r.TransferEncoding) > 0 || len(r.Header.Values("Transfer-Encoding")) > 0 {
+		http.Error(w, "transfer-encoding not allowed", http.StatusBadRequest)
+		return
+	}
+	if len(r.Header.Values("Content-Length")) > 1 ||
+		len(r.Header.Values("Host")) > 1 ||
+		len(r.Header.Values("Origin")) > 1 ||
+		len(r.Header.Values("Sec-Fetch-Site")) > 1 {
+		http.Error(w, "duplicate request header", http.StatusBadRequest)
+		return
+	}
 
 	// 1. Exact Host check (defeats DNS rebinding).
 	if p.policy.CheckHost && !strings.EqualFold(r.Host, p.host) {
@@ -247,10 +301,10 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Refuse foreign Origin header.
+	// 4. Refuse Origin: null and any foreign Origin header.
 	if p.policy.CheckOrigin {
 		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
-			if !strings.EqualFold(orig, p.origin) {
+			if strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -285,7 +339,7 @@ func (p *TabProxy) setBaseSecurityHeaders(w http.ResponseWriter) {
 func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if p.policy.CheckOrigin {
 		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
-			if !strings.EqualFold(orig, p.appOrigin) && !strings.EqualFold(orig, p.origin) {
+			if strings.EqualFold(orig, "null") || (!strings.EqualFold(orig, p.appOrigin) && !strings.EqualFold(orig, p.origin)) {
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -339,10 +393,17 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	streamBody := false
 
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.ContentLength > maxProxyRequestBody {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(readBodyTimeout))
 		limited := io.LimitReader(r.Body, maxProxyRequestBody+1)
 		rawBody, err := io.ReadAll(limited)
+		_ = rc.SetReadDeadline(time.Time{})
 		if err != nil {
-			http.Error(w, "failed reading request body", http.StatusBadGateway)
+			http.Error(w, "failed reading request body", http.StatusRequestTimeout)
 			return
 		}
 		if len(rawBody) > maxProxyRequestBody {
@@ -350,6 +411,13 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(rawBody) > 0 {
+			n := int64(len(rawBody))
+			if p.inFlightBody.Add(n) > maxAggregateBodyBytes {
+				p.inFlightBody.Add(-n)
+				http.Error(w, "too many in-flight request bodies", http.StatusServiceUnavailable)
+				return
+			}
+			defer p.inFlightBody.Add(-n)
 			enc := base64.StdEncoding.EncodeToString(rawBody)
 			bodyB64 = &enc
 		}
@@ -392,10 +460,14 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	contentEncoding := ""
 	upstreamCSP := ""
 	for _, h := range opened.Headers {
-		lower := strings.ToLower(strings.TrimSpace(h.Name))
+		// Validate RFC 7230 token header name and value BEFORE strip-list check (ATTACK-ios-code #3).
+		if !validHeaderName(h.Name) || !validHeaderValue(h.Value) {
+			continue
+		}
+		lower := strings.ToLower(h.Name)
 		switch lower {
 		case "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection",
-			"x-frame-options", "referrer-policy":
+			"x-frame-options", "referrer-policy", "content-length":
 			continue
 		case "content-security-policy":
 			upstreamCSP = h.Value
@@ -519,10 +591,22 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *TabProxy) writeExternalRedirectNotice(w http.ResponseWriter, targetURL string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Herdrup-External-Redirect", targetURL)
 	w.Header().Set("Cache-Control", "no-store")
+	safeURL, ok := sanitizeExternalRedirectURL(targetURL)
+	if ok {
+		w.Header().Set("X-Herdrup-External-Redirect", safeURL)
+	}
 	w.WriteHeader(http.StatusConflict)
-	escaped := html.EscapeString(targetURL)
+	if !ok {
+		_, _ = fmt.Fprint(w,
+			"<!doctype html><meta charset=utf-8><title>External redirect blocked</title>"+
+				"<body style=\"font-family:system-ui,sans-serif;background:#13162a;color:#eef0f7;padding:24px\">"+
+				"<p>This site attempted to redirect to an unsupported address scheme.</p>"+
+				"<p>External redirects are not proxied.</p></body>",
+		)
+		return
+	}
+	escaped := html.EscapeString(safeURL)
 	_, _ = fmt.Fprintf(w,
 		"<!doctype html><meta charset=utf-8><title>External redirect</title>"+
 			"<body style=\"font-family:system-ui,sans-serif;background:#13162a;color:#eef0f7;padding:24px\">"+
@@ -530,6 +614,48 @@ func (p *TabProxy) writeExternalRedirectNotice(w http.ResponseWriter, targetURL 
 			"<p>External redirects are not proxied.</p></body>",
 		escaped,
 	)
+}
+
+func sanitizeExternalRedirectURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	return u.String(), true
+}
+
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		isTokenPunct := strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+		if !isAlpha && !isDigit && !isTokenPunct {
+			return false
+		}
+	}
+	return true
+}
+
+func validHeaderValue(val string) bool {
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c == '\r' || c == '\n' || c == 0 || (c < 0x20 && c != '\t') || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *TabProxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -766,7 +892,7 @@ func forwardRequestHeaders(hdr http.Header, stripCookie string) []SiteHeader {
 		lower := strings.ToLower(k)
 		switch lower {
 		case "host", "connection", "keep-alive", "transfer-encoding", "upgrade",
-			"sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
+			"content-length", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
 			"sec-websocket-protocol", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
 			"origin", "referer":
 			continue

@@ -535,14 +535,32 @@ export class ChatTools {
    return;
   }
   if (request.tool === "browser") {
-   this.openBrowser({
-    siteId: request.siteID,
-    initialUrl: request.url,
-    agentOpened: request.url
-     ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url }
-     : undefined,
-    focus: false,
-   });
+   const openIfAllowed = () => {
+    if (!this.siteProxySupported) return;
+    this.openBrowser({
+     siteId: request.siteID,
+     initialUrl: request.url,
+     agentOpened: request.url
+      ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url }
+      : undefined,
+     focus: false,
+    });
+   };
+   if (this.siteProxyChecked) {
+    openIfAllowed();
+   } else {
+    const check = this.actions.siteSupported ?? (() => Desk.siteSupported(this.viewToken).catch(() => false));
+    void check()
+     .then(supported => {
+      this.siteProxySupported = Boolean(supported);
+      this.siteProxyChecked = true;
+      openIfAllowed();
+     })
+     .catch(() => {
+      this.siteProxySupported = false;
+      this.siteProxyChecked = true;
+     });
+   }
    return;
   }
   this.openTool(request.tool, { focus: false });
