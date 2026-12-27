@@ -266,4 +266,9 @@ button.toast-close:hover { color: var(--color-text); background: var(--color-hig
   font-size: var(--text-empty-size);
   font-weight: var(--text-pill-name-weight);
 }
+/* A share's notice says what to do next: its action goes under the words, which keep the whole width. */
+.account-share-notice { flex-wrap: wrap; align-items: flex-start; row-gap: var(--space-stack-small); }
+.account-share-notice > .toast-dot { margin-top: .4em; }
+.account-share-notice > .toast-body { flex-basis: 60%; }
+.account-share-notice > button.button-text { order: 1; flex-basis: 100%; padding: 0; padding-left: calc(var(--size-status-dot) + var(--space-stack-large)); text-align: left; }
 .toast .toast-close { flex: none; width: var(--size-needs-you-avatar); height: var(--size-needs-you-avatar); }

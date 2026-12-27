@@ -12,7 +12,7 @@ import { errorText } from "../errors";
 import { localOwnerHint } from "./storage";
 import { plainWelcome, start, startAccount, takeFragment, takePendingBind, welcome, type Started, type WelcomeState } from "./start";
 import { showBindChoice, signInToBind, type BindPage } from "./bindChoice";
-import { showAccountNotice } from "../notices";
+import { showAccountNotice, showAccountShareNotice } from "../notices";
 import { boundNotice } from "./shares";
 import { ACCOUNT_TITLE, AccountWelcome, HerdrUpAccountPanel } from "../herdrupAccount";
 import { ownerAccess, pageExit, signInEnded, signInReturned } from "./mygo";
@@ -72,7 +72,8 @@ async function launchShell(bound?: { agentName: string; added: Parameters<typeof
    welcomeView.hidden = true;
    welcomeView.replaceChildren();
    document.body.classList.remove("web-welcome-visible");
-   if (bound !== undefined) showAccountNotice(boundNotice(bound.agentName, bound.added), bound.added.outcome === "added" ? "done" : null);
+   if (bound?.added.outcome === "added") showAccountShareNotice(bound.agentName);
+   else if (bound !== undefined) showAccountNotice(boundNotice(bound.agentName, bound.added), null);
    if (ended) window.dispatchEvent(new CustomEvent("open-account-settings", { detail: { problem: ended.problem ?? "" } }));
    // Counting starts once the shell has drawn its first screen, Settings and the usage count
    // switch in reach (the import above only started it).

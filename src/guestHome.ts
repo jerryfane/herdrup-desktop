@@ -488,12 +488,6 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     err.setAttribute("role", "alert");
     parts.push(err);
    }
-   const owners = [...new Set(machines.map(m => m.owner).filter(Boolean))];
-   // GuestShellStyle.note, 18 below; neutral here (no colour-coded cards).
-   const note = node("p", "guest-home-note", owners.length === 1
-    ? `You can see only the agents ${owners[0]} shares with you.`
-    : "You can see only the agents shared with you.");
-   parts.push(note);
    if (version !== generation) return;
    // The keyboard focus stays on its agent's row (or its share's), drawn anew.
    const active = document.activeElement as HTMLElement | null;

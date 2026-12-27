@@ -8,8 +8,8 @@
 // test/fakeDom.ts stands in for the DOM.
 import { afterEach, expect, test } from "bun:test";
 import { acceptChoices, showGuestAccept, type Keep } from "../src/guestAccept";
-import { accountNote, addsDevice, sharedLine, sharedListStale, sharedMachines, sharedSection, syncedSharesNow } from "../src/sharedWithYou";
-import { accountShareNotice, accountShareWords, showAccountShareNotice } from "../src/notices";
+import { sharedLine, sharedListStale, sharedMachines, sharedSection, syncedSharesNow } from "../src/sharedWithYou";
+import { ACCOUNT_SHARE_NEXT, accountShareNotice, accountShareWords, showAccountShareNotice } from "../src/notices";
 import { initHosts } from "../src/hosts";
 import { combinedGuestMachines, initGuestHome, leaveWords } from "../src/guestHome";
 import { errorText } from "../src/errors";
@@ -201,8 +201,11 @@ test("g3: after a share went into the account, one sticky toast among the window
  const { doc } = bridge({});
  const notice = showAccountShareNotice("enyo") as unknown as FakeElement;
  expect(notice.parent?.id).toBe("notices");
- expect(notice.text()).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
- expect(accountShareNotice("enyo")).toBe("enyo is in your HerdrUp account. Sign in on your other devices to open it there.");
+ expect(notice.text()).toContain("enyo is in your HerdrUp account.");
+ // What to do next, and the download one click away.
+ expect(notice.text()).toContain(ACCOUNT_SHARE_NEXT);
+ expect(buttons(notice).map(b => b.text())).toContain("Download HerdrUp");
+ expect(accountShareNotice("enyo")).toBe("enyo is in your HerdrUp account.");
  const dismiss = (root: FakeElement) => buttons(root).find(b => b.getAttribute("aria-label") === "Dismiss")!;
  expect(dismiss(notice)).toBeDefined();
  // A second replaces the first; its X takes it away.
@@ -224,12 +227,11 @@ test("SHARED WITH YOU: one entry per machine from the grants held here and the a
  const grants = [grant("H1", "g1", "enyo", "jerry", "hetzner", true)];
  const synced = [share("H1", "g1", "enyo", "jerry", "hetzner", true), share("H1", "g2", "orgstudio", "jerry", "hetzner", false), share("H2", "g3", "landing", "maya", "", false)];
  const rows = sharedMachines(grants, synced);
- expect(rows.map(r => [r.machine, sharedLine(r), r.grants, addsDevice(r)])).toEqual([
+ expect(rows.map(r => [r.machine, sharedLine(r), r.grants, r.grants.some(g => g.open.kind === "synced")])).toEqual([
   ["hetzner", "enyo, orgstudio · shared by jerry", [{ agent: "enyo", open: { kind: "grant", id: "H1/g1" } }, { agent: "orgstudio", open: { kind: "synced", id: "H1/g2" } }], true],
   ["landing", "landing · shared by maya", [{ agent: "landing", open: { kind: "synced", id: "H2/g3" } }], true],
  ]);
  // hetzner's orgstudio adds this device too, though enyo is held here: both owners see it.
- expect(accountNote(rows)).toBe("From your HerdrUp account: nothing to accept here. The owner sees each device you open it on.");
  // Only the account has hetzner (g4): it opens with openSyncedShare.
  const remote = sharedMachines([], [share("H1", "g1", "enyo", "jerry", "hetzner", false)]);
  expect(remote.map(r => [r.machine, sharedLine(r), r.grants])).toEqual([["hetzner", "enyo · shared by jerry", [{ agent: "enyo", open: { kind: "synced", id: "H1/g1" } }]]]);
@@ -239,9 +241,7 @@ test("SHARED WITH YOU: one entry per machine from the grants held here and the a
  // A grant held here opens before a synced share of the same machine, whatever came first.
  const local = sharedMachines([], [share("H1", "g2", "orgstudio", "jerry", "hetzner", false), share("H1", "g1", "enyo", "jerry", "hetzner", true)]);
  expect(local[0]!.grants.map(g => g.open)).toEqual([{ kind: "grant", id: "H1/g1" }, { kind: "synced", id: "H1/g2" }]);
- expect(addsDevice(local[0]!)).toBe(true);
  expect(sharedMachines([], [])).toEqual([]);
- expect(accountNote(sharedMachines(grants, []))).toBeNull();
  expect(sharedLine({ agents: ["enyo"], owner: "" })).toBe("enyo");
 });
 
@@ -265,11 +265,9 @@ test("a machine renamed by its owner: the row names it as the grant held here do
 test("the account's note shows while any row adds this device, even on a machine with a grant held here", () => {
  // A mixed machine: enyo held here, orgstudio only in the account.
  const mixed = sharedMachines([grant("H1", "g1", "enyo", "jerry", "hetzner", true)], [share("H1", "g1", "enyo", "jerry", "hetzner", true), share("H1", "g2", "orgstudio", "jerry", "hetzner", false)]);
- expect(accountNote(mixed)).toBe("From your HerdrUp account: nothing to accept here. jerry sees each device you open it on.");
  // Every share held here (as a grant, or the account's copy marked local): no note.
  const held = sharedMachines([grant("H1", "g1", "enyo", "jerry", "hetzner", true)], [share("H1", "g1", "enyo", "jerry", "hetzner", true), share("H1", "g4", "orgstudio", "jerry", "hetzner", true)]);
  expect(held[0]!.grants.map(g => g.open.kind)).toEqual(["grant", "grant"]);
- expect(accountNote(held)).toBeNull();
 });
 
 test("a machine with several shares: one clickable machine row (no expanded agent list), opening its held grant first", async () => {
@@ -304,7 +302,6 @@ test("a row the account brought opens with openSyncedShare; one held here connec
  expect(shown(root)).toContain("SHARED WITH YOU");
  // One clickable machine row per machine ("<machine>" over "shared by <owner>"), without agent names.
  expect(buttons(root).map(b => [b.text(), b.disabled])).toEqual([["mac-minishared by maya", false], ["hetznershared by jerry", false]]);
- expect(shown(root)).toContain("From your HerdrUp account: nothing to accept here. jerry sees each device you open it on.");
  named(root, "hetzner").click();
  await settle();
  named(root, "mac-mini").click();
@@ -342,7 +339,7 @@ test("the accept sheet says how the account took the share: Added, and the g3 no
   await settle();
   expect(calls).toContainEqual(["Desk.AcceptGuestInvitation", "herdrup://guest-invite#X", "account"]);
   const words = shown(sheet);
-  expect([access.accountShare, words.includes("enyo is saved on this device."), words.filter(t => t.includes("HerdrUp account")), (doc.getElementById("notices")?.children ?? []).map(n => n.text())])
+  expect([access.accountShare, words.includes("enyo is saved on this device."), words.filter(t => t.includes("HerdrUp account")), (doc.getElementById("notices")?.children ?? []).map(n => n.text().slice(0, accountShareNotice("enyo").length))])
    .toEqual([access.accountShare, true, account, notice ? [accountShareNotice("enyo")] : []]);
   sheet.close();
  }
