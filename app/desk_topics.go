@@ -676,7 +676,7 @@ func (d *Desk) TopicsSend(ctx context.Context, token, topicID, text string) (Top
 		return TopicSendReply{}, err
 	}
 	text = strings.TrimSpace(text)
-	composer := d.topicComposer(v, topicID)
+	composer := d.composerFor(v, topicID, false)
 	attached := composer != nil && len(composer.Snapshot().Chips) > 0
 	if text == "" && !attached {
 		return TopicSendReply{}, errors.New("prompt is empty")

@@ -203,7 +203,7 @@ test("a file pasted into the topic's composer becomes a chip there", async () =>
  paste!({ isTrusted: true, clipboardData: { types: ["Files"], getData: () => "" }, preventDefault: () => { prevented = true; } });
  await settle();
  expect(prevented).toBe(true);
- expect(calls.filter(c => c.method === "Desk.PanePasteClipboard").map(c => c.args)).toEqual([[token]]);
+ expect(calls.filter(c => c.method === "Desk.PanePasteClipboard").map(c => c.args)).toEqual([[token, "t1"]]);
  const chips = withClass(slot, "gchip");
  expect(chips.map(c => c.text())).toEqual(["deck.pdf2 KB"]);
  expect(chips[0]!.shown()).toBe(true);
@@ -211,11 +211,11 @@ test("a file pasted into the topic's composer becomes a chip there", async () =>
 
 test("a file dropped on the topic's composer becomes a chip there", async () => {
  const { slot, input, token } = await openTopic();
- answers["Desk.PaneAttachFiles"] = (t: unknown, paths: unknown) => { emit("pane:attachments", { token: t, files: (paths as string[]).map(p => file(p.split("/").pop()!)), note: "" }); };
+ answers["Desk.PaneAttachFiles"] = (t: unknown, _scope: unknown, paths: unknown) => { emit("pane:attachments", { token: t, files: (paths as string[]).map(p => file(p.split("/").pop()!)), note: "" }); };
  doc.pointed = input!;
  emit("mygo:file-drop", { paths: ["/Users/me/notes.pdf"], x: 40, y: 600 });
  await settle();
- expect(calls.filter(c => c.method === "Desk.PaneAttachFiles").map(c => c.args)).toEqual([[token, ["/Users/me/notes.pdf"]]]);
+ expect(calls.filter(c => c.method === "Desk.PaneAttachFiles").map(c => c.args)).toEqual([[token, "t1", ["/Users/me/notes.pdf"]]]);
  expect(withClass(slot, "gchip").map(c => c.text())).toEqual(["notes.pdf2 KB"]);
  // A drop outside the composer attaches nothing.
  doc.pointed = doc.body;
@@ -2948,11 +2948,44 @@ test("staged composer attachments are isolated per topic and Inbox", async () =>
  await openRow(TOPIC.title);
  const topicASlot = doc.body.all().find(n => n.className === "topic-composer-slot")!;
  expect(withClass(topicASlot, "gchip").map(c => c.text())).toEqual(["topic-a-updated.pdf2 KB"]);
- // Backend scope switches were reported for t1, t2, Inbox (""), t1.
- const scopes = calls.filter(c => c.method === "Desk.PaneSetComposerScope").map(c => c.args[1]);
- expect(scopes).toContain("t1");
- expect(scopes).toContain("t2");
- expect(scopes).toContain("");
+});
+
+// #745: the desktop runs each call at once and in no order, so a topic reported by an earlier call
+// could come late: the file landed in the Inbox. Every attachment call names the topic on screen.
+test("each attachment call names the conversation on screen, right after a direct switch too", async () => {
+ const { token } = await openTopic();
+ twoTopics(token);
+ await settle();
+ for (const method of ["PaneAttachFiles", "PanePickFiles", "PanePasteClipboard", "PaneRemoveAttachment", "PaneRetryAttachment"]) answers["Desk." + method] = () => true;
+ const attachments = async (scope: string) => {
+  const input = doc.body.all().find(n => n.className === "chat-composer")!.all().find(n => n.tagName === "textarea")!;
+  calls = [];
+  doc.pointed = input;
+  emit("mygo:file-drop", { paths: ["/Users/me/notes.pdf"], x: 40, y: 600 });
+  await settle();
+  labelled("Attach file").click();
+  await settle();
+  const paste = [...input.held.get("paste")!][0] as (e: unknown) => void;
+  paste({ isTrusted: true, clipboardData: { types: ["Files"], getData: () => "" }, preventDefault() {} });
+  await settle();
+  emit("pane:attachments", { token, scope, files: [{ ...file("notes.pdf"), state: "uploadFailed", failed: true }], note: "" });
+  doc.body.all().find(n => n.getAttribute("aria-label") === "Retry notes.pdf")!.click();
+  labelled("Remove notes.pdf").click();
+  await settle();
+  return calls.filter(c => /^Desk\.Pane(Attach|Pick|Paste|Remove|Retry)/.test(c.method)).map(c => [c.method, ...c.args]);
+ };
+ const named = (scope: string) => [
+  ["Desk.PaneAttachFiles", token, scope, ["/Users/me/notes.pdf"]],
+  ["Desk.PanePickFiles", token, scope],
+  ["Desk.PanePasteClipboard", token, scope],
+  ["Desk.PaneRetryAttachment", token, scope, "/tmp/notes.pdf"],
+  ["Desk.PaneRemoveAttachment", token, scope, "/tmp/notes.pdf"],
+ ];
+ await openRow("Beta");
+ expect(await attachments("t2")).toEqual(named("t2"));
+ doc.body.all().find(n => n.tagName === "button" && n.className.includes("topic-inbox-link"))!.click();
+ await settle();
+ expect(await attachments("")).toEqual(named(""));
 });
 
 /** The switch's Topics toggle, and the page with the sidebar out or away (a saved choice outlives a test). */

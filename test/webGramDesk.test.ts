@@ -117,12 +117,12 @@ test("pane attachments release their browser Files once sent", async () => {
  const life = new AbortController();
  setView({ token: "v1", paneID: "p1", signal: life.signal });
  const [sent] = registerFiles([new File(["hello"], "a.txt", { type: "text/plain" })]);
- await gramDesk.paneAttachFiles!("v1", [sent!]);
- expect(await panePromptAttachments("v1", "look", async () => "ok")).toBe("ok");
+ await gramDesk.paneAttachFiles!("v1", "", [sent!]);
+ expect(await panePromptAttachments("v1", "look", async () => "ok", "")).toBe("ok");
  expect(fileForPath(sent!)).toBeUndefined();
  // A file staged and then left when the view closes is released too, and so is one never staged.
  const [left, empty] = registerFiles([new File(["x"], "b.txt"), new File([], "empty.txt")]);
- await gramDesk.paneAttachFiles!("v1", [left!, empty!]);
+ await gramDesk.paneAttachFiles!("v1", "", [left!, empty!]);
  expect(fileForPath(empty!)).toBeUndefined();
  life.abort();
  expect(fileForPath(left!)).toBeUndefined();
@@ -273,22 +273,22 @@ test("a folder pane's attachments go to the terminal the view opened on, never t
  const life = new AbortController();
  setView({ token: "v1", paneID: "p1", memberTerminal: "term_a", signal: life.signal });
  const files = registerFiles([new File(["a"], "a.txt", { type: "text/plain" }), new File(["b"], "b.txt", { type: "text/plain" })]);
- await gramDesk.paneAttachFiles!("v1", files);
+ await gramDesk.paneAttachFiles!("v1", "", files);
  const prompts: string[] = [];
  const submit = async (prompt: string) => { prompts.push(prompt); return "ok"; };
- const first = await panePromptAttachments("v1", "look", submit)!.then(() => "sent", (e: Error) => e.message);
+ const first = await panePromptAttachments("v1", "look", submit, "")!.then(() => "sent", (e: Error) => e.message);
  expect(first).toBe("Sent 1 of 2. Couldn't send. Try again.");
  expect(posts).toEqual(["term_a"]);
  expect(prompts).toEqual([]);
  for (const f of files) expect(fileForPath(f)).toBeDefined();
  // term_b now holds the pane address: nothing goes to it.
- const retry = await panePromptAttachments("v1", "look", submit)!.then(() => "sent", (e: Error) => e.message);
+ const retry = await panePromptAttachments("v1", "look", submit, "")!.then(() => "sent", (e: Error) => e.message);
  expect(retry).toBe("The shared agent is not available for attachments");
  expect(posts).toEqual(["term_a"]);
  expect(prompts).toEqual([]);
  // The opened member is listed again, on another pane: the retry goes to it.
  setSharedAgents([{ pane_id: "p1", name: "enyo", terminal_id: "term_b" }, { pane_id: "p9", name: "enyo", terminal_id: "term_a" }]);
- expect(await panePromptAttachments("v1", "look", submit)).toBe("ok");
+ expect(await panePromptAttachments("v1", "look", submit, "")).toBe("ok");
  expect(posts.every(to => to === "term_a")).toBe(true);
  expect(prompts.length).toBe(1);
  life.abort();
@@ -305,9 +305,9 @@ test("a folder pane without a member terminal refuses its attachments", async ()
  }, folderAccess));
  const life = new AbortController();
  setView({ token: "v1", paneID: "p1", memberTerminal: "", signal: life.signal });
- const attached = await gramDesk.paneAttachFiles!("v1", registerFiles([new File(["a"], "a.txt", { type: "text/plain" })])).then(() => "attached", (e: Error) => e.message);
+ const attached = await gramDesk.paneAttachFiles!("v1", "", registerFiles([new File(["a"], "a.txt", { type: "text/plain" })])).then(() => "attached", (e: Error) => e.message);
  expect(attached).toBe("The shared agent is not available for attachments");
- expect(panePromptAttachments("v1", "look", async () => "ok")).toBeNull();
+ expect(panePromptAttachments("v1", "look", async () => "ok", "")).toBeNull();
  expect(posts).toEqual([]);
  life.abort();
 });

@@ -939,6 +939,9 @@ class Detail {
  }
  /** The topic the composer writes to now: the open topic while Topics shows it. */
  private sendsToTopic(): TopicComposer | null { return this.topicOpen ? this.topicComposer : null; }
+ /** The conversation the composer's files belong to: the open topic's id, "" for the Inbox. Every
+  *  attachment call names it: calls run at once and in no order, so none may rely on an earlier one. */
+ private composerScope(): string { return this.sendsToTopic()?.topicID ?? ""; }
  /** What the composer has to say (a send's, a file's, the draft's): under the open topic it
   *  writes to, else on the page's note line. */
  private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
@@ -1200,11 +1203,9 @@ class Detail {
  private placeComposer() {
   const card = this.composerCard;
   if (!card) return;
-  const topic = this.sendsToTopic();
-  const parent = topic?.slot ?? this.body;
+  const parent = this.sendsToTopic()?.slot ?? this.body;
   if (card.parentElement !== parent) parent.append(card, this.composerLines);
-  const scope = topic?.topicID ?? "";
-  const key = this.draftKeyFor(scope);
+  const key = this.draftKeyFor(this.composerScope());
   if (key !== this.draftKey) {
    // Dictation writes the draft it started in: it stops before the field shows another (#533).
    this.dictation.stop();
@@ -1217,7 +1218,6 @@ class Detail {
    this.attachments = this.attachmentsByDraft.get(key) ?? [];
    this.renderAttachments();
    this.drawUnsent(); this.drawOlder();
-   void Desk.paneSetComposerScope(this.token, scope).catch(() => undefined);
   }
   this.input.disabled = this.fieldDisabled();
   this.input.placeholder = this.guestPaused?.placeholder ?? this.composerPlaceholder();
@@ -3547,12 +3547,13 @@ class Detail {
   this.attachmentStrip.hidden = this.attachments.length === 0;
   const failed = (error: unknown) => { if (!this.disposed) this.composerNote(errorText(error)); };
   const mode = motionMode();
+  const scope = this.composerScope();
   const nextSeen = new Set<string>();
   const chips = this.attachments.map(file => {
    nextSeen.add(file.path);
    const node = composerAttachment(file, this.sending,
-    () => { void Desk.paneRemoveAttachment(this.token, file.path).catch(failed); },
-    () => { void Desk.paneRetryAttachment(this.token, file.path).catch(failed); });
+    () => { void Desk.paneRemoveAttachment(this.token, scope, file.path).catch(failed); },
+    () => { void Desk.paneRetryAttachment(this.token, scope, file.path).catch(failed); });
    if (!this.seenAttachmentPaths.has(file.path) && mode !== "still") {
     const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
     node.animate?.(
@@ -3571,7 +3572,8 @@ class Detail {
  async pickFiles(paths?: string[]) {
   if (this.disposed || this.reconnecting || this.sending || this.picking || !this.token) return;
   this.picking = true; this.attach.disabled = true;
-  try { if (paths) await Desk.paneAttachFiles(this.token, paths); else await Desk.panePickFiles(this.token); }
+  const scope = this.composerScope();
+  try { if (paths) await Desk.paneAttachFiles(this.token, scope, paths); else await Desk.panePickFiles(this.token, scope); }
   catch(error) { if (!this.disposed) this.composerNote(errorText(error)); }
   finally { this.picking = false; this.attach.disabled = this.sending || this.composerBlocked; }
  }
@@ -3597,7 +3599,7 @@ class Detail {
   composer.append(this.attachmentStrip, this.dictation.strip, this.input, actions);
   if (!this.plainTerminal) {
    this.stopFileDrop = composerFileDrop(composer, paths => { void this.pickFiles(paths); });
-   this.stopClipboardPaste = composerClipboardPaste(this.input, () => Desk.panePasteClipboard(this.token), error => {
+   this.stopClipboardPaste = composerClipboardPaste(this.input, () => Desk.panePasteClipboard(this.token, this.composerScope()), error => {
     if (!this.disposed) this.composerNote(errorText(error));
    });
   }

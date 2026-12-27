@@ -3236,7 +3236,7 @@ export const Desk = {
    */
   pairRequestStart: bind<[], PairRequestView>("Desk.PairRequestStart", () => []),
   /** PaneAttachFiles uses the same staging path as the picker for native file drops. */
-  paneAttachFiles: bind<[string, string[]], void>("Desk.PaneAttachFiles", (token: string, paths: string[]) => [token, paths]),
+  paneAttachFiles: bind<[string, string, string[]], void>("Desk.PaneAttachFiles", (token: string, scope: string, paths: string[]) => [token, scope, paths]),
   /** PaneMenu shows the agent page's ••• menu; it reports whether it could. */
   paneMenu: bind<[PaneMenuOptions], boolean>("Desk.PaneMenu", (o: PaneMenuOptions) => [o]),
   /**
@@ -3245,16 +3245,15 @@ export const Desk = {
    * notifications.json mutes nothing.
    */
   paneMuted: bind<[string], boolean>("Desk.PaneMuted", (paneID: string) => [paneID]),
-  panePasteClipboard: bind<[string], boolean>("Desk.PanePasteClipboard", (token: string) => [token]),
-  panePickFiles: bind<[string], void>("Desk.PanePickFiles", (token: string) => [token]),
-  paneRemoveAttachment: bind<[string, string], void>("Desk.PaneRemoveAttachment", (token: string, path: string) => [token, path]),
-  paneRetryAttachment: bind<[string, string], void>("Desk.PaneRetryAttachment", (token: string, path: string) => [token, path]),
+  panePasteClipboard: bind<[string, string], boolean>("Desk.PanePasteClipboard", (token: string, scope: string) => [token, scope]),
   /**
-   * PaneSetComposerScope switches which conversation ("" for Inbox, or a
-   * topicID) the pane composer attaches files to, and publishes that scope's
-   * currently staged files.
+   * PanePickFiles stages the files the owner picks in scope ("" for Inbox, or a
+   * topicID). Page calls run concurrently, in no order, so each attachment call
+   * names its scope itself.
    */
-  paneSetComposerScope: bind<[string, string], void>("Desk.PaneSetComposerScope", (token: string, scope: string) => [token, scope]),
+  panePickFiles: bind<[string, string], void>("Desk.PanePickFiles", (token: string, scope: string) => [token, scope]),
+  paneRemoveAttachment: bind<[string, string, string], void>("Desk.PaneRemoveAttachment", (token: string, scope: string, path: string) => [token, scope, path]),
+  paneRetryAttachment: bind<[string, string, string], void>("Desk.PaneRetryAttachment", (token: string, scope: string, path: string) => [token, scope, path]),
   /**
    * Peers lists the federation peers among the current board's agents,
    * sorted by alias; none before the first list. Saved machines match them

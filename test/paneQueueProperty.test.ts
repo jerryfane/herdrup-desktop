@@ -267,7 +267,6 @@ test("seeded property test (250 interleavings): pane mutation queue enforces fai
     return { mode: "", delivery: "sent" };
    },
    "Desk.PaneMuted": () => false,
-   "Desk.PaneSetComposerScope": () => undefined,
    "Desk.SavedPrompts": () => [],
    "Desk.TerminalSize": () => undefined,
    "Desk.TerminalHistory": () => JSON.stringify({ lines: [], before: "" }),

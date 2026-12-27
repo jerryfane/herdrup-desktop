@@ -134,8 +134,6 @@ type interaction struct {
 	terminalCtx         context.Context
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
-	composerScope       string
-	composerScoped      bool
 	recipient           string
 	gramTarget          gramAgentTarget
 	gramAttachments     map[string]bool // guarded by mu; IDs listed for this view only

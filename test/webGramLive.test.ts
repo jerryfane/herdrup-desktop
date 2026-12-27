@@ -96,9 +96,9 @@ test.skipIf(go === null)("a multi-chunk file uploads through the Gram and pane c
  setView({ token: "view-1", paneID: pane.pane_id, signal: life.signal });
  const doc = bytes(150_000, 11);
  const [docPath] = registerFiles([new File([doc], "notes.bin", { type: "application/octet-stream" })]);
- await gramDesk.paneAttachFiles!("view-1", [docPath!]);
+ await gramDesk.paneAttachFiles!("view-1", "", [docPath!]);
  let prompt = "";
- const receipt = await panePromptAttachments("view-1", "look", async p => { prompt = p; return "sent"; });
+ const receipt = await panePromptAttachments("view-1", "look", async p => { prompt = p; return "sent"; }, "");
  expect(receipt).toBe("sent");
  const id = /Herdr Gram message (\S+)\./.exec(prompt)?.[1];
  expect(prompt).toStartWith("look\n\n[File notes.bin attached via Herdr Gram message ");
@@ -106,7 +106,7 @@ test.skipIf(go === null)("a multi-chunk file uploads through the Gram and pane c
  const meta = await readChunks(offset => link.call<FileChunk>("gram.get_file_chunk", { id, offset }), doc.length, p => { parts.push(p); }, () => undefined);
  expect(meta.name).toBe("notes.bin");
  expect(new Uint8Array(await new Blob(parts).arrayBuffer())).toEqual(doc);
- expect(panePromptAttachments("view-1", "again", async () => "x")).toBeNull();
+ expect(panePromptAttachments("view-1", "again", async () => "x", "")).toBeNull();
  life.abort();
  stop();
 }, 120_000);
