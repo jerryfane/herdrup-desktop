@@ -38,7 +38,7 @@ type AgentView struct {
 	// WakeError is the last pane.wake_failed error while sleeping.
 	WakeError string `json:"wakeError,omitempty"`
 	Guest     bool   `json:"guest"`
-	GuestGram         bool    `json:"guestGram"`
+	GuestGram bool   `json:"guestGram"`
 	// GuestOwner names who shared a guest's agent: the question banner and
 	// the answer card wait for them when the host keeps answers for the owner
 	// (herdrup GuestPaneView.swift:557-575, ChatView.swift:1755-1758).
@@ -305,8 +305,8 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	if harness != "" && harness != name {
 		parts = append(parts, harness)
 	}
-	if agent.Cwd != nil {
-		folder := path.Base(*agent.Cwd)
+	if dir := herdr.WorkingDirectory(agent); dir != "" {
+		folder := path.Base(dir)
 		if folder != "" && folder != "/" && folder != "." && !slices.Contains(parts, folder) {
 			parts = append(parts, folder)
 		}
@@ -344,7 +344,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
-			TopicSessions: topicSessions(agent.TopicSessions),
+			TopicSessions:              topicSessions(agent.TopicSessions),
 			Cwd: func() string {
 				if l.guest != nil || agent.Cwd == nil {
 					return ""

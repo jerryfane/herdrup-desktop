@@ -4249,7 +4249,9 @@ class Detail {
     } else if (this.view && externalChatHarness(this.view.harness) && isTranscriptUnsupportedError(message)) {
      this.fallbackToTerminalOnTranscriptUnsupported();
     } else {
-     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
+     this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING
+      : message.includes("session file could not be found") ? "This conversation could not be found on the machine."
+      : "Chat: " + message + " You can switch to Terminal.";
      this.renderStatus();
      if (!this.chatFailed) { this.chatFailed = true; this.clearColdCiDeadlineTimer(); if (this.chat && this.mode === "chat") this.drawChat(false); }
      this.chatLanded = false;
