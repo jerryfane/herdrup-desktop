@@ -64,10 +64,26 @@ interface Actions {
 
 type ToolTabKind = "files" | "prompts" | "terminal";
 
+type PreviewTab = {
+ id: string;
+ kind: "preview";
+ title: string;
+ icon: string;
+ path: string;
+ key: string;
+ attachment?: AttachmentSource;
+ viewer: ChatFilePreview;
+ slot: HTMLElement;
+ history: PreviewHistory;
+ request: number;
+ loaded: boolean;
+ loading: boolean;
+};
+
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer; slot: HTMLElement }
  | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer; slot: HTMLElement }
- | { id: string; kind: "preview"; title: string; icon: string; path: string; key: string; attachment?: AttachmentSource }
+ | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
 const TOOL_TAB_META: Record<ToolTabKind, { title: string; icon: string }> = {
@@ -167,7 +183,6 @@ export class ChatTools {
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
  private readonly floatBar = part("div", "panel-float-controls");
- private readonly viewer = new ChatFilePreview();
  private readonly files: ChatToolFiles;
  private readonly prompts: ChatToolPrompts;
  private readonly removeDivider: () => void;
@@ -175,6 +190,7 @@ export class ChatTools {
  private readonly openTabs: PanelTab[] = [];
  private activeId: string = "start";
  private lastNonStartId: string | undefined;
+ private lastLoadedPreviewId: string | undefined;
  private expanded = false;
  private sheetMode = false;
  private sheetDetent: "half" | "full" = "half";
@@ -201,12 +217,10 @@ export class ChatTools {
   expanded?: boolean;
   scrollPositions?: Readonly<Record<string, number>>;
  };
- private history = new PreviewHistory();
- private request = 0;
  private readonly viewToken: string;
  private readonly paneId: string;
  private readonly hostId: string;
- private activeLoad: { key: string; unsubscribe: () => void } | null = null;
+ private activeLoad: { tabId: string; key: string; unsubscribe: () => void } | null = null;
 
  /** Step 4 Browser row appears only when capabilities.site_proxy is advertised. */
  private siteProxySupported = false;
@@ -320,8 +334,12 @@ export class ChatTools {
  }
 
  hasPreviewPath(path: string): boolean {
-  const cur = this.history.current;
-  return !!cur && !cur.attachment && cur.path === path;
+  const active = this.openTabs.find(t => t.id === this.activeId);
+  if (active?.kind === "preview") {
+   const cur = active.history.current;
+   return !!cur && !cur.attachment && cur.path === path;
+  }
+  return this.openTabs.some(t => t.kind === "preview" && !t.attachment && t.path === path && !!t.history.current);
  }
 
  prime(
@@ -663,7 +681,7 @@ export class ChatTools {
     } else if (item.kind === "tool") {
      this.openTool(item.tool, { focus: false });
     } else if (item.kind === "preview") {
-     void this.read(item.path, undefined, { focus: false });
+     this.ensurePreviewTab(item.path);
     }
    }
   }
@@ -671,6 +689,8 @@ export class ChatTools {
    this.openStartPage({ focus: false });
   } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
    this.activateTab(plan.activeTabId, { focus: false });
+  } else if (this.openTabs.length > 0) {
+   this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
   }
  }
 
@@ -686,21 +706,18 @@ export class ChatTools {
  }
 
  reset() {
-  this.request++;
   this.cancelActiveLoad();
   this.previewUnread = false;
-  this.disposeFileTabs();
+  this.disposeOpenTabs();
   this.openTabs.length = 0;
   this.activeId = "start";
   this.lastNonStartId = undefined;
+  this.lastLoadedPreviewId = undefined;
   this.serverFiles = null;
   this.fallbackFiles = [];
   this.toolMentionedPaths = [];
   this.lastEntries = [];
   this.scrollPositions.clear();
-  this.releaseMediaUrls(this.history.mediaUrls());
-  this.history = new PreviewHistory();
-  this.viewer.dispose();
   this.preview.replaceChildren();
   this.files.reset();
   this.prompts.reset();
@@ -711,13 +728,9 @@ export class ChatTools {
  }
 
  dispose() {
-  this.request++;
   this.cancelActiveLoad();
-  this.disposeFileTabs();
+  this.disposeOpenTabs();
   this.openTabs.length = 0;
-  this.releaseMediaUrls(this.history.mediaUrls());
-  this.history = new PreviewHistory();
-  this.viewer.dispose();
   this.files.dispose();
   this.prompts.hide();
   this.prompts.reset();
@@ -725,13 +738,47 @@ export class ChatTools {
   this.removeDivider();
  }
 
- private disposeFileTabs() {
+ private disposeOpenTabs() {
   for (const t of this.openTabs) {
    if (t.kind === "file" || t.kind === "site") {
     t.viewer.dispose();
     t.slot.remove();
+   } else if (t.kind === "preview") {
+    t.request++;
+    this.releaseMediaUrls(t.history.mediaUrls());
+    t.viewer.dispose();
+    t.slot.remove();
    }
   }
+ }
+
+ private ensurePreviewTab(path: string, attachment?: AttachmentSource): PreviewTab {
+  const tabKey = attachment ? `\0gram:${attachment.key}` : path;
+  const tabId = `preview:${tabKey}`;
+  const existing = this.openTabs.find((t): t is PreviewTab => t.id === tabId && t.kind === "preview");
+  if (existing) return existing;
+  const displayName = attachment?.name ?? nameOf(path);
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = tabId;
+  slot.hidden = true;
+  this.preview.append(slot);
+  const created: PreviewTab = {
+   id: tabId,
+   kind: "preview",
+   title: displayName,
+   icon: kindIcon(classifyFileKind(displayName)),
+   path: attachment?.name ?? path,
+   key: tabKey,
+   attachment,
+   viewer: new ChatFilePreview(),
+   slot,
+   history: new PreviewHistory(),
+   request: 0,
+   loaded: false,
+   loading: false,
+  };
+  this.openTabs.push(created);
+  return created;
  }
 
  private rebuildFallbackFiles() {
@@ -816,11 +863,15 @@ export class ChatTools {
   } else if (target.kind === "site") {
    this.tab = "browser";
   } else if (target.kind === "preview") {
+   if (!target.loaded && !target.loading) {
+    void this.read(target.path, target.attachment, opts);
+    return;
+   }
    this.tab = "preview";
-   const snap = this.history.latest(target.key);
+   const snap = target.history.current ?? target.history.latest(target.key);
    if (snap) {
-    this.history.visit(snap);
-    this.renderPreview();
+    target.history.visit(snap);
+    this.setPreviewPath(snap.attachment ? undefined : snap.path);
    } else {
     this.setPreviewPath(target.attachment ? undefined : target.path);
    }
@@ -851,6 +902,13 @@ export class ChatTools {
   if (removed?.kind === "file" || removed?.kind === "site") {
    removed.viewer.dispose();
    removed.slot.remove();
+  } else if (removed?.kind === "preview") {
+   removed.request++;
+   if (this.activeLoad?.tabId === removed.id) this.cancelActiveLoad();
+   this.releaseMediaUrls(removed.history.mediaUrls());
+   removed.viewer.dispose();
+   removed.slot.remove();
+   if (this.lastLoadedPreviewId === removed.id) this.lastLoadedPreviewId = undefined;
   }
   this.scrollPositions.delete(id);
 
@@ -878,7 +936,7 @@ export class ChatTools {
   this.panels.terminal.hidden = active?.kind !== "terminal";
 
   for (const t of this.openTabs) {
-   if (t.kind === "file" || t.kind === "site") t.slot.hidden = t.id !== this.activeId;
+   if (t.kind === "file" || t.kind === "site" || t.kind === "preview") t.slot.hidden = t.id !== this.activeId;
   }
 
   if (active?.kind === "files") this.files.show(); else this.files.hide();
@@ -902,6 +960,8 @@ export class ChatTools {
     const item = part("div", "panel-tab");
     item.dataset.active = String(selected);
     item.dataset.tabId = t.id;
+    if (t.kind === "file") item.dataset.filePath = t.file.path;
+    else if (t.kind === "preview") item.dataset.filePath = t.path;
 
     const btn = part("button", "panel-tab-btn");
     btn.type = "button";
@@ -1166,7 +1226,7 @@ export class ChatTools {
     items.push(this.renderViewerControl(ctrl));
    }
   } else if (active.kind === "preview") {
-   const h = this.history;
+   const h = active.history;
    const s = h.current;
    if (s && s.path === active.key) {
     const kind = previewContentKind(s.file.mime);
@@ -1178,21 +1238,21 @@ export class ChatTools {
      const back = this.microAction("Previous preview", () => {
       h.move(-1);
       this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
-      this.renderPreview();
+      this.renderPreviewTab(active);
      }, "back", true);
      const forward = this.microAction("Next preview", () => {
       h.move(1);
       this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
-      this.renderPreview();
+      this.renderPreviewTab(active);
      }, "next", true);
      back.disabled = !h.canBack;
      forward.disabled = !h.canForward;
      const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
-     items.push(back, forward, reload, this.viewer.controls);
+     items.push(back, forward, reload, active.viewer.controls);
     } else {
-     if (!this.viewer.footerActions.hidden) items.push(this.viewer.footerActions);
-     if (latest && s !== latest) items.push(this.microAction("View latest", () => this.visit(latest)));
-     else if (previous) items.push(this.microAction("View earlier", () => this.visit(previous)));
+     if (!active.viewer.footerActions.hidden) items.push(active.viewer.footerActions);
+     if (latest && s !== latest) items.push(this.microAction("View latest", () => this.visit(active, latest)));
+     else if (previous) items.push(this.microAction("View earlier", () => this.visit(active, previous)));
      items.push(this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true));
     }
    }
@@ -1212,26 +1272,20 @@ export class ChatTools {
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
   const loadKey = attachment ? attachment.key : path;
   const tabKey = attachment ? `\0gram:${attachment.key}` : path;
-  const tabId = `preview:${tabKey}`;
+  const tab = this.ensurePreviewTab(path, attachment);
+  const tabId = tab.id;
+  if (this.activeLoad && this.activeLoad.tabId !== tabId) {
+   const prevTab = this.openTabs.find((t): t is PreviewTab => t.id === this.activeLoad!.tabId && t.kind === "preview");
+   if (prevTab) {
+    prevTab.request++;
+    prevTab.loading = false;
+   }
+  }
   this.cancelActiveLoad(loadKey);
   this.previewUnread = false;
-  const request = ++this.request;
+  const request = ++tab.request;
+  tab.loading = true;
   this.setPreviewPath(attachment ? undefined : path);
-
-  let existing = this.openTabs.find(t => t.id === tabId);
-  if (!existing) {
-   const displayName = attachment?.name ?? nameOf(path);
-   existing = {
-    id: tabId,
-    kind: "preview",
-    title: displayName,
-    icon: kindIcon(classifyFileKind(displayName)),
-    path: attachment?.name ?? path,
-    key: tabKey,
-    attachment,
-   };
-   this.openTabs.push(existing);
-  }
 
   this.tab = "preview";
   this.activeId = tabId;
@@ -1257,22 +1311,23 @@ export class ChatTools {
   let cancelled = false;
   const cancelBtn = actionBtn("Cancel", () => {
    cancelled = true;
-   this.request++;
-   this.cancelActiveLoad();
-   if (this.history.current) {
-    this.renderPreview();
+   tab.request++;
+   tab.loading = false;
+   if (this.activeLoad?.tabId === tabId) this.cancelActiveLoad();
+   if (tab.history.current) {
+    this.renderPreviewTab(tab);
    } else {
     this.setPreviewPath(undefined);
     this.closeTab(tabId);
    }
   }, "close");
   status.append(titleEl, progressBox, cancelBtn);
-  this.preview.replaceChildren(status);
+  tab.slot.replaceChildren(status);
   this.notifyTabsChanged();
   this.actions.changed(opts);
 
   const unsubscribe = events.chatFileProgress.on(ev => {
-   if (request !== this.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
+   if (request !== tab.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
    if (ev.state === "downloading") {
     progressBox.hidden = false;
     if (ev.total > 0) {
@@ -1284,27 +1339,36 @@ export class ChatTools {
     }
    }
   });
-  this.activeLoad = { key: loadKey, unsubscribe };
+  this.activeLoad = { tabId, key: loadKey, unsubscribe };
 
   try {
    const file = await (attachment ? attachment.load() : this.actions.read(path));
-   if (request !== this.request) {
+   if (request !== tab.request || !this.openTabs.includes(tab)) {
     if (file.mediaUrl) this.releaseMediaUrls([file.mediaUrl]);
     return;
    }
-   this.activeLoad?.unsubscribe();
-   this.activeLoad = null;
-   const released = this.history.record(tabKey, file, attachment);
-   this.releaseMediaUrls(released);
-   if (existing.kind === "preview") {
-    existing.icon = kindIcon(classifyFileKind(existing.path, file.mime));
+   if (this.activeLoad?.tabId === tabId) {
+    this.activeLoad.unsubscribe();
+    this.activeLoad = null;
    }
-   this.renderHeader();
-   this.renderPreview();
+   tab.loading = false;
+   tab.loaded = true;
+   this.lastLoadedPreviewId = tab.id;
+   const released = tab.history.record(tabKey, file, attachment);
+   this.releaseMediaUrls(released);
+   tab.icon = kindIcon(classifyFileKind(tab.path, file.mime));
+   this.renderPreviewTab(tab);
+   if (this.activeId === tabId) {
+    this.renderHeader();
+    this.renderFloatingControls();
+   }
   } catch (error) {
-   if (request !== this.request || cancelled) return;
-   this.activeLoad?.unsubscribe();
-   this.activeLoad = null;
+   if (request !== tab.request || cancelled || !this.openTabs.includes(tab)) return;
+   if (this.activeLoad?.tabId === tabId) {
+    this.activeLoad.unsubscribe();
+    this.activeLoad = null;
+   }
+   tab.loading = false;
    const errorNodes: HTMLElement[] = [part("strong", "", nameOf(path)), part("span", "", errorText(error))];
    if (attachment?.open) {
     errorNodes.push(actionBtn("Open with system viewer", () => void attachment.open!().catch(() => {}), "expand"));
@@ -1314,39 +1378,38 @@ export class ChatTools {
    }
    errorNodes.push(actionBtn("Try again", () => void this.read(path, attachment), "reload"));
    errorNodes.push(actionBtn("Browse files", () => this.openTool("files"), "files"));
-   if (this.history.current) {
+   const prevPreview = this.openTabs.find((t): t is PreviewTab => t.kind === "preview" && t.id === this.lastLoadedPreviewId && t.id !== tabId && !!t.history.current)
+    ?? this.openTabs.find((t): t is PreviewTab => t.kind === "preview" && t.id !== tabId && !!t.history.current);
+   if (prevPreview) {
     errorNodes.push(actionBtn("Back to preview", () => {
-     const prev = this.history.current!;
-     this.activeId = `preview:${prev.path}`;
-     this.syncVisiblePane();
-     this.renderHeader();
-     this.renderPreview();
+     if (!tab.history.current) this.closeTab(tabId);
+     this.activateTab(prevPreview.id, { focus: false });
     }, "back"));
    }
    status.replaceChildren(...errorNodes);
   }
  }
 
- private visit(s: Snapshot) {
-  this.request++;
-  this.cancelActiveLoad();
-  this.history.visit(s);
-  const tabId = `preview:${s.path}`;
-  if (this.openTabs.some(t => t.id === tabId)) {
-   this.activeId = tabId;
+ private visit(tab: PreviewTab, s: Snapshot) {
+  tab.request++;
+  if (this.activeLoad?.tabId === tab.id) this.cancelActiveLoad();
+  tab.history.visit(s);
+  this.renderPreviewTab(tab);
+  if (this.activeId === tab.id) {
+   this.renderHeader();
+   this.renderFloatingControls();
   }
-  this.renderHeader();
-  this.renderPreview();
  }
 
- private renderPreview() {
-  const h = this.history;
-  const s = h.current;
+ private renderPreviewTab(tab: PreviewTab) {
+  const s = tab.history.current;
   if (!s) {
-   this.openStartPage({ focus: false });
+   if (this.activeId === tab.id) this.openStartPage({ focus: false });
    return;
   }
-  this.setPreviewPath(s.attachment ? undefined : s.path);
+  if (this.activeId === tab.id) {
+   this.setPreviewPath(s.attachment ? undefined : s.path);
+  }
   const path = s.attachment?.name ?? s.path;
 
   const banner = part("div", "ctf-banner");
@@ -1355,15 +1418,17 @@ export class ChatTools {
   banner.hidden = true;
   banner.append(bannerText);
 
-  this.viewer.show(path, s.file, {
+  tab.viewer.show(path, s.file, {
    onLinkProblem: problem => {
     bannerText.textContent = problem;
     banner.hidden = !problem;
    },
   });
 
-  this.preview.replaceChildren(banner, this.viewer.element);
-  this.renderFloatingControls();
+  tab.slot.replaceChildren(banner, tab.viewer.element);
+  if (this.activeId === tab.id) {
+   this.renderFloatingControls();
+  }
  }
 
  private bindSheetGestures() {
