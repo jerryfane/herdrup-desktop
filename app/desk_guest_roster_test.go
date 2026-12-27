@@ -347,3 +347,59 @@ func TestGuestRosterRetainsLastListingAndCooldownAcrossHideShow(t *testing.T) {
 		t.Fatalf("re-showing Agents list re-connected within cooldown: connects %d -> %d", connectsBefore, got)
 	}
 }
+
+// The owner recreates a background share's agent in a new terminal while the
+// share's multi_request session is parked: herdr lists the new terminal on
+// that session without a new hello. The roster lists the running agent, never
+// as paused, instead of missing it until the session is too old to reuse.
+func TestGuestRosterFollowsALiveRebindOnAReusedSession(t *testing.T) {
+	fastRoster(t)
+	relay, err := fakeherdr.NewGuestRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	term, pane := "term_old", "w1:p1"
+	relay.TerminalID, relay.AgentName = term, "docs"
+	relay.OwnerName, relay.MachineLabel, relay.GuestName = "Jerry", "studio", "visitor"
+	relay.MultiRequest = true
+	relay.Handle = func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
+		if method != "agent.list" {
+			return map[string]any{"type": "ok"}, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return map[string]any{"type": "agent_list", "agents": []any{
+			map[string]any{"terminal_id": term, "pane_id": pane, "name": "docs", "agent": "omp", "agent_status": "working"},
+		}}, nil
+	}
+	base, err := relay.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+	d, _, _ := guestGramFixtureOf(t, "market|Jerry|hetzner|")
+	access, err := d.AcceptGuestInvitation(context.Background(), relay.InviteLink(base, time.Now().Add(time.Hour)), "device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := access.ID()
+	listedOn := func(want string) func() bool {
+		return func() bool {
+			share, _ := rosterShare(d.GuestRosterState(), id)
+			if share.Availability == "paused" {
+				t.Fatalf("the running agent was listed as paused: %+v", share)
+			}
+			rows := rosterRows(share.Board)
+			return share.Phase == "listed" && len(rows) == 1 && rows[0].ID == want
+		}
+	}
+	d.GuestRosterWatch([]string{id})
+	waitFor(t, "the agent listed in its first terminal", listedOn("w1:p1"))
+
+	mu.Lock()
+	term, pane = "term_new", "w1:p9"
+	relay.SetAgent("term_new", "docs")
+	mu.Unlock()
+	waitFor(t, "the agent listed in its new terminal", listedOn("w1:p9"))
+}
