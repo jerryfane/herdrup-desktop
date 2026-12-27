@@ -142,6 +142,9 @@ type syncState struct {
 	// it instead of being overwritten by it.
 	SettingsBaseline map[string]string `json:"settingsBaseline,omitempty"`
 	RetainedSettings map[string]string `json:"retainedSettings,omitempty"`
+	// SettingAttempts is the journal of synced settings sent, by key
+	// (promptAttempt).
+	SettingAttempts map[string][]promptAttempt `json:"settingAttempts,omitempty"`
 }
 
 // promptAttempt is the journal's entry for the unanswered sends of one
@@ -226,6 +229,15 @@ type syncState struct {
 // service writes a push only up to its not_after, and stamps the row with
 // that push's time, sync.ts UPSERT), based below the row's revision, whose
 // body the row holds.
+//
+// The synced settings are journaled the same way (SettingAttempts, Hash
+// settingHash's), with two differences. While a send is out nothing is
+// agreed: recordAttempts takes the setting's baseline and retained value
+// away, a send that provably wrote nothing puts them back (sentAttempt),
+// and else the next merge agrees anew, the send staying open: landing after
+// that, it is still known as this device's own, not as another's newer
+// value. And maxVariants doesn't hold a setting's edit back: each entry
+// takes an edit made here, and goes like any other.
 type promptAttempt struct {
 	Base int64    `json:"base"`
 	Hash string   `json:"hash,omitempty"`
@@ -300,6 +312,12 @@ func (a promptAttempt) deadline() int64 {
 func sendHash(b account.PromptBody) string {
 	raw, _ := json.Marshal([]any{b.Title, b.Text, b.Order})
 	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// settingHash identifies the value of a setting's write in the journal.
+func settingHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -854,16 +872,14 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		// (settleSend), those only send markers hold (foldMarkers: a run
 		// of the app that ended first), the turned-down answers of this
 		// history (confirmConflicts), then the pull's rows, page by page in
-		// the order they came: the first row of a prompt past a send's
-		// base decides that send, landed or not, and no later row revives
-		// it (decideSends).
+		// the order they came: the first row of a prompt or setting past a
+		// send's base decides that send, landed or not, and no later row
+		// revives it (decideSends).
 		d.payOwed(acct, &latest)
 		d.foldMarkers(&latest)
 		confirmed = confirmConflicts(&latest)
 		for _, it := range pull.Items {
-			if it.Collection == "prompts" {
-				decideSends(&latest, it)
-			}
+			decideSends(&latest, it.Collection, it)
 		}
 	}
 	// The account's copies: the turned-down answers' rows confirmed, then
@@ -945,7 +961,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	pendingPrompts, promptBaseline, lastSync, attempts := latest.PromptDeletes, latest.PromptBaseline, latest.LastSync, latest.PromptAttempts
 	lastSent, baselineHash := latest.PromptLastSent, latest.PromptBaselineHash
 	removed, pushFrom := latest.Removed, latest.PushFrom
-	settingsBaseline, retainedSettings := latest.SettingsBaseline, latest.RetainedSettings
+	settingsBaseline, retainedSettings, settingAttempts := latest.SettingsBaseline, latest.RetainedSettings, latest.SettingAttempts
 	if switched {
 		// What the account before agreed stays retained (the iPhone's
 		// sign-out): a value equal to it is not an edit for this one.
@@ -954,7 +970,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			retainedSettings = map[string]string{}
 		}
 		maps.Copy(retainedSettings, settingsBaseline)
-		settingsBaseline = nil
+		settingsBaseline, settingAttempts = nil, nil
 		pending, baseline = nil, nil
 		pendingPrompts, promptBaseline, lastSync, attempts = nil, nil, nil, nil
 		lastSent, baselineHash = nil, nil
@@ -997,7 +1013,8 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	}
 	// The writes that may still land: those the pull is past, or past
 	// their deadline (promptAttempt), are settled.
-	attempts = settleAttempts(attempts, revs, pull.NowMs)
+	attempts = settleAttempts("prompts", attempts, revs, pull.NowMs)
+	settingAttempts = settleAttempts("settings", settingAttempts, revs, pull.NowMs)
 	// A delete made here of a prompt whose upload may still land (sent,
 	// unanswered, and based on the revision the account still holds, 0
 	// for none) stays pending, unsent while the account holds no live
@@ -1043,7 +1060,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	})
 	removed = usedRemoved(removed, st.Machines, deletes, prompts, promptDeletes, attempts, slices.Concat(shareWrites, shareDeletes))
 	state = syncState{AccountID: acct, Mirror: mirror, Deletes: deletes, Baseline: baseline, PromptsPulled: true,
-		SettingsPulled: true, SettingsBaseline: settingsBaseline, RetainedSettings: retainedSettings,
+		SettingsPulled: true, SettingsBaseline: settingsBaseline, RetainedSettings: retainedSettings, SettingAttempts: settingAttempts,
 		PromptDeletes: promptDeletes, PromptBaseline: promptBaseline, PromptBaselineHash: baselineHash, PromptAttempts: attempts, PromptLastSent: lastSent,
 		SharesPulled: true, ShareWrites: shareWrites, ShareDeletes: shareDeletes, ShareRefusals: noteShareRefusals(latest.ShareRefusals, shareWrites, nil, nil),
 		SharesHeld: sharesHeldBy(latest.SharesHeld, acct, mirror.Shares), Removed: removed, PushFrom: pushFrom, LastSync: lastSync,
@@ -1134,9 +1151,6 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		var part []account.Change
 		var sent map[string]sentAttempt
 		var marks map[string]shareMark
-		// unanswered are the settings of the last dispatch while it may
-		// have written them and no answer for them is recorded.
-		var unanswered []account.Change
 		res, err := d.account.Push(ctx, round, func(notAfter int64) ([]account.Change, error) {
 			var held []string
 			var err error
@@ -1150,10 +1164,11 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			if err == nil {
 				// A share write is journaled as sent before it goes; one
 				// that can't be goes nowhere (journalShareWrites).
-				marks, err = d.journalShareWrites(ctx, acct, part)
-			}
-			if err == nil {
-				unanswered = settingsOf(part)
+				if marks, err = d.journalShareWrites(ctx, acct, part); err != nil {
+					// Its other sends don't go either; one that can't be
+					// settled now stays owed (settleSend).
+					_ = d.settleSend(ctx, acct, history, sent, nil)
+				}
 			}
 			return part, err
 		}, func() error {
@@ -1161,7 +1176,6 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			// status line before its body, or never connected): its sends
 			// are settled now, before any refresh and replay, and its
 			// share writes' journal taken back (unsendShareWrites).
-			unanswered = nil
 			err := d.settleSend(ctx, acct, history, sent, nil)
 			sent = nil
 			if unsentErr := d.unsendShareWrites(ctx, acct, marks); err == nil {
@@ -1171,7 +1185,6 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			return err
 		})
 		if err != nil {
-			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err
 		}
 		if len(part) == 0 {
@@ -1179,7 +1192,6 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		}
 		out, err := joinOutcomes(part, res)
 		if err != nil {
-			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err // its sends stay open: they may have landed
 		}
 		turnedDown = turnedDown || len(out.conflicts) > 0
@@ -1192,7 +1204,6 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		// The share writes it took are settled now: none goes again, and
 		// the account is known to hold them, whatever the rest of the round.
 		if err := d.settleShareWrites(ctx, acct, out.applied); err != nil {
-			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err
 		}
 		return part, d.settleSend(ctx, acct, history, sent, &out)
@@ -1345,9 +1356,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		// pull's do, at once: the next pull may already hold another
 		// device's write over a landing.
 		for _, it := range readBack.Items {
-			if it.Collection == "prompts" {
-				decideSends(&state, it)
-			}
+			decideSends(&state, it.Collection, it)
 		}
 		// liveShares indexes the final post-readback mirror shares once for
 		// both full-readback checks and the single removal filter below.
@@ -1669,16 +1678,16 @@ func noteRemoved(removed map[string]int64, full bool, gone account.Tombstones, m
 	return out
 }
 
-// settleAttempts is the merge consuming the journal's entries it has used
-// (promptAttempt): it keeps those that may still land, with a send open,
-// based on the revision the account holds the prompt at (revs, as
-// baseRevs), and not past their deadline at the pull's now_ms (nowMs; 0
-// for none, which settles nothing by time).
-func settleAttempts(attempts map[string][]promptAttempt, revs map[string]int64, nowMs int64) map[string][]promptAttempt {
+// settleAttempts is the merge consuming the entries it has used of
+// collection's journal (promptAttempt): it keeps those that may still land,
+// with a send open, based on the revision the account holds the item at
+// (revs, as baseRevs), and not past their deadline at the pull's now_ms
+// (nowMs; 0 for none, which settles nothing by time).
+func settleAttempts(collection string, attempts map[string][]promptAttempt, revs map[string]int64, nowMs int64) map[string][]promptAttempt {
 	out := map[string][]promptAttempt{}
 	for id, entries := range attempts {
 		entries = slices.DeleteFunc(slices.Clone(entries), func(a promptAttempt) bool {
-			return len(a.Open) == 0 || a.Base != revs["prompts/"+id] || a.deadline() > 0 && nowMs > a.deadline()
+			return len(a.Open) == 0 || a.Base != revs[collection+"/"+id] || a.deadline() > 0 && nowMs > a.deadline()
 		})
 		if len(entries) > 0 {
 			out[id] = entries
@@ -1687,49 +1696,75 @@ func settleAttempts(attempts map[string][]promptAttempt, revs map[string]int64, 
 	return out
 }
 
-// sentAttempt is one send of a prompt write: its id in the journal entry
-// of its base, and the history it was journaled in (syncState.History).
+// sentAttempt is one send of a prompt or setting write: its id in the
+// journal entry of its base, and the history it was journaled in
+// (syncState.History).
 type sentAttempt struct {
 	ID      string
 	Base    int64
 	History int64
+	// Setting is the setting's key ("" for a prompt), and Baseline and
+	// Retained what was agreed of it before the send (nil: nothing).
+	Setting            string
+	Baseline, Retained *string
 }
 
-// recordAttempts adds a send to the journal for each prompt write in part,
-// just before it goes, and returns the changes to send and the sends by
-// prompt id. The saved prompts are read again first, under the same lock:
-// a write of a prompt deleted since the merge planned it, or saved since
-// with other fields, is not sent (the save asked for another sync, which
-// sends it). A write that would open a third variant of a prompt
+// sendKey is an item's key in a request's sends: a prompt's id, or
+// "settings/" and a setting's key.
+func sendKey(collection, id string) string {
+	if collection == "prompts" {
+		return id
+	}
+	return collection + "/" + id
+}
+
+// isJournaled is whether c's sends are journaled (promptAttempt).
+func isJournaled(c account.Change) bool {
+	switch c.Body.(type) {
+	case account.PromptBody, account.SettingBody:
+		return true
+	}
+	return false
+}
+
+// recordAttempts adds a send to the journal for each prompt and setting
+// write in part, just before it goes, and returns the changes to send and
+// the sends by sendKey. The saved prompts are read again first, under the
+// same lock: a write of a prompt deleted since the merge planned it, or
+// saved since with other fields, is not sent (the save asked for another
+// sync, which sends it). A write that would open a third variant of a prompt
 // (maxVariants) is not sent either: held names those prompts (an edit
 // waits for a slot, promptAttempt). Each send records the deadline it carries
 // (notAfter, 0 for none) by its id (promptAttempt.Deadlines). A part
-// without prompt writes leaves the state file alone; a state write that
+// without such writes leaves the state file alone; a state write that
 // fails stops the request, and so does ctx ending while the lock was
 // awaited.
 func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.Change, notAfter int64) (out []account.Change, sent map[string]sentAttempt, held []string, err error) {
-	if !slices.ContainsFunc(part, func(c account.Change) bool { _, ok := c.Body.(account.PromptBody); return ok }) {
+	if !slices.ContainsFunc(part, isJournaled) {
 		return part, nil, nil, nil
 	}
 	if !d.storeMu.LockCtx(ctx) {
 		return nil, nil, nil, ctx.Err()
 	}
 	defer d.storeMu.Unlock()
-	ps, err := d.loadPrompts()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	saved := map[string]promptFields{}
-	for _, p := range ps.Prompts {
-		saved[p.ID] = fieldsOf(p)
-	}
-	planned := slices.DeleteFunc(slices.Clone(part), func(c account.Change) bool {
-		b, ok := c.Body.(account.PromptBody)
-		f, kept := saved[c.ID]
-		return ok && (!kept || f != bodyFields(b))
-	})
-	if !slices.ContainsFunc(planned, func(c account.Change) bool { _, ok := c.Body.(account.PromptBody); return ok }) {
-		return planned, nil, nil, nil
+	planned := part
+	if slices.ContainsFunc(part, func(c account.Change) bool { _, ok := c.Body.(account.PromptBody); return ok }) {
+		ps, err := d.loadPrompts()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		saved := map[string]promptFields{}
+		for _, p := range ps.Prompts {
+			saved[p.ID] = fieldsOf(p)
+		}
+		planned = slices.DeleteFunc(slices.Clone(part), func(c account.Change) bool {
+			b, ok := c.Body.(account.PromptBody)
+			f, kept := saved[c.ID]
+			return ok && (!kept || f != bodyFields(b))
+		})
+		if !slices.ContainsFunc(planned, isJournaled) {
+			return planned, nil, nil, nil
+		}
 	}
 	state, err := d.loadSyncState()
 	if err != nil || state.AccountID != acct {
@@ -1741,18 +1776,27 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 	if state.PromptLastSent == nil {
 		state.PromptLastSent = map[string]lastSend{}
 	}
+	if state.SettingAttempts == nil {
+		state.SettingAttempts = map[string][]promptAttempt{}
+	}
 	sent = map[string]sentAttempt{}
 	for _, c := range planned {
-		b, ok := c.Body.(account.PromptBody)
-		if !ok {
+		var hash string
+		attempts, isPrompt := state.PromptAttempts, true
+		switch b := c.Body.(type) {
+		case account.PromptBody:
+			hash = sendHash(b)
+		case account.SettingBody:
+			hash = settingHash(b.Value)
+			attempts, isPrompt = state.SettingAttempts, false
+		default:
 			out = append(out, c)
 			continue
 		}
-		base, hash := c.Base, sendHash(b)
-		entries := state.PromptAttempts[c.ID]
+		base, entries := c.Base, attempts[c.ID]
 		j := slices.IndexFunc(entries, func(a promptAttempt) bool { return a.Base == base && a.Hash == hash })
 		if j < 0 {
-			if len(entries) >= maxVariants {
+			if isPrompt && len(entries) >= maxVariants {
 				held = append(held, c.ID)
 				continue
 			}
@@ -1790,9 +1834,21 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 			}
 			a.Open = slices.Delete(a.Open, 0, n-maxOpenSends)
 		}
-		state.PromptAttempts[c.ID] = entries
-		state.PromptLastSent[c.ID] = lastSend{Hash: promptHash(bodyFields(b))}
-		sent[c.ID] = s
+		attempts[c.ID] = entries
+		if b, ok := c.Body.(account.PromptBody); ok {
+			state.PromptLastSent[c.ID] = lastSend{Hash: promptHash(bodyFields(b))}
+		} else {
+			s.Setting = c.ID
+			if v, ok := state.SettingsBaseline[c.ID]; ok {
+				s.Baseline = &v
+			}
+			if v, ok := state.RetainedSettings[c.ID]; ok {
+				s.Retained = &v
+			}
+			delete(state.SettingsBaseline, c.ID)
+			delete(state.RetainedSettings, c.ID)
+		}
+		sent[sendKey(c.Collection, c.ID)] = s
 		out = append(out, c)
 	}
 	if len(sent) == 0 {
@@ -1804,35 +1860,12 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 	return out, sent, held, d.storeSyncState(state)
 }
 
-// settingsOf are the settings changes of part.
-func settingsOf(part []account.Change) []account.Change {
-	var out []account.Change
-	for _, c := range part {
-		if c.Collection == "settings" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-// unanswerSettings records that a request sent settings and got no answer
-// (pushOutcome.unanswered). The round fails for the request's own error;
-// a record that can't be written now stays owed (settleSend).
-func (d *Desk) unanswerSettings(ctx context.Context, acct string, history int64, settings []account.Change) {
-	if len(settings) > 0 {
-		_ = d.settleSend(ctx, acct, history, nil, &pushOutcome{unanswered: settings})
-	}
-}
-
 // pushOutcome is the service's answer to one request, joined once to the
 // changes it sent (joinOutcomes): what it wrote, each at its revision, and
 // what it turned down. Markers, settlement and the readback all use it.
-// unanswered are the settings of a request that got no answer: the account
-// may hold the value sent or the one before it.
 type pushOutcome struct {
-	applied    []appliedChange
-	conflicts  []turnedDown
-	unanswered []account.Change
+	applied   []appliedChange
+	conflicts []turnedDown
 }
 
 // appliedChange is a change the service wrote, at Rev.
@@ -1886,7 +1919,7 @@ func joinOutcomes(part []account.Change, res account.PushResult) (pushOutcome, e
 // send is also put in its marker first (markAnswered), so a run of the app
 // that ends before any write holding it still knows how the send ended.
 func (d *Desk) settleSend(ctx context.Context, acct string, history int64, sent map[string]sentAttempt, out *pushOutcome) error {
-	if len(sent) == 0 && (out == nil || len(out.conflicts) == 0 && len(out.unanswered) == 0 && !slices.ContainsFunc(out.applied, func(a appliedChange) bool { return a.Body != nil })) {
+	if len(sent) == 0 && (out == nil || len(out.conflicts) == 0 && !slices.ContainsFunc(out.applied, func(a appliedChange) bool { return a.Body != nil })) {
 		return nil
 	}
 	// Only this round touches owed until it ends (accountSync), so the
@@ -1916,8 +1949,8 @@ func (d *Desk) settleSend(ctx context.Context, acct string, history int64, sent 
 
 // heldConflict is a turned-down answer (owedAnswer.apply), of the history
 // the request went to: the item's row there (Mirror.Adopt), its tombstone
-// (Removed, HostsGone, PromptsGone), and for a prompt the sends below it
-// (decideSends). A restore may have discarded that history since, so it
+// (Removed, HostsGone, PromptsGone), and for a prompt or setting the sends
+// below it (decideSends). A restore may have discarded that history since, so it
 // waits in the state (HeldConflicts) until a step learns the account's
 // history (a readback that came back, or the next merge's pull), which
 // applies those of that history first (confirmConflicts) and drops the
@@ -1946,8 +1979,8 @@ func confirmConflicts(state *syncState) []account.Conflict {
 			continue
 		}
 		c := h.Conflict
-		if c.Collection == "prompts" && c.Server != nil {
-			decideSends(state, *c.Server)
+		if c.Server != nil {
+			decideSends(state, c.Collection, *c.Server)
 		}
 		key := c.Collection + "/" + c.ID
 		if c.Server != nil && c.Server.Rev <= revs[key] || c.Server == nil && revs[key] != c.Base {
@@ -2116,12 +2149,13 @@ func (d *Desk) reserveSends(sent map[string]sentAttempt) error {
 
 // markAnswered writes the markers of sent as the answer out (nil: none,
 // the request refused or never sent) settles them: "r" for a send not
-// written (no answer, or its conflict), "a" for one it wrote.
+// written (no answer, or its conflict), "a" for a prompt it wrote (a
+// setting written keeps its "o": the account's row tells, decideSends).
 // One that fails leaves the answer to the one owed in memory.
 func (d *Desk) markAnswered(sent map[string]sentAttempt, out *pushOutcome) {
 	for id, s := range sent {
 		path := filepath.Join(d.sendMarkersDir(), s.ID)
-		if out == nil || slices.ContainsFunc(out.conflicts, func(c turnedDown) bool { return c.Collection == "prompts" && c.ID == id }) {
+		if out == nil || slices.ContainsFunc(out.conflicts, func(c turnedDown) bool { return sendKey(c.Collection, c.ID) == id }) {
 			_ = writeMarker(path, 0, "r")
 			continue
 		}
@@ -2153,29 +2187,34 @@ func writeMarker(path string, flag int, v string) error {
 }
 
 // foldMarkers settles each open send of state by its marker, as an owed
-// answer would: "r" retires it; "a" is its acknowledgement (acceptWrite).
+// answer would: "r" retires it (what was agreed of a setting before it is
+// not known any more, and stays unagreed); "a" is its acknowledgement
+// (acceptWrite).
 func (d *Desk) foldMarkers(state *syncState) {
 	type marked struct {
-		prompt, send string
-		base         int64
-		marker       string
+		attempts map[string][]promptAttempt // the journal id is in
+		id, send string
+		base     int64
+		marker   string
 	}
 	var found []marked
-	for id, entries := range state.PromptAttempts {
-		for _, a := range entries {
-			for _, open := range a.Open {
-				if raw, err := os.ReadFile(filepath.Join(d.sendMarkersDir(), open)); err == nil {
-					found = append(found, marked{id, open, a.Base, strings.TrimRight(string(raw), " ")})
+	for _, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
+		for id, entries := range attempts {
+			for _, a := range entries {
+				for _, open := range a.Open {
+					if raw, err := os.ReadFile(filepath.Join(d.sendMarkersDir(), open)); err == nil {
+						found = append(found, marked{attempts, id, open, a.Base, strings.TrimRight(string(raw), " ")})
+					}
 				}
 			}
 		}
 	}
 	for _, m := range found {
-		if !slices.ContainsFunc(state.PromptAttempts[m.prompt], func(a promptAttempt) bool { return slices.Contains(a.Open, m.send) }) {
+		if !slices.ContainsFunc(m.attempts[m.id], func(a promptAttempt) bool { return slices.Contains(a.Open, m.send) }) {
 			continue // settled by an earlier one
 		}
 		if m.marker == "r" {
-			retireSends(state, m.prompt, m.base, m.send, false)
+			retireSends(m.attempts, m.id, m.base, m.send, false)
 			continue
 		}
 		f := strings.Split(m.marker, ":")
@@ -2187,7 +2226,7 @@ func (d *Desk) foldMarkers(state *syncState) {
 		if revErr != nil || historyErr != nil {
 			continue
 		}
-		acceptWrite(state, m.prompt, sentAttempt{ID: m.send, Base: m.base, History: history}, rev, f[2], nil)
+		acceptWrite(state, m.id, sentAttempt{ID: m.send, Base: m.base, History: history}, rev, f[2], nil)
 	}
 }
 
@@ -2207,7 +2246,7 @@ func acceptWrite(state *syncState, id string, s sentAttempt, rev int64, hash str
 		return false
 	}
 	same := s.History == state.History
-	retireSends(state, id, s.Base, s.ID, same && rev != s.Base)
+	retireSends(state.PromptAttempts, id, s.Base, s.ID, same && rev != s.Base)
 	if same && slices.ContainsFunc(state.Mirror.Prompts, func(r account.RemotePrompt) bool { return r.ID == id && r.Rev > rev }) {
 		return true
 	}
@@ -2228,12 +2267,12 @@ func acceptWrite(state *syncState, id string, s sentAttempt, rev int64, hash str
 	return true
 }
 
-// retireSends takes send (every open one when all) out of prompt id's
-// journal entry at base, an entry left with none going too, and says
-// whether that changed state.
-func retireSends(state *syncState, id string, base int64, send string, all bool) bool {
+// retireSends takes send (every open one when all) out of item id's
+// entries at base in the journal attempts, an entry left with none going
+// too, and says whether that changed it.
+func retireSends(attempts map[string][]promptAttempt, id string, base int64, send string, all bool) bool {
 	changed := false
-	entries := state.PromptAttempts[id]
+	entries := attempts[id]
 	for j := range entries {
 		if entries[j].Base != base {
 			continue
@@ -2250,9 +2289,9 @@ func retireSends(state *syncState, id string, base int64, send string, all bool)
 	}
 	entries = slices.DeleteFunc(entries, func(a promptAttempt) bool { return len(a.Open) == 0 })
 	if len(entries) == 0 {
-		delete(state.PromptAttempts, id)
+		delete(attempts, id)
 	} else {
-		state.PromptAttempts[id] = entries
+		attempts[id] = entries
 	}
 	return changed
 }
@@ -2265,10 +2304,12 @@ func (d *Desk) dropSendMarkers(state syncState) {
 		return
 	}
 	open := map[string]bool{}
-	for _, entries := range state.PromptAttempts {
-		for _, a := range entries {
-			for _, id := range a.Open {
-				open[id] = true
+	for _, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
+		for _, entries := range attempts {
+			for _, a := range entries {
+				for _, id := range a.Open {
+					open[id] = true
+				}
 			}
 		}
 	}
@@ -2291,14 +2332,23 @@ func (ans owedAnswer) apply(state *syncState) bool {
 	changed := false
 	accepted := map[string]bool{}
 	for _, a := range out.applied {
-		if s, ok := sent[a.ID]; ok && a.Collection == "prompts" {
-			if b, ok := a.Body.(account.PromptBody); ok {
+		key := sendKey(a.Collection, a.ID)
+		if s, ok := sent[key]; ok {
+			switch b := a.Body.(type) {
+			case account.PromptBody:
 				f := bodyFields(b)
-				accepted[a.ID] = true
+				accepted[key] = true
 				if acceptWrite(state, a.ID, s, a.Rev, promptHash(f), &f) {
 					changed = true
 				}
 				continue
+			case account.SettingBody:
+				// As acceptWrite: written past their base, the setting's
+				// other sends there can't land any more.
+				accepted[key] = true
+				if retireSends(state.SettingAttempts, a.ID, s.Base, s.ID, s.History == state.History && a.Rev != s.Base) {
+					changed = true
+				}
 			}
 		}
 		if ans.stale(state, a) {
@@ -2323,23 +2373,35 @@ func (ans owedAnswer) apply(state *syncState) bool {
 			delete(state.RetainedSettings, a.ID)
 		}
 	}
-	// With nothing agreed, the value set here counts as an edit in the next
-	// merge, also one switched back to what was agreed before the push
-	// (mergeSettings).
-	for _, c := range out.unanswered {
-		delete(state.SettingsBaseline, c.ID)
-		delete(state.RetainedSettings, c.ID)
-		changed = true
-	}
 	// A conflict waits for its history to be confirmed (heldConflict).
 	for _, c := range out.conflicts {
 		state.HeldConflicts, changed = append(state.HeldConflicts, heldConflict{History: ans.history, Conflict: c}), true
 	}
 	// A send the answer didn't write (refused, or turned down) settles
-	// only itself.
-	for id, s := range sent {
-		if !accepted[id] && retireSends(state, id, s.Base, s.ID, false) {
-			changed = true
+	// only itself, and what was agreed of a setting before it holds again.
+	for key, s := range sent {
+		if accepted[key] {
+			continue
+		}
+		if s.Setting == "" {
+			changed = retireSends(state.PromptAttempts, key, s.Base, s.ID, false) || changed
+			continue
+		}
+		if !retireSends(state.SettingAttempts, s.Setting, s.Base, s.ID, false) {
+			continue
+		}
+		changed = true
+		if s.Baseline != nil {
+			if state.SettingsBaseline == nil {
+				state.SettingsBaseline = map[string]string{}
+			}
+			state.SettingsBaseline[s.Setting] = *s.Baseline
+		}
+		if s.Retained != nil {
+			if state.RetainedSettings == nil {
+				state.RetainedSettings = map[string]string{}
+			}
+			state.RetainedSettings[s.Setting] = *s.Retained
 		}
 	}
 	return changed
@@ -2378,9 +2440,10 @@ func (ans owedAnswer) stale(state *syncState, a appliedChange) bool {
 //     tombstone in removed), goes back to its default here (apply nil);
 //   - a value never set here is never pushed: the account's is taken.
 //
-// The baselines it returns are the values agreed now; a push the service
-// takes becomes the baseline when it answers, and one that gets no answer
-// leaves none (owedAnswer.apply).
+// The baselines it returns are the values agreed now. A push takes its
+// setting's away as it goes (recordAttempts); one the service takes becomes
+// the baseline when it answers (owedAnswer.apply), or once its row shows
+// (decideSends).
 func mergeSettings(local map[string]string, mirror []account.RemoteSetting, removed map[string]int64, baseline, retained map[string]string, revs map[string]int64) (apply map[string]*string, changes []account.Change, nextBaseline, nextRetained map[string]string) {
 	remote := map[string]string{}
 	for _, s := range mirror {
@@ -2436,36 +2499,54 @@ func mergeSettings(local map[string]string, mirror []account.RemoteSetting, remo
 	return apply, changes, nextBaseline, nextRetained
 }
 
-// decideSends takes row (a prompts item the service answered, or a pull or
-// readback read, in the order they came) as the first word on its prompt's
-// sends based below its revision: one of them landed as row if it holds
-// that send's body (landedEntry), and then row becomes the baseline;
-// either way every send below row's
-// revision is settled (a tombstone's too): the row moved past their base,
-// so none lands after it, and no later row can be taken for one. Recorded
-// at once, a later pull of another device's write can't hide a landing;
-// the mirror's row is only the next write's base. It reports whether it
-// changed state.
-func decideSends(state *syncState, row account.Item) bool {
-	entries := state.PromptAttempts[row.ID]
-	if !slices.ContainsFunc(entries, func(a promptAttempt) bool { return a.Base < row.Rev }) {
-		return false
+// decideSends takes row (an item of collection the service answered, or a
+// pull or readback read, in the order they came) as the first word on that
+// prompt's or setting's sends based below its revision: one of them landed
+// as row if it holds that send's body (landedEntry), and then row becomes
+// the baseline; either way every send below row's revision is settled (a
+// tombstone's too): the row moved past their base, so none lands after
+// it, and no later row can be taken for one. Recorded at once, a later pull
+// of another device's write can't hide a landing; the mirror's row is only
+// the next write's base. Other collections have no journal.
+func decideSends(state *syncState, collection string, row account.Item) {
+	var attempts map[string][]promptAttempt
+	switch collection {
+	case "prompts":
+		attempts = state.PromptAttempts
+	case "settings":
+		attempts = state.SettingAttempts
 	}
-	var b account.PromptBody
-	if !row.Deleted && json.Unmarshal(row.Body, &b) == nil {
-		if j := landedEntry(account.RemotePrompt{ID: row.ID, Rev: row.Rev, UpdatedMs: row.UpdatedMs, Body: b}, entries); j >= 0 {
+	entries := attempts[row.ID]
+	if !slices.ContainsFunc(entries, func(a promptAttempt) bool { return a.Base < row.Rev }) {
+		return
+	}
+	switch {
+	case row.Deleted:
+	case collection == "prompts":
+		var b account.PromptBody
+		if json.Unmarshal(row.Body, &b) == nil && landedEntry(account.RemotePrompt{ID: row.ID, Rev: row.Rev, UpdatedMs: row.UpdatedMs, Body: b}, entries) >= 0 {
 			if state.PromptBaseline == nil {
 				state.PromptBaseline = map[string]promptFields{}
 			}
 			state.PromptBaseline[row.ID] = bodyFields(b)
 		}
+	default:
+		var b account.SettingBody
+		if json.Unmarshal(row.Body, &b) == nil && slices.ContainsFunc(entries, func(a promptAttempt) bool {
+			return a.mayHaveWritten(row.Rev, row.UpdatedMs) && a.Hash == settingHash(b.Value)
+		}) {
+			if state.SettingsBaseline == nil {
+				state.SettingsBaseline = map[string]string{}
+			}
+			state.SettingsBaseline[row.ID] = b.Value
+			delete(state.RetainedSettings, row.ID)
+		}
 	}
 	if entries = slices.DeleteFunc(slices.Clone(entries), func(a promptAttempt) bool { return a.Base < row.Rev }); len(entries) == 0 {
-		delete(state.PromptAttempts, row.ID)
+		delete(attempts, row.ID)
 	} else {
-		state.PromptAttempts[row.ID] = entries
+		attempts[row.ID] = entries
 	}
-	return true
 }
 
 // AccountSyncStatus is what the account page shows about sync.
