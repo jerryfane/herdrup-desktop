@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -216,12 +218,20 @@ func (d *Desk) SwapSettingsAccount(ctx context.Context, token, id string) (strin
 	return message, nil
 }
 
-func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+var shellEscapes = strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`)
+
+// shellWord is a word every shell a pane may run (sh, bash, zsh, fish) reads as
+// exactly text. fish reads \' and \\ inside single quotes as escapes, sh does
+// not, so both characters go outside the quotes.
+func shellWord(text string) string { return "'" + shellEscapes.Replace(text) + "'" }
+
+// accountCommand runs claude with action under sh, whatever the pane's shell.
+// action is a fixed script without ' or \, which every shell quotes the same.
 func accountCommand(account herdrapi.AccountInfo, action string) (string, error) {
 	if account.Kind != "claude" || account.ConfigDir == "" {
 		return "", errors.New("in-app sign-in requires a Claude account with a config directory")
 	}
-	return "env -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=" + shellQuote(account.ConfigDir) + " claude " + action, nil
+	return `sh -c 'env -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR="$1" claude ` + action + `' sh ` + shellWord(account.ConfigDir), nil
 }
 
 // closeLogin has one owner for each pane. It uses the original client even when
@@ -410,6 +420,53 @@ func (d *Desk) CloseAccountLogin(token, loginID string) {
 	}
 }
 
+// logoutTimeout covers sending the logout and reading its end from the pane.
+var logoutTimeout = 15 * time.Second
+
+const logoutPoll = 500 * time.Millisecond
+
+// logoutScript is accountCommand's action for a logout. After claude it prints
+// herdrup-logout-<nonce>-<exit status>; the typed line shows $? there, so its
+// echo never matches.
+func logoutScript(nonce string) string {
+	return `auth logout; echo "herdrup-logout-` + nonce + `-$?"`
+}
+
+// runLogout types the logout into pane and returns once claude has exited, or
+// with an error if it failed or its end did not show within logoutTimeout.
+func (view *settingsSession) runLogout(ctx context.Context, pane, command, nonce string) error {
+	bounded, cancel := context.WithTimeout(ctx, logoutTimeout)
+	defer cancel()
+	ended := regexp.MustCompile(`herdrup-logout-` + nonce + `-(\d+)`)
+	err := view.client.PaneSendText(bounded, pane, command)
+	if err == nil {
+		err = view.client.PaneEnter(bounded, pane)
+	}
+	poll := time.NewTicker(logoutPoll)
+	defer poll.Stop()
+	for err == nil {
+		var text string
+		if text, err = view.client.PaneReadText(bounded, pane); err != nil {
+			break
+		}
+		if found := ended.FindStringSubmatch(text); found != nil {
+			if status, _ := strconv.Atoi(found[1]); status != 0 {
+				return fmt.Errorf("claude auth logout failed (exit status %d). Check Accounts.", status)
+			}
+			return nil
+		}
+		select {
+		case <-bounded.Done():
+			err = bounded.Err()
+		case <-poll.C:
+		}
+	}
+	if bounded.Err() != nil && ctx.Err() == nil {
+		return errors.New("Couldn't confirm the logout. Check Accounts — it may not have finished.")
+	}
+	return err
+}
+
 func (d *Desk) LogoutSettingsAccount(ctx context.Context, token, id string) (string, error) {
 	view, err := d.settingsView(token)
 	if err != nil {
@@ -421,7 +478,8 @@ func (d *Desk) LogoutSettingsAccount(ctx context.Context, token, id string) (str
 	if err != nil {
 		return "", err
 	}
-	command, err := accountCommand(account, "auth logout")
+	nonce := rand.Text()[:8]
+	command, err := accountCommand(account, logoutScript(nonce))
 	if err != nil {
 		return "", err
 	}
@@ -434,18 +492,8 @@ func (d *Desk) LogoutSettingsAccount(ctx context.Context, token, id string) (str
 		defer done()
 		_ = view.client.PaneClose(cleanup, pane)
 	}()
-	if err = view.client.PaneSendText(ctx, pane, command); err == nil {
-		err = view.client.PaneEnter(ctx, pane)
-	}
-	if err != nil {
+	if err = view.runLogout(ctx, pane, command, nonce); err != nil {
 		return "", err
-	}
-	timer := time.NewTimer(2500 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-timer.C:
 	}
 	return accountJSON(view.client.AccountsList(ctx))
 }
