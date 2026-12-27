@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/url"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
+)
+
+// deskSiteState holds per-Desk live-browser state without modifying Desk's
+// struct layout in desk.go (owned in parallel by other helpers).
+type deskSiteState struct {
+	mu      sync.Mutex
+	mgr     *siteproxy.Manager
+	backend siteproxy.Backend
+	window  *mygo.Window
+}
+
+var deskSiteStates sync.Map // map[*Desk]*deskSiteState
+
+func (d *Desk) siteState() *deskSiteState {
+	if v, ok := deskSiteStates.Load(d); ok {
+		return v.(*deskSiteState)
+	}
+	st := &deskSiteState{mgr: siteproxy.NewManager()}
+	actual, _ := deskSiteStates.LoadOrStore(d, st)
+	return actual.(*deskSiteState)
+}
+
+// SetSiteBackend attaches a siteproxy.Backend (e.g. herdr bridge adapter or
+// test fake) and main window handle to this Desk.
+func (d *Desk) SetSiteBackend(backend siteproxy.Backend, win *mygo.Window) {
+	st := d.siteState()
+	st.mu.Lock()
+	st.backend = backend
+	if win != nil {
+		st.window = win
+	}
+	st.mu.Unlock()
+}
+
+// IsAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
+// loopback listener registered by this Desk. main.go's OnWillFrameNavigate
+// calls this alongside PagesDesktop's page-origin allowlist.
+func (d *Desk) IsAllowedSiteFrameURL(rawURL string) bool {
+	return d.siteState().mgr.IsAllowedURL(rawURL)
+}
+
+// SiteList returns the live loopback sites owned by the target pane.
+func (d *Desk) SiteList(ctx context.Context, paneID string) (siteproxy.ListResult, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b == nil {
+		return siteproxy.ListResult{Type: "sites"}, errors.New("live browser backend not connected")
+	}
+	return b.ListSites(ctx, paneID)
+}
+
+// SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
+// for this pane until the tab closes. Direct owner / TERMINAL scope only.
+func (d *Desk) SiteOpenPort(ctx context.Context, paneID string, port uint16) (siteproxy.OpenPortResult, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b == nil {
+		return siteproxy.OpenPortResult{}, errors.New("live browser backend not connected")
+	}
+	return b.OpenPort(ctx, paneID, port)
+}
+
+// SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
+// distinct HttpOnly SameSite=Strict cookie from a one-time start address)
+// bound to one agent site.
+func (d *Desk) SiteOpenTab(_ context.Context, paneID, siteID, appOrigin string) (siteproxy.TabHandle, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b == nil {
+		return siteproxy.TabHandle{}, errors.New("live browser backend not connected")
+	}
+	return st.mgr.OpenTab(b, siteproxy.TabOptions{
+		PaneID:           paneID,
+		SiteID:           siteID,
+		AppOrigin:        appOrigin,
+		UseSubdomainHost: false, // 127.0.0.1 + per-tab port + per-tab cookie works everywhere incl. macOS
+		InjectPicker:     true,
+	})
+}
+
+// SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
+// tunnels, and invokes site.close on herdr.
+func (d *Desk) SiteCloseTab(_ context.Context, tabID string) error {
+	return d.siteState().mgr.CloseTab(tabID)
+}
+
+// SiteOpenPublic opens a public http(s) website in its own clean untrusted
+// ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
+// fallback error so the UI offers the system browser.
+func (d *Desk) SiteOpenPublic(rawURL string) error {
+	u, err := validatePublicSiteURL(rawURL)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "android" {
+		return errors.New("open public sites in your browser on Android")
+	}
+	session := mygo.NewEphemeralSession()
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:  u.Host,
+		URL:    u.String(),
+		Width:  1080,
+		Height: 740,
+		Page: mygo.PageOptions{
+			Untrusted: true,
+			Session:   session,
+		},
+	})
+	if win == nil {
+		return errors.New("could not open clean browser window")
+	}
+	return nil
+}
+
+// SiteCaptureCrop captures a native screenshot of the window via CapturePage()
+// and crops it strictly at OUR coordinates (x, y, w, h in physical pixels),
+// returning base64 PNG bytes. Never trusts a page-supplied canvas.
+func (d *Desk) SiteCaptureCrop(x, y, w, h int) (string, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	win := st.window
+	st.mu.Unlock()
+	if win == nil {
+		return "", errors.New("native window unavailable for screenshot capture")
+	}
+	pngBytes, err := win.CapturePage()
+	if err != nil {
+		return "", err
+	}
+	cropped, err := siteproxy.CropPNG(pngBytes, x, y, w, h)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(cropped), nil
+}
+
+func validatePublicSiteURL(raw string) (*url.URL, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, errors.New("empty URL")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, errors.New("invalid URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("only http and https URLs are allowed")
+	}
+	if u.Host == "" {
+		return nil, errors.New("URL must include a host")
+	}
+	return u, nil
+}

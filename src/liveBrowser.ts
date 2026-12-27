@@ -1,0 +1,596 @@
+// Step 4 Live Browser tab (herdrup-desktop#1403) + Comment Mode (#1404).
+//
+// Narrow seam to the side panel (SPEC-step2.md):
+//   openSiteTab(paneId, hostId, siteId?) -> ChatFileViewer
+//
+// Visual reference: v2-W.png. Tokens only (src/tokens.css).
+
+import { CommentOverlay } from "./commentOverlay";
+import type {
+  AgentOpenedNotice,
+  ChatFileViewer,
+  RuntimePlatformKind,
+  SiteBrowserBackend,
+  SiteInfo,
+  SiteTabHandle,
+  ViewerControl,
+} from "./siteApiTypes";
+import "./liveBrowser.css";
+
+export type { ChatFileViewer, ViewerControl, SiteInfo, SiteBrowserBackend };
+
+export interface OpenSiteTabOptions {
+  backend?: SiteBrowserBackend;
+  agentOpened?: AgentOpenedNotice;
+  initialUrl?: string;
+  onSendComment?: (message: string, attachments: { name: string; blob: Blob }[]) => Promise<void> | void;
+}
+
+const LOCALHOST_PORT_RE = /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(\d{1,5})(\/.*)?$/i;
+const PUBLIC_URL_RE = /^https?:\/\/[^/\s]+/i;
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function buildToolbarIcon(id: string): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "lb-glyph");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const add = (tag: string, attrs: Record<string, string>) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.append(n);
+  };
+
+  if (id === "back") {
+    add("path", { d: "M10 3.5 L5.5 8 L10 12.5" });
+  } else if (id === "reload") {
+    add("path", { d: "M13 8a5 5 0 1 1-1.4-3.5" });
+    add("path", { d: "M13 3.2v3.3H9.7" });
+  } else if (id === "width") {
+    add("rect", { x: "4.5", y: "2", width: "7", height: "12", rx: "1.5" });
+    add("line", { x1: "7.2", y1: "11.8", x2: "8.8", y2: "11.8" });
+  } else {
+    add("path", { d: "M3 4.2A1.7 1.7 0 0 1 4.7 2.5h6.6A1.7 1.7 0 0 1 13 4.2v4.6a1.7 1.7 0 0 1-1.7 1.7H7l-3 2.5v-2.5H4.7A1.7 1.7 0 0 1 3 8.8Z" });
+    add("circle", { cx: "6", cy: "6.5", r: "0.6", fill: "currentColor", stroke: "none" });
+    add("circle", { cx: "8", cy: "6.5", r: "0.6", fill: "currentColor", stroke: "none" });
+    add("circle", { cx: "10", cy: "6.5", r: "0.6", fill: "currentColor", stroke: "none" });
+  }
+  return svg;
+}
+
+/** Parses user address input into a safe navigation intent. */
+export function parseAddressInput(
+  raw: string,
+):
+  | { kind: "localhost_port"; port: number; path: string }
+  | { kind: "relative"; path: string }
+  | { kind: "public"; url: string }
+  | { kind: "invalid"; reason: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { kind: "invalid", reason: "Enter a localhost port or website address." };
+  if (/^(?:javascript|file|data|vbscript):/i.test(trimmed)) {
+    return { kind: "invalid", reason: "Only http and https addresses are allowed." };
+  }
+  const localMatch = trimmed.match(LOCALHOST_PORT_RE);
+  if (localMatch) {
+    const port = Number(localMatch[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { kind: "invalid", reason: "Port must be between 1 and 65535." };
+    }
+    return { kind: "localhost_port", port, path: localMatch[2] || "/" };
+  }
+  if (trimmed.startsWith("/")) {
+    return { kind: "relative", path: trimmed };
+  }
+  if (PUBLIC_URL_RE.test(trimmed)) {
+    return { kind: "public", url: trimmed };
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(trimmed)) {
+    return { kind: "public", url: `https://${trimmed}` };
+  }
+  return { kind: "invalid", reason: "Enter localhost:PORT, a /path, or an https:// address." };
+}
+
+function createDefaultBackend(): SiteBrowserBackend {
+  const win = typeof window !== "undefined" ? (window as unknown as Record<string, unknown>) : {};
+  const mygoDesk = (win.mygo as { Desk?: Record<string, (...args: unknown[]) => Promise<unknown>> } | undefined)?.Desk;
+  const isNative = Boolean(mygoDesk);
+  const platformKind: RuntimePlatformKind = isNative ? "desktop" : "web";
+
+  return {
+    platform: () => platformKind,
+    async listSites(paneId: string) {
+      if (mygoDesk?.SiteList) {
+        return (await mygoDesk.SiteList(paneId)) as Awaited<ReturnType<SiteBrowserBackend["listSites"]>>;
+      }
+      return { type: "sites", sites: [], revision: 0 };
+    },
+    async openPort(paneId: string, port: number) {
+      if (mygoDesk?.SiteOpenPort) {
+        return (await mygoDesk.SiteOpenPort(paneId, port)) as Awaited<ReturnType<SiteBrowserBackend["openPort"]>>;
+      }
+      throw new Error("Local port access requires the desktop app.");
+    },
+    async openTab(paneId: string, siteId: string, appOrigin: string) {
+      if (mygoDesk?.SiteOpenTab) {
+        return (await mygoDesk.SiteOpenTab(paneId, siteId, appOrigin)) as SiteTabHandle;
+      }
+      throw new Error("Live site proxy is not connected.");
+    },
+    async closeTab(tabId: string) {
+      if (mygoDesk?.SiteCloseTab) {
+        await mygoDesk.SiteCloseTab(tabId);
+      }
+    },
+    async openPublicSite(url: string) {
+      if (mygoDesk?.SiteOpenPublic) {
+        await mygoDesk.SiteOpenPublic(url);
+        return;
+      }
+      throw new Error("Public sites open in your browser on this platform.");
+    },
+    openExternalBrowser(url: string) {
+      if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    },
+    async captureCrop(rect) {
+      if (!mygoDesk?.SiteCaptureCrop) return null;
+      const b64 = (await mygoDesk.SiteCaptureCrop(rect.x, rect.y, rect.width, rect.height)) as string;
+      if (!b64) return null;
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: "image/png" });
+    },
+  };
+}
+
+/**
+ * Narrow panel seam (SPEC-step2.md ChatFileViewer shape).
+ * Opens a live browser tab for an agent pane's local sites and public URLs.
+ */
+export function openSiteTab(
+  paneId: string,
+  _hostId: string,
+  siteId?: string,
+  opts: OpenSiteTabOptions = {},
+): ChatFileViewer {
+  const backend = opts.backend ?? createDefaultBackend();
+  const appOrigin =
+    typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+      ? window.location.origin
+      : "mygo://app";
+
+  const root = el("div", "lb-root");
+
+  // Top compact bar: site switcher + address input.
+  const topBar = el("div", "lb-topbar");
+  const siteSelect = el("select", "lb-site-select");
+  siteSelect.setAttribute("aria-label", "Agent sites");
+  const addrForm = el("form", "lb-addr-form");
+  const addrInput = el("input", "lb-addr-input");
+  addrInput.type = "text";
+  addrInput.placeholder = "localhost:5173 or https://…";
+  addrInput.setAttribute("aria-label", "Website address");
+  addrForm.append(addrInput);
+  topBar.append(siteSelect, addrForm);
+
+  // Visible banner when an agent requested opening a URL (SPEC §3.3).
+  const agentBanner = el("div", "lb-agent-banner");
+  agentBanner.hidden = true;
+
+  // Stage containing viewport frame + comment overlay + floating bottom capsule.
+  const stage = el("div", "lb-stage");
+  const viewportFrame = el("div", "lb-viewport");
+  const statusCard = el("div", "lb-status-card");
+  statusCard.hidden = true;
+
+  let iframe: HTMLIFrameElement | null = null;
+  let activeHandle: SiteTabHandle | null = null;
+  let sites: SiteInfo[] = [];
+  let selectedSiteId = siteId ?? "";
+  let phoneWidth = false;
+  let historyStack: string[] = [];
+  let historyIdx = -1;
+  let disposed = false;
+  const controlListeners = new Set<() => void>();
+
+  const notifyControls = () => {
+    for (const cb of controlListeners) cb();
+    renderFloatingPill();
+  };
+
+  // Comment overlay wired to the viewport frame.
+  const commentOverlay = new CommentOverlay({
+    kind: "page",
+    container: viewportFrame,
+    getIframe: () => iframe,
+    getExpectedOrigin: () => activeHandle?.origin ?? "",
+    captureCrop: backend.captureCrop ? (r) => backend.captureCrop!(r) : undefined,
+    onSend: async (msg, attachments) => {
+      if (opts.onSendComment) {
+        await opts.onSendComment(msg, attachments);
+      } else if (backend.sendCommentMessage) {
+        await backend.sendCommentMessage(msg, attachments);
+      }
+    },
+    onStateChange: notifyControls,
+  });
+
+  // Floating bottom capsule toolbar (matches v2-W.png).
+  const floatingPill = el("div", "lb-floating-pill");
+  floatingPill.setAttribute("role", "toolbar");
+  floatingPill.setAttribute("aria-label", "Browser controls");
+
+  const showAgentBanner = (notice: AgentOpenedNotice) => {
+    agentBanner.replaceChildren();
+    agentBanner.hidden = false;
+    const text = el("span", "lb-agent-banner-text", `Opened by ${notice.agentName}`);
+    const dismiss = el("button", "lb-btn lb-btn-quiet", "Dismiss");
+    dismiss.type = "button";
+    dismiss.onclick = () => {
+      agentBanner.hidden = true;
+    };
+    agentBanner.append(text, dismiss);
+  };
+
+  const showStatus = (title: string, detail: string, action?: { label: string; run: () => void }) => {
+    statusCard.replaceChildren();
+    statusCard.hidden = false;
+    if (iframe) iframe.hidden = true;
+    statusCard.append(el("div", "lb-status-title", title), el("p", "lb-status-detail", detail));
+    if (action) {
+      const btn = el("button", "lb-btn lb-btn-primary", action.label);
+      btn.type = "button";
+      btn.onclick = action.run;
+      statusCard.append(btn);
+    }
+  };
+
+  const hideStatus = () => {
+    statusCard.hidden = true;
+    if (iframe) iframe.hidden = false;
+  };
+
+  const mountIframe = (url: string) => {
+    if (!iframe) {
+      iframe = document.createElement("iframe");
+      iframe.className = "lb-iframe";
+      // Per SPEC-step3-4 §8.9: agent's live site gets allow-same-origin on its
+      // own isolated per-tab token origin (gone when tab closes; never app origin).
+      iframe.setAttribute(
+        "sandbox",
+        "allow-scripts allow-same-origin allow-forms allow-downloads",
+      );
+      iframe.setAttribute("referrerpolicy", "no-referrer");
+      iframe.setAttribute("title", "Live website preview");
+      viewportFrame.prepend(iframe);
+    }
+    hideStatus();
+    iframe.src = url;
+  };
+
+  const closeActiveProxy = async () => {
+    const prev = activeHandle;
+    activeHandle = null;
+    if (prev) {
+      try {
+        await backend.closeTab(prev.tabId);
+      } catch {
+        // Ignore close errors during switch/teardown.
+      }
+    }
+  };
+
+  const openLocalSite = async (targetSite: SiteInfo, initialPath = "/") => {
+    if (disposed) return;
+    selectedSiteId = targetSite.id;
+    addrInput.value = `${targetSite.host_label}${initialPath === "/" ? "" : initialPath}`;
+    showStatus("Connecting…", `Opening ${targetSite.host_label}`);
+
+    await closeActiveProxy();
+    if (disposed) return;
+
+    try {
+      const handle = await backend.openTab(paneId, targetSite.id, appOrigin);
+      if (disposed) {
+        await backend.closeTab(handle.tabId);
+        return;
+      }
+      activeHandle = handle;
+      const startUrl =
+        initialPath && initialPath !== "/"
+          ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(initialPath)}`)
+          : handle.startUrl;
+      historyStack = [initialPath];
+      historyIdx = 0;
+      mountIframe(startUrl);
+      notifyControls();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not open site.";
+      showStatus("Couldn't open site", msg, {
+        label: "Try again",
+        run: () => void openLocalSite(targetSite, initialPath),
+      });
+    }
+  };
+
+  const navigateRelative = (relPath: string) => {
+    if (!activeHandle || !iframe) return;
+    const clean = relPath.startsWith("/") ? relPath : `/${relPath}`;
+    historyStack = historyStack.slice(0, historyIdx + 1);
+    historyStack.push(clean);
+    historyIdx = historyStack.length - 1;
+    iframe.src = activeHandle.origin + clean;
+    const currentSite = sites.find((s) => s.id === selectedSiteId);
+    if (currentSite) {
+      addrInput.value = `${currentSite.host_label}${clean === "/" ? "" : clean}`;
+    }
+    notifyControls();
+  };
+
+  const goBack = () => {
+    if (historyIdx > 0 && activeHandle && iframe) {
+      historyIdx--;
+      const path = historyStack[historyIdx] ?? "/";
+      iframe.src = activeHandle.origin + path;
+      notifyControls();
+      return;
+    }
+    try {
+      iframe?.contentWindow?.history.back();
+    } catch {
+      // Cross-origin fallback.
+    }
+  };
+
+  const reload = () => {
+    if (activeHandle && iframe) {
+      const path = historyStack[historyIdx] ?? "/";
+      iframe.src = activeHandle.origin + path;
+      return;
+    }
+    void refreshSites();
+  };
+
+  const togglePhoneWidth = () => {
+    phoneWidth = !phoneWidth;
+    viewportFrame.classList.toggle("lb-viewport-phone", phoneWidth);
+    notifyControls();
+  };
+
+  const handlePublicUrl = async (url: string) => {
+    addrInput.value = url;
+    const plat = backend.platform();
+    if (plat === "desktop") {
+      try {
+        await backend.openPublicSite(url);
+        showStatus(
+          "Opened in a clean window",
+          `${url} opened in a separate window with no cookies or app access.`,
+          {
+            label: "Open again",
+            run: () => void backend.openPublicSite(url),
+          },
+        );
+        return;
+      } catch {
+        // Fall through to honest external browser fallback.
+      }
+    }
+    showStatus(
+      "This site can't open inside the page",
+      "Public websites open in your normal browser so they stay separate from Herdrup.",
+      {
+        label: "Open outside",
+        run: () => backend.openExternalBrowser(url),
+      },
+    );
+  };
+
+  const submitAddress = async (raw: string) => {
+    const parsed = parseAddressInput(raw);
+    if (parsed.kind === "invalid") {
+      showStatus("Invalid address", parsed.reason);
+      return;
+    }
+    if (parsed.kind === "relative") {
+      if (activeHandle) {
+        navigateRelative(parsed.path);
+      } else {
+        showStatus("No local site open", "Start a dev server or enter localhost:PORT first.");
+      }
+      return;
+    }
+    if (parsed.kind === "public") {
+      await handlePublicUrl(parsed.url);
+      return;
+    }
+    // localhost:PORT -> owner-only site.open_port
+    try {
+      const opened = await backend.openPort(paneId, parsed.port);
+      if (!sites.some((s) => s.id === opened.site.id)) {
+        sites = [...sites, opened.site];
+        renderSiteSelect();
+      }
+      await openLocalSite(opened.site, parsed.path);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Port could not be opened.";
+      showStatus("Port unavailable", msg);
+    }
+  };
+
+  const renderSiteSelect = () => {
+    siteSelect.replaceChildren();
+    if (sites.length === 0) {
+      const opt = el("option", "", "No running sites");
+      opt.value = "";
+      siteSelect.append(opt);
+      siteSelect.disabled = true;
+      return;
+    }
+    siteSelect.disabled = false;
+    for (const s of sites) {
+      const label = s.process ? `${s.host_label} (${s.process})` : s.host_label;
+      const opt = el("option", "", label);
+      opt.value = s.id;
+      if (s.id === selectedSiteId) opt.selected = true;
+      siteSelect.append(opt);
+    }
+  };
+
+  const refreshSites = async () => {
+    if (disposed) return;
+    try {
+      const res = await backend.listSites(paneId);
+      if (disposed) return;
+      sites = res.sites ?? [];
+      renderSiteSelect();
+      if (opts.initialUrl) {
+        await submitAddress(opts.initialUrl);
+        return;
+      }
+      if (sites.length === 0) {
+        showStatus(
+          "No local site running yet",
+          "Start a dev server in this agent, or type localhost:PORT above.",
+        );
+        return;
+      }
+      const chosen =
+        sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
+      if (!activeHandle || activeHandle.siteId !== chosen.id) {
+        await openLocalSite(chosen);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not list sites.";
+      showStatus("Sites unavailable", msg, {
+        label: "Retry",
+        run: () => void refreshSites(),
+      });
+    }
+  };
+
+  const getControls = (): ViewerControl[] => [
+    {
+      id: "back",
+      label: "Back",
+      icon: "chevron-left",
+      disabled: historyIdx <= 0 && !activeHandle,
+      run: goBack,
+    },
+    {
+      id: "reload",
+      label: "Reload",
+      icon: "reload",
+      run: reload,
+    },
+    {
+      id: "width",
+      label: phoneWidth ? "Desktop width" : "Phone width",
+      icon: phoneWidth ? "desktop" : "phone",
+      value: phoneWidth ? "phone" : "desktop",
+      run: togglePhoneWidth,
+    },
+    {
+      id: "comment",
+      label: "Comment",
+      icon: "comment",
+      value: commentOverlay.isActive() ? "on" : "off",
+      run: () => {
+        commentOverlay.toggle();
+      },
+    },
+  ];
+
+  const renderFloatingPill = () => {
+    floatingPill.replaceChildren();
+    for (const ctrl of getControls()) {
+      const isComment = ctrl.id === "comment";
+      const isActive =
+        (isComment && ctrl.value === "on") ||
+        (ctrl.id === "width" && phoneWidth);
+      const btn = el(
+        "button",
+        `lb-pill-btn${isComment ? " lb-pill-comment" : ""}${isActive ? " is-active" : ""}`,
+      );
+      btn.type = "button";
+      btn.disabled = Boolean(ctrl.disabled);
+      btn.title = ctrl.label;
+      btn.setAttribute("aria-label", ctrl.label);
+      if (isComment || ctrl.id === "width") {
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
+
+      const glyph = buildToolbarIcon(ctrl.id);
+      btn.append(glyph);
+
+      if (isComment) {
+        btn.append(el("span", "lb-pill-label", "Comment"));
+      }
+      btn.onclick = () => ctrl.run();
+      floatingPill.append(btn);
+    }
+  };
+
+  siteSelect.addEventListener("change", () => {
+    const target = sites.find((s) => s.id === siteSelect.value);
+    if (target) void openLocalSite(target);
+  });
+
+  addrForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    void submitAddress(addrInput.value);
+  });
+
+  viewportFrame.append(statusCard);
+  stage.append(viewportFrame, floatingPill);
+  root.append(topBar, agentBanner, stage);
+
+  if (opts.agentOpened) {
+    showAgentBanner(opts.agentOpened);
+  }
+
+  renderFloatingPill();
+  const unsubSites = backend.onSiteListChanged?.(paneId, () => {
+    void refreshSites();
+  });
+  void refreshSites();
+
+  return {
+    element: root,
+    controls: getControls,
+    onControlsChanged(cb: () => void) {
+      controlListeners.add(cb);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsubSites?.();
+      commentOverlay.dispose();
+      controlListeners.clear();
+      void closeActiveProxy();
+      root.replaceChildren();
+    },
+  };
+}
