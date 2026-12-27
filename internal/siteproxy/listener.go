@@ -125,6 +125,7 @@ type TabProxy struct {
 	startUsed      atomic.Bool
 	injectPick     bool
 	policy         SecurityPolicy
+	jar            *tabCookieJar
 
 	backend Backend
 	ln      net.Listener
@@ -217,6 +218,7 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		startExpiresAt: time.Now().Add(defaultStartLinkTTL),
 		injectPick:     opts.InjectPicker,
 		policy:         policy,
+		jar:            newTabCookieJar(),
 		backend:        backend,
 		ln:             ln,
 		ctx:            ctx,
@@ -425,6 +427,9 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	headers := forwardRequestHeaders(r.Header)
+	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
+		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
+	}
 	var bodyReader io.Reader
 	var bodyB64 *string
 	streamBody := false
@@ -496,6 +501,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	contentType := ""
 	contentEncoding := ""
 	var upstreamCSPs []string
+	var setCookies []string
 	for _, h := range opened.Headers {
 		// Validate RFC 7230 token header name and value BEFORE strip-list check (ATTACK-ios-code #3).
 		if !validHeaderName(h.Name) || !validHeaderValue(h.Value) {
@@ -505,6 +511,9 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		switch lower {
 		case "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection",
 			"x-frame-options", "referrer-policy", "content-length":
+			continue
+		case "set-cookie":
+			setCookies = append(setCookies, h.Value)
 			continue
 		case "content-security-policy":
 			upstreamCSPs = append(upstreamCSPs, h.Value)
@@ -516,6 +525,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Add(h.Name, h.Value)
 	}
+	p.jar.storeFromHeaders(r.URL.Path, setCookies, time.Now())
 
 	// Enforce our Referrer-Policy and frame-ancestors on top of any upstream headers.
 	if p.policy.NoReferrer {
@@ -704,6 +714,9 @@ func validHeaderValue(val string) bool {
 func (p *TabProxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	subprotocols := parseSubprotocols(r.Header.Get("Sec-WebSocket-Protocol"))
 	wsHeaders := forwardRequestHeaders(r.Header)
+	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
+		wsHeaders = append(wsHeaders, SiteHeader{Name: "cookie", Value: jarCookies})
+	}
 
 	tunnel, err := p.backend.OpenWS(p.ctx, WSOpenParams{
 		PaneID:       p.paneID,
