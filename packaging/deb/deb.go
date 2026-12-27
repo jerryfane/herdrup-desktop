@@ -293,7 +293,10 @@ func updateControlTarGz(raw []byte) ([]byte, error) {
 				}
 			}
 		case "postinst", "postrm":
-			continue
+			// Ours, when the package was already rewritten. Any other script would be lost.
+			if !bytes.Equal(e.body, postinstScript) && !bytes.Equal(e.body, postrmScript) {
+				return nil, fmt.Errorf("the package already has its own %s; merge it with ours", normTarName(e.hdr.Name))
+			}
 		default:
 			kept = append(kept, e)
 		}
