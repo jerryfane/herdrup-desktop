@@ -1862,9 +1862,10 @@ export const gramDesk: Partial<DeskFns> = {
     if (batchRoute.replyTo !== "") {
      // Carry reply_to on every attachment in the batch so subsequent attachments stay
      // on the reply route; suppress duplicate notifications only when this exact
-     // (to, reply_to) destination was already notified earlier in the batch.
+     // (to, reply_to) destination was already notified earlier in the batch. A post
+     // with text always notifies: the agent has not been told that text yet.
      params.reply_to = batchRoute.replyTo;
-     if (alreadyNotified) params.notify = false;
+     if (alreadyNotified && caption === "") params.notify = false;
     }
     let listed: Promise<void> | null = null;
     const replyRes = await writing(state, async () => {

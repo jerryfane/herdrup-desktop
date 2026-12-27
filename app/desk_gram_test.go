@@ -1545,6 +1545,24 @@ func TestGramPartialReplyRetryKeepsReplyRouteAndSuppressesDuplicateNotify(t *tes
 	if _, hasNotify := freshReply["notify"]; hasNotify {
 		t.Fatalf("fresh reply under new replyBatchID must not suppress notify: %+v", freshReply)
 	}
+
+	// New text sent with the file left over from the SAME reply batch must notify:
+	// the agent was only told the first text.
+	failSecond = true
+	if err := d.GramPost(ctx, "for build batch 5", []string{"build"}, []string{f3, f4}, "a1", "r5"); err == nil {
+		t.Fatal("expected partial send error on batch r5")
+	}
+	if err := d.GramPost(ctx, "one more thing", []string{"build"}, []string{f4}, "a1", "r5"); err != nil {
+		t.Fatalf("resend with new text failed: %v", err)
+	}
+	posts = readPosts()
+	newText := posts[len(posts)-1]
+	if newText["text"] != "one more thing" || newText["to"] != "build" || newText["reply_to"] != "a1" {
+		t.Fatalf("resend with new text mismatch: %+v", newText)
+	}
+	if _, hasNotify := newText["notify"]; hasNotify {
+		t.Fatalf("resend with new text must not suppress notify: %+v", newText)
+	}
 }
 
 func TestGramCancelReplyAfterFailedFileDoesNotResurrectReplyRoute(t *testing.T) {

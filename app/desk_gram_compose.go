@@ -385,10 +385,11 @@ func (d *Desk) GramPost(ctx context.Context, text string, to []string, attachmen
 			// Carry reply_to on every attachment in the batch so subsequent
 			// attachments stay on the reply route; suppress duplicate
 			// notifications only when this exact (to, reply_to) route was
-			// already notified earlier in the batch.
+			// already notified earlier in the batch. A post with text always
+			// notifies: the agent has not been told that text yet.
 			rt := batchRoute.ReplyTo
 			p.ReplyTo = &rt
-			if alreadyNotified {
+			if alreadyNotified && body == "" {
 				noNotify := false
 				p.Notify = &noNotify
 			}
