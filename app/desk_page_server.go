@@ -867,28 +867,48 @@ func appOriginFromPageURL(pageURL string) string {
 	}
 }
 
-// pageMainNavAllowed enforces OnWillNavigate (SPEC-step3-4 section 9.2):
-// on Linux WebKitGTK < 2.56, subframe navigations may be routed through
-// OnWillNavigate instead of OnWillFrameNavigate. Allow only the app's own
-// origin or an active registered interactive page URL (plus about:blank/srcdoc).
-func (d *Desk) pageMainNavAllowed(appOrigin, rawURL string) bool {
-	if d.pageFrameNavAllowed(rawURL) {
-		return true
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Opaque != "" || u.User != nil {
-		return false
-	}
-	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+func isAppOrigin(appOrigin, origin string) bool {
 	if appOrigin != "" && origin == strings.ToLower(appOrigin) {
 		return true
 	}
 	// Also allow canonical mygo://localhost, http://mygo.localhost, https://mygo.localhost
 	// when the app runs on its default asset origin.
-	if origin == "mygo://localhost" || origin == "http://mygo.localhost" || origin == "https://mygo.localhost" {
+	return origin == "mygo://localhost" || origin == "http://mygo.localhost" || origin == "https://mygo.localhost"
+}
+
+// pageMainNavAllowed enforces OnWillNavigate (SPEC-step3-4 section 9.2):
+// on Linux WebKitGTK < 2.56, subframe navigations may be routed through
+// OnWillNavigate instead of OnWillFrameNavigate. Allow only the app's own
+// origin, main-frame blob: URLs whose inner origin is the app's own origin
+// (for <a download href="blob:..."> saves), or an active registered interactive
+// page URL (plus about:blank/srcdoc).
+func (d *Desk) pageMainNavAllowed(appOrigin, rawURL string) bool {
+	if d.pageFrameNavAllowed(rawURL) {
 		return true
 	}
-	return false
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "blob") {
+		if u.Opaque == "" || u.User != nil {
+			return false
+		}
+		inner, err := url.Parse(u.Opaque)
+		if err != nil || inner.Opaque != "" || inner.User != nil || inner.Scheme == "" || inner.Host == "" {
+			return false
+		}
+		if strings.EqualFold(inner.Scheme, "blob") {
+			return false
+		}
+		innerOrigin := strings.ToLower(inner.Scheme) + "://" + strings.ToLower(inner.Host)
+		return isAppOrigin(appOrigin, innerOrigin)
+	}
+	if u.Opaque != "" || u.User != nil {
+		return false
+	}
+	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	return isAppOrigin(appOrigin, origin)
 }
 
 // pageFrameNavAllowed enforces OnWillFrameNavigate: child frames may navigate

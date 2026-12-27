@@ -221,9 +221,34 @@ func TestInteractivePageSection9Hardening(t *testing.T) {
 		"http://127.0.0.1:6379/",
 		"https://evil.example/?leak=1",
 		"file:///etc/passwd",
+		"blob:null/550e8400-e29b-41d4-a716-446655440000",
+		"blob:herdrup-page://" + handle.Token + "/550e8400-e29b-41d4-a716-446655440000",
+		"blob:https://evil.example/550e8400-e29b-41d4-a716-446655440000",
+		"blob:http://127.0.0.1:8080/550e8400-e29b-41d4-a716-446655440000",
+		"blob:blob:mygo://localhost/550e8400-e29b-41d4-a716-446655440000",
+		"blob:mygo://user@localhost/550e8400-e29b-41d4-a716-446655440000",
+		"blob:mygo://localhost:9999/550e8400-e29b-41d4-a716-446655440000",
 	} {
 		if d.pageMainNavAllowed("mygo://localhost", blocked) {
 			t.Errorf("pageMainNavAllowed(%q) = true, want false", blocked)
+		}
+	}
+	// Main-frame blob downloads whose inner origin matches the app origin must pass,
+	// while subframe navigation (pageFrameNavAllowed) must still reject all blob: URLs.
+	for _, tc := range []struct {
+		appOrigin string
+		blobURL   string
+	}{
+		{"mygo://localhost", "blob:mygo://localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"http://mygo.localhost", "blob:http://mygo.localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"https://mygo.localhost", "blob:https://mygo.localhost/550e8400-e29b-41d4-a716-446655440000"},
+		{"mygo://herdrup-smoke-123", "blob:mygo://herdrup-smoke-123/550e8400-e29b-41d4-a716-446655440000"},
+	} {
+		if !d.pageMainNavAllowed(tc.appOrigin, tc.blobURL) {
+			t.Errorf("pageMainNavAllowed(%q, %q) = false, want true", tc.appOrigin, tc.blobURL)
+		}
+		if d.pageFrameNavAllowed(tc.blobURL) {
+			t.Errorf("pageFrameNavAllowed(%q) = true, want false", tc.blobURL)
 		}
 	}
 
