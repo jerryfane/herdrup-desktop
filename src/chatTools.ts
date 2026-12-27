@@ -76,8 +76,8 @@ function kindIcon(kind: ChatFileKind): string {
   case "page": return "page";
   case "image": return "preview";
   case "sheet": return "sheet";
-  case "audio":
-  case "video": return "media";
+  case "audio": return "media";
+  case "video": return "video";
   default: return "document";
  }
 }

@@ -127,6 +127,8 @@
  flex: none;
  box-sizing: border-box;
 }
+/* The start page's title lines up with its pictures. */
+.panel-header:has(> .panel-start-title), .panel-header:has(> * > .panel-start-title) { padding-left: var(--space-screen-inset); border-bottom-color: transparent; }
 .panel-start-title {
  margin: 0;
  font: var(--text-bar-title-weight) var(--text-bar-title-size)/1.2 var(--text-bar-title-font);
@@ -479,7 +481,7 @@
 .ti-sidebar { --ti: url('../third_party/phosphor/regular/sidebar.svg'); }
 .ti-preview { --ti: url('../third_party/phosphor/regular/image.svg'); }
 .ti-terminal { --ti: url('../third_party/phosphor/regular/terminal-window.svg'); }
-.ti-prompts { --ti: url('../third_party/phosphor/regular/clock.svg'); }
+.ti-prompts { --ti: url('../third_party/phosphor/regular/clock-counter-clockwise.svg'); }
 .ti-files { --ti: url('../third_party/phosphor/regular/folder.svg'); }
 .ti-close { --ti: url('../third_party/phosphor/regular/x.svg'); }
 .ti-back { --ti: url('../third_party/phosphor/regular/caret-left.svg'); }
@@ -487,14 +489,15 @@
 .ti-down { --ti: url('../third_party/phosphor/regular/caret-down.svg'); }
 .ti-reload { --ti: url('../third_party/phosphor/regular/arrow-clockwise.svg'); }
 .ti-expand { --ti: url('../third_party/phosphor/web/arrow-up-right-bold.svg'); }
-.ti-expand-panel { --ti: url('../third_party/phosphor/web/arrow-up-right-bold.svg'); }
-.ti-collapse { --ti: url('../third_party/phosphor/web/arrow-down.svg'); }
-.ti-share { --ti: url('../third_party/phosphor/regular/arrow-up.svg'); }
+.ti-expand-panel { --ti: url('../third_party/phosphor/regular/arrows-out-simple.svg'); }
+.ti-collapse { --ti: url('../third_party/phosphor/regular/arrows-in-simple.svg'); }
+.ti-share { --ti: url('../third_party/phosphor/regular/export.svg'); }
 .ti-save { --ti: url('../third_party/phosphor/regular/tray-arrow-down.svg'); }
 .ti-document { --ti: url('../third_party/phosphor/web/file-text.svg'); }
-.ti-pdf { --ti: url('../third_party/phosphor/web/file-text.svg'); }
+.ti-pdf { --ti: url('../third_party/phosphor/regular/file-pdf.svg'); }
 .ti-page { --ti: url('../third_party/phosphor/web/globe.svg'); }
-.ti-sheet { --ti: url('../third_party/phosphor/web/chart-bar.svg'); }
+.ti-sheet { --ti: url('../third_party/phosphor/regular/table.svg'); }
+.ti-video { --ti: url('../third_party/phosphor/regular/film-strip.svg'); }
 .ti-media { --ti: url('../third_party/phosphor/web/waveform.svg'); }
 .ti-zoom { --ti: url('../third_party/phosphor/regular/magnifying-glass.svg'); }
 .ti-reuse { --ti: url('../third_party/phosphor/regular/plus.svg'); }
