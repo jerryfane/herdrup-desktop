@@ -481,4 +481,44 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_SIDE);
     expect(m.canvasWidth * m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_PIXELS);
   });
+
+  test("loadFileBytes falls back to a single Desk.chatFile read when fs_read_range is unsupported", async () => {
+    const { Desk } = await import("../src/mygo");
+    const { loadFileBytes } = await import("../src/chatFileReader");
+    const origStat = Desk.chatFileStat;
+    const origRange = Desk.chatFileRange;
+    const origFile = Desk.chatFile;
+    setChatFileSource(null);
+    let chatFileCalls = 0;
+    let rangeCalls = 0;
+    const payload = new Uint8Array(1200 * 1024);
+    payload.fill(65);
+    let bin = "";
+    for (let i = 0; i < payload.length; i += 0x8000) {
+      bin += String.fromCharCode(...payload.subarray(i, i + 0x8000));
+    }
+    const b64 = btoa(bin);
+    (Desk as any).chatFileStat = async () => {
+      throw new Error("fs_read_range_unsupported");
+    };
+    (Desk as any).chatFileRange = async () => {
+      rangeCalls++;
+      throw new Error("fs_read_range_unsupported");
+    };
+    (Desk as any).chatFile = async () => {
+      chatFileCalls++;
+      return { name: "big.txt", mime: "text/plain", size: payload.length, dataBase64: b64 };
+    };
+    try {
+      const file = chatFileFromPath("big.txt", { paneId: "p1", hostId: "h1" });
+      const loaded = await loadFileBytes(file);
+      expect(loaded.bytes.length).toBe(payload.length);
+      expect(chatFileCalls).toBe(1);
+      expect(rangeCalls).toBe(0);
+    } finally {
+      (Desk as any).chatFileStat = origStat;
+      (Desk as any).chatFileRange = origRange;
+      (Desk as any).chatFile = origFile;
+    }
+  });
 });

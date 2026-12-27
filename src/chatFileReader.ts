@@ -74,17 +74,19 @@ export function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
+export const RANGE_UNSUPPORTED_ERROR = "fs_read_range_unsupported";
+
+export function isRangeUnsupportedError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes(RANGE_UNSUPPORTED_ERROR);
+}
+
 const deskByteSource: ChatFileByteSource = {
   async stat(file, signal) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const token = activeViewToken || file.paneId;
     if (typeof Desk.chatFileStat === "function") {
-      try {
-        const res = await Desk.chatFileStat(token, file.path);
-        return { size: res.size, mime: res.mime || file.mime, version: res.version || "" };
-      } catch {
-        // Fall through to Desk.chatFile if chatFileStat is unavailable on an older host.
-      }
+      const res = await Desk.chatFileStat(token, file.path);
+      return { size: res.size, mime: res.mime || file.mime, version: res.version || "" };
     }
     const res = await Desk.chatFile(token, file.path);
     return { size: res.size, mime: res.mime || file.mime, version: "" };
@@ -101,25 +103,18 @@ const deskByteSource: ChatFileByteSource = {
         version: res.version || version || "",
       };
     }
-    const full = await Desk.chatFile(token, file.path);
-    const all = decodeBase64(full.dataBase64);
-    if (offset >= all.length) {
-      return { bytes: new Uint8Array(0), size: all.length, eof: true, version: "" };
-    }
-    const end = Math.min(all.length, offset + length);
-    return {
-      bytes: all.subarray(offset, end),
-      size: all.length,
-      eof: end >= all.length,
-      version: "",
-    };
+    throw new Error(RANGE_UNSUPPORTED_ERROR);
   },
   async readAll(file, maxBytes, signal) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const token = activeViewToken || file.paneId;
     // Prefer range reads when available so large files don't hit single-call caps.
     if (typeof Desk.chatFileRange === "function" && typeof Desk.chatFileStat === "function") {
-      return readFullViaRanges(deskByteSource, file, maxBytes, signal);
+      try {
+        return await readFullViaRanges(deskByteSource, file, maxBytes, signal);
+      } catch (err) {
+        if (!isRangeUnsupportedError(err)) throw err;
+      }
     }
     const res = await Desk.chatFile(token, file.path);
     const bytes = decodeBase64(res.dataBase64);
