@@ -1100,7 +1100,7 @@ async function readBoundedRanges(
 ): Promise<Uint8Array | null> {
   if (expectedSize <= 0 || expectedSize > maxBytes) return null;
   const cached = getCachedFileBytes(file);
-  if (cached && cached.bytes.length <= maxBytes) return cached.bytes;
+  if (cached && cached.version && version && cached.version === version && cached.bytes.length <= maxBytes) return cached.bytes;
   const source = getChatFileSource();
   const parts: Uint8Array[] = [];
   let offset = 0;
@@ -1344,9 +1344,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
     box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
     box.append(makeIconThumbGlyph("image"));
     if (file.exists) {
-      const cached = getCachedFileBytes(file);
-      const load = cached ? Promise.resolve(cached) : loadFileBytes(file);
-      void load.then(loaded => {
+      void loadFileBytes(file).then(loaded => {
         const img = el("img", "cf-thumb-img");
         img.alt = "";
         if (isSvgFile(file)) {

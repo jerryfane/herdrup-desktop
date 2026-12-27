@@ -558,3 +558,48 @@ test("ChatTools hides top Share button when a file viewer is broken or unsupport
 
  tools.dispose();
 });
+
+test("ChatTools reloads an open file tab on explicit reopen via openChatFile", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ let opens = 0;
+ let disposed = 0;
+
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: file => {
+   const n = ++opens;
+   const el = document.createElement("div");
+   el.textContent = `${file.path}#${n}`;
+   return {
+    element: el,
+    controls: () => [],
+    onControlsChanged() {},
+    dispose: () => { disposed++; },
+   };
+  },
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ const plan = chatFileFromPath("plan.md", { paneId: "p1", hostId: "h1" });
+ tools.openChatFile(plan);
+ expect(opens).toBe(1);
+ expect(disposed).toBe(0);
+
+ // Re-clicking the file link reloads the viewer in the existing tab rather than showing stale content.
+ tools.openChatFile(plan);
+ expect(opens).toBe(2);
+ expect(disposed).toBe(1);
+ expect(findAll(tools.element, ".panel-tab-btn").length).toBe(1);
+
+ tools.dispose();
+});

@@ -467,15 +467,10 @@ export class ChatTools {
   setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
   const id = `file:${bound.id}`;
-  let existing = this.openTabs.find(t => t.id === id);
-  if (!existing) {
-   const factory = this.actions.openViewer ?? defaultOpenViewer;
+  const factory = this.actions.openViewer ?? defaultOpenViewer;
+  const mountViewer = (slot: HTMLElement) => {
    const viewer = factory(bound);
-   const slot = part("div", "panel-file-slot");
-   slot.dataset.tabId = id;
-   slot.append(viewer.element);
-   slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
-   this.viewerPane.append(slot);
+   slot.replaceChildren(viewer.element);
    viewer.onControlsChanged(() => {
     if (this.activeId === id) {
      const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
@@ -484,6 +479,21 @@ export class ChatTools {
      this.renderFloatingControls();
     }
    });
+   return viewer;
+  };
+  let existing = this.openTabs.find(t => t.id === id);
+  if (existing && existing.kind === "file") {
+   existing.viewer.dispose();
+   existing.file = bound;
+   existing.title = bound.title || nameOf(bound.path);
+   existing.icon = kindIcon(bound.kind);
+   existing.viewer = mountViewer(existing.slot);
+  } else if (!existing) {
+   const slot = part("div", "panel-file-slot");
+   slot.dataset.tabId = id;
+   slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
+   this.viewerPane.append(slot);
+   const viewer = mountViewer(slot);
    existing = {
     id,
     kind: "file",

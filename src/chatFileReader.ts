@@ -35,6 +35,7 @@ export interface FileFullResult {
   mime: string;
   size: number;
   mediaUrl?: string;
+  version?: string;
 }
 
 export interface ChatFileByteSource {
@@ -137,14 +138,22 @@ function cacheKey(file: ChatFile): string {
   return `${file.hostId}\0${file.paneId}\0${file.path}`;
 }
 
-function putCache(file: ChatFile, result: FileFullResult): void {
-  if (result.bytes.length === 0 || result.bytes.length > MAX_CACHE_BYTES / 2) return;
+function invalidateCachedFile(file: ChatFile): void {
   const key = cacheKey(file);
   const existing = byteCache.get(key);
   if (existing) {
     cachedBytesTotal -= existing.bytes.length;
     byteCache.delete(key);
   }
+}
+
+function putCache(file: ChatFile, result: FileFullResult): void {
+  if (!result.version || result.bytes.length === 0 || result.bytes.length > MAX_CACHE_BYTES / 2) {
+    invalidateCachedFile(file);
+    return;
+  }
+  invalidateCachedFile(file);
+  const key = cacheKey(file);
   while (cachedBytesTotal + result.bytes.length > MAX_CACHE_BYTES && byteCache.size > 0) {
     const oldest = byteCache.keys().next().value;
     if (oldest === undefined) break;
@@ -209,21 +218,29 @@ export async function readFullViaRanges(
       merged.set(p, pos);
       pos += p.length;
     }
-    return { bytes: merged, mime: st.mime || file.mime, size: merged.length };
+    return { bytes: merged, mime: st.mime || file.mime, size: merged.length, version };
   };
   return attempt(false);
 }
 
-/** Read the full bytes of a file up to its kind's limit, using the cache when available. */
+/** Read the full bytes of a file up to its kind's limit, verifying stat().version before reusing the cache. */
 export async function loadFileBytes(
   file: ChatFile,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<FileFullResult> {
-  const cached = getCachedFileBytes(file);
-  if (cached) return cached;
-  const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
   const source = getChatFileSource();
+  const cached = getCachedFileBytes(file);
+  if (cached && cached.version) {
+    try {
+      const st = await source.stat(file, signal);
+      if (st.version && st.version === cached.version) return cached;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+    }
+    invalidateCachedFile(file);
+  }
+  const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
   const result = source.readAll
     ? await source.readAll(file, limit, signal)
     : await readFullViaRanges(source, file, limit, signal, onProgress);

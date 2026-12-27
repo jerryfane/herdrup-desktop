@@ -560,4 +560,45 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       (Desk as any).chatFile = origFile;
     }
   });
+
+  test("loadFileBytes checks stat().version before returning cached bytes and reloads after rewrite", async () => {
+    const { loadFileBytes } = await import("../src/chatFileReader");
+    let version = "v1";
+    let body = "old plan";
+    let rangeReads = 0;
+    const enc = new TextEncoder();
+    setChatFileSource({
+      async stat() {
+        const bytes = enc.encode(body);
+        return { size: bytes.length, mime: "text/markdown", version };
+      },
+      async readRange(_file, offset, length) {
+        rangeReads++;
+        const bytes = enc.encode(body);
+        const slice = bytes.subarray(offset, Math.min(bytes.length, offset + length));
+        return { bytes: slice, size: bytes.length, eof: offset + slice.length >= bytes.length, version };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("plan.md", { paneId: "p1", hostId: "h1" });
+      const first = await loadFileBytes(file);
+      expect(new TextDecoder().decode(first.bytes)).toBe("old plan");
+      expect(rangeReads).toBe(1);
+
+      // Same version hits cache without re-reading ranges.
+      const second = await loadFileBytes(file);
+      expect(new TextDecoder().decode(second.bytes)).toBe("old plan");
+      expect(rangeReads).toBe(1);
+
+      // Agent rewrites plan.md -> stat().version changes -> cache is refreshed.
+      version = "v2";
+      body = "updated plan";
+      const third = await loadFileBytes(file);
+      expect(new TextDecoder().decode(third.bytes)).toBe("updated plan");
+      expect(rangeReads).toBe(2);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
 });
