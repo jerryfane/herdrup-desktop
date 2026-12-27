@@ -142,7 +142,7 @@ interface ValueLabel {
 }
 
 /** Texts for values drawn above bars. A number is never cut or rounded to a whole one, since it
- *  would read as another value: all in full, if needed in smaller digits; else all with k or M;
+ *  would read as another value: all in full, if needed in smaller digits; else all with k or M (one decimal);
  *  else only those that fit. The readout still has every exact value. */
 function fitValueLabels(labels: ValueLabel[]): Array<{ text: string; size: number } | null> {
   const smallest = 12;

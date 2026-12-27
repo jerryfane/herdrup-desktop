@@ -45,7 +45,7 @@ import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
-import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps } from "./activityWords";
+import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { openModal, sheetShell } from "./overlay";
@@ -3121,7 +3121,8 @@ class Detail {
   modeChoices.set(JSON.stringify(this.target), this.asked);
   await this.switchMode(this.resolvedChoice());
  }
- async switchMode(choice: PageChoice) {
+ /** `focus`: whether Terminal takes the cursor, as after the user's own press. */
+ async switchMode(choice: PageChoice, focus = true) {
   const { mode, sidebar } = choice;
   const generation = this.generation;
   const wasMounted = this.mounted;
@@ -3179,8 +3180,8 @@ class Detail {
     if (!this.reconnecting) void this.refreshChat(generation);
    }
   } else if (!this.terminalOpened) {
-   if (!this.reconnecting) await this.ensureTerminal(generation);
-  } else if (!this.reconnecting && !this.focusInOtherTextField()) {
+   if (!this.reconnecting) await this.ensureTerminal(generation, { focus });
+  } else if (focus && !this.reconnecting && !this.focusInOtherTextField()) {
    this.focusTerminal();
   }
   if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
@@ -3919,7 +3920,7 @@ class Detail {
   void this.syncPromptHistoryControl();
   this.asked = { mode: "terminal", sidebar: false };
   this.renderStatus();
-  void this.switchMode({ mode: "terminal", sidebar: false });
+  void this.switchMode({ mode: "terminal", sidebar: false }, this.initialFocus);
   this.syncToolbarInset();
   this.positionModeThumb(true);
   this.chatRecoveryNeeded = true;
@@ -4669,12 +4670,12 @@ class Detail {
    const newCard = newRow.querySelector<HTMLElement>(".ask-form");
    if (newCard) askSteps.push({ card: newCard, prevHeight: oldCard ? oldCard.getBoundingClientRect().height : null, state });
   };
-  // The working snapshot describes a running step that is drawn: then no other row takes its sentence.
-  const stepRunning = rows.some(row => row.kind === "work" && liveWorkSteps(row, live).length > 0);
-  const nodes = rows.slice(start).map(row => {
+  const drawn = rows.slice(start);
+  const freeWorking = unshownWorking(drawn, live, this.chat?.working);
+  const nodes = drawn.map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
-   const rowWorking = rowLive && !showDetails && !stepRunning ? (this.chat?.working ?? null) : null;
+   const rowWorking = rowLive && !showDetails ? freeWorking : null;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
@@ -4750,7 +4751,7 @@ class Detail {
    workingIntent: this.chat?.working?.intent || "",
    hasTrailingRows: !!(pending && pendingCardShown(rows, start, pending.id)) || this.outgoing.length > 0,
   });
-  const working = this.renderWorking(hideWorking);
+  const working = this.renderWorking(hideWorking, freeWorking);
   if (working) nodes.push(working);
   const recap = this.renderRecap();
   if (recap) nodes.push(recap);
@@ -4820,11 +4821,11 @@ class Detail {
  }
  /** ChatView.sessionFooter's ChatWorkingDots (ChatWorkingDots.swift): while the agent works —
   * its board status, or the transcript's working turn unless the pane is definitively stopped. */
- private renderWorking(suppress = false): HTMLElement | null {
+ private renderWorking(suppress = false, freeWorking = this.chat?.working): HTMLElement | null {
   if (suppress) return null;
   const intent = chatShowDetails()
    ? (this.chat?.working?.intent || "")
-   : (this.chat?.working ? liveStepLabel(this.chat.working.tool, false, this.chat.working.intent) : "");
+   : (freeWorking ? liveStepLabel(freeWorking.tool, false, freeWorking.intent) : "");
   return this.tail.working(this.agentWorking(), intent);
  }
  /** ChatView.outgoingBubble: a prompt sent from here, at the tail until the transcript shows it,

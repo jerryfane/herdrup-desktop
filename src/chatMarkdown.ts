@@ -44,6 +44,8 @@ export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtensio
   html: ({ text }) => /^<br\s*\/?>$/i.test(text) ? "<br>" : escapeHtml(text),
  },
 });
+/** Tags that need no closing tag, so a bare one is no type argument. */
+const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img", "p", "li"]);
 /** Turns type arguments that share a name with an HTML tag ("Promise<object>") into text: a bare
  *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. */
 function keepTypeArguments(tokens: Token[]): Token[] {
@@ -51,7 +53,7 @@ function keepTypeArguments(tokens: Token[]): Token[] {
   if ("tokens" in token && token.tokens) token.tokens = keepTypeArguments(token.tokens);
   if (token.type !== "html") return token;
   const name = /^<([a-z][a-z0-9]*)>$/i.exec(token.raw)?.[1]?.toLowerCase();
-  if (!name || name === "br" || !/\w$/.test(tokens[index - 1]?.raw ?? "")) return token;
+  if (!name || UNCLOSED_TAGS.has(name) || !/\w$/.test(tokens[index - 1]?.raw ?? "")) return token;
   const closed = tokens.slice(index + 1).some(later => later.type === "html" && later.raw.toLowerCase().startsWith(`</${name}`));
   return closed ? token : { type: "text", raw: token.raw, text: token.raw, escaped: false } as Tokens.Text;
  });

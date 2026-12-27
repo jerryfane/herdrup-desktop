@@ -708,6 +708,17 @@ test("first-open fallback focuses the terminal unless another text field has foc
  expect(bodyEl().dataset.mode).toBe("terminal");
  expect(terminalFocusCalls).toBe(0);
  expect(doc.activeElement).toBe(otherField);
+
+ // Nor may it take the cursor from a button (#1491).
+ page.closeInteraction();
+ const button = doc.createElement("button");
+ doc.body.append(button);
+ button.focus();
+ await page.selectInteraction(makeTarget("p-codex-reconnect-quiet"), undefined, false, undefined, { focus: false, animate: false, rebuild: true });
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBe(0);
+ button.remove();
  otherField.remove();
 });
 
