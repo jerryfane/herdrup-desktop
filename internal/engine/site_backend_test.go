@@ -154,13 +154,13 @@ func TestSiteBackend_ListOpenCloseAndStream(t *testing.T) {
 		t.Fatalf("OpenPort: %+v, err=%v", openedPort, err)
 	}
 
-	// GET HTTP stream (no body -> uses OpenStream).
+	// GET HTTP stream (uses OpenStream).
 	hs, err := b.HTTPStream(context.Background(), siteproxy.HTTPStreamParams{
 		PaneID: "w1:p1",
 		SiteID: "site_1",
 		Method: "GET",
 		Path:   "/",
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("HTTPStream: %v", err)
 	}

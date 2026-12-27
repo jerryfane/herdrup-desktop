@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,8 +14,6 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
-
-const siteHTTPStreamBodyChunkBytes = 64 << 10
 
 // SiteBackend returns a siteproxy.Backend adapter backed by this engine Client
 // (real SSH/bridge transport). It enforces capabilities.site_proxy when known.
@@ -129,65 +126,14 @@ func (b *siteBackend) CloseSite(ctx context.Context, paneID, siteID string) (sit
 	return res, nil
 }
 
-func (b *siteBackend) HTTPStream(ctx context.Context, params siteproxy.HTTPStreamParams, body io.Reader) (siteproxy.HTTPStream, error) {
+func (b *siteBackend) HTTPStream(ctx context.Context, params siteproxy.HTTPStreamParams) (siteproxy.HTTPStream, error) {
 	if err := b.checkCapability(ctx, "site.http.stream"); err != nil {
 		return nil, err
 	}
 
-	var stream Stream
-	if body != nil {
-		dx, ok := b.c.t.(Duplexer)
-		if !ok {
-			// Fallback: buffer small body into body_base64 when transport has no duplex.
-			raw, err := io.ReadAll(io.LimitReader(body, 10<<20+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(raw) > 10<<20 {
-				return nil, &siteproxy.WireError{Code: "site_body_too_large", Message: "request body exceeds 10 MiB"}
-			}
-			if len(raw) > 0 {
-				encoded := base64.StdEncoding.EncodeToString(raw)
-				params.BodyBase64 = &encoded
-			}
-			params.StreamBody = false
-			s, err := b.c.t.OpenStream(ctx, "site.http.stream", params)
-			if err != nil {
-				return nil, mapSiteRPCError(b.c.mapError("site.http.stream", err))
-			}
-			stream = s
-		} else {
-			d, err := dx.OpenDuplex(ctx)
-			if err != nil {
-				return nil, mapSiteRPCError(err)
-			}
-			params.StreamBody = true
-			params.BodyBase64 = nil
-			reqLine, err := json.Marshal(siteproxy.RPCEnvelope{
-				ID:     newSiteReqID("site.http.stream"),
-				Method: "site.http.stream",
-				Params: params,
-			})
-			if err != nil {
-				_ = d.Close()
-				return nil, err
-			}
-			if err := d.WriteLine(reqLine); err != nil {
-				_ = d.Close()
-				return nil, err
-			}
-			if err := writeHTTPStreamBody(d, body); err != nil {
-				_ = d.Close()
-				return nil, err
-			}
-			stream = d
-		}
-	} else {
-		s, err := b.c.t.OpenStream(ctx, "site.http.stream", params)
-		if err != nil {
-			return nil, mapSiteRPCError(b.c.mapError("site.http.stream", err))
-		}
-		stream = s
+	stream, err := b.c.t.OpenStream(ctx, "site.http.stream", params)
+	if err != nil {
+		return nil, mapSiteRPCError(b.c.mapError("site.http.stream", err))
 	}
 
 	ackLine, err := stream.Next()
@@ -217,38 +163,6 @@ func (b *siteBackend) HTTPStream(ctx context.Context, params siteproxy.HTTPStrea
 		return nil, fmt.Errorf("site.http.stream: unexpected ack type %q", opened.Type)
 	}
 	return &engineHTTPStream{opened: opened, s: stream}, nil
-}
-
-func writeHTTPStreamBody(d Duplex, body io.Reader) error {
-	buf := make([]byte, siteHTTPStreamBodyChunkBytes)
-	for {
-		n, readErr := body.Read(buf)
-		if n > 0 {
-			line, err := json.Marshal(struct {
-				Op         string `json:"op"`
-				DataBase64 string `json:"data_base64"`
-			}{
-				Op:         "chunk",
-				DataBase64: base64.StdEncoding.EncodeToString(buf[:n]),
-			})
-			if err != nil {
-				return err
-			}
-			if err := d.WriteLine(line); err != nil {
-				return err
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-	if err := d.WriteLine([]byte(`{"op":"end"}`)); err != nil {
-		return err
-	}
-	return d.CloseWrite()
 }
 
 type engineHTTPStream struct {

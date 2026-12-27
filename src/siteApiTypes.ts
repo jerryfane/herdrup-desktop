@@ -51,7 +51,6 @@ export interface SiteTabHandle {
   origin: string;
   host: string;
   port: number;
-  cookieName: string;
 }
 
 export interface AgentOpenedNotice {
@@ -73,6 +72,4 @@ export interface SiteBrowserBackend {
   captureCrop?(rect: { x: number; y: number; width: number; height: number }): Promise<Blob | null>;
   /** Subscribe to debounced site.list_changed events for this pane. */
   onSiteListChanged?(paneId: string, cb: () => void): () => void;
-  /** Send a finalized comment message + cropped PNG attachments to the agent chat. */
-  sendCommentMessage?(message: string, attachments: { name: string; blob: Blob }[]): Promise<void>;
 }

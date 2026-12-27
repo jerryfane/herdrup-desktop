@@ -27,7 +27,9 @@ func TestSecurityAudit_OriginNullDuplicateHeadersAndTransferEncoding(t *testing.
 		req := httptest.NewRequest(http.MethodGet, "http://"+tp.host+path, nil)
 		req.Host = tp.host
 		req.Header.Set("Origin", "null")
-		req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "iframe")
 		rec := httptest.NewRecorder()
 		tp.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
@@ -44,7 +46,6 @@ func TestSecurityAudit_OriginNullDuplicateHeadersAndTransferEncoding(t *testing.
 		req.Host = tp.host
 		req.Header.Add(hdr, "same-origin")
 		req.Header.Add(hdr, "cross-site")
-		req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
 		rec := httptest.NewRecorder()
 		tp.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -55,9 +56,9 @@ func TestSecurityAudit_OriginNullDuplicateHeadersAndTransferEncoding(t *testing.
 	// 3. Transfer-Encoding smuggling refused with 400.
 	req := httptest.NewRequest(http.MethodPost, "http://"+tp.host+"/api", strings.NewReader("abc"))
 	req.Host = tp.host
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.TransferEncoding = []string{"chunked"}
 	req.Header.Set("Transfer-Encoding", "chunked")
-	req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
 	rec := httptest.NewRecorder()
 	tp.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -112,7 +113,7 @@ func TestSecurityAudit_HeaderValidationAndExternalRedirectSchemes(t *testing.T) 
 	tp.inFlightBody.Store(maxAggregateBodyBytes)
 	req := httptest.NewRequest(http.MethodPost, "http://"+tp.host+"/upload", strings.NewReader("payload"))
 	req.Host = tp.host
-	req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec2 := httptest.NewRecorder()
 	tp.ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusServiceUnavailable {
@@ -120,12 +121,12 @@ func TestSecurityAudit_HeaderValidationAndExternalRedirectSchemes(t *testing.T) 
 	}
 	tp.inFlightBody.Store(0)
 
-	// forwardRequestHeaders strips Content-Length.
-	h := http.Header{"Content-Length": {"123"}, "X-Test": {"ok"}}
-	fwd := forwardRequestHeaders(h, tp.cookieName)
+	// forwardRequestHeaders strips Content-Length and Cookie.
+	h := http.Header{"Content-Length": {"123"}, "Cookie": {"browser=leak"}, "X-Test": {"ok"}}
+	fwd := forwardRequestHeaders(h)
 	for _, fh := range fwd {
-		if strings.EqualFold(fh.Name, "content-length") {
-			t.Fatal("forwardRequestHeaders did not strip content-length")
+		if strings.EqualFold(fh.Name, "content-length") || strings.EqualFold(fh.Name, "cookie") {
+			t.Fatalf("forwardRequestHeaders did not strip %s", fh.Name)
 		}
 	}
 	_ = context.Background()
@@ -157,7 +158,7 @@ func TestSecurityAudit_FrameAncestorsMultiPolicyCSP(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "http://"+tp.host+"/", nil)
 	req.Host = tp.host
-	req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec := httptest.NewRecorder()
 	tp.ServeHTTP(rec, req)
 

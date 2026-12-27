@@ -7,7 +7,7 @@
 
 import { isMyGo } from "mygo-runtime";
 import { CommentOverlay } from "./commentOverlay";
-import { Desk } from "./mygo";
+import { Desk, events } from "./mygo";
 import { isAndroidApp } from "./platform";
 import type {
   AgentOpenedNotice,
@@ -169,6 +169,19 @@ function createDefaultBackend(): SiteBrowserBackend {
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return new Blob([bytes], { type: "image/png" });
     },
+    onSiteListChanged(tokenOrPaneId: string, cb: () => void) {
+      if (!isNative) return () => {};
+      const off = events.siteListChanged.on((ev) => {
+        if (ev.token === tokenOrPaneId || ev.paneId === tokenOrPaneId) {
+          cb();
+        }
+      });
+      void Desk.siteWatchList(tokenOrPaneId).catch(() => {});
+      return () => {
+        off();
+        void Desk.siteUnwatchList(tokenOrPaneId).catch(() => {});
+      };
+    },
   };
 }
 
@@ -227,8 +240,7 @@ export function openSiteTab(
     return false;
   };
   let narrowPanel = measureNarrowPanel();
-  let historyStack: string[] = [];
-  let historyIdx = -1;
+  let canGoBack = false;
   let disposed = false;
   const controlListeners = new Set<() => void>();
 
@@ -247,8 +259,6 @@ export function openSiteTab(
     onSend: async (msg, attachments) => {
       if (opts.onSendComment) {
         await opts.onSendComment(msg, attachments);
-      } else if (backend.sendCommentMessage) {
-        await backend.sendCommentMessage(msg, attachments);
       }
     },
     onStateChange: notifyControls,
@@ -326,6 +336,7 @@ export function openSiteTab(
   const closeActiveProxy = async () => {
     const prev = activeHandle;
     activeHandle = null;
+    canGoBack = false;
     if (prev) {
       try {
         await backend.closeTab(prev.tabId);
@@ -355,8 +366,7 @@ export function openSiteTab(
         initialPath && initialPath !== "/"
           ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(initialPath)}`)
           : handle.startUrl;
-      historyStack = [initialPath];
-      historyIdx = 0;
+      canGoBack = false;
       mountIframe(startUrl);
       notifyControls();
     } catch (err) {
@@ -368,13 +378,22 @@ export function openSiteTab(
     }
   };
 
+  const postToSiteFrame = (msg: Record<string, unknown>) => {
+    if (!iframe?.contentWindow || !activeHandle) return;
+    try {
+      iframe.contentWindow.postMessage(
+        msg,
+        activeHandle.origin === "null" ? "*" : activeHandle.origin,
+      );
+    } catch {
+      // Ignore postMessage errors before iframe load.
+    }
+  };
+
   const navigateRelative = (relPath: string) => {
     if (!activeHandle || !iframe) return;
     const clean = relPath.startsWith("/") ? relPath : `/${relPath}`;
-    historyStack = historyStack.slice(0, historyIdx + 1);
-    historyStack.push(clean);
-    historyIdx = historyStack.length - 1;
-    iframe.src = activeHandle.origin + clean;
+    postToSiteFrame({ type: "herdrup-nav-goto", path: clean });
     const currentSite = sites.find((s) => s.id === selectedSiteId);
     if (currentSite) {
       addrInput.value = `${currentSite.host_label}${clean === "/" ? "" : clean}`;
@@ -383,27 +402,31 @@ export function openSiteTab(
   };
 
   const goBack = () => {
-    if (historyIdx > 0 && activeHandle && iframe) {
-      historyIdx--;
-      const path = historyStack[historyIdx] ?? "/";
-      iframe.src = activeHandle.origin + path;
-      notifyControls();
-      return;
-    }
-    try {
-      iframe?.contentWindow?.history.back();
-    } catch {
-      // Cross-origin fallback.
-    }
+    if (!activeHandle || !iframe) return;
+    postToSiteFrame({ type: "herdrup-nav-back" });
   };
 
   const reload = () => {
     if (activeHandle && iframe) {
-      const path = historyStack[historyIdx] ?? "/";
-      iframe.src = activeHandle.origin + path;
+      postToSiteFrame({ type: "herdrup-nav-reload" });
       return;
     }
     void refreshSites();
+  };
+
+  const onFrameMessage = (ev: MessageEvent) => {
+    if (disposed || !activeHandle || !iframe?.contentWindow) return;
+    if (ev.source !== iframe.contentWindow) return;
+    if (ev.origin !== activeHandle.origin) return;
+    const d = ev.data as { type?: unknown; path?: unknown; canGoBack?: unknown } | null;
+    if (!d || d.type !== "herdrup-nav-state" || typeof d.path !== "string") return;
+    if (!d.path.startsWith("/") || d.path.startsWith("//")) return;
+    canGoBack = Boolean(d.canGoBack);
+    const currentSite = sites.find((s) => s.id === selectedSiteId);
+    if (currentSite && document.activeElement !== addrInput) {
+      addrInput.value = `${currentSite.host_label}${d.path === "/" ? "" : d.path}`;
+    }
+    notifyControls();
   };
 
   const syncPhoneScrollbar = () => {
@@ -624,7 +647,7 @@ export function openSiteTab(
         id: "back",
         label: "Back",
         icon: "chevron-left",
-        disabled: historyIdx <= 0 && !activeHandle,
+        disabled: !activeHandle || !canGoBack,
         run: goBack,
       },
       {
@@ -729,6 +752,7 @@ export function openSiteTab(
   const onWindowResize = () => syncNarrowPanel();
   if (typeof window !== "undefined") {
     window.addEventListener("resize", onWindowResize);
+    window.addEventListener("message", onFrameMessage);
   }
 
   renderFloatingPill();
@@ -750,6 +774,7 @@ export function openSiteTab(
       resizeObserver = null;
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onWindowResize);
+        window.removeEventListener("message", onFrameMessage);
       }
       unsubSites?.();
       commentOverlay.dispose();
