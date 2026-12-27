@@ -75,6 +75,7 @@ export class CommentOverlay {
   private activeCapturePromise: Promise<void> | null = null;
   private dragStart: { x: number; y: number } | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private lastObservedSize: { w: number; h: number } | null = null;
   private trackedIframe: HTMLIFrameElement | null = null;
   private disposed = false;
 
@@ -203,8 +204,18 @@ export class CommentOverlay {
     }
     this.desc.container.addEventListener("scroll", this.handleContainerScroll, true);
     if (typeof ResizeObserver !== "undefined") {
-      this.resizeObserver = new ResizeObserver(() => {
-        if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        if (this.disposed) return;
+        const rect = entries[0]?.contentRect;
+        const w = Math.round(rect ? rect.width : this.desc.container.clientWidth);
+        const h = Math.round(rect ? rect.height : this.desc.container.clientHeight);
+        if (!this.lastObservedSize) {
+          this.lastObservedSize = { w, h };
+          return;
+        }
+        if (this.lastObservedSize.w === w && this.lastObservedSize.h === h) return;
+        this.lastObservedSize = { w, h };
+        if (!this.popoverEl.hidden || !this.highlightEl.hidden) {
           this.hidePopover();
         }
       });

@@ -254,7 +254,7 @@ export class CommentPickGate {
 
     const subtitle = label
       ? (role ? `${label} (${role})` : label)
-      : (selector || "Page region");
+      : "Page region";
 
     return {
       kind: "page",
