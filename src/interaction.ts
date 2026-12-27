@@ -4751,9 +4751,10 @@ class Detail {
      setActiveChatFileToken(this.token);
      this.chatTools().openChatFile(file);
     };
-    linkChatFiles(node, path => openFile(chatFileFromPath(path, { paneId, hostId })));
+    const resolveFile = (path: string) => this.tools?.findChatFile(path);
+    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId })));
     if (row.kind === "entry" && row.entry.kind === "reply") {
-     attachReplyFileCards(node, { paneId, hostId, namedAt: row.entry.ts_ms }, openFile);
+     attachReplyFileCards(node, { paneId, hostId, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }
    }
    node.dataset.id = row.id; node.dataset.signature = signature;

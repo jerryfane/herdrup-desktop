@@ -415,21 +415,30 @@ function shouldSkipElement(el: HTMLElement): boolean {
  return false;
 }
 
-function createFileButton(doc: Document, raw: string, path: string, open: (path: string) => void): HTMLButtonElement {
- const btn = doc.createElement("button");
- btn.type = "button";
- btn.className = "chat-file-link";
- btn.textContent = raw;
- btn.title = path;
- btn.setAttribute("data-file-path", path);
- if (btn.dataset) btn.dataset.filePath = path;
- btn.addEventListener("click", (e: Event) => {
+function createFileLink(doc: Document, raw: string, path: string, open: (path: string) => void): HTMLAnchorElement {
+ const link = doc.createElement("a");
+ link.className = "chat-file-link";
+ link.setAttribute("role", "button");
+ link.setAttribute("tabindex", "0");
+ link.textContent = raw;
+ link.title = path;
+ link.setAttribute("data-file-path", path);
+ if (link.dataset) link.dataset.filePath = path;
+ link.addEventListener("click", (e: Event) => {
   e.preventDefault();
   e.stopPropagation();
   open(path);
  });
- boundLinks.add(btn);
- return btn;
+ link.addEventListener("keydown", (e: Event) => {
+  const key = (e as KeyboardEvent).key;
+  if (key === "Enter" || key === " ") {
+   e.preventDefault();
+   e.stopPropagation();
+   open(path);
+  }
+ });
+ boundLinks.add(link);
+ return link;
 }
 
 function decorateAnchor(anchor: HTMLElement, open: (path: string) => void): void {
@@ -461,7 +470,7 @@ function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan
   if (span.start > cursor) {
    parent.insertBefore(doc.createTextNode(text.slice(cursor, span.start)), textNode);
   }
-  parent.insertBefore(createFileButton(doc, span.raw, span.path, open), textNode);
+  parent.insertBefore(createFileLink(doc, span.raw, span.path, open), textNode);
   cursor = span.end;
  }
  if (cursor < text.length) {
@@ -561,17 +570,26 @@ function stableFileId(paneId: string, path: string): string {
  return `cf-${(hash >>> 0).toString(36)}`;
 }
 
+/** Format a human-readable title from a file path (shared by reply cards, tabs, and start page). */
+export function formatChatFileTitle(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1) || path;
+ const dot = base.lastIndexOf(".");
+ const stem = dot > 0 ? base.slice(0, dot) : base;
+ const cleaned = stem.replace(/[-_]+/g, " ").trim();
+ if (!cleaned) return base;
+ return cleaned[0]!.toUpperCase() + cleaned.slice(1);
+}
+
 /** Build a ChatFile descriptor from a normalized path and optional metadata. */
 export function chatFileFromPath(
  path: string,
  meta: { paneId?: string; hostId?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
 ): ChatFile {
  const mime = meta.mime || guessChatFileMime(path);
- const base = path.slice(path.lastIndexOf("/") + 1) || path;
  const paneId = meta.paneId ?? "";
  return {
   id: stableFileId(paneId, path),
-  title: meta.title || base,
+  title: meta.title || formatChatFileTitle(path),
   path,
   kind: classifyChatFileKind(path, mime),
   mime,
@@ -586,7 +604,7 @@ export function chatFileFromPath(
 /** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
 export function collectReplyChatFiles(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; namedAt?: number } = {},
+ meta: { paneId?: string; hostId?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined } = {},
 ): ChatFile[] {
  const seen = new Set<string>();
  const files: ChatFile[] = [];
@@ -594,7 +612,8 @@ export function collectReplyChatFiles(
   const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
   if (!path || seen.has(path)) continue;
   seen.add(path);
-  files.push(chatFileFromPath(path, meta));
+  const resolved = meta.resolveFile?.(path);
+  files.push(resolved ?? chatFileFromPath(path, meta));
  }
  return files;
 }
@@ -602,7 +621,7 @@ export function collectReplyChatFiles(
 /** Append one deduplicated neutral file card per unique file named in a rendered reply. */
 export function attachReplyFileCards(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; namedAt?: number },
+ meta: { paneId?: string; hostId?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined },
  onOpen: (file: ChatFile) => void,
 ): HTMLElement | null {
  container.querySelector(":scope > .cf-card-list")?.remove();

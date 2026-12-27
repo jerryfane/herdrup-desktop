@@ -217,7 +217,7 @@ describe("extractChatFilesFromEntries", () => {
 
   expect(files.map(f => ({ path: f.path, title: f.title, kind: f.kind }))).toEqual([
    { path: "/shop/studio.mp4", title: "Studio video", kind: "video" },
-   { path: "/shop/site/index.html", title: "index", kind: "page" },
+   { path: "/shop/site/index.html", title: "Index", kind: "page" },
    { path: "/shop/orders.xlsx", title: "Orders December", kind: "sheet" },
    { path: "/shop/report.pdf", title: "Shop report", kind: "pdf" },
    { path: "/shop/chart.png", title: "Chart", kind: "image" },

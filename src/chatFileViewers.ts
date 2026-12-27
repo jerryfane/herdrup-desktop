@@ -78,10 +78,9 @@ function renderBrokenState(
   renderMessageState(container, "", message, onSave, onShare);
 }
 
-function baseSaveShareControls(onSave: () => void, onShare: () => void): ViewerControl[] {
+function baseSaveControl(onSave: () => void): ViewerControl[] {
   return [
     { id: "save", label: "Save", icon: "arrow.down.circle", run: onSave },
-    { id: "share", label: "Share", icon: "square.and.arrow.up", run: onShare },
   ];
 }
 
@@ -145,7 +144,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
         },
       });
     }
-    list.push(...baseSaveShareControls(onSave, onShare));
+    list.push(...baseSaveControl(onSave));
     return list;
   };
 
@@ -410,7 +409,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
+    controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -440,37 +439,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
 
   renderMessageState(root, "", isVideo ? "Loading video…" : "Loading audio…");
 
-  const controls = (): ViewerControl[] => {
-    if (broken) return [];
-    const list: ViewerControl[] = [];
-    if (mediaEl) {
-      list.push(
-        {
-          id: "play",
-          label: mediaEl.paused ? "Play" : "Pause",
-          icon: mediaEl.paused ? "play.fill" : "pause.fill",
-          run: () => {
-            if (!mediaEl) return;
-            if (mediaEl.paused) void mediaEl.play().catch(() => {});
-            else mediaEl.pause();
-            notify();
-          },
-        },
-        {
-          id: "mute",
-          label: mediaEl.muted ? "Unmute" : "Mute",
-          icon: mediaEl.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-          run: () => {
-            if (!mediaEl) return;
-            mediaEl.muted = !mediaEl.muted;
-            notify();
-          },
-        },
-      );
-    }
-    list.push(...baseSaveShareControls(onSave, onShare));
-    return list;
-  };
+  const controls = (): ViewerControl[] => (broken ? [] : baseSaveControl(onSave));
 
   void (async () => {
     try {
@@ -482,12 +451,9 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       media.autoplay = false;
       media.preload = "metadata";
       media.setAttribute("aria-label", file.title || file.path);
-      if (isVideo && media instanceof HTMLVideoElement) {
-        media.playsInline = true;
+      if (isVideo) {
+        (media as HTMLVideoElement).playsInline = true;
       }
-      media.addEventListener("play", notify);
-      media.addEventListener("pause", notify);
-      media.addEventListener("volumechange", notify);
       media.addEventListener("error", () => {
         if (!disposed) {
           broken = true;
@@ -647,7 +613,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
       id: "zoom-in", label: "Larger text", icon: "plus", disabled: fontSize >= 22,
       run: () => { if (fontSize < 22 && pageEl) { fontSize += 2; pageEl.style.fontSize = `${fontSize}px`; notify(); } },
     },
-    ...baseSaveShareControls(onSave, onShare),
+    ...baseSaveControl(onSave),
   ]);
 
   void (async () => {
@@ -812,7 +778,7 @@ function createSlidesViewer(file: ChatFile): ChatFileViewer {
         });
       }
     }
-    list.push(...baseSaveShareControls(onSave, onShare));
+    list.push(...baseSaveControl(onSave));
     return list;
   };
 
@@ -897,7 +863,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
+    controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -971,7 +937,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
+    controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -1048,20 +1014,243 @@ export function openViewer(file: ChatFile): ChatFileViewer {
   }
 }
 
-function shortKindBadge(kind: ChatFileKind, _path: string): string {
-  switch (kind) {
-    case "image": return "Image";
-    case "pdf": return "PDF";
-    case "sheet": return "Table";
-    case "document": return "Document";
-    case "slides": return "Slides";
-    case "audio": return "Audio";
-    case "video": return "Video";
-    case "page": return "Web page";
-    case "text": return "Text";
-    case "archive": return "Archive";
-    default: return "File";
+const THUMB_CSV_MAX_BYTES = 8 * 1024;
+const THUMB_OFFICE_MAX_BYTES = 2 * 1024 * 1024;
+const THUMB_CACHE_MAX = 64;
+const THUMB_TABLE_MAX_ROWS = 5;
+const THUMB_TABLE_MAX_COLS = 4;
+
+export type ThumbPreviewData =
+  | { kind: "sheet"; headers: string[]; rows: string[][] }
+  | { kind: "doc"; heading: string; lines: string[] };
+
+const thumbPreviewCache = new Map<string, ThumbPreviewData | null>();
+const thumbCallbacks = new WeakMap<Element, () => void>();
+let thumbObserver: IntersectionObserver | null = null;
+let thumbQueue: Promise<void> = Promise.resolve();
+
+export function clearThumbPreviewCache(): void {
+  thumbPreviewCache.clear();
+}
+
+function putThumbCache(key: string, value: ThumbPreviewData | null): void {
+  if (thumbPreviewCache.has(key)) thumbPreviewCache.delete(key);
+  while (thumbPreviewCache.size >= THUMB_CACHE_MAX) {
+    const oldest = thumbPreviewCache.keys().next().value;
+    if (oldest === undefined) break;
+    thumbPreviewCache.delete(oldest);
   }
+  thumbPreviewCache.set(key, value);
+}
+
+function enqueueThumbWork(task: () => Promise<void>): void {
+  thumbQueue = thumbQueue.then(task, task);
+}
+
+function observeThumbVisible(target: HTMLElement, onVisible: () => void): void {
+  if (typeof IntersectionObserver !== "function") return;
+  if (!thumbObserver) {
+    thumbObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const cb = thumbCallbacks.get(entry.target);
+        if (cb) {
+          thumbCallbacks.delete(entry.target);
+          thumbObserver?.unobserve(entry.target);
+          cb();
+        }
+      }
+    }, { rootMargin: "100px" });
+  }
+  thumbCallbacks.set(target, onVisible);
+  thumbObserver.observe(target);
+}
+
+async function readBoundedRanges(
+  file: ChatFile,
+  maxBytes: number,
+  version: string,
+  expectedSize: number,
+): Promise<Uint8Array | null> {
+  if (expectedSize <= 0 || expectedSize > maxBytes) return null;
+  const cached = getCachedFileBytes(file);
+  if (cached && cached.bytes.length <= maxBytes) return cached.bytes;
+  const source = getChatFileSource();
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  let ver = version;
+  while (offset < maxBytes) {
+    const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
+    const chunk = await source.readRange(file, offset, want, ver);
+    if (chunk.version) ver = chunk.version;
+    if (chunk.size > maxBytes) return null;
+    if (chunk.bytes.length > 0) {
+      parts.push(chunk.bytes);
+      offset += chunk.bytes.length;
+    }
+    if (chunk.eof || chunk.bytes.length === 0) break;
+  }
+  if (offset === 0 || offset > maxBytes) return null;
+  const merged = new Uint8Array(offset);
+  let pos = 0;
+  for (const p of parts) {
+    merged.set(p, pos);
+    pos += p.length;
+  }
+  return merged;
+}
+
+/** Read and parse only the bounded beginning of a table, document, or slide deck for its tile preview. */
+export async function loadThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null> {
+  if (!file.exists) return null;
+  if (file.kind !== "sheet" && file.kind !== "document" && file.kind !== "slides") return null;
+
+  const source = getChatFileSource();
+  let st: { size: number; mime: string; version: string };
+  try {
+    st = await source.stat(file);
+  } catch {
+    return null;
+  }
+  const version = st.version || `${st.size}:${file.namedAt}`;
+  const key = `${file.hostId}\0${file.paneId}\0${file.path}\0${version}`;
+  if (thumbPreviewCache.has(key)) return thumbPreviewCache.get(key) ?? null;
+
+  let result: ThumbPreviewData | null = null;
+  try {
+    const lower = file.path.toLowerCase();
+    const mime = (st.mime || file.mime || "").toLowerCase();
+
+    if (file.kind === "sheet") {
+      let sheet: ParsedSheet | undefined;
+      if (lower.endsWith(".xlsx") || mime.includes("spreadsheetml")) {
+        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
+        if (bytes) {
+          const sheets = await parseXlsx(bytes, { maxSheets: 1, maxRows: THUMB_TABLE_MAX_ROWS + 1, maxCols: THUMB_TABLE_MAX_COLS });
+          sheet = sheets[0];
+        }
+      } else {
+        const chunk = await source.readRange(file, 0, THUMB_CSV_MAX_BYTES, st.version);
+        if (chunk.bytes.length > 0) {
+          let text = new TextDecoder("utf-8").decode(chunk.bytes);
+          if (!chunk.eof) {
+            const lastNl = text.lastIndexOf("\n");
+            if (lastNl > 0) text = text.slice(0, lastNl);
+          }
+          sheet = parseCsv(text, file.title || "Table", mime);
+        }
+      }
+      if (sheet && sheet.rows.length > 0) {
+        const headers = (sheet.rows[0] ?? []).slice(0, THUMB_TABLE_MAX_COLS);
+        const rows = sheet.rows.slice(1, 1 + THUMB_TABLE_MAX_ROWS).map(r => r.slice(0, THUMB_TABLE_MAX_COLS));
+        if (headers.some(c => c.trim()) || rows.some(r => r.some(c => c.trim()))) {
+          result = { kind: "sheet", headers, rows };
+        }
+      }
+    } else if (file.kind === "document") {
+      if (lower.endsWith(".docx") || mime.includes("wordprocessingml")) {
+        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
+        if (bytes) {
+          const parsed = await parseDocx(bytes, { maxBlocks: 8 });
+          let heading = "";
+          const lines: string[] = [];
+          for (const block of parsed.blocks) {
+            if (block.kind === "heading") {
+              const text = block.runs.map(r => r.text).join("").trim();
+              if (!text) continue;
+              if (!heading) heading = text;
+              else if (lines.length < 3) lines.push(text);
+            } else if (block.kind === "paragraph") {
+              const text = block.runs.map(r => r.text).join("").trim();
+              if (!text) continue;
+              if (!heading) heading = text;
+              else if (lines.length < 3) lines.push(text);
+            } else if (block.kind === "table" && block.rows.length > 0 && lines.length < 3) {
+              const first = block.rows[0]!.filter(Boolean).join(" · ");
+              if (first) lines.push(first);
+            }
+          }
+          if (heading || lines.length > 0) {
+            result = { kind: "doc", heading: heading || file.title, lines };
+          }
+        }
+      }
+    } else if (file.kind === "slides") {
+      if (lower.endsWith(".pptx") || mime.includes("presentationml")) {
+        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
+        if (bytes) {
+          const parsed = await parsePptx(bytes, { maxSlides: 1 });
+          const slide = parsed.slides[0];
+          if (slide) {
+            const lines = slide.paragraphs.slice(0, 3);
+            if (lines.length === 0 && slide.tables[0]?.[0]) {
+              lines.push(slide.tables[0][0].filter(Boolean).join(" · "));
+            }
+            if (slide.title || lines.length > 0) {
+              result = { kind: "doc", heading: slide.title || file.title, lines };
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    result = null;
+  }
+
+  putThumbCache(key, result);
+  return result;
+}
+
+function renderThumbPreviewDom(data: ThumbPreviewData): HTMLElement {
+  if (data.kind === "sheet") {
+    const wrap = el("div", "cf-thumb-table-preview");
+    const tbl = document.createElement("table");
+    tbl.className = "cf-thumb-mini-table";
+    const colCount = Math.max(data.headers.length, ...data.rows.map(r => r.length), 1);
+    const thead = document.createElement("thead");
+    const htr = document.createElement("tr");
+    for (let c = 0; c < colCount; c++) {
+      htr.append(el("th", undefined, data.headers[c]?.trim() || colLetter(c)));
+    }
+    thead.append(htr);
+    const tbody = document.createElement("tbody");
+    for (const r of data.rows) {
+      const tr = document.createElement("tr");
+      for (let c = 0; c < colCount; c++) {
+        tr.append(el("td", undefined, r[c] ?? ""));
+      }
+      tbody.append(tr);
+    }
+    tbl.append(thead, tbody);
+    wrap.append(tbl);
+    return wrap;
+  }
+
+  const wrap = el("div", "cf-thumb-doc-preview");
+  if (data.heading) wrap.append(el("div", "cf-thumb-doc-heading", data.heading));
+  for (const line of data.lines) {
+    wrap.append(el("p", "cf-thumb-doc-text", line));
+  }
+  return wrap;
+}
+
+function thumbIconClass(kind: ChatFileKind): string {
+  switch (kind) {
+    case "page": return "ti-page";
+    case "audio": return "ti-media";
+    case "video": return "ti-video";
+    case "image": return "ti-preview";
+    case "archive": return "ti-archive";
+    case "pdf": return "ti-pdf";
+    case "sheet": return "ti-sheet";
+    default: return "ti-document";
+  }
+}
+
+function makeIconThumbGlyph(kind: ChatFileKind): HTMLElement {
+  const icon = el("span", `tool-icon cf-thumb-icon ${thumbIconClass(kind)}`);
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
 }
 
 /** Build a lightweight miniature preview for a file (used in reply cards and the start page). */
@@ -1069,7 +1258,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
   const box = el("div", `cf-thumb cf-thumb--${file.kind}`);
 
   if (file.kind === "pdf" || file.kind === "document" || file.kind === "slides") {
-    box.classList.add("cf-thumb--paper");
+    box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--paper`;
     const doc = el("div", "cf-thumb-doc");
     doc.append(
       el("div", "cf-thumb-doc-title", file.title || "Document"),
@@ -1094,23 +1283,40 @@ export function thumbnail(file: ChatFile): HTMLElement {
       void renderPdfThumbnail(file, canvas).then(ok => {
         if (ok && box.isConnected) box.replaceChildren(canvas);
       });
+    } else if ((file.kind === "document" || file.kind === "slides") && file.exists) {
+      observeThumbVisible(box, () => {
+        enqueueThumbWork(async () => {
+          if (!box.isConnected) return;
+          const data = await loadThumbPreview(file);
+          if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
+        });
+      });
     }
     return box;
   }
 
   if (file.kind === "sheet") {
-    box.classList.add("cf-thumb--paper");
+    box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--paper`;
     const grid = el("div", "cf-thumb-sheet");
     for (let i = 0; i < 12; i++) {
       grid.append(el("span", i < 3 ? "cf-thumb-sheet-cell cf-thumb-sheet-cell--head" : "cf-thumb-sheet-cell"));
     }
     box.append(grid);
+    if (file.exists) {
+      observeThumbVisible(box, () => {
+        enqueueThumbWork(async () => {
+          if (!box.isConnected) return;
+          const data = await loadThumbPreview(file);
+          if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
+        });
+      });
+    }
     return box;
   }
 
   if (file.kind === "image") {
-    const badge = el("span", "cf-thumb-badge", shortKindBadge(file.kind, file.path));
-    box.append(badge);
+    box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
+    box.append(makeIconThumbGlyph("image"));
     if (file.exists) {
       const cached = getCachedFileBytes(file);
       const load = cached ? Promise.resolve(cached) : loadFileBytes(file);
@@ -1130,19 +1336,14 @@ export function thumbnail(file: ChatFile): HTMLElement {
           copy.set(loaded.bytes);
           img.src = URL.createObjectURL(new Blob([copy], { type: loaded.mime || file.mime || "image/png" }));
         }
+        box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);
       }).catch(() => {});
     }
     return box;
   }
 
-  if (file.kind === "video") {
-    const play = el("span", "cf-thumb-play");
-    play.innerHTML = '<svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M1 1.2v9.6L9.2 6 1 1.2z"/></svg>';
-    box.append(play);
-    return box;
-  }
-
-  box.append(el("span", "cf-thumb-badge", shortKindBadge(file.kind, file.path)));
+  box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
+  box.append(makeIconThumbGlyph(file.kind));
   return box;
 }

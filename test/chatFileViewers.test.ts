@@ -12,6 +12,7 @@ import {
   type ChatFile,
   type ChatFileByteSource,
 } from "../src/chatFiles";
+import { clearThumbPreviewCache, loadThumbPreview } from "../src/chatFileViewers";
 import { readFullViaRanges } from "../src/chatFileReader";
 import { openZip } from "../src/chatFileZip";
 import { parseCsv } from "../src/chatFileCsv";
@@ -334,5 +335,127 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(viewer.element.className).toContain("ipv-root");
     expect(viewer.controls().map(c => c.id)).toEqual(["width", "reload", "stop"]);
     viewer.dispose();
+  });
+
+  test("bounded tile previews read header/rows for CSV, page/slide 1 for Office, cache by version, and skip huge Office files", async () => {
+    clearThumbPreviewCache();
+    const enc = new TextEncoder();
+    const csvText = "Order ID,Product,Units\nORD-1,Gift box,2\nORD-2,Candle set,3\n";
+    const csvBytes = enc.encode(csvText);
+    const docxBytes = makeStoredZip({
+      "word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Shop Summary</w:t></w:r></w:p><w:p><w:r><w:t>Sales rose 39% in December.</w:t></w:r></w:p></w:body></w:document>`,
+    });
+    const pptxBytes = makeStoredZip({
+      "ppt/presentation.xml": `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      "ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>`,
+      "ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>December Review</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>312 orders completed.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    });
+
+    let csvRangeCalls = 0;
+    let csvVersion = "v1";
+    const source: ChatFileByteSource = {
+      async stat(file) {
+        if (file.path === "/shop/orders.csv") return { size: 20 * 1024 * 1024, mime: "text/csv", version: csvVersion };
+        if (file.path === "/shop/summary.docx") return { size: docxBytes.length, mime: file.mime, version: "v1" };
+        if (file.path === "/shop/deck.pptx") return { size: pptxBytes.length, mime: file.mime, version: "v1" };
+        if (file.path === "/shop/huge.pptx") return { size: 15 * 1024 * 1024, mime: file.mime, version: "v1" };
+        throw new Error("not found");
+      },
+      async readRange(file, offset, length) {
+        if (file.path === "/shop/orders.csv") {
+          csvRangeCalls++;
+          expect(length).toBeLessThanOrEqual(8192);
+          const slice = csvBytes.subarray(offset, Math.min(csvBytes.length, offset + length));
+          return { bytes: slice, size: csvBytes.length, eof: true, version: csvVersion };
+        }
+        const buf = file.path === "/shop/summary.docx" ? docxBytes : pptxBytes;
+        const slice = buf.subarray(offset, Math.min(buf.length, offset + length));
+        return { bytes: slice, size: buf.length, eof: offset + slice.length >= buf.length, version: "v1" };
+      },
+    };
+    setChatFileSource(source);
+
+    const csvFile = chatFileFromPath("/shop/orders.csv");
+    const csvPreview = await loadThumbPreview(csvFile);
+    expect(csvPreview).toEqual({
+      kind: "sheet",
+      headers: ["Order ID", "Product", "Units"],
+      rows: [["ORD-1", "Gift box", "2"], ["ORD-2", "Candle set", "3"]],
+    });
+    // Cached for same version: no extra range read.
+    await loadThumbPreview(csvFile);
+    expect(csvRangeCalls).toBe(1);
+    // Version change invalidates cache.
+    csvVersion = "v2";
+    await loadThumbPreview(csvFile);
+    expect(csvRangeCalls).toBe(2);
+
+    const docPreview = await loadThumbPreview(chatFileFromPath("/shop/summary.docx"));
+    expect(docPreview).toEqual({ kind: "doc", heading: "Shop Summary", lines: ["Sales rose 39% in December."] });
+
+    const slidePreview = await loadThumbPreview(chatFileFromPath("/shop/deck.pptx"));
+    expect(slidePreview).toEqual({ kind: "doc", heading: "December Review", lines: ["312 orders completed."] });
+
+    // Oversized Office file stays on grey placeholder (returns null without reading ranges).
+    expect(await loadThumbPreview(chatFileFromPath("/shop/huge.pptx"))).toBeNull();
+    setChatFileSource(null);
+  });
+
+  test("web page, audio, archive, and unknown thumbnails use calm app icons without text badges", () => {
+    const cases: Array<[string, string]> = [
+      ["/shop/calculator.html", "ti-page"],
+      ["/shop/voice.wav", "ti-media"],
+      ["/shop/export.zip", "ti-archive"],
+      ["/shop/mystery.bin", "ti-document"],
+    ];
+    for (const [path, expectedIcon] of cases) {
+      const thumb = thumbnail(chatFileFromPath(path)) as unknown as FakeElement;
+      expect(thumb.classList.contains("cf-thumb--icon")).toBe(true);
+      const icon = thumb.all().find((n: any) => n.className?.includes("cf-thumb-icon"));
+      expect(icon).toBeDefined();
+      expect(icon!.className).toContain(expectedIcon);
+      expect(thumb.all().find((n: any) => n.className?.includes("cf-thumb-badge"))).toBeUndefined();
+    }
+  });
+
+  test("floating controls omit duplicated share, play, and mute buttons", () => {
+    const audioViewer = openViewer(chatFileFromPath("/shop/voice.wav"));
+    expect(audioViewer.controls().map(c => c.id)).toEqual(["save"]);
+    audioViewer.dispose();
+
+    const videoViewer = openViewer(chatFileFromPath("/shop/clip.mp4"));
+    expect(videoViewer.controls().map(c => c.id)).toEqual(["save"]);
+    videoViewer.dispose();
+
+    const sheetViewer = openViewer(chatFileFromPath("/shop/orders.csv"));
+    expect(sheetViewer.controls().map(c => c.id)).toEqual(["save"]);
+    sheetViewer.dispose();
+  });
+
+  test("reply cards use the same humanized title everywhere with kind/size subtitle and filename tooltip", () => {
+    const doc = globalThis.document as unknown as FakeDocument;
+    const reply = doc.createElement("div") as unknown as FakeElement;
+    const p = doc.createElement("p") as unknown as FakeElement;
+    p.append(doc.createTextNode("Saved /shop/shop-report.pdf and /shop/calculator.html."));
+    reply.append(p);
+
+    linkChatFiles(reply as unknown as HTMLElement, () => {});
+    const known = new Map<string, ChatFile>([
+      ["/shop/calculator.html", chatFileFromPath("/shop/calculator.html", { title: "Price calculator", size: 2048 })],
+    ]);
+    const strip = attachReplyFileCards(
+      reply as unknown as HTMLElement,
+      { paneId: "p1", hostId: "h1", resolveFile: path => known.get(path) },
+      () => {},
+    ) as unknown as FakeElement;
+    const cards = strip.all().filter((n: any) => n.className?.includes("cf-card") && n.tagName === "button");
+    expect(cards.length).toBe(2);
+    expect(cards[0]!.querySelector(".cf-card-title")?.textContent).toBe("Shop report");
+    expect(cards[0]!.querySelector(".cf-card-meta")?.textContent).toBe("PDF");
+    expect(cards[0]!.title).toBe("shop-report.pdf");
+
+    expect(cards[1]!.querySelector(".cf-card-title")?.textContent).toBe("Price calculator");
+    expect(cards[1]!.querySelector(".cf-card-meta")?.textContent).toBe("Web page, 2.0 KB");
+    expect(cards[1]!.title).toBe("calculator.html");
   });
 });

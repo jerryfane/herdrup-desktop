@@ -146,9 +146,9 @@ test("linkChatFiles decorates filenames, inline code, and local anchors while pr
 
  const links = root.findAll(el => el.className.split(/\s+/).includes("chat-file-link"));
  expect(links.map(l => [l.tagName, l.fullText(), l.getAttribute("data-file-path")])).toEqual([
-  ["BUTTON", "copy.md", "copy.md"],
-  ["BUTTON", "src/chatFiles.ts:42:10", "src/chatFiles.ts"],
-  ["BUTTON", "trail.webp", "trail.webp"],
+  ["A", "copy.md", "copy.md"],
+  ["A", "src/chatFiles.ts:42:10", "src/chatFiles.ts"],
+  ["A", "trail.webp", "trail.webp"],
   ["A", "final copy", "docs/copy.md"],
  ]);
 
