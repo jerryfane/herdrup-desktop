@@ -23,7 +23,7 @@ import { ComposerDictation } from "./dictation";
 import { ChatListenPlayer, createListenButton } from "./chatListenPlayer";
 import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { canListenInEnvironment } from "./browserSpeech";
-import { markdown, readableMarkdown } from "./chatMarkdown";
+import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
@@ -5584,7 +5584,8 @@ class Detail {
    const details = el("details", "chat-thought"); details.dataset.id = `t:${work.id}`;
    const summary = this.workSummary(details);
    const line = thought.split(/\r?\n/)[0] ?? thought, end = line.indexOf(". ");
-   summary.append(el("strong", "", "Thought"), el("span", "thought-preview", end < 0 ? line : line.slice(0, end + 1)));
+   const preview = inlineMarkdown(end < 0 ? line : line.slice(0, end + 1)); preview.className = "thought-preview";
+   summary.append(el("strong", "", "Thought"), preview);
    const text = work.thoughts.join("\n\n"), content = markdown(text);
    this.bindMessageMenu(content, text, true);
    details.append(summary, content); group.append(details);

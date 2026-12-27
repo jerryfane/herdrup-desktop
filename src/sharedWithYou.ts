@@ -27,9 +27,6 @@ export interface SharedGrant { agent: string; open: ShareOpen; pending?: string;
  *  on it, held here first, each opening on its own. */
 export interface SharedMachine { hostID: string; machine: string; owner: string; agents: string[]; grants: SharedGrant[] }
 
-/** Whether a row of m opens a share only the account has: opening it adds this device (the owner
- *  sees each device), whatever grants the machine's other rows hold. */
-export const addsDevice = (m: Pick<SharedMachine, "grants">) => m.grants.some(g => g.open.kind === "synced");
 
 /** The grants this device holds and the account's synced shares, one entry per machine (host id),
  *  in the order they first come: the grants, then the shares only the account has. A synced share
@@ -71,15 +68,6 @@ export function sharedMachines(grants: readonly Access[], synced: readonly Synce
 /** The row's second line: the agents, then "shared by <owner>", leaving out what is empty. */
 export function sharedLine(m: Pick<SharedMachine, "agents" | "owner">): string {
  return [m.agents.join(", "), m.owner ? `shared by ${m.owner}` : ""].filter(Boolean).join(" · ");
-}
-
-/** The note under rows the account brought: nothing to accept, and the owner sees this device.
- *  Shown while any row opens a share only the account has (addsDevice), on any machine. */
-export function accountNote(machines: readonly SharedMachine[]): string | null {
- const adding = machines.filter(addsDevice);
- if (adding.length === 0) return null;
- const owners = [...new Set(adding.map(m => m.owner).filter(Boolean))];
- return `From your HerdrUp account: nothing to accept here. ${owners.length === 1 ? `${owners[0]} sees` : "The owner sees"} each device you open it on.`;
 }
 
 /** Opens a machine's row: its grant, or the synced share (this device joins it). */
@@ -124,8 +112,6 @@ export function sharedListStale(previous: Pick<ConnState, "guest">, next: Pick<C
  *  rows disabled while another connect runs. label: the heading. */
 export function sharedSection(symbol: SymbolRenderer, opened: () => void, report: (error: unknown) => void, busy: () => boolean = () => false, label = "SHARED WITH YOU") {
  const { root, rows } = hostSection(label); root.hidden = true;
- const note = element("p", "host-home-note host-shared-note"); note.hidden = true;
- root.append(note);
  let version = 0;
  const openRow = (grants: readonly SharedGrant[], icon: HTMLElement, lines: HTMLElement, chevron: HTMLElement) => {
   const row = element("button", "host-home-row"); row.type = "button"; row.disabled = busy();
@@ -169,8 +155,6 @@ export function sharedSection(symbol: SymbolRenderer, opened: () => void, report
    }
    if (at !== version) return false;
    rows.replaceChildren(...nodes);
-   const words = accountNote(machines);
-   note.textContent = words ?? ""; note.hidden = words === null;
    root.hidden = machines.length === 0;
    return true;
   },
