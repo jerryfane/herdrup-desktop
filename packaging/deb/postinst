@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+APP_PROFILE="/etc/apparmor.d/herdrup"
+if [ "$1" = "configure" ] && [ -f "$APP_PROFILE" ]; then
+    # Load the profile only when AppArmor is active; systems without
+    # AppArmor or with an older parser (pre-abi/4.0) do not restrict user
+    # namespaces, so a parse failure must not break package installation.
+    if command -v apparmor_parser >/dev/null 2>&1 && (aa-enabled --quiet 2>/dev/null || [ -d /sys/kernel/security/apparmor ]); then
+        apparmor_parser -r -T -W "$APP_PROFILE" 2>/dev/null || true
+    fi
+fi

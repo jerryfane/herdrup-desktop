@@ -1092,7 +1092,10 @@ guest invite page's Get HerdrUp for desktop, which opens `releases/latest`, alwa
 stable release, and installed apps take previews only with Get previews on. Run on demand
 (`gh workflow run release.yml --ref <branch>`), the workflow builds and checks the same files and
 keeps them as artifacts of the run, with no release. With [signed app updates](#signing-app-updates),
-each platform's update archive, deltas and `update-<platform>.json` go on the release too.
+each platform's update archive, deltas and `update-<platform>.json` go on the release too. Every
+release also carries `v0.1.2-preview.27`'s `update-linux-<arch>.json` manifests unchanged (fetched
+in the `checksums` job so `SHA256SUMS` has one writer and on-demand runs cover the step) so older
+GTK 3 installs still reach the bridge; the `v0.1.2-preview.27` release must not be deleted.
 
 ### Signing app updates
 

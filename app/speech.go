@@ -148,7 +148,7 @@ func (d *Dictation) launch(token string, plan dictationPlan, path string, args .
 		cancel()
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := withoutWebKitSandboxOff(cmd.Start); err != nil {
 		cancel()
 		control.Close()
 		if plan.engine == voiceEngineOpenRouter {

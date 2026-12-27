@@ -394,6 +394,7 @@ func (u *appUpdates) runInstall(release *appRelease) {
 	s.Phase = "restarting"
 	u.setLocked(s)
 	u.mu.Unlock()
+	clearWebKitSandboxOff()
 	u.relaunch()
 }
 

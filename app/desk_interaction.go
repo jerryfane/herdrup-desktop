@@ -1316,7 +1316,7 @@ func (d *Desk) OpenExternalURL(raw string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "mailto") {
 		return errors.New("unsupported link scheme")
 	}
-	return mygo.Shell.OpenExternal(raw)
+	return mygoOpenExternal(raw)
 }
 
 // ReadAgentText powers the native pane menu's Copy screen / Copy recent output.

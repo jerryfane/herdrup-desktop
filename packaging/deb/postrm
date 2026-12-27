@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+APP_PROFILE="/etc/apparmor.d/herdrup"
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if command -v apparmor_parser >/dev/null 2>&1 && (aa-enabled --quiet 2>/dev/null || [ -d /sys/kernel/security/apparmor ]); then
+        if [ -f "$APP_PROFILE" ]; then
+            apparmor_parser -R "$APP_PROFILE" 2>/dev/null || true
+        else
+            printf 'profile herdrup {}\n' | apparmor_parser -R 2>/dev/null || true
+        fi
+    fi
+fi
+if [ "$1" = "purge" ] && [ ! -e "$APP_PROFILE" ]; then
+    rm -f /var/cache/apparmor/*/herdrup || true
+    rmdir /etc/apparmor.d 2>/dev/null || true
+fi

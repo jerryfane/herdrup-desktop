@@ -523,6 +523,17 @@ func saveFolder() string {
 	return home
 }
 
-func mygoOpenPath(path string) error { return mygo.Shell.OpenPath(path) }
+var (
+	shellOpenExternal = func(raw string) error { return mygo.Shell.OpenExternal(raw) }
+	shellOpenPath     = func(path string) error { return mygo.Shell.OpenPath(path) }
+)
+
+func mygoOpenExternal(raw string) error {
+	return withoutWebKitSandboxOff(func() error { return shellOpenExternal(raw) })
+}
+
+func mygoOpenPath(path string) error {
+	return withoutWebKitSandboxOff(func() error { return shellOpenPath(path) })
+}
 
 func mygoWriteText(text string) { mygo.Clipboard.WriteText(text) }
