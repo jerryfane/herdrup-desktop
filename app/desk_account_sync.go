@@ -55,6 +55,9 @@ type syncState struct {
 	// differs from it was edited here. Device-local fields such as whether
 	// this device signs in with a key are not part of it.
 	Baseline map[string]account.HostBody `json:"baseline,omitempty"`
+	// HostAttempts is the journal of machine writes sent, by sync id
+	// (promptAttempt).
+	HostAttempts map[string][]promptAttempt `json:"hostAttempts,omitempty"`
 	// PromptsPulled is set once Mirror holds the account's prompts: a state
 	// from before prompts synced pulls everything once.
 	PromptsPulled bool `json:"promptsPulled,omitempty"`
@@ -242,6 +245,12 @@ type syncState struct {
 // the same value before the deadline is taken for this device's own late
 // write, and a value switched back to here goes over it: likelier than for
 // a prompt, as a setting such as voice.engine has only a few values.
+//
+// The machines are journaled too (HostAttempts, Hash hostHash's), so a
+// machine changed here after a send whose answer was lost, even back to its
+// baseline, is an edit over that send once it shows as landed. A send
+// leaves the machine's baseline as it is, and maxVariants doesn't hold its
+// edit back.
 type promptAttempt struct {
 	Base int64    `json:"base"`
 	Hash string   `json:"hash,omitempty"`
@@ -331,6 +340,14 @@ func sendHash(b account.PromptBody) string {
 // settingHash identifies the value of a setting's write in the journal.
 func settingHash(value string) string {
 	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// hostHash identifies the shared fields of a machine's write in the journal.
+func hostHash(b account.HostBody) string {
+	b = sharedOf(b)
+	raw, _ := json.Marshal([]any{b.Nickname, b.Host, b.Port, b.Username})
+	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
@@ -970,7 +987,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			knownShares[c.ID] = true
 		}
 	}
-	pending, baseline := latest.Deletes, latest.Baseline
+	pending, baseline, hostAttempts := latest.Deletes, latest.Baseline, latest.HostAttempts
 	pendingPrompts, promptBaseline, lastSync, attempts := latest.PromptDeletes, latest.PromptBaseline, latest.LastSync, latest.PromptAttempts
 	lastSent, baselineHash := latest.PromptLastSent, latest.PromptBaselineHash
 	removed, pushFrom := latest.Removed, latest.PushFrom
@@ -984,7 +1001,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		}
 		maps.Copy(retainedSettings, settingsBaseline)
 		settingsBaseline, settingAttempts = nil, nil
-		pending, baseline = nil, nil
+		pending, baseline, hostAttempts = nil, nil, nil
 		pendingPrompts, promptBaseline, lastSync, attempts = nil, nil, nil, nil
 		lastSent, baselineHash = nil, nil
 		removed, pushFrom = nil, ""
@@ -1028,6 +1045,10 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	// their deadline (promptAttempt), are settled.
 	attempts = settleAttempts("prompts", attempts, revs, pull.NowMs)
 	settingAttempts = settleAttempts("settings", settingAttempts, revs, pull.NowMs)
+	hostAttempts = settleAttempts("hosts", hostAttempts, revs, pull.NowMs)
+	maps.DeleteFunc(hostAttempts, func(id string, _ []promptAttempt) bool {
+		return !slices.ContainsFunc(st.Machines, func(m Machine) bool { return m.SyncID == id })
+	})
 	// A delete made here of a prompt whose upload may still land (sent,
 	// unanswered, and based on the revision the account still holds, 0
 	// for none) stays pending, unsent while the account holds no live
@@ -1072,7 +1093,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		return hasBaseline || !slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id })
 	})
 	removed = usedRemoved(removed, st.Machines, deletes, prompts, promptDeletes, attempts, slices.Concat(shareWrites, shareDeletes))
-	state = syncState{AccountID: acct, Mirror: mirror, Deletes: deletes, Baseline: baseline, PromptsPulled: true,
+	state = syncState{AccountID: acct, Mirror: mirror, Deletes: deletes, Baseline: baseline, HostAttempts: hostAttempts, PromptsPulled: true,
 		SettingsPulled: true, SettingsBaseline: settingsBaseline, RetainedSettings: retainedSettings, SettingAttempts: settingAttempts,
 		PromptDeletes: promptDeletes, PromptBaseline: promptBaseline, PromptBaselineHash: baselineHash, PromptAttempts: attempts, PromptLastSent: lastSent,
 		SharesPulled: true, ShareWrites: shareWrites, ShareDeletes: shareDeletes, ShareRefusals: noteShareRefusals(latest.ShareRefusals, shareWrites, nil, nil),
@@ -1709,18 +1730,19 @@ func settleAttempts(collection string, attempts map[string][]promptAttempt, revs
 	return out
 }
 
-// sentAttempt is one send of a prompt or setting write: its id in the
+// sentAttempt is one send of a prompt, setting or machine write: its id in the
 // journal entry of its base, and the history it was journaled in
 // (syncState.History).
 type sentAttempt struct {
 	ID      string
 	Base    int64
 	History int64
-	Setting string // the setting's key ("" for a prompt)
+	Setting string // the setting's key ("" for any other)
+	Host    string // the machine's sync id ("" for any other)
 }
 
-// sendKey is an item's key in a request's sends: a prompt's id, or
-// "settings/" and a setting's key.
+// sendKey is an item's key in a request's sends: a prompt's id,
+// "settings/" and a setting's key, or "hosts/" and a machine's sync id.
 func sendKey(collection, id string) string {
 	if collection == "prompts" {
 		return id
@@ -1731,14 +1753,14 @@ func sendKey(collection, id string) string {
 // isJournaled is whether c's sends are journaled (promptAttempt).
 func isJournaled(c account.Change) bool {
 	switch c.Body.(type) {
-	case account.PromptBody, account.SettingBody:
+	case account.PromptBody, account.SettingBody, account.HostBody:
 		return true
 	}
 	return false
 }
 
-// recordAttempts adds a send to the journal for each prompt and setting
-// write in part, just before it goes, and returns the changes to send and
+// recordAttempts adds a send to the journal for each prompt, setting and
+// machine write in part, just before it goes, and returns the changes to send and
 // the sends by sendKey. The saved prompts are read again first, under the
 // same lock: a write of a prompt deleted since the merge planned it, or
 // saved since with other fields, is not sent (the save asked for another
@@ -1789,6 +1811,9 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 	if state.SettingAttempts == nil {
 		state.SettingAttempts = map[string][]promptAttempt{}
 	}
+	if state.HostAttempts == nil {
+		state.HostAttempts = map[string][]promptAttempt{}
+	}
 	sent = map[string]sentAttempt{}
 	for _, c := range planned {
 		var hash string
@@ -1799,6 +1824,9 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 		case account.SettingBody:
 			hash = settingHash(b.Value)
 			attempts, isPrompt = state.SettingAttempts, false
+		case account.HostBody:
+			hash = hostHash(b)
+			attempts, isPrompt = state.HostAttempts, false
 		default:
 			out = append(out, c)
 			continue
@@ -1846,9 +1874,12 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 			a.Open = slices.Delete(a.Open, 0, n-maxOpenSends)
 		}
 		attempts[c.ID] = entries
-		if b, ok := c.Body.(account.PromptBody); ok {
+		switch b := c.Body.(type) {
+		case account.PromptBody:
 			state.PromptLastSent[c.ID] = lastSend{Hash: promptHash(bodyFields(b))}
-		} else {
+		case account.HostBody:
+			s.Host = c.ID
+		case account.SettingBody:
 			s.Setting = c.ID
 			var agreed agreedSetting
 			if v, ok := state.SettingsBaseline[c.ID]; ok {
@@ -2168,7 +2199,8 @@ func (d *Desk) reserveSends(sent map[string]sentAttempt) error {
 // markAnswered writes the markers of sent as the answer out (nil: none,
 // the request refused or never sent) settles them: "r" for a send not
 // written (no answer, or its conflict), "a" for a prompt it wrote (a
-// setting written keeps its "o": the account's row tells, decideSends).
+// setting or machine written keeps its "o": the account's row tells,
+// decideSends).
 // One that fails leaves the answer to the one owed in memory.
 func (d *Desk) markAnswered(sent map[string]sentAttempt, out *pushOutcome) {
 	for id, s := range sent {
@@ -2216,7 +2248,7 @@ func (d *Desk) foldMarkers(state *syncState) {
 		marker   string
 	}
 	var found []marked
-	for i, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
+	for i, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts, state.HostAttempts} {
 		for id, entries := range attempts {
 			for _, a := range entries {
 				for _, open := range a.Open {
@@ -2355,7 +2387,7 @@ func (d *Desk) dropSendMarkers(state syncState) {
 		return
 	}
 	open := map[string]bool{}
-	for _, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
+	for _, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts, state.HostAttempts} {
 		for _, entries := range attempts {
 			for _, a := range entries {
 				for _, id := range a.Open {
@@ -2400,6 +2432,11 @@ func (ans owedAnswer) apply(state *syncState) bool {
 				if retireSends(state.SettingAttempts, a.ID, s.Base, s.ID, s.History == state.History && a.Rev != s.Base) {
 					changed = true
 				}
+			case account.HostBody:
+				accepted[key] = true // as a setting's
+				if retireSends(state.HostAttempts, a.ID, s.Base, s.ID, s.History == state.History && a.Rev != s.Base) {
+					changed = true
+				}
 			}
 		}
 		if ans.stale(state, a) {
@@ -2434,10 +2471,13 @@ func (ans owedAnswer) apply(state *syncState) bool {
 		if accepted[key] {
 			continue
 		}
-		if s.Setting == "" {
-			changed = retireSends(state.PromptAttempts, key, s.Base, s.ID, false) || changed
-		} else {
+		switch {
+		case s.Setting != "":
 			changed = refuseSetting(state, s.Setting, s.Base, s.ID) || changed
+		case s.Host != "":
+			changed = retireSends(state.HostAttempts, s.Host, s.Base, s.ID, false) || changed
+		default:
+			changed = retireSends(state.PromptAttempts, key, s.Base, s.ID, false) || changed
 		}
 	}
 	return changed
@@ -2537,13 +2577,13 @@ func mergeSettings(local map[string]string, mirror []account.RemoteSetting, remo
 
 // decideSends takes row (an item of collection the service answered, or a
 // pull or readback read, in the order they came) as the first word on that
-// prompt's or setting's sends based below its revision: one of them landed
+// prompt's, setting's or machine's sends based below its revision: one of them landed
 // as row if it holds that send's body (landedEntry), and then row becomes
 // the baseline; either way every send below row's revision is settled (a
 // tombstone's too): the row moved past their base, so none lands after
 // it, and no later row can be taken for one. Recorded at once, a later pull
 // of another device's write can't hide a landing; the mirror's row is only
-// the next write's base. Other collections have no journal.
+// the next write's base. The shares have no journal of sends.
 func decideSends(state *syncState, collection string, row account.Item) {
 	var attempts map[string][]promptAttempt
 	switch collection {
@@ -2551,6 +2591,8 @@ func decideSends(state *syncState, collection string, row account.Item) {
 		attempts = state.PromptAttempts
 	case "settings":
 		attempts = state.SettingAttempts
+	case "hosts":
+		attempts = state.HostAttempts
 	}
 	entries := attempts[row.ID]
 	if !slices.ContainsFunc(entries, func(a promptAttempt) bool { return a.Base < row.Rev }) {
@@ -2565,6 +2607,16 @@ func decideSends(state *syncState, collection string, row account.Item) {
 				state.PromptBaseline = map[string]promptFields{}
 			}
 			state.PromptBaseline[row.ID] = bodyFields(b)
+		}
+	case collection == "hosts":
+		var b account.HostBody
+		if json.Unmarshal(row.Body, &b) == nil && slices.ContainsFunc(entries, func(a promptAttempt) bool {
+			return a.mayHaveWritten(row.Rev, row.UpdatedMs) && a.Hash == hostHash(b)
+		}) {
+			if state.Baseline == nil {
+				state.Baseline = map[string]account.HostBody{}
+			}
+			state.Baseline[row.ID] = sharedOf(b)
 		}
 	default:
 		var b account.SettingBody
