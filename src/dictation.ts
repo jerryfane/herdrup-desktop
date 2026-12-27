@@ -103,13 +103,19 @@ export class ComposerDictation {
   /** Hiding the page stops a recording, but not one finishing: its transcript (an OpenRouter
    *  upload) still lands in the field. */
   private hidden = () => { if (document.hidden && !this.finishing) this.stop(); };
-  /** Escape cancels composer dictation, removing any unfinalized partial and keeping the draft. */
+  /** Escape in this composer cancels its dictation, removing any unfinalized partial and keeping
+   *  the draft. Pressed anywhere else it isn't dictation's: it closes a panel or a dialog. */
   private escape = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && this.busy && !this.command) {
-      event.preventDefault();
-      this.cancel();
-    }
+    if (event.key !== "Escape" || event.defaultPrevented || !this.busy || this.command || !this.ownsKey(event.target)) return;
+    event.preventDefault();
+    this.cancel();
   };
+  /** A key pressed in the field or on the microphone, or with nothing focused and no dialog open:
+   *  the field is disabled or hidden while dictation writes it, so its focus falls to the body. */
+  private ownsKey(target: EventTarget | null) {
+    return target === this.input || target === this.button
+      || (target === document.body && !document.querySelector("dialog[open]"));
+  }
   /** send sends the composer's prompt, for "press enter" at the end of a voice key dictation;
    *  agent names the agent this composer writes to, the first term OpenRouter may hear. */
   constructor(private readonly input: HTMLTextAreaElement, private readonly changed: () => void, private readonly onStart: () => void, readonly send?: () => void, private readonly agent?: () => string) {

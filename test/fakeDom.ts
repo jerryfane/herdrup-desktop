@@ -191,6 +191,8 @@ export class FakeElement extends Listened {
    ? this.dataset[dataKey]
    : attr === "tabindex"
     ? this.tabIndex?.toString()
+    : attr === "open" && this.open
+    ? ""
     : this.getAttribute(attr) ?? undefined;
   return value === undefined ? held !== undefined : held === value;
  }

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { FakeDocument } from "./fakeDom";
+import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type { ComposerDictation as DictationClass } from "../src/dictation";
 
@@ -36,6 +36,11 @@ beforeAll(async () => {
     document: doc,
     navigator: { language: "en-US" },
     getComputedStyle: () => ({ getPropertyValue: () => "#000" }),
+    HTMLElement: FakeElement,
+    HTMLInputElement: FakeElement,
+    Node: FakeElement,
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
     mygo: {
       callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
       on: (name: string, listener: Listener) => {
@@ -70,6 +75,13 @@ beforeEach(() => {
   startEngine = "openrouter";
   finishPromise = Promise.resolve({ text: "", final: true });
 });
+
+/** Presses Escape at an element, as a browser does at the focused one (the body with none). */
+function pressEscape(target: FakeElement) {
+  const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+  target.dispatchEvent(event);
+  return event;
+}
 
 function makeComposer(initialDraft = "") {
   const input = doc.createElement("textarea");
@@ -156,7 +168,7 @@ describe("ComposerDictation live partials", () => {
     dictation.dispose();
   });
 
-  test("cancel via Escape removes the partial and restores the existing draft", async () => {
+  test.each(["field", "microphone", "body"])("Escape at the %s cancels: the partial goes and the existing draft stays", async at => {
     const { input, dictation } = makeComposer("Keep this");
     dictation.start();
     await flush();
@@ -165,15 +177,67 @@ describe("ComposerDictation live partials", () => {
     emit("dictation:changed", { token, state: "recording", text: "temporary words" });
     expect(input.value).toBe("Keep this temporary words");
 
-    const esc = new Event("keydown", { cancelable: true }) as Event & { key: string };
-    esc.key = "Escape";
-    doc.dispatchEvent(esc);
+    pressEscape(at === "field" ? input : at === "microphone" ? dictation.button as unknown as FakeElement : doc.body);
     await flush();
 
     expect(dictation.busy).toBe(false);
     expect(input.value).toBe("Keep this");
     expect(calls.some(c => c.method === "Dictation.Stop" && c.args[0] === token)).toBe(true);
     dictation.dispose();
+  });
+
+  test("Escape that closes the Chat tools panel keeps the dictation and its words", async () => {
+    const { ChatTools } = await importPage(() => import("../src/chatTools"));
+    const { input, dictation } = makeComposer("Keep this");
+    const root = doc.createElement("div");
+    Reflect.set(root.style, "removeProperty", () => {});
+    const tools = new ChatTools({
+      changed() {}, jump() {}, latest() {}, reuse() {},
+      earlier: async () => false,
+      read: async () => { throw new Error("no file here"); },
+      terminalView: { element: doc.createElement("div"), selectTerminal: async () => {} } as never,
+    }, { token: "pane" } as never, root as unknown as HTMLElement);
+    const panel = tools.element as unknown as FakeElement;
+    doc.body.append(panel);
+    tools.toggle();
+    expect(panel.hidden).toBe(false);
+
+    dictation.start();
+    await flush();
+    const token = calls.find(c => c.method === "Dictation.Start")?.args[0] as string;
+    emit("dictation:changed", { token, state: "recording", text: "dictated words" });
+
+    pressEscape(panel.querySelector("button")!);
+    await flush();
+    expect(panel.hidden).toBe(true);
+    expect(dictation.busy).toBe(true);
+    expect(input.value).toBe("Keep this dictated words");
+
+    dictation.dispose();
+    tools.dispose();
+    panel.remove();
+  });
+
+  test("Escape with a modal dialog open is left to the dialog", async () => {
+    const { input, dictation } = makeComposer("Keep this");
+    const dialog = doc.createElement("dialog"), button = doc.createElement("button");
+    dialog.append(button);
+    doc.body.append(dialog);
+    dialog.showModal();
+    dictation.start();
+    await flush();
+    const token = calls.find(c => c.method === "Dictation.Start")?.args[0] as string;
+    emit("dictation:changed", { token, state: "recording", text: "dictated words" });
+
+    // The body has the focus once the dialog's focused control is disabled or removed. A browser
+    // keeps a dialog open when the key is taken (preventDefault).
+    for (const target of [button, doc.body]) expect(pressEscape(target).defaultPrevented).toBe(false);
+    await flush();
+    expect(dictation.busy).toBe(true);
+    expect(input.value).toBe("Keep this dictated words");
+
+    dictation.dispose();
+    dialog.remove();
   });
 
   test("cancelling an OpenRouter upload in flight removes the unfinalized preview and keeps the draft", async () => {
