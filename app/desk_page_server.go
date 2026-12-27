@@ -140,16 +140,16 @@ func interactivePageContentRulesJSON() string {
 }
 
 // pageHardeningScript runs before any page script in served HTML documents:
-// 1. Removes WebRTC constructors and sendBeacon on the main window AND guards
-//    HTMLIFrameElement.prototype.contentWindow, contentDocument, and window.frames
-//    against about:blank child-frame bypasses (SPEC-step3-4 section 9.1).
-//    Note: on engines without an engine-level WebRTC switch (macOS WKWebView,
-//    Android WebView, web browsers), an untrusted page can still reach a child
-//    frame's fresh Realm via window[0] indexed access after innerHTML="<iframe>".
-//    Therefore pages are strictly limited to web-type files inside their own
-//    folder (never dotfiles, secret names, or symlinks).
-// 2. Reports only bounded height, alive heartbeat, and error/crash signals via
-//    window.parent.postMessage (SPEC-step3-4 section 8.10).
+//  1. Removes WebRTC constructors and sendBeacon on the main window AND guards
+//     HTMLIFrameElement.prototype.contentWindow, contentDocument, and window.frames
+//     against about:blank child-frame bypasses (SPEC-step3-4 section 9.1).
+//     Note: on engines without an engine-level WebRTC switch (macOS WKWebView,
+//     Android WebView, web browsers), an untrusted page can still reach a child
+//     frame's fresh Realm via window[0] indexed access after innerHTML="<iframe>".
+//     Therefore pages are strictly limited to web-type files inside their own
+//     folder (never dotfiles, secret names, or symlinks).
+//  2. Reports only bounded height, alive heartbeat, and error/crash signals via
+//     window.parent.postMessage (SPEC-step3-4 section 8.10).
 const pageHardeningScript = `<script>(function(){` +
 	`var rm=["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","RTCSessionDescription","RTCIceCandidate"];` +
 	`function strip(w){if(!w)return;for(var i=0;i<rm.length;i++){try{Object.defineProperty(w,rm[i],{value:undefined,writable:false,configurable:false});}catch(_){}}try{if(w.navigator){Object.defineProperty(w.navigator,"sendBeacon",{value:undefined,writable:false,configurable:false});}}catch(_){}}` +

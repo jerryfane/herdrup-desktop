@@ -334,15 +334,13 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. All non-bootstrap HTTP requests require Sec-Fetch-Site: same-origin
-	// (never missing, none, same-site, or cross-site).
-	sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
-	if !strings.EqualFold(sfs, "same-origin") {
+	// 4. All non-bootstrap HTTP requests must come from this origin.
+	if !p.fromThisOrigin(r) {
 		http.Error(w, "forbidden fetch site", http.StatusForbidden)
 		return
 	}
 
-	// 5. Refuse any foreign Origin header. Accept Origin: null ONLY alongside
+	// 5. Refuse any foreign Origin header. Accept Origin: null ONLY alongside a real
 	// Sec-Fetch-Site: same-origin (verified in step 4 above), which browsers
 	// send on same-origin form POSTs when a page sets Referrer-Policy: no-referrer.
 	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
@@ -361,6 +359,33 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Standard streaming HTTP proxy path.
 	p.handleHTTP(w, r)
+}
+
+// fromThisOrigin requires Sec-Fetch-Site: same-origin (never none, same-site or cross-site).
+// WebKit sends no Sec-Fetch-* header at all on a synchronous XMLHttpRequest. Only when all of
+// them are missing, the headers a page cannot forge decide: Origin is this origin, or it is
+// absent (a same-origin GET) and Referer is on this origin. A foreign page always sends its
+// own Origin or Referer, or neither, and is refused. A site with Referrer-Policy: no-referrer
+// also sends neither; its cookie reads are known by the tab's token, which only a page of this
+// origin can read, in a header no foreign page may send.
+func (p *TabProxy) fromThisOrigin(r *http.Request) bool {
+	if sfs := r.Header.Values("Sec-Fetch-Site"); len(sfs) > 0 {
+		return strings.EqualFold(strings.TrimSpace(sfs[0]), "same-origin")
+	}
+	if len(r.Header.Values("Sec-Fetch-Mode")) > 0 || len(r.Header.Values("Sec-Fetch-Dest")) > 0 {
+		return false
+	}
+	if orig := r.Header.Values("Origin"); len(orig) > 0 {
+		return strings.EqualFold(strings.TrimSpace(orig[0]), p.origin)
+	}
+	if ref := r.Header.Values("Referer"); len(ref) > 0 {
+		return len(ref) == 1 && strings.HasPrefix(strings.ToLower(ref[0]), strings.ToLower(p.origin)+"/")
+	}
+	return r.URL.Path == cookieAPIPath && p.hasCookieToken(r)
+}
+
+func (p *TabProxy) hasCookieToken(r *http.Request) bool {
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get(cookieTokenHeader)), []byte(p.cookieToken)) == 1
 }
 
 func (p *TabProxy) setBaseSecurityHeaders(w http.ResponseWriter) {
@@ -413,7 +438,7 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *TabProxy) handleCookieAPI(w http.ResponseWriter, r *http.Request) {
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get(cookieTokenHeader)), []byte(p.cookieToken)) != 1 {
+	if !p.hasCookieToken(r) {
 		http.Error(w, "forbidden cookie access", http.StatusForbidden)
 		return
 	}

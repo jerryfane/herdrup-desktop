@@ -71,6 +71,34 @@ func TestSecurityAudit_OriginNullDuplicateHeadersAndTransferEncoding(t *testing.
 		}
 	}
 
+	// 1b2. WebKit sends no Sec-Fetch-* header on a synchronous XMLHttpRequest.
+	for _, c := range []struct {
+		name, method, path string
+		headers            map[string]string
+		want               bool
+	}{
+		{"get with own referer", "GET", "/", map[string]string{"Referer": tp.origin + "/a"}, true},
+		{"post with own origin", "POST", "/", map[string]string{"Origin": tp.origin}, true},
+		{"cookies by token only", "GET", cookieAPIPath, map[string]string{cookieTokenHeader: tp.cookieToken}, true},
+		{"nothing", "GET", "/", nil, false},
+		{"foreign referer", "GET", "/", map[string]string{"Referer": "http://127.0.0.1:1/"}, false},
+		{"longer port in referer", "GET", "/", map[string]string{"Referer": tp.origin + "9/"}, false},
+		{"foreign origin, own referer", "POST", "/", map[string]string{"Origin": "https://evil.example", "Referer": tp.origin + "/"}, false},
+		{"null origin, own referer", "POST", "/", map[string]string{"Origin": "null", "Referer": tp.origin + "/"}, false},
+		{"cross-site with own referer", "GET", "/", map[string]string{"Sec-Fetch-Site": "cross-site", "Referer": tp.origin + "/"}, false},
+		{"mode without site", "GET", "/", map[string]string{"Sec-Fetch-Mode": "no-cors", "Referer": tp.origin + "/"}, false},
+		{"token on another path", "GET", "/", map[string]string{cookieTokenHeader: tp.cookieToken}, false},
+		{"wrong token", "GET", cookieAPIPath, map[string]string{cookieTokenHeader: "x"}, false},
+	} {
+		req := httptest.NewRequest(c.method, "http://"+tp.host+c.path, nil)
+		for k, v := range c.headers {
+			req.Header.Set(k, v)
+		}
+		if got := tp.fromThisOrigin(req); got != c.want {
+			t.Errorf("%s: fromThisOrigin = %v, want %v", c.name, got, c.want)
+		}
+	}
+
 	// 1c. Expired start link rejected with 403.
 	tp.startExpiresAt = time.Now().Add(-time.Second)
 	reqExp := httptest.NewRequest(http.MethodGet, "http://"+tp.host+bootstrapPath+"?t="+tp.startToken, nil)

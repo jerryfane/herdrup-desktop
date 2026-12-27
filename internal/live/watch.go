@@ -66,8 +66,8 @@ type Update struct {
 	SiteProxy bool
 	// AgentFiles is capabilities.agent_files from the same ping.
 	AgentFiles bool
-	Live         bool // true when events_v2 drives updates, false when polling
-	Listed       time.Time
+	Live       bool // true when events_v2 drives updates, false when polling
+	Listed     time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
 	// disappearing from a filtered list or an unavailable federation peer.
 	ExitedPaneID   string
@@ -129,22 +129,22 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	// (Desk treats each update's capability fields as authoritative).
 	snapshot := func(at time.Time) Update {
 		return Update{
-			Agents:           agents,
-			BackgroundWork:   maps.Clone(bgWork),
-			Hibernation:      maps.Clone(hibernation),
-			WakeFailed:       maps.Clone(wakeFailed),
-			Pong:             pong,
-			TranscriptAgy:    transcriptAgy,
-			TranscriptClaude: transcriptClaude,
-			TranscriptCodex:  transcriptCodex,
+			Agents:             agents,
+			BackgroundWork:     maps.Clone(bgWork),
+			Hibernation:        maps.Clone(hibernation),
+			WakeFailed:         maps.Clone(wakeFailed),
+			Pong:               pong,
+			TranscriptAgy:      transcriptAgy,
+			TranscriptClaude:   transcriptClaude,
+			TranscriptCodex:    transcriptCodex,
 			TranscriptImages:   transcriptImages,
 			GitmootMessageShow: gitmootMessageShow,
-			GramReply:        gramReply,
-			PaneShowTool:     paneShowTool,
-			SiteProxy:        siteProxy,
-			AgentFiles:       agentFiles,
-			Live:             live,
-			Listed:           at,
+			GramReply:          gramReply,
+			PaneShowTool:       paneShowTool,
+			SiteProxy:          siteProxy,
+			AgentFiles:         agentFiles,
+			Live:               live,
+			Listed:             at,
 		}
 	}
 	load := func() {
