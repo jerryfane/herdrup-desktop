@@ -1023,6 +1023,12 @@ class Detail {
  /** Why the terminal has no stream. Chat sends, and presses Enter, without one: there a send's
   *  receipt may replace it. */
  private setStreamEnd(text: string) { this.setStatus(text, this.mode === "terminal" ? "stream" : ""); }
+ /** Takes a held text away; the receipt that waited under it shows. */
+ private endHold() {
+  this.statusText = "";
+  this.statusHold = "";
+  this.renderStatus();
+ }
  /** Shows `send`'s receipt: now, or under a held text until that ends. */
  private showReceipt(send: PaneSendRecord) {
   if (!this.statusHold) this.statusText = "";
@@ -2731,7 +2737,7 @@ class Detail {
   this.setTerminalState({ kind: "closed" });
   clearTimeout(this.terminalStatusTimer); this.terminalStatusTimer = undefined;
   this.terminalStatus = ""; this.terminalStatusKind = "";
-  this.statusText = "";
+  this.statusText = ""; this.statusHold = "";
   this.prunePaneMutationQueue({ mode: "teardown" });
   this.clearPendingTerminalInput();
   this.prediction?.reset();
@@ -3123,7 +3129,10 @@ class Detail {
   this.mode = mode; this.sidebar = sidebar;
   if (this.toolsToggle) this.toolsToggle.hidden = mode !== "chat" || this.topicOpen;
   if (mode !== "chat" || sidebar) this.tools?.hide();
-  if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
+  if (prevMode !== mode) {
+   this.chatError = "";
+   if (this.statusHold) this.endHold(); else this.setStatus("");
+  }
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
   // Topics is a sidebar over Chat, not a page: its toggle shows whether it is out.
@@ -3207,7 +3216,7 @@ class Detail {
   this.terminalStreamEpoch++;
   this.terminalID = streamID;
   this.inputFailed = false;
-  if (this.statusHold === "stream") { this.statusText = ""; this.statusHold = ""; this.renderStatus(); }
+  if (this.statusHold === "stream") this.endHold();
   this.lastSentTerminalSize = null;
   clearTimeout(this.resizeTimer);
   clearTimeout(this.historyTimer);
@@ -3550,7 +3559,7 @@ class Detail {
    else if (f.frame === "exited") {
     this.prediction?.reset();
     this.setTerminalStatus("");
-    this.setStatus("Pane exited.", "stream");
+    this.setStreamEnd("Pane exited.");
     this.setTerminalState({ kind: "disconnected" });
     this.clearPendingTerminalInput();
    }
