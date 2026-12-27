@@ -3,6 +3,8 @@
  *  no embedded JS execution, bounded page count, and range-based loading for large files. */
 
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
+import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { CommentOverlay } from "./commentOverlay";
 import { getChatFileSource, loadFileBytes, saveChatFile, shareChatFile } from "./chatFileReader";
 
 export const MAX_PDF_PAGES = 500;
@@ -145,6 +147,23 @@ export function createPdfViewer(
 
   const scroller = document.createElement("div");
   scroller.className = "cf-pdf-scroller";
+
+  const commentOverlay = new CommentOverlay({
+    kind: "pdf",
+    container: root,
+    getPdfPage: () => currentPage,
+    getPdfSelectedText: () =>
+      typeof window !== "undefined" ? window.getSelection?.()?.toString().trim() ?? "" : "",
+    getMediaElement: () => {
+      const host = pageNodes[currentPage - 1];
+      return host?.querySelector<HTMLCanvasElement>("canvas") ?? null;
+    },
+    captureCrop: captureNativeCommentCrop,
+    onSend: async (msg, attachments) => {
+      await getActiveCommentSender()?.(msg, attachments);
+    },
+    onStateChange: notify,
+  });
 
   const onSave = () => { void saveChatFile(file, loadedBytes).catch(() => {}); };
   const onShare = () => { void shareChatFile(file, loadedBytes).catch(() => {}); };
@@ -303,6 +322,13 @@ export function createPdfViewer(
       );
     }
     list.push(
+      {
+        id: "comment",
+        label: "Comment",
+        icon: "comment",
+        value: commentOverlay.isActive() ? "on" : "off",
+        run: () => { commentOverlay.toggle(); },
+      },
       { id: "save", label: "Save", icon: "arrow.down.circle", run: onSave },
       { id: "share", label: "Share", icon: "square.and.arrow.up", run: onShare },
     );
@@ -329,6 +355,7 @@ export function createPdfViewer(
       }
 
       root.replaceChildren(searchBar, scroller);
+      commentOverlay.reattach?.();
 
       const ratios = new Map<number, number>();
       if (typeof IntersectionObserver === "function") {
@@ -383,6 +410,7 @@ export function createPdfViewer(
     dispose() {
       disposed = true;
       abort.abort();
+      commentOverlay.dispose();
       if (searchTimer) clearTimeout(searchTimer);
       io?.disconnect();
       io = null;

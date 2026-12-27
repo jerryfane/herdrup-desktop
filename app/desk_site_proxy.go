@@ -45,6 +45,71 @@ func (d *Desk) SetSiteBackend(backend siteproxy.Backend, win *mygo.Window) {
 	st.mu.Unlock()
 }
 
+// SetSiteWindow records the main native window so SiteCaptureCrop can capture
+// screenshots via Page.CapturePage().
+func (d *Desk) SetSiteWindow(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	st := d.siteState()
+	st.mu.Lock()
+	st.window = win
+	st.mu.Unlock()
+}
+
+func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, func(), error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b != nil {
+		return b, token, func() {}, nil
+	}
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return nil, "", func() {}, err
+	}
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
+		return nil, "", func() {}, errors.New("live browser backend not connected")
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return nil, "", func() {}, err
+	}
+	_, cancel := viewRequest(ctx, v.ctx)
+	return client.SiteBackend(), target, cancel, nil
+}
+
+// SiteSupported reports whether the connected herdr server for this agent view
+// advertises capabilities.site_proxy.
+func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b != nil {
+		return true, nil
+	}
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return false, nil
+	}
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
+		return false, nil
+	}
+	reqCtx, cancel := viewRequest(ctx, v.ctx)
+	defer cancel()
+	return client.SupportsSiteProxy(reqCtx), nil
+}
+
 // IsAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
 // loopback listener registered by this Desk. main.go's OnWillFrameNavigate
 // calls this alongside PagesDesktop's page-origin allowlist.
@@ -53,42 +118,36 @@ func (d *Desk) IsAllowedSiteFrameURL(rawURL string) bool {
 }
 
 // SiteList returns the live loopback sites owned by the target pane.
-func (d *Desk) SiteList(ctx context.Context, paneID string) (siteproxy.ListResult, error) {
-	st := d.siteState()
-	st.mu.Lock()
-	b := st.backend
-	st.mu.Unlock()
-	if b == nil {
-		return siteproxy.ListResult{Type: "sites"}, errors.New("live browser backend not connected")
+func (d *Desk) SiteList(ctx context.Context, token string) (siteproxy.ListResult, error) {
+	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	if err != nil {
+		return siteproxy.ListResult{Type: "sites"}, err
 	}
+	defer cancel()
 	return b.ListSites(ctx, paneID)
 }
 
 // SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
 // for this pane until the tab closes. Direct owner / TERMINAL scope only.
-func (d *Desk) SiteOpenPort(ctx context.Context, paneID string, port uint16) (siteproxy.OpenPortResult, error) {
-	st := d.siteState()
-	st.mu.Lock()
-	b := st.backend
-	st.mu.Unlock()
-	if b == nil {
-		return siteproxy.OpenPortResult{}, errors.New("live browser backend not connected")
+func (d *Desk) SiteOpenPort(ctx context.Context, token string, port uint16) (siteproxy.OpenPortResult, error) {
+	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	if err != nil {
+		return siteproxy.OpenPortResult{}, err
 	}
+	defer cancel()
 	return b.OpenPort(ctx, paneID, port)
 }
 
 // SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
 // distinct HttpOnly SameSite=Strict cookie from a one-time start address)
 // bound to one agent site.
-func (d *Desk) SiteOpenTab(_ context.Context, paneID, siteID, appOrigin string) (siteproxy.TabHandle, error) {
-	st := d.siteState()
-	st.mu.Lock()
-	b := st.backend
-	st.mu.Unlock()
-	if b == nil {
-		return siteproxy.TabHandle{}, errors.New("live browser backend not connected")
+func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string) (siteproxy.TabHandle, error) {
+	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	if err != nil {
+		return siteproxy.TabHandle{}, err
 	}
-	return st.mgr.OpenTab(b, siteproxy.TabOptions{
+	defer cancel()
+	return d.siteState().mgr.OpenTab(b, siteproxy.TabOptions{
 		PaneID:           paneID,
 		SiteID:           siteID,
 		AppOrigin:        appOrigin,

@@ -161,6 +161,7 @@ func main() {
 		}
 		smokeWindowOptions(&options)
 		win = mygo.NewWindow(options)
+		desk.SetSiteWindow(win)
 		if len(features) > 0 {
 			if err := enableWebKitFeatures(win, features); err != nil {
 				log.Printf("WebKit features: keeping the engine's layout (%v)", err)
@@ -175,12 +176,12 @@ func main() {
 		// Linux WebKitGTK < 2.56 may route subframe navigations through OnWillNavigate).
 		appOrigin := appOriginFromPageURL(pageURL)
 		win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-			if !desk.pageMainNavAllowed(appOrigin, e.URL) {
+			if !desk.pageMainNavAllowed(appOrigin, e.URL) && !desk.IsAllowedSiteFrameURL(e.URL) {
 				e.PreventDefault()
 			}
 		})
 		win.Page().OnWillFrameNavigate(func(e *mygo.NavigateEvent) {
-			if !desk.pageFrameNavAllowed(e.URL) {
+			if !desk.pageFrameNavAllowed(e.URL) && !desk.IsAllowedSiteFrameURL(e.URL) {
 				e.PreventDefault()
 			}
 		})

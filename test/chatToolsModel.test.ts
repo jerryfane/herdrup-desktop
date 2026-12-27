@@ -65,7 +65,13 @@ describe("decodePaneToolRequest", () => {
  });
 
  test("ignores unknown tool values", () => {
-  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "browser", requested_at_ms: 1 })).toBeNull();
+  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "debugger", requested_at_ms: 1 })).toBeNull();
+  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "browser", url: "http://localhost:5173", requested_at_ms: 1 })).toEqual({
+   paneID: "w1:p1",
+   tool: "browser",
+   url: "http://localhost:5173",
+   requestedAtMs: 1,
+  });
   expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "", requested_at_ms: 1 })).toBeNull();
   expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: 123, requested_at_ms: 1 })).toBeNull();
  });

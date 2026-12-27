@@ -7,7 +7,7 @@
 import topicsRetrySeconds from "../../app/topics_retry.json";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
+ Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -1594,6 +1594,33 @@ export function createGuestDesk(env: DeskEnv) {
 
   async chatFile(token: string, filePath: string): Promise<ChatFile> {
    return readWebChatFile(token, filePath);
+  },
+
+  async siteSupported(_token: string): Promise<boolean> {
+   // Web browsers reach herdr only via the relay and cannot host a local loopback listener.
+   return false;
+  },
+
+  async siteList(_token: string): Promise<ListResult> {
+   return { type: "sites", sites: [], revision: 0 };
+  },
+
+  async siteOpenPort(_token: string, _port: number): Promise<OpenPortResult> {
+   throw new Error("Local port access requires the Herdrup desktop or mobile app.");
+  },
+
+  async siteOpenTab(_token: string, _siteID: string, _appOrigin: string): Promise<TabHandle> {
+   throw new Error("Live local sites require the Herdrup desktop or mobile app.");
+  },
+
+  async siteCloseTab(_tabID: string): Promise<void> {},
+
+  async siteOpenPublic(_rawURL: string): Promise<void> {
+   throw new Error("Public websites open in your normal browser on the web.");
+  },
+
+  async siteCaptureCrop(_x: number, _y: number, _w: number, _h: number): Promise<string> {
+   return "";
   },
 
   async chatAgentFiles(token: string, before: string, limit: number): Promise<AgentFilesResult> {

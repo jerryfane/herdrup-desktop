@@ -49,14 +49,17 @@ export function previewContentKind(mime: string): PreviewContentKind {
  return "code";
 }
 
-export type ChatToolName = "preview" | "terminal" | "files" | "prompts";
-const VALID_CHAT_TOOLS: ReadonlySet<string> = new Set<ChatToolName>(["preview", "terminal", "files", "prompts"]);
+export type ChatToolName = "preview" | "terminal" | "files" | "prompts" | "browser";
+const VALID_CHAT_TOOLS: ReadonlySet<string> = new Set<ChatToolName>(["preview", "terminal", "files", "prompts", "browser"]);
 
 export interface PaneToolRequest {
  paneID: string;
  tool: ChatToolName;
  path?: string;
  terminalID?: string;
+ url?: string;
+ siteID?: string;
+ agentName?: string;
  requestedAtMs: number;
 }
 
@@ -103,6 +106,20 @@ export function decodePaneToolRequest(raw: unknown): PaneToolRequest | null {
   if (rawTerm !== undefined && typeof rawTerm !== "string") return null;
   const terminalID = typeof rawTerm === "string" ? rawTerm.trim() : "";
   return terminalID ? { paneID, tool, terminalID, requestedAtMs } : { paneID, tool, requestedAtMs };
+ }
+
+ if (tool === "browser") {
+  const rawUrl = typeof r.url === "string" ? r.url.trim() : "";
+  const rawSiteID = typeof r.site_id === "string" ? r.site_id.trim() : typeof r.siteID === "string" ? r.siteID.trim() : "";
+  const rawAgent = typeof r.agent_name === "string" ? r.agent_name.trim() : typeof r.agentName === "string" ? r.agentName.trim() : "";
+  return {
+   paneID,
+   tool,
+   ...(rawUrl ? { url: rawUrl } : {}),
+   ...(rawSiteID ? { siteID: rawSiteID } : {}),
+   ...(rawAgent ? { agentName: rawAgent } : {}),
+   requestedAtMs,
+  };
  }
 
  return { paneID, tool, requestedAtMs };

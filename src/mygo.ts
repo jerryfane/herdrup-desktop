@@ -1309,6 +1309,13 @@ export interface Item {
   folder?: Folder;
 }
 
+/** ListResult is the response of site.list. */
+export interface ListResult {
+  type: string;
+  sites: SiteInfo[];
+  revision: number;
+}
+
 /** ListenAudio is returned in memory to the Chat view for playback. */
 export interface ListenAudio {
   /** AudioBase64 is the normalized MP3 payload (empty when DeviceVoice is true). */
@@ -1571,6 +1578,13 @@ export interface NotificationSettings {
    * Without it "Only my requests" alerts every finished turn.
    */
   turnOrigin: boolean | null;
+}
+
+/** OpenPortResult is the response of site.open_port. */
+export interface OpenPortResult {
+  type: string;
+  site: SiteInfo;
+  revision: number;
 }
 
 /**
@@ -2265,6 +2279,20 @@ export interface SessionPill {
   needsYou: number;
 }
 
+/** SiteInfo describes one live loopback site owned by an agent pane. */
+export interface SiteInfo {
+  id: string;
+  pane_id: string;
+  port: number;
+  scheme: string;
+  host_label: string;
+  pid?: number;
+  process?: string;
+  started_unix_ms: number;
+  /** "process_tree" | "pane_env" | "owner_port" */
+  source: string;
+}
+
 /**
  * SymbolImage is a symbol drawn for the page: a white glyph on a
  * transparent ground, a template the page tints with CSS mask-image and
@@ -2325,6 +2353,18 @@ export interface SyncedShare {
   folderName?: string;
   /** Local says this device holds the grant. */
   local: boolean;
+}
+
+/** TabHandle is the metadata returned to the UI when a local site tab is opened. */
+export interface TabHandle {
+  tabId: string;
+  paneId: string;
+  siteId: string;
+  startUrl: string;
+  origin: string;
+  host: string;
+  port: number;
+  cookieName: string;
 }
 
 export interface TerminalCreationResult {
@@ -2602,6 +2642,12 @@ export interface WebAccessUpdate {
   state: string;
   problem?: string;
 }
+
+/**
+ * Window is a native window hosting a web page, or the Content of package
+ * ui. Create windows with NewWindow once the application is ready.
+ */
+export interface Window {}
 
 // ---- Services ----
 
@@ -3169,6 +3215,12 @@ export const Desk = {
    * and relaunches the app into it; AppUpdateChanged reports the progress.
    */
   installAppUpdate: bind<[], void>("Desk.InstallAppUpdate", () => []),
+  /**
+   * IsAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
+   * loopback listener registered by this Desk. main.go's OnWillFrameNavigate
+   * calls this alongside PagesDesktop's page-origin allowlist.
+   */
+  isAllowedSiteFrameURL: bind<[string], boolean>("Desk.IsAllowedSiteFrameURL", (rawURL: string) => [rawURL]),
   logoutSettingsAccount: bind<[string, string], string>("Desk.LogoutSettingsAccount", (token: string, id: string) => [token, id]),
   /**
    * MCPConfig returns the absolute path of the bundled herdrup-mcp binary and a
@@ -3580,6 +3632,16 @@ export const Desk = {
    */
   setShareUsageCount: bind<[boolean], void>("Desk.SetShareUsageCount", (on: boolean) => [on]),
   /**
+   * SetSiteBackend attaches a siteproxy.Backend (e.g. herdr bridge adapter or
+   * test fake) and main window handle to this Desk.
+   */
+  setSiteBackend: bind<[unknown, Window | null], void>("Desk.SetSiteBackend", (backend: unknown, win: Window | null) => [backend, win]),
+  /**
+   * SetSiteWindow records the main native window so SiteCaptureCrop can capture
+   * screenshots via Page.CapturePage().
+   */
+  setSiteWindow: bind<[Window | null], void>("Desk.SetSiteWindow", (win: Window | null) => [win]),
+  /**
    * SettingsAccountMenu snapshots one account. A menu selection is only an intent;
    * the actual mutation still requires a current Settings token and confirmation.
    */
@@ -3614,6 +3676,41 @@ export const Desk = {
    * account (guest.Access.AccountShare).
    */
   sharedConnections: bind<[], Access[]>("Desk.SharedConnections", () => []),
+  /**
+   * SiteCaptureCrop captures a native screenshot of the window via CapturePage()
+   * and crops it strictly at OUR coordinates (x, y, w, h in physical pixels),
+   * returning base64 PNG bytes. Never trusts a page-supplied canvas.
+   */
+  siteCaptureCrop: bind<[number, number, number, number], string>("Desk.SiteCaptureCrop", (x: number, y: number, w: number, h: number) => [x, y, w, h]),
+  /**
+   * SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
+   * tunnels, and invokes site.close on herdr.
+   */
+  siteCloseTab: bind<[string], void>("Desk.SiteCloseTab", (tabID: string) => [tabID]),
+  /** SiteList returns the live loopback sites owned by the target pane. */
+  siteList: bind<[string], ListResult>("Desk.SiteList", (token: string) => [token]),
+  /**
+   * SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
+   * for this pane until the tab closes. Direct owner / TERMINAL scope only.
+   */
+  siteOpenPort: bind<[string, number], OpenPortResult>("Desk.SiteOpenPort", (token: string, port: number) => [token, port]),
+  /**
+   * SiteOpenPublic opens a public http(s) website in its own clean untrusted
+   * ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
+   * fallback error so the UI offers the system browser.
+   */
+  siteOpenPublic: bind<[string], void>("Desk.SiteOpenPublic", (rawURL: string) => [rawURL]),
+  /**
+   * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
+   * distinct HttpOnly SameSite=Strict cookie from a one-time start address)
+   * bound to one agent site.
+   */
+  siteOpenTab: bind<[string, string, string], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string) => [token, siteID, appOrigin]),
+  /**
+   * SiteSupported reports whether the connected herdr server for this agent view
+   * advertises capabilities.site_proxy.
+   */
+  siteSupported: bind<[string], boolean>("Desk.SiteSupported", (token: string) => [token]),
   startAccountLogin: bind<[string, string, string, boolean], AccountLoginState>("Desk.StartAccountLogin", (token: string, loginID: string, id: string, setupToken: boolean) => [token, loginID, id, setupToken]),
   startTerminal: bind<[string, string], void>("Desk.StartTerminal", (token: string, streamID: string) => [token, streamID]),
   /** State returns the current connection state. */

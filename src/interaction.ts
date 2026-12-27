@@ -2881,6 +2881,17 @@ class Detail {
    initialWidth: saved?.width,
    hostId: this.target.machineID,
    paneId: this.view?.paneID ?? this.target.paneID,
+   agentName: this.view?.name || this.target.paneID,
+   siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
+   sendComment: async (message, _attachments) => {
+    if (this.input.disabled || this.topicOpen) {
+     this.composerNote("The composer is unavailable.");
+     return;
+    }
+    this.input.value = message;
+    this.input.dispatchEvent(new Event("input"));
+    await this.sendPrompt();
+   },
    listFiles: async () => {
     const res = await Desk.chatAgentFiles(this.token, "", 50);
     if (!res.supported) return null;

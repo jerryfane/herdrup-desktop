@@ -2,6 +2,8 @@ import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
+import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { CommentOverlay } from "./commentOverlay";
 import {
   DEFAULT_WEB_SANDBOX_URL,
   loadWebSandboxBundle,
@@ -95,10 +97,23 @@ export function openInteractivePageViewer(
   let stopped = false;
   let loading = false;
   let activeToken = "";
+  let activeOrigin = "";
   let activeFrame: HTMLIFrameElement | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
   let runawayTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const commentOverlay = new CommentOverlay({
+    kind: "page",
+    container: viewport,
+    getIframe: () => activeFrame,
+    getExpectedOrigin: () => activeOrigin || "null",
+    captureCrop: captureNativeCommentCrop,
+    onSend: async (msg, attachments) => {
+      await getActiveCommentSender()?.(msg, attachments);
+    },
+    onStateChange: notifyControls,
+  });
 
   const useWebSandbox = Boolean(options.webFetcher) || webGuest || !isMyGo();
   const bridge = options.desktopBridge ?? defaultDesktopBridge();
@@ -285,6 +300,15 @@ export function openInteractivePageViewer(
           disabled: stopped,
           run: stopPage,
         },
+        {
+          id: "comment",
+          label: "Comment",
+          icon: "comment",
+          value: commentOverlay.isActive() ? "on" : "off",
+          run: () => {
+            commentOverlay.toggle();
+          },
+        },
       ];
     },
     onControlsChanged(cb: () => void) {
@@ -293,6 +317,7 @@ export function openInteractivePageViewer(
     dispose() {
       if (disposed) return;
       disposed = true;
+      commentOverlay.dispose();
       listeners.clear();
       teardownFrame();
       root.remove();

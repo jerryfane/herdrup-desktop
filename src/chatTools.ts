@@ -2,12 +2,15 @@ import { ChatFilePreview } from "./chatFilePreview";
 import {
  openViewer as defaultOpenViewer,
  setActiveChatFileToken,
+ setActiveCommentSender,
  thumbnail as defaultThumbnail,
  type ChatFile,
  type ChatFileKind,
  type ChatFileViewer,
+ type CommentSender,
  type ViewerControl,
 } from "./chatFiles";
+import { openSiteTab, type OpenSiteTabOptions } from "./liveBrowser";
 import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
@@ -41,6 +44,10 @@ interface Actions {
  scrollChanged?(tabId: string, scrollTop: number): void;
  share?(file: { title: string; path: string; mime?: string; attachment?: AttachmentSource }): void;
  listFiles?(): Promise<ChatFile[] | null>;
+ siteSupported?(): Promise<boolean>;
+ openSiteViewer?: (paneId: string, hostId: string, siteId?: string, opts?: OpenSiteTabOptions) => ChatFileViewer;
+ sendComment?: CommentSender;
+ agentName?: string;
  openViewer?: (file: ChatFile) => ChatFileViewer;
  thumbnail?: (file: ChatFile) => HTMLElement;
  initialWidth?: number;
@@ -58,6 +65,7 @@ type ToolTabKind = "files" | "prompts" | "terminal";
 
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer; slot: HTMLElement }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer; slot: HTMLElement }
  | { id: string; kind: "preview"; title: string; icon: string; path: string; key: string; attachment?: AttachmentSource }
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
@@ -111,6 +119,8 @@ function viewerControlIcon(ctrl: ViewerControl): string | null {
   case "pause.fill": return "pause";
   case "speaker.slash.fill": return "mute";
   case "speaker.wave.2.fill": return "media";
+  case "comment": return "prompts";
+  case "chevron-left": return "back";
   default:
    if (ctrl.icon && /^[a-z0-9-]+$/.test(ctrl.icon)) return ctrl.icon;
    return null;
@@ -153,7 +163,7 @@ export class ChatTools {
  private readonly startPane = part("section", "tool-pane panel-start-pane");
  private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
- private readonly panels: Record<ChatToolName, HTMLElement>;
+ private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
  private readonly floatBar = part("div", "panel-float-controls");
  private readonly viewer = new ChatFilePreview();
  private readonly files: ChatToolFiles;
@@ -188,8 +198,10 @@ export class ChatTools {
  private readonly hostId: string;
  private activeLoad: { key: string; unsubscribe: () => void } | null = null;
 
- /** Step 4 Browser row stays hidden in step 2. */
- private readonly showBrowser = false;
+ /** Step 4 Browser row appears only when capabilities.site_proxy is advertised. */
+ private siteProxySupported = false;
+ private siteProxyChecking = false;
+ private siteProxyChecked = false;
 
  constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement) {
   this.viewToken = view.token;
@@ -391,6 +403,7 @@ export class ChatTools {
   this.element.hidden = false;
   this.syncScrim();
   this.refreshServerFilesIfNeeded();
+  this.refreshSiteSupportIfNeeded();
   this.renderStartPage();
   this.syncVisiblePane();
   this.renderHeader();
@@ -405,6 +418,7 @@ export class ChatTools {
 
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
   setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
   const id = `file:${file.id}`;
   let existing = this.openTabs.find(t => t.id === id);
   if (!existing) {
@@ -434,7 +448,56 @@ export class ChatTools {
   this.activateTab(existing.id, opts);
  }
 
+ openBrowser(
+  opts: {
+   siteId?: string;
+   initialUrl?: string;
+   agentOpened?: { agentName: string; url: string };
+   focus?: boolean;
+  } = {},
+ ) {
+  setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
+  const id = opts.siteId ? `site:${opts.siteId}` : "site:browser";
+  let existing = this.openTabs.find(t => t.id === id);
+  if (existing && (opts.initialUrl || opts.agentOpened)) {
+   this.closeTab(existing.id);
+   existing = undefined;
+  }
+  if (!existing) {
+   const factory = this.actions.openSiteViewer ?? openSiteTab;
+   const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
+    initialUrl: opts.initialUrl,
+    agentOpened: opts.agentOpened,
+    embedControlsInHost: true,
+    onSendComment: this.actions.sendComment,
+   });
+   const slot = part("div", "panel-file-slot");
+   slot.dataset.tabId = id;
+   slot.append(viewer.element);
+   this.viewerPane.append(slot);
+   viewer.onControlsChanged(() => {
+    if (this.activeId === id) this.renderFloatingControls();
+   });
+   existing = {
+    id,
+    kind: "site",
+    title: "Website",
+    icon: "page",
+    viewer,
+    slot,
+   };
+   this.openTabs.push(existing);
+  }
+  this.tab = "browser";
+  this.activateTab(existing.id, { focus: opts.focus });
+ }
+
  openTool(tab: ChatToolName, opts?: { focus?: boolean }) {
+  if (tab === "browser") {
+   this.openBrowser({ focus: opts?.focus });
+   return;
+  }
   if (tab === "preview") {
    if (this.previewUnread && this.previewPath) {
     void this.read(this.previewPath, undefined, opts);
@@ -469,6 +532,17 @@ export class ChatTools {
   if (request.tool === "terminal") {
    this.openTool("terminal", { focus: false });
    void this.actions.terminalView.selectTerminal(request.terminalID, { focus: false });
+   return;
+  }
+  if (request.tool === "browser") {
+   this.openBrowser({
+    siteId: request.siteID,
+    initialUrl: request.url,
+    agentOpened: request.url
+     ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url }
+     : undefined,
+    focus: false,
+   });
    return;
   }
   this.openTool(request.tool, { focus: false });
@@ -565,7 +639,7 @@ export class ChatTools {
 
  private disposeFileTabs() {
   for (const t of this.openTabs) {
-   if (t.kind === "file") {
+   if (t.kind === "file" || t.kind === "site") {
     t.viewer.dispose();
     t.slot.remove();
    }
@@ -651,6 +725,8 @@ export class ChatTools {
   if (target.kind === "file") {
    this.tab = "preview";
    this.setPreviewPath(target.file.path);
+  } else if (target.kind === "site") {
+   this.tab = "browser";
   } else if (target.kind === "preview") {
    this.tab = "preview";
    const snap = this.history.latest(target.key);
@@ -684,7 +760,7 @@ export class ChatTools {
   const idx = this.openTabs.findIndex(t => t.id === id);
   if (idx < 0) return;
   const [removed] = this.openTabs.splice(idx, 1);
-  if (removed?.kind === "file") {
+  if (removed?.kind === "file" || removed?.kind === "site") {
    removed.viewer.dispose();
    removed.slot.remove();
   }
@@ -707,14 +783,14 @@ export class ChatTools {
  private syncVisiblePane() {
   const active = this.openTabs.find(t => t.id === this.activeId);
   this.startPane.hidden = this.activeId !== "start";
-  this.viewerPane.hidden = active?.kind !== "file";
+  this.viewerPane.hidden = active?.kind !== "file" && active?.kind !== "site";
   this.panels.preview.hidden = active?.kind !== "preview";
   this.panels.files.hidden = active?.kind !== "files";
   this.panels.prompts.hidden = active?.kind !== "prompts";
   this.panels.terminal.hidden = active?.kind !== "terminal";
 
   for (const t of this.openTabs) {
-   if (t.kind === "file") t.slot.hidden = t.id !== this.activeId;
+   if (t.kind === "file" || t.kind === "site") t.slot.hidden = t.id !== this.activeId;
   }
 
   if (active?.kind === "files") this.files.show(); else this.files.hide();
@@ -851,6 +927,27 @@ export class ChatTools {
   }
  }
 
+ private refreshSiteSupportIfNeeded() {
+  if (this.siteProxyChecked || this.siteProxyChecking) return;
+  this.siteProxyChecking = true;
+  const check = this.actions.siteSupported ?? (() => Desk.siteSupported(this.viewToken).catch(() => false));
+  void check()
+   .then(supported => {
+    this.siteProxySupported = Boolean(supported);
+    this.siteProxyChecked = true;
+    if (this.activeId === "start" && !this.element.hidden) {
+     this.renderStartPage();
+    }
+   })
+   .catch(() => {
+    this.siteProxySupported = false;
+    this.siteProxyChecked = true;
+   })
+   .finally(() => {
+    this.siteProxyChecking = false;
+   });
+ }
+
  private renderStartPage() {
   const wrap = part("div", "panel-start-body");
   if (this.openTabs.length > 0) {
@@ -888,8 +985,8 @@ export class ChatTools {
   const list = part("div", "panel-other-list");
 
   const rows: Array<{ label: string; icon: string; run: () => void }> = [];
-  if (this.showBrowser) {
-   rows.push({ label: "Browser", icon: "page", run: () => {} });
+  if (this.siteProxySupported) {
+   rows.push({ label: "Browser", icon: "page", run: () => this.openBrowser() });
   }
   rows.push(
    { label: "Files", icon: "files", run: () => this.openTool("files") },
@@ -932,13 +1029,25 @@ export class ChatTools {
    readout.setAttribute("aria-label", ctrl.label || ctrl.value);
    return readout;
   }
-  const b = part("button", icon ? "panel-float-btn panel-float-icon" : "panel-float-btn");
+  const isComment = ctrl.id === "comment";
+  const isActive =
+   (isComment && ctrl.value === "on") ||
+   (ctrl.id === "width" && ctrl.value === "phone");
+  const b = part(
+   "button",
+   `${icon && !isComment ? "panel-float-btn panel-float-icon" : "panel-float-btn"}${isActive ? " is-active" : ""}`,
+  );
   b.type = "button";
   b.dataset.controlId = ctrl.id;
   if (ctrl.disabled) b.disabled = true;
+  if (isComment || ctrl.id === "width") {
+   b.setAttribute("aria-pressed", String(isActive));
+  }
   if (icon) {
    b.append(part("span", `tool-icon ti-${icon}`));
-   if (ctrl.label) {
+   if (isComment) {
+    b.append(part("span", "panel-float-label", ctrl.label));
+   } else if (ctrl.label) {
     b.title = ctrl.label;
     b.setAttribute("aria-label", ctrl.label);
    }
@@ -959,7 +1068,7 @@ export class ChatTools {
 
   const items: HTMLElement[] = [];
 
-  if (active.kind === "file") {
+  if (active.kind === "file" || active.kind === "site") {
    const controls = active.viewer.controls();
    for (const ctrl of controls) {
     items.push(this.renderViewerControl(ctrl));

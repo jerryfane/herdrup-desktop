@@ -5,7 +5,10 @@
 //
 // Visual reference: v2-W.png. Tokens only (src/tokens.css).
 
+import { isMyGo } from "mygo-runtime";
 import { CommentOverlay } from "./commentOverlay";
+import { Desk } from "./mygo";
+import { isAndroidApp } from "./platform";
 import type {
   AgentOpenedNotice,
   ChatFileViewer,
@@ -23,6 +26,8 @@ export interface OpenSiteTabOptions {
   backend?: SiteBrowserBackend;
   agentOpened?: AgentOpenedNotice;
   initialUrl?: string;
+  /** When hosted inside ChatTools, let the host floatBar render viewer controls instead of duplicating the pill. */
+  embedControlsInHost?: boolean;
   onSendComment?: (message: string, attachments: { name: string; blob: Blob }[]) => Promise<void> | void;
 }
 
@@ -111,39 +116,41 @@ export function parseAddressInput(
 }
 
 function createDefaultBackend(): SiteBrowserBackend {
-  const win = typeof window !== "undefined" ? (window as unknown as Record<string, unknown>) : {};
-  const mygoDesk = (win.mygo as { Desk?: Record<string, (...args: unknown[]) => Promise<unknown>> } | undefined)?.Desk;
-  const isNative = Boolean(mygoDesk);
-  const platformKind: RuntimePlatformKind = isNative ? "desktop" : "web";
+  const isNative = isMyGo();
+  const platformKind: RuntimePlatformKind = !isNative
+    ? "web"
+    : isAndroidApp()
+      ? "android"
+      : "desktop";
 
   return {
     platform: () => platformKind,
-    async listSites(paneId: string) {
-      if (mygoDesk?.SiteList) {
-        return (await mygoDesk.SiteList(paneId)) as Awaited<ReturnType<SiteBrowserBackend["listSites"]>>;
+    async listSites(tokenOrPaneId: string) {
+      if (isNative) {
+        return (await Desk.siteList(tokenOrPaneId)) as unknown as Awaited<ReturnType<SiteBrowserBackend["listSites"]>>;
       }
       return { type: "sites", sites: [], revision: 0 };
     },
-    async openPort(paneId: string, port: number) {
-      if (mygoDesk?.SiteOpenPort) {
-        return (await mygoDesk.SiteOpenPort(paneId, port)) as Awaited<ReturnType<SiteBrowserBackend["openPort"]>>;
+    async openPort(tokenOrPaneId: string, port: number) {
+      if (isNative) {
+        return (await Desk.siteOpenPort(tokenOrPaneId, port)) as unknown as Awaited<ReturnType<SiteBrowserBackend["openPort"]>>;
       }
-      throw new Error("Local port access requires the desktop app.");
+      throw new Error("Local port access requires the Herdrup desktop or mobile app.");
     },
-    async openTab(paneId: string, siteId: string, appOrigin: string) {
-      if (mygoDesk?.SiteOpenTab) {
-        return (await mygoDesk.SiteOpenTab(paneId, siteId, appOrigin)) as SiteTabHandle;
+    async openTab(tokenOrPaneId: string, siteId: string, appOrigin: string) {
+      if (isNative) {
+        return (await Desk.siteOpenTab(tokenOrPaneId, siteId, appOrigin)) as unknown as SiteTabHandle;
       }
-      throw new Error("Live site proxy is not connected.");
+      throw new Error("Live local sites require the Herdrup desktop or mobile app.");
     },
     async closeTab(tabId: string) {
-      if (mygoDesk?.SiteCloseTab) {
-        await mygoDesk.SiteCloseTab(tabId);
+      if (isNative) {
+        await Desk.siteCloseTab(tabId);
       }
     },
     async openPublicSite(url: string) {
-      if (mygoDesk?.SiteOpenPublic) {
-        await mygoDesk.SiteOpenPublic(url);
+      if (isNative && platformKind === "desktop") {
+        await Desk.siteOpenPublic(url);
         return;
       }
       throw new Error("Public sites open in your browser on this platform.");
@@ -154,8 +161,8 @@ function createDefaultBackend(): SiteBrowserBackend {
       }
     },
     async captureCrop(rect) {
-      if (!mygoDesk?.SiteCaptureCrop) return null;
-      const b64 = (await mygoDesk.SiteCaptureCrop(rect.x, rect.y, rect.width, rect.height)) as string;
+      if (!isNative) return null;
+      const b64 = await Desk.siteCaptureCrop(rect.x, rect.y, rect.width, rect.height);
       if (!b64) return null;
       const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
@@ -583,7 +590,12 @@ export function openSiteTab(
   });
 
   viewportFrame.append(statusCard);
-  stage.append(viewportFrame, floatingPill);
+  if (opts.embedControlsInHost) {
+    floatingPill.hidden = true;
+    stage.append(viewportFrame);
+  } else {
+    stage.append(viewportFrame, floatingPill);
+  }
   root.append(topBar, agentBanner, stage);
 
   if (opts.agentOpened) {

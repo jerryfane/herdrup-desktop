@@ -196,9 +196,11 @@ export class CommentOverlay {
     this.overlayEl.addEventListener("pointermove", this.onPointerMove);
     this.overlayEl.addEventListener("pointerup", this.onPointerUp);
 
-    window.addEventListener("message", this.handleWindowMessage);
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("resize", this.handleWindowResize);
+    if (typeof window !== "undefined") {
+      window.addEventListener("message", this.handleWindowMessage);
+      window.addEventListener("keydown", this.handleKeyDown);
+      window.addEventListener("resize", this.handleWindowResize);
+    }
     this.desc.container.addEventListener("scroll", this.handleContainerScroll, true);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => {
@@ -250,6 +252,19 @@ export class CommentOverlay {
     const next = !this.gate.isActive();
     this.setActive(next);
     return next;
+  }
+
+  /** Re-appends overlay nodes after the host container calls replaceChildren(). */
+  reattach(): void {
+    if (this.disposed) return;
+    if (this.overlayEl.parentElement !== this.desc.container) {
+      this.desc.container.append(
+        this.overlayEl,
+        this.popoverEl,
+        this.batchBarEl,
+        this.previewModalEl,
+      );
+    }
   }
 
   /** Programmatic pick helper for tests and keyboard accessibility. */
@@ -704,9 +719,11 @@ export class CommentOverlay {
     if (this.disposed) return;
     this.disposed = true;
     this.gate.setActive(false);
-    window.removeEventListener("message", this.handleWindowMessage);
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("resize", this.handleWindowResize);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("message", this.handleWindowMessage);
+      window.removeEventListener("keydown", this.handleKeyDown);
+      window.removeEventListener("resize", this.handleWindowResize);
+    }
     this.desc.container.removeEventListener("scroll", this.handleContainerScroll, true);
     if (this.trackedIframe) {
       this.trackedIframe.removeEventListener("load", this.handleIframeLoad);

@@ -7,6 +7,42 @@ import {
   shareChatFile,
   type ChatFileByteSource,
 } from "./chatFileReader";
+import { isMyGo } from "mygo-runtime";
+import { Desk } from "./mygo";
+
+export type CommentSender = (
+  message: string,
+  attachments: { name: string; blob: Blob }[],
+) => Promise<void> | void;
+
+let activeCommentSender: CommentSender | null = null;
+
+export function setActiveCommentSender(sender: CommentSender | null): void {
+  activeCommentSender = sender;
+}
+
+export function getActiveCommentSender(): CommentSender | null {
+  return activeCommentSender;
+}
+
+export async function captureNativeCommentCrop(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): Promise<Blob | null> {
+  if (!isMyGo()) return null;
+  try {
+    const b64 = await Desk.siteCaptureCrop(rect.x, rect.y, rect.width, rect.height);
+    if (!b64) return null;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: "image/png" });
+  } catch {
+    return null;
+  }
+}
 
 export type ChatFileKind =
   | "image"

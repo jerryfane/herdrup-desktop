@@ -5,6 +5,8 @@
 import { isMyGo } from "mygo-runtime";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
+import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { CommentOverlay } from "./commentOverlay";
 import {
   formatFileSize,
   getActiveChatFileToken,
@@ -111,6 +113,18 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
 
   const stage = el("div", "cf-image-stage");
   let sourcePre: HTMLElement | null = null;
+  let currentImg: HTMLImageElement | null = null;
+
+  const commentOverlay = new CommentOverlay({
+    kind: "image",
+    container: stage,
+    getMediaElement: () => currentImg,
+    captureCrop: captureNativeCommentCrop,
+    onSend: async (msg, attachments) => {
+      await getActiveCommentSender()?.(msg, attachments);
+    },
+    onStateChange: notify,
+  });
 
   const controls = (): ViewerControl[] => {
     if (broken) return [];
@@ -143,6 +157,15 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
           }
           notify();
         },
+      });
+    }
+    if (!showingSource && currentImg) {
+      list.push({
+        id: "comment",
+        label: "Comment",
+        icon: "comment",
+        value: commentOverlay.isActive() ? "on" : "off",
+        run: () => { commentOverlay.toggle(); },
       });
     }
     list.push(...baseSaveShareControls(onSave, onShare));
@@ -188,7 +211,9 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
         }
       };
 
+      currentImg = img;
       stage.replaceChildren(img);
+      commentOverlay.reattach();
       root.replaceChildren(stage);
       zoomHandle = attachImageZoom(stage, img, () => notify());
       notify();
@@ -207,6 +232,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
     dispose() {
       disposed = true;
       abort.abort();
+      commentOverlay.dispose();
       if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
       listeners.clear();
       root.replaceChildren();
