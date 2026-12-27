@@ -51,6 +51,10 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
  // (restored, a new session) or the page starts over.
  const work = new OwnerWork<EnvelopeMachine>();
  let phase: OwnerPhase = { kind: "idle" };
+ /** The approval whose access ended, while this browser asks to be approved again: its machines
+  *  stay on screen and usable meanwhile. */
+ let renewing: OwnerRecord | null = null;
+ const listed = (): OwnerRecord | null => phase.kind === "approved" ? phase.record : renewing;
  let probing: (() => Promise<void>) | null = null;
  /** The machine picked last (connectOwner), for Settings' Reconnect; null before the first pick. */
  let opened: EnvelopeMachine | null = null;
@@ -163,12 +167,12 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
   *  shell shows the host home by unhiding #connect (main.ts render). */
  function probe() {
   const signal = work.signal;
-  const want = signal !== null && !container.hidden && phase.kind === "approved";
+  const want = signal !== null && !container.hidden && listed() !== null;
   if (want === (probing !== null)) return;
   if (!want) { void probing!(); probing = null; return; }
   probing = probeList(async () => {
-   if (phase.kind !== "approved") return null;
-   const record = phase.record;
+   const record = listed();
+   if (record === null) return null;
    const key = await ownerKey(ownerAccess.identities).catch(() => null);
    return key === null ? null : { machines: approvedMachines(record).machines, key };
   }, statements, deviceName, (hostID, status) => { statuses.set(hostID, status); shown?.showStatus(hostID, status); }, { signal: signal! });
@@ -189,12 +193,13 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
    noticeScreen.replaceChildren(card);
    home.replaceChildren(header.root);
   } else if (layout.view === "list") {
-   shown = machineSection(layout.record, statuses, glyphs, opening?.hostID ?? null, m => open(m));
+   shown = machineSection(layout.record, statuses, glyphs, opening?.hostID ?? null, m => open(m), () => { renewing = layout.record; begin(); });
    home.replaceChildren(header.root, shared.root, shown.root);
   } else if (layout.view === "collapsed") {
    home.replaceChildren(header.root, shared.root, ...collapsedApprovalParts({ approve: begin, guestInstead: () => startOver(true) }));
   } else {
-   home.replaceChildren(header.root, shared.root, ...approvalParts(layout, browser, { again: begin, guestInstead: () => startOver(true) }));
+   if (renewing !== null) shown = machineSection(renewing, statuses, glyphs, opening?.hostID ?? null, m => open(m), null);
+   home.replaceChildren(header.root, shared.root, ...(shown ? [shown.root] : []), ...approvalParts(layout, browser, { again: begin, guestInstead: () => startOver(true) }));
   }
   probe();
  }
@@ -274,11 +279,16 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
     if (!runs.isCurrent(run)) return;
     phase = p;
     if (p.kind === "approved") {
+     if (renewing !== null) {
+      // Asked anew: what the machines said of the access that ended no longer holds.
+      renewing = null; statuses.clear();
+      if (probing !== null) { void probing(); probing = null; }
+     }
      pruneChatMachines("web-owner", new Set(approvedMachines(p.record).machines.map(m => `owner:${m.hostID}`)));
      void refreshShown(run, p.record);
     }
     draw();
-   }, run),
+   }, run, renewing ?? undefined),
    error => { phase = { kind: "failed", problem: errorText(error) }; draw(); });
   draw();
  }
@@ -305,6 +315,9 @@ export const initHosts: typeof desktopHosts = (container, _form, showAgents, sym
    open(opened, true);
   },
   /** The opened machine's access, as the newest list has it (Settings → Machines). */
-  access: (): BrowserAccess | null => opened === null || phase.kind !== "approved" ? null : machineAccess(phase.record, opened.hostID),
+  access: (): BrowserAccess | null => {
+   const record = listed();
+   return opened === null || record === null ? null : machineAccess(record, opened.hostID);
+  },
  };
 };

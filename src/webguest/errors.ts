@@ -69,8 +69,8 @@ export const other = (message: string) => new GuestError("other", message);
 /** An owner hello refused (herdr guest/owner.rs admit_in): the grant, the cap, or the statement. */
 export function ownerRefusal(code: string): GuestError {
  switch (code) {
-  case "owner_not_granted": return new GuestError("revoked", "This browser isn't approved on this machine any more. Approve it again from HerdrUp.");
-  case "owner_expired": return new GuestError("revoked", "This browser's access to this machine has ended. Renew it from HerdrUp.");
+  case "owner_not_granted": return new GuestError("revoked", "This browser isn't approved on this machine any more. Choose Approve again in the list of machines.");
+  case "owner_expired": return new GuestError("revoked", "This browser's access to this machine has ended. Choose Approve again in the list of machines.");
   case "owner_busy": return other("This browser has too many connections open to this machine. Close some tabs and try again.");
   case "account_required": case "statement_invalid": case "statement_expired": case "account_keys_stale": case "account_mismatch":
    return new GuestError("statement", "The machine didn't accept this browser's account statement. Sign in again if this persists.");

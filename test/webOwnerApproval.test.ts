@@ -184,6 +184,27 @@ test("an approval is its account's: signed in as another account the browser ask
  expect(other.calls).toContain("request");
 });
 
+test("approving again after the access ended asks anew and takes only a list newer than the one it replaces", async () => {
+ const first = world();
+ const { store, ids, kept } = await run(first);
+ const old = (await kept())!;
+ const ask = async (w: World) => {
+  const phases: OwnerPhase[] = [];
+  await runApproval({ account: service(w), identities: ids, store, deviceName: "Chrome on macOS", sleep: async () => {}, now: () => 0, locks: null },
+   p => phases.push(p), new AbortController().signal, old);
+  return phases;
+ };
+ // The service still hands back the old list: that is no new access.
+ expect((await ask(world())).at(-1)?.kind).toBe("failed");
+ const renewed = world({ envelope: B => ({ approver_pub: toB64url(first.T), seq: 8, sealed: seal(first.t, B, 8, list(8)) }) });
+ expect((await ask(renewed)).map(p => p.kind)).toEqual(["starting", "waiting", "code", "approved"]);
+ expect((await kept())!.approvers.map(a => a.envelope.seq)).toEqual([8]);
+ // Another tab was approved meanwhile: its newer list shows, and nothing is asked.
+ const late = world();
+ expect((await ask(late)).map(p => p.kind)).toEqual(["starting", "approved"]);
+ expect(late.calls).toEqual([]);
+});
+
 test("lists written out of order keep the newer one: the seq is compared when the record is written", async () => {
  const store = new MemoryOwnerStore();
  const approver = (seq: number) => ({ pub: "T", name: "Mac", envelope: { seq, issuedUnix: 1, approver: "Mac", machines: [], skipped: [] } });

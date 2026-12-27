@@ -86,10 +86,11 @@ export async function savedApproval(
  return saved !== undefined && saved.approvers.length > 0 ? saved : null;
 }
 
-/** Runs one approval until it ends, telling onPhase each step. abort ends it quietly. */
-export async function runApproval(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, signal: AbortSignal): Promise<void> {
+/** Runs one approval until it ends, telling onPhase each step. abort ends it quietly. replaces is
+ *  the approval shown until now, whose access ended: only a newer list than its own is taken. */
+export async function runApproval(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, signal: AbortSignal, replaces?: OwnerRecord): Promise<void> {
  const locks = deps.locks === undefined ? (globalThis.navigator as { locks?: ApprovalDeps["locks"] } | undefined)?.locks ?? null : deps.locks;
- const run = () => approve(deps, onPhase, signal);
+ const run = () => approve(deps, onPhase, signal, replaces);
  if (locks === null) return run();
  await locks.request("herdrup-owner-approval", { ifAvailable: true }, async lock => {
   if (lock === null) { onPhase({ kind: "elsewhere" }); return; }
@@ -97,7 +98,8 @@ export async function runApproval(deps: ApprovalDeps, onPhase: (p: OwnerPhase) =
  });
 }
 
-async function approve(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, signal: AbortSignal): Promise<void> {
+async function approve(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, signal: AbortSignal, replaces?: OwnerRecord): Promise<void> {
+ const heldSeq = (pub: string) => replaces?.approvers.find(a => a.pub === pub)?.envelope.seq ?? -1;
  const sleep = deps.sleep ?? sleepFor;
  const now = deps.now ?? Date.now;
  const key = await ownerKey(deps.identities, deps.subtle);
@@ -112,7 +114,7 @@ async function approve(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, sig
   // Under the lock, the first visit and Ask again alike: an approval this account already has
   // (another tab may have just finished one) shows instead of asking again.
   const saved = await untilAborted(deps.store.get(acct, devicePub), signal);
-  if (saved !== undefined && saved.approvers.length > 0) { onPhase({ kind: "approved", record: saved }); return; }
+  if (saved?.approvers.some(a => a.envelope.seq > heldSeq(a.pub))) { onPhase({ kind: "approved", record: saved }); return; }
   await untilAborted(bindSessionDevice(deps.account, key, deps.deviceName, acct, signal), signal);
   const created = await untilAborted(deps.account.requestApproval(approveCommit(key.publicKey, nonceB), acct, signal), signal);
   id = created.id; expiresAt = now() + created.expires_in * 1000;
@@ -154,7 +156,7 @@ async function approve(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, sig
   if (st.state === "approved") {
    // Approval needs the code, which exists only after this browser revealed: anything else is
    // a service this browser can't follow, never an approval to take.
-   const taken = approver !== null && await takeApproval(deps, acct, devicePub, key, approver, onPhase, signal, sleep);
+   const taken = approver !== null && await takeApproval(deps, acct, devicePub, key, approver, heldSeq(toB64url(approver.pub)), onPhase, signal, sleep);
    if (taken || signal.aborted) return;
    // What failed only: the approval offers the way on (ownerScreen.ts ownerLayout's retry).
    onPhase({ kind: "failed", problem: "HerdrUp approved this browser, but its list of machines didn't arrive or didn't open." });
@@ -164,8 +166,9 @@ async function approve(deps: ApprovalDeps, onPhase: (p: OwnerPhase) => void, sig
  }
 }
 
-/** After approval: the envelope from the approver the code covered, opened and kept. */
-async function takeApproval(deps: ApprovalDeps, acct: string, devicePub: string, key: StaticKey, approver: { pub: Uint8Array; name: string }, onPhase: (p: OwnerPhase) => void,
+/** After approval: the envelope from the approver the code covered, newer than heldSeq, opened and
+ *  kept. */
+async function takeApproval(deps: ApprovalDeps, acct: string, devicePub: string, key: StaticKey, approver: { pub: Uint8Array; name: string }, heldSeq: number, onPhase: (p: OwnerPhase) => void,
  signal: AbortSignal, sleep: NonNullable<ApprovalDeps["sleep"]>): Promise<boolean> {
  const pub = toB64url(approver.pub);
  for (let attempt = 0; attempt < ENVELOPE_TRIES; attempt++) {
@@ -173,7 +176,7 @@ async function takeApproval(deps: ApprovalDeps, acct: string, devicePub: string,
   let self: BrowserSelf;
   try { self = await untilAborted(deps.account.browserSelf(acct, signal), signal); } catch { if (signal.aborted) return true; continue; }
   const sealed = self.envelopes.find(e => e.approver_pub === pub);
-  if (sealed === undefined) continue;
+  if (sealed === undefined || sealed.seq <= heldSeq) continue;
   let envelope: Envelope;
   try { envelope = await openEnvelope(key, approver.pub, sealed.seq, sealed.sealed); }
   catch { return false; }

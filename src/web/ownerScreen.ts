@@ -326,9 +326,10 @@ export interface MachineSection { root: HTMLElement; showStatus(hostID: string, 
  *  has no address for the second line the desktop's rows show; "Connecting…" while it opens), its
  *  status at the end, the chevron; picking the row opens the machine, which a machine whose access
  *  ended can't. Each skipped machine is a dimmed row with the reason. glyphs is null until drawn;
- *  opening is the machine whose link is being opened. */
+ *  opening is the machine whose link is being opened. While a machine's access has ended,
+ *  approveAgain shows as a button under the rows (null: that approval is running). */
 export function machineSection(record: OwnerRecord, statuses: ReadonlyMap<string, MachineStatus>, glyphs: RowGlyphs | null,
- opening: string | null, open: (m: EnvelopeMachine) => void): MachineSection {
+ opening: string | null, open: (m: EnvelopeMachine) => void, approveAgain: (() => void) | null): MachineSection {
  const { rows, skipped } = machineRows(record, statuses);
  const section = hostSection(approvedByLabel(record));
  const byHost = new Map<string, { row: HTMLButtonElement; value: HTMLElement }>();
@@ -352,6 +353,9 @@ export function machineSection(record: OwnerRecord, statuses: ReadonlyMap<string
   section.rows.hidden = true;
   section.root.append(el("p", "host-home-message", "No machines were approved for this browser."));
  }
+ const ended = new Set(rows.filter(r => !r.openable).map(r => r.machine.hostID));
+ const again = approveAgain && button("button-secondary button-large host-home-approve", "Approve again", approveAgain);
+ if (again) { again.hidden = ended.size === 0; section.root.append(again); }
  return {
   root: section.root,
   showStatus(hostID, next) {
@@ -359,6 +363,8 @@ export function machineSection(record: OwnerRecord, statuses: ReadonlyMap<string
    if (shown === undefined) return;
    const s = rowStatus(next);
    shown.value.textContent = s.status; shown.row.disabled = !s.openable;
+   if (s.openable) ended.delete(hostID); else ended.add(hostID);
+   if (again) again.hidden = ended.size === 0;
   },
  };
 }
