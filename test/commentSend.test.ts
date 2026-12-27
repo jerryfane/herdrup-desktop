@@ -291,19 +291,34 @@ test("sendComment still sends comment text without attachment claim when attach 
  expect(sentText).toContain("The screenshot is not included because it could not be attached.");
 });
 
-test("sendComment never loses comment text when Desk.ChatPrompt rejects", async () => {
+test("a comment that was not sent stays with its page: it throws, and the composer keeps its draft", async () => {
  setupHandlers({
   "Desk.ChatPrompt": () => {
    throw new Error("connection lost");
   },
  });
  const { detail, sender } = await openPanelForComment();
- const msg = formatCommentMessage([sampleDraft]);
- const pngBlob = new Blob(["fake-png"], { type: "image/png" });
-
- await sender(msg, [{ name: "comment-1.png", blob: pngBlob }]);
- await settle();
-
  const input = detail.all().find(n => n.tagName === "textarea")!;
- expect(input.value).toContain("Make this green and a bit bigger");
+ input.value = "half a sentence";
+ input.dispatchEvent(new Event("input"));
+
+ await expect(sender(formatCommentMessage([sampleDraft]), [])).rejects.toThrow("The comment was not sent.");
+ await settle();
+ expect(input.value).toBe("half a sentence");
+});
+
+test("a sent comment leaves the draft in the composer as it was", async () => {
+ setupHandlers();
+ const { detail, sender } = await openPanelForComment();
+ const input = detail.all().find(n => n.tagName === "textarea")!;
+ input.value = "half a sentence";
+ input.dispatchEvent(new Event("input"));
+
+ await sender(formatCommentMessage([sampleDraft]), []);
+ await settle();
+ const prompts = calls.filter(c => c.method === "Desk.ChatPrompt");
+ expect(prompts).toHaveLength(1);
+ expect(String(prompts[0]!.args[1])).toContain("Make this green and a bit bigger");
+ expect(String(prompts[0]!.args[1])).not.toContain("half a sentence");
+ expect(input.value).toBe("half a sentence");
 });

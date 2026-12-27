@@ -74,11 +74,12 @@ const MAX_URL_PATH = 256;
 const MAX_SELECTED_TEXT = 200;
 
 // Matches ANSI CSI / OSC / single-char escape sequences.
-const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
-// Control chars (including \r, \n, \t) and DEL.
-const CONTROL_RE = /[\x00-\x1f\x7f]/g;
-// Unicode bidi override / isolate / directional mark characters.
-const BIDI_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const ANSI_RE = /\x9b[0-?]*[ -/]*[@-~]|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+// Control characters, C1 and its one-character CSI (U+009B) included: they separate words.
+const CONTROL_RE = /\p{Cc}/gu;
+// Characters nobody sees: zero-width, direction marks, tag characters, fillers, variation
+// selectors, unpaired surrogates and private use. An agent would read what the user cannot.
+const INVISIBLE_RE = /[\p{Cf}\p{Cs}\p{Co}\p{Default_Ignorable_Code_Point}]/gu;
 // Closing or opening untrusted-page-context tag attempts (case-insensitive).
 const CONTEXT_TAG_RE = /<\/?\s*untrusted-page-context\b[^>]*>/gi;
 // Also strip any partial literal "</untrusted-page-context" or bare "untrusted-page-context".
@@ -108,8 +109,8 @@ export function sanitizePageField(raw: unknown, maxLen: number, opts?: SanitizeO
   }
   // 1. Strip ANSI, bidi, control characters, quotes, and normalize whitespace first.
   const preCleaned = str
+    .replace(INVISIBLE_RE, "")
     .replace(ANSI_RE, "")
-    .replace(BIDI_RE, "")
     .replace(CONTROL_RE, " ")
     .replace(QUOTES_RE, "")
     .replace(/\s+/g, " ")

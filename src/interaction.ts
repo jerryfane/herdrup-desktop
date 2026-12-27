@@ -2885,10 +2885,12 @@ class Detail {
    agentName: this.view?.name || this.target.paneID,
    siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
    sendComment: async (message, attachments) => {
-    if (this.input.disabled || this.topicOpen) {
+    if (this.input.disabled || this.topicOpen || this.sendBlocked() || this.inputFailed) {
      this.composerNote("The composer is unavailable.");
      throw new Error("The composer is unavailable.");
     }
+    // Everything attached in the composer goes out with the next message: not with a comment.
+    if (this.attachments.length) throw new Error("Send or remove the attached files first.");
     const attachedNames = new Map<string, string>();
     if (attachments.length > 0 && deskOffers("paneAttachBytes")) {
      const scope = this.composerScope();
@@ -2910,9 +2912,21 @@ class Detail {
      }
     }
     const { message: finalMessage } = reconcileCommentAttachments(message, attachedNames);
-    this.input.value = finalMessage;
-    this.input.dispatchEvent(new Event("input"));
-    await this.sendPrompt();
+    // The comment goes out through the one send path, which reads the field. What the user had
+    // typed there comes back after it, followed by anything typed while it was going out.
+    const typed = this.input.value, draftKey = this.draftKey;
+    const show = (text: string) => { this.input.value = text; this.input.dispatchEvent(new Event("input")); };
+    show(finalMessage);
+    const sent = await this.sendPrompt();
+    if (!this.disposed && this.draftKey === draftKey) {
+     const since = this.input.value === finalMessage ? "" : this.input.value;
+     show([typed, since].filter(Boolean).join("\n"));
+    }
+    if (sent) return;
+    // Nothing went out: the comment stays with its page, so its pictures leave the composer.
+    const names = new Set(attachedNames.values());
+    for (const file of this.attachments.filter(a => names.has(a.name))) void Desk.paneRemoveAttachment(this.token, this.composerScope(), file.path).catch(() => {});
+    throw new Error("The comment was not sent.");
    },
    listFiles: async () => {
     const res = await Desk.chatAgentFiles(this.token, "", 50);
@@ -6464,14 +6478,19 @@ class Detail {
   *      puts nothing back (the text went out).
   *  The composer itself refuses no text: each Desk decides what a pane takes (a plain terminal's
   *  line break: one bracketed paste where the machine can write one, desktop and browser alike). */
- async sendPrompt() {
+ /** Whether a send would do nothing now. */
+ private sendBlocked(): boolean {
+  return this.disposed || this.reconnecting || !!this.guestPaused || this.sending || this.dictation.busy;
+ }
+ /** Sends what the composer holds. True once it went out. */
+ async sendPrompt(): Promise<boolean> {
   const text = this.input.value;
   // Under an open topic the same send goes to the topic (topicCall); a closed topic takes none.
   const topic = this.sendsToTopic();
-  if (this.disposed || this.reconnecting || this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
+  if (this.sendBlocked() || topic?.closed() || (!text.trim() && !this.attachments.length)) return false;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
-  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return; }
+  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return false; }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
@@ -6489,7 +6508,7 @@ class Detail {
   const send = hasAttachments ? null : this.draft.reserve(text);
   if (send && send.outcome !== "reserved") {
    if (send.outcome === "refused") refuse("Couldn't save the draft; not sent.");
-   return;
+   return false;
   }
   this.queuedSend = send;
   // The send wakes a sleeping agent. asleep is what the page showed before: a send that doesn't go
@@ -6592,7 +6611,7 @@ class Detail {
       throw new Error(queued.reason);
      }
      if (!this.disposed) setOutgoing(null);
-     return;
+     return false;
     }
     outcome = queued.value;
    }
@@ -6600,7 +6619,7 @@ class Detail {
     this.sendFollow = null;
     setOutgoing(null);
     if (outcome.outcome === "refused" && !this.disposed) refuse("Couldn't save the draft; not sent.");
-    return;
+    return false;
    }
    dispatched = true;
    const ownerSend = this.view?.guest === false;
@@ -6653,7 +6672,7 @@ class Detail {
     // The text went out: the failure is this page's (the receipt, the drawing), not the send's.
     console.error("after a send", e);
     if (!this.disposed) this.noteTo(topic, errorText(e));
-    return;
+    return true;
    }
    this.sendFollow = null;
    // A failed send keeps today's error: the text back (rule 3, above) and the reason (spec §1.5).
@@ -6678,6 +6697,7 @@ class Detail {
    this.sending = false; this.dictation.button.disabled = !!this.guestPaused; this.send.disabled = blocked || this.dictation.busy; this.attach.disabled = blocked || this.picking; this.prompts.button.disabled = blocked || this.dictation.busy;
    if (!this.disposed) this.renderAttachments();
   }
+  return dispatched;
  }
  /** Reconciles a background submission verification outcome from Go (`PromptSendSettled`)
   *  without hiding real unsubmitted/unverified failures or reverting a prompt already matched
