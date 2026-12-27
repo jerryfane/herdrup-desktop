@@ -2,9 +2,12 @@
  *  All file content is treated as untrusted: no scripts, no external network loads,
  *  strict bounds, and a plain error message with Save/Share on any failure. */
 
+import { isMyGo } from "mygo-runtime";
+import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
 import {
   formatFileSize,
+  getActiveChatFileToken,
   getCachedFileBytes,
   getChatFileSource,
   loadFileBytes,
@@ -12,6 +15,8 @@ import {
   saveChatFile,
   shareChatFile,
 } from "./chatFileReader";
+import { openInteractivePageViewer } from "./interactivePageViewer";
+import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
 import { accessibilityLabel, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { createPdfViewer, renderPdfThumbnail } from "./chatFilePdf";
@@ -983,7 +988,24 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "video": return createMediaViewer(file, true);
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
-    case "page":
+    case "page": {
+      const useWeb = webGuest || !isMyGo();
+      const webFetcher: PageAssetFetcher | undefined = useWeb
+        ? {
+            async readFile(fullPath: string) {
+              const target: ChatFile = fullPath === file.path
+                ? file
+                : { ...file, id: `${file.id}:${fullPath}`, path: fullPath, title: fullPath.slice(fullPath.lastIndexOf("/") + 1) || fullPath };
+              const loaded = await loadFileBytes(target);
+              return { bytes: loaded.bytes, mime: loaded.mime };
+            },
+          }
+        : undefined;
+      return openInteractivePageViewer(file, {
+        viewToken: getActiveChatFileToken() || file.paneId,
+        webFetcher,
+      });
+    }
     case "text": return createTextOrPageViewer(file);
     case "archive": return createArchiveViewer(file);
     default: return createFallbackViewer(file);

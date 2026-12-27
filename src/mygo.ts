@@ -601,25 +601,6 @@ export interface ChatFile {
   mediaUrl?: string;
 }
 
-/** ChatFileStat holds metadata for one regular file without reading its content. */
-export interface ChatFileStat {
-  path: string;
-  name: string;
-  mime: string;
-  size: number;
-  modifiedUnixMs: number;
-  version: string;
-}
-
-/** ChatFileRange holds one bounded byte range (up to 1 MiB) of a regular file. */
-export interface ChatFileRange {
-  offset: number;
-  size: number;
-  dataBase64: string;
-  eof: boolean;
-  version: string;
-}
-
 /**
  * ChatFileProgress carries chunked download progress for a ChatTools file or
  * Gram attachment preview.
@@ -631,6 +612,25 @@ export interface ChatFileProgress {
   total: number;
   state: string;
   label: string;
+}
+
+/** ChatFileRange holds one bounded byte range (up to 1 MiB) of a regular file. */
+export interface ChatFileRange {
+  offset: number;
+  size: number;
+  dataBase64: string;
+  eof: boolean;
+  version: string;
+}
+
+/** ChatFileStat holds metadata for one regular file without reading its content. */
+export interface ChatFileStat {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+  modifiedUnixMs: number;
+  version: string;
 }
 
 /** ChatMenuChoice identifies a snapshot of a message, not a mutable transcript row. */
@@ -1251,6 +1251,17 @@ export interface GuestRosterSnapshot {
 export interface GuestShareDetails {
   agentName: string;
   machineLabel: string;
+}
+
+/**
+ * InteractivePageHandle is returned to the UI when an agent HTML page is
+ * registered on the sandboxed herdrup-page:// custom scheme.
+ */
+export interface InteractivePageHandle {
+  token: string;
+  url: string;
+  origin: string;
+  entryPath: string;
 }
 
 /**
@@ -2722,10 +2733,13 @@ export const Desk = {
    * file types are refused.
    */
   chatFile: bind<[string, string], ChatFile>("Desk.ChatFile", (token: string, filePath: string) => [token, filePath]),
-  /** ChatFileStat returns metadata for one regular file without transferring its bytes. */
-  chatFileStat: bind<[string, string], ChatFileStat>("Desk.ChatFileStat", (token: string, filePath: string) => [token, filePath]),
   /** ChatFileRange reads one bounded byte range (up to 1 MiB) from a regular file. */
   chatFileRange: bind<[string, string, number, number, string], ChatFileRange>("Desk.ChatFileRange", (token: string, filePath: string, offset: number, length: number, version: string) => [token, filePath, offset, length, version]),
+  /**
+   * ChatFileStat returns metadata (size, mime, modified time, version) for one
+   * regular file without transferring its bytes.
+   */
+  chatFileStat: bind<[string, string], ChatFileStat>("Desk.ChatFileStat", (token: string, filePath: string) => [token, filePath]),
   /** ChatMenu uses an OS menu so transcript polling cannot replace an open menu. */
   chatMenu: bind<[string, boolean], void>("Desk.ChatMenu", (id: string, offersMarkdown: boolean) => [id, offersMarkdown]),
   chatPrompt: bind<[string, string], string>("Desk.ChatPrompt", (token: string, text: string) => [token, text]),
@@ -2755,6 +2769,11 @@ export const Desk = {
   closeAccountLogin: bind<[string, string], void>("Desk.CloseAccountLogin", (token: string, loginID: string) => [token, loginID]),
   closeAgentView: bind<[string], void>("Desk.CloseAgentView", (token: string) => [token]),
   closeCreation: bind<[string], void>("Desk.CloseCreation", (token: string) => [token]),
+  /**
+   * CloseInteractivePage unregisters a page token so no further assets can load
+   * and subframe navigation to it is denied.
+   */
+  closeInteractivePage: bind<[string], void>("Desk.CloseInteractivePage", (token: string) => [token]),
   closeSettings: bind<[string], void>("Desk.CloseSettings", (token: string) => [token]),
   closeTerminal: bind<[AgentTarget], void>("Desk.CloseTerminal", (target: AgentTarget) => [target]),
   /**
@@ -3189,6 +3208,11 @@ export const Desk = {
   openCreation: bind<[string, string, string], void>("Desk.OpenCreation", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /** OpenExternalURL deliberately excludes executable/file URLs from model output. */
   openExternalURL: bind<[string], void>("Desk.OpenExternalURL", (raw: string) => [raw]),
+  /**
+   * OpenInteractivePage registers an agent HTML page under a fresh 128-bit token
+   * origin on herdrup-page://, pinned to the entry HTML file's parent directory.
+   */
+  openInteractivePage: bind<[string, string], InteractivePageHandle>("Desk.OpenInteractivePage", (viewToken: string, filePath: string) => [viewToken, filePath]),
   openSettings: bind<[string, string, string], void>("Desk.OpenSettings", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /**
    * OpenSyncedShare opens one of the account's shares on this device (id,

@@ -1,0 +1,301 @@
+import { isMyGo } from "mygo-runtime";
+import { Desk } from "./mygo";
+import { webGuest } from "./platform";
+import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
+import {
+  DEFAULT_WEB_SANDBOX_URL,
+  loadWebSandboxBundle,
+  mountWebSandboxFrame,
+  parsePageHostMessage,
+  type PageAssetFetcher,
+  type PageHostMessage,
+} from "./web/pageSandbox";
+import "./interactivePageViewer.css";
+
+export interface InteractivePageHandle {
+  token: string;
+  url: string;
+  origin: string;
+  entryPath: string;
+}
+
+export interface DesktopPageBridge {
+  openInteractivePage(viewToken: string, filePath: string): Promise<InteractivePageHandle>;
+  closeInteractivePage(token: string): Promise<void>;
+}
+
+function defaultDesktopBridge(): DesktopPageBridge {
+  return {
+    openInteractivePage: (viewToken, filePath) => Desk.openInteractivePage(viewToken, filePath),
+    closeInteractivePage: (token) => Desk.closeInteractivePage(token),
+  };
+}
+
+export interface InteractivePageViewerOptions {
+  /** Active desktop view token for Desk.OpenInteractivePage. */
+  viewToken?: string;
+  /** Override desktop Go bridge (for tests). */
+  desktopBridge?: DesktopPageBridge;
+  /** Web asset fetcher (for browser build or tests). */
+  webFetcher?: PageAssetFetcher;
+  /** Override web sandbox loader URL (defaults to https://sandbox.herdrup.app/). */
+  sandboxUrl?: string;
+  /** Render compact inline mode inside a chat reply with bounded auto-height. */
+  inline?: boolean;
+  /** Heartbeat silence threshold in ms before surfacing the unresponsive banner (0 disables). */
+  runawayTimeoutMs?: number;
+  /** Whether comment mode is currently enabled (gates picked-element messages). */
+  commentMode?: () => boolean;
+  /** Callback for validated page-to-app messages. */
+  onPageMessage?: (msg: PageHostMessage) => void;
+}
+
+const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
+
+/**
+ * Implements the ChatFileViewer seam (SPEC-step2 section 3) for interactive agent
+ * HTML pages (`kind === "page"`). Static Gram HTML stays on src/chatFilePreview.ts.
+ */
+export function openInteractivePageViewer(
+  file: ChatFile,
+  options: InteractivePageViewerOptions = {}
+): ChatFileViewer {
+  const root = document.createElement("div");
+  root.className = options.inline ? "ipv-root ipv-root--inline" : "ipv-root";
+
+  const stage = document.createElement("div");
+  stage.className = "ipv-stage";
+
+  const viewport = document.createElement("div");
+  viewport.className = "ipv-viewport";
+  stage.append(viewport);
+
+  const banner = document.createElement("div");
+  banner.className = "ipv-banner";
+  banner.setAttribute("role", "status");
+  banner.hidden = true;
+
+  const bannerText = document.createElement("span");
+  bannerText.className = "ipv-banner-text";
+  const bannerReload = document.createElement("button");
+  bannerReload.type = "button";
+  bannerReload.className = "ipv-banner-btn";
+  bannerReload.textContent = "Reload";
+  banner.append(bannerText, bannerReload);
+
+  root.append(banner, stage);
+
+  const listeners = new Set<() => void>();
+  const notifyControls = () => {
+    for (const cb of listeners) cb();
+  };
+
+  let disposed = false;
+  let phoneWidth = false;
+  let stopped = false;
+  let loading = false;
+  let activeToken = "";
+  let activeFrame: HTMLIFrameElement | null = null;
+  let webDispose: (() => void) | null = null;
+  let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
+  let runawayTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const useWebSandbox = Boolean(options.webFetcher) || webGuest || !isMyGo();
+  const bridge = options.desktopBridge ?? defaultDesktopBridge();
+  const runawayTimeoutMs = options.runawayTimeoutMs ?? DEFAULT_RUNAWAY_TIMEOUT_MS;
+
+  function clearRunawayTimer() {
+    if (runawayTimer !== null) {
+      clearTimeout(runawayTimer);
+      runawayTimer = null;
+    }
+  }
+
+  function armRunawayTimer() {
+    clearRunawayTimer();
+    if (disposed || stopped || runawayTimeoutMs <= 0) return;
+    runawayTimer = setTimeout(() => {
+      if (disposed || stopped) return;
+      showBanner("This page stopped responding.");
+    }, runawayTimeoutMs);
+  }
+
+  function showBanner(message: string) {
+    bannerText.textContent = message;
+    banner.hidden = false;
+  }
+
+  function hideBanner() {
+    banner.hidden = true;
+    bannerText.textContent = "";
+  }
+
+  function teardownFrame() {
+    clearRunawayTimer();
+    if (webDispose) {
+      webDispose();
+      webDispose = null;
+    }
+    if (desktopMessageListener) {
+      window.removeEventListener("message", desktopMessageListener);
+      desktopMessageListener = null;
+    }
+    if (activeFrame) {
+      activeFrame.src = "about:blank";
+      activeFrame.remove();
+      activeFrame = null;
+    }
+    if (activeToken) {
+      const tok = activeToken;
+      activeToken = "";
+      void bridge.closeInteractivePage(tok).catch(() => {});
+    }
+  }
+
+  function handlePageMessage(msg: PageHostMessage) {
+    if (disposed || stopped) return;
+    if (msg.type === "alive") {
+      armRunawayTimer();
+      hideBanner();
+    } else if (msg.type === "height") {
+      armRunawayTimer();
+      if (options.inline && activeFrame) {
+        const clamped = Math.max(120, Math.min(960, msg.height));
+        activeFrame.style.height = `${clamped}px`;
+      }
+    } else if (msg.type === "crashed") {
+      clearRunawayTimer();
+      showBanner("This page ran into a problem and stopped.");
+    }
+    options.onPageMessage?.(msg);
+  }
+
+  async function loadPage() {
+    if (disposed) return;
+    teardownFrame();
+    stopped = false;
+    loading = true;
+    hideBanner();
+    notifyControls();
+
+    try {
+      if (useWebSandbox) {
+        if (!options.webFetcher) {
+          showBanner("This page could not be loaded in the browser.");
+          loading = false;
+          notifyControls();
+          return;
+        }
+        const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
+        if (disposed || stopped) return;
+        const mounted = mountWebSandboxFrame({
+          sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
+          bundle,
+          commentMode: options.commentMode,
+          onMessage: handlePageMessage,
+        });
+        activeFrame = mounted.iframe;
+        webDispose = mounted.dispose;
+        viewport.append(activeFrame);
+        armRunawayTimer();
+      } else {
+        const viewToken = options.viewToken ?? file.paneId;
+        const handle = await bridge.openInteractivePage(viewToken, file.path);
+        if (disposed || stopped) {
+          void bridge.closeInteractivePage(handle.token).catch(() => {});
+          return;
+        }
+        activeToken = handle.token;
+        const iframe = document.createElement("iframe");
+        iframe.className = "ipv-frame";
+        iframe.title = file.title || "Interactive page";
+        // Opaque origin: scripts only, no same-origin, no popups, no forms.
+        iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.referrerPolicy = "no-referrer";
+
+        desktopMessageListener = (event: MessageEvent) => {
+          if (disposed || stopped) return;
+          if (event.source !== iframe.contentWindow) return;
+          if (event.origin !== "null") return;
+          const parsed = parsePageHostMessage(event.data, options.commentMode?.() ?? false);
+          if (parsed) handlePageMessage(parsed);
+        };
+        window.addEventListener("message", desktopMessageListener);
+
+        iframe.src = handle.url;
+        activeFrame = iframe;
+        viewport.append(iframe);
+        armRunawayTimer();
+      }
+    } catch {
+      if (!disposed) {
+        showBanner("This page could not be opened.");
+      }
+    } finally {
+      loading = false;
+      if (!disposed) notifyControls();
+    }
+  }
+
+  function stopPage() {
+    if (disposed) return;
+    stopped = true;
+    teardownFrame();
+    showBanner("Page stopped.");
+    notifyControls();
+  }
+
+  function toggleWidth() {
+    if (disposed) return;
+    phoneWidth = !phoneWidth;
+    viewport.classList.toggle("ipv-viewport--phone", phoneWidth);
+    notifyControls();
+  }
+
+  bannerReload.onclick = () => {
+    void loadPage();
+  };
+
+  void loadPage();
+
+  return {
+    element: root,
+    controls(): ViewerControl[] {
+      return [
+        {
+          id: "width",
+          label: phoneWidth ? "Desktop width" : "Phone width",
+          icon: phoneWidth ? "desktopcomputer" : "iphone",
+          value: phoneWidth ? "phone" : "desktop",
+          run: toggleWidth,
+        },
+        {
+          id: "reload",
+          label: "Reload",
+          icon: "arrow.clockwise",
+          disabled: loading,
+          run: () => {
+            void loadPage();
+          },
+        },
+        {
+          id: "stop",
+          label: "Stop",
+          icon: "stop.circle",
+          disabled: stopped,
+          run: stopPage,
+        },
+      ];
+    },
+    onControlsChanged(cb: () => void) {
+      listeners.add(cb);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      teardownFrame();
+      root.remove();
+    },
+  };
+}

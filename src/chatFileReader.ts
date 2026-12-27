@@ -51,6 +51,10 @@ export function setActiveChatFileToken(token: string): void {
   activeViewToken = token;
 }
 
+export function getActiveChatFileToken(): string {
+  return activeViewToken;
+}
+
 /** Override the byte source (used by tests, standalone viewers, or custom hosts). */
 export function setChatFileSource(source: ChatFileByteSource | null): void {
   customSource = source;
