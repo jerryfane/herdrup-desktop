@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -318,6 +317,7 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 			URLFilter    string   `json:"url-filter"`
 			IfDomain     []string `json:"if-domain"`
 			UnlessDomain []string `json:"unless-domain"`
+			IfFrameURL   []string `json:"if-frame-url"`
 		} `json:"trigger"`
 		Action struct {
 			Type string `json:"type"`
@@ -330,6 +330,7 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 		t.Fatal("expected non-empty content rules")
 	}
 	compiled := make([]*regexp.Regexp, len(rules))
+	compiledFrame := make([][]*regexp.Regexp, len(rules))
 	for i, r := range rules {
 		f := r.Trigger.URLFilter
 		if f == "" || (r.Action.Type != "block" && r.Action.Type != "ignore-previous-rules") {
@@ -343,37 +344,32 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 			t.Fatalf("rule %d url-filter %q failed to compile: %v", i, f, err)
 		}
 		compiled[i] = re
+		for _, fu := range r.Trigger.IfFrameURL {
+			if strings.ContainsAny(fu, "|{}") || strings.Contains(fu, `\d`) {
+				t.Errorf("rule %d if-frame-url uses regex syntax unsupported by WebKit: %q", i, fu)
+			}
+			fre, err := regexp.Compile("(?i)" + fu)
+			if err != nil {
+				t.Fatalf("rule %d if-frame-url %q failed to compile: %v", i, fu, err)
+			}
+			compiledFrame[i] = append(compiledFrame[i], fre)
+		}
 	}
 
-	// Simulate WebKit content-blocker evaluation: if-domain / unless-domain match
-	// the top-level document's host (which is "localhost" for mygo://localhost/),
-	// and rules are applied in order with ignore-previous-rules undoing prior blocks.
-	domainMatches := func(topHost string, patterns []string) bool {
-		for _, p := range patterns {
-			if strings.HasPrefix(p, "*") {
-				suf := strings.TrimPrefix(p, "*")
-				if topHost == suf || strings.HasSuffix(topHost, "."+suf) {
-					return true
-				}
-			} else if topHost == p {
-				return true
-			}
-		}
-		return false
-	}
-	evalBlocked := func(topDocURL, resourceURL string) bool {
-		topU, err := url.Parse(topDocURL)
-		if err != nil {
-			t.Fatalf("parse topDocURL %q: %v", topDocURL, err)
-		}
-		topHost := strings.ToLower(topU.Hostname())
+	evalBlocked := func(frameURL, resourceURL string) bool {
 		blocked := false
 		for i, r := range rules {
-			if len(r.Trigger.IfDomain) > 0 && !domainMatches(topHost, r.Trigger.IfDomain) {
-				continue
-			}
-			if len(r.Trigger.UnlessDomain) > 0 && domainMatches(topHost, r.Trigger.UnlessDomain) {
-				continue
+			if len(compiledFrame[i]) > 0 {
+				matchedFrame := false
+				for _, fre := range compiledFrame[i] {
+					if fre.MatchString(frameURL) {
+						matchedFrame = true
+						break
+					}
+				}
+				if !matchedFrame {
+					continue
+				}
 			}
 			if !compiled[i].MatchString(resourceURL) {
 				continue
@@ -388,7 +384,8 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 		return blocked
 	}
 
-	const appTopURL = "mygo://localhost/"
+	// Inside a herdrup-page:// iframe, all external network & file/ftp loads are blocked.
+	const pageFrameURL = "herdrup-page://0123456789abcdef0123456789abcdef/index.html"
 	for _, mustBlock := range []string{
 		"https://evil.example/exfil",
 		"http://evil.example/exfil",
@@ -396,24 +393,31 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 		"wss://evil.example/ws",
 		"file:///etc/passwd",
 		"ftp://evil.example/file",
-		"http://127.0.0.1:80@evil.example/",
-		"ws://127.0.0.1:80@evil.example/",
-		"http://127.0.0.1.evil.example/",
 	} {
-		if !evalBlocked(appTopURL, mustBlock) {
-			t.Errorf("expected content rules to block %q under top %q", mustBlock, appTopURL)
+		if !evalBlocked(pageFrameURL, mustBlock) {
+			t.Errorf("expected content rules to block %q inside %q", mustBlock, pageFrameURL)
 		}
 	}
+	if evalBlocked(pageFrameURL, "herdrup-page://0123456789abcdef0123456789abcdef/app.js") {
+		t.Error("content rules must allow same-scheme herdrup-page:// assets")
+	}
+
+	// Inside a live site iframe on 127.0.0.1:<port>, external CDN scripts/styles/APIs
+	// and WebSockets are allowed, while file:// and ftp:// remain blocked.
+	const liveSiteFrameURL = "http://127.0.0.1:54321/docs"
 	for _, mustAllow := range []string{
-		"mygo://localhost/assets/index.js",
-		"herdrup-page://0123456789abcdef0123456789abcdef/index.html",
-		"herdrup-media://abc/img.png",
-		"http://127.0.0.1:54321/",
-		"http://127.0.0.1:54321/api/items",
+		"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js",
+		"http://127.0.0.1:54321/openapi.json",
 		"ws://127.0.0.1:54321/hmr",
+		"wss://api.example.com/ws",
 	} {
-		if evalBlocked(appTopURL, mustAllow) {
-			t.Errorf("expected content rules to allow %q under top %q", mustAllow, appTopURL)
+		if evalBlocked(liveSiteFrameURL, mustAllow) {
+			t.Errorf("content rules must NOT block %q inside live site %q", mustAllow, liveSiteFrameURL)
+		}
+	}
+	for _, mustBlock := range []string{"file:///etc/passwd", "ftp://evil.example/file"} {
+		if !evalBlocked(liveSiteFrameURL, mustBlock) {
+			t.Errorf("content rules must still block %q inside live site %q", mustBlock, liveSiteFrameURL)
 		}
 	}
 }

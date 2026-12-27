@@ -14,6 +14,7 @@ type storedCookie struct {
 	name      string
 	value     string
 	path      string
+	httpOnly  bool
 	hasExpiry bool
 	expiresAt time.Time
 	seq       uint64
@@ -100,6 +101,7 @@ func (j *tabCookieJar) storeFromHeaders(reqPath string, setCookies []string, now
 			name:      c.Name,
 			value:     c.Value,
 			path:      path,
+			httpOnly:  c.HttpOnly,
 			hasExpiry: hasExpiry,
 			expiresAt: expiresAt,
 			seq:       j.seq,
@@ -107,7 +109,88 @@ func (j *tabCookieJar) storeFromHeaders(reqPath string, setCookies []string, now
 	}
 }
 
+// setFromJS applies a single document.cookie assignment from page script.
+// Per RFC 6265 §5.3, scripts cannot overwrite or delete an existing HttpOnly
+// cookie, and the HttpOnly attribute is ignored when set from script.
+func (j *tabCookieJar) setFromJS(reqPath string, rawCookie string, now time.Time) {
+	rawCookie = strings.TrimSpace(rawCookie)
+	if rawCookie == "" {
+		return
+	}
+	parsed := (&http.Response{Header: http.Header{"Set-Cookie": {rawCookie}}}).Cookies()
+	if len(parsed) == 0 {
+		return
+	}
+	c := parsed[0]
+	if c.Name == "" {
+		return
+	}
+	if !cookieDomainAllowedOnLoopback(c.Domain) {
+		return
+	}
+	path := c.Path
+	if path == "" || !strings.HasPrefix(path, "/") {
+		path = defaultCookiePath(reqPath)
+	}
+	key := cookieKey{name: c.Name, path: path}
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if existing, ok := j.cookies[key]; ok && existing.httpOnly {
+		// Script must never read, overwrite, or delete an HttpOnly cookie.
+		return
+	}
+
+	if c.MaxAge < 0 {
+		delete(j.cookies, key)
+		return
+	}
+
+	var hasExpiry bool
+	var expiresAt time.Time
+	if c.MaxAge > 0 {
+		hasExpiry = true
+		expiresAt = now.Add(time.Duration(c.MaxAge) * time.Second)
+	} else if !c.Expires.IsZero() {
+		if !c.Expires.After(now) {
+			delete(j.cookies, key)
+			return
+		}
+		hasExpiry = true
+		expiresAt = c.Expires
+	}
+
+	if _, exists := j.cookies[key]; !exists && len(j.cookies) >= maxTabCookies {
+		j.pruneExpiredLocked(now)
+		if len(j.cookies) >= maxTabCookies {
+			j.evictOldestLocked()
+		}
+	}
+
+	j.seq++
+	j.cookies[key] = storedCookie{
+		name:      c.Name,
+		value:     c.Value,
+		path:      path,
+		httpOnly:  false,
+		hasExpiry: hasExpiry,
+		expiresAt: expiresAt,
+		seq:       j.seq,
+	}
+}
+
+// jsCookieHeader returns the document.cookie string (non-HttpOnly cookies only)
+// matching reqPath at time now.
+func (j *tabCookieJar) jsCookieHeader(reqPath string, now time.Time) string {
+	return j.cookieHeaderFiltered(reqPath, now, false)
+}
+
 func (j *tabCookieJar) cookieHeader(reqPath string, now time.Time) string {
+	return j.cookieHeaderFiltered(reqPath, now, true)
+}
+
+func (j *tabCookieJar) cookieHeaderFiltered(reqPath string, now time.Time, includeHTTPOnly bool) string {
 	if reqPath == "" {
 		reqPath = "/"
 	}
@@ -121,6 +204,9 @@ func (j *tabCookieJar) cookieHeader(reqPath string, now time.Time) string {
 	for k, c := range j.cookies {
 		if c.hasExpiry && !c.expiresAt.After(now) {
 			delete(j.cookies, k)
+			continue
+		}
+		if !includeHTTPOnly && c.httpOnly {
 			continue
 		}
 		if cookiePathMatches(reqPath, c.path) {
