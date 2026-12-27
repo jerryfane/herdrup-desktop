@@ -636,6 +636,24 @@ jobs:
           pattern: herdrup-*
           path: dist
           merge-multiple: true
+      # Installed MyGo 0.7.1 (GTK 3) apps with previews on read
+      # update-linux-<arch>.json from the highest release only. Every GTK 4
+      # release therefore carries the manifests of the bridge release as they
+      # are: they name the bridge's own archives, and the bridge moves systems
+      # with GTK 4.14 on to update-linux-gtk4-<arch>.json. Without them, an app
+      # older than the bridge finds no manifest and never updates again.
+      - name: Carry the GTK 3 bridge's Linux manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_TAG: v0.1.2-preview.27
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            name="update-linux-$arch.json"
+            gh release download "$BRIDGE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir dist
+            jq -e --arg version "${BRIDGE_TAG#v}" --arg base "https://github.com/$GITHUB_REPOSITORY/releases/download/$BRIDGE_TAG/" \
+              '.version == $version and (.url | startswith($base))' "dist/$name"
+          done
       - name: Write SHA256SUMS
         working-directory: dist
         run: |
@@ -647,6 +665,12 @@ jobs:
           name: SHA256SUMS
           retention-days: 14
           path: dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-bridge-manifests
+          if-no-files-found: error
+          retention-days: 14
+          path: dist/update-linux-*.json
 
   # Only a pushed v* tag publishes. A run on demand never does, even when
   # dispatched on a tag ref, and never gets a token that can write.
@@ -664,31 +688,12 @@ jobs:
       contents: write # the release
     steps:
       # Every artifact of the run: the installers (herdrup-*), with signed
-      # updates their archives, deltas and update-*.json, and SHA256SUMS.
+      # updates their archives, deltas and update-*.json, the carried GTK 3
+      # bridge manifests, and SHA256SUMS.
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      # Installed MyGo 0.7.1 (GTK 3) apps with previews on read
-      # update-linux-<arch>.json from the highest release only. Every GTK 4
-      # release therefore carries the manifests of the bridge release as they
-      # are: they name the bridge's own archives, and the bridge moves systems
-      # with GTK 4.14 on to update-linux-gtk4-<arch>.json. Without them, an app
-      # older than the bridge finds no manifest and never updates again.
-      - name: Carry the GTK 3 bridge's Linux manifests
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRIDGE_TAG: v0.1.2-preview.27
-        run: |
-          set -euo pipefail
-          for arch in amd64 arm64; do
-            name="update-linux-$arch.json"
-            [ ! -e "dist/$name" ] || { echo "::error::$name must not come from a GTK 4 build"; exit 1; }
-            gh release download "$BRIDGE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir dist
-            jq -e --arg version "${BRIDGE_TAG#v}" --arg base "https://github.com/$GITHUB_REPOSITORY/releases/download/$BRIDGE_TAG/" \
-              '.version == $version and (.url | startswith($base))' "dist/$name"
-            (cd dist && sha256sum -- "$name" >> SHA256SUMS)
-          done
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
