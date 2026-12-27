@@ -94,44 +94,6 @@ func (d *Desk) composerFor(v *interaction, scope string, create bool) *gramstore
 	return c
 }
 
-// activeComposer returns the composer for the view's currently active scope
-// (Inbox or the open topic) and that scope string.
-func (d *Desk) activeComposer(v *interaction) (string, *gramstore.Composer) {
-	v.mu.Lock()
-	scope := v.composerScope
-	v.mu.Unlock()
-	return scope, d.composerFor(v, scope, true)
-}
-
-// topicComposer returns the composer to send attachments from for topicID.
-// Once PaneSetComposerScope has scoped the view, each topic has its own
-// isolated composer (never leaking Inbox or another topic's files).
-func (d *Desk) topicComposer(v *interaction, topicID string) *gramstore.Composer {
-	v.mu.Lock()
-	scoped := v.composerScoped
-	v.mu.Unlock()
-	if !scoped {
-		return v.composer
-	}
-	return d.composerFor(v, topicID, false)
-}
-
-// PaneSetComposerScope switches which conversation ("" for Inbox, or a
-// topicID) the pane composer attaches files to, and publishes that scope's
-// currently staged files.
-func (d *Desk) PaneSetComposerScope(token, scope string) error {
-	v, err := d.agentView(token)
-	if err != nil {
-		return err
-	}
-	v.mu.Lock()
-	v.composerScope = scope
-	v.composerScoped = true
-	v.mu.Unlock()
-	d.publishPaneAttachmentsFor(v, scope, "")
-	return nil
-}
-
 func (d *Desk) publishPaneAttachmentsFor(v *interaction, scope, note string) {
 	if _, err := d.agentView(v.Token); err != nil {
 		return
@@ -145,7 +107,10 @@ func (d *Desk) publishPaneAttachmentsFor(v *interaction, scope, note string) {
 	PaneAttachmentsChanged.Broadcast(PaneAttachments{Token: v.Token, Scope: scope, Files: files, Note: note})
 }
 
-func (d *Desk) PanePickFiles(ctx context.Context, token string) error {
+// PanePickFiles stages the files the owner picks in scope ("" for Inbox, or a
+// topicID). Page calls run concurrently, in no order, so each attachment call
+// names its scope itself.
+func (d *Desk) PanePickFiles(ctx context.Context, token, scope string) error {
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
@@ -157,7 +122,7 @@ func (d *Desk) PanePickFiles(ctx context.Context, token string) error {
 		return gramstore.ErrSending
 	}
 	defer v.sendMu.Unlock()
-	scope, c := d.activeComposer(v)
+	c := d.composerFor(v, scope, true)
 	paths, err := d.openDialog(ctx)
 	if err != nil {
 		return err
@@ -171,7 +136,7 @@ func (d *Desk) PanePickFiles(ctx context.Context, token string) error {
 }
 
 // PaneAttachFiles uses the same staging path as the picker for native file drops.
-func (d *Desk) PaneAttachFiles(token string, paths []string) error {
+func (d *Desk) PaneAttachFiles(token, scope string, paths []string) error {
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
@@ -183,13 +148,12 @@ func (d *Desk) PaneAttachFiles(token string, paths []string) error {
 		return gramstore.ErrSending
 	}
 	defer v.sendMu.Unlock()
-	scope, c := d.activeComposer(v)
-	_, note := d.gramStage(c, paths)
+	_, note := d.gramStage(d.composerFor(v, scope, true), paths)
 	d.publishPaneAttachmentsFor(v, scope, note)
 	return nil
 }
 
-func (d *Desk) PaneRemoveAttachment(token, path string) error {
+func (d *Desk) PaneRemoveAttachment(token, scope, path string) error {
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
@@ -198,17 +162,15 @@ func (d *Desk) PaneRemoveAttachment(token, path string) error {
 		return gramstore.ErrSending
 	}
 	defer v.sendMu.Unlock()
-	_, c := d.activeComposer(v)
-	return c.Remove(path)
+	return d.composerFor(v, scope, true).Remove(path)
 }
 
-func (d *Desk) PaneRetryAttachment(token, path string) error {
+func (d *Desk) PaneRetryAttachment(token, scope, path string) error {
 	v, err := d.agentView(token)
 	if err != nil {
 		return err
 	}
-	_, c := d.activeComposer(v)
-	c.Retry(path)
+	d.composerFor(v, scope, true).Retry(path)
 	return nil
 }
 

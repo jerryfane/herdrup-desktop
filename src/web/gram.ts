@@ -1230,53 +1230,40 @@ function paneRecipient(v: GuestView): { link: WebLink; recipient: string } {
 /** The send's recipient changed between its start and a later step (errPaneRecipientChanged). */
 const PANE_RECIPIENT_CHANGED = "The agent in this pane changed while sending. Your message and files are kept; send again.";
 
-interface ScopedPanes {
- scope: string;
- scoped: boolean;
- composers: Map<string, Composer>;
-}
+/** Each view's composers by scope ("" for Inbox, topicID for a topic). */
+const panes = new Map<string, Map<string, Composer>>();
 
-const panes = new Map<string, ScopedPanes>();
-
-function paneEntry(v: GuestView): ScopedPanes {
- let entry = panes.get(v.token);
- if (!entry) {
-  const token = v.token;
-  entry = { scope: "", scoped: false, composers: new Map() };
-  panes.set(token, entry);
+/** composerFor: the view's composer for scope, made when first used and closed with the view. */
+function paneComposer(v: GuestView, scope: string): Composer {
+ const token = v.token;
+ let composers = panes.get(token);
+ if (!composers) {
+  composers = new Map();
+  panes.set(token, composers);
   v.signal.addEventListener("abort", () => closePaneComposer(token), { once: true });
  }
- return entry;
-}
-
-/** newPaneComposer: the view's composer for scope ("" for Inbox, topicID for a topic), closed with the view. */
-function paneComposer(v: GuestView, scope?: string): Composer {
- const entry = paneEntry(v);
- const key = scope ?? entry.scope;
- let c = entry.composers.get(key);
+ let c = composers.get(scope);
  if (!c) {
-  const token = v.token;
   c = new Composer((a, progress, signal) => {
    const { link } = paneRecipient(v);
    progress(0, a.size);
    return uploadBlob((method, params, s) => link.call(method, params, s), a.blob, signal, sent => progress(sent, a.size));
-  }, id => { void currentLink()?.call("gram.upload.discard", { upload_id: id }).catch(() => undefined); }, () => publishPane(token, key, ""));
-  entry.composers.set(key, c);
+  }, id => { void currentLink()?.call("gram.upload.discard", { upload_id: id }).catch(() => undefined); }, () => publishPane(token, scope, ""));
+  composers.set(scope, c);
  }
  return c;
 }
 
 function publishPane(token: string, scope: string, note: string) {
- const entry = panes.get(token);
- const c = entry?.composers.get(scope);
+ const c = panes.get(token)?.get(scope);
  emit("paneAttachments", { token, scope, files: c ? c.snapshot().chips : [], note });
 }
 
 function closePaneComposer(token: string) {
- const entry = panes.get(token);
- if (!entry) return;
+ const composers = panes.get(token);
+ if (!composers) return;
  panes.delete(token);
- for (const c of entry.composers.values()) {
+ for (const c of composers.values()) {
   for (const p of c.paths()) forgetFile(p);
   c.close();
  }
@@ -1285,14 +1272,11 @@ function closePaneComposer(token: string) {
 /** ChatPrompt's attachments branch (desk_interaction.go:356-396): null when token's composer holds
  *  nothing. Otherwise each staged file is posted to the pane's agent as "Attachment from <guest>.",
  *  then submit sends paneAttachmentPrompt; the files leave once submit resolves, and its result is
- *  the receipt. When scope is provided and the view has been scoped, only that scope's composer
- *  is used so files staged in one topic never leak into another or Inbox. */
-export function panePromptAttachments(token: string, text: string, submit: (prompt: string) => Promise<string>, scope?: string): Promise<string> | null {
+ *  the receipt. Only scope's composer is used, so files staged in one topic never leak into
+ *  another or Inbox. */
+export function panePromptAttachments(token: string, text: string, submit: (prompt: string) => Promise<string>, scope: string): Promise<string> | null {
  const v = agentView(token);
- const entry = panes.get(token);
- if (!entry) return null;
- const key = scope !== undefined && entry.scoped ? scope : "";
- const c = entry.composers.get(key);
+ const c = panes.get(token)?.get(scope);
  if (!c || c.paths().length === 0) return null;
  return (async () => {
   // The target is the one at the start: every file and the prompt go to it, or the send fails and
@@ -1320,7 +1304,7 @@ export function panePromptAttachments(token: string, text: string, submit: (prom
    // The files the send consumed leave the composer; their Files go with them.
    const held = c.paths();
    for (const p of paths) if (!held.includes(p)) forgetFile(p);
-   publishPane(token, key, "");
+   publishPane(token, scope, "");
   }
   return receipt;
  })();
@@ -2073,18 +2057,9 @@ export const gramDesk: Partial<DeskFns> = {
   if (failed) throw failed;
  },
 
- async paneSetComposerScope(token: string, scope: string) {
-  const v = agentView(token);
-  const entry = paneEntry(v);
-  entry.scope = scope;
-  entry.scoped = true;
-  publishPane(token, scope, "");
- },
-
- async panePickFiles(token: string) {
+ async panePickFiles(token: string, scope: string) {
   const v = agentView(token);
   paneRecipient(v);
-  const scope = paneEntry(v).scope;
   const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
   const files = await pickFiles(true);
@@ -2093,19 +2068,17 @@ export const gramDesk: Partial<DeskFns> = {
   publishPane(token, scope, stage(c, registerFiles(files)).note);
  },
 
- async paneAttachFiles(token: string, paths: string[]) {
+ async paneAttachFiles(token: string, scope: string, paths: string[]) {
   const v = agentView(token);
   paneRecipient(v);
-  const scope = paneEntry(v).scope;
   const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
   publishPane(token, scope, stage(c, paths).note);
  },
 
- async panePasteClipboard(token: string) {
+ async panePasteClipboard(token: string, scope: string) {
   const v = agentView(token);
   paneRecipient(v);
-  const scope = paneEntry(v).scope;
   const c = paneComposer(v, scope);
   if (c.snapshot().sending) throw new Error(ERR_SENDING);
   const files = await clipboardFiles();
@@ -2114,13 +2087,13 @@ export const gramDesk: Partial<DeskFns> = {
   return true;
  },
 
- async paneRemoveAttachment(token: string, path: string) {
-  const c = paneComposer(agentView(token));
+ async paneRemoveAttachment(token: string, scope: string, path: string) {
+  const c = paneComposer(agentView(token), scope);
   c.remove(path);
   forgetFile(path);
  },
 
- async paneRetryAttachment(token: string, path: string) { paneComposer(agentView(token)).retry(path); },
+ async paneRetryAttachment(token: string, scope: string, path: string) { paneComposer(agentView(token), scope).retry(path); },
 
  async gramAgentFiles(token: string, beforeID: string, limit: number): Promise<GramAgentFilesPage> {
   const v = agentView(token);

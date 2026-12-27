@@ -79,7 +79,7 @@ func (d *Desk) pasteClipboard(c *gramstore.Composer) (bool, string, error) {
 	return false, "", nil
 }
 
-func (d *Desk) PanePasteClipboard(token string) (bool, error) {
+func (d *Desk) PanePasteClipboard(token, scope string) (bool, error) {
 	v, err := d.agentView(token)
 	if err != nil {
 		return false, err
@@ -91,8 +91,7 @@ func (d *Desk) PanePasteClipboard(token string) (bool, error) {
 		return false, gramstore.ErrSending
 	}
 	defer v.sendMu.Unlock()
-	scope, c := d.activeComposer(v)
-	handled, note, err := d.pasteClipboard(c)
+	handled, note, err := d.pasteClipboard(d.composerFor(v, scope, true))
 	d.publishPaneAttachmentsFor(v, scope, note)
 	return handled, err
 }

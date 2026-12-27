@@ -115,7 +115,7 @@ test.skipIf(go === null)("a browser guest redeems, lists, chats, watches and pau
  // and the topic's message is the Inbox's composed text naming it.
  const deck = Uint8Array.from({ length: 70_000 }, (_, i) => i % 251);
  const [deckPath] = registerFiles([new File([deck], "deck.bin", { type: "application/octet-stream" })]);
- await gramDesk.paneAttachFiles!("view-1", [deckPath!]);
+ await gramDesk.paneAttachFiles!("view-1", "t2", [deckPath!]);
  // #534: a caption already over the topic's cap is refused before the file is posted (no Gram for
  // a message that can't go), and the file stays for the next send.
  const grams = async () => (await currentLink()!.call<{ messages?: unknown[] }>("gram.list", { limit: 500 })).messages?.length ?? 0;
@@ -132,7 +132,7 @@ test.skipIf(go === null)("a browser guest redeems, lists, chats, watches and pau
  expect(meta.name).toBe("deck.bin");
  expect(new Uint8Array(await new Blob(parts).arrayBuffer())).toEqual(deck);
  // The file left the composer with the send.
- expect(panePromptAttachments("view-1", "again", async () => "x")).toBeNull();
+ expect(panePromptAttachments("view-1", "again", async () => "x", "t2")).toBeNull();
  expect(await desk.topicsSend("view-1", "t3", "hi")).toEqual({ mode: "", delivery: "refused", problem: "The agent refused: the topic is closed" });
  await expect(desk.topicTranscript("view-1", "t99", "", "", "")).rejects.toThrow("This topic's conversation can't be found.");
  // Topics on screen: herdr #520 answers topics_unreachable on a moment's miss, and topics_timeout

@@ -276,12 +276,12 @@ func TestPaneAttachmentRetryKeepsReferencesWithoutReposting(t *testing.T) {
 		t.Fatal(err)
 	}
 	picker, ok := any(d).(interface {
-		PanePickFiles(context.Context, string) error
+		PanePickFiles(context.Context, string, string) error
 	})
 	if !ok {
 		t.Fatal("pane composer cannot attach files")
 	}
-	if err := picker.PanePickFiles(context.Background(), "view"); err != nil {
+	if err := picker.PanePickFiles(context.Background(), "view", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.ChatPrompt(context.Background(), "view", "inspect both"); err == nil {
@@ -372,7 +372,7 @@ func TestPaneAttachmentRecipientIsFixedWhenTheSendStarts(t *testing.T) {
 	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PanePickFiles(context.Background(), "view"); err != nil {
+	if err := d.PanePickFiles(context.Background(), "view", ""); err != nil {
 		t.Fatal(err)
 	}
 	v, err := d.agentView("view")

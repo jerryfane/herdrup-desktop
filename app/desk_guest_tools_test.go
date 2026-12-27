@@ -191,7 +191,7 @@ func TestGuestPaneAttachmentsAllowedWithoutShareGramWhenGuestToolsAdvertised(t *
 	// Older server without guest_tools and without share_gram: refuses.
 	dOff, viewOff := connectGuestToolsDesk(t, false, false, nil, nil)
 	_, _ = dOff.GuestChatAvailable(ctx, viewOff.Token)
-	if err := dOff.PaneAttachFiles(viewOff.Token, []string{tmpFile}); err == nil {
+	if err := dOff.PaneAttachFiles(viewOff.Token, "", []string{tmpFile}); err == nil {
 		t.Fatal("expected PaneAttachFiles to fail without guest_tools and without share_gram")
 	}
 
@@ -200,7 +200,7 @@ func TestGuestPaneAttachmentsAllowedWithoutShareGramWhenGuestToolsAdvertised(t *
 	if _, err := dOn.GuestChatAvailable(ctx, viewOn.Token); err != nil {
 		t.Fatalf("GuestChatAvailable(on): %v", err)
 	}
-	if err := dOn.PaneAttachFiles(viewOn.Token, []string{tmpFile}); err != nil {
+	if err := dOn.PaneAttachFiles(viewOn.Token, "", []string{tmpFile}); err != nil {
 		t.Fatalf("PaneAttachFiles(on, no share_gram): %v", err)
 	}
 }

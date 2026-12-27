@@ -560,7 +560,7 @@ func TestAgentViewCarriesTheTopicSessions(t *testing.T) {
 // composed reference to it. A refusal keeps the file for the retry, which
 // posts no second Gram.
 func TestTopicSendCarriesTheComposersFilesAsTheInboxDoes(t *testing.T) {
-	d, g, view, recorded := topicFilesDesk(t)
+	d, g, view, recorded := topicFilesDesk(t, "t1")
 	ctx := context.Background()
 	if reply, err := d.TopicsSend(ctx, "view", "t1", "read this"); err != nil || reply.Delivery != "refused" || reply.Problem != "The agent refused: busy" {
 		t.Fatalf("a refused topic send: %+v, %v", reply, err)
@@ -586,7 +586,7 @@ func TestTopicSendCarriesTheComposersFilesAsTheInboxDoes(t *testing.T) {
 // is posted: the agent gets no Gram for a message that can't go, and the
 // file stays in the composer.
 func TestTopicSendRefusesAnOversizedCaptionBeforePostingItsFiles(t *testing.T) {
-	d, g, _, recorded := topicFilesDesk(t)
+	d, g, _, recorded := topicFilesDesk(t, "t1")
 	reply, err := d.TopicsSend(context.Background(), "view", "t1", strings.Repeat("x", topicMessageBytes+1))
 	if err != nil || reply.Delivery != "refused" || reply.Problem != errTopicTooLong.Error() {
 		t.Fatalf("an oversized caption: %+v, %v; want refused as too long", reply, err)
@@ -601,15 +601,15 @@ func TestTopicSendRefusesAnOversizedCaptionBeforePostingItsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chips := v.composer.Snapshot().Chips; len(chips) != 1 {
+	if chips := d.composerFor(v, "t1", true).Snapshot().Chips; len(chips) != 1 {
 		t.Fatalf("the file must stay in the composer: %d chips", len(chips))
 	}
 }
 
 // topicFilesDesk is an omp agent's view on a herdr with Gram and topics, a
-// file (notes.txt) in its composer. Its first agent.topics.send is refused
+// file (notes.txt) in scope's composer. Its first agent.topics.send is refused
 // (topic_rejected: busy), the rest sent; recorded is every send's params.
-func topicFilesDesk(t *testing.T) (d *Desk, g *fakeherdr.Gram, view AgentView, recorded func() []map[string]string) {
+func topicFilesDesk(t *testing.T, scope string) (d *Desk, g *fakeherdr.Gram, view AgentView, recorded func() []map[string]string) {
 	t.Helper()
 	g = fakeherdr.NewGram("pane-files")
 	var mu sync.Mutex
@@ -656,7 +656,7 @@ func topicFilesDesk(t *testing.T) (d *Desk, g *fakeherdr.Gram, view AgentView, r
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PaneAttachFiles("view", []string{path}); err != nil {
+	if err := d.PaneAttachFiles("view", scope, []string{path}); err != nil {
 		t.Fatal(err)
 	}
 	return d, g, view, func() []map[string]string {
@@ -667,25 +667,18 @@ func topicFilesDesk(t *testing.T) (d *Desk, g *fakeherdr.Gram, view AgentView, r
 }
 
 // Per-topic composer scoping: a file attached in Topic A must never leak into
-// Topic B or Inbox when switching views, and stays attached to Topic A.
+// Topic B or Inbox, nor theirs into it, and stays attached to Topic A.
 func TestTopicAttachmentsAreScopedPerTopicAndInbox(t *testing.T) {
-	d, g, _, recorded := topicFilesDesk(t)
+	d, g, _, recorded := topicFilesDesk(t, "") // notes.txt is the Inbox's
 	ctx := context.Background()
-	// Start cleanly on t1 with its own file (notes.txt was staged in Inbox before scoping).
-	if err := d.PaneSetComposerScope("view", "t1"); err != nil {
-		t.Fatal(err)
-	}
 	fileA := filepath.Join(t.TempDir(), "topic-a.txt")
 	if err := os.WriteFile(fileA, []byte("from topic A"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PaneAttachFiles("view", []string{fileA}); err != nil {
+	if err := d.PaneAttachFiles("view", "t1", []string{fileA}); err != nil {
 		t.Fatal(err)
 	}
-	// Switch to t2: t2 has no attachments, so sending in t2 posts zero Grams.
-	if err := d.PaneSetComposerScope("view", "t2"); err != nil {
-		t.Fatal(err)
-	}
+	// t2 has no attachments, so sending in t2 posts zero Grams.
 	if reply, err := d.TopicsSend(ctx, "view", "t2", "hello t2"); err != nil || reply.Delivery != "refused" {
 		// First send in topicFilesDesk is refused by the fixture (topic_rejected: busy),
 		// and since t2 has 0 attachments it must not post any Gram at all.
@@ -697,17 +690,14 @@ func TestTopicAttachmentsAreScopedPerTopicAndInbox(t *testing.T) {
 	if got := recorded(); len(got) != 1 || got[0]["message"] != "hello t2" {
 		t.Fatalf("t2 sent %+v; want plain message with no attachment reference", got)
 	}
-	// Switch back to t1: topic-a.txt is still staged and sent with t1's message.
-	if err := d.PaneSetComposerScope("view", "t1"); err != nil {
-		t.Fatal(err)
-	}
+	// topic-a.txt is still staged in t1 and sent with t1's message.
 	if reply, err := d.TopicsSend(ctx, "view", "t1", "with file"); err != nil || reply.Delivery != "sent" {
 		t.Fatalf("t1 send: %+v, %v", reply, err)
 	}
 	if msgs := g.Messages(); len(msgs) != 1 {
 		t.Fatalf("t1 send posted %d Gram(s), want 1", len(msgs))
 	}
-	if got := recorded(); len(got) != 2 || !strings.Contains(got[1]["message"], "topic-a.txt") {
+	if got := recorded(); len(got) != 2 || !strings.Contains(got[1]["message"], "topic-a.txt") || strings.Contains(got[1]["message"], "notes.txt") {
 		t.Fatalf("t1 sent %+v; want topic-a.txt attachment", got)
 	}
 }

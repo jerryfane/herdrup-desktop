@@ -84,11 +84,11 @@ test("web guest paneAttachFiles works without share_gram only when guestTools is
 
  // Without guestTools and without share_gram: refuses.
  setView({ token: "tok-a-off", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: false });
- await expect(gramDesk.paneAttachFiles!("tok-a-off", paths)).rejects.toThrow("not shared");
+ await expect(gramDesk.paneAttachFiles!("tok-a-off", "", paths)).rejects.toThrow("not shared");
 
  // With guestTools and without share_gram: succeeds.
  setView({ token: "tok-a-on", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
- await expect(gramDesk.paneAttachFiles!("tok-a-on", paths)).resolves.toBeUndefined();
+ await expect(gramDesk.paneAttachFiles!("tok-a-on", "", paths)).resolves.toBeUndefined();
 });
 
 test("web folder guest gramAgentFiles filters by full sender identity and lists nothing when agent has no listed name", async () => {
