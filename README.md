@@ -216,7 +216,8 @@ opens from a `herdrup://` link with its window and keeps running, and uninstalls
 The package installs on Windows 11 and later (`MinVersion` 10.0.22000.0): the app needs the
 WebView2 Runtime, which the package doesn't carry and
 [Windows 11 includes](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).
-On Windows 10, people use the installer from the GitHub release.
+On Windows 10, people use the installer from the GitHub release; on a PC without the runtime the
+app says so and links to Microsoft's download.
 
 What the owner sets up, once:
 

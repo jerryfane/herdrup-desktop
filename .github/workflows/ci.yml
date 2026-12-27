@@ -415,6 +415,9 @@ jobs:
               pwsh -NoProfile -Command '$p = Start-Process -FilePath "build/windows-amd64/herdrup.exe" -Wait -PassThru; exit $p.ExitCode' ;;
           esac
           test -s "$HERDRUP_SMOKE_CAPTURE"
+      - name: Without the WebView2 Runtime the app says so and quits
+        if: runner.os == 'Windows'
+        run: go test -count=1 -v -run '^TestMissingWebViewShowsABoxAndQuits$' ./app
       - uses: actions/upload-artifact@v4
         if: always()
         with:

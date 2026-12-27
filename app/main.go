@@ -119,6 +119,12 @@ func main() {
 	onNotificationClick(desk, &win)
 	desk.startMobilePush(&win)
 	mygo.App.WhenReady(func() {
+		// The same lookup as the window's own, which panics without the runtime.
+		if runtime.GOOS == "windows" && !mygo.WebViewAvailable() {
+			offerWebView(mygo.Dialog.Message, mygoOpenExternal)
+			mygo.App.Quit()
+			return
+		}
 		// Early WebKit features apply only to a page started after they are on,
 		// so the page loads once they are set; with none, the window loads it.
 		features, url := webkitFeaturesToEnable(), pageURL
