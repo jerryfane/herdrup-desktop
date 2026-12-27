@@ -145,6 +145,12 @@ func (p *mobilePush) setOriginsPath(path string) {
 	p.mu.Unlock()
 }
 
+type pushStateFile struct {
+	Origins     map[string]string `json:"origins,omitempty"`
+	Registered  map[string]bool   `json:"registered,omitempty"`
+	DeviceToken string            `json:"device_token,omitempty"`
+}
+
 func (p *mobilePush) loadOriginsLocked() {
 	if p.originsLoaded {
 		return
@@ -155,6 +161,36 @@ func (p *mobilePush) loadOriginsLocked() {
 	}
 	data, err := os.ReadFile(p.originsPath)
 	if err != nil {
+		return
+	}
+	var structured pushStateFile
+	if err := json.Unmarshal(data, &structured); err == nil &&
+		(structured.Origins != nil || structured.Registered != nil || structured.DeviceToken != "") {
+		if len(structured.Origins) > 0 {
+			if p.originToMachine == nil {
+				p.originToMachine = map[string]string{}
+			}
+			for origin, mid := range structured.Origins {
+				if _, exists := p.originToMachine[origin]; !exists && origin != "" && mid != "" {
+					p.originToMachine[origin] = mid
+				}
+			}
+		}
+		if len(structured.Registered) > 0 {
+			if p.registeredTargets == nil {
+				p.registeredTargets = map[string]bool{}
+			}
+			for targetID, ok := range structured.Registered {
+				if ok && targetID != "" {
+					if _, exists := p.registeredTargets[targetID]; !exists {
+						p.registeredTargets[targetID] = true
+					}
+				}
+			}
+		}
+		if p.deviceToken == "" && structured.DeviceToken != "" {
+			p.deviceToken = structured.DeviceToken
+		}
 		return
 	}
 	var disk map[string]string
@@ -169,6 +205,70 @@ func (p *mobilePush) loadOriginsLocked() {
 			p.originToMachine[origin] = mid
 		}
 	}
+}
+
+func (p *mobilePush) saveOrigins(path string) {
+	if path == "" {
+		return
+	}
+	p.originsWriteMu.Lock()
+	defer p.originsWriteMu.Unlock()
+	p.mu.Lock()
+	origins := make(map[string]string, len(p.originToMachine))
+	for k, v := range p.originToMachine {
+		origins[k] = v
+	}
+	registered := make(map[string]bool, len(p.registeredTargets))
+	for k, v := range p.registeredTargets {
+		if v {
+			registered[k] = true
+		}
+	}
+	deviceToken := p.deviceToken
+	p.mu.Unlock()
+	data, err := json.Marshal(pushStateFile{
+		Origins:     origins,
+		Registered:  registered,
+		DeviceToken: deviceToken,
+	})
+	if err != nil {
+		log.Printf("mobile push origins marshal: %v", err)
+		return
+	}
+	if err := writeFileAtomic(path, data); err != nil {
+		log.Printf("mobile push origins save: %v", err)
+		return
+	}
+	p.mu.Lock()
+	// Clear dirty only if the in-memory state still matches what we persisted.
+	same := p.deviceToken == deviceToken && len(p.originToMachine) == len(origins)
+	if same {
+		for k, v := range origins {
+			if p.originToMachine[k] != v {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		regCount := 0
+		for k, v := range p.registeredTargets {
+			if v {
+				regCount++
+				if !registered[k] {
+					same = false
+					break
+				}
+			}
+		}
+		if regCount != len(registered) {
+			same = false
+		}
+	}
+	if same {
+		p.originsDirty = false
+	}
+	p.mu.Unlock()
 }
 
 func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
@@ -190,41 +290,7 @@ func (p *mobilePush) noteOriginMachine(machineID, originMachineID string) {
 	p.originsDirty = true
 	path := p.originsPath
 	p.mu.Unlock()
-	if path == "" {
-		return
-	}
-	p.originsWriteMu.Lock()
-	defer p.originsWriteMu.Unlock()
-	p.mu.Lock()
-	snapshot := make(map[string]string, len(p.originToMachine))
-	for k, v := range p.originToMachine {
-		snapshot[k] = v
-	}
-	p.mu.Unlock()
-	data, err := json.Marshal(snapshot)
-	if err != nil {
-		log.Printf("mobile push origins marshal: %v", err)
-		return
-	}
-	if err := writeFileAtomic(path, data); err != nil {
-		log.Printf("mobile push origins save: %v", err)
-		return
-	}
-	p.mu.Lock()
-	// Clear dirty only if the in-memory map still matches what we persisted.
-	if len(p.originToMachine) == len(snapshot) {
-		same := true
-		for k, v := range snapshot {
-			if p.originToMachine[k] != v {
-				same = false
-				break
-			}
-		}
-		if same {
-			p.originsDirty = false
-		}
-	}
-	p.mu.Unlock()
+	p.saveOrigins(path)
 }
 
 func (p *mobilePush) machineForOrigin(originMachineID string) string {
@@ -243,11 +309,19 @@ func (p *mobilePush) markRegistered(targetID string) {
 		return
 	}
 	p.mu.Lock()
+	p.loadOriginsLocked()
 	if p.registeredTargets == nil {
 		p.registeredTargets = map[string]bool{}
 	}
+	if p.registeredTargets[targetID] && !p.originsDirty {
+		p.mu.Unlock()
+		return
+	}
 	p.registeredTargets[targetID] = true
+	p.originsDirty = true
+	path := p.originsPath
 	p.mu.Unlock()
+	p.saveOrigins(path)
 }
 
 func (p *mobilePush) clearRegistered(targetID string) {
@@ -255,14 +329,30 @@ func (p *mobilePush) clearRegistered(targetID string) {
 		return
 	}
 	p.mu.Lock()
+	p.loadOriginsLocked()
+	if !p.registeredTargets[targetID] && !p.originsDirty {
+		p.mu.Unlock()
+		return
+	}
 	delete(p.registeredTargets, targetID)
+	p.originsDirty = true
+	path := p.originsPath
 	p.mu.Unlock()
+	p.saveOrigins(path)
 }
 
 func (p *mobilePush) wasRegistered(targetID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.loadOriginsLocked()
 	return p.registeredTargets[targetID]
+}
+
+func (p *mobilePush) persistedDeviceToken() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loadOriginsLocked()
+	return p.deviceToken
 }
 
 // enrollRelay exchanges an FCM registration token for a sealed hpr1. capability
@@ -360,12 +450,23 @@ func (d *Desk) onMobilePushToken(ctx context.Context, rawToken string) error {
 		return errors.New("empty push token")
 	}
 	d.mobilePush.mu.Lock()
+	d.mobilePush.loadOriginsLocked()
+	tokenChanged := false
 	if d.mobilePush.rawToken != rawToken {
 		d.mobilePush.rawToken = rawToken
-		d.mobilePush.deviceToken = androidDeviceTokenID(rawToken)
+		nextDeviceToken := androidDeviceTokenID(rawToken)
+		if d.mobilePush.deviceToken != nextDeviceToken {
+			d.mobilePush.deviceToken = nextDeviceToken
+			d.mobilePush.originsDirty = true
+			tokenChanged = true
+		}
 		d.mobilePush.capability = ""
 	}
+	path := d.mobilePush.originsPath
 	d.mobilePush.mu.Unlock()
+	if tokenChanged {
+		d.mobilePush.saveOrigins(path)
+	}
 	if _, _, err := d.ensureEnrolled(ctx, rawToken); err != nil {
 		return err
 	}
@@ -499,6 +600,7 @@ func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID string) {
 	defer d.mobilePush.syncMu.Unlock()
 
 	d.mobilePush.mu.Lock()
+	d.mobilePush.loadOriginsLocked()
 	deviceToken := d.mobilePush.deviceToken
 	if d.mobilePush.unregistered == nil {
 		d.mobilePush.unregistered = map[*engine.Client]bool{}
@@ -603,6 +705,9 @@ func (d *Desk) openGram(target string) {
 	if target == "" {
 		target = "owner"
 	}
+	d.mu.Lock()
+	d.pendingAgent = nil
+	d.mu.Unlock()
 	d.mobilePush.mu.Lock()
 	d.mobilePush.pendingGram = target
 	d.mobilePush.mu.Unlock()
@@ -737,7 +842,34 @@ func (d *Desk) handleMobilePushOpened(data []byte) (AgentTarget, bool) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return AgentTarget{}, false
 	}
+	d.clearPendingPushTap()
 	return d.routeMobilePushPayload(p, true)
+}
+
+func (d *Desk) clearPendingPushTap() {
+	d.mobilePush.mu.Lock()
+	d.mobilePush.pendingTap = nil
+	d.mobilePush.mu.Unlock()
+}
+
+func (d *Desk) resolveGuestPaneID(grantID, rawTarget string) (paneID string, hasBoard bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.link == nil || d.link.guest == nil || d.link.grantID != grantID || len(d.link.agents) == 0 {
+		return "", false
+	}
+	if rawTarget == "" {
+		if len(d.link.agents) == 1 {
+			return d.link.agents[0].PaneID, true
+		}
+		return "", true
+	}
+	for _, a := range d.link.agents {
+		if a.PaneID == rawTarget || (a.TerminalID != "" && a.TerminalID == rawTarget) {
+			return a.PaneID, true
+		}
+	}
+	return "", true
 }
 
 func (d *Desk) resolveGuestGrant(route guestPushRoute) (grantID, agentTarget string) {
@@ -762,28 +894,50 @@ func (d *Desk) resolveGuestGrant(route guestPushRoute) (grantID, agentTarget str
 	return grantID, ""
 }
 
-func (d *Desk) resolveOwnerMachineID(id string) string {
+func (d *Desk) resolveOwnerMachineID(id string) (string, bool) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return ""
+		return "", false
 	}
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()
 	if mapped := d.mobilePush.machineForOrigin(id); mapped != "" {
 		if err != nil || st.find(mapped) >= 0 {
-			return mapped
+			return mapped, true
 		}
 	}
 	if err == nil {
 		for _, m := range st.Machines {
 			mid := machineID(m)
 			if mid == id || (m.SyncID != "" && m.SyncID == id) || (m.LocalID != "" && m.LocalID == id) {
-				return mid
+				return mid, true
 			}
 		}
 	}
-	return id
+	d.mu.Lock()
+	activeMatch := d.link != nil && d.link.guest == nil && !d.link.demo && d.link.id == id
+	d.mu.Unlock()
+	if activeMatch {
+		return id, true
+	}
+	return "", false
+}
+
+func (d *Desk) registeredSavedOwnerMachines() []Machine {
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return nil
+	}
+	var out []Machine
+	for _, m := range st.Machines {
+		if d.mobilePush.wasRegistered(machineID(m)) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (d *Desk) savedOwnerMachineCount() int {
@@ -833,33 +987,43 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 			d.openGram("guest:" + grantID)
 			return AgentTarget{}, true
 		}
-		paneID := strings.TrimSpace(route.Target)
-		if paneID == "" {
-			paneID = strings.TrimSpace(p.PaneID)
+		rawTarget := strings.TrimSpace(route.Target)
+		if rawTarget == "" {
+			rawTarget = strings.TrimSpace(p.PaneID)
 		}
-		if paneID == "" {
-			paneID = savedTarget
+		if rawTarget == "" {
+			rawTarget = savedTarget
 		}
-		if paneID == "" {
-			// Single-agent share not yet in guestStore or folder target missing:
-			// if already connected to that guest share with a board, pick its agent.
-			d.mu.Lock()
-			if d.link != nil && d.link.guest != nil && d.link.grantID == grantID && len(d.link.agents) == 1 {
-				paneID = d.link.agents[0].PaneID
+		if paneID, hasBoard := d.resolveGuestPaneID(grantID, rawTarget); paneID != "" {
+			target := AgentTarget{
+				MachineID: "guest:" + grantID,
+				Session:   sessionKey(strings.TrimSpace(p.Session)),
+				PaneID:    paneID,
 			}
-			d.mu.Unlock()
-		}
-		if paneID == "" {
+			d.requestAgent(target)
+			return target, true
+		} else if hasBoard {
 			if allowDefer {
 				d.storePendingPushTap(p)
 				return AgentTarget{}, true
 			}
 			return AgentTarget{}, false
 		}
+		if !allowDefer {
+			return AgentTarget{}, false
+		}
+		// Guest board is not loaded yet: hold the tap so resolvePendingPushTap
+		// translates terminal_id -> pane_id once the guest board arrives. When
+		// a raw target is known, also request the guest connection immediately
+		// so ActivateAgent switches to the share.
+		d.storePendingPushTap(p)
+		if rawTarget == "" {
+			return AgentTarget{}, true
+		}
 		target := AgentTarget{
 			MachineID: "guest:" + grantID,
 			Session:   sessionKey(strings.TrimSpace(p.Session)),
-			PaneID:    paneID,
+			PaneID:    rawTarget,
 		}
 		d.requestAgent(target)
 		return target, true
@@ -878,21 +1042,57 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	}
 	session := strings.TrimSpace(p.Session)
 	if reqMachineID != "" {
-		resolved := d.resolveOwnerMachineID(reqMachineID)
+		if resolved, ok := d.resolveOwnerMachineID(reqMachineID); ok {
+			target := AgentTarget{
+				MachineID: resolved,
+				Session:   sessionKey(session),
+				PaneID:    paneID,
+			}
+			d.requestAgent(target)
+			return target, true
+		}
+		if allowDefer {
+			d.storePendingPushTap(p)
+			return AgentTarget{}, true
+		}
+		return AgentTarget{}, false
+	}
+
+	// No explicit machine_id in payload (legacy herdr agent push carries only
+	// pane_id): never guess across multiple hosts that could have sent the
+	// alert. When exactly one saved owner machine holds a push registration,
+	// that machine is unambiguous even if other unregistered machines are saved.
+	registered := d.registeredSavedOwnerMachines()
+	if len(registered) == 1 {
+		sole := registered[0]
+		soleID := machineID(sole)
+		d.mu.Lock()
+		connectedSole := d.link != nil && d.link.guest == nil && !d.link.demo && d.link.id == soleID
+		soleHasPane := connectedSole && slices.ContainsFunc(d.link.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == paneID })
+		soleSession := sole.Session
+		if connectedSole && d.link.session != "" {
+			soleSession = d.link.session
+		}
+		d.mu.Unlock()
+		if connectedSole && !soleHasPane {
+			if allowDefer {
+				d.storePendingPushTap(p)
+				return AgentTarget{}, true
+			}
+			return AgentTarget{}, false
+		}
+		if session == "" {
+			session = soleSession
+		}
 		target := AgentTarget{
-			MachineID: resolved,
+			MachineID: soleID,
 			Session:   sessionKey(session),
 			PaneID:    paneID,
 		}
 		d.requestAgent(target)
 		return target, true
 	}
-
-	// No explicit machine_id in payload (legacy herdr agent push carries only
-	// pane_id): never guess across multiple saved owner machines because every
-	// host reuses pane IDs like w1:p1. Resolve only when at most one owner
-	// machine is saved and the active owner link's board contains paneID.
-	if d.savedOwnerMachineCount() > 1 {
+	if len(registered) > 1 || d.savedOwnerMachineCount() > 1 {
 		return AgentTarget{}, false
 	}
 	d.mu.Lock()
@@ -959,6 +1159,21 @@ func (d *Desk) resolvePendingPushTap() {
 	}
 }
 
+func (d *Desk) reportPushUnregisterWarning(label, reason string) {
+	msg := "Removed, but notifications could not be turned off automatically (" + reason + ")."
+	log.Printf("mobile push: %s: %s", label, msg)
+	d.mu.Lock()
+	if d.link == nil {
+		d.state = ConnState{
+			Phase:   "error",
+			Machine: label,
+			Message: msg,
+		}
+		StateChanged.Broadcast(d.state)
+	}
+	d.mu.Unlock()
+}
+
 // unregisterOfflineGuestShare attempts a short best-effort unregister for a
 // forgotten guest share that was not the active connection when forgotten.
 func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context.Context) (*engine.Client, func(), error)) {
@@ -966,12 +1181,17 @@ func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context
 	if !d.mobilePush.wasRegistered(targetID) {
 		return
 	}
+	if d.mobilePush.persistedDeviceToken() == "" {
+		d.mobilePush.clearRegistered(targetID)
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		ec, cleanup, err := dial(ctx)
 		if err != nil {
-			log.Printf("mobile push offline guest unregister (%s): %v", targetID, err)
+			d.mobilePush.clearRegistered(targetID)
+			d.reportPushUnregisterWarning(grantID, err.Error())
 			return
 		}
 		defer cleanup()
@@ -981,23 +1201,31 @@ func (d *Desk) unregisterOfflineGuestShare(grantID string, dial func(ctx context
 
 // unregisterOfflineOwnerMachine attempts a short best-effort SSH dial to
 // unregister this device when a disconnected saved owner machine is removed.
-// Password-only machines cannot be dialed unattended and are logged clearly.
+// Password-only machines cannot be dialed unattended and surface a visible
+// notice so the user knows alerts could not be turned off automatically.
 func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 	if !d.mobilePush.wasRegistered(machineID) {
 		return
 	}
+	hasToken := d.mobilePush.persistedDeviceToken() != ""
 	d.mobilePush.mu.Lock()
-	hasToken := d.mobilePush.deviceToken != ""
 	dial := d.mobilePush.dialOfflineOwner
 	d.mobilePush.mu.Unlock()
 	if !hasToken {
 		d.mobilePush.clearRegistered(machineID)
 		return
 	}
+	label := m.Nickname
+	if label == "" {
+		label = m.Host
+	}
+	if label == "" {
+		label = machineID
+	}
 	if dial == nil {
 		if m.KeyPath == "" {
-			log.Printf("mobile push: removed disconnected password-auth machine %s; remote push registration could not be cleared unattended", machineID)
 			d.mobilePush.clearRegistered(machineID)
+			d.reportPushUnregisterWarning(label, "password-only host cannot be reached unattended")
 			return
 		}
 		dial = d.dialOwnerForUnregister
@@ -1007,7 +1235,8 @@ func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 		defer cancel()
 		ec, cleanup, err := dial(ctx, m)
 		if err != nil {
-			log.Printf("mobile push offline owner unregister (%s): %v", machineID, err)
+			d.mobilePush.clearRegistered(machineID)
+			d.reportPushUnregisterWarning(label, err.Error())
 			return
 		}
 		defer cleanup()

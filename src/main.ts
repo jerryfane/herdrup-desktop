@@ -15,7 +15,7 @@ import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "
 import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
-import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
+import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, guestGramOffersGrant, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
 import { initInteraction, selectInteraction, interactionVisible, interactionShowing, interactionReconnecting, suspendInteractionForReconnect, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
 import { initVoiceKey } from "./voiceKey";
 import { initHosts } from "./hosts";
@@ -38,7 +38,7 @@ import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, updateRowAvatar } from "./faces";
 import { barSlot, commitTabBar, commitTopBar, tabNode } from "./bars";
 import { enableLongPress } from "./longPress";
-import { boardAfter, connectionChanged, deskOffers, isReconnectingDrop, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
+import { boardAfter, connectionChanged, createGuestGramPush, deskOffers, isReconnectingDrop, ownerWrites, parts, promptLogOffered, shareShown } from "./shellModel";
 import { openShared, sharedListStale, sharedMachines, syncedSharesNow, type ShareOpen } from "./sharedWithYou";
 import { webGuest } from "./platform";
 import { grantKey } from "./grantKey";
@@ -192,10 +192,10 @@ function setAccountSignedIn(next: boolean) {
 // offered; null while the owner's bars show.
 let guestBar: { tab: "agents" | "gram" | "settings"; gram: boolean } | null = null;
 const guestActions = {
-  agents: () => { guestTab = "agents"; settingsPushed = false; render(); },
-  settings: () => { closeWriter(); cancelReconnectRestore(); guestTab = "settings"; settingsPushed = false; render(); },
+  agents: () => { guestGramPush.clear(); guestTab = "agents"; settingsPushed = false; render(); },
+  settings: () => { guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); guestTab = "settings"; settingsPushed = false; render(); },
   // The guest's one Gram (#697): every shared agent's, with one selected or All agents.
-  gram: (grant: string | null = null) => { closeWriter(); cancelReconnectRestore(); selectGuestGram(grant); guestTab = "gram"; settingsPushed = false; render(); },
+  gram: (grant: string | null = null) => { guestGramPush.clear(); closeWriter(); cancelReconnectRestore(); selectGuestGram(grant); guestTab = "gram"; settingsPushed = false; render(); },
   hosts: () => {
     closeWriter(); cancelReconnectRestore(); closeInteraction();
     if (webGuest && !accountSignedIn) {
@@ -943,6 +943,7 @@ function render() {
   // The guest's Gram is every shared agent's (#697); its tab shows while one shares Gram.
   setGuestGram(guestVisible);
   const gramOffered = guestVisible && guestGramOffer().offered;
+  if (guestVisible && gramOffered) guestGramPush.revealIfReady();
   if (guestTab === "gram" && !gramOffered) guestTab = "agents";
   document.body.classList.toggle("guest-mode", guestVisible);
   // The owner's top and tab bars frame the guest home too; rebuild them as it changes.
@@ -1150,20 +1151,32 @@ function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["open
   render();
 }
 events.appUpdateOpen.on(showAppUpdates);
-function showGramFromPush(target: string) {
-  void Desk.gramOpened().catch(() => {});
-  if (target.startsWith("guest:")) {
-    const grantID = target.slice("guest:".length);
+const guestGramPush = createGuestGramPush({
+  getState: () => state,
+  isGuestVisible: () => shareShown(state) && !choosingHost && !hostsHold(),
+  isGrantOffered: (grantID) => guestGramOffer().offered && guestGramOffersGrant(grantID),
+  connectGuest: (grantID) => Desk.connectGuest(grantID),
+  openOwnerGram: () => { selectTab("gram"); },
+  activateGuestGram: (grantID) => {
+    closeWriter();
+    cancelReconnectRestore();
+    selectGuestGram(grantID);
+    guestTab = "gram";
+    settingsPushed = false;
+  },
+  ackGramOpened: () => { void Desk.gramOpened().catch(() => {}); },
+  showConnectError: (err) => {
+    state = { ...state, phase: "error", message: errorText(err) };
+    render();
+  },
+  prepareGuestSwitch: () => {
     choosingHost = false;
     settingsPushed = false;
-    void Desk.connectGuest(grantID).then(() => {
-      guestActions.gram(grantID);
-    }).catch(() => {
-      guestActions.gram(grantID);
-    });
-    return;
-  }
-  selectTab("gram");
+  },
+  requestRender: () => { render(); },
+});
+function showGramFromPush(target: string) {
+  guestGramPush.handleTap(target);
 }
 events.gramOpen.on(showGramFromPush);
 
@@ -1173,6 +1186,7 @@ function openAgent(target: AgentTarget, prompt?: OpenedPrompt, draft?: VoiceDraf
   // A notification or prompt-log activation can switch the owner while a
   // menu's dialog still names an agent from the previous connection, or while
   // an earlier password prompt is still waiting for the user.
+  guestGramPush.clear();
   closeAgentActionDialogs();
   cancelReconnectRestore();
   passwordPromptAbort?.abort();
@@ -1464,7 +1478,7 @@ async function init(rendered: () => void) {
         if (tab === "gram") void buildTopBar();
       },
       // The guest's Gram tab comes and goes with the shares that take Gram; its badge follows.
-      guestGramChanged: () => { setTabBadge(); if (guestBar && guestBar.gram !== guestGramOffer().offered) render(); },
+      guestGramChanged: () => { setTabBadge(); if (guestGramPush.pending() || (guestBar && guestBar.gram !== guestGramOffer().offered)) render(); },
     },
     $("detail"),
     $("sidebar"),

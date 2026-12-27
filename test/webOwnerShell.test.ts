@@ -2,7 +2,7 @@
 // the desktop's answers unchanged), which page a load runs (bootChoice.ts), and an owner link's
 // folders (groups.ts).
 import { expect, test } from "bun:test";
-import { boardAfter, boardOf, connectionChanged, deskOffers, isReconnectingDrop, ownerWrites, shareShown, shellParts } from "../src/shellModel";
+import { boardAfter, boardOf, connectionChanged, createGuestGramPush, deskOffers, isReconnectingDrop, ownerWrites, shareShown, shellParts } from "../src/shellModel";
 import { bootMarks, choosePage, loadPage, signedInBefore } from "../src/web/bootChoice";
 import { GROUPS_REFRESH_MS, OwnerGroups } from "../src/web/groups";
 import { machineLists } from "../src/web/storage";
@@ -465,4 +465,75 @@ test("isReconnectingDrop distinguishes automatic retries from disconnect, switch
  expect(isReconnectingDrop(share("connected", "h1", "g1"), share("error", "h1", "g1", "offline"))).toBe(true);
  expect(isReconnectingDrop(share("connected", "h1", "g1"), share("error", "h1", "g1", "lost"))).toBe(false);
  expect(isReconnectingDrop(share("connected", "h1", "g1"), share("connecting", "h2", "g1"))).toBe(false);
+});
+
+test("guest Gram push from another connection waits until the share offers Gram, skips reconnect when already open, and surfaces connect errors", async () => {
+ let state: Pick<ConnState, "guest"> = {};
+ let offeredGrants = new Set<string>();
+ const connects: string[] = [];
+ const activated: string[] = [];
+ const errors: unknown[] = [];
+ let acks = 0;
+ let renders = 0;
+ let failNextConnect: Error | null = null;
+ const shareState = (hostID: string, guestID: string): Pick<ConnState, "guest"> => ({
+  guest: {
+   access: { guestID, guestName: "", machineLabel: hostID, ownerName: "", agentName: "", agentTarget: "", endpoint: { relay: "", hostID, hostPublic: "" }, acceptedAt: "" },
+   features: { gram: true, push: true, multi_request: true },
+   fingerprint: "",
+  },
+ });
+ const ctrl = createGuestGramPush({
+  getState: () => state,
+  isGuestVisible: () => shareShown(state),
+  isGrantOffered: (grantID) => offeredGrants.has(grantID),
+  connectGuest: async (grantID) => {
+   connects.push(grantID);
+   if (failNextConnect) { const e = failNextConnect; failNextConnect = null; throw e; }
+  },
+  openOwnerGram: () => {},
+  activateGuestGram: (grantID) => { activated.push(grantID); },
+  ackGramOpened: () => { acks++; },
+  showConnectError: (err) => { errors.push(err); },
+  prepareGuestSwitch: () => {},
+  requestRender: () => { renders++; ctrl.revealIfReady(); },
+ });
+
+ // 1. Tap while on owner machine: connects once, stays pending, does NOT ack yet.
+ ctrl.handleTap("guest:h1/g7");
+ await Promise.resolve();
+ expect(connects).toEqual(["h1/g7"]);
+ expect(activated).toEqual([]);
+ expect(acks).toBe(0);
+ expect(ctrl.pending()).toBe("h1/g7");
+
+ // State arrives for h1/g7, but Gram hub has not offered h1/g7 yet: still pending.
+ state = shareState("h1", "g7");
+ expect(ctrl.revealIfReady()).toBe(false);
+ expect(activated).toEqual([]);
+ expect(acks).toBe(0);
+
+ // Gram hub offers h1/g7: reveals Gram and acknowledges once.
+ offeredGrants.add("h1/g7");
+ expect(ctrl.revealIfReady()).toBe(true);
+ expect(activated).toEqual(["h1/g7"]);
+ expect(acks).toBe(1);
+ expect(ctrl.pending()).toBeNull();
+
+ // 2. Second tap while already on h1/g7: opens Gram without calling connectGuest again.
+ ctrl.handleTap("guest:h1/g7");
+ expect(connects).toEqual(["h1/g7"]);
+ expect(activated).toEqual(["h1/g7", "h1/g7"]);
+ expect(acks).toBe(2);
+
+ // 3. Tap for another share whose connectGuest fails: clears pending, acks, and reports error.
+ failNextConnect = new Error("relay offline");
+ ctrl.handleTap("guest:h2/g9");
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(connects).toEqual(["h1/g7", "h2/g9"]);
+ expect(ctrl.pending()).toBeNull();
+ expect(acks).toBe(3);
+ expect(errors.map(String)).toEqual(["Error: relay offline"]);
+ expect(renders).toBeGreaterThan(0);
 });
