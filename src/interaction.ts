@@ -2944,6 +2944,7 @@ class Detail {
      exists: item.exists,
      paneId,
      hostId,
+     viewToken: this.token,
     }));
    },
    read: path => Desk.chatFile(this.token, path),
@@ -4808,9 +4809,9 @@ class Detail {
      this.chatTools().openChatFile(file);
     };
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
-    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId })));
+    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })));
     if (row.kind === "entry" && row.entry.kind === "reply") {
-     attachReplyFileCards(node, { paneId, hostId, namedAt: row.entry.ts_ms, resolveFile }, openFile);
+     attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }
    }
    node.dataset.id = row.id; node.dataset.signature = signature;

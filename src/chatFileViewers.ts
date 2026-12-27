@@ -3,6 +3,7 @@
  *  strict bounds, and a plain error message with Save/Share on any failure. */
 
 import { isMyGo } from "mygo-runtime";
+import { Desk } from "./mygo";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
@@ -13,9 +14,11 @@ import {
   getCachedFileBytes,
   getChatFileSource,
   loadFileBytes,
+  loadMediaResource,
   RANGE_CHUNK_BYTES,
   saveChatFile,
   shareChatFile,
+  toBlobPart,
 } from "./chatFileReader";
 import { openInteractivePageViewer } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
@@ -195,9 +198,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
         img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(cleaned.svg);
         img.alt = accessibilityLabel(rawSvgText);
       } else {
-        const copy = new Uint8Array(loaded.bytes.length);
-        copy.set(loaded.bytes);
-        const blob = new Blob([copy], { type: loaded.mime || file.mime || "image/png" });
+        const blob = new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" });
         blobUrl = URL.createObjectURL(blob);
         img.src = blobUrl;
       }
@@ -447,7 +448,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
   };
 }
 
-// ---- Audio & Video viewer (range-based streaming when supported) ----
+// ---- Audio & Video viewer (seeking media URL on desktop, single Blob URL on web) ----
 
 function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
   const root = el("div", `cf-viewer cf-viewer--${isVideo ? "video" : "audio"}`);
@@ -456,12 +457,14 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
   const abort = new AbortController();
   let disposed = false;
   let broken = false;
-  let loadedBytes: Uint8Array | undefined;
+  let mediaBlob: Blob | undefined;
   let blobUrl: string | null = null;
+  let deskMediaUrl: string | null = null;
+  let releaseDeskMedia = false;
   let mediaEl: HTMLMediaElement | null = null;
 
-  const onSave = () => { void saveChatFile(file, loadedBytes).catch(() => {}); };
-  const onShare = () => { void shareChatFile(file, loadedBytes).catch(() => {}); };
+  const onSave = () => { void saveChatFile(file, mediaBlob).catch(() => {}); };
+  const onShare = () => { void shareChatFile(file, mediaBlob).catch(() => {}); };
 
   renderMessageState(root, "", isVideo ? "Loading video…" : "Loading audio…");
 
@@ -469,7 +472,14 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
 
   void (async () => {
     try {
-      const source = getChatFileSource();
+      const resource = await loadMediaResource(file, abort.signal);
+      if (disposed) {
+        if (resource.kind === "url" && resource.releaseOnDispose) {
+          void Desk.releaseChatMedia([resource.url]).catch(() => {});
+        }
+        return;
+      }
+
       const stage = el("div", "cf-media-stage");
       const media = document.createElement(isVideo ? "video" : "audio");
       media.className = isVideo ? "cf-video-el" : "cf-audio-el";
@@ -488,77 +498,14 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
         }
       });
 
-      // Check stat first: for large MSE-compatible streams, fetch only the needed ranges on demand.
-      const st = await source.stat(file, abort.signal).catch(() => null);
-      if (disposed) return;
-
-      const mime = st?.mime || file.mime || (isVideo ? "video/mp4" : "audio/mpeg");
-      const mseMime = mime === "video/webm" ? 'video/webm; codecs="vp8, vorbis"' : mime;
-      const canStreamRanges = Boolean(
-        st &&
-        st.size > RANGE_CHUNK_BYTES * 2 &&
-        typeof MediaSource !== "undefined" &&
-        MediaSource.isTypeSupported(mseMime),
-      );
-
-      if (canStreamRanges && st) {
-        const ms = new MediaSource();
-        blobUrl = URL.createObjectURL(ms);
-        media.src = blobUrl;
-        let offset = 0;
-        let version = st.version;
-        let fetching = false;
-        ms.addEventListener("sourceopen", () => {
-          if (disposed) return;
-          let sb: SourceBuffer;
-          try {
-            sb = ms.addSourceBuffer(mseMime);
-          } catch {
-            return;
-          }
-          const pump = async () => {
-            if (disposed || fetching || offset >= st.size || sb.updating) return;
-            // Only fetch ahead of playback position (keep at most ~2 chunks buffered ahead).
-            const bufferedEnd = media.buffered.length > 0 ? media.buffered.end(media.buffered.length - 1) : 0;
-            if (offset > 0 && bufferedEnd - media.currentTime > 15) return;
-            fetching = true;
-            try {
-              const chunk = await source.readRange(file, offset, RANGE_CHUNK_BYTES, version, abort.signal);
-              if (disposed) return;
-              if (chunk.version) version = chunk.version;
-              offset += chunk.bytes.length;
-              if (chunk.bytes.length > 0 && ms.readyState === "open") {
-                const copy = new Uint8Array(chunk.bytes.length);
-                copy.set(chunk.bytes);
-                sb.appendBuffer(copy);
-              }
-              if ((chunk.eof || offset >= st.size) && ms.readyState === "open") {
-                sb.addEventListener("updateend", () => {
-                  if (ms.readyState === "open") ms.endOfStream();
-                }, { once: true });
-              }
-            } catch {
-              // Ignore abort/stream errors after disposal.
-            } finally {
-              fetching = false;
-            }
-          };
-          sb.addEventListener("updateend", () => { void pump(); });
-          media.addEventListener("timeupdate", () => { void pump(); });
-          void pump();
-        }, { once: true });
+      if (resource.kind === "url") {
+        deskMediaUrl = resource.url;
+        releaseDeskMedia = resource.releaseOnDispose;
+        media.src = resource.url;
       } else {
-        const loaded = await loadFileBytes(file, abort.signal);
-        if (disposed) return;
-        loadedBytes = loaded.bytes;
-        if (loaded.mediaUrl) {
-          media.src = loaded.mediaUrl;
-        } else {
-          const copy = new Uint8Array(loaded.bytes.length);
-          copy.set(loaded.bytes);
-          blobUrl = URL.createObjectURL(new Blob([copy], { type: loaded.mime || mime }));
-          media.src = blobUrl;
-        }
+        mediaBlob = resource.blob;
+        blobUrl = URL.createObjectURL(resource.blob);
+        media.src = blobUrl;
       }
 
       mediaEl = media;
@@ -567,7 +514,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       } else {
         const card = el("div", "cf-audio-card");
         card.append(el("p", "cf-audio-title", file.title || file.path));
-        const sizeText = formatFileSize(st?.size ?? file.size);
+        const sizeText = formatFileSize(resource.size || file.size);
         if (sizeText) card.append(el("span", "cf-audio-meta", sizeText));
         card.append(media);
         stage.append(card);
@@ -590,12 +537,18 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       disposed = true;
       abort.abort();
       if (mediaEl) {
-        mediaEl.pause();
+        mediaEl.pause?.();
         mediaEl.removeAttribute("src");
-        mediaEl.load();
+        mediaEl.load?.();
         mediaEl = null;
       }
       if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
+      if (deskMediaUrl && releaseDeskMedia) {
+        void Desk.releaseChatMedia([deskMediaUrl]).catch(() => {});
+      }
+      deskMediaUrl = null;
+      releaseDeskMedia = false;
+      mediaBlob = undefined;
       listeners.clear();
       root.replaceChildren();
     },
@@ -1030,7 +983,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
           }
         : undefined;
       return openInteractivePageViewer(file, {
-        viewToken: getActiveChatFileToken() || file.paneId,
+        viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,
       });
     }
@@ -1100,7 +1053,7 @@ async function readBoundedRanges(
 ): Promise<Uint8Array | null> {
   if (expectedSize <= 0 || expectedSize > maxBytes) return null;
   const cached = getCachedFileBytes(file);
-  if (cached && cached.bytes.length <= maxBytes) return cached.bytes;
+  if (cached && cached.version && version && cached.version === version && cached.bytes.length <= maxBytes) return cached.bytes;
   const source = getChatFileSource();
   const parts: Uint8Array[] = [];
   let offset = 0;
@@ -1344,9 +1297,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
     box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
     box.append(makeIconThumbGlyph("image"));
     if (file.exists) {
-      const cached = getCachedFileBytes(file);
-      const load = cached ? Promise.resolve(cached) : loadFileBytes(file);
-      void load.then(loaded => {
+      void loadFileBytes(file).then(loaded => {
         const img = el("img", "cf-thumb-img");
         img.alt = "";
         if (isSvgFile(file)) {
@@ -1358,9 +1309,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
           if (!cleaned) return;
           img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(cleaned.svg);
         } else {
-          const copy = new Uint8Array(loaded.bytes.length);
-          copy.set(loaded.bytes);
-          img.src = URL.createObjectURL(new Blob([copy], { type: loaded.mime || file.mime || "image/png" }));
+          img.src = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
         }
         box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);

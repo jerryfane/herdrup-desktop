@@ -452,3 +452,26 @@ func TestChatFileStatAndRange(t *testing.T) {
 		t.Fatalf("ChatFile(chart.svg): res=%+v err=%v", svgRes, err)
 	}
 }
+
+func TestGuestChatFileRangeUnsupportedDoesNotRedownloadWholeFile(t *testing.T) {
+	pngBody := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x42}, 64)...)
+	d, view := connectGuestToolsDesk(t, true, false, map[string][]byte{"photo.png": pngBody}, nil)
+
+	// Older herdr without fs_read_range must not download the whole file inside ChatFileStat or ChatFileRange;
+	// instead it reports fs_read_range_unsupported so the caller uses a single ChatFile read.
+	if _, err := d.ChatFileStat(context.Background(), view.Token, "photo.png"); err == nil || !strings.Contains(err.Error(), "fs_read_range_unsupported") {
+		t.Fatalf("ChatFileStat without fs_read_range: err = %v, want fs_read_range_unsupported", err)
+	}
+	if _, err := d.ChatFileRange(context.Background(), view.Token, "photo.png", 0, 32, ""); err == nil || !strings.Contains(err.Error(), "fs_read_range_unsupported") {
+		t.Fatalf("ChatFileRange without fs_read_range: err = %v, want fs_read_range_unsupported", err)
+	}
+	// Single ChatFile read still works cleanly.
+	cf, err := d.ChatFile(context.Background(), view.Token, "photo.png")
+	if err != nil {
+		t.Fatalf("ChatFile(photo.png): %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(cf.DataBase64)
+	if err != nil || !bytes.Equal(raw, pngBody) {
+		t.Fatalf("ChatFile(photo.png) bytes mismatch (err=%v len=%d)", err, len(raw))
+	}
+}

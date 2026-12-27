@@ -558,3 +558,154 @@ test("ChatTools hides top Share button when a file viewer is broken or unsupport
 
  tools.dispose();
 });
+
+test("ChatTools reloads an open file tab on explicit reopen via openChatFile", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ let opens = 0;
+ let disposed = 0;
+
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: file => {
+   const n = ++opens;
+   const el = document.createElement("div");
+   el.textContent = `${file.path}#${n}`;
+   return {
+    element: el,
+    controls: () => [],
+    onControlsChanged() {},
+    dispose: () => { disposed++; },
+   };
+  },
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ const plan = chatFileFromPath("plan.md", { paneId: "p1", hostId: "h1" });
+ tools.openChatFile(plan);
+ expect(opens).toBe(1);
+ expect(disposed).toBe(0);
+
+ // Re-clicking the file link reloads the viewer in the existing tab rather than showing stale content.
+ tools.openChatFile(plan);
+ expect(opens).toBe(2);
+ expect(disposed).toBe(1);
+ expect(findAll(tools.element, ".panel-tab-btn").length).toBe(1);
+
+ tools.dispose();
+});
+
+test("ChatTools routes pane.show_tool preview requests for PDF, Office and ZIP through openChatFile", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const opened: Array<{ path: string; kind: string }> = [];
+ const legacyReads: string[] = [];
+
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: file => {
+   opened.push({ path: file.path, kind: file.kind });
+   return {
+    element: document.createElement("div"),
+    controls: () => [],
+    onControlsChanged() {},
+    dispose() {},
+   };
+  },
+  read: async path => {
+   legacyReads.push(path);
+   return { name: path, mime: "application/octet-stream", size: 4, dataBase64: "AAAA" };
+  },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/report.pdf", requestedAtMs: 100 });
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/budget.xlsx", requestedAtMs: 200 });
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/bundle.zip", requestedAtMs: 300 });
+
+ expect(legacyReads).toEqual([]);
+ expect(opened).toEqual([
+  { path: "/work/report.pdf", kind: "pdf" },
+  { path: "/work/budget.xlsx", kind: "sheet" },
+  { path: "/work/bundle.zip", kind: "archive" },
+ ]);
+
+ tools.dispose();
+});
+
+test("ChatTools restored preview tabs do not overwrite each other and each tab loads its own file", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const filesByPath: Record<string, { name: string; mime: string; size: number; dataBase64: string }> = {
+  "/work/first.txt": { name: "first.txt", mime: "text/plain", size: 11, dataBase64: btoa("FIRST_FILE!") },
+  "/work/second.txt": { name: "second.txt", mime: "text/plain", size: 12, dataBase64: btoa("SECOND_FILE!") },
+ };
+ const tools = new ChatTools({
+  changed() {},
+  read: async path => {
+   await Bun.sleep(5);
+   return filesByPath[path]!;
+  },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.restoreState({
+  openTabs: [
+   { kind: "preview", path: "/work/first.txt" },
+   { kind: "preview", path: "/work/second.txt" },
+  ],
+  activeTabId: "preview:/work/first.txt",
+ });
+ await Bun.sleep(25);
+
+ const tabs = findAll(tools.element, ".panel-tab-btn");
+ expect(tabs.map(t => t.querySelector(".panel-tab-label")?.textContent)).toEqual(["first.txt", "second.txt"]);
+ expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+ expect(tools.currentPreviewPath).toBe("/work/first.txt");
+
+ const visiblePreviewText = () => {
+  const pane = findAll(tools.element, "section[aria-label=\"Preview\"]")[0]!;
+  const visibleSlots = pane.children.filter((c: FakeElement) => !c.hidden);
+  return visibleSlots.map((s: FakeElement) => s.all().map((n: FakeElement) => n.textContent ?? "").join(" ")).join(" ");
+ };
+
+ expect(visiblePreviewText()).toContain("FIRST_FILE!");
+ expect(visiblePreviewText()).not.toContain("SECOND_FILE!");
+
+ // Switching to the second tab loads and displays second.txt without overwriting first.txt.
+ tabs[1]!.click();
+ await Bun.sleep(25);
+ expect(tools.currentPreviewPath).toBe("/work/second.txt");
+ expect(visiblePreviewText()).toContain("SECOND_FILE!");
+ expect(visiblePreviewText()).not.toContain("FIRST_FILE!");
+
+ // Switching back to the first tab still shows first.txt.
+ tabs[0]!.click();
+ expect(tools.currentPreviewPath).toBe("/work/first.txt");
+ expect(visiblePreviewText()).toContain("FIRST_FILE!");
+
+ tools.dispose();
+});

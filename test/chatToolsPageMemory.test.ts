@@ -236,6 +236,12 @@ function setupHandlers(opts: {
   "Desk.TerminalInput": () => undefined,
   "Desk.TerminalSize": () => undefined,
   "Desk.Terminals": () => opts.terminals ? opts.terminals() : { panes: [{ paneID: "pane-s1", label: "Build" }], supported: true },
+  "Desk.ChatFileStat": () => {
+   throw new Error("fs_read_range_unsupported");
+  },
+  "Desk.ChatFileRange": () => {
+   throw new Error("fs_read_range_unsupported");
+  },
   "Desk.ChatFile": (_token: unknown, path: unknown) => {
    const p = String(path);
    const f = opts.files?.[p];
@@ -313,7 +319,10 @@ function toolTabBtn(name: "terminal" | "prompts" | "files"): FakeElement {
 }
 
 function previewTabBtn(path: string): FakeElement {
- return contentTabBtn(`preview:${path}`)!;
+ const byId = contentTabBtn(`preview:${path}`);
+ if (byId) return byId;
+ const byPath = toolsEl()?.all().find(n => n.dataset.filePath === path);
+ return byPath?.all().find(n => n.getAttribute("role") === "tab")!;
 }
 
 function closePanelBtn(): FakeElement {

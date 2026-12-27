@@ -409,27 +409,12 @@ func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, cwd, fileP
 			Version:        res.Version,
 		}, nil
 	}
-	// Fallback when server lacks fs_read_range: stat via fs.read_file.
+	// When the server lacks fs_read_range, do not download the entire file inside stat;
+	// signal the caller to fall back to a single ChatFile read instead.
 	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
 		return ChatFileStat{}, errors.New("File preview is only available for your own SSH connections.")
 	}
-	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
-	defer cancelTimeout()
-	maxBytes := uint64(spec.maxBytes)
-	res, err := v.client.FsReadFile(readCtx, engine.FsReadFileParams{Path: spec.reqPath, Target: &target, MaxBytes: &maxBytes})
-	if err != nil {
-		return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
-	}
-	name := strings.TrimSpace(res.Name)
-	if name == "" {
-		name = path.Base(spec.reqPath)
-	}
-	return ChatFileStat{
-		Path: res.Path,
-		Name: name,
-		Mime: spec.mime,
-		Size: int64(res.Size),
-	}, nil
+	return ChatFileStat{}, errors.New("fs_read_range_unsupported")
 }
 
 func (d *Desk) guestChatFileRange(ctx context.Context, v *interaction, cwd, filePath string, offset, length int64, version string) (ChatFileRange, error) {
@@ -474,33 +459,12 @@ func (d *Desk) guestChatFileRange(ctx context.Context, v *interaction, cwd, file
 			Version:    res.Version,
 		}, nil
 	}
-	// Fallback when server lacks fs_read_range: read via fs.read_file and slice.
+	// When the server lacks fs_read_range, do not re-download the entire file on every chunk;
+	// signal the caller to fall back to a single ChatFile read instead.
 	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
 		return ChatFileRange{}, errors.New("File preview is only available for your own SSH connections.")
 	}
-	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
-	defer cancelTimeout()
-	maxBytes := uint64(spec.maxBytes)
-	res, err := v.client.FsReadFile(readCtx, engine.FsReadFileParams{Path: spec.reqPath, Target: &target, MaxBytes: &maxBytes})
-	if err != nil {
-		return ChatFileRange{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
-	}
-	data, err := base64.StdEncoding.DecodeString(res.DataBase64)
-	if err != nil {
-		return ChatFileRange{}, errors.New("Could not decode file payload from server.")
-	}
-	total := int64(len(data))
-	if offset >= total {
-		return ChatFileRange{Offset: offset, Size: total, EOF: true}, nil
-	}
-	end := min(total, offset+length)
-	slice := data[offset:end]
-	return ChatFileRange{
-		Offset:     offset,
-		Size:       total,
-		DataBase64: base64.StdEncoding.EncodeToString(slice),
-		EOF:        end >= total,
-	}, nil
+	return ChatFileRange{}, errors.New("fs_read_range_unsupported")
 }
 
 func (d *Desk) streamChatMediaFile(ctx context.Context, sshClient *bridge.Client, token, filePath string, spec chatFileSpec) (ChatFile, error) {

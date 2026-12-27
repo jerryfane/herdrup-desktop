@@ -481,4 +481,218 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_SIDE);
     expect(m.canvasWidth * m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_PIXELS);
   });
+
+  test("loadFileBytes falls back to a single Desk.chatFile read when fs_read_range is unsupported", async () => {
+    const { Desk } = await import("../src/mygo");
+    const { loadFileBytes } = await import("../src/chatFileReader");
+    const origStat = Desk.chatFileStat;
+    const origRange = Desk.chatFileRange;
+    const origFile = Desk.chatFile;
+    setChatFileSource(null);
+    let chatFileCalls = 0;
+    let rangeCalls = 0;
+    const payload = new Uint8Array(1200 * 1024);
+    payload.fill(65);
+    let bin = "";
+    for (let i = 0; i < payload.length; i += 0x8000) {
+      bin += String.fromCharCode(...payload.subarray(i, i + 0x8000));
+    }
+    const b64 = btoa(bin);
+    (Desk as any).chatFileStat = async () => {
+      throw new Error("fs_read_range_unsupported");
+    };
+    (Desk as any).chatFileRange = async () => {
+      rangeCalls++;
+      throw new Error("fs_read_range_unsupported");
+    };
+    (Desk as any).chatFile = async () => {
+      chatFileCalls++;
+      return { name: "big.txt", mime: "text/plain", size: payload.length, dataBase64: b64 };
+    };
+    try {
+      const file = chatFileFromPath("big.txt", { paneId: "p1", hostId: "h1" });
+      const loaded = await loadFileBytes(file);
+      expect(loaded.bytes.length).toBe(payload.length);
+      expect(chatFileCalls).toBe(1);
+      expect(rangeCalls).toBe(0);
+    } finally {
+      (Desk as any).chatFileStat = origStat;
+      (Desk as any).chatFileRange = origRange;
+      (Desk as any).chatFile = origFile;
+    }
+  });
+
+  test("thumbnails and file reads use file.viewToken instead of paneId or a stale global token", async () => {
+    const { Desk } = await import("../src/mygo");
+    const { setActiveChatFileToken } = await import("../src/chatFileReader");
+    const origStat = Desk.chatFileStat;
+    const origRange = Desk.chatFileRange;
+    const origFile = Desk.chatFile;
+    setChatFileSource(null);
+    clearThumbPreviewCache();
+    // Simulate switching from another agent whose token was left in the global.
+    setActiveChatFileToken("stale-other-agent-token");
+
+    const seenTokens: string[] = [];
+    const csv = "item,price\napple,2\n";
+    (Desk as any).chatFileStat = async (token: string) => {
+      seenTokens.push(`stat:${token}`);
+      return { path: "orders.csv", name: "orders.csv", mime: "text/csv", size: csv.length, modifiedUnixMs: 1, version: "v1" };
+    };
+    (Desk as any).chatFileRange = async (token: string) => {
+      seenTokens.push(`range:${token}`);
+      return { offset: 0, size: csv.length, dataBase64: btoa(csv), eof: true, version: "v1" };
+    };
+    (Desk as any).chatFile = async (token: string) => {
+      seenTokens.push(`file:${token}`);
+      return { name: "orders.csv", mime: "text/csv", size: csv.length, dataBase64: btoa(csv) };
+    };
+
+    try {
+      const file = chatFileFromPath("orders.csv", { paneId: "w1:p1", hostId: "h1", viewToken: "live-view-tok-2" });
+      const preview = await loadThumbPreview(file);
+      expect(preview).not.toBeNull();
+      expect(seenTokens).toEqual(["stat:live-view-tok-2", "range:live-view-tok-2"]);
+    } finally {
+      setActiveChatFileToken("");
+      (Desk as any).chatFileStat = origStat;
+      (Desk as any).chatFileRange = origRange;
+      (Desk as any).chatFile = origFile;
+    }
+  });
+
+  test("loadFileBytes checks stat().version before returning cached bytes and reloads after rewrite", async () => {
+    const { loadFileBytes } = await import("../src/chatFileReader");
+    let version = "v1";
+    let body = "old plan";
+    let rangeReads = 0;
+    const enc = new TextEncoder();
+    setChatFileSource({
+      async stat() {
+        const bytes = enc.encode(body);
+        return { size: bytes.length, mime: "text/markdown", version };
+      },
+      async readRange(_file, offset, length) {
+        rangeReads++;
+        const bytes = enc.encode(body);
+        const slice = bytes.subarray(offset, Math.min(bytes.length, offset + length));
+        return { bytes: slice, size: bytes.length, eof: offset + slice.length >= bytes.length, version };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("plan.md", { paneId: "p1", hostId: "h1" });
+      const first = await loadFileBytes(file);
+      expect(new TextDecoder().decode(first.bytes)).toBe("old plan");
+      expect(rangeReads).toBe(1);
+
+      // Same version hits cache without re-reading ranges.
+      const second = await loadFileBytes(file);
+      expect(new TextDecoder().decode(second.bytes)).toBe("old plan");
+      expect(rangeReads).toBe(1);
+
+      // Agent rewrites plan.md -> stat().version changes -> cache is refreshed.
+      version = "v2";
+      body = "updated plan";
+      const third = await loadFileBytes(file);
+      expect(new TextDecoder().decode(third.bytes)).toBe("updated plan");
+      expect(rangeReads).toBe(2);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("PDF range transport loops over 1 MiB capped reads until end and reports range errors", async () => {
+    const pdfMod = await import("../src/chatFilePdf") as any;
+    expect(typeof pdfMod.attachPdfRangeTransport).toBe("function");
+
+    const MiB = 1024 * 1024;
+    const totalSize = Math.floor(2.5 * MiB);
+    const full = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i++) full[i] = i & 0xff;
+
+    const requested: Array<[number, number]> = [];
+    const source: ChatFileByteSource = {
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange(_file, offset, length) {
+        // Simulate Go silently clamping every read to 1 MiB.
+        const clamped = Math.min(length, MiB);
+        requested.push([offset, clamped]);
+        const end = Math.min(totalSize, offset + clamped);
+        return { bytes: full.subarray(offset, end), size: totalSize, eof: end >= totalSize, version: "v1" };
+      },
+    };
+
+    const delivered = new Uint8Array(totalSize);
+    let deliveredBytes = 0;
+    const transport: any = {
+      onDataRange(begin: number, chunk: Uint8Array) {
+        delivered.set(chunk, begin);
+        deliveredBytes += chunk.length;
+      },
+      abort() {},
+    };
+    const errors: unknown[] = [];
+    const ctrl = new AbortController();
+    const file = chatFileFromPath("scan.pdf", { paneId: "p1", hostId: "h1" });
+    pdfMod.attachPdfRangeTransport(transport, source, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
+
+    await transport.requestDataRange(0, totalSize);
+    expect(errors).toEqual([]);
+    expect(requested.length).toBe(3);
+    expect(deliveredBytes).toBe(totalSize);
+    expect(delivered[totalSize - 1]).toBe(full[totalSize - 1]);
+
+    // A failing range read must report the error rather than hanging silently.
+    let aborted = false;
+    const failingSource: ChatFileByteSource = {
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange() { throw new Error("network_lost"); },
+    };
+    const failTransport: any = {
+      onDataRange() {},
+      abort() { aborted = true; },
+    };
+    pdfMod.attachPdfRangeTransport(failTransport, failingSource, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
+    await failTransport.requestDataRange(0, MiB);
+    expect(aborted).toBe(true);
+    expect(errors.length).toBe(1);
+    expect((errors[0] as Error).message).toBe("network_lost");
+  });
+
+  test("media viewer uses seeking media URL without MediaSource and does not cache big videos in byteCache", async () => {
+    const { getCachedFileBytes } = await import("../src/chatFileReader");
+    const origMediaSource = (globalThis as any).MediaSource;
+    let mediaSourceConstructed = 0;
+    (globalThis as any).MediaSource = class {
+      static isTypeSupported() { return true; }
+      constructor() { mediaSourceConstructed++; }
+    };
+
+    const bigSize = 2 * 1024 * 1024;
+    let rangeCalls = 0;
+    setChatFileSource({
+      async stat() { return { size: bigSize, mime: "video/webm", version: "v1" }; },
+      async readRange() { rangeCalls++; return { bytes: new Uint8Array(0), size: bigSize, eof: true, version: "v1" }; },
+      async readAll() {
+        return { bytes: new Uint8Array(0), mime: "video/webm", size: bigSize, mediaUrl: "herdrup-media://localhost/tok-webm" };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("recording.webm", { paneId: "p1", hostId: "h1", mime: "video/webm", size: bigSize });
+      const viewer = openViewer(file);
+      await Bun.sleep(10);
+      const video = (viewer.element as unknown as FakeElement).all().find((n: FakeElement) => n.tagName === "video");
+      expect(video).toBeDefined();
+      expect((video as any).src).toBe("herdrup-media://localhost/tok-webm");
+      expect(mediaSourceConstructed).toBe(0);
+      expect(rangeCalls).toBe(0);
+      expect(getCachedFileBytes(file)).toBeNull();
+      viewer.dispose();
+    } finally {
+      (globalThis as any).MediaSource = origMediaSource;
+      setChatFileSource(null);
+    }
+  });
 });

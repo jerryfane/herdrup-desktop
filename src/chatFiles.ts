@@ -68,6 +68,7 @@ export interface ChatFile {
   exists: boolean;
   paneId: string;
   hostId: string;
+  viewToken?: string;
 }
 
 export interface ViewerControl {
@@ -613,7 +614,7 @@ export { formatChatFileTitle };
 /** Build a ChatFile descriptor from a normalized path and optional metadata. */
 export function chatFileFromPath(
  path: string,
- meta: { paneId?: string; hostId?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
 ): ChatFile {
  const mime = meta.mime || guessChatFileMime(path);
  const paneId = meta.paneId ?? "";
@@ -628,13 +629,14 @@ export function chatFileFromPath(
   exists: meta.exists ?? true,
   paneId,
   hostId: meta.hostId ?? "",
+  ...(meta.viewToken ? { viewToken: meta.viewToken } : {}),
  };
 }
 
 /** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
 export function collectReplyChatFiles(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined } = {},
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined } = {},
 ): ChatFile[] {
  const seen = new Set<string>();
  const files: ChatFile[] = [];
@@ -643,7 +645,11 @@ export function collectReplyChatFiles(
   if (!path || seen.has(path)) continue;
   seen.add(path);
   const resolved = meta.resolveFile?.(path);
-  files.push(resolved ?? chatFileFromPath(path, meta));
+  if (resolved) {
+   files.push(resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken });
+  } else {
+   files.push(chatFileFromPath(path, meta));
+  }
  }
  return files;
 }
@@ -651,7 +657,7 @@ export function collectReplyChatFiles(
 /** Append one deduplicated neutral file card per unique file named in a rendered reply. */
 export function attachReplyFileCards(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined },
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined },
  onOpen: (file: ChatFile) => void,
 ): HTMLElement | null {
  container.querySelector(":scope > .cf-card-list")?.remove();

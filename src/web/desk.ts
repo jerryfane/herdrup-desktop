@@ -1695,15 +1695,7 @@ export function createGuestDesk(env: DeskEnv) {
    }
    const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
    if (!allowed) throw new Error("File preview is only available in the native desktop app.");
-   const full = await readWebChatFile(token, filePath);
-   return {
-    path: spec.reqPath,
-    name: full.name,
-    mime: full.mime,
-    size: full.size,
-    modifiedUnixMs: 0,
-    version: "",
-   };
+   throw new Error("fs_read_range_unsupported");
   },
 
   async chatFileRange(token: string, filePath: string, offset: number, length: number, version: string): Promise<ChatFileRange> {
@@ -1741,20 +1733,9 @@ export function createGuestDesk(env: DeskEnv) {
      throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
     }
    }
-   const full = await readWebChatFile(token, filePath);
-   const bytes = fromBase64(full.dataBase64) ?? new Uint8Array(0);
-   const total = bytes.length;
-   if (safeOffset >= total) {
-    return { offset: safeOffset, size: total, dataBase64: "", eof: true, version: "" };
-   }
-   const end = Math.min(total, safeOffset + safeLength);
-   return {
-    offset: safeOffset,
-    size: total,
-    dataBase64: toBase64(bytes.subarray(safeOffset, end)),
-    eof: end >= total,
-    version: "",
-   };
+   const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
+   if (!allowed) throw new Error("File preview is only available in the native desktop app.");
+   throw new Error("fs_read_range_unsupported");
   },
 
   async chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {
