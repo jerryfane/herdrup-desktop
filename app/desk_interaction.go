@@ -1432,12 +1432,16 @@ func (d *Desk) GitmootMessageShow(ctx context.Context, token, id string) (*Gitmo
 			return nil, errors.New("invalid_params: message id must be digits")
 		}
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	if !v.client.SupportsGitmootMessageShow(ctx) {
 		return nil, errors.New("This server doesn't support loading full Gitmoot messages.")
 	}
-	res, err := v.client.GitmootMessageShow(ctx, herdrapi.GitmootMessageShowParams{ID: trimmed})
+	res, err := v.client.GitmootMessageShow(ctx, herdrapi.GitmootMessageShowParams{ID: trimmed, Target: target})
 	if err != nil {
 		return nil, err
 	}
