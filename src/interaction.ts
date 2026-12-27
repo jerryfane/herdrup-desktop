@@ -1860,14 +1860,19 @@ class Detail {
   const prev = this.hibernation;
   const next = reduceHibernation(prev, { type: "sync", hibernated, sinceUnixMs, wakeError });
   const changed = prev.phase !== next.phase || prev.sinceUnixMs !== next.sinceUnixMs || prev.error !== next.error;
-  if (!changed) return false;
   this.hibernation = next;
+  if (!changed) return false;
   this.renderSleepingBanner();
   if (next.phase === "awake" && prev.phase !== "awake" && this.sleepingTranscriptDegraded) {
    this.sleepingTranscriptDegraded = false;
    if (this.mode === "chat") void this.refreshChat(this.generation);
   }
   return true;
+ }
+ private setHibernation(next: HibernationState) {
+  this.hibernation = next;
+  this.renderSleepingBanner();
+  this.updateStatus(...this.shownStatus);
  }
  private renderSleepingBanner() {
   const banner = this.guestPaused ? null : sleepingBanner(this.hibernation, new Date());
@@ -1894,18 +1899,14 @@ class Detail {
  }
  async wakeSleepingAgent() {
   if (this.disposed || !this.view || this.hibernation.phase === "awake" || this.hibernation.phase === "waking") return;
-  this.hibernation = reduceHibernation(this.hibernation, { type: "wake_start" });
-  this.renderSleepingBanner();
-  this.updateStatus(...this.shownStatus);
+  this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_start" }));
   try {
    await Desk.wakeAgent(this.token);
    if (this.disposed) return;
    this.wakeChatPoll();
   } catch (e) {
    if (this.disposed) return;
-   this.hibernation = reduceHibernation(this.hibernation, { type: "wake_failed", error: errorText(e) });
-   this.renderSleepingBanner();
-   this.updateStatus(...this.shownStatus);
+   this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_failed", error: errorText(e) }));
   }
  }
  updateStatus(group: string, label: string, since?: number) {
@@ -5538,7 +5539,10 @@ class Detail {
    } catch(error) {
     // herdr expired a cursor: the sheet starts over from its newest page at the next read.
     if (cursorExpired(error)) { page = null; entries = []; before = undefined; }
-    else if (open) notice.textContent = errorText(error);
+    else if (open) {
+     notice.textContent = errorText(error);
+     if (messages.querySelector(".sk-region")) redrawUnder(messages, earlier, []);
+    }
    }
    // Earlier shows only while a cursor is held, however the read ended: an expired cursor hides
    // it until a newest page brings one, a failed newest-page read included.
@@ -6075,11 +6079,6 @@ class Detail {
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
   if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE); return; }
-  if (this.hibernation.phase === "sleeping" || this.hibernation.phase === "wake_failed") {
-   this.hibernation = reduceHibernation(this.hibernation, { type: "wake_start" });
-   this.renderSleepingBanner();
-   this.updateStatus(...this.shownStatus);
-  }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
@@ -6100,6 +6099,12 @@ class Detail {
    return;
   }
   this.queuedSend = send;
+  // The send wakes a sleeping agent. asleep is what the page showed before: a send that doesn't go
+  // out brings it back, its Wake button included.
+  const asleep = this.hibernation.phase === "sleeping" || this.hibernation.phase === "wake_failed" ? this.hibernation : null;
+  if (asleep) this.setHibernation(reduceHibernation(asleep, { type: "wake_start" }));
+  // herdr gave up on this send, not on the wake it started.
+  let stillWaking = false;
   // True once Desk.chatPrompt resolved: the text went out, and nothing puts it back.
   let dispatched = false;
   if (mode === "full") {
@@ -6263,6 +6268,7 @@ class Detail {
    setOutgoing(null);
    if (!this.disposed) {
     const message = errorText(e);
+    stillWaking = message.includes("pane_waking");
     note((this.view?.guest && guestSendFailure(message, this.view.name)) || message);
     // A refused send moves the page to paused at once (failureNote's apply, GuestPaneView.swift:915-917).
     if (this.view?.guest && isGuestPaused(message)) this.applyGuestAvailability("paused");
@@ -6271,6 +6277,11 @@ class Detail {
   finally {
    send?.cancel();
    if (this.queuedSend === send) this.queuedSend = null;
+   if (asleep && !dispatched && !this.disposed && this.hibernation.phase === "waking") {
+    this.setHibernation(asleep);
+    // The wake's own answer says how it ends.
+    if (stillWaking) void this.wakeSleepingAgent();
+   }
    const blocked = this.composerBlocked;
    this.sending = false; this.dictation.button.disabled = !!this.guestPaused; this.send.disabled = blocked || this.dictation.busy; this.attach.disabled = blocked || this.picking; this.prompts.button.disabled = blocked || this.dictation.busy;
    if (!this.disposed) this.renderAttachments();
