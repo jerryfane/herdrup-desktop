@@ -361,11 +361,13 @@ func TestUsagePingNeverSendsWithoutAURL(t *testing.T) {
 // probe build, a smoke or reference capture, or any run under CI sends nothing
 // unless a test stubs the URL (jarvis 533595).
 func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
-	savedSmoke, savedRelease := smoke, release
-	t.Cleanup(func() { smoke, release = savedSmoke, savedRelease })
+	savedSmoke, savedRelease, savedInTest := smoke, release, inTest
+	t.Cleanup(func() { smoke, release, inTest = savedSmoke, savedRelease, savedInTest })
 	t.Setenv("HERDRUP_USAGE_PING_URL", "")
 	t.Setenv("HERDRUP_CRASH_REPORT_URL", "")
 	t.Setenv("HERDRUP_REF_STATE", "")
+	t.Setenv("HERDRUP_NO_TELEMETRY", "")
+	t.Setenv("GITHUB_ACTIONS", "")
 	t.Setenv("CI", "")
 	check := func(label, wantPing, wantCrash string) {
 		t.Helper()
@@ -377,6 +379,11 @@ func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
 		}
 	}
 
+	release = "1"
+	smoke = ""
+	check("Go test binary even with release=1", "", "")
+
+	inTest = func() bool { return false }
 	smoke, release = "", ""
 	check("local or probe build", "", "")
 	release = "1"
@@ -384,6 +391,18 @@ func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
 	t.Setenv("CI", "true")
 	check("release build under CI", "", "")
 	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	check("release build under GITHUB_ACTIONS", "", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("HERDRUP_NO_TELEMETRY", "1")
+	check("release build with HERDRUP_NO_TELEMETRY=1", "", "")
+	t.Setenv("HERDRUP_NO_TELEMETRY", "true")
+	check("release build with HERDRUP_NO_TELEMETRY=true", "", "")
+	t.Setenv("HERDRUP_NO_TELEMETRY", "0")
+	check("release build with HERDRUP_NO_TELEMETRY=0", usagePingRelay, crashReportRelay)
+	t.Setenv("HERDRUP_NO_TELEMETRY", "false")
+	check("release build with HERDRUP_NO_TELEMETRY=false", usagePingRelay, crashReportRelay)
+	t.Setenv("HERDRUP_NO_TELEMETRY", "")
 	smoke = "1"
 	check("smoke build", "", "")
 	t.Setenv("HERDRUP_REF_STATE", "/tmp/ref.json")
@@ -396,9 +415,30 @@ func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
 }
 
 func TestUsagePingApp(t *testing.T) {
-	for goos, want := range map[string]string{"darwin": "desktop-macos", "linux": "desktop-linux", "windows": "desktop-windows", "freebsd": ""} {
+	for goos, want := range map[string]string{
+		"darwin":  "desktop-macos",
+		"linux":   "desktop-linux",
+		"windows": "desktop-windows",
+		"android": "android",
+		"freebsd": "",
+	} {
 		if got := usagePingApp(goos); got != want {
 			t.Errorf("usagePingApp(%q) = %q, want %q", goos, got, want)
 		}
+	}
+}
+
+func TestUsagePingAndroidSendsAndroidApp(t *testing.T) {
+	stub, srv := newPingStub(t)
+	p := newUsagePing(filepath.Join(t.TempDir(), "usage-ping.json"), usagePingApp("android"), "0.1.2-preview.33")
+	p.url = srv.URL + "/v1/ping"
+	p.now = func() time.Time { return time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC) }
+	if !p.ping() {
+		t.Fatal("Android usage ping was not sent or accepted")
+	}
+	state, _ := readPingState(t, p)
+	want := `{"v":1,"install":"` + state.Install + `","app":"android","version":"0.1.2-preview.33","build":"0.1.2-preview.33"}`
+	if stub.count() != 1 || stub.body(0) != want {
+		t.Fatalf("bodies = %q, want exactly [%s]", stub.bodies, want)
 	}
 }
