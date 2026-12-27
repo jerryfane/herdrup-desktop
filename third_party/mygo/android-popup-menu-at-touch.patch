@@ -1,15 +1,15 @@
 --- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
 +++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
-@@ -58,6 +58,9 @@
-     /** The context of the views, which follows the Activity. */
+@@ -59,6 +59,9 @@
      private lateinit var context: MutableContextWrapper
      lateinit var root: FrameLayout
+         private set
 +    // Where the last touch began, in pixels of root: a menu without a point shows there.
 +    private var touchX = 0
 +    private var touchY = 0
-         private set
      val windows = HashMap<Long, HostWindow>()
      private var started = false
+     /** Whether Android made the Activity again after ending the process. */
 @@ -80,7 +83,15 @@
          run {
              app = c.applicationContext
