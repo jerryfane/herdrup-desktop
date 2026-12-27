@@ -117,7 +117,6 @@ export class ChatListenPlayer {
   constructor(
     private readonly composerCard: HTMLElement,
     private readonly listener: ReplyListener,
-    _hasDraft: () => boolean,
     private readonly onLayoutChange: () => void,
     private readonly onOpenVoiceSettings?: () => void,
   ) {

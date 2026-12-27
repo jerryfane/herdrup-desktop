@@ -122,7 +122,7 @@ export class ServerUpdateSettings {
       }
     }
   }
-  private confirm(buildID: string, restartLater: boolean, old: string, next: string) {
+  private confirm(buildID: string, restartLater: boolean, next: string) {
     this.modal?.close();
     const at = this.generation;
     const modal = node("dialog", "", "settings-sheet"); this.modal = modal;
@@ -141,7 +141,7 @@ export class ServerUpdateSettings {
   private failed(s: UpdateState, outcome?: string) {
     const old = baseVersion(s.attempt?.from || s.check?.running.version || s.version);
     if (s.flow === "lostTrack") {
-      this.header("Lost track of the update"); this.text(`${this.host} stopped answering; check in a minute.`);
+      this.header("Lost track of the update"); this.text(`${this.host} stopped answering.`);
     } else if (outcome === "needs_attention") {
       this.header(`herdr may need a hand on ${this.host}`); this.text(`Run herdr status server on ${this.host}.`);
     } else {
@@ -254,7 +254,7 @@ export class ServerUpdateSettings {
     if (restart) this.text(`${this.cantSwitch(c.reason)} It finishes the next time herdr restarts.`, true);
     const buildID = c.latest.build_id;
     const label = this.acting === "apply" && s.flow === "idle" ? "Updating…" : restart ? "Download now, finish on restart" : "Update herdr";
-    this.root.append(this.button(label, () => this.confirm(buildID, restart, old, next), "server-update-apply"));
+    this.root.append(this.button(label, () => this.confirm(buildID, restart, next), "server-update-apply"));
     this.text(restart ? "Restarting herdr closes terminals. Your layout comes back." : "Takes about a minute. Terminals stay open.", true);
   }
 }

@@ -135,7 +135,7 @@ export function timeLeft(expiresAt: number, now: number): string {
 
 /** The three steps, each a row: its start, and the rest of the sentence under it; code is the code
  *  once there is one (null before). HerdrUp on a computer, an iPhone or an iPad alike. */
-export function guideSteps(_browserName: string, code: string | null): { lead: string; rest: string | null }[] {
+export function guideSteps(code: string | null): { lead: string; rest: string | null }[] {
  return [
   { lead: "Open HerdrUp", rest: "On your Mac, PC, iPhone or iPad." },
   { lead: "Approve a browser?", rest: null },
@@ -242,7 +242,7 @@ export function collapsedApprovalParts(actions: { approve(): void; guestInstead(
 /** The approval inside the host home (the layout's guide), the parts after the header: the section
  *  "APPROVE THIS BROWSER" (what the page waits for, the title, the code and its expiry while a
  *  request is live, then the three steps as rows; once it ended, what happened and the way on),
- *  then the guest's way and the key's note. */
+ *  then the guest's way. */
 export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, browser: ThisBrowser, actions: OwnerActions): HTMLElement[] {
  const section = hostSection("APPROVE THIS BROWSER", "host-home-approval");
  const head = el("div", "host-home-approval-head");
@@ -267,7 +267,7 @@ export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, b
    head.append(waiting("Waiting for HerdrUp to open the request"), title("Open HerdrUp to get your code"),
     lead(`Open HerdrUp on another device to approve ${browser.name}.`), shown);
   }
-  for (const [i, step] of guideSteps(browser.name, code).entries()) {
+  for (const [i, step] of guideSteps(code).entries()) {
    const row = el("div", "host-home-row host-home-step");
    row.append(hostRowIcon(String(i + 1)), hostRowLines(step.lead, step.rest));
    section.rows.append(row);

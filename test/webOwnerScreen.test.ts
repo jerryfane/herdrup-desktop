@@ -122,11 +122,11 @@ test("the expiry counts down in minutes and seconds, a started second counting, 
 });
 
 test("the three steps name the code once there is one", () => {
- const steps = guideSteps("Chrome on macOS", "4827");
+ const steps = guideSteps("4827");
  expect(steps).toHaveLength(3);
  expect(steps[1].rest).toBeNull();
  expect(steps[2].lead).toContain("4827");
- expect(guideSteps("Chrome on macOS", null)[2].lead).not.toMatch(/\d/);
+ expect(guideSteps(null)[2].lead).not.toMatch(/\d/);
 });
 
 const m = (label: string, hostID: string, scope: "chat" | "terminal", expiresUnix = 1_800_000_000): EnvelopeMachine => ({ hostItemID: "i-" + label, label, relay: "r", hostID, nodePub: "n", grantID: "g", scope, expiresUnix });

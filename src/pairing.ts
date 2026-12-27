@@ -192,11 +192,6 @@ export function pairLayout(view: PairRequestView): { card: "waiting" | "claimed"
 }
 
 export interface PairChoice {
-  /** How many machines the account has that this computer has no key for. */
-  count: number;
-  /** Whether one of them signs in with a password (it switches to a key here). */
-  password: boolean;
-  here: string;
   approve(): void;
   qr(): void;
 }

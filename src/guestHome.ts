@@ -581,7 +581,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   return [node("h3", "guest-settings-section", "Shared with you"), shared,
    ...notificationPart,
    node("h3", "guest-settings-section", "This device"), device,
-   node("p", "guest-settings-note", `Compare with ${access.ownerName} to verify this device.`), leave,
+   node("p", "guest-settings-note", access.accountBound
+    ? `Compare with ${access.ownerName} to verify this device. ${access.ownerName} sees each device you use.`
+    : `Compare with ${access.ownerName} to verify this device.`), leave,
    node("p", "guest-settings-note guest-leave-note", words.note)];
  }
 

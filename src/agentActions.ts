@@ -551,7 +551,7 @@ async function switchHarness(action: AgentAction) {
     } else {
       // transferStatus (183-234).
       switch (transfer.phase) {
-        case "preparing": nodes.push(progressPanel(`Preparing ${t}`, `Preparing ${t} transcript…`)); break;
+        case "preparing": nodes.push(progressPanel(`Preparing ${t}`, `${s} is still running.`)); break;
         case "ready": nodes.push(readyReview(transfer, s, t)); break;
         case "verifying_cutover": nodes.push(progressPanel("Rechecking both transcripts", "Checking transcripts before switching…")); break;
         case "launching_target": case "awaiting_target": nodes.push(progressPanel(`Switching to ${t}`, targetReadinessText())); break;
