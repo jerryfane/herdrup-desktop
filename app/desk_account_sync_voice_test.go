@@ -306,6 +306,44 @@ func TestVoiceSettingSwitchedBackAfterRefusedPushTakesNewer(t *testing.T) {
 	sameSettings(t, "account", settingValues(t, w), want)
 }
 
+// #1458: as above, but the state write that would record the refusal fails
+// and the app is opened again: what was agreed before the push is still
+// known, and the other device's newer value is taken.
+func TestVoiceSettingRefusalWhoseWriteFailedOutlivesARestart(t *testing.T) {
+	w, srv := voiceWorker(t)
+	w.seedSetting("voice.dictionary", "agreed")
+	transport := &cancelOn{base: srv.Client().Transport, method: http.MethodPost, nth: 1}
+	mac := deviceVia(t, srv, transport)
+	syncVoice(t, mac)
+
+	setVoice(t, mac, "", "", "edited")
+	w.mu.Lock()
+	w.rateLimit, w.windowPosts = 1, 1
+	w.mu.Unlock()
+	blocked := mac.syncStatePath() + ".tmp"
+	transport.mu.Lock()
+	transport.cancel = func() {} // the round goes on
+	transport.then = func() { _ = os.Mkdir(blocked, 0o700) }
+	transport.mu.Unlock()
+	if err := mac.SyncMachines(context.Background()); err == nil {
+		t.Fatal("a round whose answer couldn't be written reported success")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.rateLimit = 0
+	w.mu.Unlock()
+
+	reopened := reopen(t, srv, mac)
+	setVoice(t, reopened, "", "", "agreed")
+	w.seedSetting("voice.dictionary", "from another device")
+	syncVoice(t, reopened)
+	want := map[string]string{"voice.dictionary": "from another device"}
+	sameSettings(t, "voice.json", voiceSet(t, reopened), want)
+	sameSettings(t, "account", settingValues(t, w), want)
+}
+
 // Without voice_settings in /v1/health, no setting goes either way.
 func TestVoiceSettingsFeatureOff(t *testing.T) {
 	w, srv := voiceWorker(t)

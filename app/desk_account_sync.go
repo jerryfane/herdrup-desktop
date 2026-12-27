@@ -232,12 +232,16 @@ type syncState struct {
 //
 // The synced settings are journaled the same way (SettingAttempts, Hash
 // settingHash's), with two differences. While a send is out nothing is
-// agreed: recordAttempts takes the setting's baseline and retained value
-// away, a send that provably wrote nothing puts them back (sentAttempt),
-// and else the next merge agrees anew, the send staying open: landing after
-// that, it is still known as this device's own, not as another's newer
-// value. And maxVariants doesn't hold a setting's edit back: each entry
-// takes an edit made here, and goes like any other.
+// agreed: recordAttempts moves the setting's baseline and retained value
+// into the send's Agreed, a send that provably wrote nothing puts them
+// back (refuseSetting), and else the next merge agrees anew, the send
+// staying open: landing after that, it is still known as this device's
+// own, not as another's newer value. And maxVariants doesn't hold a
+// setting's edit back: each entry takes an edit made here, and goes like
+// any other. The service gives a write no id, so another device choosing
+// the same value before the deadline is taken for this device's own late
+// write, and a value switched back to here goes over it: likelier than for
+// a prompt, as a setting such as voice.engine has only a few values.
 type promptAttempt struct {
 	Base int64    `json:"base"`
 	Hash string   `json:"hash,omitempty"`
@@ -246,6 +250,15 @@ type promptAttempt struct {
 	// ms) by id, absent for one sent without; "" folds the trimmed ones.
 	Deadlines map[string]int64 `json:"deadlines,omitempty"`
 	Legacy    bool             `json:"legacy,omitempty"`
+	// Agreed is what was agreed of a setting before each open send, by its
+	// id (a send from before this was kept has none).
+	Agreed map[string]agreedSetting `json:"agreed,omitempty"`
+}
+
+// agreedSetting is a setting's baseline and retained value (nil: none).
+type agreedSetting struct {
+	Baseline *string `json:"baseline,omitempty"`
+	Retained *string `json:"retained,omitempty"`
 }
 
 // mayHaveWritten is whether one of a's sends may have written a row
@@ -1703,10 +1716,7 @@ type sentAttempt struct {
 	ID      string
 	Base    int64
 	History int64
-	// Setting is the setting's key ("" for a prompt), and Baseline and
-	// Retained what was agreed of it before the send (nil: nothing).
-	Setting            string
-	Baseline, Retained *string
+	Setting string // the setting's key ("" for a prompt)
 }
 
 // sendKey is an item's key in a request's sends: a prompt's id, or
@@ -1830,6 +1840,7 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 					a.Deadlines = map[string]int64{}
 				}
 				delete(a.Deadlines, dropped)
+				delete(a.Agreed, dropped)
 				a.Deadlines[""] = fold
 			}
 			a.Open = slices.Delete(a.Open, 0, n-maxOpenSends)
@@ -1839,11 +1850,18 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 			state.PromptLastSent[c.ID] = lastSend{Hash: promptHash(bodyFields(b))}
 		} else {
 			s.Setting = c.ID
+			var agreed agreedSetting
 			if v, ok := state.SettingsBaseline[c.ID]; ok {
-				s.Baseline = &v
+				agreed.Baseline = &v
 			}
 			if v, ok := state.RetainedSettings[c.ID]; ok {
-				s.Retained = &v
+				agreed.Retained = &v
+			}
+			if agreed != (agreedSetting{}) {
+				if a.Agreed == nil {
+					a.Agreed = map[string]agreedSetting{}
+				}
+				a.Agreed[s.ID] = agreed
 			}
 			delete(state.SettingsBaseline, c.ID)
 			delete(state.RetainedSettings, c.ID)
@@ -2187,23 +2205,23 @@ func writeMarker(path string, flag int, v string) error {
 }
 
 // foldMarkers settles each open send of state by its marker, as an owed
-// answer would: "r" retires it (what was agreed of a setting before it is
-// not known any more, and stays unagreed); "a" is its acknowledgement
-// (acceptWrite).
+// answer would: "r" retires it (a setting's as refuseSetting); "a" is its
+// acknowledgement (acceptWrite).
 func (d *Desk) foldMarkers(state *syncState) {
 	type marked struct {
 		attempts map[string][]promptAttempt // the journal id is in
+		setting  bool
 		id, send string
 		base     int64
 		marker   string
 	}
 	var found []marked
-	for _, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
+	for i, attempts := range []map[string][]promptAttempt{state.PromptAttempts, state.SettingAttempts} {
 		for id, entries := range attempts {
 			for _, a := range entries {
 				for _, open := range a.Open {
 					if raw, err := os.ReadFile(filepath.Join(d.sendMarkersDir(), open)); err == nil {
-						found = append(found, marked{attempts, id, open, a.Base, strings.TrimRight(string(raw), " ")})
+						found = append(found, marked{attempts, i == 1, id, open, a.Base, strings.TrimRight(string(raw), " ")})
 					}
 				}
 			}
@@ -2214,7 +2232,11 @@ func (d *Desk) foldMarkers(state *syncState) {
 			continue // settled by an earlier one
 		}
 		if m.marker == "r" {
-			retireSends(m.attempts, m.id, m.base, m.send, false)
+			if m.setting {
+				refuseSetting(state, m.id, m.base, m.send)
+			} else {
+				retireSends(m.attempts, m.id, m.base, m.send, false)
+			}
 			continue
 		}
 		f := strings.Split(m.marker, ":")
@@ -2281,6 +2303,7 @@ func retireSends(attempts map[string][]promptAttempt, id string, base int64, sen
 		entries[j].Open = slices.DeleteFunc(entries[j].Open, func(open string) bool {
 			if all || open == send {
 				delete(entries[j].Deadlines, open) // its deadline leaves with it
+				delete(entries[j].Agreed, open)
 				return true
 			}
 			return false
@@ -2294,6 +2317,34 @@ func retireSends(attempts map[string][]promptAttempt, id string, base int64, sen
 		attempts[id] = entries
 	}
 	return changed
+}
+
+// refuseSetting retires send of setting key at base, which provably wrote
+// nothing, puts back what was agreed of the setting before it, and says
+// whether the send was still open.
+func refuseSetting(state *syncState, key string, base int64, send string) bool {
+	var agreed agreedSetting
+	for _, a := range state.SettingAttempts[key] {
+		if v, ok := a.Agreed[send]; ok {
+			agreed = v
+		}
+	}
+	if !retireSends(state.SettingAttempts, key, base, send, false) {
+		return false
+	}
+	if agreed.Baseline != nil {
+		if state.SettingsBaseline == nil {
+			state.SettingsBaseline = map[string]string{}
+		}
+		state.SettingsBaseline[key] = *agreed.Baseline
+	}
+	if agreed.Retained != nil {
+		if state.RetainedSettings == nil {
+			state.RetainedSettings = map[string]string{}
+		}
+		state.RetainedSettings[key] = *agreed.Retained
+	}
+	return true
 }
 
 // dropSendMarkers removes the markers of the sends state holds no longer
@@ -2385,23 +2436,8 @@ func (ans owedAnswer) apply(state *syncState) bool {
 		}
 		if s.Setting == "" {
 			changed = retireSends(state.PromptAttempts, key, s.Base, s.ID, false) || changed
-			continue
-		}
-		if !retireSends(state.SettingAttempts, s.Setting, s.Base, s.ID, false) {
-			continue
-		}
-		changed = true
-		if s.Baseline != nil {
-			if state.SettingsBaseline == nil {
-				state.SettingsBaseline = map[string]string{}
-			}
-			state.SettingsBaseline[s.Setting] = *s.Baseline
-		}
-		if s.Retained != nil {
-			if state.RetainedSettings == nil {
-				state.RetainedSettings = map[string]string{}
-			}
-			state.RetainedSettings[s.Setting] = *s.Retained
+		} else {
+			changed = refuseSetting(state, s.Setting, s.Base, s.ID) || changed
 		}
 	}
 	return changed
