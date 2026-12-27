@@ -480,6 +480,5 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       G.window = saved.window;
       G.FileReader = saved.FileReader;
     }
->>>>>>> herdr-app/live-browser
   });
 });
