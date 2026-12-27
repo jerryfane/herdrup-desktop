@@ -260,35 +260,40 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
   iframe.referrerPolicy = "no-referrer";
 
   let disposed = false;
+  let handshakeSent = false;
   let activePort: MessagePort | null = null;
 
-  iframe.addEventListener("load", () => {
-    if (disposed || !iframe.contentWindow) return;
-    if (activePort) {
-      activePort.close();
-      activePort = null;
-    }
-    const channel = new MessageChannel();
-    activePort = channel.port1;
-    channel.port1.onmessage = (event: MessageEvent) => {
-      if (disposed) return;
-      const parsed = parsePageHostMessage(event.data, options.commentMode?.() ?? false);
-      if (parsed) options.onMessage?.(parsed);
-    };
-    channel.port1.start();
-    // Opaque sandboxed iframe has origin "null", so targetOrigin must be "*" on the
-    // outbound init; the loader verifies event.origin against exact app origins before
-    // accepting port2, and the parent listens ONLY on channel.port1.
-    iframe.contentWindow.postMessage(
-      {
-        __herdrupSandboxInit: 1,
-        html: options.bundle.html,
-        assets: options.bundle.assets,
-      },
-      "*",
-      [channel.port2]
-    );
-  });
+  // Handshake once per mount: loader.js replaces the document with
+  // document.open/write/close, which fires the iframe's load event a second time.
+  // Re-running the handshake would close the live MessagePort and drop telemetry.
+  iframe.addEventListener(
+    "load",
+    () => {
+      if (disposed || handshakeSent || !iframe.contentWindow) return;
+      handshakeSent = true;
+      const channel = new MessageChannel();
+      activePort = channel.port1;
+      channel.port1.onmessage = (event: MessageEvent) => {
+        if (disposed) return;
+        const parsed = parsePageHostMessage(event.data, options.commentMode?.() ?? false);
+        if (parsed) options.onMessage?.(parsed);
+      };
+      channel.port1.start();
+      // Opaque sandboxed iframe has origin "null", so targetOrigin must be "*" on the
+      // outbound init; the loader verifies event.origin against exact app origins before
+      // accepting port2, and the parent listens ONLY on channel.port1.
+      iframe.contentWindow.postMessage(
+        {
+          __herdrupSandboxInit: 1,
+          html: options.bundle.html,
+          assets: options.bundle.assets,
+        },
+        "*",
+        [channel.port2]
+      );
+    },
+    { once: true }
+  );
 
   iframe.src = sandboxUrl;
 

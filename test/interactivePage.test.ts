@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   collectReferencedRelativeAssets,
   loadWebSandboxBundle,
+  mountWebSandboxFrame,
   parsePageHostMessage,
   sanitizeRelativeAssetPath,
   type PageAssetFetcher,
+  type PageHostMessage,
 } from "../src/web/pageSandbox";
 
 describe("web page sandbox asset resolution", () => {
@@ -245,6 +247,55 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       expect(saveBtn).toBeDefined();
       expect(saveBtn?.hidden).toBe(false);
       viewer.dispose();
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
+  test("mountWebSandboxFrame handshakes once and keeps MessagePort alive across second load event", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+    try {
+      const received: PageHostMessage[] = [];
+      const transfers: MessagePort[] = [];
+      const mounted = mountWebSandboxFrame({
+        sandboxUrl: "https://sandbox.herdrup.app/",
+        bundle: { html: "<!doctype html><html><body>hi</body></html>", assets: {} },
+        onMessage: (m) => received.push(m),
+      });
+      const fakeFrame = mounted.iframe as unknown as FakeElement & {
+        contentWindow: { postMessage: (data: unknown, targetOrigin: string, transfer?: Transferable[]) => void };
+      };
+      fakeFrame.contentWindow = {
+        postMessage(_data, _targetOrigin, transfer) {
+          if (transfer && transfer[0]) {
+            transfers.push(transfer[0] as MessagePort);
+          }
+        },
+      };
+
+      // First load: loader.js ready.
+      fakeFrame.dispatchEvent(new Event("load"));
+      // Second load: fired by loader.js calling document.open/write/close.
+      fakeFrame.dispatchEvent(new Event("load"));
+
+      expect(transfers.length).toBe(1);
+      transfers[0]!.postMessage({ __herdrupPage: 1, type: "alive" });
+      transfers[0]!.postMessage({ __herdrupPage: 1, type: "height", height: 420 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(received).toEqual([
+        { type: "alive" },
+        { type: "height", height: 420 },
+      ]);
+      mounted.dispose();
     } finally {
       G.document = saved.document;
       G.window = saved.window;
