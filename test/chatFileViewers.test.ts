@@ -601,4 +601,62 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       setChatFileSource(null);
     }
   });
+
+  test("PDF range transport loops over 1 MiB capped reads until end and reports range errors", async () => {
+    const pdfMod = await import("../src/chatFilePdf") as any;
+    expect(typeof pdfMod.attachPdfRangeTransport).toBe("function");
+
+    const MiB = 1024 * 1024;
+    const totalSize = Math.floor(2.5 * MiB);
+    const full = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i++) full[i] = i & 0xff;
+
+    const requested: Array<[number, number]> = [];
+    const source: ChatFileByteSource = {
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange(_file, offset, length) {
+        // Simulate Go silently clamping every read to 1 MiB.
+        const clamped = Math.min(length, MiB);
+        requested.push([offset, clamped]);
+        const end = Math.min(totalSize, offset + clamped);
+        return { bytes: full.subarray(offset, end), size: totalSize, eof: end >= totalSize, version: "v1" };
+      },
+    };
+
+    const delivered = new Uint8Array(totalSize);
+    let deliveredBytes = 0;
+    const transport: any = {
+      onDataRange(begin: number, chunk: Uint8Array) {
+        delivered.set(chunk, begin);
+        deliveredBytes += chunk.length;
+      },
+      abort() {},
+    };
+    const errors: unknown[] = [];
+    const ctrl = new AbortController();
+    const file = chatFileFromPath("scan.pdf", { paneId: "p1", hostId: "h1" });
+    pdfMod.attachPdfRangeTransport(transport, source, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
+
+    await transport.requestDataRange(0, totalSize);
+    expect(errors).toEqual([]);
+    expect(requested.length).toBe(3);
+    expect(deliveredBytes).toBe(totalSize);
+    expect(delivered[totalSize - 1]).toBe(full[totalSize - 1]);
+
+    // A failing range read must report the error rather than hanging silently.
+    let aborted = false;
+    const failingSource: ChatFileByteSource = {
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange() { throw new Error("network_lost"); },
+    };
+    const failTransport: any = {
+      onDataRange() {},
+      abort() { aborted = true; },
+    };
+    pdfMod.attachPdfRangeTransport(failTransport, failingSource, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
+    await failTransport.requestDataRange(0, MiB);
+    expect(aborted).toBe(true);
+    expect(errors.length).toBe(1);
+    expect((errors[0] as Error).message).toBe("network_lost");
+  });
 });
