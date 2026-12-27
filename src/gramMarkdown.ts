@@ -689,10 +689,11 @@ export function parseGramMessage(text: string): GramMarkdownBlock[] {
 }
 
 /** Renders a parsed Gram Markdown run as a DOMPurify-sanitized DOM element ready for `.gprose`,
- *  with tables wrapped in scrollable rounded frames, links routed through `Desk.openExternalURL`,
+ *  with tables wrapped in scrollable rounded frames, links routed through `Desk.openExternalURL`
+ *  (onLinkError hears why one did not open),
  *  and any nested `<pre>` (e.g. a code fence inside a list item or blockquote) rendered with the
  *  Gram code block widget using the exact parsed code text. */
-export function renderGramMarkdown(block: Extract<GramMarkdownBlock, { kind: "markdown" }>): HTMLElement {
+export function renderGramMarkdown(block: Extract<GramMarkdownBlock, { kind: "markdown" }>, onLinkError: (error: unknown) => void): HTMLElement {
   const body = document.createElement("div");
   body.className = block.rich ? "gprose-md" : "gprose-text";
   body.innerHTML = DOMPurify.sanitize(block.html, MESSAGE_SANITIZE_CONFIG);
@@ -712,7 +713,7 @@ export function renderGramMarkdown(block: Extract<GramMarkdownBlock, { kind: "ma
     const link = (e.target as HTMLElement).closest("a");
     if (!link) return;
     e.preventDefault();
-    void Desk.openExternalURL(link.getAttribute("href") ?? "").catch(() => {});
+    void Desk.openExternalURL(link.getAttribute("href") ?? "").catch(onLinkError);
   });
 
   let nestedIndex = 0;

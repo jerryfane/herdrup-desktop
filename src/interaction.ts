@@ -2833,7 +2833,6 @@ class Detail {
    expandAgent: () => void this.chooseMode("terminal"),
    onActiveChange: (opts) => { this.placeTerminal(opts); this.renderStatus(); this.relayout(); },
    onSelectionChange: terminalID => { const k = this.agentToolKey(); if (k) toolMemory.rememberTerminal(k, terminalID); },
-   onOpenExternalURL: uri => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); },
   });
   if (saved?.terminalID) toolTerminals.restoreTerminal(saved.terminalID);
   const tools = this.tools = new ChatTools({

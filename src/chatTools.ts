@@ -364,7 +364,14 @@ export class ChatTools {
    footerMeta.textContent = parts.join(" · ");
   };
 
-  const initialDetail = this.viewer.show(path, s.file, { onMetaChange: updateFooterText });
+  const banner = part("div", "ctf-banner"), bannerText = part("span", "ctf-banner-text");
+  banner.setAttribute("role", "alert");
+  banner.hidden = true;
+  banner.append(bannerText);
+  const initialDetail = this.viewer.show(path, s.file, {
+   onMetaChange: updateFooterText,
+   onLinkProblem: problem => { bannerText.textContent = problem; banner.hidden = !problem; },
+  });
   updateFooterText(initialDetail);
 
   const footerRight = part("div", "tool-footer-right");
@@ -376,7 +383,7 @@ export class ChatTools {
   }
 
   footer.append(footerMeta, footerRight);
-  children.push(this.viewer.element, footer);
+  children.push(banner, this.viewer.element, footer);
   this.preview.replaceChildren(...children);
  }
  private inChat(fn: () => void) { if (this.overlays) this.hide(); fn(); }
