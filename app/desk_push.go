@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -114,9 +115,12 @@ type mobilePush struct {
 	activeClient   *engine.Client
 	syncRunning    bool
 	syncDirty      bool
-	// registeredTargets may send alerts to deviceToken. A removed machine stays until its alerts
-	// are turned off.
+	// registeredTargets may send alerts to deviceToken: a saved machine by its profile
+	// (Machine.LocalID), which a changed address keeps, a share as "guest:<grant>", and a removed
+	// machine by its address (machineID) until its alerts are turned off.
 	registeredTargets map[string]bool
+	// addressTargets: registeredTargets is from a build that kept every machine by its address.
+	addressTargets bool
 	// registrationsUnknown: a machine outside registeredTargets may still send alerts here, as an
 	// earlier build registered without saving it.
 	registrationsUnknown bool
@@ -154,10 +158,12 @@ func (p *mobilePush) setOriginsPath(path string, hadMachines bool) {
 }
 
 type pushStateFile struct {
-	Origins     map[string]string `json:"origins,omitempty"`
-	Registered  map[string]bool   `json:"registered,omitempty"`
-	DeviceToken string            `json:"device_token,omitempty"`
-	// RegistrationsKnown: Registered names every machine that may send alerts here.
+	Origins map[string]string `json:"origins,omitempty"`
+	// Senders are registeredTargets; Registered is an earlier build's, by address.
+	Senders     map[string]bool `json:"senders,omitempty"`
+	Registered  map[string]bool `json:"registered,omitempty"`
+	DeviceToken string          `json:"device_token,omitempty"`
+	// RegistrationsKnown: Senders names every machine that may send alerts here.
 	RegistrationsKnown bool `json:"registrations_known,omitempty"`
 }
 
@@ -175,7 +181,7 @@ func (p *mobilePush) loadOriginsLocked() {
 	}
 	var structured pushStateFile
 	if err := json.Unmarshal(data, &structured); err == nil &&
-		(structured.Origins != nil || structured.Registered != nil || structured.DeviceToken != "") {
+		(structured.Origins != nil || structured.Senders != nil || structured.Registered != nil || structured.DeviceToken != "") {
 		if len(structured.Origins) > 0 {
 			if p.originToMachine == nil {
 				p.originToMachine = map[string]string{}
@@ -186,11 +192,15 @@ func (p *mobilePush) loadOriginsLocked() {
 				}
 			}
 		}
+		senders := structured.Senders
 		if len(structured.Registered) > 0 {
+			senders, p.addressTargets = structured.Registered, true
+		}
+		if len(senders) > 0 {
 			if p.registeredTargets == nil {
 				p.registeredTargets = map[string]bool{}
 			}
-			for targetID, ok := range structured.Registered {
+			for targetID, ok := range senders {
 				if ok && targetID != "" {
 					if _, exists := p.registeredTargets[targetID]; !exists {
 						p.registeredTargets[targetID] = true
@@ -241,7 +251,7 @@ func (p *mobilePush) saveOrigins(path string) {
 	p.mu.Unlock()
 	data, err := json.Marshal(pushStateFile{
 		Origins:            origins,
-		Registered:         registered,
+		Senders:            registered,
 		DeviceToken:        deviceToken,
 		RegistrationsKnown: !unknown,
 	})
@@ -356,16 +366,48 @@ func (p *mobilePush) clearRegistered(targetID string) {
 	p.saveOrigins(path)
 }
 
-// renameRegistered follows a machine whose id changed with its address.
-func (p *mobilePush) renameRegistered(from, to string) {
+// noteRemoved keeps a removed machine by its address, so that adding it again finds it.
+func (p *mobilePush) noteRemoved(m Machine) {
 	p.mu.Lock()
 	p.loadOriginsLocked()
-	if !p.registeredTargets[from] {
+	if !p.registeredTargets[m.LocalID] {
 		p.mu.Unlock()
 		return
 	}
-	delete(p.registeredTargets, from)
-	p.registeredTargets[to] = true
+	delete(p.registeredTargets, m.LocalID)
+	p.registeredTargets[machineID(m)] = true
+	p.originsDirty = true
+	path := p.originsPath
+	p.mu.Unlock()
+	p.saveOrigins(path)
+}
+
+// adoptSaved keeps by profile every saved machine that is still kept by its address: one added
+// again, or an earlier build's. That build's other addresses are left over from edits.
+func (p *mobilePush) adoptSaved(saved []Machine) {
+	p.mu.Lock()
+	p.loadOriginsLocked()
+	changed := false
+	for _, m := range saved {
+		if id := machineID(m); m.LocalID != "" && p.registeredTargets[id] {
+			delete(p.registeredTargets, id)
+			p.registeredTargets[m.LocalID] = true
+			changed = true
+		}
+	}
+	if p.addressTargets {
+		for id := range p.registeredTargets {
+			if strings.Contains(id, "@") && !strings.HasPrefix(id, "guest:") &&
+				!slices.ContainsFunc(saved, func(m Machine) bool { return machineID(m) == id }) {
+				delete(p.registeredTargets, id)
+			}
+		}
+		p.addressTargets, changed = false, true
+	}
+	if !changed {
+		p.mu.Unlock()
+		return
+	}
 	p.originsDirty = true
 	path := p.originsPath
 	p.mu.Unlock()
@@ -563,7 +605,7 @@ func (d *Desk) activePushTarget() pushTarget {
 	if d.link.watch != nil && d.link.watch.client != nil {
 		return pushTarget{
 			client:   d.link.watch.client,
-			targetID: d.link.id,
+			targetID: cmp.Or(d.link.profile, d.link.id), // by address, adoptSaved moves it
 		}
 	}
 	return pushTarget{}
@@ -654,8 +696,8 @@ func (d *Desk) syncMobilePush(ctx context.Context) error {
 // unregisterMobilePush removes this device's registration from ec before
 // disconnecting a forgotten machine or left share, serialized with syncMobilePush
 // so an in-flight sync cannot re-register after removal. label names it to the user when its
-// alerts could not be turned off.
-func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID, label string) {
+// alerts could not be turned off. removed is the machine, nil for a share.
+func (d *Desk) unregisterMobilePush(ec *engine.Client, removed *Machine, targetID, label string) {
 	if ec == nil {
 		return
 	}
@@ -673,6 +715,9 @@ func (d *Desk) unregisterMobilePush(ec *engine.Client, targetID, label string) {
 		d.mobilePush.activeClient = nil
 	}
 	d.mobilePush.mu.Unlock()
+	if removed != nil {
+		d.mobilePush.noteRemoved(*removed) // no sync registers it any more
+	}
 	if deviceToken == "" {
 		return
 	}
@@ -996,7 +1041,7 @@ func (d *Desk) registeredSavedOwnerMachines() []Machine {
 	}
 	var out []Machine
 	for _, m := range st.Machines {
-		if d.mobilePush.wasRegistered(machineID(m)) {
+		if d.mobilePush.wasRegistered(cmp.Or(m.LocalID, machineID(m))) {
 			out = append(out, m)
 		}
 	}
@@ -1267,7 +1312,7 @@ func (d *Desk) unregisterOfflineGuestShare(grantID, label string, dial func(ctx 
 			return
 		}
 		defer cleanup()
-		d.unregisterMobilePush(ec, targetID, label)
+		d.unregisterMobilePush(ec, nil, targetID, label)
 	}()
 }
 
@@ -1276,6 +1321,7 @@ func (d *Desk) unregisterOfflineGuestShare(grantID, label string, dial func(ctx 
 // Password-only machines cannot be dialed unattended and surface a visible
 // notice so the user knows alerts could not be turned off automatically.
 func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
+	d.mobilePush.noteRemoved(m)
 	if !d.mobilePush.mayBeRegistered(machineID) {
 		return
 	}
@@ -1304,7 +1350,7 @@ func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
 			return
 		}
 		defer cleanup()
-		d.unregisterMobilePush(ec, machineID, label)
+		d.unregisterMobilePush(ec, &m, machineID, label)
 	}()
 }
 

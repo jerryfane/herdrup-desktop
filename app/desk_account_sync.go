@@ -471,7 +471,6 @@ func (d *Desk) applyCommit(c syncCommit) error {
 	for from, to := range c.Renamed {
 		d.boards.forget(from)
 		d.boards.allow(to)
-		d.mobilePush.renameRegistered(from, to)
 	}
 	return os.Remove(d.commitPath())
 }
@@ -969,6 +968,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	// item (base_rev: the service writes it only from there): the
 	// mirror's, a tombstone's, or 0 for one the account never held.
 	revs := baseRevs(mirror, removed)
+	before := slices.Clone(st.Machines)
 	changes, deletes, renamed, baseline := mergeMachines(&st, old, mirror, known, pending, baseline, revs)
 	prompts, promptChanges, promptDeletes, promptBaseline, unsendable := mergePrompts(ps.Prompts, old.Prompts, mirror.Prompts, knownPrompts, pendingPrompts, promptBaseline, baselineHash, attempts, lastSent, revs)
 	promptsChanged := !slices.Equal(prompts, ps.Prompts)
@@ -1081,6 +1081,11 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	}
 	recorded, err := d.commitMerge(machines, changedPrompts, voiceRaw, renamed, state)
 	if recorded {
+		for _, m := range before {
+			if st.findProfile(m.LocalID) < 0 {
+				d.mobilePush.noteRemoved(m)
+			}
+		}
 		// The record holds what the merge paid, even if a file failed.
 		d.accountSync.owed = nil
 		d.dropSendMarkers(state)

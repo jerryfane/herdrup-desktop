@@ -784,6 +784,7 @@ func (d *Desk) load() (machineStore, error) {
 	if queued && !d.undurable {
 		d.retireRelabelQueue()
 	}
+	d.mobilePush.adoptSaved(tagged.Machines)
 	return tagged, nil
 }
 
@@ -1219,7 +1220,6 @@ func (d *Desk) putMachineLocked(st machineStore, m Machine, index int, fromPage 
 	}
 	if replacing != "" && replacing != id {
 		d.boards.forget(replacing)
-		d.mobilePush.renameRegistered(replacing, id)
 	}
 	d.boards.allow(id)
 	d.syncMachinesSoon()
@@ -1341,7 +1341,7 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	}
 	d.mu.Unlock()
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, id, pushMachineLabel(removedMachine))
+		d.unregisterMobilePush(pushClient, &removedMachine, id, pushMachineLabel(removedMachine))
 	} else {
 		d.unregisterOfflineOwnerMachine(id, removedMachine)
 	}
