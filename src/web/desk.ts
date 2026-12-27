@@ -1505,6 +1505,8 @@ export function createGuestDesk(env: DeskEnv) {
     available: caps?.agent_transcript === true,
     ownerOrigin: !!v.active.owner && caps?.[OWNER_BROWSER_ORIGIN] === true,
     ...(caps?.transcript_agy === true ? { transcriptAgy: true } : {}),
+    ...(caps?.transcript_claude === true ? { transcriptClaude: true } : {}),
+    ...(caps?.transcript_codex === true ? { transcriptCodex: true } : {}),
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),

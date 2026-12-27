@@ -3780,14 +3780,14 @@ class Detail {
   if (!this.disposed && this.mode === "terminal") await this.reconnectTerminal();
  }
  /** The Chat check's answer taken: GuestChat from a web view's one fresh pong, undefined where
-  *  there is none to ask (the desktop's own agents, an agent other than omp), null for a check
+  *  there is none to ask (the desktop's own agents, a non-chat harness), null for a check
   *  that failed. Chat, Topics and the owner's up arrow follow it. The arrow is the desktop's;
   *  on the web only an owner link's to a herdr that records the browser's prompts as the
   *  owner's (GuestChat.ownerOrigin): an older owner gate marks them other, and the arrow would
   *  skip them for an older prompt sent from the app (#575). A failed check has neither. */
  async acceptChat(view: AgentView, chat: GuestChat | null | undefined, modes: HTMLElement) {
   this.chatUnknown = chat === null;
-  const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
+  const chatAvailable = chatAvailableFor(view.harness, view.guest, view, chat);
   this.chatAvailable = chatAvailable;
   this.guestTools = !!chat?.guestTools;
   this.syncAttachButton();
@@ -3816,6 +3816,33 @@ class Detail {
   // Ask the agent once whether it has topics (#745 .task): in Chat mode switchMode already
   // kicked off a topics read (via topicsFollow / topicsFollowInbox); only Terminal needs topicsRefresh.
   if (this.topicsCapable && this.mode !== "chat") void Desk.topicsRefresh(this.token).catch(() => undefined);
+ }
+ /** An awake agent without a readable session answered `transcript_unsupported`: fall back
+  *  cleanly to the terminal without an error card or further chat polls. Does not overwrite
+  *  `modeChoices` so reopening later can use Chat once a session exists. */
+ private fallbackToTerminalOnTranscriptUnsupported() {
+  this.chatAvailable = false;
+  this.topicsCapable = false;
+  this.chatError = "";
+  this.chatFailed = false;
+  this.chatLanded = false;
+  this.clearColdCiDeadlineTimer();
+  if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
+  this.topicsButton.hidden = true;
+  if (this.toolsToggle) this.toolsToggle.hidden = true;
+  if (this.modeSwitch) {
+   this.modeSwitch.hidden = !this.view?.guestGram;
+   if (this.view?.guest) {
+    this.guestChat = false;
+    this.modeSwitch.replaceChildren(this.modeThumb, this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
+   }
+  }
+  void this.syncPromptHistoryControl();
+  this.asked = { mode: "terminal", sidebar: false };
+  this.renderStatus();
+  void this.switchMode({ mode: "terminal", sidebar: false });
+  this.syncToolbarInset();
+  this.positionModeThumb(true);
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
  // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
@@ -3959,6 +3986,8 @@ class Detail {
       this.transcript.replaceChildren(note);
      }
      this.chatLanded = false;
+    } else if (isTranscriptUnsupportedError(message)) {
+     this.fallbackToTerminalOnTranscriptUnsupported();
     } else {
      this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
      this.renderStatus();

@@ -81,8 +81,8 @@ func (d *Desk) runDemo(ctx context.Context, l *link, ec *engine.Client) {
 			d.mu.Unlock()
 			return
 		}
-		l.agents, l.caps, l.transcriptAgy, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, d.peers =
-			u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, peers
+		l.agents, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, d.peers =
+			u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptClaude, u.TranscriptCodex, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, peers
 		boardView := groups.view()
 		b := BoardUpdate{
 			Board:     herdr.BuildBoard(u.Agents, boardView),

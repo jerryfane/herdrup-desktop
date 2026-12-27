@@ -21,6 +21,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	var extra struct {
 		Capabilities struct {
 			TranscriptAgy       bool `json:"transcript_agy"`
+			TranscriptClaude    bool `json:"transcript_claude"`
+			TranscriptCodex     bool `json:"transcript_codex"`
 			GramReply           bool `json:"gram_reply"`
 			AgentBackgroundWork bool `json:"agent_background_work"`
 			GuestFolderShare    bool `json:"guest_folder_share"`
@@ -37,6 +39,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.mu.Lock()
 	c.probed, c.pong = true, pong
 	c.transcriptAgy = extra.Capabilities.TranscriptAgy
+	c.transcriptClaude = extra.Capabilities.TranscriptClaude
+	c.transcriptCodex = extra.Capabilities.TranscriptCodex
 	c.gramReply = extra.Capabilities.GramReply
 	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare

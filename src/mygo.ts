@@ -337,6 +337,16 @@ export interface AgentView {
    */
   transcriptAgy?: boolean;
   /**
+   * TranscriptClaude: the host serves Claude Code (claude) transcripts
+   * (capabilities.agent_transcript && capabilities.transcript_claude).
+   */
+  transcriptClaude?: boolean;
+  /**
+   * TranscriptCodex: the host serves Codex (codex) transcripts
+   * (capabilities.agent_transcript && capabilities.transcript_codex).
+   */
+  transcriptCodex?: boolean;
+  /**
    * TopicTranscriptUnsupported: the host's capabilities are known and do
    * not advertise agent_transcript_topic, so topic conversations are unavailable.
    */
@@ -1048,6 +1058,8 @@ export interface GuestChat {
   available: boolean;
   ownerOrigin: boolean;
   transcriptAgy?: boolean;
+  transcriptClaude?: boolean;
+  transcriptCodex?: boolean;
   topicTranscriptUnsupported?: boolean;
   /**
    * TranscriptOwnerOrigin: an owner link's pong advertises

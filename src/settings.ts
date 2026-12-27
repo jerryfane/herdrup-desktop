@@ -401,7 +401,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     mcpRow.setAttribute("aria-current", selected === "mcp" ? "page" : "false");
     indexRows.mcp = mcpRow;
     const chatChoice = el("select", "settings-choice");
-    chatChoice.setAttribute("aria-label", "omp agents open in");
+    chatChoice.setAttribute("aria-label", "Agents open in");
     for (const [value, label] of [["topics", "Topics"], ["chat", "Chat"], ["terminal", "Terminal"]] as const) {
       const option = el("option", "", label); option.value = value; chatChoice.append(option);
     }
@@ -411,7 +411,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       catch (error) { chatChoice.value = defaultChatMode(); report(error); }
     };
     const chatPreferenceRow = el("label", "settings-row"), chatPreferenceLines = el("span", "settings-row-lines");
-    chatPreferenceLines.append(el("span", "settings-row-label", "omp agents open in"), el("span", "settings-row-subtitle", "Claude Code and Codex agents always open in the terminal."));
+    chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat transcript open in the terminal. Topics applies to omp."));
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
