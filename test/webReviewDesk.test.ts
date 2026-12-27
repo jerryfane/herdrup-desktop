@@ -137,3 +137,32 @@ test("web desk reviewTranscript sends review param, rejects mismatched session_i
   relay.stop();
  }
 });
+
+test("web desk marks a thumbnail answered with the whole file, so the viewer does not fetch it again", async () => {
+ const data = "a whole animated picture";
+ const sha256 = new Bun.CryptoHasher("sha256").update(data).digest("hex");
+ const relay = ownerHost((session, req) => {
+  if (req.method === "ping") {
+   answer(session, req, { result: { type: "pong", version: "0.9.9", capabilities: { agent_transcript: true, transcript_images: true } } });
+  } else if (req.method === "agent.transcript.image" && req.params?.thumbnail && req.params.path === "/tmp/anim.webp") {
+   answer(session, req, { error: { code: "thumbnail_unavailable", message: "no thumbnail" } });
+  } else if (req.method === "agent.transcript.image" && req.params?.thumbnail) {
+   answer(session, req, { result: { type: "transcript_image_thumbnail", name: "shot.png", mime: "image/jpeg", size: 9, sha256, width: 4, height: 3, data_base64: btoa("thumbnail") } });
+  } else if (req.method === "agent.transcript.image") {
+   answer(session, req, { result: { type: "transcript_image_chunk", name: "anim.webp", mime: "image/webp", size: data.length, sha256, offset: 0, data_base64: btoa(data) } });
+  } else {
+   answer(session, req, { error: { code: "owner_forbidden", message: "no" } });
+  }
+ });
+ const desk = await deskAndView(relay);
+ try {
+  const whole = await desk.chatReplyImageThumbnail("view-1", "/tmp/anim.webp", "", "", "", 640);
+  expect(whole).toMatchObject({ mime: "image/webp", dataBase64: btoa(data), full: true });
+  const thumbnail = await desk.chatReplyImageThumbnail("view-1", "/tmp/shot.png", "", "", "", 640);
+  expect(thumbnail?.dataBase64).toBe(btoa("thumbnail"));
+  expect(thumbnail?.full).toBeUndefined();
+ } finally {
+  desk.disconnectOwner();
+  relay.stop();
+ }
+});

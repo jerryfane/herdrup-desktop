@@ -5188,6 +5188,13 @@ class Detail {
   let metaLinkUrl: string | null = null;
   meta.append(metaSummary, metaContext);
   const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
+  // Why the last pressed link did not open, shown in place of the check's own notice until a link
+  // is pressed again.
+  let linkProblem = "", checkNotice = "";
+  const drawNotice = () => {
+   notice.textContent = linkProblem || checkNotice;
+   notice.hidden = !notice.textContent;
+  };
   const jobsList = el("section", "ci-sheet-jobs");
   body.append(meta, notice, jobsList);
   dialog.append(header, body);
@@ -5204,7 +5211,14 @@ class Detail {
    link.onclick = (event) => {
     event.preventDefault();
     const targetUrl = link.getAttribute("href");
-    if (targetUrl) void Desk.openExternalURL(targetUrl).catch(() => {});
+    if (!targetUrl) return;
+    linkProblem = "";
+    drawNotice();
+    void Desk.openExternalURL(targetUrl).catch(e => {
+     linkProblem = errorText(e);
+     drawNotice();
+     notice.scrollIntoView({ block: "nearest" });
+    });
    };
    return link;
   };
@@ -5247,8 +5261,8 @@ class Detail {
   const renderSnapshot = (check: TranscriptCiCheck, omitted = false, isChecking = false) => {
    if (!omitted) lastSnapshot = check;
    const view = describeCiCheck(check, { isChecking, omitted });
-   notice.textContent = view.sheetNotice ?? "";
-   notice.hidden = !view.sheetNotice;
+   checkNotice = view.sheetNotice ?? "";
+   drawNotice();
    const sig = JSON.stringify([check, omitted, view.checking]);
    if (sig === lastSig) {
     sheet.hasLiveJob = lastHasLiveJob;

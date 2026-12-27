@@ -1581,7 +1581,7 @@ export function createGuestDesk(env: DeskEnv) {
     ));
    } catch (error) {
     if (error instanceof HerdrAPIError && error.code === "thumbnail_unavailable") {
-     return downloadReplyImage(offset => imageChunk(v, baseParams, offset, signal));
+     return { ...await downloadReplyImage(offset => imageChunk(v, baseParams, offset, signal)), full: true };
     }
     throw error;
    }

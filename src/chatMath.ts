@@ -10,18 +10,19 @@ import { Tokenizer, type MarkedExtension, type Tokens } from "marked";
 //    math at that `$` (nothing further on is tried);
 //  - the closing `$` is not preceded by whitespace and not followed by an ASCII digit (pandoc);
 //  - nor followed by an ASCII capital or `{` (`$HOME/bin:$PATH`, `${a}/${b}`);
-//  - when followed by an ASCII lowercase letter or `_`, all four hold: the TeX between the dollars
+//  - when followed by an ASCII lowercase letter or `_`, all five hold: the TeX between the dollars
 //    ends in an ASCII letter, one of `}`, `)`, `]`, or a one-character sub- or superscript (`_` or
 //    `^` then an ASCII letter or digit); it holds no whitespace; it does not start with an ASCII
-//    digit; it is not two or more ASCII letters, digits and `_` alone (`[A-Za-z0-9_]{2,}`) unless
+//    digit; it does not start with `{` (`${dir}$file`, `${base}_1$ext`); it is not two or more
+//    ASCII letters, digits and `_` alone (`[A-Za-z0-9_]{2,}`) unless
 //    it is one ASCII letter subscripted by one (`[A-Za-z]_[A-Za-z0-9]`). So `$dir/$file`,
 //    `$1$file`, `$0.99x$file`, `$a:$b`, `"$ref": 1, "$id"`, `$foo$bar`, `$my_var_1$x` and
 //    `costs $5 or x$file` stay text while `$n$th`, `$x$-axis`, `$\alpha$s`, `$f(x)$s`, `$x_i$s`,
 //    `$x_1$s` and `$x^2$s` close.
-// The cost: a formula with a space, starting with a digit, of two or more plain letters or digits,
-// or ending in any other digit or `'`, directly followed by a lowercase letter (`$a b$s`, `$2x$s`,
-// `$xy$z`, `$x+1$s`, `$f'$s`) stays text, and `$a$b` and `$a_b$c` read as math; `\(…\)` has none
-// of these limits.
+// The cost: a formula with a space, starting with a digit or `{`, of two or more plain letters or
+// digits, or ending in any other digit or `'`, directly followed by a lowercase letter (`$a b$s`,
+// `$2x$s`, `${n}$th`, `$xy$z`, `$x+1$s`, `$f'$s`) stays text, and `$a$b` and `$a_b$c` read as math;
+// `\(…\)` has none of these limits.
 // Everything above concerns ASCII characters only.
 // None of these tests looks at an emphasis or link delimiter, so math reads the same inside `*…*` or
 // `[…]` as in the whole paragraph. Math holds no backtick, so a code span always wins over it.
@@ -69,7 +70,7 @@ export function mathAt(src: string, i = 0): MathMatch | null {
   if (end < 0 || space(src[end - 1])) return null;
   const after = src[end + 1], tex = src.slice(i + 1, end);
   if (after !== undefined && /[0-9A-Z{]/.test(after)) return null;
-  if (after !== undefined && /[a-z_]/.test(after) && (!/(?:[A-Za-z})\]]|[_^][A-Za-z0-9])$/.test(tex) || /\s|^[0-9]/.test(tex)
+  if (after !== undefined && /[a-z_]/.test(after) && (!/(?:[A-Za-z})\]]|[_^][A-Za-z0-9])$/.test(tex) || /\s|^[0-9{]/.test(tex)
    || /^[A-Za-z0-9_]{2,}$/.test(tex) && !/^[A-Za-z]_[A-Za-z0-9]$/.test(tex))) return null;
   return { raw: src.slice(i, end + 1), tex, display: false };
  } else return null;

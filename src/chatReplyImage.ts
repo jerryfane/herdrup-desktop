@@ -466,8 +466,9 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
       return { url: latest.url, name: latest.image.name || name };
      },
      loadFull: async () => {
+      // A GIF or WebP has no thumbnail: the chat already shows, and caches, the whole file.
       const fullKey = `${loader.cacheScope}\0full\0${path}`;
-      const full = await loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path));
+      const full = await (cached.image.full ? loadThumbnail() : loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path)));
       return { url: full.url, name: full.image.name || name };
      },
     };

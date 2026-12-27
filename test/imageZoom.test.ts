@@ -115,3 +115,47 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
  emit("pointermove", { pointerId: 3, pointerType: "pen", clientX: 50, clientY: 50 });
  expect(imgEl.style.transform).toBe(drawn);
 });
+
+test("a zoomed picture pans to every edge of a stage with uneven padding", () => {
+ // Tall and small pictures in the reply viewer's stage: beside a filmstrip (36 above, 84 below)
+ // and on a phone (72 above, 36 below).
+ for (const { width, height, top, bottom } of [{ width: 1000, height: 800, top: 36, bottom: 84 }, { width: 390, height: 844, top: 72, bottom: 36 }]) {
+  for (const image of [{ width: 200, height: height - top - bottom }, { width: 60, height: 40 }]) {
+   const listeners = new Map<string, (ev: unknown) => void>();
+   const stageEl = {
+    addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners.set(type, fn); },
+    getBoundingClientRect: () => ({ left: 10, top: 20, width, height }),
+    classList: { add() {}, remove() {}, toggle() {} },
+   } as unknown as HTMLElement;
+   const style = { transform: "" };
+   const drawn = () => {
+    const [, tx = 0, ty = 0, scale = 1] = (/translate\((.+)px, (.+)px\) scale\((.+)\)/.exec(style.transform) ?? []).map(Number);
+    const x = 10 + width / 2 + tx, y = 20 + top + (height - top - bottom) / 2 + ty;
+    return { left: x - image.width * scale / 2, top: y - image.height * scale / 2, width: image.width * scale, height: image.height * scale };
+   };
+   const imageEl = { offsetWidth: image.width, offsetHeight: image.height, naturalWidth: image.width, naturalHeight: image.height, style, getBoundingClientRect: drawn } as unknown as HTMLImageElement;
+   const zoom = attachImageZoom(stageEl, imageEl);
+   const wheel = (deltaY: number, ctrlKey: boolean) => listeners.get("wheel")!({ ctrlKey, deltaX: 0, deltaY, deltaMode: 0, clientX: 10 + width / 2, clientY: 20 + height / 2, preventDefault() {} });
+   for (let notch = 0; notch < 12; notch++) {
+    wheel(-20, true);
+    expect(zoom.zoomed()).toBe(true);
+    wheel(-10_000, false);
+    const above = drawn().top - 20;
+    wheel(20_000, false);
+    const below = 20 + height - (drawn().top + drawn().height);
+    if (drawn().height > height) {
+     // Panned all the way, the edge meets the stage's edge: nothing is cut off, nothing gapes.
+     expect(above).toBeCloseTo(0, 6);
+     expect(below).toBeCloseTo(0, 6);
+    } else {
+     // It fits: all of it shows.
+     expect(above).toBeGreaterThan(-1e-6);
+     expect(below).toBeGreaterThan(-1e-6);
+    }
+   }
+   for (let notch = 0; notch < 20; notch++) wheel(20, true);
+   expect(zoom.zoomed()).toBe(false);
+   expect(style.transform).toBe("");
+  }
+ }
+});

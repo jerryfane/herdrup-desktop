@@ -122,6 +122,9 @@ func TestChatReplyImageThumbnailFallbackAndChunkedFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChatReplyImageThumbnail WebP fallback failed: %v", err)
 	}
+	if !webp.Full || thumb.Full {
+		t.Fatalf("full mark: webp fallback %v, JPEG thumbnail %v; want true, false", webp.Full, thumb.Full)
+	}
 	if webp.Mime != "image/webp" || webp.SHA256 != fullSHA || webp.Size != uint64(len(fullBytes)) {
 		t.Fatalf("unexpected webp metadata: %+v", webp)
 	}

@@ -1,5 +1,5 @@
 /** Zoom and pan for an image fitted inside a stage (the chat tools Preview). Coordinates are
- * relative to the stage centre; `tx`/`ty` move the image centre, `scale` 1 is "fit". */
+ * relative to the fitted image's centre; `tx`/`ty` move it, `scale` 1 is "fit". */
 export type ZoomView = { scale: number; tx: number; ty: number };
 
 export const MIN_ZOOM = 1;
@@ -7,13 +7,19 @@ export const MAX_ZOOM = 8;
 export const FIT: ZoomView = { scale: 1, tx: 0, ty: 0 };
 
 type Size = { width: number; height: number };
+/** The stage, and how far right of and below its centre the fitted image's centre rests (0 unless
+ *  the stage's padding is uneven). */
+type Stage = Size & { restX?: number; restY?: number };
 
-/** Keeps the zoomed image covering the stage: no pan past an edge, centred when smaller. */
-export function clampPan(view: ZoomView, fitted: Size, stage: Size): ZoomView {
- const limit = (image: number, room: number) => Math.max(0, (image * view.scale - room) / 2);
- const x = limit(fitted.width, stage.width), y = limit(fitted.height, stage.height);
- // `|| 0` turns -0 into 0, so a view back at fit equals FIT.
- return { scale: view.scale, tx: Math.min(x, Math.max(-x, view.tx)) || 0, ty: Math.min(y, Math.max(-y, view.ty)) || 0 };
+/** Keeps the zoomed image covering the stage: no pan past an edge. An axis that fits stays where
+ *  it rests, moved only as far as it takes to keep it all in the stage. */
+export function clampPan(view: ZoomView, fitted: Size, stage: Stage): ZoomView {
+ const clamp = (pan: number, image: number, room: number, rest = 0) => {
+  const over = (image * view.scale - room) / 2, limit = Math.abs(over);
+  // `|| 0` turns -0 into 0, so a view back at fit equals FIT.
+  return Math.min(limit - rest, Math.max(-limit - rest, over > 0 ? pan : 0)) || 0;
+ };
+ return { scale: view.scale, tx: clamp(view.tx, fitted.width, stage.width, stage.restX), ty: clamp(view.ty, fitted.height, stage.height, stage.restY) };
 }
 
 /** How far an image zooms: MAX_ZOOM times its fitted size, or its natural size when that is larger
@@ -23,14 +29,14 @@ export function maxZoom(fitted: Size, natural: Size): number {
 }
 
 /** Scales by `factor` around the stage point (px, py), so the pixel under it stays put. */
-export function zoomAt(view: ZoomView, factor: number, px: number, py: number, fitted: Size, stage: Size, max = MAX_ZOOM): ZoomView {
+export function zoomAt(view: ZoomView, factor: number, px: number, py: number, fitted: Size, stage: Stage, max = MAX_ZOOM): ZoomView {
  if (!Number.isFinite(factor) || factor <= 0) return view;
  const scale = Math.min(max, Math.max(MIN_ZOOM, view.scale * factor));
  const k = scale / view.scale;
  return clampPan({ scale, tx: px - (px - view.tx) * k, ty: py - (py - view.ty) * k }, fitted, stage);
 }
 
-export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stage: Size): ZoomView {
+export function panBy(view: ZoomView, dx: number, dy: number, fitted: Size, stage: Stage): ZoomView {
  return clampPan({ scale: view.scale, tx: view.tx + dx, ty: view.ty + dy }, fitted, stage);
 }
 
@@ -51,17 +57,22 @@ export function attachImageZoom(
  onZoomChange?: (zoomed: boolean) => void,
 ): { zoomed(): boolean; toggle(): boolean; reset(): void } {
  let view = FIT;
+ // The image's untransformed centre in the window: the transformed box keeps its centre moved by
+ // (tx, ty), since the transform origin is the centre.
+ const rest = () => {
+  const r = image.getBoundingClientRect();
+  return { x: r.left + r.width / 2 - view.tx, y: r.top + r.height / 2 - view.ty };
+ };
  const box = () => {
-  const rect = stage.getBoundingClientRect();
+  const rect = stage.getBoundingClientRect(), at = rest();
   // `offsetWidth/Height` is the fitted (untransformed) size.
   const fitted = { width: image.offsetWidth, height: image.offsetHeight };
-  return { stage: { width: rect.width, height: rect.height }, fitted, max: maxZoom(fitted, { width: image.naturalWidth, height: image.naturalHeight }) };
+  const room = { width: rect.width, height: rect.height, restX: at.x - rect.left - rect.width / 2, restY: at.y - rect.top - rect.height / 2 };
+  return { stage: room, fitted, max: maxZoom(fitted, { width: image.naturalWidth, height: image.naturalHeight }) };
  };
- // Relative to the image's untransformed centre: the transformed box keeps its centre moved by
- // (tx, ty), since the transform origin is the centre.
  const point = (event: { clientX: number; clientY: number }) => {
-  const r = image.getBoundingClientRect();
-  return { x: event.clientX - (r.left + r.width / 2 - view.tx), y: event.clientY - (r.top + r.height / 2 - view.ty) };
+  const at = rest();
+  return { x: event.clientX - at.x, y: event.clientY - at.y };
  };
  const draw = () => {
   image.style.transform = view.scale === 1 && view.tx === 0 && view.ty === 0
