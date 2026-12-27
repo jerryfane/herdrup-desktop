@@ -1060,7 +1060,8 @@ function layoutParts(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayou
       const segW = Math.max(3, (usableW * v) / total);
       const rx = Math.min(8, segW / 2);
       primitives.push({ kind: "rect", x: cx, y: barY, width: segW, height: barH, rx, fill: sc.color, opacity: sc.opacity });
-      if (segW >= 54 && (i === activeIdx || pct >= 18)) {
+      // Only the main part: white is unreadable on the lighter colours, and the list has every share.
+      if (segW >= 54 && i === activeIdx) {
         primitives.push({
           kind: "text",
           x: cx + 14,
